@@ -35,18 +35,30 @@ import (
 const (
 	deliveryRepoStart = "2026-11-08" // the fleet repository's first day; the backfill reads from here
 	deliveryWorkflow  = "ci.yml"
+	// ciReuseStep: the step of ci.yml that succeeds in a job which reuses the pull request's checks instead of working.
+	ciReuseStep = "Reuse pull request CI"
 )
 
 // deliveryStageKeys: the stage durations of a pull request, in pipeline order (DeliveryPr.durations).
 var deliveryStageKeys = []string{"pr_ci", "enqueue", "queue", "merge", "release", "install", "ui", "ui_install", "lead", "total"}
 
 // deliveryBasis: what install and total measure. exact-install-v1: total ends at the exact coordinator install;
-// delivered-v2 (now): the same, or for a UI-only release at the site serving its UI, whose UI on site is ui_install, no
+// delivered-v2: the same, or for a UI-only release at the site serving its UI, whose UI on site is ui_install, no
 // longer ui. A v1 baseline still compares install, not total or ui.
-const deliveryBasis = "delivered-v2"
+// full-runs-v3: as delivered-v2, and run and job durations count only runs and jobs that did the work (no reuse).
+const deliveryBasis = "full-runs-v3"
 
 // deliveryBasisOf: the bases under which a baseline's stat compares with today's; a stat not listed compares under any.
-var deliveryBasisOf = map[string][]string{"install": {"exact-install-v1", deliveryBasis}, "total": {deliveryBasis}, "ui": {deliveryBasis}}
+var deliveryBasisOf = map[string][]string{"install": {"exact-install-v1", "delivered-v2", deliveryBasis},
+	"total": {"delivered-v2", deliveryBasis}, "ui": {"delivered-v2", deliveryBasis}}
+
+// deliveryBasisStat: the bases a stat compares under; nil means any.
+func deliveryBasisStat(key string) []string {
+	if key == "run" || strings.HasPrefix(key, "job:") {
+		return []string{deliveryBasis} // an older snapshot mixed reused and full runs
+	}
+	return deliveryBasisOf[key]
+}
 
 var deliveryDefaults = contract.DeliverySettings{Ratio: 1.5, MinSamples: 5, MinDeltaMs: 60_000}
 
@@ -411,21 +423,6 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		t, _ := time.Parse("2006-01-02", st.Through)
 		day = t.AddDate(0, 0, -1).Format("2006-01-02")
 	}
-	var runs []dhRun
-	for d, _ := time.Parse("2006-01-02", day); !d.After(now); d = d.AddDate(0, 0, 1) {
-		for page := 1; page <= 10; page++ {
-			var r struct {
-				Runs []dhRun `json:"workflow_runs"`
-			}
-			if err := read(&r, "workflow_runs_day", "workflow", deliveryWorkflow, "event", "merge_group", "date", d.Format("2006-01-02"), "page", strconv.Itoa(page)); err != nil {
-				return fail(err)
-			}
-			runs = append(runs, r.Runs...)
-			if len(r.Runs) < 100 {
-				break
-			}
-		}
-	}
 	// ponytail: every pass loads and re-derives the whole history (hundreds of rows a week); load only the last weeks
 	// once it is thousands.
 	var prs []contract.DeliveryPr
@@ -442,6 +439,29 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		return err
 	}); err != nil {
 		return err
+	}
+	// The check compares the last day with the 7 before it: read again, once, the runs of those days stored without
+	// their jobs' reuse.
+	reread := now.AddDate(0, 0, -8).Format(time.RFC3339)
+	for _, r := range stored {
+		if r.Created >= reread && len(r.Created) >= 10 && deliveryReuseUnread(r) {
+			day = min(day, r.Created[:10])
+		}
+	}
+	var runs []dhRun
+	for d, _ := time.Parse("2006-01-02", day); !d.After(now); d = d.AddDate(0, 0, 1) {
+		for page := 1; page <= 10; page++ {
+			var r struct {
+				Runs []dhRun `json:"workflow_runs"`
+			}
+			if err := read(&r, "workflow_runs_day", "workflow", deliveryWorkflow, "event", "merge_group", "date", d.Format("2006-01-02"), "page", strconv.Itoa(page)); err != nil {
+				return fail(err)
+			}
+			runs = append(runs, r.Runs...)
+			if len(r.Runs) < 100 {
+				break
+			}
+		}
 	}
 	// What was stored, so the save writes only records that changed.
 	before := map[string]string{}
@@ -514,7 +534,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	var todo []dhRun
 	queued := map[int64]bool{} // a run on two pages (the list moved between reads) is read once
 	for _, r := range runs {
-		if o, ok := have[r.ID]; r.Status != "completed" || ok && queueAttemptCurrent(o, r) || tries[r.ID] >= dhRetries || queued[r.ID] {
+		o, ok := have[r.ID]
+		unread := ok && o.Attempt == r.Attempt && r.CreatedAt >= reread && deliveryReuseUnread(o)
+		if r.Status != "completed" || ok && !unread && queueAttemptCurrent(o, r) || tries[r.ID] >= dhRetries || queued[r.ID] {
 			continue
 		}
 		if previous, ok := have[r.ID]; ok && previous.Pr != nil {
@@ -850,7 +872,8 @@ func deliveryRunOf(r dhRun, jobs []ciJob) contract.DeliveryRun {
 			continue
 		}
 		runner, hosted := ciRunner(j)
-		dj := contract.DeliveryJob{Name: j.Name, Conclusion: c, Runner: runner, Hosted: hosted}
+		reused := slices.ContainsFunc(j.Steps, func(s releaseWorkflowStep) bool { return s.Name == ciReuseStep && s.Conclusion == "success" })
+		dj := contract.DeliveryJob{Name: j.Name, Conclusion: c, Runner: runner, Hosted: hosted, Reused: &reused}
 		if d := msBetween(&j.StartedAt, j.CompletedAt); d != nil {
 			dj.DurationMs = *d
 		}
@@ -860,6 +883,11 @@ func deliveryRunOf(r dhRun, jobs []ciJob) contract.DeliveryRun {
 		out.Jobs = append(out.Jobs, dj)
 	}
 	return out
+}
+
+// deliveryReuseUnread: a run stored before its jobs' reuse was read.
+func deliveryReuseUnread(r contract.DeliveryRun) bool {
+	return slices.ContainsFunc(r.Jobs, func(j contract.DeliveryJob) bool { return j.Reused == nil })
 }
 
 // msBetween: b-a in ms when both parse and b is not before a.
@@ -1186,11 +1214,16 @@ func deliveryValues(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from
 		if r.Pr != nil {
 			pr = *r.Pr
 		}
-		if r.WallMs != nil {
+		// A reused job ends in seconds and a full one in minutes: one percentile over both follows the share of reuse.
+		// A job stored without the mark is unknown, so no sample either.
+		worked := func(j contract.DeliveryJob) bool { return j.Reused != nil && !*j.Reused }
+		if r.WallMs != nil && !slices.ContainsFunc(r.Jobs, func(j contract.DeliveryJob) bool { return !worked(j) }) {
 			out["run"] = append(out["run"], deliveryValue{r.Created, *r.WallMs, pr, r.Url})
 		}
 		for _, j := range r.Jobs {
-			out["job:"+j.Name] = append(out["job:"+j.Name], deliveryValue{r.Created, j.DurationMs, pr, r.Url})
+			if worked(j) {
+				out["job:"+j.Name] = append(out["job:"+j.Name], deliveryValue{r.Created, j.DurationMs, pr, r.Url})
+			}
 			out["wait:"+j.Name] = append(out["wait:"+j.Name], deliveryValue{r.Created, j.WaitMs, pr, r.Url})
 		}
 	}
@@ -1296,7 +1329,7 @@ func deliveryRegressionCause(key string, metric contract.DeliveryMetric) string 
 func deliveryCompare(prs []contract.DeliveryPr, cur deliverySeries, base contract.DeliveryBaseline, s contract.DeliverySettings) ([]contract.DeliveryRegression, map[string]bool) {
 	bs := map[string]contract.DeliveryStat{}
 	for _, b := range base.Stats {
-		if ok, listed := deliveryBasisOf[b.Key]; listed && !slices.Contains(ok, deref(base.MetricBasis)) {
+		if ok := deliveryBasisStat(b.Key); ok != nil && !slices.Contains(ok, deref(base.MetricBasis)) {
 			continue
 		}
 		bs[b.Key] = b

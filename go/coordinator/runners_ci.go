@@ -35,6 +35,8 @@ type ciJob struct {
 	CreatedAt   string   `json:"created_at"`
 	StartedAt   string   `json:"started_at"`
 	CompletedAt *string  `json:"completed_at"`
+
+	Steps []releaseWorkflowStep `json:"steps"`
 }
 
 // ciDone: jobs of completed runs, which never change, so each run's jobs are read once per coordinator process.
