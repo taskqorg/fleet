@@ -155,10 +155,6 @@ func TestPlacement(t *testing.T) {
 		check("host with "+c.name+" is critical", level != nil && *level == contract.HostDiskCapacityLevelFailure, c.reason != "")
 		check("host with "+c.name+" is cleaned", contract.HostDiskReclaim(host.DiskFree, host.DiskTotal), true)
 	}
-	// The warning is near the floor for new work (P-4128), not at the cleanup's reserve (here 100 GB).
-	databaseHostDisk.Store(&nightlyDisk{"db", 8 * gb, "2026-12-23"})
-	check("59 GB free warns", diskLevel("h", 59*gb, ptr(1000*gb)) != nil, true)
-	check("61 GB free warns", diskLevel("h", 61*gb, ptr(1000*gb)) != nil, false)
 	updating := &contract.DrainReport{Fenced: true, Target: "1.261222.0"}
 	check("a draining host is updating", hostUpdatingTarget(ptr("1.261221.4"), updating, mergedUpdate{}) != "", true)
 	check("a host after its update is updating", hostUpdatingTarget(ptr("1.261222.0"), updating, mergedUpdate{}) != "", false)

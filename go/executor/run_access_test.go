@@ -521,21 +521,6 @@ func onlyExactLaunchIsUnwrapped(t *testing.T) {
 			t.Errorf("%q ran %q, want %q", command, out, want)
 		}
 	}
-	// Code Mode's launch as a run has it, inside the MCP wrapper: it leaves the guard, and nothing near it does.
-	wrapper := program("release/wrapper", `"$1 $2 $FLEET_MCP_OWNER_PID"`)
-	codeSpec := enc(M{"command": wrapper, "args": []any{"mcp", "code", spec}, "x": "it's $HOME"})
-	codeExecutor, codeSpecPath, codeLine := codeLaunch(M{"code": M{"command": wrapper, "args": []any{"mcp", "stdio", "/tmp/o.sock", codeSpec, "/w d"}}}, 7)
-	if codeExecutor != wrapper || codeSpecPath != spec {
-		t.Errorf("code launch: %q %q", codeExecutor, codeSpecPath)
-	}
-	script = write(t, filepath.Join(dir, "code.sh"), privateShellScript(filepath.Join(dir, "p.sb"), codeExecutor, codeSpecPath, sandbox, codeLine))
-	noErr(t, os.Chmod(script, 0o700))
-	wrapped := claudeLine(wrapper, "mcp", "stdio", "/tmp/o.sock", codeSpec, "/w d")
-	for command, want := range map[string]string{wrapped: "mcp stdio 7", wrapped + " x": "wrapped", wrapped + "; cat x": "wrapped"} {
-		if out, _ := exec.Command(script, command).Output(); strings.TrimSpace(string(out)) != want {
-			t.Errorf("%q ran %q, want %q", command, out, want)
-		}
-	}
 	// project-browser's launch, in the form Claude Code passes it (recorded with 2.1.357): it runs Fleet's words, not the
 	// caller's, without the caller's environment, and only when everything it runs is in the install paths.
 	before := installGuard

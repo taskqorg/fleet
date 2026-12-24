@@ -188,8 +188,9 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 	case *level == contract.HostDiskCapacityLevelFailure:
 		title = "Disk space critical"
 	}
-	if current.Swept == 0 {
-		// Until the executor's urgent sweep has finished (it starts below the reserve), self-healing may still free space.
+	if current.Swept == 0 || !contract.HostDiskReclaim(&current.Free, r.TotalBytes) {
+		// Until the executor's urgent sweep has finished (it starts below the reserve), self-healing may still free space; a
+		// volume back at the reserve healed, though its reading can still carry the sweep's marker.
 		return contract.Finding{}, false
 	}
 	f := contract.Finding{Rule: diskCapacityRule, Subject: current.HostID, HostId: ptr(current.HostID),
