@@ -241,7 +241,7 @@ UPDATE execution SET
   || jsonb_strip_nulls($2::jsonb) || '{"gatewayLine": true}'::jsonb,
  state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN $3::execution_state ELSE state END,
  problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN NULL ELSE problem END
-WHERE id = $4::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call') AND NOT data ? 'gatewayLine'
+WHERE id = $4::text AND kind = 'tool_run' AND (data->>'tool' = 'site_call' OR data->>'hubTool' = 'connection_call') AND NOT data ? 'gatewayLine'
 `
 
 type HubCallGatewayLineParams struct {
@@ -275,7 +275,7 @@ UPDATE execution SET
  problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
  project_id = coalesce($4::text, project_id),
  directed_by = $5::text, system_actor = NULL, parent_execution_id = $6::text
-WHERE id = $7::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call')
+WHERE id = $7::text AND kind = 'tool_run' AND (data->>'tool' = 'site_call' OR data->>'hubTool' = 'connection_call')
 RETURNING state::text AS state, coalesce(data->>'outcome', '')::text AS outcome, coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'errorClass', '')::text AS error_class
 `
 
