@@ -5,7 +5,6 @@ package main
 // report distinct stall causes to Problems and supply subscription skips to the digest rules.
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -388,7 +387,7 @@ type candidate struct {
 	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
 	loginPaused      bool   // its subscription is paused: nobody needs this login now
-	appRouteGap      bool   // refused for a missing App route of Fleet's publisher: no stall, the placement defect reports it
+	appRouteGap      bool   // refused for Fleet's own forge route, which publishes through the App
 	unprobedModel    bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
@@ -1043,6 +1042,7 @@ type dispatchExecution struct {
 	PausedBeforeHandoff   bool                 `json:"pausedBeforeHandoff,omitempty"`
 	BrowserRequired       *bool                `json:"browserRequired,omitempty"` // frozen for the placed start, coordinator only
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
+	ForgeGapWaitSince     *int64               `json:"forgeGapWaitSince,omitempty"` // since when only a gap in Fleet's App route holds the run
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
@@ -1636,24 +1636,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 
 			if requirements != nil && requirements.Forge && publishes(e) {
-				code, reason, appRouteHost, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
+				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
 				if code != "" {
-					cause := "host:" + cmp.Or(appRouteHost, id) + ":forge"
-					// Fleet's own App route drops out while its executor starts: only the placement defect, which waits
-					// for a gap that lasts, reports it (P-4681). In another project the route is never ready.
-					c.appRouteGap = appRouteHost != "" && deref(projectID) == "fleet"
+					cause := "host:" + id + ":forge"
 					switch code {
 					case RefusalHostOffline:
 						cause = "host:" + projectpublisher.Executor + ":offline"
 					case RefusalHostUpdating:
 						cause = "host:" + projectpublisher.Executor + ":updating"
 					}
+					c.appRouteGap = code == RefusalHostForge && deref(projectID) == "fleet"
 					skip(code, reason, cause)
 					continue
 				}
 				if appRouteReady {
 					a.clearAppPublishingDefect(q, id, deref(projectID))
-					a.clearAppPublishingDefect(q, projectpublisher.Executor, deref(projectID))
 				}
 			}
 			if needsMergeReadiness {
@@ -2640,6 +2637,22 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		best, first, held := dispatchChoice(cs)
+		// The App route drops out while its executor starts (P-4681): remember since when it holds this run, and forget it
+		// as soon as a pass finds it does not.
+		if gap := best == nil && slices.ContainsFunc(cs, func(c *candidate) bool { return c.appRouteGap }); gap != (e.ForgeGapWaitSince != nil) {
+			claimed, err := claimRow(q, id)
+			if err != nil || claimed == nil {
+				return err
+			}
+			e.ForgeGapWaitSince = nil
+			if gap {
+				e.ForgeGapWaitSince = ptr(nowMs())
+			}
+			claimed.ForgeGapWaitSince = e.ForgeGapWaitSince
+			if err := executionPut(q, claimed); err != nil {
+				return err
+			}
+		}
 		if best != nil {
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) {
 				afterCommit(q, func() {
@@ -3097,8 +3110,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 			})
 		}
-		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
-			!slices.ContainsFunc(cs, func(c *candidate) bool { return c.appRouteGap && c.Cause == cause }) &&
+		// A short App route gap is no stall: it is raised once it has held this run for the defect window.
+		shortGap := cur.ForgeGapWaitSince != nil && nowMs()-*cur.ForgeGapWaitSince < PlacementDefectWindow.Milliseconds() &&
+			slices.ContainsFunc(cs, func(c *candidate) bool { return c.appRouteGap && c.Cause == cause })
+		if !shortGap && (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {

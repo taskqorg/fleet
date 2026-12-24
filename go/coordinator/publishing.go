@@ -173,49 +173,47 @@ func hostCapsHaveLegacyRepo(caps []string, ref contract.RepoRef) bool {
 	return false
 }
 
-// appRouteHost names the host whose App route is missing, "" for any other refusal: the publisher lacks its own route,
-// or a source host lacks what remote publishing needs.
-func hostProjectPublishingRefusal(caps []string, settings runSettings, hostID string, appReady bool, publisherWait RefusalCode) (code RefusalCode, reason, appRouteHost string, appRouteReady bool) {
+func hostProjectPublishingRefusal(caps []string, settings runSettings, hostID string, appReady bool, publisherWait RefusalCode) (code RefusalCode, reason string, appRouteReady bool) {
 	connectionUnavailable := "project forge connection unavailable on " + hostID
 	repo := forgeSelectedRepo(settings, hostID)
 	if repo == nil {
-		return RefusalHostForge, connectionUnavailable, "", false
+		return RefusalHostForge, connectionUnavailable, false
 	}
 	ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
 	if !ok {
 		legacy := strings.TrimSuffix(strings.TrimPrefix(repo.Remote, "https://github.com/"), ".git")
 		if legacy != "" && contract.HasCapability(caps, contract.ForgeCapability(legacy)) {
-			return "", "", "", false
+			return "", "", false
 		}
-		return RefusalHostForge, connectionUnavailable, "", false
+		return RefusalHostForge, connectionUnavailable, false
 	}
 	app := projectpublisher.Required(ref)
 	if app {
 		switch publisherWait {
 		case RefusalHostOffline:
-			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is offline", "", false
+			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is offline", false
 		case RefusalHostUpdating:
-			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is updating", "", false
+			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is updating", false
 		}
 	}
 	// The publishing call also needs the executor's App login; appReady carries it, so a host never runs a
 	// publishing task into the 409 "no verified repository App route".
 	if publishingHostHasRoute(caps, ref, hostID, appReady) && (!app || appReady) {
-		return "", "", "", app && appReady
+		return "", "", app && appReady
 	}
 	if app {
 		if hostID == projectpublisher.Executor || !appReady {
-			return RefusalHostForge, "repository GitHub App publishing is unavailable on " + projectpublisher.Executor, projectpublisher.Executor, false
+			return RefusalHostForge, "repository GitHub App publishing is unavailable on " + projectpublisher.Executor, false
 		}
-		return RefusalHostForge, hostID + " lacks the executor capabilities for remote GitHub App publishing", hostID, false
+		return RefusalHostForge, hostID + " lacks the executor capabilities for remote GitHub App publishing", false
 	}
 	switch ref.Provider {
 	case "gitlab":
-		return RefusalHostForge, connectionUnavailable + ": install " + ref.Host + " token in FLEET_FORGE_CONFIG_DIR/glab/config.yml (and ensure FLEET_FORGE_REPOSITORIES includes " + ref.Host + "/" + ref.Slug + ") and restart executor", "", false
+		return RefusalHostForge, connectionUnavailable + ": install " + ref.Host + " token in FLEET_FORGE_CONFIG_DIR/glab/config.yml (and ensure FLEET_FORGE_REPOSITORIES includes " + ref.Host + "/" + ref.Slug + ") and restart executor", false
 	case "github":
-		return RefusalHostForge, connectionUnavailable + ": install github.com token in FLEET_FORGE_CONFIG_DIR/hosts.yml (and ensure FLEET_FORGE_REPOSITORIES includes " + ref.Slug + ") and restart executor", "", false
+		return RefusalHostForge, connectionUnavailable + ": install github.com token in FLEET_FORGE_CONFIG_DIR/hosts.yml (and ensure FLEET_FORGE_REPOSITORIES includes " + ref.Slug + ") and restart executor", false
 	default:
-		return RefusalHostForge, connectionUnavailable, "", false
+		return RefusalHostForge, connectionUnavailable, false
 	}
 }
 
