@@ -1167,7 +1167,7 @@ func (q *Queries) LabRatingLockState(ctx context.Context, id string) (string, er
 const labRunCredits = `-- name: LabRunCredits :many
 SELECT coalesce(e.data->>'pipelineRunId',split_part(e.parent_execution_id,':step:',1),'')::text AS run,count(*)::int AS calls,
   coalesce(sum((t.connection_cost->>'credits')::numeric),0)::float8 AS credits,
-  count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured')::int AS unmeasured
+  count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured' AND NOT fleet_free_call(e.kind::text, e.data, t.connection_cost))::int AS unmeasured
 FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.experiment_id=$1 AND e.kind='tool_run' GROUP BY 1
 `
 
@@ -1463,7 +1463,7 @@ func (q *Queries) LabSuffixRuns(ctx context.Context, requestID *string) ([][]byt
 
 const labToolSpend = `-- name: LabToolSpend :one
 SELECT count(*)::int AS calls,coalesce(sum((t.connection_cost->>'credits')::numeric),0)::float8 AS credits,
-  count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured')::int AS unmeasured
+  count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured' AND NOT fleet_free_call(e.kind::text, e.data, t.connection_cost))::int AS unmeasured
 FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.experiment_id=$1 AND e.kind='tool_run'
 `
 

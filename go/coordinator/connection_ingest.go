@@ -358,6 +358,7 @@ type callData struct {
 	RetriedAfterStatus      *int64                 `json:"retriedAfterStatus,omitempty"`
 	KeyFingerprint          *string                `json:"keyFingerprint"`
 	Usage                   *contract.CallUsage    `json:"usage"`
+	Billed                  *bool                  `json:"billed,omitempty"` // the catalogue marks the tool as billed (fleet_free_call)
 	DirectedBy              *string                `json:"directedBy"`
 	StartedAt               int64                  `json:"startedAt"`
 	Ms                      int64                  `json:"ms"`
@@ -433,7 +434,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		state = "succeeded"
 	}
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, CallFailureClasses: l.CallFailureClasses, SQLState: l.SqlState, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
-		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
+		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, Billed: l.Billed, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	data.TokenRef = callTokenRef(t.ID)
 	if outside {
@@ -494,7 +495,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if deref(t.SystemActor) != "" && !hasParent && director == "" && t.Personal == nil && t.ExperimentID == nil &&
 		t.PipelineRunID == nil && !t.Step && startedAt != nil &&
 		time.UnixMilli(*startedAt).Before(time.Now().UTC().Truncate(24*time.Hour).Add(48*time.Hour)) && l.Connection != "" && l.Outcome == contract.CallOutcomeOk &&
-		l.Transfer == nil && l.Phase == nil && l.Usage == nil && l.Tokens == nil && l.Disabled == nil && l.KeyProblem == nil {
+		l.Transfer == nil && l.Phase == nil && l.Usage == nil && l.Billed == nil && l.Tokens == nil && l.Disabled == nil && l.KeyProblem == nil {
 		recorded, err := recordSystemToolCall(q, db.ToolCallTelemetryInsertParams{
 			ID: id, ProjectID: t.ProjectID, SystemActor: *t.SystemActor, ParentExecutionID: parent,
 			StartedAt: time.UnixMilli(*startedAt), EndedAt: time.UnixMilli(*endedAt),
@@ -516,7 +517,8 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 			Line: jsonBytes(struct {
 				KeyFingerprint *string             `json:"keyFingerprint"`
 				Usage          *contract.CallUsage `json:"usage"`
-			}{l.KeyFingerprint, l.Usage})})
+				Billed         *bool               `json:"billed"`
+			}{l.KeyFingerprint, l.Usage, l.Billed})})
 		if err != nil || n == 0 {
 			return true, err
 		}

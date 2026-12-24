@@ -5354,6 +5354,90 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
+		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
+		record := func(token, tool string, outcome contract.CallOutcome, billed *bool, usage *contract.CallUsage) string {
+			id := newID()
+			write(func(q *Request) error {
+				_, err := connRecord(q, contract.CallLine{CallId: id, TokenSha256: &token, ExecutionId: ptr(""), Connection: "paid", Tool: tool,
+					Status: 200, Outcome: outcome, StartedAt: nowMs(), Ms: 5, Billed: billed, Usage: usage})
+				return err
+			})
+			return "call:" + id
+		}
+		write(func(q *Request) error {
+			return runTokenPut(q, runToken{ID: "run-token:own-spend", Sha256: "own-spend", SystemActor: ptr("coordinator"), CreatedAt: jsonBytes(nowMs())})
+		})
+		gap := record("own-spend", "web_extract", contract.CallOutcomeOk, ptr(true), nil)
+		for id, want := range map[string]int64{gap: 1, record("own-spend", "web_extract", contract.CallOutcomeError, ptr(true), nil): 0,
+			record("agent-spend", "usage", contract.CallOutcomeOk, nil, nil):                                                          0,
+			record("agent-spend", "web_search", contract.CallOutcomeOk, ptr(true), &contract.CallUsage{Unit: "credits", Amount: 0.5}): 0} {
+			var unpriced int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT cost_unpriced FROM execution_spend WHERE execution_id=$1", id).Scan(&unpriced); err != nil || unpriced != want {
+				t.Errorf("%s: %d unpriced (%v), want %d", id, unpriced, err, want)
+			}
+			sums, err := func() (out map[string]contract.ResourceSummary, err error) {
+				err = e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					out, err = summarizeResourceQuery(q, []string{"x"}, []string{"x"}, []string{id})
+					return err
+				})
+				return out, err
+			}()
+			if cost := sums["x\x00x"].Cost; err != nil || want == 1 && (len(cost) != 1 || deref(cost[0].Reason) != unreportedCostReason || cost[0].Value != nil) || want == 0 && len(cost) == 1 && cost[0].Value == nil {
+				t.Errorf("%s: cost %s (%v)", id, jsonBytes(cost), err)
+			}
+		}
+		check := func(when, want string, days int) {
+			t.Helper()
+			var got string
+			if err := paidPass(e.ctx, e.app, time.Now().AddDate(0, 0, days)); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(string_agg(text,'; '),'') FROM problem WHERE cause='problem:cost:tavily' AND closed_at IS NULL").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if want == "" && got != "" || !strings.Contains(got, want) {
+				t.Errorf("%s: the Problem says %q, want %q", when, got, want)
+			}
+		}
+		check("no amount", "Amount not reported by the provider, 1 times: paid/web_extract (1)", 0)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			spend, err := connectionsSpend(q)
+			if err != nil {
+				return err
+			}
+			if s := string(jsonBytes(spend("paid"))); !strings.Contains(s, `300.5`) || !strings.Contains(s, unreportedCostReason) {
+				t.Errorf("the connection's spend: %s", s)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `UPDATE execution_totals SET connection_cost='{"unit":"credits","amount":2}', connection_cost_basis='measured' WHERE execution_id=$1`, gap)
+		check("an amount without a price", "No price, 4 times: invented-model (3), paid/web_extract in credits (1)", 0)
+		lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES ('paid-extract','paid/web_extract','credits',0.01,'USD','owner','2026-01-01','2026-01-01')`)
+		check("a price for one", "No price, 3 times: invented-model (3)", 0)
+		check("no gap", "", 15)
+		for _, c := range []struct{ scope, id, unit, action, refused string }{
+			{"connection", "paid", "credits", "warn", ""},
+			{"connection", "paid", "calls", "stop", ""},
+			{"project", project, "wall_ms", "stop", ""},
+			{"connection", "paid", "credits", "stop", "only warns"},
+			{"connection", "paid", "tokens", "warn", "It measures calls, credits"},
+			{"project", project, "USD", "warn", "It measures wall_ms, tokens"},
+			{"experiment", "e", "credits", "warn", "on the experiment"},
+		} {
+			q := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
+			b, err := budgetSet(q, &contract.BudgetSetRequest{Scope: c.scope, ScopeId: c.id, Unit: c.unit, Limit: 1, Action: &c.action})
+			if (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+				t.Errorf("a %s budget in %s that must %s: %v", c.scope, c.unit, c.action, err)
+			}
+			if err == nil {
+				lifecycleSQL(t, e, "DELETE FROM budget WHERE id=$1", b.Id)
+			}
+		}
+		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection'='paid' AND (e.data->>'tool' IN ('web_extract','usage') OR e.data->'usage'->>'amount'='0.5')) SELECT 1")
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection'='paid' AND (data->>'tool' IN ('web_extract','usage') OR data->'usage'->>'amount'='0.5')")
 		// Calls of the release before kept the hub's own tool: the migration gives them the provider's, and their price.
 		lifecycleSQL(t, e, `UPDATE execution SET data=data-'hubTool'||'{"tool":"connection_call"}' WHERE data->>'connection'='paid'`)
 		body, err := os.ReadFile("migrations/20261224T1600Z_hub_call_provider_tool.sql")

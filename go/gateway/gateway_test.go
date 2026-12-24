@@ -61,7 +61,7 @@ func newProvider(t *testing.T, script func(key string) int) *fakeProvider {
 		if strings.HasPrefix(r.URL.Path, "/usage") {
 			io.WriteString(w, `{"key":{"usage":40}}`)
 		} else {
-			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2}}`)
+			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2.5}}`)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -86,7 +86,7 @@ func testSnapshot(url string, keys []keyState, tokens []string, intake string) m
 	}
 	return map[string]any{"schema": 2, "generated_ms": 1,
 		"providers": map[string]any{"tavily": map[string]any{"baseUrl": url, "usage": map[string]any{"path": "/usage", "field": "key.usage"}, "tools": map[string]any{
-			"web_search": map[string]any{"method": "POST", "path": "/search", "unit": "credits", "idempotent": true, "inject": map[string]any{"include_usage": true}, "headers": map[string]any{"X-Opt-In": "true"}},
+			"web_search": map[string]any{"method": "POST", "path": "/search", "unit": "credits", "billed": true, "idempotent": true, "inject": map[string]any{"include_usage": true}, "headers": map[string]any{"X-Opt-In": "true"}},
 			"submit":     map[string]any{"method": "POST", "path": "/submit", "unit": "credits", "idempotent": false},
 			"status":     map[string]any{"method": "GET", "path": "/tasks/{jobId}", "unit": "credits", "idempotent": true}}}},
 		"connections": map[string]any{"tavily": map[string]any{"provider": "tavily", "tools": []string{"web_search", "submit", "status"}, "intake": intake, "keys": ks, "blocked": blocked}},
@@ -292,7 +292,7 @@ func tokenKeyAndSnapshot(t *testing.T) {
 		t.Fatalf("the caller chose the key, or the tool's own fields are lost: %+v", sent)
 	}
 	lines, spool := gw.spool()
-	expect(t, []any{len(lines), lines[0]["executionId"], lines[0]["outcome"]}, []any{1, "exec-1", "ok"}, "record")
+	expect(t, []any{len(lines), lines[0]["executionId"], lines[0]["outcome"], lines[0]["billed"], field(lines[0], "usage", "amount")}, []any{1, "exec-1", "ok", true, 2.5}, "record")
 	if strings.Contains(spool, "invented-key-a") {
 		t.Fatal("key value in the spool")
 	}

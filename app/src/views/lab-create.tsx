@@ -648,9 +648,9 @@ export function LabCreate(props: { onClose?: () => void } = {}) {
         <Show when={d().budgets.length === 0}><p>No experiment budget configured. Project, account and provider limits still apply; cost is not estimated here.</p></Show>
         <For each={d().budgets} keyed={false}>{(b, i) => (
           <section class="panel">
-            <Choice label={`Budget ${i + 1} unit`} options={options(['trials', 'wall_ms', 'calls', 'credits'])} value={b().unit} onChange={unit => budgets(i, { unit })} />
+            <Choice label={`Budget ${i + 1} unit`} options={options(['trials', 'wall_ms', 'calls', 'credits'])} value={b().unit} onChange={unit => budgets(i, unit === 'credits' ? { unit, action: 'warn' } : { unit })} />
             <TextField label={`Budget ${i + 1} limit`} type="number" value={b().limit} onChange={limit => budgets(i, { limit })} disabledReason={disabled()} />
-            <Choice label={`Budget ${i + 1} action`} options={options(['warn', 'pause', 'stop'])} value={b().action} onChange={action => budgets(i, { action })} />
+            <Choice label={`Budget ${i + 1} action`} options={options(b().unit === 'credits' ? ['warn'] : ['warn', 'pause', 'stop'])} value={b().action} onChange={action => budgets(i, { action })} />
             <Button label={`Remove budget ${i + 1}`} icon="x" disabledReason={disabled()} onClick={() => edit({ budgets: d().budgets.filter((_, j) => i !== j) })} />
           </section>
         )}</For>

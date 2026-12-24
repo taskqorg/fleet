@@ -47,7 +47,7 @@ c AS (
  UNION ALL
  SELECT date_trunc('hour', e.ended_at), e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
   'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
-  NULL,NULL,NULL,1
+  NULL,NULL,NULL,0
  FROM tool_call_telemetry e WHERE e.ended_at >= @hour_from::timestamptz AND e.ended_at < @hour_to::timestamptz
 )
 INSERT INTO runner_call_hour (hour, host_id, caller, project_id, directed_by, currency, basis, calls, failed, started_min, ended_max,
@@ -98,7 +98,7 @@ WITH summed AS (
  UNION ALL
  SELECT e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
   'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
-  NULL,NULL,NULL,1
+  NULL,NULL,NULL,0
  FROM tool_call_telemetry e WHERE e.ended_at >= @live_from::timestamptz
 ), live AS (
  SELECT c.host, c.caller, c.currency, c.basis, 1::bigint AS calls, (c.state IN ('failed','cancelled'))::int::bigint AS failed,

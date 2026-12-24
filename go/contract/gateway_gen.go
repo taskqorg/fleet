@@ -29,6 +29,7 @@ func (v *CallKeyProblem) Validate() error {
 
 // CallLine: One provider call: a spool line written by the gateway, and the result of contract.GatewayCall (coordinator api steps, executor connection MCP server), which adds output and leaves the spool-only fields (usage, key fields, startedAt, ms) empty; provider usage stays inside output. A file tool's line carries transfer. A download writes two lines with one callId: phase started (outcome unknown, download-unfinished) before the bytes stream and phase completed after it; ingest updates the started row from the completed line. A resumable upload also writes a started intent and a completed outcome with one callId. A line without phase is a one-line call.
 type CallLine struct {
+	Billed             *bool            `json:"billed,omitempty"`
 	CallFailureClasses *int64           `json:"callFailureClasses,omitempty"`
 	CallId             string           `json:"callId"`
 	Connection         string           `json:"connection"`
@@ -187,8 +188,8 @@ func (v CallTransferDirection) Valid() bool {
 }
 
 type CallUsage struct {
-	Amount int64  `json:"amount"`
-	Unit   string `json:"unit"`
+	Amount float64 `json:"amount"`
+	Unit   string  `json:"unit"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -517,6 +518,7 @@ func (v *GatewaySnapshot) Validate() error {
 type GatewayTool struct {
 	AdoptFields         []string                   `json:"adoptFields,omitempty"`
 	AdoptMatch          *string                    `json:"adoptMatch,omitempty"`
+	Billed              *bool                      `json:"billed,omitempty"`
 	CoordinatorRequires *string                    `json:"coordinatorRequires,omitempty"`
 	File                *GatewayFileMode           `json:"file,omitempty"`
 	FileFrom            *GatewayFileFrom           `json:"fileFrom,omitempty"`

@@ -22,7 +22,8 @@ import (
 
 const (
 	subscriptionCostNote  = "subscription (list-price equivalent)"
-	unavailableCostReason = "no usage amount or price entry"
+	unavailableCostReason = "not reported by the provider or no price entry"
+	unreportedCostReason  = "not reported by the provider" // billed calls without an amount only
 )
 
 var defaultAnalyticsMeasures = []contract.AnalyticsMeasure{
@@ -637,14 +638,18 @@ func mergeCostFigures(leaves []resourceLeafRow) []contract.CostFigure {
 		prices map[string]int64
 	}
 	groups := map[groupKey]*acc{}
-	var unpriced int64
+	var unpriced, unreported int64
 	for _, l := range leaves {
+		noAmount := l.Kind == "tool_run" && !l.HasConnectionCost && l.TokensInput == nil && l.TokensOutput == nil
 		for _, cf := range l.Costs {
 			if cf.Basis == contract.ResourceBasisUnavailable || cf.Currency == nil || cf.Value == nil {
+				n := int64(1)
 				if cf.Usages != nil {
-					unpriced += *cf.Usages
-				} else {
-					unpriced++
+					n = *cf.Usages
+				}
+				unpriced += n
+				if noAmount || deref(cf.Reason) == unreportedCostReason {
+					unreported += n
 				}
 				continue
 			}
@@ -681,10 +686,14 @@ func mergeCostFigures(leaves []resourceLeafRow) []contract.CostFigure {
 		out = append(out, cf)
 	}
 	if unpriced > 0 {
+		reason := unavailableCostReason
+		if unreported == unpriced {
+			reason = unreportedCostReason
+		}
 		out = append(out, contract.CostFigure{
 			Value:  nil,
 			Basis:  contract.ResourceBasisUnavailable,
-			Reason: ptr(unavailableCostReason),
+			Reason: &reason,
 			Usages: ptr(unpriced),
 		})
 	}

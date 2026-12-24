@@ -876,6 +876,17 @@ BEGIN
  RETURN p_code;
 END $function$;
 
+-- fleet_free_call: a tool call without an amount that costs nothing: the provider does not charge for the tool, or refused
+-- the call. data.billed is the catalogue's fact (providers.go), which the gateway writes on the call's line. A billed call
+-- without an amount is a pricing gap: its provider did not report one.
+CREATE OR REPLACE FUNCTION public.fleet_free_call(kind text, data jsonb, cost jsonb)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT kind = 'tool_run' AND cost IS NULL AND (coalesce(data->>'billed', '') <> 'true' OR coalesce(data->>'outcome', '') = 'error')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_refresh_execution_spend_ids(eids text[])
  RETURNS void
  LANGUAGE plpgsql
@@ -937,6 +948,7 @@ BEGIN
     END AS conn_amount,
     (t.connection_cost IS NOT NULL) AS has_conn_cost,
     (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
+    fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
     CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
      CASE
       WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
@@ -1003,7 +1015,7 @@ BEGIN
      CASE WHEN p.direct_currency IS NULL THEN p.pc_id END AS price_id,
      CASE WHEN p.direct_currency IS NULL THEN p.pc_obs END AS obs_ms,
      CASE WHEN p.direct_currency IS NULL AND p.pc_id IS NULL THEN 1::bigint ELSE 0::bigint END AS unpriced
-    WHERE NOT p.by_tokens
+    WHERE NOT p.by_tokens AND NOT p.free_call
     UNION ALL
     SELECT p.pi_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pi_price * p.tokens_input::numeric, p.pi_id, p.pi_obs, CASE WHEN p.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
     WHERE p.by_tokens AND p.tokens_input > 0

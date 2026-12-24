@@ -18,7 +18,8 @@ SELECT * FROM budget WHERE (scope='project' AND scope_id=sqlc.arg(project_id)::t
 ORDER BY (action='stop') DESC, set_at, id;
 
 -- name: BudgetsConnectionStop :many
-SELECT * FROM budget WHERE scope='connection' AND action='stop';
+-- Only a budget of calls stops; money only warns.
+SELECT * FROM budget WHERE scope='connection' AND action='stop' AND unit='calls';
 
 -- name: BudgetDelete :execrows
 DELETE FROM budget WHERE id=$1;

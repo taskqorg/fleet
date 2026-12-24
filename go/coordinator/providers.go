@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -57,6 +58,18 @@ func snapshotProviders() map[string]contract.GatewayProvider {
 	return out
 }
 
+// usageUnits: the units in which a provider's replies report what a call used. A tool that names no usage field reports none.
+func usageUnits(provider string) []string {
+	var units []string
+	for _, t := range gatewayProviders[provider].Tools {
+		if (t.UsageField != nil || t.UsageFields != nil) && !slices.Contains(units, t.Unit) {
+			units = append(units, t.Unit)
+		}
+	}
+	slices.Sort(units)
+	return units
+}
+
 const providersJSON = `
 {
  "anthropic": {
@@ -68,6 +81,7 @@ const providersJSON = `
       "method": "POST",
       "path": "/v1/messages",
       "unit": "tokens",
+      "billed": true,
       "usageFields": {"input": "usage.input_tokens", "output": "usage.output_tokens", "cacheRead": "usage.cache_read_input_tokens", "cacheWrite": "usage.cache_creation_input_tokens", "model": "model"},
       "idempotent": false,
       "headers": {
@@ -179,6 +193,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/search",
     "unit": "credits",
+    "billed": true,
+    "usageField": "usage.credits",
     "idempotent": true,
     "inject": {
      "include_usage": true
@@ -242,6 +258,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/extract",
     "unit": "credits",
+    "billed": true,
+    "usageField": "usage.credits",
     "idempotent": true,
     "inject": {
      "include_usage": true
@@ -297,6 +315,7 @@ const providersJSON = `
     "method": "POST",
     "path": "/v1/responses",
     "unit": "tokens",
+    "billed": true,
     "usageFields": {"input": "usage.input_tokens", "output": "usage.output_tokens", "cacheRead": "usage.input_tokens_details.cached_tokens", "reasoning": "usage.output_tokens_details.reasoning_tokens", "model": "model", "inputHasCacheRead": true, "outputHasReasoning": true},
     "usageField": "usage.total_tokens",
     "idempotent": false,
@@ -307,6 +326,7 @@ const providersJSON = `
     "method": "POST",
     "path": "/v1/images/generations",
     "unit": "tokens",
+    "billed": true,
     "usageField": "usage.total_tokens",
     "idempotent": false,
     "description": "Generate images. Body {model (gpt-image-1 or newer), prompt, size?, n?, quality?, background?}. Returns data[].b64_json.",
@@ -353,6 +373,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/v1/systemone",
     "unit": "input_tokens",
+    "billed": true,
+    "usageField": "usage.input_tokens",
     "headers": {
      "TypeSafe-Danger-Zone-Images": "true"
     },
@@ -789,6 +811,7 @@ const providersJSON = `
     "method": "POST",
     "path": "/hf-inference/models/{model}",
     "unit": "requests",
+    "billed": true,
     "idempotent": false,
     "pathPatterns": {
      "model": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"
@@ -814,6 +837,7 @@ const providersJSON = `
     "method": "POST",
     "path": "/fal-ai/fal-ai/qwen-image-edit-2511/lora",
     "unit": "requests",
+    "billed": true,
     "idempotent": false,
     "description": "Explicit HF Inference Providers/fal-ai Qwen angle-view call. Returns images; provider angle words do not establish semantic view identity. No automatic retry after uncertainty.",
     "inputSchema": {
@@ -957,6 +981,7 @@ const providersJSON = `
     "method": "POST",
     "path": "/v1beta/models/{model}:generateContent",
     "unit": "tokens",
+    "billed": true,
     "idempotent": false,
     "pathPatterns": {
      "model": "^[A-Za-z0-9._-]+$"
