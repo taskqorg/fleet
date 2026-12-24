@@ -1,6 +1,5 @@
 -- Runners screen (runners.go, docs/design-system/pages/runners.md). Each query repeats two expressions: when an execution
--- ran (end, else start, else the start a gateway call carries in data, else last seen), and its priced usages (a gateway
--- call's connection cost, an agent run's tokens per model, at the run's start; is_api_conn: a login that is an API connection).
+-- ran (end, else start, else the start a gateway call carries in data, else last seen), and its cost from execution_spend.
 
 -- name: RunnerRuns :many
 -- Runs of the last 24 hours and every active run, tool calls apart; active first. ponytail: newest 500.
@@ -19,11 +18,11 @@ WITH pick AS MATERIALIZED (
 SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
  (SELECT count(*) FROM execution a WHERE e.task_id IS NOT NULL AND a.task_id=e.task_id AND a.seq<=e.seq AND NOT (a.data ? 'resumeReplacedBy'))::bigint AS attempt,
  e.ended_at,e.last_seen_at,x.wall_ms,x.cpu_ms,x.peak_memory_bytes,
- (coalesce(e.data->>'connection','')||'/'||coalesce(e.data->>'tool',''))::text AS subject,x.connection_cost,
- x.billing_basis,coalesce(x.model,e.model) AS model,e.account_id,
- CASE WHEN coalesce(x.billing_basis,'') IN ('','unavailable') AND e.account_id IS NOT NULL THEN coalesce((SELECT m.is_api_conn FROM fleet_exec_conn_meta('',e.account_id) m),false) ELSE false END AS is_api_conn,
- x.tokens_input,x.tokens_output,x.tokens_cache_read,x.tokens_cache_write,coalesce(e.started_at,coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at
-FROM pick e LEFT JOIN execution_totals x ON x.execution_id=e.id
+ coalesce(x.model,e.model) AS model,
+ x.tokens_input,x.tokens_output,x.tokens_cache_read,x.tokens_cache_write,
+ coalesce(p.payload,CASE WHEN p.cost_currency IS NOT NULL OR p.cost_unpriced>0 AND (p.kind='tool_run' OR p.has_conn_cost OR num_nonnulls(x.tokens_input,x.tokens_output,x.tokens_cache_read,x.tokens_cache_write)>0) THEN jsonb_build_array(jsonb_build_object('currency',p.cost_currency,'basis',p.cost_basis,'value',p.cost_value,'unpriced',p.cost_unpriced)) END,'[]')::jsonb AS costs,
+ coalesce(e.started_at,coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at
+FROM pick e LEFT JOIN execution_totals x ON x.execution_id=e.id LEFT JOIN execution_spend p ON p.execution_id=e.id
 LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
 ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC;
 

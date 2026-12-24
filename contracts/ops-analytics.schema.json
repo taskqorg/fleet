@@ -381,12 +381,10 @@
     },
     "SpendOverviewActivity": {
       "type": "object",
-      "required": ["agentRuns", "toolCalls", "unpricedGeminiRuns", "unpricedGeminiTokens", "days"],
+      "required": ["agentRuns", "toolCalls", "days"],
       "properties": {
         "agentRuns": {"type": "integer"},
         "toolCalls": {"type": "integer"},
-        "unpricedGeminiRuns": {"type": "integer"},
-        "unpricedGeminiTokens": {"type": ["integer", "null"]},
         "days": {"type": "array", "items": {"$ref": "#/$defs/SpendOverviewDay"}}
       },
       "additionalProperties": false

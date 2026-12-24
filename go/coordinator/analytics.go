@@ -1673,7 +1673,6 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 		GroupBy:         string(r.By),
 		IncludeDaily:    overview != nil || (r.IncludeDaily != nil && *r.IncludeDaily),
 		IncludeOverview: overview != nil,
-		TokenOnlyGemini: overview != nil,
 		IncludeOutcome:  outcome || overview != nil,
 		SkipReceipts:    skipReceipts,
 	}
@@ -1733,13 +1732,6 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 		if activity != nil {
 			activity.AgentRuns += row.AgentRuns
 			activity.ToolCalls += row.ToolCalls
-			activity.UnpricedGeminiRuns += row.UnpricedGeminiRuns
-			if row.UnpricedGeminiTokenSamples > 0 {
-				if activity.UnpricedGeminiTokens == nil {
-					activity.UnpricedGeminiTokens = ptr(int64(0))
-				}
-				*activity.UnpricedGeminiTokens += row.UnpricedGeminiTokens
-			}
 			day := dayFor(row.DayKey)
 			day.AgentRuns += row.AgentRuns
 			day.Unpriced += row.Unpriced

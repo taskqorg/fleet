@@ -48,13 +48,14 @@ WHERE (excluded.updated_at, excluded.event_seq) > (limit_reading_hour.updated_at
 
 -- name: PayloadUsageRollup :exec
 WITH sample AS (
- SELECT e.execution_id, e.updated_at, @payload::jsonb #> '{data,fleetNormalized,nativeUsage,last}' AS u
- FROM event e JOIN execution x ON x.id=e.execution_id
+ SELECT e.execution_id, e.updated_at, coalesce(t.model, x.model) AS model, @payload::jsonb #> '{data,fleetNormalized,nativeUsage,last}' AS u
+ FROM event e JOIN execution x ON x.id=e.execution_id LEFT JOIN execution_totals t ON t.execution_id=e.execution_id
  WHERE e.id = @id AND @payload::jsonb #>> '{data,fleetNormalized,lifecycle}' = 'usage.observation'
 )
-INSERT INTO usage_observation_hour (execution_id, hour, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens)
+INSERT INTO usage_observation_hour (execution_id, hour, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, long_tokens)
 SELECT sample.execution_id, date_trunc('hour', sample.updated_at, 'UTC'),
- c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens, c.reasoning_tokens
+ c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens, c.reasoning_tokens,
+ fleet_long_tokens(sample.model, true, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens)
 FROM sample CROSS JOIN LATERAL fleet_usage_counts(sample.u) AS c
 WHERE jsonb_typeof(sample.u)='object'
 ON CONFLICT (execution_id, hour) DO UPDATE SET
@@ -66,7 +67,8 @@ ON CONFLICT (execution_id, hour) DO UPDATE SET
               THEN coalesce(usage_observation_hour.cache_read_tokens,0)+coalesce(excluded.cache_read_tokens,0) END,
  cache_write_tokens=CASE WHEN usage_observation_hour.cache_write_tokens IS NOT NULL OR excluded.cache_write_tokens IS NOT NULL
               THEN coalesce(usage_observation_hour.cache_write_tokens,0)+coalesce(excluded.cache_write_tokens,0) END,
- reasoning_tokens=usage_observation_hour.reasoning_tokens+excluded.reasoning_tokens;
+ reasoning_tokens=usage_observation_hour.reasoning_tokens+excluded.reasoning_tokens,
+ long_tokens=fleet_long_sum(ARRAY[usage_observation_hour.long_tokens, excluded.long_tokens]);
 
 -- name: PayloadEventArchiveUsed :one
 SELECT EXISTS (SELECT 1 FROM event WHERE archive_store = @store_id::text AND archive_sha256 = @digest::text);

@@ -77,7 +77,7 @@ func paidPass(ctx context.Context, a *App, now time.Time) error {
 				parts = append(parts, fmt.Sprintf("Amount %s, %d times: %s", unreportedCostReason, total[1], strings.Join(missing[1], ", ")))
 			}
 			if total[0] > 0 {
-				parts = append(parts, fmt.Sprintf("No price, %d times: %s. price_add saves one; effectiveFrom may be earlier, so it covers these too", total[0], strings.Join(missing[0], ", ")))
+				parts = append(parts, fmt.Sprintf("No price, %d times: %s. price_add saves one; the first price of a unit covers earlier use too", total[0], strings.Join(missing[0], ", ")))
 			}
 			problem := Problem{Cause: paidCause + service, RefreshText: true,
 				Text: fmt.Sprintf("The cost of %d paid uses of %s in the last %d days is incomplete. %s. The next daily run without a gap closes this.",

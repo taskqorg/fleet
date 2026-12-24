@@ -254,8 +254,8 @@ export function SystemIdle(props: {
               `${month.data.bought.completedTasks} tasks, 30 days${partialTaskCost(month.data.bought.taskCost) ? ' (partial)' : ''}`].filter(Boolean).join(' · ') : undefined}
             trend={[]} trendLabel="Cost per task by day" onOpen={() => props.onOpen('/spend')} />
           <Show when={(unpriced() ?? 0) > 0}>
-            <FigureTile label="Unpriced runs" value={{ value: unpriced(), basis: 'measured' }} sub="no price entry" alert
-              trend={dailySeries(daily.data, 12, r => r.unpriced)} trendLabel="Unpriced runs by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
+            <FigureTile label="Usage without a known price" value={{ value: unpriced(), basis: 'measured' }} sub="spend is at least the amount shown"
+              trend={dailySeries(daily.data, 12, r => r.unpriced)} trendLabel="Usage without a known price by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
           </Show>
         </div>
       </DetailSection>

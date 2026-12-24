@@ -1020,11 +1020,9 @@ func (v *SpendOverview) Validate() error {
 }
 
 type SpendOverviewActivity struct {
-	AgentRuns            int64              `json:"agentRuns"`
-	Days                 []SpendOverviewDay `json:"days"`
-	ToolCalls            int64              `json:"toolCalls"`
-	UnpricedGeminiRuns   int64              `json:"unpricedGeminiRuns"`
-	UnpricedGeminiTokens *int64             `json:"unpricedGeminiTokens"`
+	AgentRuns int64              `json:"agentRuns"`
+	Days      []SpendOverviewDay `json:"days"`
+	ToolCalls int64              `json:"toolCalls"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -1,7 +1,7 @@
 -- name: ListSpendCached :many
 -- A row counts each visible execution once. Project rows use the same non-system
 -- ownership as AnalyticsProjectLineage. Use the canonical live pricing query for
--- stale entries and for legacy executions outside execution_spend's coverage.
+-- legacy executions outside execution_spend's coverage.
 WITH scoped AS MATERIALIZED (
  SELECT x.row_id, x.leaf_id
  FROM ROWS FROM(unnest(sqlc.arg(row_ids)::text[]), unnest(sqlc.arg(leaf_ids)::text[])) x(row_id, leaf_id)
@@ -14,8 +14,8 @@ WITH scoped AS MATERIALIZED (
 -- cost): the few incomplete histories once (execution_totals_incomplete), and a row's presence for a child agent.
 sources AS MATERIALIZED (
  SELECT l.row_id, l.leaf_id, s.cost_currency, s.cost_basis, s.cost_value, s.payload,
-  CASE WHEN s.stale THEN 0 ELSE coalesce(s.cost_unpriced, 0) END::bigint + CASE WHEN e.id IN (SELECT i.execution_id FROM execution_totals i WHERE i.history_incomplete > 0) THEN 1 ELSE 0 END AS unpriced,
-  (s.execution_id IS NULL OR s.stale) AS needs_live
+  coalesce(s.cost_unpriced, 0)::bigint + CASE WHEN e.id IN (SELECT i.execution_id FROM execution_totals i WHERE i.history_incomplete > 0) THEN 1 ELSE 0 END AS unpriced,
+  (s.execution_id IS NULL) AS needs_live
  FROM scoped l
  JOIN execution e ON e.id = l.leaf_id
  LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.project_id IS NOT DISTINCT FROM e.project_id

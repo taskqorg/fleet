@@ -49,7 +49,7 @@ const groupOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'b
 const rank = (pair: SpendPair | null) => pair ? Math.max(pair.billedUsd, pair.subscriptionUsd) : null;
 
 export function partialTaskCost(cost: readonly CostFigureLike[]): string | undefined {
-  return cost.some(c => c.basis === 'unavailable' || c.value == null || c.currency !== 'USD') ? 'Partial pricing' : undefined;
+  return cost.some(c => c.basis === 'unavailable' || c.value == null || c.currency !== 'USD') ? 'some usage has no known price' : undefined;
 }
 
 export function windowBounds(days: number, restart?: string): { from: string; to: string } {
@@ -411,7 +411,7 @@ export function Spend() {
                 </tr>}</For>
               </DataTable>
               <p class="small-note">Bars show share of known subscription value at list price.
-                <Show when={totalUnpriced() > 0}> {totalUnpriced().toLocaleString()} pricing gaps are excluded.</Show>
+                <Show when={totalUnpriced() > 0}> Spend is at least this: {totalUnpriced().toLocaleString()} parts of usage have no known price.</Show>
               </p>
             </Show>
           </section>

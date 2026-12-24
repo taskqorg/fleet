@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 
 	"fleet/contract"
@@ -21,18 +19,11 @@ type runnerRow struct {
 	taskCode, sessionCode                                                      *string
 	id, kind, state                                                            string
 	hostID, harness, taskID, title, sessionTitle, sessionID, parentID, problem *string
-	callerRun, model, accountID, billingBasis                                  *string
+	model                                                                      *string
 	started, ended, seen, wallMs, cpuMs, peakMemoryBytes, tokens               *float64
-	subject                                                                    string
 	attempt                                                                    *int64 // the run's place among its task's executions (work facts)
-	connectionCost                                                             []byte
-	isAPIConn                                                                  bool
-	tokensInput, tokensOutput, tokensCacheRead, tokensCacheWrite               *int64
-	at                                                                         time.Time
 	calls, failedCalls                                                         *int64
-	usages                                                                     []usage // a tool-call group, priced already per call
-	grouped                                                                    bool
-	cost                                                                       []contract.CostFigure // set: priced already (a call group)
+	cost                                                                       []contract.CostFigure
 }
 
 // runnerMs: a time as Unix milliseconds, rounded as PostgreSQL rounds (extract(epoch)*1000)::bigint.
@@ -66,77 +57,7 @@ func runnerTokens(in, out, read, write *int64) *float64 {
 	return &t
 }
 
-// runnerCostField: a field of a gateway call's connection cost as text (->>), nil when absent or JSON null.
-func runnerCostField(cost []byte, key string) *string {
-	var o map[string]json.RawMessage
-	if json.Unmarshal(cost, &o) != nil {
-		return nil
-	}
-	raw, ok := o[key]
-	if !ok || string(raw) == "null" {
-		return nil
-	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return &s
-	}
-	t := string(raw)
-	return &t
-}
-
-func runnerUnit(r *runnerRow) *string { return runnerCostField(r.connectionCost, "unit") }
-
-// runnerAmount: the cost amount, else the figure named by its unit.
-func runnerAmount(r *runnerRow) *float64 {
-	a := runnerCostField(r.connectionCost, "amount")
-	if a == nil {
-		if u := runnerUnit(r); u != nil {
-			a = runnerCostField(r.connectionCost, *u)
-		}
-	}
-	if a == nil {
-		return nil
-	}
-	v, err := strconv.ParseFloat(strings.TrimSpace(*a), 64)
-	if err != nil {
-		return nil
-	}
-	return &v
-}
-
-func isRunnerSubscription(r *runnerRow) bool {
-	switch deref(r.billingBasis) {
-	case string(contract.ResourceBasisSubscription):
-		return true
-	case "metered":
-		return false
-	}
-	return r.accountID != nil && !r.isAPIConn
-}
-
-// runnerCost: the cost of one run's usages. A run on a subscription login (account_id / subscription billing_basis) costs no metered money: its
-// figures say basis "subscription", the list-price equivalent of what it used (fleet-analytics.md bases).
-func runnerCost(prices []db.PriceEntry, subscription bool, us []usage) []contract.CostFigure {
-	out := estimateCost(prices, us)
-	if subscription {
-		note := subscriptionCostNote
-		for i := range out { // unpriced too: a subscription run adds nothing to the metered side
-			out[i].Basis = contract.ResourceBasisSubscription
-			out[i].Note = &note
-		}
-	}
-	return out
-}
-
-// runCost: the run's cost figures, priced here unless its group came priced from SQL.
-func (r *runnerRow) runCost(prices []db.PriceEntry) []contract.CostFigure {
-	if r.cost != nil {
-		return r.cost
-	}
-	return runnerCost(prices, isRunnerSubscription(r), runnerUsages(r))
-}
-
-// callGroupCost: a call group's cost figures from its sums per currency and basis (RunnerCallGroups costs): one
+// callGroupCost: the cost figures of a run or a call group from its sums per currency and basis (runners.sql costs): one
 // figure per currency and basis, and the unpriced calls as one unavailable figure.
 func callGroupCost(raw []byte) []contract.CostFigure {
 	var sums []struct {
@@ -160,7 +81,11 @@ func callGroupCost(raw []byte) []contract.CostFigure {
 			basis = contract.ResourceBasis(*z.Basis)
 		}
 		cur, val := *z.Currency, *z.Value
-		out = append(out, contract.CostFigure{Value: &val, Currency: &cur, Basis: basis, Prices: []contract.CostPriceRef{}})
+		f := contract.CostFigure{Value: &val, Currency: &cur, Basis: basis, Prices: []contract.CostPriceRef{}}
+		if basis == contract.ResourceBasisSubscription {
+			f.Note = ptr(subscriptionCostNote)
+		}
+		out = append(out, f)
 	}
 	if unpriced > 0 {
 		reason := unavailableCostReason
@@ -170,35 +95,7 @@ func callGroupCost(raw []byte) []contract.CostFigure {
 	return out
 }
 
-func runnerUsages(r *runnerRow) []usage {
-	if r.grouped {
-		return r.usages
-	}
-	if !pricedByTokens(r.kind, r.model, false) {
-		unit := runnerUnit(r)
-		if unit == nil {
-			return []usage{{r.subject, "", nil, r.at}}
-		}
-		return []usage{{r.subject, *unit, runnerAmount(r), r.at}}
-	}
-	out := []usage{}
-	for _, u := range []struct {
-		unit string
-		v    *int64
-	}{{"input_tokens", r.tokensInput}, {"output_tokens", r.tokensOutput}, {"cache_read_tokens", r.tokensCacheRead}, {"cache_write_tokens", r.tokensCacheWrite}} {
-		if u.v != nil && *u.v > 0 {
-			v := float64(*u.v)
-			out = append(out, usage{deref(r.model), u.unit, &v, r.at})
-		}
-	}
-	return out
-}
-
 func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contract.ExecutionsRunnersReply, error) {
-	prices, err := priceEntries(q)
-	if err != nil {
-		return contract.ExecutionsRunnersReply{}, err
-	}
 	// Active runs first, so a long run is never cut off by newer ended ones. ponytail: newest 500; page by host when busier.
 	// Tool calls (gateway calls, thousands a day) are not rows of their own: they are summed per caller below.
 	rs, err := q.db().RunnerRuns(q.ctx())
@@ -214,8 +111,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		runs = append(runs, runnerRow{attempt: attempt, id: r.ID, kind: r.Kind, state: r.State, hostID: r.HostID, harness: r.Harness, taskID: r.TaskID, taskCode: r.TaskCode, sessionCode: r.SessionCode, title: optStr(r.Title), sessionTitle: nonEmpty(r.SessionTitle),
 			sessionID: r.SessionID, parentID: r.ParentExecutionID, problem: r.Problem, started: runnerMs(r.At), ended: runnerMs(r.EndedAt), seen: runnerMs(r.LastSeenAt),
 			wallMs: runnerF(r.WallMs), cpuMs: runnerF(r.CpuMs), peakMemoryBytes: runnerF(r.PeakMemoryBytes), tokens: runnerTokens(r.TokensInput, r.TokensOutput, r.TokensCacheRead, r.TokensCacheWrite),
-			subject: r.Subject, connectionCost: r.ConnectionCost, billingBasis: r.BillingBasis, model: r.Model, accountID: r.AccountID, isAPIConn: r.IsApiConn,
-			tokensInput: r.TokensInput, tokensOutput: r.TokensOutput, tokensCacheRead: r.TokensCacheRead, tokensCacheWrite: r.TokensCacheWrite, at: runnerTime(r.At)})
+			model: r.Model, cost: callGroupCost(r.Costs)})
 	}
 	// Tool calls (gateway calls, tens of thousands a day) are summed per host and caller in SQL, priced from
 	// execution_spend (queries/runners.sql RunnerCallGroups).
@@ -238,7 +134,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		}
 		r := runnerRow{id: "calls:" + g.Host + "/" + g.Caller, kind: "tool_run", state: state, hostID: optStr(g.Host), sessionID: optStr(g.SessionID),
 			taskID: optStr(g.TaskID), taskCode: g.TaskCode, sessionCode: g.SessionCode, title: optStr(g.Title), parentID: optStr(g.ParentExecutionID), problem: optStr(g.Problem),
-			calls: &calls, failedCalls: &failed, grouped: true, usages: []usage{}, cost: callGroupCost(g.Costs)}
+			calls: &calls, failedCalls: &failed, cost: callGroupCost(g.Costs)}
 		if g.StartedAt.Valid {
 			r.started = runnerMs(&g.StartedAt.Time)
 		}
@@ -257,7 +153,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		out.Runs = append(out.Runs, contract.RunnerRun{Id: r.id, Kind: r.kind, State: contract.ExecutionState(r.state), HostId: r.hostID, Harness: r.harness, Model: r.model,
 			TaskId: r.taskID, TaskCode: r.taskCode, SessionCode: r.sessionCode, TaskTitle: r.title, SessionTitle: r.sessionTitle, SessionId: r.sessionID, Problem: r.problem, StartedAt: r.started, EndedAt: r.ended, LastSeenAt: r.seen,
 			WallMs: r.wallMs, CpuMs: r.cpuMs, PeakMemoryBytes: r.peakMemoryBytes, Tokens: r.tokens, Calls: r.calls, FailedCalls: r.failedCalls,
-			ParentExecutionId: r.parentID, Attempt: r.attempt, Cost: r.runCost(prices)})
+			ParentExecutionId: r.parentID, Attempt: r.attempt, Cost: r.cost})
 	}
 	now := time.Now().UTC()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)

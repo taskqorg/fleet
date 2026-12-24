@@ -33,18 +33,24 @@ var errResourceClearing = fmt.Errorf("resource build clearing: %w", errKitSkip)
 
 // resourceSnapshot: one source snapshot as ResourceClaimSnapshot reads it (queries/resources.sql).
 type resourceSnapshot struct {
-	Leaf           json.RawMessage `json:"leaf"`
-	Fingerprint    json.RawMessage `json:"fingerprint"`
-	ValuationInput bool            `json:"valuationInput"`
-	Mismatch       bool            `json:"mismatch"`
-	Scopes         []string        `json:"scopes"`
-	Old            *struct {
+	Leaf        json.RawMessage `json:"leaf"`
+	Fingerprint json.RawMessage `json:"fingerprint"`
+	Mismatch    bool            `json:"mismatch"`
+	Scopes      []string        `json:"scopes"`
+	Old         *struct {
 		Facts     contract.ResourceContributionV1 `json:"facts"`
 		SourceSHA string                          `json:"source_sha"`
 		MethodSHA string                          `json:"method_sha"`
 	} `json:"old"`
-	Valuation  *contract.ResourceMethodV1           `json:"valuation"`
-	Candidates []contract.ResourceMethodComponentV1 `json:"candidates"`
+	Items []resourceCostItem `json:"items"`
+}
+
+// resourceCostItem: one row of fleet_spend_items: a priced part of the leaf's usage, or one without a known price.
+type resourceCostItem struct {
+	contract.ResourceMethodComponentV1
+	Basis    contract.ResourceBasis `json:"basis"`
+	Amount   *string                `json:"amount"`
+	Unpriced int64                  `json:"unpriced"`
 }
 
 func resourceSHA(v any) string {
@@ -101,7 +107,6 @@ type resourceLeaf struct {
 	DirectCurrency      *string            `json:"direct_currency"`
 	DirectAmount        *json.Number       `json:"direct_amount"`
 	ConnSubject         string             `json:"conn_subject"`
-	FreeCall            bool               `json:"free_call"`
 	ConnUnit            *string            `json:"conn_unit"`
 	ConnAmount          *json.Number       `json:"conn_amount"`
 }
@@ -334,21 +339,17 @@ func resourceContribution(id string, s resourceSnapshot) (contract.ResourceContr
 		}
 		c.Metrics[k] = contract.ResourceMetricV1{Value: &n, Basis: contract.ResourceBasisMeasured, Expected: true}
 	}
-	method := contract.ResourceMethodV1{SchemaVersion: 1, Model: l.Model, Connection: l.Connection, Provider: l.Provider, Components: s.Candidates}
-	if method.Components == nil {
-		method.Components = []contract.ResourceMethodComponentV1{}
+	method := contract.ResourceMethodV1{SchemaVersion: 1, Model: l.Model, Connection: l.Connection, Provider: l.Provider, Components: []contract.ResourceMethodComponentV1{}}
+	for _, i := range s.Items {
+		method.Components = append(method.Components, i.ResourceMethodComponentV1)
 	}
-	if s.Valuation != nil {
-		method = *s.Valuation
-	}
-	if err := resourceValueCosts(&c, l, method); err != nil {
+	if err := resourceValueCosts(&c, s.Items); err != nil {
 		return c, method, err
 	}
 	return c, method, nil
 }
 
-func resourceValueCosts(c *contract.ResourceContributionV1, l *resourceLeaf, m contract.ResourceMethodV1) error {
-	sub := l.IsSub
+func resourceValueCosts(c *contract.ResourceContributionV1, items []resourceCostItem) error {
 	add := func(currency *string, basis contract.ResourceBasis, amount *string, ref *contract.ResourcePriceRefV1, unpriced int64) error {
 		if amount == nil {
 			basis = contract.ResourceBasisUnavailable
@@ -385,60 +386,13 @@ func resourceValueCosts(c *contract.ResourceContributionV1, l *resourceLeaf, m c
 		}
 		return nil
 	}
-	price := func(subject, unit string, amount *string) error {
-		for _, p := range m.Components {
-			if p.Subject == subject && p.Unit == unit && p.Rate != nil && p.PriceId != nil && p.Currency != nil && p.ObservedAt != nil && amount != nil {
-				a, e := decimalArithmetic(*p.Rate, *amount, true)
-				if e != nil {
-					return e
-				}
-				b := contract.ResourceBasisEstimated
-				if sub {
-					b = contract.ResourceBasisSubscription
-				}
-				return add(p.Currency, b, &a, &contract.ResourcePriceRefV1{PriceId: *p.PriceId, ObservedAt: *p.ObservedAt}, 0)
-			}
+	for _, i := range items {
+		var ref *contract.ResourcePriceRefV1
+		if i.PriceId != nil && i.ObservedAt != nil {
+			ref = &contract.ResourcePriceRefV1{PriceId: *i.PriceId, ObservedAt: *i.ObservedAt}
 		}
-		return add(nil, contract.ResourceBasisUnavailable, nil, nil, 1)
-	}
-	if !pricedByTokens(c.Kind, l.Model, l.ConnectionCost != nil) {
-		if currency := l.DirectCurrency; currency != nil {
-			b := contract.ResourceBasisMeasured
-			if sub {
-				b = contract.ResourceBasisSubscription
-			}
-			if err := add(currency, b, resourceDecimal(l.DirectAmount), nil, 0); err != nil {
-				return err
-			}
-		} else if !l.FreeCall {
-			if err := price(l.ConnSubject, deref(l.ConnUnit), resourceDecimal(l.ConnAmount)); err != nil {
-				return err
-			}
-		}
-	} else {
-		observed := false
-		for _, p := range []struct {
-			value *json.Number
-			unit  string
-		}{{l.TokensInput, "input_tokens"}, {l.TokensOutput, "output_tokens"}, {l.TokensCacheRead, "cache_read_tokens"}, {l.TokensCacheWrite, "cache_write_tokens"}} {
-			n := resourceDecimal(p.value)
-			if n != nil {
-				observed = true
-				r, ok := new(big.Rat).SetString(*n)
-				if !ok {
-					return errors.New("invalid token decimal")
-				}
-				if r.Sign() > 0 {
-					if err := price(deref(l.Model), p.unit, n); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if !observed && (c.Kind == "agent_run" || c.Kind == "child_agent") {
-			if err := add(nil, contract.ResourceBasisUnavailable, nil, nil, 1); err != nil {
-				return err
-			}
+		if err := add(i.Currency, i.Basis, i.Amount, ref, i.Unpriced); err != nil {
+			return err
 		}
 	}
 	for i := range c.Costs {
@@ -579,11 +533,6 @@ func resourceApplyReplacement(q *Request, w *resourceReplacement, deltas map[str
 			}
 		}
 		if sourceExists {
-			if c.Included && s.ValuationInput {
-				if e = q.db().ResourceFreezeValuation(q.ctx(), db.ResourceFreezeValuationParams{ExecutionID: id, MethodSha: msha, Method: jsonBytes(m)}); e != nil {
-					return nil, e
-				}
-			}
 			if e = q.db().ResourceContributionPut(q.ctx(), db.ResourceContributionPutParams{ExecutionID: id, ProjectID: c.ProjectId, SourceSha: sha, Included: c.Included, Facts: jsonBytes(c), Method: jsonBytes(m), MethodSha: msha}); e != nil {
 				return nil, e
 			}

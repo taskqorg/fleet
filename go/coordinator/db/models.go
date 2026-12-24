@@ -1245,6 +1245,7 @@ type ExecutionSpend struct {
 	TombstonedAt  *time.Time
 	BotID         *string
 	ReviewTaskID  *string
+	PricedAt      *time.Time
 }
 
 type ExecutionTotal struct {
@@ -1287,6 +1288,7 @@ type ExecutionTotal struct {
 	ApiMsBasis            string
 	MemoryNearPeakMs      *int64
 	MemorySampleAt        *time.Time
+	TokensLong            []byte
 }
 
 type Experiment struct {
@@ -2747,6 +2749,7 @@ type UsageObservationHour struct {
 	CacheReadTokens  *int64
 	CacheWriteTokens *int64
 	ReasoningTokens  *int64
+	LongTokens       []byte
 }
 
 type WakeOutbox struct {

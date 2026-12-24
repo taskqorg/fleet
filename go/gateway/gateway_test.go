@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,11 +20,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 const testToken = "invented-run-token"
 
 func fp(k string) string { return sha(k)[:12] }
+
+// The usage of a real interaction of 24 December 2026, and the catalogue's fields for it.
+const interactionUsage = `{"total_tokens":9,"total_input_tokens":8,"input_tokens_by_modality":[{"modality":"text","tokens":8}],"total_cached_tokens":0,"total_output_tokens":1,"total_tool_use_tokens":0,"total_thought_tokens":0}`
+
+var interactionFields = contract.GatewayUsageFields{Input: "usage.total_input_tokens", Output: "usage.total_output_tokens", CacheRead: ptr("usage.total_cached_tokens"), Reasoning: ptr("usage.total_thought_tokens"),
+	InputExtra: ptr("usage.total_tool_use_tokens"), Model: "model", Agent: ptr("agent"), InputKinds: ptr("usage.input_tokens_by_modality"), OutputKinds: ptr("usage.output_tokens_by_modality"),
+	CacheReadKinds: ptr("usage.cached_tokens_by_modality"), InputHasCacheRead: ptr(true)}
 
 type seenCall struct{ key, body string }
 
@@ -60,6 +70,8 @@ func newProvider(t *testing.T, script func(key string) int) *fakeProvider {
 		w.WriteHeader(status)
 		if strings.HasPrefix(r.URL.Path, "/usage") {
 			io.WriteString(w, `{"key":{"usage":40},"resets_at":7}`)
+		} else if strings.HasPrefix(r.URL.Path, "/tasks/") {
+			io.WriteString(w, `{"id":"invented-job","object":"interaction","status":"completed","model":"gemini-3.5-flash-lite","usage":`+interactionUsage+`}`)
 		} else {
 			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2.5},"id":"invented-job","object":"interaction","status":"requires_action","steps":[{"type":"function_call","name":"invented"}]}`)
 		}
@@ -88,7 +100,7 @@ func testSnapshot(url string, keys []keyState, tokens []string, intake string) m
 		"providers": map[string]any{"tavily": map[string]any{"baseUrl": url, "usage": map[string]any{"path": "/usage", "field": "key.usage", "cycle": "resets_at"}, "tools": map[string]any{
 			"web_search": map[string]any{"method": "POST", "path": "/search", "unit": "credits", "idempotent": true, "inject": map[string]any{"include_usage": true}, "headers": map[string]any{"X-Opt-In": "true"}},
 			"submit":     map[string]any{"method": "POST", "path": "/submit", "unit": "credits", "usageWhen": map[string]any{"field": "status", "equals": "completed"}, "job": map[string]any{"id": "id", "read": "status", "keepHours": 1}, "idempotent": false},
-			"status":     map[string]any{"method": "GET", "path": "/tasks/{jobId}", "unit": "credits", "usageOnce": "jobId", "usageWhen": map[string]any{"field": "status", "equals": "completed", "or": []string{"requires_action"}}, "idempotent": true}}}},
+			"status":     map[string]any{"method": "GET", "path": "/tasks/{jobId}", "unit": "credits", "usageOnce": "jobId", "usageFields": interactionFields, "usageWhen": map[string]any{"field": "status", "equals": "completed", "or": []string{"requires_action"}}, "idempotent": true}}}},
 		"connections": map[string]any{"tavily": map[string]any{"provider": "tavily", "tools": []string{"web_search", "submit", "status"}, "intake": intake, "keys": ks, "blocked": blocked}},
 		"tokens":      ts, "usageTokenSha256": sha("usage-token")}
 }
@@ -315,7 +327,28 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	lines, _ = gw.spool()
 	submit, read := lines[len(lines)-2], lines[len(lines)-1]
 	expect(t, []any{submit["usageKey"], submit["usage"], read["usageKey"], field(read, "usage", "amount")},
-		[]any{"tavily:invented-job", nil, "tavily:invented-job", 2.5}, "a job")
+		[]any{"tavily:invented-job", nil, "tavily:invented-job", 9}, "a job")
+	expect(t, []any{submit["model"], read["model"], read["tokens"]}, []any{nil, "gemini-3.5-flash-lite",
+		map[string]any{"input": 8, "output": 1, "cacheRead": 0, "reasoning": 0, "kinds": map[string]any{"text_input_tokens": 8}}}, "the model and the tokens of a job's end")
+	// A kind has its own rate: thinking is text, a list that does not fit its total is left out. An agent stands in for a model
+	// that the reply does not name, and so does the request's model where the catalogue says so.
+	images := contract.GatewayUsageFields{Input: "usage.input_tokens", Output: "usage.output_tokens", Model: "model", ModelInRequest: ptr(true), InputKinds: ptr("usage.input_tokens_details")}
+	for _, c := range []struct {
+		fields       contract.GatewayUsageFields
+		reply, model string
+		output       int64
+		kinds        map[string]int64
+	}{
+		{interactionFields, `{"model":"m","usage":{"total_input_tokens":10,"total_cached_tokens":4,"input_tokens_by_modality":[{"modality":"text","tokens":10}],"total_output_tokens":70,"total_thought_tokens":5,"output_tokens_by_modality":[{"modality":"video","tokens":60},{"modality":"text","tokens":10}]}}`,
+			"m", 75, map[string]int64{"text_input_tokens": 6, "text_cache_read_tokens": 4, "video_output_tokens": 60, "text_output_tokens": 15}},
+		{interactionFields, `{"agent":"deep-research","usage":{"total_input_tokens":1,"total_output_tokens":2,"output_tokens_by_modality":[{"modality":"text","tokens":3}]}}`, "deep-research", 2, nil},
+		{images, `{"usage":{"input_tokens":5,"output_tokens":9,"input_tokens_details":{"text_tokens":2,"image_tokens":3}}}`, "asked", 9, map[string]int64{"text_input_tokens": 2, "image_input_tokens": 3}},
+	} {
+		tokens, model, ok := tokensAt([]byte(c.reply), []byte(`{"model":"asked"}`), &c.fields)
+		if !ok || model != c.model || tokens.Output != c.output || !maps.Equal(tokens.Kinds, c.kinds) {
+			t.Errorf("%s: %q, %+v", c.reply, model, tokens)
+		}
+	}
 	paused := testSnapshot(gw.url, keys, tokens, "paused")
 	field(paused, "connections", "tavily").(map[string]any)["tools"] = []string{"web_search"}
 	gw.write(paused)

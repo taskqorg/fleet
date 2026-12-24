@@ -62,7 +62,7 @@ func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendRepl
 }
 
 // cachedCosts fills each row id of costs with its leaves' total cost (p: the row and leaf pairs), from the cached
-// valuations, pricing live only the leaves without a current one. It carries no price references.
+// valuations, pricing live only the leaves without one. It carries no price references.
 func cachedCosts(q *Request, p db.ListSpendCachedParams, costs map[string][]contract.CostFigure) error {
 	rows, err := q.db().ListSpendCached(q.ctx(), p)
 	if err != nil {

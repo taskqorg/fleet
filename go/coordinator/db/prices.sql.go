@@ -8,8 +8,6 @@ package db
 import (
 	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const priceConnectionProvider = `-- name: PriceConnectionProvider :one
@@ -113,36 +111,30 @@ func (q *Queries) PriceInsert(ctx context.Context, arg PriceInsertParams) (Price
 }
 
 const priceModels = `-- name: PriceModels :many
-SELECT m.model::text AS model, bool_or(m.unit IS NULL)::bool AS ran,
- (count(*) FILTER (WHERE m.unit IN ('input_tokens','output_tokens')) = 2)::bool AS priced FROM (
- SELECT DISTINCT model, NULL::text AS unit FROM execution_spend WHERE started_at >= $1::timestamptz AND model <> ''
-  AND NOT has_direct_cost AND (kind = 'tool_run' OR NOT has_conn_cost) -- as execution_spend_on_price: others need no token price
- UNION ALL
- SELECT DISTINCT subject, unit FROM price_entry
-) m WHERE m.model NOT LIKE '%-latest' GROUP BY m.model ORDER BY m.model
+SELECT m.model::text AS model FROM (
+ SELECT s.model FROM execution_spend s
+ WHERE s.started_at >= $1::pg_catalog.timestamptz AND s.model <> ''
+  AND NOT s.has_direct_cost AND (s.kind = 'tool_run' OR NOT s.has_conn_cost) -- as execution_spend_on_price: others need no token price
+ UNION
+ SELECT p.subject FROM price_entry p WHERE p.unit LIKE '%\_tokens' AND p.subject NOT LIKE '%/%'
+) m WHERE m.model NOT LIKE '%-latest' ORDER BY 1
 `
 
-type PriceModelsRow struct {
-	Model  string
-	Ran    bool
-	Priced bool
-}
-
-// Every model with a saved price or a run since then: whether it ran, and whether input and output have a price. An alias
-// ("-latest") is no price subject (priceAdd).
-func (q *Queries) PriceModels(ctx context.Context, since pgtype.Timestamptz) ([]PriceModelsRow, error) {
+// Every model with a saved token price, or priced by tokens and run since then. An alias ("-latest") is no price subject
+// (priceAdd).
+func (q *Queries) PriceModels(ctx context.Context, since time.Time) ([]string, error) {
 	rows, err := q.db.Query(ctx, priceModels, since)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []PriceModelsRow
+	var items []string
 	for rows.Next() {
-		var i PriceModelsRow
-		if err := rows.Scan(&i.Model, &i.Ran, &i.Priced); err != nil {
+		var model string
+		if err := rows.Scan(&model); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, model)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -180,6 +172,77 @@ func (q *Queries) PricesList(ctx context.Context, subject string) ([]PriceEntry,
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const spendReprice = `-- name: SpendReprice :exec
+SELECT fleet_refresh_execution_spend_ids($1::text[])
+`
+
+func (q *Queries) SpendReprice(ctx context.Context, executionIds []string) error {
+	_, err := q.db.Exec(ctx, spendReprice, executionIds)
+	return err
+}
+
+const spendRepriceDue = `-- name: SpendRepriceDue :many
+SELECT s.execution_id FROM execution_spend s
+WHERE (s.stale OR s.priced_at IS NULL AND (s.model IS NOT NULL OR s.has_conn_cost)) AND s.execution_id <> ALL($1::text[])
+ORDER BY s.started_at DESC LIMIT $2::int FOR UPDATE SKIP LOCKED
+`
+
+type SpendRepriceDueParams struct {
+	Skip  []string
+	Batch int32
+}
+
+// The newest rows waiting for repricing (execution_spend_reprice). A row that a run is writing now is priced by that write.
+func (q *Queries) SpendRepriceDue(ctx context.Context, arg SpendRepriceDueParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, spendRepriceDue, arg.Skip, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var execution_id string
+		if err := rows.Scan(&execution_id); err != nil {
+			return nil, err
+		}
+		items = append(items, execution_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const spendRepriceTokens = `-- name: SpendRepriceTokens :many
+SELECT s.execution_id FROM execution_spend s JOIN execution_totals t ON t.execution_id = s.execution_id JOIN execution e ON e.id = s.execution_id
+WHERE (s.stale OR s.priced_at IS NULL AND (s.model IS NOT NULL OR s.has_conn_cost)) AND s.started_at > now() - interval '7 days'
+ AND s.kind <> 'tool_run' AND e.ended_at IS NOT NULL AND t.tokens_long IS NULL AND fleet_long_context(s.model) IS NOT NULL
+ AND EXISTS (SELECT 1 FROM event v WHERE v.execution_id = s.execution_id AND NOT v.delta AND v.type = 'usage.observation' AND v.archive_sha256 IS NULL)
+ORDER BY s.started_at DESC
+`
+
+// Ended runs waiting for repricing whose retained requests can still tell which were above the long-context limit
+// (usage events are kept in full for 72 hours).
+func (q *Queries) SpendRepriceTokens(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, spendRepriceTokens)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var execution_id string
+		if err := rows.Scan(&execution_id); err != nil {
+			return nil, err
+		}
+		items = append(items, execution_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

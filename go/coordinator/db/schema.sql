@@ -806,7 +806,8 @@ CREATE TABLE execution_spend (
   "payload" jsonb,
   "tombstoned_at" timestamp with time zone,
   "bot_id" text,
-  "review_task_id" text
+  "review_task_id" text,
+  "priced_at" timestamp with time zone
 );
 CREATE TABLE execution_totals (
   "execution_id" text NOT NULL,
@@ -847,7 +848,8 @@ CREATE TABLE execution_totals (
   "api_ms" bigint,
   "api_ms_basis" text NOT NULL,
   "memory_near_peak_ms" bigint,
-  "memory_sample_at" timestamp with time zone
+  "memory_sample_at" timestamp with time zone,
+  "tokens_long" jsonb
 );
 CREATE TABLE experiment (
   "id" text NOT NULL,
@@ -2195,7 +2197,8 @@ CREATE TABLE usage_observation_hour (
   "output_tokens" bigint,
   "cache_read_tokens" bigint,
   "cache_write_tokens" bigint,
-  "reasoning_tokens" bigint
+  "reasoning_tokens" bigint,
+  "long_tokens" jsonb
 );
 CREATE TABLE wake_outbox (
   "wake_id" uuid NOT NULL,
@@ -2333,10 +2336,15 @@ CREATE FUNCTION fleet_exec_conn_meta(conn_name text, aid text) RETURNS TABLE(pro
 CREATE FUNCTION fleet_execution_watch_signal(state execution_state, observation observation, problem text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_free_call(kind text, data jsonb, cost jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_issue_code(p_type text, p_project text, p_entity text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_long_context(p_model text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_long_sum(parts jsonb[]) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_long_tokens(p_model text, p_request boolean, tin bigint, tout bigint, cache_read bigint, cache_write bigint) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_model_undated(p_model text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_native_launch_work(event_type text, payload jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_own_projectless_execution(eid text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_own_projectless_session(sid text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_payload_restore(body jsonb, refs jsonb, scope_id text) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_price(p_subject text, p_unit text, p_at timestamp with time zone) RETURNS SETOF price_entry LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_project_app_id_taken(app text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_project_code(p_project text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_project_code_set(p_project text, p_code text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
@@ -2346,6 +2354,7 @@ CREATE FUNCTION fleet_session_hidden_lineage_count(sid text) RETURNS bigint LANG
 CREATE FUNCTION fleet_session_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_session_summary_recount(sid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_show_deleted() RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_spend_items(p_kind text, by_tokens boolean, free_call boolean, is_sub boolean, direct_currency text, direct_amount numeric, conn_subject text, conn_unit text, conn_amount numeric, has_conn_cost boolean, p_model text, p_at timestamp with time zone, tin bigint, tout bigint, cache_read bigint, cache_write bigint, tokens_long jsonb) RETURNS TABLE(subject text, unit text, rate numeric, currency text, cost_basis text, amount numeric, price_id text, obs_ms bigint, unpriced bigint) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_derived(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_hidden_lineage_count(tid text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;

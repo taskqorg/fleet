@@ -188,6 +188,7 @@ leaf AS MATERIALIZED (
   coalesce(t.tokens_cache_read_basis, 'unavailable') AS tokens_cache_read_basis,
   t.tokens_cache_write,
   coalesce(t.tokens_cache_write_basis, 'unavailable') AS tokens_cache_write_basis,
+  t.tokens_long,
   t.wall_ms,
   coalesce(t.wall_ms_basis, 'unavailable') AS wall_ms_basis,
   t.active_ms,
@@ -201,6 +202,7 @@ leaf AS MATERIALIZED (
   coalesce(t.tool_calls_basis, 'unavailable') AS tool_calls_basis,
   t.connection_cost,
   coalesce(t.connection_cost_basis, 'unavailable') AS connection_cost_basis,
+  (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
   fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
@@ -260,21 +262,12 @@ SELECT (SELECT coalesce(array_agg(work_id::text ORDER BY work_id),'{}'::text[]) 
   to_jsonb(t)-ARRAY['computed_at','rate_limit_last','rate_limit_last_basis'],l.provider,l.is_sub)
   FROM execution e JOIN leaf l ON l.id=e.id LEFT JOIN execution_totals t ON t.execution_id=e.id),
  'scopes',(SELECT coalesce(jsonb_agg(p ORDER BY p COLLATE "C"),'[]') FROM (SELECT project_id p FROM execution WHERE id=$1::text UNION SELECT project_id FROM execution_totals WHERE execution_id=$1::text UNION SELECT project_id FROM resource_contribution WHERE execution_id=$1::text UNION SELECT ws.project_id FROM resource_work_scope ws JOIN resource_work w USING(work_id) WHERE w.execution_id=$1::text) scopes WHERE p IS NOT NULL),
- 'valuationInput',EXISTS(SELECT 1 FROM leaf l WHERE l.leaf_at IS NOT NULL AND (
-  (nullif(l.model,'') IS NOT NULL AND l.model NOT LIKE '%-latest' AND coalesce(l.tokens_input,l.tokens_output,l.tokens_cache_read,l.tokens_cache_write) IS NOT NULL)
-  OR l.direct_amount IS NOT NULL OR (l.conn_amount IS NOT NULL AND nullif(l.conn_unit,'') IS NOT NULL))),
  'mismatch',EXISTS(SELECT 1 FROM execution e JOIN execution_totals t ON t.execution_id=e.id WHERE e.id=$1::text AND e.project_id IS DISTINCT FROM t.project_id),
  'old',(SELECT to_jsonb(c) FROM resource_contribution c WHERE c.execution_id=$1::text),
- 'valuation',(SELECT method FROM resource_valuation WHERE execution_id=$1::text),
- 'candidates',coalesce((SELECT jsonb_agg(jsonb_build_object('subject',u.subject,'unit',u.unit,
-  'priceId',p.id,'rate',p.price::text,'currency',p.currency,'observedAt',(extract(epoch FROM p.observed_at)*1000)::bigint)
-  ORDER BY u.subject COLLATE "C",u.unit COLLATE "C") FROM leaf l
-  CROSS JOIN LATERAL (VALUES(coalesce(l.model,''),'input_tokens'),(coalesce(l.model,''),'output_tokens'),
-   (coalesce(l.model,''),'cache_read_tokens'),(coalesce(l.model,''),'cache_write_tokens'),(l.conn_subject,coalesce(l.conn_unit,''))) u(subject,unit)
-  LEFT JOIN LATERAL (SELECT id,price,currency,observed_at FROM price_entry p
-   WHERE p.subject=u.subject AND p.unit=u.unit AND p.effective_from<=l.leaf_at
-    AND NOT EXISTS(SELECT 1 FROM resource_valuation WHERE execution_id=$1::text)
-   ORDER BY p.effective_from DESC,p.seq DESC LIMIT 1) p ON true),'[]'))) ELSE NULL END::jsonb AS snapshot
+ 'items',coalesce((SELECT jsonb_agg(jsonb_build_object('subject',i.subject,'unit',i.unit,'priceId',i.price_id,'rate',trim_scale(i.rate)::text,
+  'currency',i.currency,'observedAt',i.obs_ms,'basis',i.cost_basis,'amount',trim_scale(i.amount)::text,'unpriced',i.unpriced) ORDER BY i.subject COLLATE "C",i.unit COLLATE "C")
+  FROM leaf l CROSS JOIN LATERAL fleet_spend_items(l.kind,l.by_tokens, l.free_call,l.is_sub,l.direct_currency,l.direct_amount,l.conn_subject,l.conn_unit,l.conn_amount,
+   l.connection_cost IS NOT NULL,l.model,l.leaf_at,l.tokens_input,l.tokens_output,l.tokens_cache_read,l.tokens_cache_write,l.tokens_long) i),'[]'))) ELSE NULL END::jsonb AS snapshot
 `
 
 type ResourceClaimSnapshotParams struct {
@@ -292,7 +285,7 @@ type ResourceClaimSnapshotRow struct {
 // are in resource_states.sql.
 // Materialization claims only work rows due at $2 (the kit's clock) before evaluating the source in this same
 // statement snapshot; later work is neither observed as claimed nor deleted. The source part holds the source,
-// classification, old contribution and retained valuation in ONE statement snapshot (the leaf is the analytics leaf
+// classification, old contribution and cost items in ONE statement snapshot (the leaf is the analytics leaf
 // projection with exact numerics, its connection metadata joined directly so that classification shares the snapshot;
 // the SECURITY DEFINER helper fleet_exec_conn_meta can take fresh ones). Only work rows are claimed; no source row is
 // locked by replacement.
@@ -367,21 +360,6 @@ func (q *Queries) ResourceExecutionLock(ctx context.Context, id string) (*string
 	var project_id *string
 	err := row.Scan(&project_id)
 	return project_id, err
-}
-
-const resourceFreezeValuation = `-- name: ResourceFreezeValuation :exec
-INSERT INTO resource_valuation(execution_id,method_sha,method) VALUES($1,$2,$3) ON CONFLICT DO NOTHING
-`
-
-type ResourceFreezeValuationParams struct {
-	ExecutionID string
-	MethodSha   string
-	Method      []byte
-}
-
-func (q *Queries) ResourceFreezeValuation(ctx context.Context, arg ResourceFreezeValuationParams) error {
-	_, err := q.db.Exec(ctx, resourceFreezeValuation, arg.ExecutionID, arg.MethodSha, arg.Method)
-	return err
 }
 
 const resourceLockSummary = `-- name: ResourceLockSummary :one
