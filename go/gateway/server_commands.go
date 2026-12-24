@@ -34,6 +34,9 @@ type serverCommandArgs struct {
 	Release string `json:"release,omitempty"`
 }
 
+// serverServiceLimit: the most services fleet-commands.py takes in one call.
+const serverServiceLimit = 100
+
 // unconfirmed: a change may have happened. It is never sent again.
 const unconfirmed = "server-change-unconfirmed"
 
@@ -66,6 +69,13 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	services := reads
 	if changes {
 		services = writes
+	}
+	omitted := ""
+	if in.Service != "" && !host {
+		services = []string{in.Service}
+	} else if len(services) > serverServiceLimit {
+		omitted = "only the first 100 services are listed; name one of these to read it: " + strings.Join(services[serverServiceLimit:], ", ")
+		services = services[:serverServiceLimit]
 	}
 	switch {
 	case changes && len(writes) == 0:
@@ -148,6 +158,9 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	if changes {
 		detail += "; state: " + reply.State
 	}
+	if omitted != "" {
+		body = serverReplyWith(body, "omitted", omitted)
+	}
 	return &answer{status: 200, body: serverReply(body, q.id), outcome: "ok", detail: detail}
 }
 
@@ -172,7 +185,7 @@ func (g *gateway) serverServices(q *request) (reads, writes, grants []string) {
 	if snap := g.snapshot.Load(); snap != nil && q.run != nil && own.Project != nil {
 		for _, name := range q.run.Connections {
 			c, ok := snap.Connections[name]
-			if ok && name != q.connection && c.Provider == q.c.Provider && c.Access != nil && c.Intake == "all" && blockedScope(c, q.run) == "" &&
+			if ok && name != q.connection && c.Provider == q.c.Provider && c.Access != nil && !accessEnded(c.Access) && c.Intake == "all" && blockedScope(c, q.run) == "" &&
 				deref(c.Access.Project) == *own.Project && deref(c.Access.Server) == deref(own.Server) {
 				add(c.Access)
 			}
@@ -185,17 +198,19 @@ func (g *gateway) serverServices(q *request) (reads, writes, grants []string) {
 }
 
 // serverReply puts the call's id, under which it is recorded, first into a JSON object.
-func serverReply(body []byte, call string) []byte {
+func serverReply(body []byte, call string) []byte { return serverReplyWith(body, "call", call) }
+
+func serverReplyWith(body []byte, key, value string) []byte {
 	rest, ok := bytes.CutPrefix(bytes.TrimSpace(body), []byte("{"))
 	if !ok {
 		return body
 	}
-	id, _ := json.Marshal(call)
+	text, _ := json.Marshal(value)
 	comma := ","
 	if bytes.HasPrefix(bytes.TrimSpace(rest), []byte("}")) {
 		comma = ""
 	}
-	return slices.Concat([]byte(`{"call":`), id, []byte(comma), rest)
+	return slices.Concat([]byte(`{"`+key+`":`), text, []byte(comma), rest)
 }
 
 // serverSession opens a session, giving up after 10 seconds: a login to a server that vanished answers nothing.

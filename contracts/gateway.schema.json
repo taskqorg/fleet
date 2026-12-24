@@ -82,6 +82,7 @@
       "tables": {"type": "array", "items": {"type": "string"}},
       "paths": {"type": "array", "items": {"type": "string"}},
       "server": {"$comment": "server: the access server's id, for the record of each call.", "type": "string"},
+      "expiresAt": {"$comment": "When the grant ends, Unix ms; the gateway refuses calls from then on. Absent: no end.", "type": "integer"},
       "project": {"$comment": "server: the grant's project. The caller's grants of one project and server work together.", "type": "string"},
       "services": {"$comment": "server: the services the grant covers; [\"*\"] is the whole host.", "type": "array", "items": {"type": "string"}},
       "actorSettings": {"$comment": "postgres write: settings set to the caller's Fleet person in each sql_execute transaction.", "type": "array", "items": {"type": "string"}},

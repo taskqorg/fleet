@@ -228,7 +228,7 @@ func accessGatewayAccess(q *Request, g *accessGrant) (*contract.GatewayAccess, e
 		return nil, err
 	}
 	a := &contract.GatewayAccess{Grant: g.ID, Level: contract.GatewayAccessLevel(g.Level), User: accessOSUser(g.ProjectID),
-		Key: accessKeyName(g.ProjectID, g.ServerID) + "/id_ed25519", Hops: []contract.GatewayHop{}, Paths: g.Scope.Paths}
+		Key: accessKeyName(g.ProjectID, g.ServerID) + "/id_ed25519", Hops: []contract.GatewayHop{}, Paths: g.Scope.Paths, ExpiresAt: g.expiryMs()}
 	for _, h := range hops {
 		a.Hops = append(a.Hops, contract.GatewayHop{Address: h.hostPort(), HostKey: h.HostKey})
 	}

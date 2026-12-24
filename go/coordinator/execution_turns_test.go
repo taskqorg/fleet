@@ -1405,7 +1405,7 @@ func TestSQLRules(t *testing.T) {
 			grant, string(jsonBytes(doc{"connection": conn, "scope": doc{"services": []string{"caddy"}}, "people": []string{testOwnerEmail}})))
 		reads := map[string]string{"desiign-invented-server": "invented", "desiign-invented2-server": "invented2"} // read grants beside it
 		for name, server := range reads {
-			lifecycleSQL(t, e, `INSERT INTO access_grant(id,project_id,server_id,kind,level,state,request_id,asked_by,payload) VALUES($1,'desiign',$2,'server','read','ready',$1,'x',$3::text::jsonb)`,
+			lifecycleSQL(t, e, `INSERT INTO access_grant(id,project_id,server_id,kind,level,state,request_id,asked_by,payload,expires_at) VALUES($1,'desiign',$2,'server','read','ready',$1,'x',$3::text::jsonb,now()+interval '1 hour')`,
 				"grant:"+name, server, string(jsonBytes(doc{"connection": name, "scope": doc{"services": []string{"caddy", "live"}}, "people": []string{testOwnerEmail}})))
 		}
 		project, director := "desiign", testOwnerEmail
@@ -1461,7 +1461,7 @@ func TestSQLRules(t *testing.T) {
 						n++
 					}
 				}
-				if a := snap.Connections["desiign-invented-server"].Access; a == nil || deref(a.Project) != project || deref(a.Server) != "invented" {
+				if a := snap.Connections["desiign-invented-server"].Access; a == nil || a.ExpiresAt == nil || deref(a.Project) != project || deref(a.Server) != "invented" {
 					t.Errorf("the read grant is published as %s", jsonBytes(a))
 				}
 				return n
