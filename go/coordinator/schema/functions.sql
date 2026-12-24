@@ -881,11 +881,12 @@ CREATE OR REPLACE FUNCTION public.fleet_price(p_subject text, p_unit text, p_at 
 AS $function$
  -- The one price lookup: the latest price in force at p_at. Before the first price, that first one, unless it was only
  -- announced for later when it was read. A dated model ID without a price of its own has the price of its undated name.
- SELECT p.* FROM price_entry p
- WHERE p.subject IN (p_subject, fleet_model_undated(p_subject)) AND p.unit = p_unit
-  AND p_at IS NOT NULL AND p.effective_from <= greatest(p_at, p.observed_at)
- ORDER BY p.subject = p_subject DESC, p.effective_from <= p_at DESC, CASE WHEN p.effective_from <= p_at THEN p.effective_from END DESC,
-  p.effective_from, p.seq DESC LIMIT 1
+ -- One subject and unit at a time, each with a LIMIT: so the planner reads the index and not the whole table for every part of a run.
+ SELECT p.* FROM (VALUES (1, p_subject), (2, nullif(fleet_model_undated(p_subject), p_subject))) m(choice, subject) CROSS JOIN LATERAL (
+  SELECT e.* FROM price_entry e
+  WHERE e.subject = m.subject AND e.unit = p_unit AND p_at IS NOT NULL AND e.effective_from <= greatest(p_at, e.observed_at)
+  ORDER BY e.effective_from <= p_at DESC, CASE WHEN e.effective_from <= p_at THEN e.effective_from END DESC, e.effective_from, e.seq DESC LIMIT 1
+ ) p ORDER BY m.choice LIMIT 1
 $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_project_app_id_taken(app text)
@@ -1588,9 +1589,9 @@ AS $function$
  UNION ALL
  -- Not recorded: whether requests were long, which kind the tokens were, or how long the cache was kept, where that has a rate of its own
  SELECT p_model, 'at least', NULL, NULL, NULL, NULL, NULL, NULL, 1
- WHERE EXISTS (SELECT 1 FROM used u JOIN price_entry p ON p.subject IN (p_model, fleet_model_undated(p_model))
-   AND p.effective_from <= greatest(p_at, p.observed_at)
-  WHERE p.unit ~ ('^(text|image|audio|video|12h)_(long_)?' || u.unit || '$') OR p_kind = 'tool_run' AND p.unit = '5m_' || u.unit OR u.long IS NULL AND p.unit = 'long_' || u.unit)
+ WHERE EXISTS (SELECT 1 FROM (VALUES (p_model), (nullif(fleet_model_undated(p_model), p_model))) m(subject) CROSS JOIN LATERAL (
+   SELECT e.unit FROM price_entry e WHERE e.subject = m.subject AND e.effective_from <= greatest(p_at, e.observed_at) OFFSET 0) p JOIN used u
+  ON p.unit ~ ('^(text|image|audio|video|12h)_(long_)?' || u.unit || '$') OR p_kind = 'tool_run' AND p.unit = '5m_' || u.unit OR u.long IS NULL AND p.unit = 'long_' || u.unit)
  UNION ALL
  SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL
