@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -23,16 +25,41 @@ func codingToolContext(ctx context.Context, tool, home string) error {
 	case "node", "pnpm":
 		c = exec.Command(tool, "--version")
 	case "podman": // rootless storage is the executor user's own, never the harness HOME
-		c = exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}")
-		c.Env = podmanEnv(os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getenv("PATH"))
-		c.Dir = os.Getenv("HOME")
-		return toolProbe(ctx, c)
+		return podmanReady(ctx, podmanEnv(os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getenv("PATH")), os.Getenv("HOME"))
 	default:
 		return os.ErrInvalid
 	}
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + os.TempDir()}
 	c.Dir = filepath.Dir(home)
 	return toolProbe(ctx, c)
+}
+
+// podmanReady is `podman info` as the executor user. Under the executor's NoNewPrivileges, newuidmap cannot work, so
+// rootless Podman there only joins an existing pause process. When the check fails on Linux (after a boot, or the pause
+// process was lost), the user's systemd manager, which has no such limit, starts one and the check runs once more.
+func podmanReady(ctx context.Context, env []string, dir string) error {
+	info := func() error {
+		c := exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}")
+		c.Env, c.Dir = env, dir
+		return toolProbe(ctx, c)
+	}
+	err := info()
+	if err == nil || ctx.Err() != nil || runtime.GOOS != "linux" {
+		return err
+	}
+	podman, lookErr := exec.LookPath("podman")
+	if lookErr != nil {
+		return err
+	}
+	// KillMode=process: the pause process outlives the transient unit that made it.
+	start := exec.Command("/usr/bin/systemd-run", "--user", "--wait", "--collect", "--quiet", "--no-ask-password",
+		"--property=KillMode=process", "--", podman, "unshare", "/bin/true")
+	start.Env, start.Dir = slices.Clone(env), dir
+	systemdUserEnv(start)
+	if startErr := toolProbe(ctx, start); startErr != nil {
+		return fmt.Errorf("%w; pause process not started: %v", err, startErr)
+	}
+	return info()
 }
 
 const toolErrorMax = 500

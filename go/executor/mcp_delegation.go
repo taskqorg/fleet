@@ -808,14 +808,10 @@ func mcpRun(args []string) error {
 
 	if server == "project-env" {
 		if len(args) != 2 {
-			return errors.New("environment context required")
-		}
-		var cfg projectEnvConfig
-		if err := json.Unmarshal([]byte(args[1]), &cfg); err != nil {
-			return err
+			return errors.New("environment owner socket required")
 		}
 		srv := mcpserve.Stdio{Name: "fleet-project-env", Version: "1", Tools: func() any { return projectEnvTools },
-			Call: func(name string, a json.RawMessage) (any, error) { return projectEnvCall(name, decRaw(a), cfg) }}
+			Call: func(name string, a json.RawMessage) (any, error) { return forwardProjectEnv(args[1], name, decRaw(a)) }}
 		return srv.Serve(os.Stdin, os.Stdout)
 	}
 	if server == "project-browser" {

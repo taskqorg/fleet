@@ -1,16 +1,22 @@
 package main
 
-// project-env (docs/configuration.md#project-environment): the project's dev environment as a rootless Podman pod,
-// run by this MCP server outside the agent's native sandbox. The worktree is mounted in the main container; services
-// share the pod network and resolve by name to 127.0.0.1. One pod per workspace session, created on the first call,
-// removed by env_reset and by teardown. No production data: only what the spec and the worktree hold.
+// project-env (docs/configuration.md#project-environment): the project's dev environment as a rootless Podman pod.
+// Podman runs in the run's MCP owner (the worker), never in the harness's mount and user namespace, where it cannot
+// join the pause process; the `mcp project-env` server only forwards calls over the owner socket. The worktree is
+// mounted in the main container; services share the pod network and resolve by name to 127.0.0.1. One pod per
+// workspace session, created on the first call, removed by env_reset and by teardown. No production data: only what
+// the spec and the worktree hold.
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +25,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/errtrack"
 )
 
 // projectEnvConfig: what the launch hands the server (one JSON argument).
@@ -30,6 +37,15 @@ type projectEnvConfig struct {
 	Home     string                         `json:"home"`
 	Runtime  string                         `json:"runtime"`
 	Path     string                         `json:"path"`
+
+	ctx context.Context // the owner's call: its end stops podman
+}
+
+func (c projectEnvConfig) callContext() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	return context.Background()
 }
 
 var projectEnvTools = []any{
@@ -72,18 +88,19 @@ func (c projectEnvConfig) podman(ctx context.Context, args ...string) *exec.Cmd 
 	cmd := exec.CommandContext(ctx, "podman", args...)
 	cmd.Env = podmanEnv(c.Home, c.Runtime, c.Path)
 	cmd.Dir = c.Home
+	cmd.WaitDelay = 10 * time.Second // a stopped call never waits for a leftover that holds a pipe
 	return cmd
 }
 
 func (c projectEnvConfig) run(timeout time.Duration, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(c.callContext(), timeout)
 	defer cancel()
 	out, err := c.podman(ctx, args...).CombinedOutput()
 	if ctx.Err() != nil {
 		return envTail(out), fmt.Errorf("podman %s: timed out after %s", args[0], timeout)
 	}
 	if err != nil {
-		return envTail(out), fmt.Errorf("podman %s: %v: %s", args[0], err, strings.TrimSpace(tail(out)))
+		return envTail(out), fmt.Errorf("podman %s: %v: %s", args[0], err, strings.TrimSpace(tail([]byte(contract.RedactSecrets(string(out))))))
 	}
 	return string(out), nil
 }
@@ -165,7 +182,9 @@ func (c projectEnvConfig) ensure() (out string, err error) {
 	_, _ = c.run(2*time.Minute, "pod", "rm", "-f", "--ignore", c.Pod)
 	defer func() {
 		if err != nil {
-			_, _ = c.run(2*time.Minute, "pod", "rm", "-f", "--ignore", c.Pod)
+			cleanup := c
+			cleanup.ctx = nil // also after the call was stopped
+			_, _ = cleanup.run(2*time.Minute, "pod", "rm", "-f", "--ignore", c.Pod)
 		}
 	}()
 	img, err := c.image()
@@ -205,7 +224,7 @@ func (c projectEnvConfig) ensure() (out string, err error) {
 }
 
 func (c projectEnvConfig) exec(command string, timeout time.Duration) (int, string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(c.callContext(), timeout)
 	defer cancel()
 	var out bytes.Buffer
 	cmd := c.podman(ctx, "exec", "-w", c.workdir(), c.Pod+"-main", "sh", "-lc", command)
@@ -226,6 +245,10 @@ func (c projectEnvConfig) exec(command string, timeout time.Duration) (int, stri
 
 func projectEnvCall(name string, args any, cfg projectEnvConfig) (any, error) {
 	a, _ := args.(M)
+	// Before anything reads the pod: with a lost pause process, `podman ps` fails and a whole pod would look dead.
+	if err := podmanReady(cfg.callContext(), podmanEnv(cfg.Home, cfg.Runtime, cfg.Path), cfg.Home); err != nil {
+		return mcpText(M{"error": "environment did not start: podman info: " + err.Error()}, &yes), nil
+	}
 	switch name {
 	case "env_exec":
 		command, _ := a["command"].(string)
@@ -257,6 +280,87 @@ func projectEnvCall(name string, args any, cfg projectEnvConfig) (any, error) {
 		return mcpText(M{"reset": true}, nil), nil
 	}
 	return nil, errors.New("Unsupported tool or arguments")
+}
+
+// ownProjectEnv takes the environment context out of the launch's server spec for the run's owner: the server that
+// the harness starts gets only the owner socket, so nothing inside the harness chooses what Podman mounts.
+func ownProjectEnv(servers M, socket string) (*projectEnvConfig, error) {
+	server, ok := servers["project-env"].(M)
+	if !ok {
+		return nil, nil
+	}
+	args := jStrings(server["args"])
+	if len(args) != 3 {
+		return nil, errors.New("environment context required")
+	}
+	var cfg projectEnvConfig
+	if err := json.Unmarshal([]byte(args[2]), &cfg); err != nil {
+		return nil, err
+	}
+	server = maps.Clone(server)
+	server["args"] = []any{"mcp", "project-env", socket}
+	servers["project-env"] = server
+	return &cfg, nil
+}
+
+// forwardProjectEnv is the server's side of a call: the owner runs it. No deadline here: the owner bounds each Podman
+// call, and this connection's end (the run stopped) ends the call there.
+func forwardProjectEnv(socket, name string, args any) (any, error) {
+	c, err := dialMCPOwner(socket)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	if err = json.NewEncoder(c).Encode(M{"action": "project-env", "tool": name, "arguments": args}); err != nil {
+		return nil, err
+	}
+	var answer struct {
+		Registered bool   `json:"registered"`
+		Error      string `json:"error"`
+		Result     any    `json:"result"`
+	}
+	if err = json.NewDecoder(c).Decode(&answer); err != nil {
+		return nil, errors.New("environment call result unknown; no replay")
+	}
+	if !answer.Registered {
+		return nil, errors.New(answer.Error)
+	}
+	return answer.Result, nil
+}
+
+// serveProjectEnv runs one forwarded call outside the owner's lock: it may take an hour.
+func (o *mcpOwner) serveProjectEnv(c *net.UnixConn, request ownerRequest) {
+	o.mu.Lock()
+	pid, uid, err := mcpPeer(c)
+	if err == nil && uid != os.Geteuid() {
+		err = errors.New("MCP peer owner differs")
+	}
+	if err == nil {
+		_, err = o.allowedPeer(pid, exe())
+	}
+	if err == nil && (o.closed || o.projectEnv == nil) {
+		err = errors.New("project environment is not granted")
+	}
+	var cfg projectEnvConfig
+	if err == nil {
+		cfg = *o.projectEnv
+	}
+	o.mu.Unlock()
+	answer := M{}
+	if err == nil {
+		c.SetDeadline(time.Time{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errtrack.Go("mcp.env-peer", func() { io.Copy(io.Discard, c); cancel() })
+		cfg.ctx = ctx
+		answer["result"], err = projectEnvCall(request.Tool, request.Arguments, cfg)
+	}
+	answer["registered"] = err == nil
+	if err != nil {
+		answer["error"] = err.Error()
+	}
+	c.SetWriteDeadline(time.Now().Add(probeWait))
+	_ = json.NewEncoder(c).Encode(answer)
 }
 
 // longToolSeconds: above env_exec's longest bound (build 45 min + setup 30 min, or a 60 min command), so the harness

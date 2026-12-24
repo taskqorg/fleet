@@ -561,6 +561,15 @@ func runWorker(args []string) error {
 				sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 				return err
 			}
+			// Set before the harness starts, so no call can arrive earlier.
+			env, err := ownProjectEnv(servers, mcp.socket)
+			if err != nil {
+				sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
+				return err
+			}
+			mcp.mu.Lock()
+			mcp.projectEnv = env
+			mcp.mu.Unlock()
 			servers, err = wrapMCPServers(servers, mcp.socket, spec.Work, filepath.Join(receiptRoot, spec.Execution+".mcp"))
 			if err != nil {
 				sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
