@@ -79,6 +79,7 @@ func runSiteOperations(q *Request, email, project string, readOnly bool) ([]agen
 
 // siteRunCall: one call in flight or just finished; done closes when reply and err are set.
 type siteRunCall struct {
+	at    time.Time
 	done  chan struct{}
 	reply contract.SiteCallReply
 	err   error
@@ -94,7 +95,13 @@ func siteCallOp(q *Request, r *contract.SiteCallRequest) (contract.SiteCallReply
 		return q.app.siteCallOfRun(q, run, r)
 	}
 	// The host resends a request whose answer it did not read: the resent one waits for the first and answers the same.
-	call := &siteRunCall{done: make(chan struct{})}
+	q.app.siteRuns.Range(func(k, v any) bool { // each call drops the answers no request can still ask for
+		if time.Since(v.(*siteRunCall).at) > siteRunKeep {
+			q.app.siteRuns.Delete(k)
+		}
+		return true
+	})
+	call := &siteRunCall{at: time.Now(), done: make(chan struct{})}
 	key := run + " " + q.toolKey
 	if first, joined := q.app.siteRuns.LoadOrStore(key, call); joined {
 		call = first.(*siteRunCall)
@@ -110,9 +117,7 @@ func siteCallOp(q *Request, r *contract.SiteCallRequest) (contract.SiteCallReply
 		close(call.done)
 		if call.err != nil {
 			q.app.siteRuns.Delete(key) // refused before the site: a resent call is checked again
-			return
 		}
-		time.AfterFunc(siteRunKeep, func() { q.app.siteRuns.Delete(key) })
 	}()
 	call.reply, call.err = q.app.siteCallOfRun(q, run, r)
 	return call.reply, call.err
