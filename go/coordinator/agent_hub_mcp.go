@@ -737,7 +737,11 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	var out hubToolOutcome
 	var callErr error
 	dispatchCtx, dispatchSpan := obs.Start(ctx, "mcp.tool.dispatch", obs.KindInternal)
-	dispatchSpan.Set("fleet.mcp.tool_class", hubToolClass(tool, fleet))
+	class := hubToolClass(tool, fleet)
+	dispatchSpan.Set("fleet.mcp.tool_class", class)
+	if class != "unknown" { // a registered name only; the caller chooses the string
+		dispatchSpan.Set("fleet.mcp.tool", tool)
+	}
 	if fleet {
 		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
 	} else {

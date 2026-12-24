@@ -339,6 +339,13 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 		return out, err
 	}
 	defer tx.Rollback()
+	if pg {
+		// JIT off: these are interactive reads, and a high cost estimate makes PostgreSQL compile first. On Fleet's own
+		// database one read spent 2.7 s of 3.3 s compiling. SET LOCAL, not a startup parameter a pooler would refuse.
+		if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
+			return out, err
+		}
+	}
 	if dl, ok := ctx.Deadline(); ok && pg {
 		// The server stops the statement when the call's time is up, not only the gateway's wait.
 		ms := max(time.Until(dl).Milliseconds(), 1)

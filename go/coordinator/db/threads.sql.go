@@ -166,8 +166,14 @@ func (q *Queries) ThreadMemberOf(ctx context.Context, id string) ([]ThreadMember
 const threadMembersOfSession = `-- name: ThreadMembersOfSession :many
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
  e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
-FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id=$1 ORDER BY e.seq
+FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id= $1
+ AND (NOT $2::boolean OR (e.state NOT IN ('succeeded','failed','cancelled') AND e.observation = 'confirmed')) ORDER BY e.seq
 `
+
+type ThreadMembersOfSessionParams struct {
+	SessionID *string
+	LiveOnly  bool
+}
 
 type ThreadMembersOfSessionRow struct {
 	ID            string
@@ -187,8 +193,10 @@ type ThreadMembersOfSessionRow struct {
 	ReviewPending bool
 }
 
-func (q *Queries) ThreadMembersOfSession(ctx context.Context, sessionID *string) ([]ThreadMembersOfSessionRow, error) {
-	rows, err := q.db.Query(ctx, threadMembersOfSession, sessionID)
+// live_only: the confirmed runs that have not ended, all the composer target needs; loading every run's data of a long
+// conversation to find them was most of a second.
+func (q *Queries) ThreadMembersOfSession(ctx context.Context, arg ThreadMembersOfSessionParams) ([]ThreadMembersOfSessionRow, error) {
+	rows, err := q.db.Query(ctx, threadMembersOfSession, arg.SessionID, arg.LiveOnly)
 	if err != nil {
 		return nil, err
 	}

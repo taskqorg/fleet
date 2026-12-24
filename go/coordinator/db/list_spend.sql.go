@@ -11,7 +11,7 @@ import (
 
 const listSpendCached = `-- name: ListSpendCached :many
 WITH scoped AS MATERIALIZED (
- SELECT DISTINCT x.row_id, x.leaf_id
+ SELECT x.row_id, x.leaf_id
  FROM ROWS FROM(unnest($1::text[]), unnest($2::text[])) x(row_id, leaf_id)
  UNION
  SELECT e.project_id, e.id FROM execution e
@@ -20,13 +20,13 @@ WITH scoped AS MATERIALIZED (
 ),
 sources AS MATERIALIZED (
  SELECT l.row_id, l.leaf_id, s.cost_currency, s.cost_basis, s.cost_value, s.payload,
-  CASE WHEN s.stale THEN 0 ELSE coalesce(s.cost_unpriced, 0) END::bigint + CASE WHEN coalesce(t.history_incomplete, 0) > 0 THEN 1 ELSE 0 END AS unpriced,
+  CASE WHEN s.stale THEN 0 ELSE coalesce(s.cost_unpriced, 0) END::bigint + CASE WHEN e.id IN (SELECT i.execution_id FROM execution_totals i WHERE i.history_incomplete > 0) THEN 1 ELSE 0 END AS unpriced,
   (s.execution_id IS NULL OR s.stale) AS needs_live
  FROM scoped l
  JOIN execution e ON e.id = l.leaf_id
  LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.project_id IS NOT DISTINCT FROM e.project_id
- LEFT JOIN execution_totals t ON t.execution_id = e.id
- WHERE e.kind NOT IN ('pipeline_run', 'pipeline_step') AND (e.kind <> 'child_agent' OR t.execution_id IS NOT NULL)
+ WHERE e.kind NOT IN ('pipeline_run', 'pipeline_step')
+   AND (e.kind <> 'child_agent' OR EXISTS (SELECT 1 FROM execution_totals t WHERE t.execution_id = e.id))
 ),
 figures AS (
  SELECT s.row_id, s.cost_currency AS currency, s.cost_basis AS basis, s.cost_value AS value
@@ -68,6 +68,8 @@ type ListSpendCachedRow struct {
 // A row counts each visible execution once. Project rows use the same non-system
 // ownership as AnalyticsProjectLineage. Use the canonical live pricing query for
 // stale entries and for legacy executions outside execution_spend's coverage.
+// execution_totals is read only where it decides something (a lookup per leaf was a quarter of a large conversation's
+// cost): the few incomplete histories once (execution_totals_incomplete), and a row's presence for a child agent.
 func (q *Queries) ListSpendCached(ctx context.Context, arg ListSpendCachedParams) ([]ListSpendCachedRow, error) {
 	rows, err := q.db.Query(ctx, listSpendCached, arg.RowIds, arg.LeafIds, arg.ProjectIds)
 	if err != nil {
