@@ -68,92 +68,81 @@ func (q *Queries) DailySummaryDegradedProblems(ctx context.Context) ([]DailySumm
 }
 
 const dailySummaryDeliveredTasks = `-- name: DailySummaryDeliveredTasks :many
+WITH delivered AS MATERIALIZED (
+  SELECT
+    t.id AS task_id,
+    coalesce(t.code, '')::text AS code,
+    t.title::text AS title,
+    t.created_at,
+    coalesce(
+      CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+        THEN (dr.proof->>'deliveredAt')::timestamptz END,
+      CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+        THEN (dr.proof->>'mergedAt')::timestamptz END,
+      t.accepted_at,
+      t.state_at
+    ) AS delivered_at,
+    (
+      dr.task_id IS NOT NULL
+      AND dr.proof->>'delivered' = 'true'
+      AND dr.verification_key <> ''
+      AND t.state <> 'completed'
+    ) AS unverified
+  FROM task t
+  LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
+  WHERE t.tombstoned_at IS NULL
+    AND (NOT $3::boolean OR t.project_id = ANY($4::text[]) OR ($5::boolean AND t.project_id IS NULL))
+    AND NOT coalesce(t.project_id = ANY($6::text[]), false)
+    AND (NOT $7::boolean OR t.project_id IS NOT NULL)
+    AND ((t.state = 'completed' AND ($8::timestamptz IS NULL
+          OR t.created_at <= $8::timestamptz))
+         OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
+)
 SELECT
-  t.id::text AS id,
-  coalesce(t.code, '')::text AS code,
-  t.title::text AS title,
-  t.created_at,
-  coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) AS delivered_at,
-  coalesce((
-    SELECT sum(et.active_ms)::bigint
-    FROM execution e
-    JOIN execution_totals et ON et.execution_id = e.id
-    WHERE e.task_id = t.id
-      AND e.kind <> 'tool_run'
-      AND et.active_ms IS NOT NULL
-      AND et.active_ms > 0
-  ), 0)::bigint AS active_ms,
+  d.task_id::text AS id,
+  d.code,
+  d.title,
+  d.created_at,
+  d.delivered_at,
+  worked.active_ms,
   (
     EXISTS (
       SELECT 1 FROM problem p
       WHERE p.state = 'open'
         AND p.tombstoned_at IS NULL
         AND p.source = 'delivery-verification-gap'
-        AND (p.cause = 'delivery-verification-gap:' || t.id OR p.data->>'taskId' = t.id)
+        AND (p.cause = 'delivery-verification-gap:' || d.task_id OR p.data->>'taskId' = d.task_id)
     )
-    OR (
-      dr.task_id IS NOT NULL
-      AND dr.proof->>'delivered' = 'true'
-      AND dr.verification_key <> ''
-      AND t.state <> 'completed'
-    )
+    OR d.unverified
   )::boolean AS unproven
-FROM task t
-LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
-WHERE t.tombstoned_at IS NULL
-  AND (NOT $1::boolean OR t.project_id = ANY($2::text[]) OR ($3::boolean AND t.project_id IS NULL))
-  AND NOT coalesce(t.project_id = ANY($4::text[]), false)
-  AND (NOT $5::boolean OR t.project_id IS NOT NULL)
-  AND ((t.state = 'completed' AND ($6::timestamptz IS NULL
-        OR t.created_at <= $6::timestamptz))
-       OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
-  AND coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) > $7::timestamptz
-  AND coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) <= $8::timestamptz
+FROM delivered d
+CROSS JOIN LATERAL (
+  SELECT coalesce(sum(et.active_ms), 0)::bigint AS active_ms
+  FROM execution e
+  JOIN execution_totals et ON et.execution_id = e.id
+  WHERE e.task_id = d.task_id
+    AND e.kind <> 'tool_run'
+    AND et.active_ms IS NOT NULL
+    AND et.active_ms > 0
+) worked
+WHERE d.delivered_at > $1::timestamptz
+  AND d.delivered_at <= $2::timestamptz
 ORDER BY
-  CASE WHEN coalesce((
-    SELECT sum(et.active_ms)::bigint
-    FROM execution e
-    JOIN execution_totals et ON et.execution_id = e.id
-    WHERE e.task_id = t.id
-      AND e.kind <> 'tool_run'
-      AND et.active_ms IS NOT NULL
-      AND et.active_ms > 0
-  ), 0) > 0 THEN 0 ELSE 1 END ASC,
-  active_ms DESC,
-  delivered_at DESC,
-  coalesce(nullif(t.code, ''), t.id) ASC
+  CASE WHEN worked.active_ms > 0 THEN 0 ELSE 1 END ASC,
+  worked.active_ms DESC,
+  d.delivered_at DESC,
+  coalesce(nullif(d.code, ''), d.task_id) ASC
 `
 
 type DailySummaryDeliveredTasksParams struct {
+	WindowStart            pgtype.Timestamptz
+	WindowEnd              pgtype.Timestamptz
 	Scoped                 bool
 	Projects               []string
 	IncludeOutside         bool
 	Excluded               []string
 	ExcludeOutside         bool
 	LegacyCompletionCutoff pgtype.Timestamptz
-	WindowStart            pgtype.Timestamptz
-	WindowEnd              pgtype.Timestamptz
 }
 
 type DailySummaryDeliveredTasksRow struct {
@@ -169,16 +158,17 @@ type DailySummaryDeliveredTasksRow struct {
 // Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one stable delivery
 // event timestamp per task (proof deliveredAt/mergedAt, else accepted_at/state_at — unaffected by verification key
 // updates), ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
+// The CTE is materialized so the delivery instant and the run-time sum are each computed once per task.
 func (q *Queries) DailySummaryDeliveredTasks(ctx context.Context, arg DailySummaryDeliveredTasksParams) ([]DailySummaryDeliveredTasksRow, error) {
 	rows, err := q.db.Query(ctx, dailySummaryDeliveredTasks,
+		arg.WindowStart,
+		arg.WindowEnd,
 		arg.Scoped,
 		arg.Projects,
 		arg.IncludeOutside,
 		arg.Excluded,
 		arg.ExcludeOutside,
 		arg.LegacyCompletionCutoff,
-		arg.WindowStart,
-		arg.WindowEnd,
 	)
 	if err != nil {
 		return nil, err

@@ -12,81 +12,71 @@ LIMIT 1;
 -- Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one stable delivery
 -- event timestamp per task (proof deliveredAt/mergedAt, else accepted_at/state_at — unaffected by verification key
 -- updates), ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
+-- The CTE is materialized so the delivery instant and the run-time sum are each computed once per task.
+WITH delivered AS MATERIALIZED (
+  SELECT
+    t.id AS task_id,
+    coalesce(t.code, '')::text AS code,
+    t.title::text AS title,
+    t.created_at,
+    coalesce(
+      CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+        THEN (dr.proof->>'deliveredAt')::timestamptz END,
+      CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+        THEN (dr.proof->>'mergedAt')::timestamptz END,
+      t.accepted_at,
+      t.state_at
+    ) AS delivered_at,
+    (
+      dr.task_id IS NOT NULL
+      AND dr.proof->>'delivered' = 'true'
+      AND dr.verification_key <> ''
+      AND t.state <> 'completed'
+    ) AS unverified
+  FROM task t
+  LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
+  WHERE t.tombstoned_at IS NULL
+    AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
+    AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
+    AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
+    AND ((t.state = 'completed' AND (sqlc.narg(legacy_completion_cutoff)::timestamptz IS NULL
+          OR t.created_at <= sqlc.narg(legacy_completion_cutoff)::timestamptz))
+         OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
+)
 SELECT
-  t.id::text AS id,
-  coalesce(t.code, '')::text AS code,
-  t.title::text AS title,
-  t.created_at,
-  coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) AS delivered_at,
-  coalesce((
-    SELECT sum(et.active_ms)::bigint
-    FROM execution e
-    JOIN execution_totals et ON et.execution_id = e.id
-    WHERE e.task_id = t.id
-      AND e.kind <> 'tool_run'
-      AND et.active_ms IS NOT NULL
-      AND et.active_ms > 0
-  ), 0)::bigint AS active_ms,
+  d.task_id::text AS id,
+  d.code,
+  d.title,
+  d.created_at,
+  d.delivered_at,
+  worked.active_ms,
   (
     EXISTS (
       SELECT 1 FROM problem p
       WHERE p.state = 'open'
         AND p.tombstoned_at IS NULL
         AND p.source = 'delivery-verification-gap'
-        AND (p.cause = 'delivery-verification-gap:' || t.id OR p.data->>'taskId' = t.id)
+        AND (p.cause = 'delivery-verification-gap:' || d.task_id OR p.data->>'taskId' = d.task_id)
     )
-    OR (
-      dr.task_id IS NOT NULL
-      AND dr.proof->>'delivered' = 'true'
-      AND dr.verification_key <> ''
-      AND t.state <> 'completed'
-    )
+    OR d.unverified
   )::boolean AS unproven
-FROM task t
-LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
-WHERE t.tombstoned_at IS NULL
-  AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
-  AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
-  AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
-  AND ((t.state = 'completed' AND (sqlc.narg(legacy_completion_cutoff)::timestamptz IS NULL
-        OR t.created_at <= sqlc.narg(legacy_completion_cutoff)::timestamptz))
-       OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
-  AND coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) > @window_start::timestamptz
-  AND coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) <= @window_end::timestamptz
+FROM delivered d
+CROSS JOIN LATERAL (
+  SELECT coalesce(sum(et.active_ms), 0)::bigint AS active_ms
+  FROM execution e
+  JOIN execution_totals et ON et.execution_id = e.id
+  WHERE e.task_id = d.task_id
+    AND e.kind <> 'tool_run'
+    AND et.active_ms IS NOT NULL
+    AND et.active_ms > 0
+) worked
+WHERE d.delivered_at > @window_start::timestamptz
+  AND d.delivered_at <= @window_end::timestamptz
 ORDER BY
-  CASE WHEN coalesce((
-    SELECT sum(et.active_ms)::bigint
-    FROM execution e
-    JOIN execution_totals et ON et.execution_id = e.id
-    WHERE e.task_id = t.id
-      AND e.kind <> 'tool_run'
-      AND et.active_ms IS NOT NULL
-      AND et.active_ms > 0
-  ), 0) > 0 THEN 0 ELSE 1 END ASC,
-  active_ms DESC,
-  delivered_at DESC,
-  coalesce(nullif(t.code, ''), t.id) ASC;
+  CASE WHEN worked.active_ms > 0 THEN 0 ELSE 1 END ASC,
+  worked.active_ms DESC,
+  d.delivered_at DESC,
+  coalesce(nullif(d.code, ''), d.task_id) ASC;
 
 -- name: DailySummaryLostOrStoppedTasks :many
 -- Tasks that failed without a delivered change, paused tasks, and waiting tasks blocked on a stopped/paused bot.

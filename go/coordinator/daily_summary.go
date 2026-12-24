@@ -18,6 +18,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -185,6 +186,17 @@ func dailySummarySendBounds(q *Request, email, slot string, now time.Time, loc *
 	}, nil
 }
 
+// dailySummarySection times one section for the Server-Timing header and as a child span of the request, so a
+// stored trace shows which section a slow call spent its time in.
+func dailySummarySection(q *Request, name string) func() {
+	timed := phase(q.ctx(), name)
+	_, span := obs.Start(q.ctx(), "daily_summary."+name, obs.KindInternal)
+	return func() {
+		timed()
+		span.End(nil)
+	}
+}
+
 // buildDailySummary computes the four daily summary sections at one coordinator read boundary.
 func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettings, bounds dailySummaryBounds, currentProof bool) (contract.DailySummaryViewReply, error) {
 	out := contract.DailySummaryViewReply{
@@ -218,7 +230,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 
 	// 1. Only you
-	done := phase(q.ctx(), "owner_actions")
+	done := dailySummarySection(q, "owner_actions")
 	actions, more, err := dailySummaryOwnerActions(q, owner, scoped, projects, includeOutside, excludedProjects, excludeOutside)
 	done()
 	if err != nil {
@@ -228,7 +240,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	out.MoreActions = more
 
 	// 2. Degraded
-	done = phase(q.ctx(), "degraded")
+	done = dailySummarySection(q, "degraded")
 	degraded, err := dailySummaryDegraded(q, owner, excludedProjects, excludeOutside, loc)
 	done()
 	if err != nil {
@@ -237,7 +249,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	out.Degraded = degraded
 
 	// 3. Delivered since the last summary
-	done = phase(q.ctx(), "delivered")
+	done = dailySummarySection(q, "delivered")
 	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds.WindowStart, bounds.WindowEnd, currentProof)
 	done()
 	if err != nil {
@@ -246,13 +258,13 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	out.Delivered = delivered
 
 	// 4. Lost or stopped
-	done = phase(q.ctx(), "stopped")
+	done = dailySummarySection(q, "stopped")
 	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside)
 	done()
 	if err != nil {
 		return out, err
 	}
-	done = phase(q.ctx(), "replans")
+	done = dailySummarySection(q, "replans")
 	replans, err := q.db().TaskReviewReplanChanges(q.ctx(), db.TaskReviewReplanChangesParams{
 		WindowStart: bounds.WindowStart, WindowEnd: bounds.WindowEnd,
 	})
@@ -290,7 +302,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 	out.LostOrStopped = stopped
 
-	done = phase(q.ctx(), "information")
+	done = dailySummarySection(q, "information")
 	information, err := q.db().DailySummaryInformationCount(q.ctx(), db.DailySummaryInformationCountParams{
 		Scoped: scoped, Projects: projects, IncludeOutside: includeOutside,
 		Excluded: excludedProjects, ExcludeOutside: excludeOutside,

@@ -46,12 +46,13 @@ func liveCheckSubjectFor(q *Request, t db.Task) (liveCheckSubject, bool, error) 
 
 // externalLiveChecks returns eligible attestations for the task's currently selected installed delivery, earliest check first.
 func externalLiveChecks(q *Request, t db.Task) ([]db.TaskLiveCheckAttestation, error) {
-	s, ok, err := liveCheckSubjectFor(q, t)
-	if err != nil || !ok {
+	// Most tasks have no attestation: the subject, which reads the delivery and the project, is only for those that do.
+	rows, err := q.db().TaskLiveCheckAttestations(q.ctx(), t.ID)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	rows, err := q.db().TaskLiveCheckAttestations(q.ctx(), t.ID)
-	if err != nil {
+	s, ok, err := liveCheckSubjectFor(q, t)
+	if err != nil || !ok {
 		return nil, err
 	}
 	var out []db.TaskLiveCheckAttestation

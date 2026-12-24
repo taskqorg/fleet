@@ -197,6 +197,15 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	if err != nil {
 		return none, nil // Invalid policy goes through its existing recovery path.
 	}
+	// Read the schedules first: most tasks have none, and then the delivery does not have to be read.
+	const after = `($|[^[:alnum:]_-])`
+	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
+		TaskID: t.ID, ProjectID: *t.ProjectID,
+		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
+	})
+	if err != nil || len(schedules) == 0 {
+		return none, err
+	}
 	_, installed, ok, err := retainedTaskInstallation(q, t, nil)
 	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" {
 		return none, err
@@ -206,14 +215,6 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 		if err != nil || verifiedAt != nil {
 			return none, err
 		}
-	}
-	const after = `($|[^[:alnum:]_-])`
-	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
-		TaskID: t.ID, ProjectID: *t.ProjectID,
-		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
-	})
-	if err != nil || len(schedules) == 0 {
-		return none, err
 	}
 	var evidenceAt *time.Time
 	var deliveredAt time.Time
