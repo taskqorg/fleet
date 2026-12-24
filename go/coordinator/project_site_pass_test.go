@@ -24,7 +24,7 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	defer stranger.Close()
 	var signIns []string // the key of each sign-in
 	life, redirect := [2]time.Duration{0, 24 * time.Hour}, false
-	openProbe, rootSignIn, rootDenied := false, false, false
+	openProbe, rootSignIn, rootStatus := false, false, 0
 	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if redirect {
 			http.Redirect(w, r, stranger.URL+"/login", http.StatusFound)
@@ -38,8 +38,8 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 			http.Redirect(w, r, "https://invented.cloudflareaccess.com/login", http.StatusFound)
 			return
 		}
-		if rootDenied {
-			w.WriteHeader(http.StatusForbidden)
+		if rootStatus != 0 {
+			w.WriteHeader(rootStatus)
 			return
 		}
 		signIns = append(signIns, r.Header.Get("CF-Access-Client-Secret"))
@@ -164,10 +164,18 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		}
 	}
 	checks("dev", "verified")
-	rootDenied = true
+	rootStatus = http.StatusForbidden
 	checks("dev", "auth_rejected")
 	checks("header", "verified")
-	rootDenied, rootSignIn = false, true
+	// A busy or failing root says nothing about the credential: the host keeps its pass and asks later.
+	install("invented-site-key-busy")
+	for _, rootStatus = range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		checks("dev", "unexpected_status")
+		if code, _, message := ask("dev", doc{"pass": true}); code != 503 {
+			t.Errorf("a root that answers %d: %d %s", rootStatus, code, message)
+		}
+	}
+	rootStatus, rootSignIn = 0, true
 	checks("dev", "auth_rejected")
 	install("invented-site-key-refused")
 	if code, _, message := ask("dev", doc{"pass": true}); code != 409 || !strings.Contains(message, "refused the credential") {

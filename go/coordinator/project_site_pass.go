@@ -160,7 +160,8 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 }
 
 // siteRootSession takes the session from the site's root when the verified readiness page is open to everyone: Access
-// lets such a page through and signs nobody in there. The answer's status says nothing about the site.
+// lets such a page through and signs nobody in there. The answer's status counts only without a
+// session: a busy or failing root (429, 5xx) proves nothing about the credential.
 func siteRootSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.Origin+"/", nil)
 	if err != nil {
@@ -177,7 +178,11 @@ func siteRootSession(ctx context.Context, client *http.Client, site *contract.Br
 	if toSignIn(resp) {
 		return "", "auth_rejected"
 	}
-	return sessionCookie(resp), "verified"
+	cookie = sessionCookie(resp)
+	if cookie == "" && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) {
+		return "", "unexpected_status"
+	}
+	return cookie, "verified"
 }
 
 // toSignIn: Access sends the request to its sign-in page.
