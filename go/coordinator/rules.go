@@ -47,6 +47,7 @@ var inboxReadBudgets = map[string]time.Duration{
 var (
 	rulesEvery          = time.Minute
 	ruleHostSilent      = 3 * time.Minute
+	ruleStoreAbsent     = 10 * time.Minute // the longest recovering miss of P-4378 lasted about 6 min at most
 	rulePassMisses      = 3
 	ruleStuck           = 30 * time.Minute
 	ruleSpikeRatio      = 0.5
@@ -807,7 +808,7 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, histor
 			history.opened = append(history.opened, strconv.FormatInt(c.OpenedUs, 10))
 			history.closed = append(history.closed, strconv.FormatInt(c.ClosedUs, 10))
 		}
-		stores, err := q.db().RulesStoresDown(q.ctx())
+		stores, err := q.db().RulesStoresDown(q.ctx(), ruleStoreAbsent.Seconds())
 		if err != nil {
 			return err
 		}
@@ -819,6 +820,10 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, histor
 		}
 		for _, s := range stores {
 			id, host := s.ID, s.HostID
+			// A brief miss is no Problem. Sole copies are unreadable meanwhile, so they raise at once.
+			if s.State == "unreachable" && s.SoleCopies == 0 && !s.Lasting {
+				continue
+			}
 			f := contract.Finding{Subject: id, StoreId: ptr(id), HostId: ptr(host), Exemplars: []string{}}
 			if s.State == "full" {
 				f.Rule, f.Cause = "store-fill", "problem:store:"+id+":fill"
