@@ -5246,7 +5246,7 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	// An outside agent's connection_call has two records, the hub's and the gateway's line. Risk: its spend is lost or
-	// counted twice, so a stop budget does not hold, or the call is missing in the project's History.
+	// counted twice, so a stop budget does not hold, it has no price, or the call is missing in the project's History.
 	t.Run("spend of an outside agent", func(t *testing.T) {
 		const project, conn = "specq", "agent-spend"
 		const token = "run-token:agent-spend"
@@ -5278,6 +5278,7 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES ('paid-credit','paid/web_search','credits',0.01,'USD','owner','2026-01-01','2026-01-01')`)
 		spent := 0.0
 		for _, c := range []struct {
 			name         string
@@ -5295,16 +5296,19 @@ func TestSQLRules(t *testing.T) {
 			call := newID()
 			hub := func() {
 				write(func(q *Request) error {
-					return insertHubToolRun(q, auth, "", hubConnectionCall, hubToolOutcome{callID: call, sharedRow: true, connection: "paid",
+					return insertHubToolRun(q, auth, "", hubConnectionCall, hubToolOutcome{callID: call, sharedRow: true, connection: "paid", providerTool: "web_search",
 						projectID: ptr(project), outcome: c.hub, status: 200, detail: ptr("tool: web_search; artifact: kept")}, nowMs(), 5)
 				})
 			}
 			line := func() {
 				for range 2 { // a repeated pass over the spool counts nothing again
 					write(func(q *Request) error {
-						_, err := connRecord(q, contract.CallLine{CallId: call, TokenSha256: ptr("agent-spend"), ExecutionId: ptr(""), Connection: "paid", Tool: "web_search",
-							Status: 200, Outcome: c.gateway, StartedAt: nowMs(), Ms: 5, Usage: &contract.CallUsage{Unit: "credits", Amount: 50},
-							Tokens: &contract.CallTokens{Input: 7, Output: 3}, Model: ptr("invented-model")})
+						l := contract.CallLine{CallId: call, TokenSha256: ptr("agent-spend"), ExecutionId: ptr(""), Connection: "paid", Tool: "web_search",
+							Status: 200, Outcome: c.gateway, StartedAt: nowMs(), Ms: 5, Usage: &contract.CallUsage{Unit: "credits", Amount: 50}}
+						if !c.lineFirst { // a model's reply: priced by its tokens, not by the tool's credits
+							l.Tokens, l.Model = &contract.CallTokens{Input: 7, Output: 3}, ptr("invented-model")
+						}
+						_, err := connRecord(q, l)
 						return err
 					})
 				}
@@ -5317,16 +5321,23 @@ func TestSQLRules(t *testing.T) {
 				line()
 			}
 			spent += 50
-			var state, got, detail string
-			var usage float64
+			var state, got, detail, subject string
+			var usage, cost float64
 			var tokens, history int64
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.state::text, x.project_id, x.data->>'detail', (x.data->'usage'->>'amount')::float8, t.tokens_input,
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.state::text, x.project_id, x.data->>'detail', (x.data->'usage'->>'amount')::float8, coalesce(t.tokens_input,0), s.conn_subject, coalesce(s.cost_value,0)::float8,
 				(SELECT count(*) FROM activity a WHERE a.subject='execution:'||x.id AND a.project_id=$2 AND a.detail->>'detail' LIKE '%artifact: kept' AND a.outcome=CASE x.state WHEN 'succeeded' THEN 'ok' ELSE 'failed' END)
-				FROM execution x JOIN execution_totals t ON t.execution_id=x.id AND t.project_id=x.project_id WHERE x.id='call:'||$1`, call, project).
-				Scan(&state, &got, &detail, &usage, &tokens, &history); err != nil {
+				FROM execution x JOIN execution_totals t ON t.execution_id=x.id AND t.project_id=x.project_id JOIN execution_spend s ON s.execution_id=x.id WHERE x.id='call:'||$1`, call, project).
+				Scan(&state, &got, &detail, &usage, &tokens, &subject, &cost, &history); err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
-			if state != c.want || got != project || !strings.HasSuffix(detail, "artifact: kept") || usage != 50 || tokens != 7 || history != 1 {
+			wantTokens, wantCost := int64(7), 0.0
+			if c.lineFirst {
+				wantTokens, wantCost = 0, 0.5
+			}
+			if subject != "paid/web_search" || cost != wantCost {
+				t.Errorf("%s: priced as %q at %v, want paid/web_search at %v", c.name, subject, cost, wantCost)
+			}
+			if state != c.want || got != project || !strings.HasSuffix(detail, "artifact: kept") || usage != 50 || tokens != wantTokens || history != 1 {
 				t.Errorf("%s: %s on %s, %q, usage %v, tokens %d, %d history entries", c.name, state, got, detail, usage, tokens, history)
 			}
 			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -5341,6 +5352,27 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(err)
+			}
+		}
+		// Calls of the release before kept the hub's own tool: the migration gives them the provider's, and their price.
+		lifecycleSQL(t, e, `UPDATE execution SET data=data-'hubTool'||'{"tool":"connection_call"}' WHERE data->>'connection'='paid'`)
+		body, err := os.ReadFile("migrations/20261224T1600Z_hub_call_provider_tool.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		repair := string(body)[strings.Index(string(body), "UPDATE execution"):]
+		for _, c := range []struct {
+			when, subject, sql string
+			cost               float64
+		}{{"before", "paid/connection_call", "SELECT 1", 0}, {"after", "paid/web_search", repair, 1.5}} {
+			lifecycleSQL(t, e, c.sql)
+			var calls int
+			var cost float64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(sum(cost_value),0)::float8 FROM execution_spend WHERE connection='paid' AND conn_subject=$1 AND NOT stale`, c.subject).Scan(&calls, &cost); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 6 || cost != c.cost {
+				t.Errorf("%s the migration: %d calls as %s cost %v, want 6 at %v", c.when, calls, c.subject, cost, c.cost)
 			}
 		}
 	})

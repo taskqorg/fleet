@@ -106,7 +106,7 @@ UPDATE execution SET
  problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
  project_id = coalesce(sqlc.narg('project_id')::text, project_id),
  directed_by = @directed_by::text, system_actor = NULL, parent_execution_id = sqlc.narg('parent_execution_id')::text
-WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call')
+WHERE id = @id::text AND kind = 'tool_run' AND (data->>'tool' = 'site_call' OR data->>'hubTool' = 'connection_call')
 RETURNING state::text AS state, coalesce(data->>'outcome', '')::text AS outcome, coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'errorClass', '')::text AS error_class;
 
 -- name: HubCallGatewayLine :execrows
@@ -119,7 +119,7 @@ UPDATE execution SET
   || jsonb_strip_nulls(@line::jsonb) || '{"gatewayLine": true}'::jsonb,
  state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN @state::execution_state ELSE state END,
  problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN NULL ELSE problem END
-WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call') AND NOT data ? 'gatewayLine';
+WHERE id = @id::text AND kind = 'tool_run' AND (data->>'tool' = 'site_call' OR data->>'hubTool' = 'connection_call') AND NOT data ? 'gatewayLine';
 
 -- name: HubSiteCallSettle :one
 -- After a site_call's two records merged: the hub's detail names the merged row's final status, and the row answers the

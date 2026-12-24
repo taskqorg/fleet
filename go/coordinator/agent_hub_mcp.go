@@ -724,6 +724,7 @@ type hubToolOutcome struct {
 	result         any
 	noTruncate     bool
 	detail         *string // the audit text of a write (sql_execute)
+	providerTool   string  // the provider's tool a connection_call reached: prices and per-tool figures are by it
 	sharedRow      bool    // the gateway's spool line of callID writes the same execution (connRecord)
 	grantID        string  // the access grant the call used: its person's last call (access_grant_call)
 }
@@ -907,6 +908,9 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
 	}
+	if out.providerTool != "" {
+		data.Tool, data.HubTool = out.providerTool, tool
+	}
 	var lineage db.ConnCallParentRow
 	by := asks(q, fleetToolCall)
 	if auth.run != "" {
@@ -965,7 +969,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		return err
 	}
 	return ingestCallGap(q, id, optStr(auth.run), out.projectID, &startedAtMs, contract.CallLine{
-		Connection: out.connection, Tool: tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses, SqlState: out.sqlState,
+		Connection: out.connection, Tool: data.Tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses, SqlState: out.sqlState,
 	})
 }
 
