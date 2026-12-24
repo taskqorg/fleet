@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,9 +33,16 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 	}))
 	defer site.Close()
 
-	asked, status, life, edge := 0, 200, 24*time.Hour, false
+	status, life, edge := 200, 24*time.Hour, false
+	var asked atomic.Int32
+	var silent atomic.Bool
 	fleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked++
+		asked.Add(1)
+		if silent.Load() {
+			_, _ = io.Copy(io.Discard, r.Body) // the server notices a client that left only after the body
+			<-r.Context().Done()
+			return
+		}
 		if edge {
 			http.Error(w, "<html>invented edge page</html>", http.StatusForbidden)
 			return
@@ -49,14 +58,14 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 	}))
 	defer fleet.Close()
 	dir := t.TempDir()
-	h := passHost{url: fleet.URL, keep: filepath.Join(dir, "keep"), secretFile: mustWriteCleanup(t, filepath.Join(dir, "secret"), strings.Repeat("s", 40))}
+	h := passHost{url: fleet.URL, patience: 100 * time.Millisecond, keep: filepath.Join(dir, "keep"), secretFile: mustWriteCleanup(t, filepath.Join(dir, "secret"), strings.Repeat("s", 40))}
 	out := filepath.Join(dir, "state")
 	run := func(wantAsked int, args ...string) (string, error) {
 		t.Helper()
-		asked = 0
+		asked.Store(0)
 		var said strings.Builder
 		err := h.run(t.Context(), append([]string{"cs", "dev", "--out", out}, args...), &said)
-		if asked != wantAsked {
+		if asked := asked.Load(); int(asked) != wantAsked {
 			t.Errorf("%v asked Fleet %d times, want %d", args, asked, wantAsked)
 		}
 		if strings.Contains(said.String(), "invented-session") {
@@ -86,11 +95,30 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 	}
 
 	// An hour later Fleet confirms the pass, so a changed site does not wait for the renewal.
-	keep, hourAgo := filepath.Join(dir, "keep", "cs+dev.json"), time.Now().Add(-61*time.Minute)
-	noErr(t, os.Chtimes(keep, hourAgo, hourAgo))
+	keep := filepath.Join(dir, "keep", "cs+dev.json")
+	due := func(in time.Duration) { // as if that much time had passed
+		t.Helper()
+		st, err := os.Stat(keep)
+		noErr(t, err)
+		noErr(t, os.Chtimes(keep, st.ModTime().Add(-in), st.ModTime().Add(-in)))
+	}
+	due(61 * time.Minute)
 	_, err = run(1)
 	noErr(t, err)
 	_, err = run(0)
+	noErr(t, err)
+
+	// Fleet accepts the connection and never answers: one short wait, then the kept pass at once.
+	silent.Store(true)
+	due(61 * time.Minute)
+	if said, err = run(1); err != nil || !strings.Contains(said, "the kept pass goes on") {
+		t.Errorf("Fleet is silent and the pass is valid: %q %v", said, err)
+	}
+	_, err = run(0)
+	noErr(t, err)
+	silent.Store(false)
+	due(6 * time.Minute)
+	_, err = run(1)
 	noErr(t, err)
 
 	life = 12 * time.Hour
@@ -102,10 +130,12 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 	if said, err = run(1); err != nil || !strings.Contains(said, "the kept pass goes on") {
 		t.Errorf("Fleet is away and the pass is valid: %q %v", said, err)
 	}
+	due(6 * time.Minute)
 	status, edge = 200, true // not Fleet's answer: no reason to drop a valid pass
 	if said, err = run(1); err != nil || !strings.Contains(said, "the kept pass goes on") {
 		t.Errorf("an edge page answers and the pass is valid: %q %v", said, err)
 	}
+	due(6 * time.Minute)
 	status, edge = 409, false
 	if _, err = run(1); err == nil || err.Error() != "No pass for project cs, target dev: invented cause. Next: invented step." {
 		t.Errorf("refused: %v", err)

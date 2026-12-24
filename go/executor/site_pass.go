@@ -26,12 +26,21 @@ import (
 // host soon. Fleet answers from memory; the site is not signed in to again.
 const sitePassConfirm = time.Hour
 
+// With a valid pass at hand a silent Fleet costs a script sitePassPatience, once per sitePassRetry.
+const (
+	sitePassPatience = 5 * time.Second
+	sitePassRetry    = 5 * time.Minute
+)
+
 const sitePassUsage = "usage: site-pass <project> <target> --out <file> [--curl] [--renew]"
 
 var sitePassID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // passHost is where this host's executor reaches the coordinator and proves which host it is.
-type passHost struct{ url, secretFile, keep string }
+type passHost struct {
+	url, secretFile, keep string
+	patience              time.Duration // the wait for Fleet while a kept pass is valid
+}
 
 // installedPassHost reads the executor's own env file: a person's shell does not carry its values.
 func installedPassHost() (passHost, error) {
@@ -54,7 +63,7 @@ func installedPassHost() (passHost, error) {
 		return envOr(k, def)
 	}
 	return passHost{url: value("FLEET_COORDINATOR_URL", defaultCoordinatorURL), secretFile: value("FLEET_HOST_SECRET_FILE", defaultSecretFile()),
-		keep: filepath.Join(dir, "site-pass")}, nil
+		keep: filepath.Join(dir, "site-pass"), patience: sitePassPatience}, nil
 }
 
 func sitePassCLI(args []string) error {
@@ -107,28 +116,40 @@ func (h passHost) run(ctx context.Context, args []string, out io.Writer) error {
 func (h passHost) pass(ctx context.Context, project, target string, renew bool) (contract.SitePass, string, error) {
 	keep := filepath.Join(h.keep, project+"+"+target+".json")
 	var kept contract.SitePass
-	var confirmed time.Time
+	var next time.Time // when to ask Fleet again, kept as the file's modification time
 	if st, err := os.Stat(keep); err == nil && private(keep) == nil {
-		confirmed = st.ModTime()
+		next = st.ModTime()
 		raw, _ := os.ReadFile(keep)
 		if json.Unmarshal(raw, &kept) != nil {
 			kept = contract.SitePass{}
 		}
 	}
-	now := time.Now().UnixMilli()
-	if !renew && now < kept.RenewAfter && time.Since(confirmed) < sitePassConfirm {
-		return kept, "", nil
+	now := time.Now()
+	valid := !renew && now.UnixMilli() < kept.ValidUntil
+	if valid {
+		if now.Before(next) {
+			return kept, "", nil
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.patience)
+		defer cancel()
 	}
 	pass, refused, err := h.ask(ctx, project, target, renew)
 	if err == nil {
 		raw, _ := json.Marshal(pass)
-		return pass, "", writePrivate(keep, raw)
+		next = now.Add(sitePassConfirm)
+		if half := time.UnixMilli(pass.RenewAfter); half.Before(next) {
+			next = half
+		}
+		return pass, "", errors.Join(writePrivate(keep, raw), os.Chtimes(keep, next, next))
 	}
 	if refused {
 		os.Remove(keep)
 		return pass, "", err
 	}
-	if !renew && now < kept.ValidUntil {
+	if valid {
+		next = time.Now().Add(sitePassRetry)
+		_ = os.Chtimes(keep, next, next)
 		return kept, "Fleet could not confirm it now, the kept pass goes on: " + err.Error(), nil
 	}
 	return pass, "", err
