@@ -193,7 +193,7 @@ func hostProjectPublishingRefusal(caps []string, settings runSettings, hostID st
 		case RefusalHostOffline:
 			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is offline", false
 		case RefusalHostUpdating:
-			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is updating", false
+			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is updating or starting", false
 		}
 	}
 	// The publishing call also needs the executor's App login; appReady carries it, so a host never runs a

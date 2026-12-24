@@ -387,7 +387,6 @@ type candidate struct {
 	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
 	loginPaused      bool   // its subscription is paused: nobody needs this login now
-	appRouteGap      bool   // refused for Fleet's own forge route, which publishes through the App
 	unprobedModel    bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
@@ -413,6 +412,7 @@ type dispatchContext struct {
 	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
 	runningAgents          map[string]int64
 	updating               map[string]string // pending executor release by host
+	appRouteMissingSince   int64             // the App publisher host's gap (hostPollObservationPayload), 0 while it has its route
 	accounts               []dispatchAccountRec
 	readings               map[string][]Reading
 	localReadings          map[string][]Reading
@@ -500,6 +500,8 @@ type hostSeen struct {
 	Drain           *contract.DrainReport     `json:"drain"`
 	Update          mergedUpdate              `json:"update"`
 
+	AppRouteMissingSince int64 `json:"appRouteMissingSince"`
+
 	AntigravitySandboxProbe        *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 	AntigravitySandboxProbeCurrent bool                              `json:"antigravitySandboxProbeCurrent"`
 	Readiness                      []contract.HostReadinessEntry     `json:"readiness"`
@@ -583,6 +585,9 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			k.forgeLogins = map[string]*[]contract.ForgeLogin{}
 		}
 		k.forgeLogins[r.ID] = o.ForgeLogins
+		if r.ID == projectpublisher.Executor {
+			k.appRouteMissingSince = o.AppRouteMissingSince
+		}
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Failed() {
@@ -1042,7 +1047,6 @@ type dispatchExecution struct {
 	PausedBeforeHandoff   bool                 `json:"pausedBeforeHandoff,omitempty"`
 	BrowserRequired       *bool                `json:"browserRequired,omitempty"` // frozen for the placed start, coordinator only
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
-	ForgeGapWaitSince     *int64               `json:"forgeGapWaitSince,omitempty"` // since when only a gap in Fleet's App route holds the run
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
@@ -1535,6 +1539,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		publisherWait = RefusalHostOffline
 	case k.updating[projectpublisher.Executor] != "":
 		publisherWait = RefusalHostUpdating
+	case k.appRouteMissingSince != 0 && limitNow-k.appRouteMissingSince < PlacementDefectWindow.Milliseconds():
+		// A starting executor reports no App route until its first App check answers (P-4681): a short gap is a passing
+		// wait like an update, and only one that lasts is a missing route.
+		publisherWait = RefusalHostUpdating
 	}
 	appReady := deref(projectID) == "fleet" && publisherWait == "" &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
@@ -1645,7 +1653,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					case RefusalHostUpdating:
 						cause = "host:" + projectpublisher.Executor + ":updating"
 					}
-					c.appRouteGap = code == RefusalHostForge && deref(projectID) == "fleet"
 					skip(code, reason, cause)
 					continue
 				}
@@ -2637,22 +2644,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		best, first, held := dispatchChoice(cs)
-		// The App route drops out while its executor starts (P-4681): remember since when it holds this run, and forget it
-		// as soon as a pass finds it does not.
-		if gap := best == nil && slices.ContainsFunc(cs, func(c *candidate) bool { return c.appRouteGap }); gap != (e.ForgeGapWaitSince != nil) {
-			claimed, err := claimRow(q, id)
-			if err != nil || claimed == nil {
-				return err
-			}
-			e.ForgeGapWaitSince = nil
-			if gap {
-				e.ForgeGapWaitSince = ptr(nowMs())
-			}
-			claimed.ForgeGapWaitSince = e.ForgeGapWaitSince
-			if err := executionPut(q, claimed); err != nil {
-				return err
-			}
-		}
 		if best != nil {
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) {
 				afterCommit(q, func() {
@@ -3110,10 +3101,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 			})
 		}
-		// A short App route gap is no stall: it is raised once it has held this run for the defect window.
-		shortGap := cur.ForgeGapWaitSince != nil && nowMs()-*cur.ForgeGapWaitSince < PlacementDefectWindow.Milliseconds() &&
-			slices.ContainsFunc(cs, func(c *candidate) bool { return c.appRouteGap && c.Cause == cause })
-		if !shortGap && (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
+		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {
