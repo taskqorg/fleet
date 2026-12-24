@@ -4507,6 +4507,9 @@ func TestSQLRules(t *testing.T) {
 
 	// The clock of a recovery stands still while the task waits; it has no fixed number of turns.
 	t.Run("recovery clock", func(t *testing.T) {
+		// The rows of the earlier checks have no statistics yet (autovacuum comes after a minute), and without them the list
+		// of stalls reads every run once for each task: 0.7 s instead of a few milliseconds for each read below.
+		lifecycleSQL(t, e, "ANALYZE task, session, execution, problem")
 		for _, c := range []struct {
 			name              string
 			deadline, clock   int  // minutes ago
