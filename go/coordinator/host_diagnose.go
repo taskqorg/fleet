@@ -39,7 +39,9 @@ func init() {
 }
 
 const (
-	hostDiagnoseWait    = 30 * time.Second
+	// Below the 20 s after which the executor answers an agent's call "pending" (executor/mcp_delegation.go
+	// agentToolReplySeconds): a call without wait gets the report, or the latest one marked fresh:false.
+	hostDiagnoseWait    = 10 * time.Second
 	hostDiagnoseMaxWait = 60 * time.Second
 )
 
