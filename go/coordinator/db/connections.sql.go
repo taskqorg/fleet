@@ -317,17 +317,20 @@ func (q *Queries) ConnCallParent(ctx context.Context, id string) (ConnCallParent
 
 const connCallPhases = `-- name: ConnCallPhases :many
 SELECT id, (CASE WHEN data->>'phase'='completed' AND data->'transfer'->>'direction'='upload' AND NOT data ? 'uploadAccounted'
- THEN 'upload-unaccounted' ELSE coalesce(data->>'phase','') END)::text AS phase FROM execution WHERE id = ANY($1::text[])
-UNION ALL SELECT id, ''::text FROM tool_call_receipt WHERE id=ANY($1::text[])
+ THEN 'upload-unaccounted' ELSE coalesce(data->>'phase','') END)::text AS phase,
+ coalesce(data->>'tool' IN ('site_call','connection_call') AND NOT data ? 'gatewayLine', false)::boolean AS awaits_line
+ FROM execution WHERE id = ANY($1::text[])
+UNION ALL SELECT id, ''::text, false FROM tool_call_receipt WHERE id=ANY($1::text[])
 `
 
 type ConnCallPhasesRow struct {
-	ID    string
-	Phase string
+	ID         string
+	Phase      string
+	AwaitsLine bool
 }
 
 // Call rows already recorded with their transfer phase (” for a one-line call; upload-unaccounted: a completed upload
-// whose usage is not accounted yet).
+// whose usage is not accounted yet). awaits_line: the hub's record of a call whose gateway line is still to come.
 func (q *Queries) ConnCallPhases(ctx context.Context, ids []string) ([]ConnCallPhasesRow, error) {
 	rows, err := q.db.Query(ctx, connCallPhases, ids)
 	if err != nil {
@@ -337,7 +340,7 @@ func (q *Queries) ConnCallPhases(ctx context.Context, ids []string) ([]ConnCallP
 	var items []ConnCallPhasesRow
 	for rows.Next() {
 		var i ConnCallPhasesRow
-		if err := rows.Scan(&i.ID, &i.Phase); err != nil {
+		if err := rows.Scan(&i.ID, &i.Phase, &i.AwaitsLine); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -320,7 +320,9 @@ BEGIN
  IF TG_TABLE_NAME = 'execution' THEN
   IF r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN
    IF r.started_at IS NULL OR r.ended_at IS NULL OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
-   IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+   -- One entry per end. A row the gateway's line wrote first gets its entry when the hub's record names the agent
+   -- connection, and a call whose lost answer the gateway's line gives gets a second entry with its real end.
+   IF TG_OP = 'UPDATE' AND OLD.data ? 'agentConnectionId' AND OLD.state = r.state AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
    k := 'run';
    IF r.state = 'failed' THEN v := 'failed'; o := 'failed';
    ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';

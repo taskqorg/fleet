@@ -387,7 +387,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		startedMs: startedMs, begun: time.Now()}
 	if t, ok := bearer(r); ok {
 		q.run, q.bearer = g.authenticate(t), t
-		if nonce := r.Header.Get(contract.GatewayWriteNonceHeader); (q.tool == "sql_execute" || q.tool == "site_call") && isHex(nonce, 32) {
+		if nonce := r.Header.Get(contract.GatewayWriteNonceHeader); (q.tool == "sql_execute" || q.tool == "site_call" || q.run != nil && q.run.AgentHub != nil && *q.run.AgentHub) && isHex(nonce, 32) {
 			q.id = contract.GatewayWriteCallID(t, nonce)
 		}
 	}

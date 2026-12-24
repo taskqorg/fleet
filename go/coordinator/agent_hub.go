@@ -65,7 +65,9 @@ type agentHubState struct {
 	regBucket  *hubRateBucket
 	dbInFlight map[string]int
 	runTokens  map[string]string
-	sessions   map[string]string // mcpSessionID -> agentConnectionID
+	sessions   map[string]string          // mcpSessionID -> agentConnectionID
+	files      map[string]hubFile         // download links by the hash of their token (agent_hub_connections.go)
+	running    map[string]*hubRunningCall // connection calls in flight (agent_hub_connections.go)
 }
 
 type hubRateBucket struct {
@@ -79,6 +81,8 @@ func newAgentHubState() *agentHubState {
 		dbInFlight: map[string]int{},
 		runTokens:  map[string]string{},
 		sessions:   map[string]string{},
+		files:      map[string]hubFile{},
+		running:    map[string]*hubRunningCall{},
 	}
 }
 
@@ -261,6 +265,8 @@ type agentHubProject struct {
 	BugsinkProjects []string           `json:"bugsinkProjects"`
 	Youtrack        []hubYoutrackGrant `json:"youtrack,omitempty"`
 	Sites           []hubSiteGrant     `json:"sites,omitempty"`
+	Connections     []hubConnection    `json:"connections,omitempty"`
+	databaseUntil   map[string]*int64  // each database connection's expiry (nil: none)
 	Servers         []hubServerGrant   `json:"servers,omitempty"`
 }
 
@@ -288,6 +294,7 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 		return nil, err
 	}
 	dbByProject, writeByProject := map[string][]string{}, map[string][]string{}
+	until := map[string]*int64{}
 	serverByProject := map[string][]hubServerGrant{}
 	for _, c := range conns {
 		if c.Intake != "all" || (c.Provider != "project-mysql" && c.Provider != "project-postgres" && c.Provider != serverCommandsProvider) {
@@ -310,6 +317,9 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 			into = writeByProject
 		}
 		into[g.ProjectID] = append(into[g.ProjectID], c.Name)
+		if g.ExpiresAt != nil {
+			until[c.Name] = new(g.ExpiresAt.UnixMilli())
+		}
 	}
 	rows, err := q.db().AccessGrantList(q.ctx(), "")
 	if err != nil {
@@ -354,8 +364,12 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 		if err != nil {
 			return nil, err
 		}
+		offered, err := hubConnections(q, p, h.id, set, conns)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, WriteDatabases: writes, BugsinkProjects: bugsink, Youtrack: youtrack,
-			Sites: hubSiteGrants(p, siteByProject[h.id], connByName), Servers: serverByProject[h.id]})
+			Sites: hubSiteGrants(p, siteByProject[h.id], connByName), Servers: serverByProject[h.id], Connections: offered, databaseUntil: until})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -400,6 +414,9 @@ func agentHubGatewayConnections(q *Request, email string, connections []apiConne
 	for _, proj := range projects {
 		for _, dbName := range proj.readable() {
 			allowed[dbName] = true
+		}
+		for _, c := range proj.Connections {
+			allowed[c.Name] = true
 		}
 		for _, g := range proj.Servers {
 			allowed[g.Connection] = true

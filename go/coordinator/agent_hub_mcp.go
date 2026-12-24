@@ -38,6 +38,10 @@ func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
+	if token := r.URL.Query().Get("file"); token != "" {
+		a.agentHubFile(w, r, token)
+		return
+	}
 	if !a.validHubOrigin(r) {
 		http.Error(w, "Origin rejected", http.StatusForbidden)
 		return
@@ -572,7 +576,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "artifact_get",
-				Description: "Read one stored artifact of a granted project by artifact UUID or R-code, returning metadata and contents (inline UTF-8 text or base64 for binary, up to 1 MiB).",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code, returning metadata and contents (inline UTF-8 text or base64 for binary, up to 1 MiB; a larger one as a link you can download with an ordinary GET for 15 minutes).",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "artifactId"},
@@ -588,7 +592,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 		tools = append(tools,
 			mcpserve.Tool{
 				Name:        "sql_schema",
-				Description: "Read tables and columns of a granted project's read-only database grant.",
+				Description: "Read tables and columns of a granted project's read-only database grant." + hubDatabasesGranted(projects),
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId"},
@@ -600,7 +604,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "sql_query",
-				Description: "Run one read-only SELECT, SHOW, EXPLAIN or WITH statement on a granted project's database grant.",
+				Description: "Run one read-only SELECT, SHOW, EXPLAIN or WITH statement on a granted project's database grant." + hubDatabasesGranted(projects),
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "sql"},
@@ -699,6 +703,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	}
 	tools = append(tools, listHubYoutrackTools(projects)...)
 	tools = append(tools, listHubSiteTool(projects)...)
+	tools = append(tools, listHubConnectionTools(projects)...)
 	tools = append(tools, listHubServerTools(projects)...)
 	return append(tools, hubFleetTools(p, allIDs)...), nil
 }
@@ -719,6 +724,7 @@ type hubToolOutcome struct {
 	result         any
 	noTruncate     bool
 	detail         *string // the audit text of a write (sql_execute)
+	sharedRow      bool    // the gateway's spool line of callID writes the same execution (connRecord)
 	grantID        string  // the access grant the call used: its person's last call (access_grant_call)
 }
 
@@ -780,7 +786,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	}
 	out.settle(callErr)
 	auditCtx := ctx
-	if tool == "sql_execute" || tool == siteCallTool || hubServerTool(tool) || strings.HasPrefix(tool, "youtrack_") {
+	if tool == "sql_execute" || tool == siteCallTool || tool == hubConnectionCall || hubServerTool(tool) || strings.HasPrefix(tool, "youtrack_") {
 		// Keep history even if the caller disconnects after dispatch.
 		auditCtx = context.WithoutCancel(ctx)
 	}
@@ -841,6 +847,8 @@ func hubToolClass(tool string, fleet bool) string {
 		return "youtrack"
 	case siteCallTool:
 		return "site"
+	case hubConnectionTools, hubConnectionCall:
+		return "connection"
 	}
 	if hubServerTool(tool) {
 		return "server"
@@ -864,7 +872,8 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 
 func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
 	id := "call:hub:" + randomToken()[:20]
-	if tool == siteCallTool && out.callID != "" {
+	shared := out.callID != "" && (tool == siteCallTool || out.sharedRow)
+	if shared {
 		id = "call:" + out.callID // the gateway's spool line names the same execution (connRecord)
 	}
 	state := "failed"
@@ -934,18 +943,23 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		EndedAt:           &endedAtMs,
 		Data:              data,
 	}, by)
-	if err == nil && !inserted && tool == siteCallTool && out.callID != "" {
+	if err == nil && !inserted && shared {
 		// The gateway's line came first: the hub's record takes over that one row.
-		var n int64
 		outcome, rest := siteOutcomeSplit(data)
-		if n, err = executionSiteCallMerge(q, db.HubSiteCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
-			DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id}); err == nil && n != 1 {
-			err = fmt.Errorf("site_call %s: the shared record is missing", id)
+		merged, err := executionHubCallMerge(q, db.HubCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
+			ProjectID: out.projectID, DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id})
+		if err != nil {
+			return fmt.Errorf("%s %s: join the shared record: %w", tool, id, err)
 		}
-		if err == nil {
-			err = siteCallSettle(q, id)
+		if tool == siteCallTool {
+			return siteCallSettle(q, id)
 		}
-		return err
+		if merged.State != "failed" {
+			return nil
+		}
+		// The gateway's line left a connection_call's failure to this record, which names the project.
+		inserted, out.outcome, out.errorCode = true, contract.CallOutcome(merged.Outcome), optStr(merged.ErrorCode)
+		data.ErrorClass = contract.CallClass(merged.ErrorClass)
 	}
 	if err != nil || !inserted || data.ErrorClass == "" {
 		return err
@@ -1049,6 +1063,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 
 	case siteCallTool:
 		return a.dispatchHubSiteCall(ctx, auth, rawArgs)
+
+	case hubConnectionTools, hubConnectionCall:
+		return a.dispatchHubConnection(ctx, auth, tool, rawArgs)
 
 	default:
 		if hubServerTool(tool) {
@@ -1368,7 +1385,8 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			return fail(409, "Artifact not stored")
 		}
 		if x.Size > agentHubMaxArtifactBytes {
-			return failf(413, "Artifact is %d bytes, exceeding the %d-byte outside agent hub limit", x.Size, agentHubMaxArtifactBytes)
+			art = x // answered as a download link
+			return nil
 		}
 		_, fn, err := artifactRead(txCtx, a, x.ID, nil)
 		if err != nil {
@@ -1387,13 +1405,10 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return nil
 	})
 	if err != nil {
-		out := hubToolOutcome{projectID: &pid}
-		var he *HTTPError
-		if errors.As(err, &he) && he.Code == 413 {
-			out.status = 413
-			out.errorCode = new("artifact-too-large")
-		}
-		return out, err
+		return hubToolOutcome{projectID: &pid}, err
+	}
+	if open == nil {
+		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(auth, pid, art)}, nil
 	}
 	body, err := open()
 	if err != nil {

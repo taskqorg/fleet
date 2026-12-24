@@ -125,19 +125,20 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "syncCheckoutAfterMerge": true, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
 	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
 	"errors": {"bugsink": [], "ignore": []},
-	"presets": [], "data": "internal", "outsideAgents": null, "risks": {}, "approvals": {}, "taskRunBudget": 15}`), &d); err != nil {
+	"presets": [], "data": "internal", "outsideAgents": null, "outsideConnections": [], "risks": {}, "approvals": {}, "taskRunBudget": 15}`), &d); err != nil {
 		panic(err)
 	}
 	// errors.bugsink: the Bugsink projects (names) holding this project's errors (docs/designs/fleet-error-tracking.md);
 	// errors.ignore: title substrings of Bugsink issues that open no needs-you problem (the issue stays in Bugsink).
 	// presets: what a new conversation does (presets.go); empty: the system presets.
 	// data: the project's data class, public, internal or personal (docs/designs/fleet-project-access.md#personal-data).
+	// outsideConnections: the API connections and files grants the project offers to outside agents (agent_hub_connections.go).
 	// risks, approvals: the approval card's risk per action and approvers per action (approvals.go).
 	// taskRunBudget: the agent runs at which a task asks for a look (default 15, 0 off; task_run_budget.go).
 	return d
 }()
 
-var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "risks", "approvals", "taskRunBudget"}
+var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "outsideConnections", "risks", "approvals", "taskRunBudget"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "integration.branchUpdateMethod": {"rebase", "merge"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
@@ -224,7 +225,7 @@ func identityCheck(what string, in map[string]json.RawMessage) error {
 func projectSettings(p any) (rawObject, []string, error) {
 	unknown := []string{}
 	bad := func(k string) error {
-		if k == "execution.profiles" || k == "errors.bugsink" || k == "errors.ignore" || k == "data" || k == "outsideAgents" || k == "risks" || k == "approvals" || k == "taskRunBudget" {
+		if k == "execution.profiles" || k == "errors.bugsink" || k == "errors.ignore" || k == "data" || k == "outsideAgents" || k == "outsideConnections" || k == "risks" || k == "approvals" || k == "taskRunBudget" {
 			return fail(400, "Invalid project setting "+k)
 		}
 		return fail(500, "Invalid project setting "+k)
@@ -317,7 +318,7 @@ func projectSettings(p any) (rawObject, []string, error) {
 				return nil, nil, err
 			}
 			out[k] = v
-		case k == "subscriptions":
+		case k == "subscriptions", k == "outsideConnections":
 			ok := isArr(v)
 			for _, x := range jsonList(v) {
 				if _, s := jsonString(x); !s {

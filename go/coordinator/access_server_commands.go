@@ -27,15 +27,15 @@ var serverServiceName = regexp.MustCompile(`^([a-z_][a-z0-9_-]{0,31}/)?[A-Za-z0-
 // gateway checks each grant's services.
 func serverCommandsKey(server string) string { return "server-commands/" + server }
 
-// serverChangeTools: the commands a write grant adds. A bot's run (botRefusedTools), a read-only run and a review are
-// refused them.
+// serverChangeTools: the commands a write grant adds. A bot's run (botRefusedTools), a read-only run, a review and a
+// pipeline step are refused them.
 var serverChangeTools = []string{"server_restart", "server_release"}
 
 func serverChange(tool string) bool { return slices.Contains(serverChangeTools, tool) }
 
-// runChangesNothing: a read-only run, or a review by its role or its profile: a review can start without a role.
+// runChangesNothing: a read-only run, a pipeline step (it can be a review and its token does not say so), or a review by its role or its profile: a review can start without a role.
 func runChangesNothing(run mintRun, projectReviewer string) bool {
-	return run.ReadOnly || run.SessionRole == "reviewer" || standardReviewChoice(run.SessionProfile) != "" ||
+	return run.ReadOnly || run.Step || run.PipelineRunID != nil || run.SessionRole == "reviewer" || standardReviewChoice(run.SessionProfile) != "" ||
 		run.SessionProfile != "" && run.SessionProfile == projectReviewer
 }
 
