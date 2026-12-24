@@ -30,7 +30,7 @@ var callErrorCodes = map[CallClass][]string{
 		"unknown-tool", "not-granted", "caller-cancelled", "unauthenticated", "file-expected",
 		"length-required", "file-too-large", "stalled", "secret-found", "sha-mismatch", "bad-file-name",
 		"http-route-not-granted", "upload-aborted", "reply-too-large", "client-stalled",
-		"github-app-read-only", "site-operation-unknown", "site-operation-owner-only", "site-operation-not-granted",
+		"github-app-read-only", "site-operation-unknown", "site-operation-owner-only", "site-operation-not-granted", "service-unknown",
 		"upload-id-invalid", "upload-busy", "upload-binding", "upload-offset", "upload-incomplete", "upload-committed",
 	},
 	CallKey: {
@@ -41,7 +41,7 @@ var callErrorCodes = map[CallClass][]string{
 		"provider-unreachable", "provider-stalled", "provider-body", "provider-redirect",
 		"http-policy-unavailable", "multipart-failed", "staging-failed", "spool-failed",
 		"download-cut", "download-unfinished", "upload-unfinished", "commit-unconfirmed",
-		"site-catalog-unavailable", "site-catalog-invalid",
+		"site-catalog-unavailable", "site-catalog-invalid", "server-command-unknown", "server-command-failed",
 	},
 	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted"},
 }

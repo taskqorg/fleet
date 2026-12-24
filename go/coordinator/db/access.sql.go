@@ -342,7 +342,7 @@ func (q *Queries) AccessGrantList(ctx context.Context, projectID string) ([]Acce
 
 const accessGrantLiveForUser = `-- name: AccessGrantLiveForUser :many
 SELECT id, kind, level, payload FROM access_grant
-WHERE project_id = $1 AND server_id = $2 AND id <> $3 AND deleted_at IS NULL
+WHERE project_id = $1 AND server_id = $2 AND id <> $3 AND deleted_at IS NULL AND kind <> 'server'
  AND state IN ('provisioning', 'ready', 'failed')
 `
 
@@ -360,6 +360,7 @@ type AccessGrantLiveForUserRow struct {
 }
 
 // The other live grants of one project on one server: they share the OS user, so a revoke keeps it while any is live.
+// A server grant uses the gateway's own login instead.
 func (q *Queries) AccessGrantLiveForUser(ctx context.Context, arg AccessGrantLiveForUserParams) ([]AccessGrantLiveForUserRow, error) {
 	rows, err := q.db.Query(ctx, accessGrantLiveForUser, arg.ProjectID, arg.ServerID, arg.ID)
 	if err != nil {
@@ -515,7 +516,7 @@ func (q *Queries) AccessGrantSetQuestion(ctx context.Context, arg AccessGrantSet
 const accessGrantsForConnectionRepair = `-- name: AccessGrantsForConnectionRepair :many
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
- AND kind IN ('mysql', 'postgres', 'files') AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ AND kind IN ('mysql', 'postgres', 'files', 'server') AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id
 `
 

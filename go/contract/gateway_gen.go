@@ -208,6 +208,8 @@ type GatewayAccess struct {
 	Level         GatewayAccessLevel `json:"level"`
 	Password      *string            `json:"password,omitempty"`
 	Paths         []string           `json:"paths,omitempty"`
+	Server        *string            `json:"server,omitempty"`
+	Services      []string           `json:"services,omitempty"`
 	Tables        []string           `json:"tables,omitempty"`
 	User          string             `json:"user"`
 }
@@ -581,10 +583,11 @@ const (
 	GatewayTransportPostgres GatewayTransport = "postgres"
 	GatewayTransportFiles    GatewayTransport = "files"
 	GatewayTransportHttp     GatewayTransport = "http"
+	GatewayTransportServer   GatewayTransport = "server"
 )
 
 // GatewayTransportValues lists every GatewayTransport in schema order.
-var GatewayTransportValues = []GatewayTransport{GatewayTransportMysql, GatewayTransportPostgres, GatewayTransportFiles, GatewayTransportHttp}
+var GatewayTransportValues = []GatewayTransport{GatewayTransportMysql, GatewayTransportPostgres, GatewayTransportFiles, GatewayTransportHttp, GatewayTransportServer}
 
 // Valid: v is one of the schema's values.
 func (v GatewayTransport) Valid() bool {

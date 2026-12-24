@@ -224,6 +224,15 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 				eligible = slices.DeleteFunc(slices.Clone(catalogue), func(t string) bool { return t == "sql_execute" })
 			}
 		}
+		if c.Provider == serverCommandsProvider {
+			grant, err := accessGrantServing(q, c.Name)
+			if err != nil {
+				return contract.ConnectionsDriftReply{}, err
+			}
+			if eligible = nil; grant != nil {
+				eligible = accessConnectionTools(*grant)
+			}
+		}
 		users := map[string][]string{}
 		need := func(tool, user string) {
 			if (c.Provider == "project-postgres" || siteOnly) && !slices.Contains(eligible, tool) {

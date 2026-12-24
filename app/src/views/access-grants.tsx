@@ -66,6 +66,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** A grant's resource: kind, what it covers (a database's every table, a tables count, a paths count) and its server. */
 export function grantResource(g: AccessGrant): string {
   if (g.kind === 'youtrack') return resourceKind(g.kind) + ' · ' + g.scope.youtrackProject;
+  if (g.kind === 'server') return `${resourceKind(g.kind)} · ${g.scope.services?.[0] === '*' ? 'whole host' : plural(g.scope.services?.length ?? 0, 'service')} · ${g.server}`;
   const t = g.scope.tables ?? [], p = g.scope.paths ?? [];
   const what = g.kind !== 'files' ? (t.length === 1 && t[0] === '*' ? g.scope.database ?? 'every table' : plural(t.length, 'table')) : plural(p.length, 'path');
   return `${resourceKind(g.kind)} · ${what} · ${g.server}`;
@@ -76,6 +77,7 @@ function probeText(g: AccessGrant): string {
   const p = g.probe;
   if (!p) return g.state === 'asked' ? 'waits for approval' : '—';
   if (!p.ok) return 'failed';
+  if (g.kind === 'server') return 'server answers';
   return g.level === 'read' ? 'read ok, write refused' : 'read ok, write ok';
 }
 
@@ -185,6 +187,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   const scope = createMemo(() => {
     const s = g().scope;
     if (youtrack()) return s.youtrackProject ?? '—';
+    if (g().kind === 'server') return (s.services ?? []).join(', ');
     const except = s.exclude?.length ? ` except ${s.exclude.join(', ')}` : '';
     return g().kind !== 'files' ? `${s.database ?? '—'}: ${(s.tables ?? []).join(', ')}${except}` : (s.paths ?? []).join(', ');
   });
