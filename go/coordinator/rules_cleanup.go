@@ -19,7 +19,6 @@ import (
 var (
 	ruleDiskGrowthShare = envFloat("FLEET_RULE_DISK_GROWTH_SHARE", 0.5)
 	ruleDiskGrowthBytes = envFloat("FLEET_RULE_DISK_GROWTH_BYTES", 5e9)
-	ruleLeftoverHours   = envFloat("FLEET_RULE_LEFTOVERS_HOURS", 24)
 	ruleFrequencyFactor = envFloat("FLEET_RULE_RUN_FREQUENCY_FACTOR", 5)
 	ruleFrequencyMin    = envFloat("FLEET_RULE_RUN_FREQUENCY_MIN", 50)
 	ruleFrequencyEvery  = 10 * time.Minute // the frequency query reads 7 days of starts: not every minute
@@ -148,24 +147,17 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				continue
 			}
 			h := r.HostID
-			// Two recorded inventories name recurring cleanup candidates, or a settled session's teardown kept its worktree.
-			age := time.Since(time.UnixMilli(int64(s.At))).Hours()
-			if s.Repeated > 0 || (s.Kept > 0 && age < ruleLeftoverHours+2) {
-				f := contract.Finding{Rule: "leftovers", Subject: h, Value: float64(s.Repeated + s.Kept), Cause: "problem:host:" + h + ":leftovers", HostId: ptr(h), Exemplars: []string{}}
-				var sentences []string
-				if s.Repeated > 0 {
-					sentences = append(sentences,
-						fmt.Sprintf("Recurring worktree cleanup candidates on %s (%d).", h, s.Repeated),
-						"The coordinator classified each candidate as teardown or unknown in both of the host's last two recorded inventories. Host receipt and removal require separate evidence.",
-					)
-					if s.LeftoverBytes != nil {
-						sentences = append(sentences, fmt.Sprintf("The latest inventory recorded %s GB across all cleanup candidates.", gb(*s.LeftoverBytes)))
-					}
+			// Two recorded inventories name the same cleanup candidate: its teardown keeps failing or the coordinator does not
+			// know the directory. A worktree kept by cleanup.keepWhen is not a fault.
+			if s.Repeated > 0 {
+				f := contract.Finding{Rule: "leftovers", Subject: h, Value: float64(s.Repeated), Cause: "problem:host:" + h + ":leftovers", HostId: ptr(h), Exemplars: []string{}}
+				sentences := []string{
+					fmt.Sprintf("Recurring worktree cleanup candidates on %s (%d).", h, s.Repeated),
+					"The coordinator classified each candidate as teardown or unknown in both of the host's last two recorded inventories. Host receipt and removal require separate evidence.",
 				}
-				if s.Kept > 0 {
-					sentences = append(sentences, fmt.Sprintf("On %s, cleanup.keepWhen retained worktrees from settled sessions (%d).", h, s.Kept))
+				if s.LeftoverBytes != nil {
+					sentences = append(sentences, fmt.Sprintf("The latest inventory recorded %s GB across all cleanup candidates.", gb(*s.LeftoverBytes)))
 				}
-				sentences = append(sentences, "A teardown can keep an unpushed checkout or a worktree whose teardown script failed.")
 				text(&f, strings.Join(sentences, " "))
 				out = append(out, f)
 			}

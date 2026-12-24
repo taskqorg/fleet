@@ -3748,6 +3748,17 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			p.FleetOperations = rawList(ops)
 		}
+		if toolPerson != nil && !design && !e.ReviewReplan && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
+			readOnly := deref(liveSession.Access) == "read" || deref(d.Access) == "read"
+			site, err := runSiteOperations(q, toolPerson.Email, *d.ProjectID, readOnly)
+			if err != nil {
+				return none, err
+			}
+			p.FleetOperations = append(p.FleetOperations, rawList(site)...)
+			if opsDirector != nil {
+				opsList = append(opsList, site...)
+			}
+		}
 	}
 	if len(dp.Inputs) > 0 {
 		if err := json.Unmarshal(dp.Inputs, &p.Inputs); err != nil {

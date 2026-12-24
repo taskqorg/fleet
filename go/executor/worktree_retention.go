@@ -19,35 +19,59 @@ import (
 
 // The Git worktree registration and common directory both have to match the
 // workspace recovered from the original launch before teardown modifies it.
-func ownsTeardownWorktree(top, w string) bool {
+func ownsTeardownWorktree(top, w string) bool { return teardownOwnershipGap(top, w) == "" }
+
+// teardownOwnershipGap names the check that does not prove w is a session worktree of top; "" when all pass.
+func teardownOwnershipGap(top, w string) string {
 	if !realDirectory(w) {
-		return false
+		return "worktree-not-a-directory"
 	}
 	actual, err := canon(w)
 	if err != nil {
-		return false
+		return "worktree-path-unresolved"
 	}
 	if _, err := nativeGitRoots(top, w); err != nil {
-		return false
+		return "worktree-git-roots"
 	}
 	out, err := hardenedGit("-C", top, "worktree", "list", "--porcelain", "-z").Output()
 	if err != nil {
-		return false
+		return "worktree-list-failed"
 	}
 	// The first record is the owner checkout, never a session worktree.
 	_, entries, ok := bytes.Cut(out, []byte{0})
 	if !ok {
-		return false
+		return "worktree-not-registered"
 	}
 	for field := range bytes.SplitSeq(entries, []byte{0}) {
 		path, ok := strings.CutPrefix(string(field), "worktree ")
 		if ok {
 			if registered, err := canon(path); err == nil && registered == actual {
-				return true
+				return ""
 			}
 		}
 	}
-	return false
+	return "worktree-not-registered"
+}
+
+// worktreeEvidence is a digest of the Git registration files an ownership proof reads. A refused teardown and each
+// inventory scan report it, so the coordinator sends the teardown again only after it changes.
+func worktreeEvidence(w string) string {
+	read := func(path string) string {
+		s, err := readRegular(path)
+		if err != nil {
+			return "unreadable"
+		}
+		return s
+	}
+	link := strings.TrimRight(read(filepath.Join(w, ".git")), "\r\n") // as Git reads the link, CRLF included
+	parts := []string{read(privateGitSourcePath(w)), link}
+	if admin, ok := strings.CutPrefix(link, "gitdir: "); ok {
+		if !filepath.IsAbs(admin) {
+			admin = filepath.Join(w, admin)
+		}
+		parts = append(parts, read(filepath.Join(admin, "gitdir")), read(filepath.Join(admin, "commondir")))
+	}
+	return sha([]byte(strings.Join(parts, "\x00")))
 }
 
 // removeRetainedOutput applies the artifact store's name, size and SHA-256

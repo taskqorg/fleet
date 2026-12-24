@@ -414,7 +414,11 @@ func requestBrowserAccess(ctx context.Context, coordinator, token string, reques
 		}
 		span.End(nil)
 	}()
-	resp, err := postJSONCtx(ctx, outboxClient, coordinator+contract.RouteBrowserAccess.Path, token, request)
+	client := outboxClient
+	if request.TargetId != nil && request.ExecutionId == nil {
+		client = httpClient(20 * time.Second) // the coordinator signs in to the site before it answers
+	}
+	resp, err := postJSONCtx(ctx, client, coordinator+contract.RouteBrowserAccess.Path, token, request)
 	if err != nil {
 		return access, 0
 	}

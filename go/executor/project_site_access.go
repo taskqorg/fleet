@@ -110,11 +110,24 @@ func (e *executor) recordSiteCall(execution, target, path string) {
 func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: ref.ProjectId, TargetId: &ref.TargetId}
 	reply, status := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)
-	if status != http.StatusOK || reply.Production == nil || reply.TargetId == nil || *reply.TargetId != ref.TargetId {
+	if status != http.StatusOK || reply.TargetId == nil || *reply.TargetId != ref.TargetId {
 		return
 	}
 	started := time.Now()
 	reason := "runtime_unavailable"
+	if reply.ReasonCode != nil {
+		// The coordinator signed in and keeps the credential; this host adds that its browser starts.
+		if reason = *reply.ReasonCode; reason == "verified" && probeLocalBrowser(e.baseCtx(), configuredLocalBrowser()) != nil {
+			reason = "runtime_unavailable"
+		}
+		if e.baseCtx().Err() == nil {
+			e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
+		}
+		return
+	}
+	if reply.Production == nil {
+		return
+	}
 	authority, err := newBrowserAuthority(M{"projectId": ref.ProjectId}, reply)
 	if err == nil {
 		home, err := os.MkdirTemp("", "fleet-site-access-check-")

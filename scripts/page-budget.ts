@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type BrowserContext, type Page, type Request } from 'playwright';
-import { ORIGIN, guardOutput, prodContext, token } from './prod-browser.ts';
+import { ORIGIN, guardOutput, openSignedIn, prodContext, sitePass } from './prod-browser.ts';
 
 guardOutput();
 const flags = process.argv.slice(2);
@@ -31,7 +31,6 @@ const inbox = {
 };
 const marked = new Set(['/questions', '/home', '/projects']);
 const storageState = process.env.PAGE_BUDGET_STORAGE_STATE;
-const credentials = token();
 const contracts = new URL('../contracts/', import.meta.url);
 const readOps = new Set<string>();
 for (const path of readdirSync(contracts).filter(name => /^ops-.*\.schema\.json$/.test(name))) {
@@ -42,7 +41,6 @@ for (const path of readdirSync(contracts).filter(name => /^ops-.*\.schema\.json$
 }
 
 const opName = (pathname: string) => pathname.startsWith('/api/ops/') ? pathname.slice('/api/ops/'.length) : '';
-if (!fixtureMode && !storageState && !credentials) throw Error('Load the Access token or set PAGE_BUDGET_STORAGE_STATE');
 if (!fixtureMode && storageState && serverOnly) throw Error('Browser storage state requires the browser; omit --server-only');
 
 type Read = { op: string; ms: number | null; bytes: number | null; status: number | null; timing: Map<string, number>; personKnown?: boolean };
@@ -193,7 +191,7 @@ async function pageRuns(ctx: BrowserContext, origin: string, fixture: Fixture | 
     const prime = await newPage();
     try {
       const log = readsOn(prime, origin), start = Date.now();
-      await prime.goto(origin + path, {waitUntil: 'domcontentloaded'});
+      await openSignedIn(prime, origin + path, {waitUntil: 'domcontentloaded'});
       await log.sample(start);
     } finally { await prime.close(); }
     for (let run = 1; run <= RUNS; run++) {
@@ -383,12 +381,12 @@ const browser = serverOnly ? undefined : await chromium.launch().catch(async err
 });
 try {
   const options = { viewport: { width: 1440, height: 900 }, colorScheme: 'dark' as const, storageState: fixture ? undefined : storageState };
-  // The fixture uses only its own loopback proxy; production credentials stay bound to the production origin.
-  const ctx = browser && (!fixture && credentials
-    ? await prodContext(browser, credentials, { ...options, serviceWorkers: 'block' })
+  // The fixture uses only its own loopback proxy; production pass stays on the production origin.
+  const ctx = browser && (!fixture && !storageState
+    ? await prodContext(browser, { ...options, serviceWorkers: 'block' })
     : await browser.newContext(fixture ? options : { ...options, serviceWorkers: 'block' }));
   if (ctx && !fixture) {
-    if (!credentials) await ctx.route(u => u.origin !== origin, r => r.abort());
+    if (storageState) await ctx.route(u => u.origin !== origin, r => r.abort());
     await ctx.route(u => u.origin === origin, route => {
       const req = route.request();
       return req.method() === 'GET' || req.method() === 'HEAD' || readOps.has(opName(new URL(req.url()).pathname))
@@ -397,13 +395,12 @@ try {
     // Home schedules a deferred visit write when the document closes.
     await ctx.addInitScript(() => { Reflect.deleteProperty(window, 'fetchLater'); });
   }
+  const session = !ctx && !fixture ? sitePass() : undefined;
   const post: Post = async (op, args) => {
     const url = `${origin}/api/ops/${op}`;
     const headers = {
       'content-type': 'application/json',
-      ...(!ctx && credentials && !fixture ? {
-        'CF-Access-Client-Id': credentials.id, 'CF-Access-Client-Secret': credentials.secret,
-      } : {}),
+      ...(session ? { cookie: `${session.name}=${session.value}`, origin } : {}),
     };
     const response = ctx
       ? await ctx.request.post(url, { headers, data: args, maxRedirects: 0, timeout: 120_000 })

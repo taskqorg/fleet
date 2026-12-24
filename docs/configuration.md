@@ -232,7 +232,8 @@ scope. Optional `expiresAt` is Unix milliseconds. An authenticated grant maps he
 variable names in `headers` and names the private credential file in `accessFile`, as above.
 `cloudflare_access` uses the two Cloudflare Access client headers and `verification_header` one provider
 header. A `none` grant uses neither field. Only owner-held executors in the declared environments receive
-the approved grant over the authenticated host channel.
+the approved grant, for a run that holds the target, over the authenticated host channel. Scripts on those hosts use
+[site passes](designs/fleet-project-access.md#site-passes).
 
 Install the managed grant and verify its declared target on eligible hosts. Before cutover, finish existing
 legacy browser runs and remove the legacy production bindings on those hosts. Keep the owner-created
@@ -277,7 +278,7 @@ A project whose toolchain the hosts do not carry (PHP, Composer, a database) dec
 
 Readiness runs on the hosts, so it is the evidence for repository access. A network error in an agent's native shell is not: that shell is sandboxed and may have no network.
 - `forge-merge`: [publishing API visibility and merge authority for each repository’s default branch](contracts/execution-and-dispatch.md#readiness-and-placement).
-- `forge-pipeline`: [whether GitLab requires a successful, non-skipped pipeline](contracts/project-publishing.md#project-publishing).
+- `forge-pipeline`: [whether GitLab requires a successful, non-skipped pipeline](contracts/project-publishing.md#project-publishing). It is a setting of the project, not of the host: it never makes a host unready, and a failed one opens one Problem per project.
 - `setup`: a setup script given as a path exists in the checkout.
 - `accounts`: each host account bound for a role harness is `ready`.
 - `claude-placement` and `claude-login` for projects with a Claude role ([Host settings: Claude placement](#host-settings-claude-placement)).

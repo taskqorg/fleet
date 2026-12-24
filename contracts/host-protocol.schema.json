@@ -107,7 +107,9 @@
       "type": "object",
       "unevaluatedProperties": false,
       "required": ["projectId"],
-      "properties": {"projectId": {"type": "string"}, "hostId": {"type": "string"}, "managed": {"type": "boolean"}, "targetId": {"type": "string"}, "executionId": {"type": "string"}, "generation": {"type": "string"}}
+      "properties": {"projectId": {"type": "string"}, "hostId": {"type": "string"}, "managed": {"type": "boolean"}, "targetId": {"type": "string"}, "executionId": {"type": "string"}, "generation": {"type": "string"},
+        "pass": {"$comment": "ask for a site pass for projectId and targetId (docs/designs/fleet-project-access.md#site-passes)", "type": "boolean"},
+        "renew": {"$comment": "with pass: the site refused the last pass, sign in again", "type": "boolean"}}
     },
     "BrowserAccessReply": {
       "type": "object",
@@ -120,8 +122,16 @@
         "generation": {"type": "string"},
         "issuedAt": {"type": "integer"},
         "targetId": {"type": "string"},
-        "targets": {"type": "array", "items": {"$ref": "#/$defs/BrowserTargetRef"}}
+        "targets": {"type": "array", "items": {"$ref": "#/$defs/BrowserTargetRef"}},
+        "reasonCode": {"$comment": "the coordinator's own check of an authenticated target; the credential stays with it", "type": "string"},
+        "pass": {"$ref": "#/$defs/SitePass"}
       }
+    },
+    "SitePass": {
+      "$comment": "a Cloudflare Access session for one origin; times are Unix milliseconds",
+      "type": "object",
+      "required": ["origin", "cookie", "issuedAt", "validUntil", "renewAfter"],
+      "properties": {"origin": {"type": "string"}, "cookie": {"$comment": "the CF_Authorization value", "type": "string"}, "issuedAt": {"type": "integer"}, "validUntil": {"type": "integer"}, "renewAfter": {"type": "integer"}}
     },
     "BrowserTargetRef": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}}, "required": ["projectId", "targetId"], "additionalProperties": false},
     "BrowserTargetObservation": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}, "generation": {"type": "string"}, "startedAt": {"type": "integer"}, "checkedAt": {"type": "integer"}, "reasonCode": {"type": "string"}, "executionId": {"type": "string"}, "verifiedPaths": {"$comment": "URL paths of the target the run's browser loaded with a successful (2xx) document response after its launch probe; acceptance matches them against the pages the task requested", "type": "array", "items": {"type": "string"}}}, "required": ["projectId", "targetId", "generation", "startedAt", "checkedAt", "reasonCode"], "additionalProperties": false},
@@ -768,7 +778,8 @@
       "required": ["workspace", "sha256"],
       "properties": {
         "workspace": { "$comment": "workspace directory digest, empty string means direct worktree", "type": "string" },
-        "sha256": { "$comment": "SHA-256 of the full symbolic HEAD ref", "type": "string" }
+        "sha256": { "$comment": "SHA-256 of the full symbolic HEAD ref", "type": "string" },
+        "evidence": { "$comment": "digest of the workspace's Git registration files", "type": "string" }
       }
     },
     "HostInventoryReply": {
@@ -2825,6 +2836,14 @@
           "type": "boolean"
         },
         "reason": {
+          "type": "string"
+        },
+        "detail": {
+          "$comment": "which ownership check failed, with reason worktree-ownership-unknown",
+          "type": "string"
+        },
+        "evidence": {
+          "$comment": "digest of the workspace's Git registration files at an ownership refusal",
           "type": "string"
         },
         "teardown": {

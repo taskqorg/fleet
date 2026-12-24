@@ -1084,7 +1084,16 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 		_ = json.Unmarshal(payload.Project, &project)
 		ref := "refs/heads/" + contract.SessionBranch(project, contract.WorkspaceSession(sid, workspace))
 		expected := contract.InventoryBranchRef{Workspace: contract.WorkspaceDirectory(workspace), Sha256: sha256hex([]byte(ref))}
-		if !slices.Contains(f.branchScan.Refs, expected) {
+		i := slices.IndexFunc(f.branchScan.Refs, func(r contract.InventoryBranchRef) bool {
+			return r.Workspace == expected.Workspace && r.Sha256 == expected.Sha256
+		})
+		if i < 0 {
+			return kept, nil
+		}
+		// The branch was readable when ownership was refused: only changed Git registration files are new evidence (P-4175).
+		// A scan without their digest (an older executor) says nothing about them.
+		digest := deref(f.branchScan.Refs[i].Evidence)
+		if f.priorKeep.Reason == "worktree-ownership-unknown" && (digest == "" || digest == f.priorKeep.Evidence) {
 			return kept, nil
 		}
 	}

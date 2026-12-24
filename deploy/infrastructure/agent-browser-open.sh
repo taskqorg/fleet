@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Open the production Fleet origin in Orca; credentials never enter argv or output.
+# Open the production Fleet origin in Orca with Fleet's site pass (docs/designs/fleet-project-access.md#site-passes); the
+# pass never enters argv or output.
 set -euo pipefail
 [[ $# == 0 ]] || { echo 'Usage: deploy/infrastructure/agent-browser-open.sh' >&2; exit 2; }
-(
-  set -a
-  . "$HOME/.config/ufobe-agents/site-access.env"
-  python3 - <<'PY'
+python3 - <<'PY'
 import json, os, shlex, signal, subprocess, tempfile
 
 cli = os.environ.get('ORCA_CLI_COMMAND', 'orca')
@@ -16,33 +14,32 @@ for sig in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, interrupted)
 
 def call(*args):
-    result = subprocess.run([cli, *args, '--environment', 'local', '--json'], capture_output=True, text=True,
-                            env={k: v for k, v in os.environ.items() if k not in ('CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET')})
+    result = subprocess.run([cli, *args, '--environment', 'local', '--json'], capture_output=True, text=True)
     try:
         data = json.loads(result.stdout)
     except ValueError:
         raise SystemExit('Orca returned no valid response; check that Orca is running.')
     if result.returncode or not data.get('ok'):
-        raise SystemExit('Orca browser command failed; check Orca and the site access preflight.')
+        raise SystemExit('Orca browser command failed; check that Orca is running.')
     return data['result']
 
-headers = {'CF-Access-Client-Id': os.environ.get('CF_ACCESS_CLIENT_ID', ''),
-           'CF-Access-Client-Secret': os.environ.get('CF_ACCESS_CLIENT_SECRET', '')}
-if not all(headers.values()):
-    raise SystemExit('Site access credentials are missing.')
-page = call('tab', 'create', '--url', 'about:blank')['browserPageId']
-fd, path = tempfile.mkstemp(prefix='fleet-browser-', suffix='.json')
-try:
-    with os.fdopen(fd, 'w') as stream:
-        json.dump({'headers': json.dumps(headers)}, stream)
-    call('exec', '--page', page, '--command', 'open https://fleet.ufobe.com --config ' + shlex.quote(path))
-finally:
-    os.unlink(path)
+fleet = os.environ.get('FLEET_EXECUTOR') or os.path.expanduser('~/releases/current/fleet-executor')
+with tempfile.TemporaryDirectory(prefix='fleet-browser-') as private:  # 0700, removed with the pass
+    path = os.path.join(private, 'pass.json')
+    if subprocess.run([fleet, 'site-pass', 'fleet', 'web', '--out', path], stdout=subprocess.DEVNULL).returncode:
+        raise SystemExit('Fleet gave no pass; the line above says why and what to do.')
+    with open(path) as stream:
+        cookies = json.load(stream)['cookies']
+    with open(path, 'w') as stream:
+        json.dump([{k: c[k] for k in ('name', 'value', 'path', 'httpOnly', 'secure')} for c in cookies], stream)
+    page = call('tab', 'create', '--url', 'about:blank')['browserPageId']
+    # --url without a domain keeps the cookie on this one host.
+    call('exec', '--page', page, '--command', 'cookies set --curl ' + shlex.quote(path) + ' --url https://fleet.ufobe.com/')
+call('exec', '--page', page, '--command', 'open https://fleet.ufobe.com')
 probe = "(async()=>{let r=await fetch('/api/ops/me',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});return r.ok&&(await r.json()).email==='site-agents'})()"
 result = call('eval', '--page', page, '--expression', probe)
 if result.get('result') not in ('true', True):
-    raise SystemExit('Fleet identity preflight failed; close this tab and check token expiry and access policy.')
+    raise SystemExit('Fleet identity preflight failed; close this tab and run this helper again.')
 print('Fleet opened directly as site-agents; browserPageId=' + page)
 print('Use --page ' + page + ' on subsequent Orca commands; close the tab when finished.')
 PY
-)

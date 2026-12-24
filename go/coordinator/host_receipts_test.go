@@ -265,7 +265,7 @@ func checkReceiptRejectsStaleLockPlan(t *testing.T, e *testCoordEnv) {
 	})
 }
 
-// Host receipts under locks share one database: each check seeds executions and commands of its own ids.
+// Host routes share one database: each check seeds executions, commands and projects of its own ids.
 func TestHostReceiptsUnderLocks(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, c := range []struct {
@@ -276,6 +276,7 @@ func TestHostReceiptsUnderLocks(t *testing.T) {
 		{"standalone job receipt under shared locks", checkStandaloneJobTerminalReceiptUnderSharedLocks},
 		{"stale lock plan", checkReceiptRejectsStaleLockPlan},
 		{"dispatch while a terminal receipt waits", checkDispatchWakeBurstDuringTerminalReceipt},
+		{"site pass", sitePassKeepsTheKey},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
 	}

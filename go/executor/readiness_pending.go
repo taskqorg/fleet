@@ -70,9 +70,9 @@ func (e *executor) readinessChecks(payload any) contract.Readiness {
 	req, _ := contractOf[contract.ProjectPayload](payload)
 	project, _ := projectContext(req.Project)
 	if len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1 {
-		checks := forgeReadinessChecks(project.Repos[0], e.host)
-		ok := !slices.ContainsFunc(checks, func(c contract.ReadinessCheck) bool { return c.Status != contract.CheckStatusOk })
-		return contract.Readiness{HostId: e.host, Ok: ok, Checks: checks}
+		result := contract.Readiness{HostId: e.host, Checks: forgeReadinessChecks(project.Repos[0], e.host)}
+		result.Ok = result.HostPasses()
+		return result
 	}
 	data := e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
 	e.recheckProjectSites(payload, project.AgentSiteAccess)
