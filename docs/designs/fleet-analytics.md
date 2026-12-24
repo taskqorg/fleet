@@ -181,6 +181,8 @@ The table belongs to connections and data, beside the provider catalogue in [con
 
 **Daily check** (`paid.go`, on pds18). Once a day Fleet reads the successful billed calls and the agent runs of the last 14 days. Each service with one that has no amount or no price gets one Problem, `problem:cost:<service>`, with the count and the reason per tool or model. The service is the connection's provider, or the run's harness. A provider that never says the amount (`charge: unreported`) opens none: its connection's spend shows it. The first daily run without a gap closes the Problem. The same pass first marks the billed calls that a release before recorded without the mark, then clears, in batches, the gaps it counted for free calls. Nothing is stopped because of accounting.
 
+**Provider's own figure.** For Tavily, Meshy and Tripo, Fleet also compares its sum of each closed day with the provider's usage or balance ([reconcile](fleet-connections.md#2-keys)).
+
 **Every cost figure** carries its basis, the price entry `id` and its `observed_at`.
 
 | Basis | When |

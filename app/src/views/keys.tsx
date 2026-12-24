@@ -96,6 +96,13 @@ function connectionLimitFields(limits: ConnectionView['limits'] | undefined): Li
   ];
 }
 
+const DAY = 86_400_000;
+/** When the last compared day ended, once two whole UTC days have passed without another one. */
+const uncompared = (r: NonNullable<ConnectionKey['reconcile']>): number | undefined => {
+  const last = r.to ?? r.since;
+  return last && Math.floor(Date.now() / DAY) - Math.floor(last / DAY) > 2 ? last : undefined;
+};
+
 export function KeyDetail(props: {
   id: string;
   conn: Conn | undefined;
@@ -234,8 +241,8 @@ export function KeyDetail(props: {
                 <StateBadge family="key" state={k.state as StateOf<'key'>} compact />
                 <AgeChip t={k.addedAt} />
                 <Show when={k.reconcile}>{rec => (
-                  <span class={(rec().difference ?? 0) > 0 ? 'attention' : 'muted'} data-tip={rec().unknown ? `Usage unknown: ${rec().unknown}` : 'Provider usage since the first check, minus credits recorded through Fleet'}>
-                    {rec().unknown ? '—' : (rec().difference ?? 0) > 0 ? `+${rec().difference} elsewhere` : 'matches'}
+                  <span class={rec().difference || uncompared(rec()) ? 'attention' : 'muted'} data-tip={rec().unknown ? `Usage unknown: ${rec().unknown}` : rec().from ? `Last compared day: ${rec().providerDelta} credits at the provider, ${rec().recorded} recorded by Fleet` : 'The first comparison needs one closed day'}>
+                    {uncompared(rec()) ? `not compared since ${new Date(uncompared(rec())!).toISOString().slice(0, 10)}` : rec().unknown || !rec().from ? '—' : rec().difference ? `${rec().difference! > 0 ? '+' : ''}${rec().difference} against Fleet` : 'matches'}
                   </span>
                 )}</Show>
                 <Show when={k.state === 'active'}><Button label="Drain" icon="pause" iconOnly onClick={() => run('connections_key_state', { keyId: k.fingerprint, state: 'draining' })} /></Show>
@@ -338,7 +345,7 @@ export function KeysIdle(props: {
   onOpen: (path: string) => void;
 }) {
   const unrecorded = createMemo(() =>
-    props.conns.map(c => ({ c, keys: c.keys.filter(k => k.reconcile && !k.reconcile.unknown && (k.reconcile.difference ?? 0) > 0) })).filter(x => x.keys.length),
+    props.conns.map(c => ({ c, keys: c.keys.filter(k => k.reconcile?.from && (k.reconcile.difference ?? 0) > 0) })).filter(x => x.keys.length),
   );
   const retired = createMemo(() => props.conns.map(c => ({ c, n: c.keys.filter(k => k.state === 'retired').length })).filter(x => x.n));
   const limited = createMemo(() => props.conns.filter(c => !c.access.projects.includes('*')));
@@ -356,7 +363,7 @@ export function KeysIdle(props: {
         <For each={unrecorded()}>{({ c, keys }) => (
           <ProblemRow
             severity="warning"
-            title={`${c.name} counts ${keys.reduce((n, k) => n + (k.reconcile?.difference ?? 0), 0)} calls Fleet did not record`}
+            title={`${c.name} counts ${keys.reduce((n, k) => n + (k.reconcile?.difference ?? 0), 0)} credits that Fleet did not: used outside Fleet or not counted`}
             facts={`${keys.length} of its ${c.keys.length} keys: ${keys.map(k => `${k.reconcile?.providerDelta} at the provider against ${k.reconcile?.recorded} recorded`).join(', ')}`}
             actions={[{ label: `Open ${c.name}`, primary: true, onClick: () => props.onOpen(`/keys/${encodeURIComponent(c.name)}`) }]}
           />

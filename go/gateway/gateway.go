@@ -234,6 +234,7 @@ type usageReportRow struct {
 	Connection string   `json:"connection"`
 	Key        string   `json:"key"`
 	Usage      *float64 `json:"usage"`
+	Cycle      *float64 `json:"cycle,omitempty"`
 	Unknown    string   `json:"unknown,omitempty"`
 }
 
@@ -265,6 +266,11 @@ func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 			default:
 				if number, ok := floatAt(data, p.Usage.Field); ok {
 					row.Usage = &number
+					if p.Usage.Cycle != nil {
+						if cycle, ok := floatAt(data, *p.Usage.Cycle); ok {
+							row.Cycle = &cycle
+						}
+					}
 				} else {
 					row.Unknown = "usage reply has no " + p.Usage.Field
 				}

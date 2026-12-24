@@ -59,7 +59,7 @@ func newProvider(t *testing.T, script func(key string) int) *fakeProvider {
 		}
 		w.WriteHeader(status)
 		if strings.HasPrefix(r.URL.Path, "/usage") {
-			io.WriteString(w, `{"key":{"usage":40}}`)
+			io.WriteString(w, `{"key":{"usage":40},"resets_at":7}`)
 		} else {
 			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2.5},"id":"invented-job","object":"interaction","status":"requires_action","steps":[{"type":"function_call","name":"invented"}]}`)
 		}
@@ -85,7 +85,7 @@ func testSnapshot(url string, keys []keyState, tokens []string, intake string) m
 		intake, blocked = "all", []string{"project:p1"}
 	}
 	return map[string]any{"schema": 2, "generated_ms": 1,
-		"providers": map[string]any{"tavily": map[string]any{"baseUrl": url, "usage": map[string]any{"path": "/usage", "field": "key.usage"}, "tools": map[string]any{
+		"providers": map[string]any{"tavily": map[string]any{"baseUrl": url, "usage": map[string]any{"path": "/usage", "field": "key.usage", "cycle": "resets_at"}, "tools": map[string]any{
 			"web_search": map[string]any{"method": "POST", "path": "/search", "unit": "credits", "idempotent": true, "inject": map[string]any{"include_usage": true}, "headers": map[string]any{"X-Opt-In": "true"}},
 			"submit":     map[string]any{"method": "POST", "path": "/submit", "unit": "credits", "usageWhen": map[string]any{"field": "status", "equals": "completed"}, "job": map[string]any{"id": "id", "read": "status", "keepHours": 1}, "idempotent": false},
 			"status":     map[string]any{"method": "GET", "path": "/tasks/{jobId}", "unit": "credits", "usageOnce": "jobId", "usageWhen": map[string]any{"field": "status", "equals": "completed", "or": []string{"requires_action"}}, "idempotent": true}}}},
@@ -332,6 +332,8 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	gw.adoptWritten()
 	served("tavily/web_search", testToken, "{}", "budget-reached", "a reached budget")
 	expect(t, len(upstream.calls()), 7, "provider requests")
+	_, _, usage := gw.raw("GET", "/v1/usage", "Bearer usage-token", "")
+	expect(t, []any{field(usage["keys"].([]any)[0], "usage"), field(usage["keys"].([]any)[0], "cycle")}, []any{40, 7}, "the provider's usage and its billing cycle")
 }
 
 // Caddy forwards /v1/call/* alone; a listener on another address exposes /v1/usage.

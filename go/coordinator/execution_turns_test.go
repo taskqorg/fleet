@@ -5484,6 +5484,99 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
+		// The provider's own figure against Fleet's sum, per closed day: a key of Tavily (usage) and one of Meshy (balance).
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:used','used','tavily','{}'),('connection:left','left','meshy','{}')`)
+		lifecycleSQL(t, e, `INSERT INTO connection_key(id,connection_id,fingerprint,state) VALUES ('key:usedkey','used','usedkey','active'),('key:leftkey','left','leftkey','active')`)
+		day := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -4)
+		usage := ""
+		report := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, usage) }))
+		defer report.Close()
+		t.Setenv("FLEET_GATEWAY_URL", report.URL)
+		spendAt := func(hour int, connection, tool, job string, amount float64) string {
+			id, key := newID(), connection+"key"
+			l := contract.CallLine{CallId: id, TokenSha256: ptr("own-spend"), ExecutionId: ptr(""), Connection: connection, Tool: tool, Status: 200, Outcome: contract.CallOutcomeOk,
+				StartedAt: day.Add(time.Duration(hour) * time.Hour).UnixMilli(), Ms: 5, KeyFingerprint: &key}
+			locks := []string{}
+			if job != "" {
+				l.UsageKey = ptr(connection + ":" + job)
+				locks = append(locks, "usageKey:"+*l.UsageKey)
+			} else {
+				l.Usage = &contract.CallUsage{Unit: "credits", Amount: amount}
+			}
+			if err := e.app.store.Write(e.ctx, nil, locks, func(q *Request) error { _, err := connRecord(q, l); return err }); err != nil {
+				t.Fatal(err)
+			}
+			return "call:" + id
+		}
+		readings := func(what string, used, left, cycle string, want string, hours ...int) {
+			t.Helper()
+			for _, h := range hours {
+				usage = fmt.Sprintf(`{"at":%d,"keys":[{"key":"usedkey",%s},{"key":"leftkey",%s,"cycle":%s}]}`, day.Add(time.Duration(h)*time.Hour).UnixMilli(), used, left, cycle)
+				if err := connReconcile(e.ctx, e.app); (err != nil) != strings.Contains(used, "unknown") {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(string_agg(text,' ' ORDER BY cause DESC),'') FROM problem WHERE cause LIKE 'problem:usage:%' AND closed_at IS NULL").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range strings.Split(want, "|") {
+				if want == "" && got != "" || !strings.Contains(got, w) {
+					t.Errorf("%s: the Problem says %q, want %q", what, got, w)
+				}
+			}
+		}
+		readings("the baseline", `"usage":10`, `"usage":100`, "1", "", 1, 2)
+		spendAt(3, "used", "web_search", "", 5)
+		spendAt(3, "left", "image_to_3d", "", 20)
+		readings("a day that matches", `"usage":15`, `"usage":80`, "1", "", 4, 5, 25, 26)
+		spendAt(27, "used", "web_search", "", 1)
+		readings("an open day", `"usage":19`, `"usage":73`, "1", "", 28, 29)
+		const outside = "3 credits used outside Fleet or not counted (provider 4, Fleet 1,|7 credits used outside Fleet, expired or not counted (provider 7, Fleet 0,"
+		readings("use outside Fleet", `"usage":19`, `"usage":73`, "1", outside, 49, 50)
+		readings("a silent provider", `"unknown":"usage HTTP 500"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
+		readings("a reset and added money", `"usage":2`, `"usage":180`, "1", outside, 52, 53)
+		spendAt(54, "used", "web_extract", "", 1)
+		spendAt(54, "left", "image_to_3d", "", 20)
+		readings("the rounding of extracts", `"usage":2`, `"usage":160`, "1", "", 55, 56, 73, 74)
+		spendAt(75, "used", "web_search", "", 1)
+		job := spendAt(75, "left", "image_to_3d", "running", 0)
+		readings("a running job", `"usage":2`, `"usage":155`, "1", "tavily and Fleet count different usage. Key usedkey of used: 1 credits recorded by Fleet and not counted by the provider", 76, 77, 97, 98)
+		var to int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT (payload->'reconcile'->>'to')::bigint FROM connection_key WHERE id='key:leftkey'").Scan(&to); err != nil || to != day.Add(73*time.Hour).UnixMilli() {
+			t.Errorf("a day with a running job was compared: %d (%v)", to, err)
+		}
+		lifecycleSQL(t, e, `UPDATE execution_totals SET connection_cost='{"unit":"credits","amount":5}', connection_cost_basis='measured' WHERE execution_id=$1`, job)
+		readings("the job ended, a monthly refresh took unused credits", `"usage":2`, `"usage":155`, "1", "", 99, 121, 122)
+		readings("the job ended, a monthly refresh took unused credits", `"usage":2`, `"usage":50`, "2", "", 123, 145, 146)
+		// A key that is used in every interval has no settled reading: it is compared once a whole day passed without one.
+		for h := 147; h <= 193; h++ {
+			want := ""
+			if h >= 192 {
+				want = "credits used outside Fleet or not counted (provider 235, Fleet 0,|up to 5 of it may belong|credits used outside Fleet, expired or not counted (provider 220, Fleet 0,"
+			}
+			readings("a stranger all day", fmt.Sprintf(`"usage":%d`, 2+5*(h-145)), fmt.Sprintf(`"usage":%d`, 1000-5*(h-145)), "2", want, h)
+		}
+		for h := 194; h <= 265; h++ { // Fleet uses the key every hour; 200 foreign credits come on the second day
+			spendAt(h, "used", "web_search", "", 1)
+			used, want := 242+h-193, ""
+			if h >= 230 {
+				used += 200
+			}
+			switch {
+			case h < 217:
+				want = "credits used outside"
+			case h >= 240 && h < 264:
+				want = "200 credits used outside Fleet or not counted (provider 224, Fleet 24,"
+			}
+			readings("a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", want, h)
+		}
+		readings("a quiet day", `"usage":514`, `"usage":760`, "2", "", 266, 267, 289, 290)
+		spendAt(291, "used", "web_extract", "", 1)
+		readings("a second lost credit", `"usage":514`, `"usage":760`, "2", "2 credits recorded by Fleet and not counted by the provider (provider 0, Fleet 1,|1 of it from the days before", 292, 293, 313, 314)
+		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")
+		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id IN ('connection:used','connection:left')")
 		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id='connection:jobs'")
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data ? 'usageKey') SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data ? 'usageKey'")
