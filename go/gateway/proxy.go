@@ -900,9 +900,6 @@ func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	if a.tokens != nil {
 		line.Tokens, line.Model = a.tokens, &a.model
 	}
-	if q.t.Billed != nil && *q.t.Billed {
-		line.Billed = q.t.Billed
-	}
 	if a.usage != nil {
 		line.Usage = &contract.CallUsage{Unit: q.t.Unit, Amount: *a.usage}
 		if q.usageKey != "" {

@@ -123,6 +123,11 @@ func expOf(e db.Experiment) (*labExperiment, error) {
 			}
 		}
 	}
+	for i := range x.Budgets {
+		if x.Budgets[i].Unit == "credits" {
+			x.Budgets[i].Action = "warn" // money only warns, also in an experiment created before that rule
+		}
+	}
 	return x, nil
 }
 

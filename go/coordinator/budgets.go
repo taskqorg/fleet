@@ -33,7 +33,15 @@ func budgetLock(id string) string { return "budget:" + id }
 
 func budgetView(r db.Budget) contract.Budget {
 	return contract.Budget{Id: r.ID, Scope: r.Scope, ScopeId: r.ScopeID, Unit: r.Unit, Limit: r.Limit, Period: r.Period,
-		Action: r.Action, SetBy: r.SetBy, SetAt: r.SetAt.Format(time.RFC3339Nano)}
+		Action: budgetAction(r), SetBy: r.SetBy, SetAt: r.SetAt.Format(time.RFC3339Nano)}
+}
+
+// budgetAction: what a reached budget does. One that counts money only warns, also when it was stored before that rule.
+func budgetAction(b db.Budget) string {
+	if b.Scope == "connection" && b.Unit != "calls" {
+		return "warn"
+	}
+	return b.Action
 }
 
 // spend: measured spend of a budget, or nil when Fleet does not measure its unit. A person or project budget counts their
@@ -115,7 +123,7 @@ func budgetSet(q *Request, b *contract.BudgetSetRequest) (contract.Budget, error
 	if err := budgetMeasured(q, b.Scope, b.ScopeId, b.Unit); err != nil {
 		return none, err
 	}
-	if b.Scope == "connection" && b.Unit != "calls" && action != "warn" {
+	if budgetAction(db.Budget{Scope: b.Scope, Unit: b.Unit, Action: action}) != action {
 		return none, fail(400, "A budget in "+b.Unit+" counts money, so it only warns. Pause and stop exist for calls and time")
 	}
 	id := deref(b.Id)

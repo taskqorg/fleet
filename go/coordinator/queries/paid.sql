@@ -12,7 +12,8 @@ WITH rows AS (
  WHERE s.started_at >= @since::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
   -- A started job has a day to report its charge.
   AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
-  AND (s.kind = 'tool_run' OR s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL)
+  AND (CASE WHEN s.kind = 'tool_run' THEN s.state = 'succeeded' AND NOT fleet_free_call(e.kind::text, e.data, CASE WHEN s.has_conn_cost THEN '{}'::jsonb END)
+   ELSE s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL END)
 ), gaps AS (
  SELECT r.* FROM rows r
  WHERE NOT r.stale OR r.unreported AND r.cost_unpriced > 0
@@ -35,6 +36,11 @@ SELECT s.connection::text AS connection, coalesce(s.conn_unit, '')::text AS unit
  coalesce(sum(s.conn_amount), 0)::float8 AS amount, coalesce(sum(s.cost_value), 0)::float8 AS money,
  count(*) FILTER (WHERE NOT s.has_conn_cost AND s.cost_unpriced > 0)::bigint AS unreported,
  count(*) FILTER (WHERE s.has_conn_cost AND s.cost_unpriced > 0)::bigint AS unpriced
-FROM execution_spend s
-WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND s.started_at >= @since::pg_catalog.timestamptz AND (s.has_conn_cost OR s.cost_unpriced > 0)
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND s.started_at >= @since::pg_catalog.timestamptz AND (s.has_conn_cost OR s.cost_unpriced > 0 AND NOT fleet_free_call(e.kind::text, e.data, NULL))
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3 NULLS LAST, 4;
+
+-- name: PaidFreeGapsClear :execrows
+-- Free calls that a release before the catalogue's fact counted as a pricing gap, a batch at a time.
+UPDATE execution_spend SET cost_unpriced = 0 WHERE execution_id IN (SELECT s.execution_id FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+ WHERE s.kind = 'tool_run' AND NOT s.has_conn_cost AND coalesce(s.model, '') = '' AND s.cost_unpriced > 0 AND fleet_free_call(e.kind::text, e.data, NULL) LIMIT 2000);

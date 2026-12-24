@@ -5359,11 +5359,11 @@ func TestSQLRules(t *testing.T) {
 		}
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
-		record := func(token, tool string, outcome contract.CallOutcome, billed *bool, usage *contract.CallUsage) string {
+		record := func(token, tool string, outcome contract.CallOutcome, usage *contract.CallUsage) string {
 			id := newID()
 			write(func(q *Request) error {
 				_, err := connRecord(q, contract.CallLine{CallId: id, TokenSha256: &token, ExecutionId: ptr(""), Connection: "paid", Tool: tool,
-					Status: 200, Outcome: outcome, StartedAt: nowMs(), Ms: 5, Billed: billed, Usage: usage})
+					Status: 200, Outcome: outcome, StartedAt: nowMs(), Ms: 5, Usage: usage})
 				return err
 			})
 			return "call:" + id
@@ -5371,10 +5371,10 @@ func TestSQLRules(t *testing.T) {
 		write(func(q *Request) error {
 			return runTokenPut(q, runToken{ID: "run-token:own-spend", Sha256: "own-spend", SystemActor: ptr("coordinator"), CreatedAt: jsonBytes(nowMs())})
 		})
-		gap := record("own-spend", "web_extract", contract.CallOutcomeOk, ptr(true), nil)
-		for id, want := range map[string]int64{gap: 1, record("own-spend", "web_extract", contract.CallOutcomeError, ptr(true), nil): 0,
-			record("agent-spend", "usage", contract.CallOutcomeOk, nil, nil):                                                          0,
-			record("agent-spend", "web_search", contract.CallOutcomeOk, ptr(true), &contract.CallUsage{Unit: "credits", Amount: 0.5}): 0} {
+		gap := record("own-spend", "web_extract", contract.CallOutcomeOk, nil)
+		lost, free := record("own-spend", "web_extract", contract.CallOutcomeUnknown, nil), record("agent-spend", "usage", contract.CallOutcomeOk, nil)
+		for id, want := range map[string]int64{gap: 1, record("own-spend", "web_extract", contract.CallOutcomeError, nil): 0, lost: 1, free: 0,
+			record("agent-spend", "web_search", contract.CallOutcomeOk, &contract.CallUsage{Unit: "credits", Amount: 0.5}): 0} {
 			var unpriced int64
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT cost_unpriced FROM execution_spend WHERE execution_id=$1", id).Scan(&unpriced); err != nil || unpriced != want {
 				t.Errorf("%s: %d unpriced (%v), want %d", id, unpriced, err, want)
@@ -5405,10 +5405,10 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:jobs','jobs','meshy',jsonb_build_object('intake','all','tools',jsonb_build_array('image_to_3d','job_status'),'access',jsonb_build_object('people',jsonb_build_array($1::text),'projects',jsonb_build_array('specq'))))`, testOwnerEmail)
 		// A job is charged once, on the call that started it, whoever read its end; a job Fleet did not start on its first read.
-		jobLine := func(token, tool, job string, billed *bool, amount *float64) string {
+		jobLine := func(token, tool, job string, amount *float64) string {
 			id, key := newID(), "jobs:"+job
 			l := contract.CallLine{CallId: id, TokenSha256: &token, ExecutionId: ptr(""), Connection: "jobs", Tool: tool, Status: 200, Outcome: contract.CallOutcomeOk,
-				StartedAt: nowMs() - 2*3600_000, Ms: 5, Billed: billed, UsageKey: &key}
+				StartedAt: nowMs() - 2*3600_000, Ms: 5, UsageKey: &key}
 			if amount != nil {
 				l.Usage = &contract.CallUsage{Unit: "credits", Amount: *amount}
 			}
@@ -5417,7 +5417,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			return "call:" + id
 		}
-		submit := jobLine("agent-spend", "image_to_3d", "started", ptr(true), nil)
+		submit := jobLine("agent-spend", "image_to_3d", "started", nil)
 		read := ""
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
@@ -5435,11 +5435,11 @@ func TestSQLRules(t *testing.T) {
 		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != `/v1/call/jobs/job_status{"jobId":"started"}` {
 			t.Errorf("a job of a person who left: %q (%v)", read, err)
 		}
-		reads := []string{jobLine("own-spend", "job_status", "started", nil, ptr(7.5)), jobLine("agent-spend", "job_status", "started", nil, ptr(7.5))}
-		reply := jobLine("own-spend", "image_to_3d", "at once", ptr(true), ptr(3.0))
-		reads = append(reads, jobLine("own-spend", "job_status", "at once", nil, ptr(3.0)))
-		foreign := jobLine("own-spend", "job_status", "foreign", nil, ptr(2.0))
-		reads = append(reads, jobLine("agent-spend", "job_status", "foreign", nil, ptr(2.0)))
+		reads := []string{jobLine("own-spend", "job_status", "started", ptr(7.5)), jobLine("agent-spend", "job_status", "started", ptr(7.5))}
+		reply := jobLine("own-spend", "image_to_3d", "at once", ptr(3.0))
+		reads = append(reads, jobLine("own-spend", "job_status", "at once", ptr(3.0)))
+		foreign := jobLine("own-spend", "job_status", "foreign", ptr(2.0))
+		reads = append(reads, jobLine("agent-spend", "job_status", "foreign", ptr(2.0)))
 		// The release before kept a pipeline's job on a row of its own: the migration keys it, so a later read adds nothing.
 		const old = "spend-step:job:0"
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,started_at,data) VALUES ($1,'tool_run','succeeded',now(),'{"tool":"image_to_3d","connection":"jobs","requestId":"old"}')`, old)
@@ -5453,7 +5453,7 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		lifecycleSQL(t, e, string(keyed)[strings.Index(string(keyed), "UPDATE execution"):])
-		reads = append(reads, jobLine("own-spend", "job_status", "old", nil, ptr(20.0)))
+		reads = append(reads, jobLine("own-spend", "job_status", "old", ptr(20.0)))
 		charges := map[string]float64{submit: 7.5, reply: 3, foreign: 2, old: 20}
 		for _, id := range reads {
 			charges[id] = 0
@@ -5474,7 +5474,7 @@ func TestSQLRules(t *testing.T) {
 				if def.Job == nil {
 					continue
 				}
-				if read := p.Tools[def.Job.Read]; def.Billed == nil || read.UsageOnce == nil || read.UsageField == nil || read.UsageWhen == nil || def.UsageField != nil && def.UsageWhen == nil || !read.Idempotent || def.Job.KeepHours == 0 {
+				if read := p.Tools[def.Job.Read]; charge(def) != contract.GatewayChargeReported || read.UsageOnce == nil || read.UsageField == nil || read.UsageWhen == nil || def.UsageField != nil && def.UsageWhen == nil || !read.Idempotent || def.Job.KeepHours == 0 {
 					t.Errorf("%s %s starts a job whose read %q cannot charge it", name, tool, def.Job.Read)
 				}
 			}
@@ -5482,6 +5482,15 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id='connection:jobs'")
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data ? 'usageKey') SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data ? 'usageKey'")
+		// A call that failed or was lost opens no Problem, neither does a provider that never says the amount, nor a free call that
+		// an earlier release counted as a gap.
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:silent','silent','huggingface','{"intake":"all","tools":["inference"]}')`)
+		silent := newID()
+		write(func(q *Request) error {
+			_, err := connRecord(q, contract.CallLine{CallId: silent, TokenSha256: ptr("own-spend"), ExecutionId: ptr(""), Connection: "silent", Tool: "inference", Status: 200, Outcome: contract.CallOutcomeOk, StartedAt: nowMs(), Ms: 5})
+			return err
+		})
+		lifecycleSQL(t, e, "UPDATE execution_spend SET cost_unpriced=1 WHERE execution_id=$1", free)
 		check("no amount", "Amount not reported by the provider, 1 times: paid/web_extract (1)", 0)
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			spend, err := connectionsSpend(q)
@@ -5491,15 +5500,37 @@ func TestSQLRules(t *testing.T) {
 			if s := string(jsonBytes(spend("paid"))); !strings.Contains(s, `300.5`) || !strings.Contains(s, unreportedCostReason) {
 				t.Errorf("the connection's spend: %s", s)
 			}
+			if s := string(jsonBytes(spend("silent"))); !strings.Contains(s, unreportedCostReason) {
+				t.Errorf("the spend of a provider that never says the amount: %s", s)
+			}
+			for _, p := range []string{"huggingface", "tavily"} {
+				problem, err := q.db().ProblemOpenGet(q.ctx(), paidCause+p)
+				if open := err == nil; open != (p == "tavily") {
+					t.Errorf("%s: open problem %v (%v)", p, problem.Text, err)
+				}
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		lifecycleSQL(t, e, `UPDATE execution_totals SET connection_cost='{"unit":"credits","amount":2}', connection_cost_basis='measured' WHERE execution_id=$1`, gap)
-		check("an amount without a price", "No price, 4 times: invented-model (3), paid/web_extract in credits (1)", 0)
+		check("an amount without a price", "No price, 3 times: invented-model (2), paid/web_extract in credits (1)", 0)
 		lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES ('paid-extract','paid/web_extract','credits',0.01,'USD','owner','2026-01-01','2026-01-01')`)
-		check("a price for one", "No price, 3 times: invented-model (3)", 0)
+		check("a price for one", "No price, 2 times: invented-model (2)", 0)
 		check("no gap", "", 15)
+		var unpriced int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT cost_unpriced FROM execution_spend WHERE execution_id=$1", free).Scan(&unpriced); err != nil || unpriced != 0 {
+			t.Errorf("a free call keeps %d gaps after the daily check (%v)", unpriced, err)
+		}
+		if chargeStated(contract.GatewayTool{}) == nil {
+			t.Error("a catalogue tool may keep silent about its charge")
+		}
+		if b := budgetView(db.Budget{Scope: "connection", Unit: "credits", Action: "stop"}); b.Action != "warn" {
+			t.Errorf("a stored budget of credits shows %q", b.Action)
+		}
+		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals WHERE execution_id='call:'||$1) SELECT 1", silent)
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id='call:'||$1", silent)
+		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id='connection:silent'")
 		for _, c := range []struct{ scope, id, unit, action, refused string }{
 			{"connection", "paid", "credits", "warn", ""},
 			{"connection", "paid", "calls", "stop", ""},

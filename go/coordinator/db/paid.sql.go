@@ -15,8 +15,8 @@ SELECT s.connection::text AS connection, coalesce(s.conn_unit, '')::text AS unit
  coalesce(sum(s.conn_amount), 0)::float8 AS amount, coalesce(sum(s.cost_value), 0)::float8 AS money,
  count(*) FILTER (WHERE NOT s.has_conn_cost AND s.cost_unpriced > 0)::bigint AS unreported,
  count(*) FILTER (WHERE s.has_conn_cost AND s.cost_unpriced > 0)::bigint AS unpriced
-FROM execution_spend s
-WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND s.started_at >= $1::pg_catalog.timestamptz AND (s.has_conn_cost OR s.cost_unpriced > 0)
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND s.started_at >= $1::pg_catalog.timestamptz AND (s.has_conn_cost OR s.cost_unpriced > 0 AND NOT fleet_free_call(e.kind::text, e.data, NULL))
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3 NULLS LAST, 4
 `
 
@@ -62,6 +62,20 @@ func (q *Queries) ConnectionsSpend(ctx context.Context, since time.Time) ([]Conn
 	return items, nil
 }
 
+const paidFreeGapsClear = `-- name: PaidFreeGapsClear :execrows
+UPDATE execution_spend SET cost_unpriced = 0 WHERE execution_id IN (SELECT s.execution_id FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+ WHERE s.kind = 'tool_run' AND NOT s.has_conn_cost AND coalesce(s.model, '') = '' AND s.cost_unpriced > 0 AND fleet_free_call(e.kind::text, e.data, NULL) LIMIT 2000)
+`
+
+// Free calls that a release before the catalogue's fact counted as a pricing gap, a batch at a time.
+func (q *Queries) PaidFreeGapsClear(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, paidFreeGapsClear)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const paidGaps = `-- name: PaidGaps :many
 
 WITH rows AS (
@@ -72,7 +86,8 @@ WITH rows AS (
  WHERE s.started_at >= $1::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
   -- A started job has a day to report its charge.
   AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
-  AND (s.kind = 'tool_run' OR s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL)
+  AND (CASE WHEN s.kind = 'tool_run' THEN s.state = 'succeeded' AND NOT fleet_free_call(e.kind::text, e.data, CASE WHEN s.has_conn_cost THEN '{}'::jsonb END)
+   ELSE s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL END)
 ), gaps AS (
  SELECT r.execution_id, r.project_id, r.started_at, r.kind, r.state, r.system_actor, r.purpose, r.profile_id, r.model, r.host_id, r.account_id, r.connection, r.conn_subject, r.conn_unit, r.conn_amount, r.has_conn_cost, r.has_direct_cost, r.is_sub, r.failed_i, r.tokens_input, r.tin_sub_i, r.tin_est_i, r.tin_exp_i, r.tokens_output, r.tout_sub_i, r.tout_est_i, r.tout_exp_i, r.stale, r.cost_currency, r.cost_basis, r.cost_value, r.cost_unpriced, r.cost_price_refs, r.payload, r.tombstoned_at, r.bot_id, r.review_task_id, r.harness, r.unreported, r.by_tokens FROM rows r
  WHERE NOT r.stale OR r.unreported AND r.cost_unpriced > 0
