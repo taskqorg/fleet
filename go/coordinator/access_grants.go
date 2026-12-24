@@ -842,8 +842,8 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		if r.Scope == nil || serverID == "" || r.Level == "comment" || payload.Scope.YoutrackProject != nil || payload.Scope.Target != nil || len(payload.Scope.Operations) > 0 {
 			return no, fail(400, "Expected a server, resource scope and read or write level")
 		}
-		if r.Kind == "server" && r.Level != "read" {
-			return no, fail(400, "A server grant has level read: state, logs and timers of its services")
+		if r.Kind == "server" && r.Level == "write" && serverWholeHost(payload.Scope) {
+			return no, fail(400, "A server write grant names its services")
 		}
 		if err := accessScopeCheck(string(r.Kind), &payload.Scope); err != nil {
 			return no, err
@@ -865,6 +865,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	}
 	if r.Kind == "site" && len(people)+len(groups) == 0 {
 		return no, fail(400, "Name people or groups for the site grant")
+	}
+	if r.Kind == "server" && r.Level == "write" && len(people)+len(groups) == 0 {
+		return no, fail(400, "Name the people or groups who may restart and release these services")
 	}
 	payload.People, payload.Groups = people, groups
 	via := ""

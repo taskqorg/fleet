@@ -1,5 +1,5 @@
 // Server commands for outside agents (docs/designs/fleet-project-access.md#server-commands): the hub offers a person
-// the same read commands a Fleet run gets, over the grants that serve them, and records each call with the person.
+// the same commands a Fleet run gets, over the grants that serve them, and records each call with the person.
 package main
 
 import (
@@ -20,6 +20,7 @@ type hubServerGrant struct {
 	Server     string   `json:"server"`
 	Connection string   `json:"connection"`
 	Services   []string `json:"services"`
+	Write      bool     `json:"write,omitempty"`
 }
 
 func hubServerTool(tool string) bool {
@@ -28,7 +29,7 @@ func hubServerTool(tool string) bool {
 }
 
 func listHubServerTools(projects []agentHubProject) []mcpserve.Tool {
-	var ids, whole, lines []string
+	var ids, whole, change, lines []string
 	for _, p := range projects {
 		for _, g := range p.Servers {
 			if !slices.Contains(ids, p.ID) {
@@ -37,7 +38,14 @@ func listHubServerTools(projects []agentHubProject) []mcpserve.Tool {
 			if slices.Equal(g.Services, []string{"*"}) && !slices.Contains(whole, p.ID) {
 				whole = append(whole, p.ID)
 			}
-			lines = append(lines, fmt.Sprintf("%s on %s: %s", p.ID, g.Server, strings.Join(g.Services, ", ")))
+			line := fmt.Sprintf("%s on %s: %s", p.ID, g.Server, strings.Join(g.Services, ", "))
+			if g.Write {
+				line += " (restart and release too)"
+				if !slices.Contains(change, p.ID) {
+					change = append(change, p.ID)
+				}
+			}
+			lines = append(lines, line)
 		}
 	}
 	var out []mcpserve.Tool
@@ -46,6 +54,8 @@ func listHubServerTools(projects []agentHubProject) []mcpserve.Tool {
 		offered := ids
 		if name == "server_host" {
 			offered = whole
+		} else if serverChange(name) {
+			offered = change
 		}
 		if len(offered) == 0 {
 			continue
@@ -67,7 +77,13 @@ func listHubServerTools(projects []agentHubProject) []mcpserve.Tool {
 
 // hubServerPick: the person's grant on the project that covers the call: the named server (or the only one), and the
 // named service. A refusal says what is granted.
-func hubServerPick(proj agentHubProject, server, service string) (*hubServerGrant, string, error) {
+func hubServerPick(proj agentHubProject, server, service string, change bool) (*hubServerGrant, string, error) {
+	if change {
+		proj.Servers = slices.DeleteFunc(slices.Clone(proj.Servers), func(g hubServerGrant) bool { return !g.Write })
+		if len(proj.Servers) == 0 {
+			return nil, "no-server-grant", fail(403, "Project "+proj.ID+" has no server write grant that names you. Ask for one: access_grant_ask, kind server, level write, scope services, people")
+		}
+	}
 	if len(proj.Servers) == 0 {
 		return nil, "no-server-grant", fail(403, "Project "+proj.ID+" has no server grant that serves you. Ask for one: access_grant_ask, kind server, scope services")
 	}
@@ -124,7 +140,7 @@ func (a *App) dispatchHubServerTool(ctx context.Context, auth *hubAuthContext, t
 	if err != nil {
 		return out, err
 	}
-	g, code, err := hubServerPick(proj, server, text("service"))
+	g, code, err := hubServerPick(proj, server, text("service"), serverChange(tool))
 	if err != nil {
 		out.errorCode = new(code)
 		return out, err
@@ -140,7 +156,10 @@ func (a *App) dispatchHubServerTool(ctx context.Context, auth *hubAuthContext, t
 		out.status, out.errorCode = 503, new("token-unavailable")
 		return out, fail(503, err.Error())
 	}
-	line := gatewayCallTarget(ctx, gatewayTarget(token, true), g.Connection, tool, args)
+	if serverChange(tool) {
+		ctx = context.WithoutCancel(ctx) // the caller leaving must not leave the change without its record
+	}
+	line := gatewayCallTarget(ctx, gatewayTarget(token, gatewayProviders[serverCommandsProvider].Tools[tool].Idempotent), g.Connection, tool, args)
 	out = hubGatewayOutcome(line, token, &proj.ID)
 	out.connection, out.grantID, out.detail = g.Connection, g.ID, asked(g, line.CallId)
 	if line.Outcome == contract.CallOutcomeOk {

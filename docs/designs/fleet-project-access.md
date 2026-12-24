@@ -2,7 +2,7 @@
 
 One standard for giving Fleet agents access to a project's own resources: its production database (MySQL or PostgreSQL), files on the project's servers, and the state and logs of its services there. Every project goes through the same steps, so access is never set up by hand: a server is enrolled once, a grant is asked, the owner approves it once, Fleet's provisioner applies a fixed recipe on the server, and a probe proves that reading works and writing fails. Agents and people use the same operations ([agentic first](../../fleet.md#principles)). Code in `go/coordinator`: `access_grants.go` (operations, card), `access_states.go` (grant states), `access_work.go` (the provisioner's queue), `access_provision.go` and `access_ssh.go` (SSH work), and `fleet-provision.sh`, the server side, embedded in the coordinator for enrollment and updates.
 
-[API connections](fleet-connections.md) reach HTTP providers with keys. Server resource grants use SSH. [Server grants](#server-commands) run named read commands on a server. [YouTrack grants](#outside-agent-youtrack-access) use the project's existing connection. [Site grants](#outside-agent-site-operations) run a site's catalog operations through its `project-http` connection.
+[API connections](fleet-connections.md) reach HTTP providers with keys. Server resource grants use SSH. [Server grants](#server-commands) run named commands on a server. [YouTrack grants](#outside-agent-youtrack-access) use the project's existing connection. [Site grants](#outside-agent-site-operations) run a site's catalog operations through its `project-http` connection.
 
 ## Agent Site Access
 
@@ -111,7 +111,7 @@ viewer binding through the trusted operator. Fleet pause only stops future refre
 - **Enrollment:** the owner's one action per server: running the installer Fleet shows, as root. It installs `/usr/local/sbin/fleet-provision` and the provisioner's key limited to that command.
 - **Provisioner:** the coordinator's `access-work` queue on PDS18. It alone holds the provisioner key (`<FLEET_SECRET_DIR>/access/provisioner/id_ed25519`) and runs recipes over SSH.
 - **Recipe:** one fixed, idempotent operation of `fleet-provision` (below). Nothing else runs as root.
-- **Command login:** the user `fleetcmd` of a server, for [server commands](#server-commands) only. It has a key of its own per server and no root.
+- **Command login:** the user `fleetcmd` of a server, for [server commands](#server-commands) only. It has a key of its own per server and no root login.
 - **Server grant:** one resource of one project at one level on one server: `{project, server, kind, level, scope}`, and for a database the people whose outside agents may use it.
 - **Probe:** the check after every provisioning: read works, write fails (for a write grant: an empty write works, its read-only tables and hidden columns are refused).
 
@@ -285,6 +285,17 @@ Owner decision of 2026-12-24 (one access through Fleet): agents do routine serve
 | `server_timers {}` | Last and next run of the timers that start a granted service, and how it ended. For a user's service, its last events. | None; the journal for a user's service |
 | `server_host {}` | Disk, memory, swap, load, start time. Whole-host grants only. | None |
 
+**Changes.** A grant of level `write` adds the two commands below. It names 1 to 100 services, never `["*"]`, and the people or groups who may use it; their runs, except reviewers, and their outside agents get the commands.
+
+| Tool | What it does | Right on the server |
+|---|---|---|
+| `server_restart {service}` | Restarts the service and answers its state 3 seconds later. | System unit: `sudo` allows exactly `systemctl restart <unit>.service`. Unit of a user: `sudo` starts `fleet-commands as-service` as that user, not as root. |
+| `server_release {service, action, release?}` | The server's own `tight-release`: `status` lists the releases, `rollback` returns to the previous one, `activate` switches to a listed one, with its health check and automatic return. It moves every service of that user together. New code still comes from the project's CI. A rollback does not undo database migrations. | `fleet-commands as-service` as the service's user |
+
+- The server has the last word: it changes only the services a person named with `--change` at the installation (`/etc/fleet-commands.json`, owned by root). The grant's check compares both lists, and a missing service makes the grant `failed` with the command to run.
+- A change runs apart from the connection, so a lost connection or a restart of Fleet does not cut a release in half. After 45 seconds the answer is `running` and the job goes on.
+- A change is sent once. When its answer is lost the outcome is `unknown` (`server-change-unconfirmed`), and the caller reads `server_state` before it repeats the change. A restart of the gateway through itself always ends this way.
+
 **The program.** [`fleet-commands.py`](../../go/coordinator/fleet-commands.py) is all that the command login can start. sshd names the command in `SSH_ORIGINAL_COMMAND`; the arguments are one JSON object on standard input. No argument reaches a shell or is a path. The gateway uses the key `<FLEET_SECRET_DIR>/access/server-commands/<server>/id_ed25519`, one per server. The provisioner's root key is not involved.
 
 **Masking.** The program masks values that look like secrets before they leave the server: passwords, tokens, keys and cookies by the name before them, `Authorization` values, credentials in URLs, private keys, known token formats, and long strings that mix upper case, lower case and digits. The filter searches the masked text, so it cannot be used to guess a masked value. Masking is a second line of defence: a program must not log secrets. Personal data is not masked.
@@ -294,12 +305,12 @@ Owner decision of 2026-12-24 (one access through Fleet): agents do routine serve
 ```sh
 install -o root -g root -m 0755 fleet-commands.py /usr/local/sbin/fleet-commands
 /usr/local/sbin/fleet-commands --self-test
-/usr/local/sbin/fleet-commands install <public key from the grant's error> [<address the gateway comes from>]
+/usr/local/sbin/fleet-commands install <public key from the grant's error> [<address the gateway comes from>] [--change <service>...]
 ```
 
-`install` creates the user `fleetcmd` (group `systemd-journal`, no password), a key line that belongs to root, the `sudo` rule where Docker is installed, and the passage right on each `/srv/<user>` that has a release link. Run it again after a new service gets its own `/srv` folder. `/usr/local/sbin/fleet-commands uninstall` removes all of it, the program included.
+`--change` replaces the whole list of services Fleet may change; without it Fleet changes nothing. `install` creates the user `fleetcmd` (group `systemd-journal`, no password), a key line that belongs to root, the `sudo` rules for Docker's list and the named changes, and the passage right on each `/srv/<user>` that has a release link. Run it again after a new service gets its own `/srv` folder. `/usr/local/sbin/fleet-commands uninstall` removes all of it, the program included.
 
-**Not built.** Restart, release and rollback of a named service (the next change); logs of Docker containers; the next run of a user's own timers. These still need a person's SSH.
+**Not built.** Logs of Docker containers; the next run of a user's own timers. These still need a person's SSH.
 
 ## Project HTTP access
 

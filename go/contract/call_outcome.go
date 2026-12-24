@@ -41,7 +41,7 @@ var callErrorCodes = map[CallClass][]string{
 		"provider-unreachable", "provider-stalled", "provider-body", "provider-redirect",
 		"http-policy-unavailable", "multipart-failed", "staging-failed", "spool-failed",
 		"download-cut", "download-unfinished", "upload-unfinished", "commit-unconfirmed",
-		"site-catalog-unavailable", "site-catalog-invalid", "server-command-unknown", "server-command-failed",
+		"site-catalog-unavailable", "site-catalog-invalid", "server-command-unknown", "server-command-failed", "server-change-unconfirmed",
 	},
 	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted"},
 }

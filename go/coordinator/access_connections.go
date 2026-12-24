@@ -127,8 +127,10 @@ func accessConnectionTools(g accessGrant) []string {
 	if g.Level != "write" { // sql_execute serves write grants only
 		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
 	}
-	if g.Kind == "server" && !serverWholeHost(g.Scope) {
-		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "server_host" })
+	if g.Kind == "server" {
+		tools = slices.DeleteFunc(tools, func(t string) bool {
+			return t == "server_host" && !serverWholeHost(g.Scope) || serverChange(t) && g.Level != "write"
+		})
 	}
 	return tools
 }

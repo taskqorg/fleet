@@ -645,6 +645,8 @@ func accessFailureText(code, problem string) string {
 		return "the server has no such service"
 	case "server-command-failed":
 		return "the command failed on the project server"
+	case "server-change-unconfirmed":
+		return "the project server did not confirm the change"
 	case "server-command-unknown":
 		return "the server needs the current fleet-commands"
 	}

@@ -71,12 +71,12 @@ func TestProductionAccessGrants(t *testing.T) {
 	t.Run("server commands of outside agents", func(t *testing.T) {
 		p := agentHubProject{ID: "app", Servers: []hubServerGrant{
 			{ID: "g1", Server: "one", Connection: "app-server", Services: []string{"app/app-web"}},
-			{ID: "g2", Server: "two", Connection: "app-two-server", Services: []string{"caddy"}}}}
+			{ID: "g2", Server: "two", Connection: "app-two-server", Services: []string{"caddy"}, Write: true}}}
 		for _, c := range []struct{ server, service, grant string }{
-			{"one", "app/app-web", "g1"}, {"two", "", "g2"}, {"", "caddy", ""}, {"three", "caddy", ""},
+			{"one", "app/app-web", "g1"}, {"two", "", "g2"}, {"", "caddy", ""}, {"three", "caddy", ""}, {"one", "change", ""}, {"two", "change", "g2"},
 		} {
 			got := ""
-			if g, _, _ := hubServerPick(p, c.server, c.service); g != nil {
+			if g, _, _ := hubServerPick(p, c.server, c.service, c.service == "change"); g != nil {
 				got = g.ID
 			}
 			if got != c.grant {
@@ -90,7 +90,7 @@ func TestProductionAccessGrants(t *testing.T) {
 				t.Errorf("%s offers the wrong projects: %s", tool.Name, s)
 			}
 		}
-		if got := strings.Join(names, " "); got != "server_logs server_state server_timers" { // no whole-host grant, no server_host
+		if got := strings.Join(names, " "); got != "server_logs server_release server_restart server_state server_timers" { // no whole-host grant, no server_host
 			t.Errorf("offered %q", got)
 		}
 	})
@@ -169,7 +169,7 @@ func TestProductionAccessGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		state := `{"services":[{"service":"caddy","state":"running"}]}`
+		state, level := `{"services":[{"service":"caddy","state":"running"}]}`, "read"
 		commands := fakeSSH(t, command.PublicKey(), server, func(name string) string {
 			if name == "version" {
 				return `{"version":1}`
@@ -179,6 +179,7 @@ func TestProductionAccessGrants(t *testing.T) {
 		check := func(address string) error {
 			var g accessGrant
 			g.ServerID, g.Kind, g.Scope.Services = "one", "server", []string{"caddy"}
+			g.Level = level
 			_, _, err := accessPlan{Hops: []accessHop{{ID: "one", Address: address, HostKey: learned}}, Grant: g}.serverCheck(ctx)
 			return err
 		}
@@ -188,6 +189,10 @@ func TestProductionAccessGrants(t *testing.T) {
 		state = `{"services":[{"service":"caddy","state":"unknown"}]}`
 		if err := check(commands); err == nil || !strings.Contains(err.Error(), "no service caddy") {
 			t.Fatalf("an unknown service: %v", err)
+		}
+		state, level = `{"services":[{"service":"caddy","state":"running"}]}`, "write"
+		if err := check(commands); err == nil || !strings.Contains(err.Error(), "--change caddy") {
+			t.Fatalf("a write grant the server does not allow: %v", err)
 		}
 		if err := check(addr); err == nil || !strings.Contains(err.Error(), "fleet-commands install") {
 			t.Fatalf("a server without the installation: %v", err)

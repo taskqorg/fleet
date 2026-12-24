@@ -1,15 +1,16 @@
 #!/usr/bin/python3 -I
-"""fleet-commands: the read-only server commands agents run through Fleet.
+"""fleet-commands: the server commands agents run through Fleet.
 
 docs/designs/fleet-project-access.md#server-commands. fleet-gateway logs in as the user fleetcmd with a key of its own;
 sshd starts only this program for that key, and the program knows only the commands in COMMANDS. The command name is
 SSH_ORIGINAL_COMMAND, its arguments are one JSON object on standard input, the answer is one JSON object. Nothing from
 a caller ever reaches a shell, and no argument is a path.
 
-It runs as fleetcmd, whose only extra right is reading the journal (group systemd-journal). It has no command that
-installs or changes anything, itself included: a person installs a new version by hand as root.
+It runs as fleetcmd, whose only standing right is reading the journal (group systemd-journal). Restart and release
+work only on the services a person named with --change at the installation: a system unit through one exact sudo rule,
+a user's unit as that user. No command installs or changes this program: a person installs a new version by hand.
 
-  fleet-commands install <public key> [<address the gateway comes from>]
+  fleet-commands install <public key> [<address the gateway comes from>] [--change <service>...]
   fleet-commands uninstall
   fleet-commands --self-test
 """
@@ -24,13 +25,18 @@ import stat
 import subprocess
 import sys
 import syslog
+import tempfile
 import time
 
-VERSION = 1
+VERSION = 2
 SELF = "/usr/local/sbin/fleet-commands"
 USER = "fleetcmd"
 HOME = "/var/lib/fleet-commands"
 SUDOERS = "/etc/sudoers.d/fleet-commands"
+CHANGE = "/etc/fleet-commands.json"  # the services a person lets Fleet restart and release
+RELEASE = "/usr/local/sbin/tight-release"
+RELEASE_SETTINGS = "/etc/tight-release"
+WAIT_SECONDS = 45  # then the job goes on without the caller, whose own limit is longer
 DOCKER_PS = ["/usr/bin/docker", "ps", "--all", "--no-trunc", "--format", "json"]
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "TZ": "UTC"}
 
@@ -405,11 +411,99 @@ def server_timers(args):
     return {"timers": out, "note": "For a user's service the last events are shown; Fleet cannot read its next run."}
 
 
+def changeable():
+    try:
+        with open(CHANGE, encoding="ascii") as f:
+            return json.load(f)["services"]
+    except FileNotFoundError:
+        return []
+
+
+def change_target(args):
+    user, name = service_name(args.get("service"))
+    if args["service"] not in changeable():
+        raise Refused("not-granted", f"this server does not let Fleet change {args['service']}; a person adds it as root with "
+                                     "fleet-commands install ... --change")
+    return user, name
+
+
+def release_argv(user, args):
+    action, sha = args.get("action"), args.get("release") or ""
+    if not user or not os.path.exists(f"{RELEASE_SETTINGS}/{user}.json"):
+        raise Refused("bad-request", f"{args.get('service')} has no release command on this server")
+    if action not in ("status", "rollback", "activate") or (action == "activate") != bool(re.fullmatch(r"[0-9a-f]{40}", sha)):
+        raise Refused("bad-request", "action is status, rollback, or activate with release, the 40-digit commit of a release "
+                                     "that status lists")
+    return [RELEASE, action, *([sha] if sha else [])]
+
+
+def job(argv, env):
+    """Runs argv apart from the caller's connection: a lost connection does not cut a release in half."""
+    with tempfile.TemporaryFile() as log:
+        p = subprocess.Popen(argv, env=env, cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = p.wait(WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            code = None
+        log.seek(0)
+        text = COLOUR.sub("", log.read(1 << 20).decode("utf-8", "replace"))
+    out = {"state": "running" if code is None else "done" if code == 0 else "failed", "output": [masked(l)[:MAX_LINE] for l in text.splitlines()[-40:]]}
+    if code is None:
+        out["note"] = f"Still running after {WAIT_SECONDS} seconds and goes on by itself. Do not repeat it; read server_state of the service."
+    elif code:
+        out["exitStatus"] = code
+    return out
+
+
+def as_service():
+    """The part that runs as the service's user, started by sudo from change()."""
+    user = pwd.getpwuid(os.getuid())
+    args = json.loads(sys.stdin.buffer.read(65536))
+    owner, name = change_target(args)
+    if user.pw_uid == 0 or owner != user.pw_name:
+        raise Refused("bad-request", "the service belongs to another user")
+    env = {**ENV, "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name, "XDG_RUNTIME_DIR": f"/run/user/{user.pw_uid}",
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{user.pw_uid}/bus"}
+    if args.get("action"):
+        return job(release_argv(owner, args), env)
+    return job(["systemctl", "--user", "restart", "--", name + ".service"], env)
+
+
+def change(args):
+    user, name = change_target(args)
+    if user:
+        if args.get("action"):
+            release_argv(user, args)
+        try:
+            r = subprocess.run(["sudo", "-n", "-u", user, SELF, "as-service"], env=ENV, input=json.dumps(args), capture_output=True, text=True,
+                               errors="replace", timeout=WAIT_SECONDS + 15, check=False, cwd="/")
+            out = json.loads(r.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise Refused("server-change-unconfirmed", "the change gave no answer; read server_state of the service before you repeat it") from None
+        if "error" in out:
+            raise Refused(out["error"], out["reason"])
+    else:
+        out = job(["sudo", "-n", "/usr/bin/systemctl", "restart", name + ".service"], ENV)
+    if args.get("action") != "status" and out["state"] != "running":
+        time.sleep(3)  # a program that dies at its start shows it by then
+    return {"service": args["service"], **out, "now": {**states([(user, name)])[0], **release(user, name)}}
+
+
+def server_restart(args):
+    return change({"service": args.get("service")})
+
+
+def server_release(args):
+    if not args.get("action"):
+        raise Refused("bad-request", "action is status, rollback or activate")
+    return change({k: args[k] for k in ("service", "action", "release") if args.get(k)})
+
+
 def version(_):
-    return {"version": VERSION}
+    return {"version": VERSION, "change": changeable()}
 
 
-COMMANDS = {f.__name__: f for f in (version, server_state, server_logs, server_host, server_timers)}
+COMMANDS = {f.__name__: f for f in (version, server_state, server_logs, server_host, server_timers, server_restart, server_release)}
 
 
 def serve():
@@ -426,7 +520,7 @@ def serve():
         if len(raw) > 65536 or not isinstance(args, dict):
             raise Refused("bad-request", "the arguments are one JSON object")
         syslog.openlog("fleet-commands", syslog.LOG_PID, syslog.LOG_AUTHPRIV)
-        syslog.syslog(json.dumps({"command": command, **{k: str(args[k])[:200] for k in ("service", "actor", "call") if args.get(k)}}))
+        syslog.syslog(json.dumps({"command": command, **{k: str(args[k])[:200] for k in ("service", "action", "release", "actor", "call") if args.get(k)}}))
         out = COMMANDS[command](args)
     except Refused as e:
         out = {"error": e.code, "reason": str(e)}
@@ -453,11 +547,30 @@ def release_roots():
     return [f"/srv/{d}" for d in sorted(os.listdir("/srv")) if os.path.islink(f"/srv/{d}/current")] if os.path.isdir("/srv") else []
 
 
-def install(key, address=None):
+def sudo_rules(targets):
+    """Exact commands only: Docker's list, the restart of each named system unit, and this program as each service user."""
+    rules = [f"(root) NOPASSWD: {' '.join(DOCKER_PS)}"] if os.path.exists(DOCKER_PS[0]) else []
+    rules += [f"(root) NOPASSWD: /usr/bin/systemctl restart {n}.service" for u, n in targets if not u]
+    rules += [f"({u}) NOPASSWD: {SELF} as-service" for u in sorted({u for u, _ in targets if u})]
+    return [f"{USER} ALL={r}\n" for r in rules]
+
+
+def install(key, *rest):
+    rest = list(rest)
+    change = rest[rest.index("--change") + 1:] if "--change" in rest else []
+    rest = rest[:rest.index("--change")] if "--change" in rest else rest
+    address = rest[0] if rest else None
     if os.geteuid() != 0:
         sys.exit("install runs as root")
-    if not KEY.fullmatch(key) or address is not None and not ADDRESS.fullmatch(address):
-        sys.exit("usage: fleet-commands install <ed25519 public key body> [<address>]")
+    if not KEY.fullmatch(key) or len(rest) > 1 or address is not None and not ADDRESS.fullmatch(address):
+        sys.exit("usage: fleet-commands install <ed25519 public key body> [<address>] [--change <service>...]")
+    try:
+        targets = [service_name(n) for n in change]
+        lost = [n for n, s in zip(change, states(targets)) if s["state"] == "unknown"]
+    except Refused as e:
+        sys.exit(str(e))
+    if lost or any(u in ("root", USER) for u, _ in targets):
+        sys.exit("cannot let Fleet change: " + ", ".join(lost or change))
     s = os.lstat(SELF)
     if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022:
         sys.exit(f"{SELF} must be a file of root that nobody else can write")
@@ -473,10 +586,13 @@ def install(key, address=None):
         os.chmod(folder, 0o755)
     source = f',from="{address}"' if address else ""
     write(HOME + "/.ssh/authorized_keys", f'restrict,command="{SELF}"{source} ssh-ed25519 {key} fleet-commands\n', 0o644)
-    if os.path.exists(DOCKER_PS[0]):
-        rule = f"{USER} ALL=(root) NOPASSWD: {' '.join(DOCKER_PS)}\n"
+    write(CHANGE, json.dumps({"services": change}) + "\n", 0o644)
+    rules = sudo_rules(targets)
+    if not rules and os.path.exists(SUDOERS):
+        os.unlink(SUDOERS)
+    if rules:
         check = SUDOERS.replace("sudoers.d/", "") + ".check"  # outside sudoers.d until visudo accepted it
-        write(check, rule, 0o440)
+        write(check, "".join(rules), 0o440)
         try:
             must(["visudo", "-cf", check])
             os.replace(check, SUDOERS)
@@ -488,7 +604,7 @@ def install(key, address=None):
             must(["setfacl", "-m", f"u:{USER}:--x", root])
         else:
             print(f"warning: no setfacl; the release of the services in {root} stays unknown", file=sys.stderr)
-    print(f"fleet-commands {VERSION} installed for {USER}")
+    print(f"fleet-commands {VERSION} installed for {USER}; Fleet may change: {', '.join(change) or 'nothing'}")
 
 
 def uninstall():
@@ -497,8 +613,9 @@ def uninstall():
     for root in release_roots():
         if shutil.which("setfacl"):
             must(["setfacl", "-x", f"u:{USER}", root])
-    if os.path.exists(SUDOERS):
-        os.unlink(SUDOERS)
+    for path in (SUDOERS, CHANGE):
+        if os.path.exists(path):
+            os.unlink(path)
     shutil.rmtree(HOME, ignore_errors=True)
     try:
         pwd.getpwnam(USER)
@@ -546,6 +663,15 @@ def self_test():
             got = False
         check("service " + repr(name), got, ok)
     check("time", instant("2026-12-24T13:00:00Z", 0, "since"), calendar.timegm((2026, 12, 24, 13, 0, 0)))
+    check("sudo rules", [r for r in sudo_rules([(None, "caddy"), ("app", "app-web"), ("app", "app-worker")]) if "docker" not in r],
+          [f"{USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart caddy.service\n", f"{USER} ALL=(app) NOPASSWD: {SELF} as-service\n"])
+    done = job([sys.executable, "-c", "print('token=abc'); raise SystemExit(3)"], ENV)
+    check("job", done, {"state": "failed", "output": ["token=[masked]"], "exitStatus": 3})
+    try:
+        change({"service": "not-named-at-the-installation"})
+        bad.append("a service nobody allowed was changed")
+    except Refused as e:
+        check("change", e.code, "not-granted")
     check("entry", entry(json.dumps({"MESSAGE": [104, 105], "__REALTIME_TIMESTAMP": "1000000"})),
           {"at": "1970-01-01T00:00:01Z", "priority": 6, "text": "hi"})
     print("\n".join(bad) or "self-test ok")
@@ -555,10 +681,16 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
-    elif sys.argv[1:2] == ["install"] and len(sys.argv) in (3, 4):
+    elif sys.argv[1:2] == ["install"] and len(sys.argv) > 2:
         install(*sys.argv[2:])
     elif sys.argv[1:] == ["uninstall"]:
         uninstall()
+    elif sys.argv[1:] == ["as-service"]:
+        try:
+            answer = as_service()
+        except Refused as e:
+            answer = {"error": e.code, "reason": str(e)}
+        print(json.dumps(answer))
     elif len(sys.argv) > 1 or "SSH_ORIGINAL_COMMAND" not in os.environ:
         sys.exit(__doc__)
     else:

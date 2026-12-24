@@ -29,7 +29,12 @@ type serverCommandArgs struct {
 	Since   string `json:"since,omitempty"`
 	Until   string `json:"until,omitempty"`
 	Filter  string `json:"filter,omitempty"`
+	Action  string `json:"action,omitempty"`
+	Release string `json:"release,omitempty"`
 }
+
+// unconfirmed: a change may have happened. It is never sent again.
+const unconfirmed = "server-change-unconfirmed"
 
 func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[string]json.RawMessage, l *accessLink) *answer {
 	a, server := q.c.Access, deref(q.c.Access.Server)
@@ -50,10 +55,15 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	asked, _ := json.Marshal(in)
 	detail := fmt.Sprintf("server: %s; command: %s; args: %s; actor: %s", server, q.tool, asked, actor)
 	host := slices.Equal(a.Services, []string{"*"})
+	changes := !q.t.Idempotent
 	switch {
+	case changes && (a.Level != contract.GatewayAccessLevelWrite || host):
+		return refused(403, "not-granted", q.tool+" needs a write grant that names the service; ask for one with access_grant_ask (kind server, level write, people)", detail)
+	case changes && actor == "":
+		return refused(403, "not-granted", "a change needs the caller's Fleet person", detail)
 	case q.tool == "server_host" && !host:
 		return refused(403, "not-granted", "server_host needs a grant of the whole host; this grant covers "+strings.Join(a.Services, ", ")+" on "+server, detail)
-	case q.tool == "server_logs" && in.Service == "":
+	case (changes || q.tool == "server_logs") && in.Service == "":
 		return refused(400, "bad-request", "name a service; server_state lists them", detail)
 	case in.Service != "" && !host && !slices.Contains(a.Services, in.Service):
 		return refused(403, "not-granted", fmt.Sprintf("this grant covers %s on %s, not %s; ask for another service with access_grant_ask (kind server, scope services)",
@@ -79,6 +89,12 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 		return refused(502, "access-unreachable", "could not start a command on "+server+": "+err.Error()+"; try again in a minute", detail)
 	}
 	body, err := serverRun(ctx, s, q.tool, sent)
+	if err != nil && changes {
+		g.drop(q.connection, l)
+		out := refusal(502, "unknown", unconfirmed, "no answer from "+server+": "+err.Error()+". The change may have happened: read server_state of "+in.Service+" before you repeat it")
+		out.detail = detail + "; unconfirmed"
+		return out
+	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return refused(499, "caller-cancelled", context.Canceled.Error(), detail)
@@ -90,8 +106,11 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 		Error  string            `json:"error"`
 		Reason string            `json:"reason"`
 		Lines  []json.RawMessage `json:"lines"`
+		State  string            `json:"state"`
 	}
-	if err := json.Unmarshal(body, &reply); err != nil {
+	if err := json.Unmarshal(body, &reply); err != nil && changes {
+		reply.Error, reply.Reason = unconfirmed, "unreadable answer from "+server+": read server_state of "+in.Service+" before you repeat it"
+	} else if err != nil {
 		return refused(502, "server-command-failed", "the command on "+server+" gave an unreadable answer", detail)
 	}
 	if reply.Error != "" {
@@ -99,10 +118,17 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 		if contract.CallErrorClass(reply.Error) != contract.CallCaller {
 			status = 502
 		}
-		return refused(status, reply.Error, reply.Reason, detail)
+		out := refused(status, reply.Error, reply.Reason, detail)
+		if reply.Error == unconfirmed {
+			out.outcome = "unknown"
+		}
+		return out
 	}
 	if q.tool == "server_logs" {
 		detail += fmt.Sprintf("; lines: %d", len(reply.Lines))
+	}
+	if changes {
+		detail += "; state: " + reply.State
 	}
 	return &answer{status: 200, body: body, outcome: "ok", detail: detail}
 }

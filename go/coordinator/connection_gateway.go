@@ -128,7 +128,7 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 				restrictedGrants[c.Name] = *g
 			}
 
-			if gc.Access != nil && gc.Access.Level == contract.GatewayAccessLevelWrite && c.Provider != "project-files" {
+			if gc.Access != nil && gc.Access.Level == contract.GatewayAccessLevelWrite && c.Provider != "project-files" && c.Provider != serverCommandsProvider {
 				writeSQL[c.Name] = true
 			}
 		}

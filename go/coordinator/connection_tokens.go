@@ -330,6 +330,9 @@ func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {
 	if err != nil {
 		return false
 	}
+	if g != nil && g.Kind == "server" && g.Level == "write" && run.SessionRole == "reviewer" {
+		return false // a review changes nothing
+	}
 	if g == nil || len(g.Groups)+len(g.People) == 0 {
 		return true // the gateway separately checks that its snapshot contains ready access
 	}
