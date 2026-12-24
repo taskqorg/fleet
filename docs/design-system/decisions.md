@@ -761,3 +761,7 @@ In the fdesign round 2 for Live ([T-FLT-1233](https://fleet.ufobe.com/projects/F
 * **Stalls by cause lead In work (B, not a full-width band).** The oldest cause first; each cause once in words with `×N` (OR-58); per-host refusals behind a disclosure; each task a short row with attempts and age. A completed task is never a stall. Section counts add up to the status pill.
 * **Red only for trouble (OR-56).** The status pill names the cause with a count ("Starts refused ×5 · 3 more"). A host band that refuses starts glows red and says what fails and what still works. Intake reads "Refuses starts" instead of "Available" when every start there is refused.
 * **Reason.** Option A (a band under the charts) split the cause from the work it blocks and repeated the cause on every row. [Live](pages/live.md#task-and-host-diagnostics) and the [live row](controls/live-row.md) record the result.
+
+## 2026-12-24: The red Live pill carries no counts
+
+The owner chose option B from the designer's pictures for [T-FLT-1257](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1257); the pictures are the owner's selection of the designer's pictures ([Q-FLT-2175](https://fleet.ufobe.com/questions/Q-FLT-2175)). The red pill names the leading cause without a count, and the line under it reads "N stalled tasks · N hosts with trouble". It replaces the pill text of the 2026-12-21 entry and its sentence that section counts add up to the pill. [Live](pages/live.md#task-and-host-diagnostics) records the result.

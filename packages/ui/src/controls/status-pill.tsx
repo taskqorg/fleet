@@ -9,8 +9,6 @@ export function StatusPill(p: {
   state: StatusPillState;
   /** Status text supplied by the view, including a compact healthy label or an unknown reason. */
   text?: string;
-  /** Problem: how many more problems there are; "· N more" when above zero. */
-  more?: number;
   /** Stale: the time of the last update. */
   at?: number;
   /** Problem: opens the failing host or cause; stalled: the list of stalled tasks. Omit in wall mode. */
@@ -20,7 +18,7 @@ export function StatusPill(p: {
     <>
       <i class="dot" aria-hidden="true" />
       <Show when={p.state === 'working'}>{p.text ?? 'All systems working'}</Show>
-      <Show when={p.state === 'problem'}>{p.text}<Show when={(p.more ?? 0) > 0}> · {p.more} more</Show></Show>
+      <Show when={p.state === 'problem'}>{p.text}</Show>
       <Show when={p.state === 'stalled' || p.state === 'unknown'}>{p.text}</Show>
       <Show when={p.state === 'connecting'}>Connecting…</Show>
       <Show when={p.state === 'stale'}>Last update <Show when={p.at !== undefined} fallback="unknown"><Ago t={p.at!} /></Show> ago</Show>

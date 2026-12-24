@@ -74,7 +74,7 @@ canvas:
         e7a612cbdc7ef572 t("All systems working",Inter:$font.family,12:$font.size.sm,m,align(l),lh(auto,1.25)) mref(e7a612cbdc7ef572) p(18,4.5) s(hug:115.14,hug:15) f[(ae00079cd9698f90,tok(fleet.success-fg,#5FD08C))] "text"
       9ef803bf79ab8fc6 al(h,y(c),g(4:$spacing.sm),pad(2:$spacing.xs,8:$spacing.md,2:$spacing.xs,8:$spacing.md)) variant(state(problem)) p(185.14,20) s(hug:260.34,24) f[(7098d5fd160f0b7d,tok(fleet.danger-bg,#3D1714))] st[(3f998dbbfb7dea9d,tok(fleet.danger-fg,#FF8A7A),w(1:$stroke.width.subtle))] rd(999:$fleet.radius.pill) "Frame 23"
         52f1400e8733875f c mref(0bd5d61f05e2a140) p(8,9) s(6,6) f[(ac500da9bcd25522,tok(fleet.danger-fg,#FF8A7A))] "Circle 10"
-        69a3cfc3e442bb59 t("pds18-native cannot start Codex · 1 more",Inter:$font.family,12:$font.size.sm,m,align(l),lh(auto,1.25)) mref(e7a612cbdc7ef572) p(18,4.5) s(hug:234.34,hug:15) f[(1da4b54edfd048b7,tok(fleet.danger-fg,#FF8A7A))] "text"
+        69a3cfc3e442bb59 t("pds18-native cannot start Codex",Inter:$font.family,12:$font.size.sm,m,align(l),lh(auto,1.25)) mref(e7a612cbdc7ef572) p(18,4.5) s(hug:234.34,hug:15) f[(1da4b54edfd048b7,tok(fleet.danger-fg,#FF8A7A))] "text"
       9c9f771124cd47d7 al(h,y(c),g(4:$spacing.sm),pad(2:$spacing.xs,8:$spacing.md,2:$spacing.xs,8:$spacing.md)) variant(state(connecting)) p(469.48,20) s(hug:103.15,24) f[(3d1ed9b74e7b6cf6,tok(fleet.neutral-bg,#232326))] rd(999:$fleet.radius.pill) "Frame 24"
         a473dde7354dc5e3 c mref(0bd5d61f05e2a140) p(8,9) s(6,6) f[(cf558e14963c2583,tok(fleet.neutral-fg,#9A9A9F))] "Circle 11"
         4a50483fd75e1c61 t("Connecting…",Inter:$font.family,12:$font.size.sm,m,align(l),lh(auto,1.25)) mref(e7a612cbdc7ef572) p(18,4.5) s(hug:77.15,hug:15) f[(624e825ecd5e0e32,tok(fleet.neutral-fg,#9A9A9F))] "text"

@@ -498,6 +498,8 @@
   /* The status area keeps its height across pill texts (a failed stall read, a cause with a count), so the charts below do not move. */
   @media (min-width: 880px) { .live:not([data-wall]) .li-top .live-bar { min-block-size: 5.4rem; align-content: flex-start; } }
   .live-bar > .disclosure { flex: 1 0 100%; border: 0; margin: 0; }
+  /* The count line of a red pill keeps its own row under it. */
+  .live-bar > .live-trouble { flex: 1 0 100%; }
   .live-bar .spill { block-size: auto; min-block-size: var(--size-chip); }
   .live-bar .sp-in { white-space: normal; overflow-wrap: anywhere; padding-block: var(--space-1); }
   .live-intake {

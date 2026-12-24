@@ -92,14 +92,15 @@ func (p *readOnlyProbe) QueryContext(context.Context, string, []driver.NamedValu
 // wrongColumn answers a query for an unknown column as PostgreSQL does, and the schema read after it with one table.
 type wrongColumn struct {
 	readOnlyProbe
-	asked string
-	rows  int
+	asked, reply string
+	refusal      *pgconn.PgError
+	rows         int
 }
 
 func (p *wrongColumn) Connect(context.Context) (driver.Conn, error) { return p, nil }
 func (p *wrongColumn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if !strings.Contains(query, "information_schema") {
-		return nil, &pgconn.PgError{Severity: "ERROR", Code: "42703", Message: `column "titel" does not exist`}
+		return nil, p.refusal
 	}
 	p.asked, p.rows = query, 1
 	return p, nil
@@ -108,7 +109,7 @@ func (p *wrongColumn) Next(dest []driver.Value) error {
 	if p.rows == 0 {
 		return io.EOF
 	}
-	dest[0], p.rows = "task(id, title)", p.rows-1
+	dest[0], p.rows = p.reply, p.rows-1
 	return nil
 }
 
@@ -143,7 +144,8 @@ func readOnlyTransaction(t *testing.T) {
 // A query with an unknown column answers with the columns that exist. The names come from the role's own view of the
 // schema, and no text of the query but its words reaches the second read.
 func unknownColumn(t *testing.T) {
-	probe, transport := &wrongColumn{}, contract.GatewayTransportPostgres
+	probe, transport := &wrongColumn{reply: "task(id, title)",
+		refusal: &pgconn.PgError{Severity: "ERROR", Code: "42703", Message: `column "titel" does not exist`}}, contract.GatewayTransportPostgres
 	a := &contract.GatewayAccess{Level: contract.GatewayAccessLevelRead}
 	g := &gateway{config: &config{requestTimeout: time.Second}}
 	g.access.links = map[string]*accessLink{"db": {ident: accessIdent(a), db: sql.OpenDB(probe)}}
@@ -152,6 +154,23 @@ func unknownColumn(t *testing.T) {
 	if got.err != "query-refused" || got.sqlState != "42703" || !strings.Contains(string(got.body), "Columns: task(id, title)") ||
 		!strings.Contains(probe.asked, "IN ('select','titel','from','task','where','id','x','or')") || !probe.readOnly {
 		t.Errorf("answered %q %q %s after %s", got.err, got.sqlState, got.body, probe.asked)
+	}
+
+	// An unknown table answers the granted tables; a table outside the grant answers what to call, by Fleet's tool names
+	// only on Fleet's own database.
+	probe.reply = "project, task"
+	for _, c := range []struct{ code, message, database, want string }{
+		{"42P01", `relation "tasks" does not exist`, "fleet", "Granted tables: project, task"},
+		{"42501", "permission denied for table problem", "fleet", "use problem_get or problems_list"},
+		{"42501", "permission denied for table problem", "shop", "sql_schema lists the granted tables"},
+	} {
+		probe.refusal, a.Database = &pgconn.PgError{Severity: "ERROR", Code: c.code, Message: c.message}, &c.database
+		g.access.links["db"].ident = accessIdent(a)
+		got = g.serveAccess(nil, t.Context(), &request{connection: "db", tool: "sql_query", p: provider{Transport: &transport}, c: connection{Access: a}},
+			map[string]json.RawMessage{"sql": json.RawMessage(`"SELECT 1 FROM x"`)}, "application/json")
+		if got.sqlState != c.code || !strings.Contains(string(got.body), c.want) {
+			t.Errorf("%s on %s: %s, want %q", c.code, c.database, got.body, c.want)
+		}
 	}
 }
 
