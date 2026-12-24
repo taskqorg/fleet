@@ -267,7 +267,7 @@ func (q *Queries) HubCallGatewayLine(ctx context.Context, arg HubCallGatewayLine
 	return result.RowsAffected(), nil
 }
 
-const hubCallMerge = `-- name: HubCallMerge :execrows
+const hubCallMerge = `-- name: HubCallMerge :one
 UPDATE execution SET
  data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown'
   THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || $1::jsonb ELSE data END || jsonb_strip_nulls($2::jsonb),
@@ -276,6 +276,7 @@ UPDATE execution SET
  project_id = coalesce($4::text, project_id),
  directed_by = $5::text, system_actor = NULL, parent_execution_id = $6::text
 WHERE id = $7::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call')
+RETURNING state::text AS state, coalesce(data->>'outcome', '')::text AS outcome, coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'errorClass', '')::text AS error_class
 `
 
 type HubCallMergeParams struct {
@@ -288,12 +289,19 @@ type HubCallMergeParams struct {
 	ID                string
 }
 
+type HubCallMergeRow struct {
+	State      string
+	Outcome    string
+	ErrorCode  string
+	ErrorClass string
+}
+
 // The hub's record of a site_call or connection_call whose gateway spool line was ingested first (one execution per call
 // id): the hub's fields (project, person, agent connection, MCP session, run, detail) replace the gateway's on the shared
 // row; the line's usage and key stay. The outcome (state, outcome, status, error) changes only for a known one: a hub
-// that lost the answer (unknown) keeps the gateway's.
-func (q *Queries) HubCallMerge(ctx context.Context, arg HubCallMergeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, hubCallMerge,
+// that lost the answer (unknown) keeps the gateway's. The row's own outcome is returned.
+func (q *Queries) HubCallMerge(ctx context.Context, arg HubCallMergeParams) (HubCallMergeRow, error) {
+	row := q.db.QueryRow(ctx, hubCallMerge,
 		arg.Outcome,
 		arg.Data,
 		arg.State,
@@ -302,10 +310,14 @@ func (q *Queries) HubCallMerge(ctx context.Context, arg HubCallMergeParams) (int
 		arg.ParentExecutionID,
 		arg.ID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i HubCallMergeRow
+	err := row.Scan(
+		&i.State,
+		&i.Outcome,
+		&i.ErrorCode,
+		&i.ErrorClass,
+	)
+	return i, err
 }
 
 const hubSiteCallSettle = `-- name: HubSiteCallSettle :one

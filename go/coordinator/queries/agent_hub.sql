@@ -94,11 +94,11 @@ WHERE kind = 'tool_run'
 ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
 
--- name: HubCallMerge :execrows
+-- name: HubCallMerge :one
 -- The hub's record of a site_call or connection_call whose gateway spool line was ingested first (one execution per call
 -- id): the hub's fields (project, person, agent connection, MCP session, run, detail) replace the gateway's on the shared
 -- row; the line's usage and key stay. The outcome (state, outcome, status, error) changes only for a known one: a hub
--- that lost the answer (unknown) keeps the gateway's.
+-- that lost the answer (unknown) keeps the gateway's. The row's own outcome is returned.
 UPDATE execution SET
  data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
   THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END || jsonb_strip_nulls(@data::jsonb),
@@ -106,7 +106,8 @@ UPDATE execution SET
  problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
  project_id = coalesce(sqlc.narg('project_id')::text, project_id),
  directed_by = @directed_by::text, system_actor = NULL, parent_execution_id = sqlc.narg('parent_execution_id')::text
-WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call');
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call')
+RETURNING state::text AS state, coalesce(data->>'outcome', '')::text AS outcome, coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'errorClass', '')::text AS error_class;
 
 -- name: HubCallGatewayLine :execrows
 -- The gateway's spool line of a site_call or connection_call the hub recorded first, marked once so its usage and key

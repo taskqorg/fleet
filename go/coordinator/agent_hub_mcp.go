@@ -941,16 +941,21 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 	}, by)
 	if err == nil && !inserted && shared {
 		// The gateway's line came first: the hub's record takes over that one row.
-		var n int64
 		outcome, rest := siteOutcomeSplit(data)
-		if n, err = executionHubCallMerge(q, db.HubCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
-			ProjectID: out.projectID, DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id}); err == nil && n != 1 {
-			err = fmt.Errorf("%s %s: the shared record is missing", tool, id)
+		merged, err := executionHubCallMerge(q, db.HubCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
+			ProjectID: out.projectID, DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id})
+		if err != nil {
+			return fmt.Errorf("%s %s: join the shared record: %w", tool, id, err)
 		}
-		if err == nil && tool == siteCallTool {
+		if tool == siteCallTool {
 			return siteCallSettle(q, id)
 		}
-		inserted = tool != siteCallTool // the gateway's line left a connection_call's failure to this record
+		if merged.State != "failed" {
+			return nil
+		}
+		// The gateway's line left a connection_call's failure to this record, which names the project.
+		inserted, out.outcome, out.errorCode = true, contract.CallOutcome(merged.Outcome), optStr(merged.ErrorCode)
+		data.ErrorClass = contract.CallClass(merged.ErrorClass)
 	}
 	if err != nil || !inserted || data.ErrorClass == "" {
 		return err

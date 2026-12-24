@@ -241,7 +241,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	if end == nil {
 		out.status, out.errorCode = 409, new("already-running")
 		return out, fail(409, "The same call is still running since "+running.at.UTC().Format(time.RFC3339)+", so Fleet did not send it again. Next step: wait, then read history_view of project "+pid+
-			": when the call has ended its detail names the artifact with the reply (artifact_get). Repeat the call only if it failed.")
+			": when the call has ended its detail names the artifact with the reply (artifact_get). Repeat the call only when neither that entry nor the provider shows that it succeeded.")
 	}
 	defer end()
 	target := gatewayTarget(token, spec.Idempotent)
@@ -290,7 +290,8 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return out, hubConnectionFailure(line)
 	}
 	// A reply nobody may have read is kept too: the caller left, or already asked for the same call again.
-	if len(jsonBytes(line.Output)) <= agentHubMaxReplyBytes && ctx.Err() == nil && !running.repeated.Load() { // as the hub writes it: escaping can grow a reply
+	fits := len(jsonBytes(line.Output)) <= agentHubMaxReplyBytes // as the hub writes it: escaping can grow a reply
+	if fits && ctx.Err() == nil && !running.repeated.Load() {
 		return out, nil
 	}
 	dir, err := os.MkdirTemp("", "fleet-hub-")
@@ -302,7 +303,14 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	if err := os.WriteFile(file, line.Output, 0o600); err != nil {
 		return out, err
 	}
-	return a.hubConnectionStored(callCtx, auth, out, file, refFile{Name: conn.Name + "-" + args.Tool + ".json", MimeType: "application/json"})
+	stored, err := a.hubConnectionStored(callCtx, auth, out, file, refFile{Name: conn.Name + "-" + args.Tool + ".json", MimeType: "application/json"})
+	if fits && ctx.Err() == nil { // the caller is still here: it gets the reply itself, whatever became of the copy
+		if err == nil {
+			out.detail = stored.detail
+		}
+		return out, nil
+	}
+	return stored, err
 }
 
 // hubRunningCall: one connection call in flight; repeated: the same call was asked for again meanwhile.

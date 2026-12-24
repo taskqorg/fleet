@@ -164,7 +164,7 @@ func abandonedAgentRun(kind db.ExecutionKind, state db.ExecutionState, observati
 
 // executionHubCallMerge: the hub's record of a site_call or connection_call joins the row the gateway's spool line wrote
 // first; a known outcome sets the row's state (agent_hub_mcp.go, docs/designs/fleet-project-access.md).
-func executionHubCallMerge(q *Request, p db.HubCallMergeParams) (int64, error) {
+func executionHubCallMerge(q *Request, p db.HubCallMergeParams) (db.HubCallMergeRow, error) {
 	return q.db().HubCallMerge(q.ctx(), p)
 }
 
