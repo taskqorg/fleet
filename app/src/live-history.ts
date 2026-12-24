@@ -26,6 +26,15 @@ export function liveBuckets<T>(
   return totals.map((sum, index) => sum === 0 && partial[index] ? null : sum);
 }
 
+/** Live counts a run as failed work unless it is a readiness check that finished and reported a gap: the executor ends
+ * that host job `failed`, and the Problem "Host is not ready" owns the gap. A check that could not run (`project`,
+ * `project-readiness`: an unreadable project, a deadline) still counts, as does a run that failed for any other cause. */
+export function failedWork(run: { kind: string; state: string; problem?: string | null }): boolean {
+  if (run.state !== 'failed') return false;
+  const report = 'preparation failed: readiness-check-failed: ';
+  return !(run.kind === 'host_job' && run.problem?.startsWith(report) && !/^project(-readiness)? /.test(run.problem.slice(report.length)));
+}
+
 type DiskSample = { at: number; free?: number | null; total?: number | null };
 
 /** Pair a volume's capacity with its own fresh free-space reading. Prefer a newer coherent poll over an older inventory. */
