@@ -1215,12 +1215,13 @@ func deliveryValues(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from
 			pr = *r.Pr
 		}
 		// A reused job ends in seconds and a full one in minutes: one percentile over both follows the share of reuse.
-		reused := slices.ContainsFunc(r.Jobs, func(j contract.DeliveryJob) bool { return isTrue(j.Reused) })
-		if r.WallMs != nil && !reused {
+		// A job stored without the mark is unknown, so no sample either.
+		worked := func(j contract.DeliveryJob) bool { return j.Reused != nil && !*j.Reused }
+		if r.WallMs != nil && !slices.ContainsFunc(r.Jobs, func(j contract.DeliveryJob) bool { return !worked(j) }) {
 			out["run"] = append(out["run"], deliveryValue{r.Created, *r.WallMs, pr, r.Url})
 		}
 		for _, j := range r.Jobs {
-			if !isTrue(j.Reused) {
+			if worked(j) {
 				out["job:"+j.Name] = append(out["job:"+j.Name], deliveryValue{r.Created, j.DurationMs, pr, r.Url})
 			}
 			out["wait:"+j.Name] = append(out["wait:"+j.Name], deliveryValue{r.Created, j.WaitMs, pr, r.Url})
