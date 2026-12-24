@@ -12,11 +12,13 @@ import (
 	"log"
 	"maps"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -379,6 +381,7 @@ type candidate struct {
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
 	probeWait        bool   // a home whose capability is absent with no failed probe: the execution times this wait
+	checkoutScope    string // the resource of this route's checkout defects: host, project and what of its checkouts the run needs
 	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
 	loginPaused      bool   // its subscription is paused: nobody needs this login now
@@ -1110,6 +1113,10 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
+			// One project's checkout: a start of other work on the host is no evidence about it (P-4742).
+			if (code == RefusalHostReviewCheckout || code == RefusalHostRoots) && c.checkoutScope != "" {
+				res = c.checkoutScope
+			}
 			if autoSpare && code == RefusalHostReviewHarness || code == RefusalSubscriptionNotReady && c.loginPaused {
 				continue
 			}
@@ -1293,6 +1300,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if len(settings.Repos) > 0 {
 		primaryRepoID = settings.Repos[0].ID
 	}
+	// The project as the run sees it, before a pin narrows it to one repository.
+	environments, repoCount := settings.Environments, len(settings.Repos)
 	if startRepo != "" {
 		// Pin placement to the closed change's exact repository and compatible environments so host checkout,
 		// git connection, and forge checks all evaluate the same repository.
@@ -1346,6 +1355,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	cos := settings.Environments
+	// A run queued before the project's environments changed judges the old ones: no evidence about today's.
+	currentEnvironments := sync.OnceValue(func() bool {
+		var live runSettings
+		_ = lenientDecode(jsonBytes(projectSettingsOf(q, deref(projectID))), &live)
+		return reflect.DeepEqual(live.Environments, environments)
+	})
 	accounts := []dispatchAccountRec{}
 	for _, s := range k.accounts {
 		if accountHarness(s) == harness {
@@ -1540,6 +1555,19 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			out = append(out, c)
 			c.browserNeeded = needsBrowser
+			if projectID != nil {
+				// A run that asks for more than any checkout of the project has its own defect: a run that asks for less
+				// passes while it is still refused.
+				c.checkoutScope = "host:" + id + ":project:" + *projectID
+				dir := deref(x.WorkingDirectory)
+				verified := dir != "" && (x.VerifyCheckoutOrigin || writerRequiresOrigin)
+				if len(settings.Repos) > 0 && (verified || repoCount > 1 && (x.Reviewer != "" || startRepo != "")) {
+					c.checkoutScope += ":repo:" + settings.Repos[0].ID
+				}
+				if dir != "" {
+					c.checkoutScope += ":dir:" + dir
+				}
+			}
 			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
 			if !placementHostAllowed(only, id) {
 				skip(RefusalPlacementOnlyHost, "Project placement excludes "+id, "placement:only:host")
@@ -1796,6 +1824,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalHostRoots, fmt.Sprintf("checkout %s%s is outside FLEET_PROJECT_ROOTS on %s", checkout, of, id), fmt.Sprintf("host:%s:roots:%v", id, jsText(projectID)))
 					continue
 				}
+			}
+			// The run's checkout passed every check, also when another host takes the run: the only evidence that
+			// closes its checkout defect.
+			if c.checkoutScope != "" && (checkout != "" || needsEnvironment && len(settings.Repos) == 0) && currentEnvironments() {
+				a.clearPlacementDefects(q, c.checkoutScope, "checkout of project "+*projectID+" ready on "+id)
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design {
