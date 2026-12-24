@@ -211,6 +211,37 @@ func TestWhatARunMayHold(t *testing.T) {
 		}
 	})
 
+	t.Run("outside agent connections", func(t *testing.T) {
+		person := &Person{Email: "director@trial.test"}
+		conns := []apiConnection{
+			{Name: "search", Provider: "tavily", Intake: "all", Tools: []string{"web_search"}, Access: connAccess{Projects: []string{"app"}}},
+			{Name: "elsewhere", Provider: "openai", Intake: "all", Tools: []string{"list_models"}, Access: connAccess{Projects: []string{"other"}}},
+			{Name: "paused", Provider: "tavily", Intake: "none", Tools: []string{"web_search"}, Access: connAccess{Projects: []string{"app"}}},
+			{Name: "tracker", Provider: youtrackConnection, Intake: "all", Tools: []string{"issue_get"}, Access: connAccess{Projects: []string{"app"}}},
+			{Name: telegramConn, Provider: telegramConn, Intake: "all", Tools: []string{"get_me"}, Access: connAccess{Projects: []string{"app"}}},
+		}
+		all := rawObject{"outsideConnections": jsonBytes([]string{"search", "elsewhere", "paused", "tracker", telegramConn})}
+		for _, c := range []struct {
+			name     string
+			p        *Person
+			settings rawObject
+			want     string
+		}{
+			{"none by default", person, rawObject{}, ""},
+			{"named and open to the project", person, all, "search"},
+			{"a viewer", &Person{Email: person.Email, Roles: []string{"viewer"}}, all, ""},
+		} {
+			got, err := hubConnections(&Request{}, c.p, "app", c.settings, conns)
+			names := []string{}
+			for _, g := range got {
+				names = append(names, g.Name)
+			}
+			if err != nil || strings.Join(names, ",") != c.want {
+				t.Errorf("%s: %v, %v, want %q", c.name, names, err, c.want)
+			}
+		}
+	})
+
 	t.Run("repository of the task", func(t *testing.T) {
 		for _, c := range []struct {
 			name, dir string

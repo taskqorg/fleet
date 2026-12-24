@@ -38,6 +38,10 @@ func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
+	if token := r.URL.Query().Get("file"); token != "" {
+		a.agentHubFile(w, r, token)
+		return
+	}
 	if !a.validHubOrigin(r) {
 		http.Error(w, "Origin rejected", http.StatusForbidden)
 		return
@@ -571,7 +575,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "artifact_get",
-				Description: "Read one stored artifact of a granted project by artifact UUID or R-code, returning metadata and contents (inline UTF-8 text or base64 for binary, up to 1 MiB).",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code, returning metadata and contents (inline UTF-8 text or base64 for binary, up to 1 MiB; a larger one as a link you can download with an ordinary GET for 15 minutes).",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "artifactId"},
@@ -587,7 +591,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 		tools = append(tools,
 			mcpserve.Tool{
 				Name:        "sql_schema",
-				Description: "Read tables and columns of a granted project's read-only database grant.",
+				Description: "Read tables and columns of a granted project's read-only database grant." + hubDatabasesGranted(projects),
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId"},
@@ -599,7 +603,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "sql_query",
-				Description: "Run one read-only SELECT, SHOW, EXPLAIN or WITH statement on a granted project's database grant.",
+				Description: "Run one read-only SELECT, SHOW, EXPLAIN or WITH statement on a granted project's database grant." + hubDatabasesGranted(projects),
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "sql"},
@@ -698,6 +702,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	}
 	tools = append(tools, listHubYoutrackTools(projects)...)
 	tools = append(tools, listHubSiteTool(projects)...)
+	tools = append(tools, listHubConnectionTools(projects)...)
 	return append(tools, hubFleetTools(p, allIDs)...), nil
 }
 
@@ -773,7 +778,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		}
 	}
 	auditCtx := ctx
-	if tool == "sql_execute" || tool == siteCallTool || strings.HasPrefix(tool, "youtrack_") {
+	if tool == "sql_execute" || tool == siteCallTool || tool == hubConnectionCall || strings.HasPrefix(tool, "youtrack_") {
 		// Keep history even if the caller disconnects after dispatch.
 		auditCtx = context.WithoutCancel(ctx)
 	}
@@ -834,6 +839,8 @@ func hubToolClass(tool string, fleet bool) string {
 		return "youtrack"
 	case siteCallTool:
 		return "site"
+	case hubConnectionTools, hubConnectionCall:
+		return "connection"
 	}
 	if fleet {
 		return "fleet-op"
@@ -1022,6 +1029,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 
 	case siteCallTool:
 		return a.dispatchHubSiteCall(ctx, auth, rawArgs)
+
+	case hubConnectionTools, hubConnectionCall:
+		return a.dispatchHubConnection(ctx, auth, tool, rawArgs)
 
 	default:
 		for _, read := range hubSummaryReads {
@@ -1338,7 +1348,8 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			return fail(409, "Artifact not stored")
 		}
 		if x.Size > agentHubMaxArtifactBytes {
-			return failf(413, "Artifact is %d bytes, exceeding the %d-byte outside agent hub limit", x.Size, agentHubMaxArtifactBytes)
+			art = x // answered as a download link
+			return nil
 		}
 		_, fn, err := artifactRead(txCtx, a, x.ID, nil)
 		if err != nil {
@@ -1357,13 +1368,10 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return nil
 	})
 	if err != nil {
-		out := hubToolOutcome{projectID: &pid}
-		var he *HTTPError
-		if errors.As(err, &he) && he.Code == 413 {
-			out.status = 413
-			out.errorCode = new("artifact-too-large")
-		}
-		return out, err
+		return hubToolOutcome{projectID: &pid}, err
+	}
+	if open == nil {
+		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(auth.person, pid, art)}, nil
 	}
 	body, err := open()
 	if err != nil {

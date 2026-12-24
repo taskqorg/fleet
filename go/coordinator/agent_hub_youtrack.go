@@ -19,6 +19,7 @@ type hubYoutrackGrant struct {
 	Project  string   `json:"project"`
 	Level    string   `json:"level"`
 	Tools    []string `json:"-"`
+	Until    *int64   `json:"expiresAt,omitempty"`
 }
 
 type hubYoutrackTool struct {
@@ -180,6 +181,9 @@ func hubYoutrackGrants(q *Request, p *Person, project string, grants []accessGra
 		}
 		b := rows[idx].YoutrackBinding
 		grant := hubYoutrackGrant{ID: g.ID, RemoteID: b.RemoteProjectID, Project: b.RemoteProjectKey, Level: g.Level}
+		if g.ExpiresAt != nil {
+			grant.Until = new(g.ExpiresAt.UnixMilli())
+		}
 		for _, tool := range hubYoutrackTools {
 			if youtrackLevelAllows(g.Level, tool.level) {
 				grant.Tools = append(grant.Tools, tool.name)
@@ -195,10 +199,16 @@ func hubYoutrackGrants(q *Request, p *Person, project string, grants []accessGra
 func listHubYoutrackTools(projects []agentHubProject) []mcpserve.Tool {
 	var tools []mcpserve.Tool
 	for _, tool := range hubYoutrackTools {
-		var ids []string
+		var ids, lines []string
 		for _, p := range projects {
-			if slices.ContainsFunc(p.Youtrack, func(g hubYoutrackGrant) bool { return slices.Contains(g.Tools, tool.name) }) {
-				ids = append(ids, p.ID)
+			for _, g := range p.Youtrack {
+				if !slices.Contains(g.Tools, tool.name) {
+					continue
+				}
+				if !slices.Contains(ids, p.ID) {
+					ids = append(ids, p.ID)
+				}
+				lines = append(lines, p.ID+"/"+g.Project+" ("+hubValidUntil(g.Until)+")")
 			}
 		}
 		if len(ids) == 0 {
@@ -218,7 +228,7 @@ func listHubYoutrackTools(projects []agentHubProject) []mcpserve.Tool {
 			props["issue"] = hubSchemaProp{Type: "string", Description: "YouTrack issue key or database ID."}
 		}
 		tools = append(tools, mcpserve.Tool{
-			Name: "youtrack_" + tool.name, Description: tool.description,
+			Name: "youtrack_" + tool.name, Description: tool.description + " Granted: " + strings.Join(lines, "; "),
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: props, Required: append([]string{"projectId"}, tool.required...)}),
 		})
 	}
