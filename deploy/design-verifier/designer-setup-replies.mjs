@@ -54,6 +54,27 @@ function matches(value, schema, file) {
     matches(field, Object.hasOwn(properties, key) ? properties[key] : additional, file));
 }
 
+// Every definition the check above can read, by "file#name": what capture-parts.mjs records of the contract schemas.
+export function setupReplyContract() {
+  const found = new Map();
+  const add = (file, name) => {
+    const key = `${file}#${name}`;
+    if (found.has(key)) return;
+    found.set(key, schemas[file]?.$defs[name]);
+    walk(found.get(key), file);
+  };
+  const walk = (node, file) => {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.$ref === 'string') {
+      const [source, name] = node.$ref.split('#/$defs/');
+      add(source ? source.replace(/\.schema\.json$/, '') : file, name);
+    }
+    for (const part of Object.values(node)) walk(part, file);
+  };
+  for (const [file, name] of replies.values()) add(file, name);
+  return Object.fromEntries([...found].sort(([a], [b]) => a.localeCompare(b)));
+}
+
 export function checkSetupReplyShapes(responses) {
   for (const { op, reply } of responses) {
     const definition = replies.get(op);

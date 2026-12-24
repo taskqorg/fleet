@@ -31,6 +31,7 @@ if [ -f deploy/design-verifier/designer.mjs ]; then
     --bundle --platform=node --format=esm --target=node22 \
     --banner:js="import { createRequire as __fleetRequire } from 'node:module'; const require = __fleetRequire(import.meta.url);" --out-extension:.js=.mjs --outdir="$work/capture"
   node deploy/design-verifier/build-pins.mjs > "$work/capture/build-inputs.json"
+  node deploy/design-verifier/capture-parts.mjs > "$work/capture/capture-parts.json"
   # The depth-one source bundle at the release commit: the design capture base host-capture-admin.py hands to the
   # coordinator. Capture accepts at most 60 MiB.
   sh deploy/design-verifier/base-bundle.sh "$repo" "$commit" "$work/base.bundle"
