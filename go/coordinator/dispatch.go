@@ -412,6 +412,7 @@ type dispatchContext struct {
 	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
 	runningAgents          map[string]int64
 	updating               map[string]string // pending executor release by host
+	appRouteMissingSince   int64             // the App publisher host's gap (hostPollObservationPayload), 0 while it has its route
 	accounts               []dispatchAccountRec
 	readings               map[string][]Reading
 	localReadings          map[string][]Reading
@@ -499,6 +500,8 @@ type hostSeen struct {
 	Drain           *contract.DrainReport     `json:"drain"`
 	Update          mergedUpdate              `json:"update"`
 
+	AppRouteMissingSince int64 `json:"appRouteMissingSince"`
+
 	AntigravitySandboxProbe        *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 	AntigravitySandboxProbeCurrent bool                              `json:"antigravitySandboxProbeCurrent"`
 	Readiness                      []contract.HostReadinessEntry     `json:"readiness"`
@@ -582,6 +585,9 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			k.forgeLogins = map[string]*[]contract.ForgeLogin{}
 		}
 		k.forgeLogins[r.ID] = o.ForgeLogins
+		if r.ID == projectpublisher.Executor {
+			k.appRouteMissingSince = o.AppRouteMissingSince
+		}
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Failed() {
@@ -1532,6 +1538,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	case k.hosts[projectpublisher.Executor].ID == "" || !k.hostOnline(a, projectpublisher.Executor, limitNow):
 		publisherWait = RefusalHostOffline
 	case k.updating[projectpublisher.Executor] != "":
+		publisherWait = RefusalHostUpdating
+	case k.appRouteMissingSince != 0 && limitNow-k.appRouteMissingSince < PlacementDefectWindow.Milliseconds():
+		// A starting executor reports no App route until its first App check answers (P-4681): a short gap is a passing
+		// wait like an update, and only one that lasts is a missing route.
 		publisherWait = RefusalHostUpdating
 	}
 	appReady := deref(projectID) == "fleet" && publisherWait == "" &&

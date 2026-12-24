@@ -1868,6 +1868,8 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
 					OnlineSince    int64                               `json:"onlineSince"`
 
+					AppRouteMissingSince int64 `json:"appRouteMissingSince"`
+
 					UpdateDrainBlocker      *string                           `json:"updateDrainBlocker"`
 					AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 				}
@@ -1905,6 +1907,13 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					row.OnlineSince = now
 				} else {
 					row.OnlineSince = prev.OnlineSince
+				}
+				// Gaining or losing the route changes the capabilities, so both ends of a gap are written at once.
+				if host == projectpublisher.Executor && !(publishingAppExecutorReady(b.Capabilities) && publishingAppLoginAvailable(obs.ForgeLogins)) {
+					row.AppRouteMissingSince = now
+					if prev != nil && prev.AppRouteMissingSince != 0 {
+						row.AppRouteMissingSince = prev.AppRouteMissingSince
+					}
 				}
 				var priorProbe *contract.AntigravitySandboxProbe
 				if prev != nil {
@@ -2270,9 +2279,11 @@ type hostPollObservationPayload struct {
 	Stores           any                                 `json:"stores"`
 	Load             *hostLoadObservation                `json:"load,omitempty"`
 	OnlineSince      int64                               `json:"onlineSince,omitempty"`
-	Drain            *contract.DrainReport               `json:"drain,omitempty"`
-	Pacing           *contract.HostUpdatePacing          `json:"pacing,omitempty"`
-	PollError        json.RawMessage                     `json:"pollError,omitempty"`
+	// AppRouteMissingSince: since when every report of the App publisher has lacked its route (publisher host only).
+	AppRouteMissingSince int64                      `json:"appRouteMissingSince,omitempty"`
+	Drain                *contract.DrainReport      `json:"drain,omitempty"`
+	Pacing               *contract.HostUpdatePacing `json:"pacing,omitempty"`
+	PollError            json.RawMessage            `json:"pollError,omitempty"`
 
 	UpdateDrainBlocker      *string                           `json:"updateDrainBlocker,omitempty"`
 	AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe,omitempty"`
