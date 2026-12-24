@@ -348,6 +348,7 @@ type callData struct {
 	CallFailureClasses      *int64                 `json:"callFailureClasses,omitempty"`
 	SQLState                *string                `json:"sqlState,omitempty"`
 	Tool                    string                 `json:"tool"`
+	HubTool                 string                 `json:"hubTool,omitempty"` // connection_call, when tool is the provider's tool it called
 	Connection              string                 `json:"connection"`
 	ErrorClass              contract.CallClass     `json:"errorClass,omitempty"`
 	TokenRef                string                 `json:"tokenRef,omitempty"`
@@ -436,7 +437,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	data.TokenRef = callTokenRef(t.ID)
 	if outside {
-		data.Tool, data.Detail, data.GatewayLine = hubConnectionCall, new("tool: "+l.Tool), true
+		data.HubTool, data.Detail, data.GatewayLine = hubConnectionCall, new("tool: "+l.Tool), true
 	}
 	if l.Outcome != contract.CallOutcomeOk {
 		data.ErrorClass = contract.RecordedCallErrorClass(deref(l.ErrorCode), l.CallFailureClasses)

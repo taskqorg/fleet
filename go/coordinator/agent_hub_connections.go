@@ -267,7 +267,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		line := contract.GatewayDownload(callCtx, target, conn.Name, args.Tool, args.Arguments, contract.Download{Root: dir})
 		grantRefused(conn.Name, args.Tool, line)
 		out = hubGatewayOutcome(line, token, &pid)
-		out.detail, out.connection = detail, conn.Name
+		out.detail, out.connection, out.providerTool = detail, conn.Name, args.Tool
 		if line.Outcome != contract.CallOutcomeOk {
 			return out, hubConnectionFailure(line)
 		}
@@ -285,7 +285,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		line.CallId = contract.GatewayWriteCallID(token, nonce)
 	}
 	out = hubGatewayOutcome(line, token, &pid)
-	out.detail, out.connection, out.sharedRow = detail, conn.Name, true
+	out.detail, out.connection, out.providerTool, out.sharedRow = detail, conn.Name, args.Tool, true
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, hubConnectionFailure(line)
 	}

@@ -77,7 +77,7 @@ SELECT state::text AS state, coalesce(answer,'')::text AS answer,
 -- whose usage is not accounted yet). awaits_line: the hub's record of a call whose gateway line is still to come.
 SELECT id, (CASE WHEN data->>'phase'='completed' AND data->'transfer'->>'direction'='upload' AND NOT data ? 'uploadAccounted'
  THEN 'upload-unaccounted' ELSE coalesce(data->>'phase','') END)::text AS phase,
- coalesce(data->>'tool' IN ('site_call','connection_call') AND NOT data ? 'gatewayLine', false)::boolean AS awaits_line
+ coalesce((data->>'tool'='site_call' OR data->>'hubTool'='connection_call') AND NOT data ? 'gatewayLine', false)::boolean AS awaits_line
  FROM execution WHERE id = ANY(@ids::text[])
 UNION ALL SELECT id, ''::text, false FROM tool_call_receipt WHERE id=ANY(@ids::text[]);
 
