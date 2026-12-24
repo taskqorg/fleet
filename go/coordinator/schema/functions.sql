@@ -1292,15 +1292,20 @@ WITH RECURSIVE
    WHERE dt.follow_session AND e.session_id = dt.session_id AND e.task_id IS NULL AND e.session_id <> $1
   ) e
  ),
- spawned_task_roots AS (
-  SELECT t.id FROM (SELECT id FROM own_execs UNION SELECT id FROM del_tree) e JOIN task t ON t.created_by_execution_id = e.id
+ -- LATERAL ... OFFSET 0: one index lookup per id. The id lists carry no row estimates, and a plain join read the whole
+ -- task table and compared every task with every spawned one.
+ spawned_task_roots AS MATERIALIZED (
+  SELECT t.id FROM (SELECT id FROM own_execs UNION SELECT id FROM del_tree) e
+  CROSS JOIN LATERAL (SELECT id FROM task WHERE created_by_execution_id = e.id OFFSET 0) t
   UNION
-  SELECT t.id FROM (SELECT $1
-   UNION SELECT session_id FROM del_tree WHERE session_id IS NOT NULL) s(session_id) JOIN task t ON t.created_by_session_id = s.session_id
+  SELECT t.id FROM (SELECT $1 UNION SELECT session_id FROM del_tree WHERE session_id IS NOT NULL) s(session_id)
+  CROSS JOIN LATERAL (SELECT id FROM task WHERE created_by_session_id = s.session_id OFFSET 0) t
  ),
  spawned_tasks AS (
-  SELECT t.id, t.code, t.title, t.state::text AS state, t.project_id, t.seq
-  FROM spawned_task_roots x JOIN task t ON t.id = x.id WHERE t.id IS DISTINCT FROM (SELECT nullif(task_id, '') FROM session WHERE id = $1)
+  SELECT t.id, t.code, t.title, t.state, t.project_id, t.seq
+  FROM spawned_task_roots x
+  CROSS JOIN LATERAL (SELECT id, code, title, state::text AS state, project_id, seq FROM task WHERE id = x.id OFFSET 0) t
+  WHERE t.id IS DISTINCT FROM (SELECT nullif(task_id, '') FROM session WHERE id = $1)
  ),
  spawned_task_ids AS MATERIALIZED (SELECT id FROM spawned_tasks),
  spawned_sessions AS MATERIALIZED (

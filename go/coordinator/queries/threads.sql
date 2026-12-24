@@ -15,9 +15,12 @@ FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET
  OR e.session_id IN (SELECT a.session_id FROM attached a)))) ORDER BY e.seq;
 
 -- name: ThreadMembersOfSession :many
+-- live_only: the confirmed runs that have not ended, all the composer target needs; loading every run's data of a long
+-- conversation to find them was most of a second.
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
  e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
-FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id=$1 ORDER BY e.seq;
+FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id= @session_id
+ AND (NOT @live_only::boolean OR (e.state NOT IN ('succeeded','failed','cancelled') AND e.observation = 'confirmed')) ORDER BY e.seq;
 
 -- name: ThreadMemberOf :many
 -- One execution as a thread member (its reply text), of any kind.

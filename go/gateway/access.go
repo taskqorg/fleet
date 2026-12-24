@@ -237,6 +237,9 @@ func (g *gateway) accessPG(name string, l *accessLink, a *contract.GatewayAccess
 	}
 	cfg.User, cfg.Password, cfg.Database = *a.DbUser, strings.TrimSpace(string(pw)), *a.Database
 	cfg.RuntimeParams["application_name"] = "fleet-gateway " + name
+	// JIT off: a catalog or ad-hoc read has no row estimates worth compiling for. On Fleet's own database a 0.6 s read
+	// spent 2.7 s more compiling.
+	cfg.RuntimeParams["jit"] = "off"
 	cfg.DialFunc = func(ctx context.Context, _, addr string) (net.Conn, error) {
 		g.access.mu.Lock() // the pool dials outside accessPG, so this never runs under the lock
 		cur := g.access.links[name]

@@ -133,7 +133,8 @@ func memberOf(r memberRow) member {
 }
 
 // members: a task's executions, plus the taskless executions of sessions whose first (or attached) task it is.
-func members(q *Request, key threadKey) (map[string]member, []string, error) {
+// liveOnly: of a session's runs, only the confirmed ones that have not ended (a task's runs are always all read).
+func members(q *Request, key threadKey, liveOnly bool) (map[string]member, []string, error) {
 	var rs []memberRow
 	if key.task != "" {
 		xs, err := q.db().ThreadMembersOfTask(q.ctx(), key.task)
@@ -144,7 +145,7 @@ func members(q *Request, key threadKey) (map[string]member, []string, error) {
 			rs = append(rs, memberRow(x))
 		}
 	} else {
-		xs, err := q.db().ThreadMembersOfSession(q.ctx(), &key.session)
+		xs, err := q.db().ThreadMembersOfSession(q.ctx(), db.ThreadMembersOfSessionParams{SessionID: &key.session, LiveOnly: liveOnly})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -668,7 +669,7 @@ func composerTarget(q *Request, s *agentSession) (contract.ThreadComposerReply, 
 			return out, errNotFound
 		}
 	}
-	m, ids, err := members(q, key)
+	m, ids, err := members(q, key, true)
 	if err != nil {
 		return out, err
 	}
@@ -737,7 +738,7 @@ func threadEntries(q *Request, b *contract.ThreadEntriesRequest) (contract.Threa
 	if err != nil {
 		return none, err
 	}
-	m, ids, err := members(q, key)
+	m, ids, err := members(q, key, false)
 	if err != nil {
 		return none, err
 	}
@@ -842,7 +843,7 @@ func threadBlocks(q *Request, b *contract.ThreadBlocksRequest) (contract.ThreadB
 	if err != nil {
 		return none, err
 	}
-	m, ids, err := members(q, key)
+	m, ids, err := members(q, key, false)
 	if err != nil {
 		return none, err
 	}
@@ -1052,7 +1053,7 @@ func threadSearch(q *Request, b *contract.ThreadSearchRequest) (contract.ThreadS
 		}
 		before = &k
 	}
-	m, ids, err := members(q, key)
+	m, ids, err := members(q, key, false)
 	if err != nil {
 		return none, err
 	}
@@ -1344,7 +1345,7 @@ func exportPages(q *Request, key threadKey, from, to *point, loc *time.Location,
 		var bs []threadBlock
 		var more bool
 		read := func() error {
-			m, ids, err := members(q, key)
+			m, ids, err := members(q, key, false)
 			if err != nil {
 				return err
 			}
