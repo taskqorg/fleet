@@ -24,6 +24,10 @@ if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
     verifyPayload(manifest, { scripts: "worker" });
     for (const name of ["node", "chromium", "playwright"]) if (Object.keys(manifest.trees[name] ?? {}).length < 2) throw new Error("host-payload.json lists no " + name + " files");')
 fi
+# The pin drift check compares this record of the pinned and the deployed release.
+if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
+  [ -s "$new/deploy/design-verifier/capture-parts.json" ] || { echo 'the release lacks capture-parts.json' >&2; exit 1; }
+fi
 # The design capture base: a depth-one bundle whose one head is this release's commit.
 if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
   commit=$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$new/release.json")

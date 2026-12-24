@@ -286,7 +286,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:wait:<queue>` | rule `work-stalled` | a wait of 5 minutes for the import, GLOBAL or DISPATCH queue; the runs and passes that wait join it ([recorded waits](fleet-telemetry.md#6-rules)) | built |
 | `problem:backup:missing` | direct: backup check | no completed nightly PostgreSQL dump, newest older than 26 h, or freshness unknown | implemented for pds18 |
 | `problem:prices:<provider>` | direct: daily price refresh ([provider pricing](fleet-analytics.md#provider-pricing-refresh)) | an official pricing page cannot be read, lacks a rate for a model that ran and has no price, or shows a changed price or a zero; or a model ran in the last 14 days without a price; closes at the first run without a reason | implemented for pds18 |
-| `problem:design-verifier:pin-drift` | direct: pin check every 10 min | the host capture pin is neither the deployed release nor the one before it | implemented |
+| `problem:design-verifier:pin-drift` | direct: pin check every 10 min | a capture part of the deployed release differs from the pinned release, or `current` is not the pinned release | implemented |
 | `problem:backup:drill-failed` | direct: drill | last drill failed | stage 1 (M6) |
 | `problem:telemetry:clickhouse` | direct: span writer | 3 failed flushes | built |
 | `problem:bugsink:<issue>` | direct: the Bugsink alert webhook ([error tracking](fleet-error-tracking.md#5-alerts-become-problems)) | a new Bugsink issue, or one that regressed or passed its mute; closes when Bugsink reports it resolved | built |

@@ -93,7 +93,11 @@ What each command does with root:
 - `install` saves the files and the unit state to `/var/backups/fleet-design-capture/<time>`. It writes `launch.json`, `capture.json`, the tmpfiles entry and the two units, and restarts the socket. After the executor account can connect, it writes `capture-installation.json`; the coordinator reads that file on every use, so it signs for this release from that moment, without a restart.
 - `capture.json` keeps the installed public key. Set `FLEET_CAPTURE_PUBLIC_KEY` for the first install or to use another one, and `FLEET_CAPTURE_CLIENT` when the executor account is not `fleet-agent`.
 
-After every later release run its `install.sh`, then `qualify`, `install` and `verify` again: the pin names one release, and captures are refused until then. `qualified.json` holds the last passed release and its peak memory. The coordinator opens `problem:design-verifier:pin-drift` when the pin is more than one release behind.
+`qualified.json` holds the last passed release and its peak memory.
+
+**Later Fleet releases.** The pin names one release, and that release keeps serving captures while newer ones are deployed: a newer release alone refuses nothing and needs no action. A capture renders the pinned release's app with the designer's files over it, so a draft that depends on newer app code may not build until a re-pin. Captures are refused between `install.sh` of another release and its `install`, and when a pin check of [Repeatable pixels](#host-renderer-backend) fails; a release that moves a tool pin brings that on, because the agent updater removes a tool once its current and previous releases no longer pin it.
+
+Each release records in `capture-parts.json` a digest of every capture part, made from its sources by `capture-parts.mjs`: `renderer` (this directory without the designer scripts, `*.md`, test cases and the font list), `designer scripts` (with the fixture and matrix sources they import), `Chromium`, `Playwright`, `Node` and `fonts`. The app, its dependencies and the contract schemas are no part. Every 10 minutes the coordinator compares the pinned release's record with its own and keeps one Problem, `problem:design-verifier:pin-drift`, open while a part differs (it names each), while the pinned release has no record, or while `current` names another release than the pin. It closes by itself when none holds. Then install the deployed release as in [Install a signed Fleet release](#install-a-signed-fleet-release).
 
 Creating `fleet-render` and the font, bwrap and AppArmor setup stay in `install-host-renderer.sh`. Tests: `tests/ui/host-capture.test.py` covers the permit, ledger, refusal, cleanup and redaction paths.
 
@@ -150,7 +154,7 @@ It prints `"renderer":"ready"` with the runtime, or the pin that differs. `quali
 
 ## Install a signed Fleet release
 
-This is how the host gets every new capture release: nothing installs it by itself. The coordinator opens `problem:design-verifier:pin-drift` when the pinned release is more than one behind.
+This is how the host gets a new capture release: nothing installs it by itself. It is needed only when `problem:design-verifier:pin-drift` is open ([Later Fleet releases](#host-capture-t-flt-1210-owner-decision-q-flt-2034)).
 
 1. Run the following in a private directory on a Linux amd64 host, with the version tag of the published Fleet release and while no capture runs. The verification key is the public Ed25519 key pinned in the [native updater](../../go/update/main.go). Run the installation commands as root.
 
