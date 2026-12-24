@@ -237,9 +237,6 @@ func (g *gateway) accessPG(name string, l *accessLink, a *contract.GatewayAccess
 	}
 	cfg.User, cfg.Password, cfg.Database = *a.DbUser, strings.TrimSpace(string(pw)), *a.Database
 	cfg.RuntimeParams["application_name"] = "fleet-gateway " + name
-	// JIT off: a catalog or ad-hoc read has no row estimates worth compiling for. On Fleet's own database a 0.6 s read
-	// spent 2.7 s more compiling.
-	cfg.RuntimeParams["jit"] = "off"
 	cfg.DialFunc = func(ctx context.Context, _, addr string) (net.Conn, error) {
 		g.access.mu.Lock() // the pool dials outside accessPG, so this never runs under the lock
 		cur := g.access.links[name]
@@ -342,6 +339,13 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 		return out, err
 	}
 	defer tx.Rollback()
+	if pg {
+		// JIT off: these are interactive reads, and a high cost estimate makes PostgreSQL compile first. On Fleet's own
+		// database one read spent 2.7 s of 3.3 s compiling. SET LOCAL, not a startup parameter a pooler would refuse.
+		if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
+			return out, err
+		}
+	}
 	if dl, ok := ctx.Deadline(); ok && pg {
 		// The server stops the statement when the call's time is up, not only the gateway's wait.
 		ms := max(time.Until(dl).Milliseconds(), 1)
