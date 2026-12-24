@@ -62,17 +62,16 @@ Once per host, from a published release, each host downloading it itself from Gi
 
 A reply travels coordinator → Caddy → `cloudflared` → Cloudflare edge → client. The Caddy site [fleet.caddy.candidate](infrastructure/fleet.caddy.candidate) writes one access line per request to Caddy's journal. Releases do not install it. The lines appear only after an operator on PDS18 checks that `caddy version` is 2.8 or later, compares the installed Fleet site under `/etc/caddy/sites` with this file, copies the `log` block and the `log_append` lines, runs `caddy validate --config /etc/caddy/Caddyfile` and then `systemctl reload caddy`.
 
-Find the request by the trace ID that the browser report, the executor client span and the coordinator server span carry: `journalctl -u caddy --since <time> | grep <traceId>`. `cf_ray` is Cloudflare's ID for the request.
+Find the request by the trace ID that the browser report, the executor client span and the coordinator server span carry: `journalctl -u caddy --since <time> | grep <traceId>`. Read only lines that carry that trace ID. A missing line rules out no hop, and a line without the trace ID is not matched by time. `cf_ray` is Cloudflare's ID for the request.
 
-What each record proves, and no more:
+| Line with the trace ID | What it shows | Still open |
+|---|---|---|
+| access line, `status` 2xx | Caddy copied the coordinator's reply body without an error: it adds these fields only when it did not abort the reply | Caddy's socket buffer, `cloudflared`, its link to the edge, and for a client timeout (not a 524, which is the edge's own reply) the edge's link to the client. Read the `cloudflared` journal at that second |
+| `aborting with incomplete response` | Caddy cut the body while copying it. An `error` starting `reading:` is the coordinator side, `writing:` the `cloudflared` side | why that side failed |
+| access line, other `status` or 0 | the status Caddy recorded, or none | the hop: unknown |
+| none | nothing | the hop: unknown |
 
-- Coordinator server span: the handler returned that status. It does not prove the reply left the coordinator.
-- Access line with a `status`: Caddy passed that status on and wrote `size` body bytes in `duration`. It proves neither that the body was complete nor that `cloudflared` received it: bytes can still sit in a socket buffer.
-- `aborting with incomplete response` from `http.handlers.reverse_proxy` at the same second: the body copy failed. An `error` starting `reading:` is the coordinator side, `writing:` the `cloudflared` side. The access line of such a request has no `traceparent`, `cf_ray`, `path` or `method`, so match the two by time.
-- Access line with `status` 0: Caddy recorded no reply status before the request ended. It does not say which side ended it.
-- No line: unknown. Caddy writes it when the request ends, and journald can drop lines.
-
-A quick 200 with no incomplete-response line leaves the loss at or after Caddy's write. Read the `cloudflared` journal at that second to separate `cloudflared` from its link to the edge. A 524 is the edge's own reply, so it clears the edge-to-client link; a client timeout does not.
+The coordinator server span shows the status its handler returned, not that the reply left the coordinator.
 
 Caddy's own error lines, including `aborting with incomplete response`, hold the request headers, with credentials such as the Access JWT and the YouTrack webhook bearer. The access-line filter does not cover them. Do not copy them out of the host.
 
