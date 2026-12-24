@@ -1736,6 +1736,12 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 		if err != nil {
 			return none, err
 		}
+		if len(liveEvidence) == 0 && taskDeliveryInstalled(pr) {
+			reported, ok, err := visualReportingContinuation(q, t, pr, run)
+			if err != nil || ok {
+				return reported, err
+			}
+		}
 	}
 	result, err := acceptanceExecutionResult(q, t, run, requireReport && len(liveEvidence) == 0, pr.HeadSHA, liveEvidence...)
 	if err == nil {
@@ -1743,6 +1749,53 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 		result.requireHuman = result.requireHuman || len(liveEvidence) > 0
 	}
 	return result, err
+}
+
+// visualReportingContinuation: the turn that published the head ended without a work report (it waited for its review),
+// and a later turn of its conversation, admitted to the same design, reported success and published no other head.
+// That turn supplies the result; the originals of the publisher and of the turns between stay part of it.
+func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, publisher db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, bool, error) {
+	var none taskAcceptanceResult
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
+	if err != nil {
+		return none, false, err
+	}
+	if latest.ID == publisher.ID || latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) ||
+		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
+		publisher.SessionID == nil || deref(latest.SessionID) != *publisher.SessionID {
+		return none, false, nil
+	}
+	published, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: "github.com",
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && published.ExecutionID != publisher.ID {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, err
+	}
+	same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
+		PublisherID: publisher.ID, LatestID: latest.ID, PublishedAt: published.PublishedAt,
+		Repo: pr.Repo, Host: "github.com", Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if err != nil || !same.Continued {
+		return none, false, err
+	}
+	result, err := acceptanceExecutionResult(q, t, latest, true, pr.HeadSHA)
+	if err != nil {
+		return none, false, err
+	}
+	for _, id := range append(same.InterveningIds, publisher.ID) {
+		originals, err := installedContinuationOriginals(q, t, id)
+		if err != nil {
+			return none, false, err
+		}
+		result.artifacts = append(result.artifacts, originals...)
+		result.required = append(result.required, originals...)
+	}
+	result.delivery = &pr
+	return result, true, nil
 }
 
 func abandonedVisualPublisher(t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) bool {
