@@ -2334,8 +2334,9 @@ func (v *InputCommand) Validate() error {
 }
 
 type InventoryBranchRef struct {
-	Sha256    string `json:"sha256"`
-	Workspace string `json:"workspace"`
+	Evidence  *string `json:"evidence,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Workspace string  `json:"workspace"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4679,6 +4680,7 @@ func (v *StoresRequest) Validate() error {
 type Teardown struct {
 	BranchDeleted *bool                `json:"branchDeleted,omitempty"`
 	Detail        *string              `json:"detail,omitempty"`
+	Evidence      *string              `json:"evidence,omitempty"`
 	KeptRef       *string              `json:"keptRef,omitempty"`
 	MergedHead    *string              `json:"mergedHead,omitempty"`
 	Reason        *string              `json:"reason,omitempty"`

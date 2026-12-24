@@ -62,12 +62,12 @@ ORDER BY d.id COLLATE "C";
 
 -- name: KeptTeardownWorkspaces :many
 -- A keep is scoped to the last execution of each workspace. Recover the
--- effective proof and retry evidence from the command that produced the latest refusal.
+-- effective proof from the command that produced the latest refusal.
 WITH latest AS (
   SELECT DISTINCT ON (execution_id) execution_id, id, event_seq, at,
     coalesce(payload->'data'->>'reason', '')::text AS reason,
     coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head,
-    coalesce(payload->'data'->>'detail', '')::text AS detail,
+    coalesce(payload->'data'->>'evidence', '')::text AS evidence,
     (payload #>> '{data,removed}' IS NOT DISTINCT FROM 'true')::boolean AS removed
   FROM event
   WHERE execution_id = ANY(@ids::text[]) AND type = 'teardown'
@@ -79,11 +79,9 @@ SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at, l.removed,
       THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
       ELSE '[]'::jsonb END
   END)::jsonb AS prior_output_proof,
-  l.detail,
-  coalesce(c.payload #>> '{payload,evidence}', '')::text AS prior_evidence,
-  coalesce(c.payload #>> '{payload,hostVersion}', '')::text AS prior_host_version
+  l.evidence
 FROM latest l
-LEFT JOIN command c ON l.reason IN ('output-unverified', 'worktree-ownership-unknown', 'worktree-branch-mismatch')
+LEFT JOIN command c ON l.reason = 'output-unverified'
   AND c.id = left(split_part(l.id, ':', 3), -length(l.event_seq::text) - 1)
   AND c.execution_id = l.execution_id AND c.kind = 'teardown'
   AND l.id = 'event:' || c.execution_id || ':' || c.id || '-' || l.event_seq::text;

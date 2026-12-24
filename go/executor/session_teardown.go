@@ -33,6 +33,11 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	key := workspaceKey(cmd)
 	dir := e.commandDir(session, key)
 	w := filepath.Join(dir, "worktree")
+	defer func() {
+		if str0(result.Reason) == "worktree-ownership-unknown" {
+			result.Evidence = new(worktreeEvidence(w))
+		}
+	}()
 	release := p.ReleaseWorkspace != nil && *p.ReleaseWorkspace
 	discard := release && p.DiscardSource != nil && *p.DiscardSource
 	if p.BotConversation != nil && *p.BotConversation {

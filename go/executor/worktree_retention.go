@@ -53,6 +53,27 @@ func teardownOwnershipGap(top, w string) string {
 	return "worktree-not-registered"
 }
 
+// worktreeEvidence is a digest of the Git registration files an ownership proof reads. A refused teardown and each
+// inventory scan report it, so the coordinator sends the teardown again only after it changes.
+func worktreeEvidence(w string) string {
+	read := func(path string) string {
+		s, err := readRegular(path)
+		if err != nil {
+			return "unreadable"
+		}
+		return s
+	}
+	link := read(filepath.Join(w, ".git"))
+	parts := []string{read(privateGitSourcePath(w)), link}
+	if admin, ok := strings.CutPrefix(link, "gitdir: "); ok {
+		if !filepath.IsAbs(admin) {
+			admin = filepath.Join(w, admin)
+		}
+		parts = append(parts, read(filepath.Join(admin, "gitdir")), read(filepath.Join(admin, "commondir")))
+	}
+	return sha([]byte(strings.Join(parts, "\x00")))
+}
+
 // removeRetainedOutput applies the artifact store's name, size and SHA-256
 // proof to every current file. Unmatched or unreadable output stays in place.
 func removeRetainedOutput(w string, proof []contract.TeardownOutput) error {

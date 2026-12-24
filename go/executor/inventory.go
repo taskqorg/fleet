@@ -290,7 +290,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 			workspaces = append(workspaces, dir)
 			if selected {
 				if ref, err := worktreeHeadRef(worktree); err == nil && ref != "" {
-					branchRefs = append(branchRefs, contract.InventoryBranchRef{Workspace: dir, Sha256: sha([]byte(ref))})
+					branchRefs = append(branchRefs, contract.InventoryBranchRef{Workspace: dir, Sha256: sha([]byte(ref)), Evidence: new(worktreeEvidence(worktree))})
 				}
 			}
 		}

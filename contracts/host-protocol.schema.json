@@ -768,7 +768,8 @@
       "required": ["workspace", "sha256"],
       "properties": {
         "workspace": { "$comment": "workspace directory digest, empty string means direct worktree", "type": "string" },
-        "sha256": { "$comment": "SHA-256 of the full symbolic HEAD ref", "type": "string" }
+        "sha256": { "$comment": "SHA-256 of the full symbolic HEAD ref", "type": "string" },
+        "evidence": { "$comment": "digest of the workspace's Git registration files", "type": "string" }
       }
     },
     "HostInventoryReply": {
@@ -2829,6 +2830,10 @@
         },
         "detail": {
           "$comment": "which ownership check failed, with reason worktree-ownership-unknown",
+          "type": "string"
+        },
+        "evidence": {
+          "$comment": "digest of the workspace's Git registration files at an ownership refusal",
           "type": "string"
         },
         "teardown": {
