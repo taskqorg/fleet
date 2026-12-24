@@ -207,7 +207,8 @@ func triggerPathText(input, botID string, m db.DispTriggerMessageRow, t db.Trigg
 // outcome and live check, so a worker launched with "run the linked task" is placed by the task's own paths.
 func taskPathText(q *Request, e *dispatchExecution, input string) string {
 	text := input
-	if q != nil && e.ID != "" && e.BotContext != nil && e.BotContext.Cause == "needs_you" && e.LaunchTriggerID != "" && strings.HasPrefix(input, "Fleet: ") && strings.Contains(input, " changes in project ") {
+	if q != nil && e.ID != "" && e.BotContext != nil && e.BotContext.Cause == "needs_you" && e.LaunchTriggerID != "" && strings.HasPrefix(input, "Fleet: ") &&
+		(strings.Contains(input, " changes in project ") || strings.Contains(input, " items for you in project ")) {
 		m, err := q.db().DispTriggerMessage(q.ctx(), &e.ID)
 		if err == nil && deref(m.Text) == input && deref(m.SentBy) == "Fleet" && deref(m.Source) == "trigger" && m.TriggerID == e.LaunchTriggerID && strings.HasPrefix(deref(m.RequestID), "trigger:"+m.TriggerID+":") {
 			if t, err := q.db().TriggerGet(q.ctx(), m.TriggerID); err == nil {
