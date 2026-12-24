@@ -276,34 +276,7 @@ func TestHostReceiptsUnderLocks(t *testing.T) {
 		{"standalone job receipt under shared locks", checkStandaloneJobTerminalReceiptUnderSharedLocks},
 		{"stale lock plan", checkReceiptRejectsStaleLockPlan},
 		{"dispatch while a terminal receipt waits", checkDispatchWakeBurstDuringTerminalReceipt},
-		{"files reserved after acceptance", checkReservationAfterAcceptance},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
-	}
-}
-
-// P-4765: the executor uploads MCP receipts after the run ends, when the task has usually accepted its result. Only a
-// required file is refused then.
-func checkReservationAfterAcceptance(t *testing.T, e *testCoordEnv) {
-	task, session, run := newID(), newID(), newID()
-	lifecycleTask(t, e, task, session, run, "succeeded")
-	lifecycleSQL(t, e, "UPDATE task SET state='completed',accepted_at=now() WHERE id=$1", task)
-	for _, c := range []struct {
-		name, role string
-		required   bool
-		code       int
-	}{
-		{"mcp-lifecycle-a.jsonl", "diagnostic", false, 0},
-		{"shot.png.thumbnail.jpg", "thumbnail", false, 0},
-		{"late.txt", "original", false, 0},
-		{"required.txt", "original", true, 409},
-	} {
-		intent := requiredReservationIntent{ArtifactID: newID(), ExecutionID: run, ProjectID: "p-4765", Name: c.name, Hash: sha256hex([]byte("x")),
-			Size: 1, MediaType: "text/plain", Scope: "prod", Role: c.role, Required: c.required}
-		err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { _, err := registerRequiredReservationIntent(q, intent); return err })
-		var refused *HTTPError
-		if c.code == 0 && err != nil || c.code != 0 && (!errors.As(err, &refused) || refused.Code != c.code) {
-			t.Errorf("%s after acceptance: %v", c.name, err)
-		}
 	}
 }

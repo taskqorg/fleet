@@ -69,9 +69,9 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 	if err != nil {
 		return false, err
 	}
-	// Acceptance fences required files only. Any other file of the run is still kept: the executor uploads MCP receipts
-	// and previews after the run ends, when automatic acceptance has usually happened.
-	if taskID != nil && in.Required {
+	// Acceptance fences required files and blocked diagnostics, which need a live run. Any other file is still kept: the
+	// executor uploads MCP receipts and previews after the run ends, when automatic acceptance has usually happened.
+	if taskID != nil && (in.Required || in.Role == contract.BlockedDiagnosticRole) {
 		accepted, err := q.db().ReservationTaskAccepted(q.ctx(), *taskID)
 		if err != nil {
 			return false, err
