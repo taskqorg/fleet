@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"fleet/contract"
+	"fleet/errtrack"
 )
 
 // serverReplyBytes: more than any answer of the program, which cuts log lines at 40 kB.
@@ -115,20 +116,21 @@ func serverSession(ctx context.Context, c *ssh.Client) (*ssh.Session, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ch := make(chan opened, 1)
-	go func() {
+	ch := make(chan opened)
+	errtrack.Go("server-session", func() {
 		s, err := c.NewSession()
-		ch <- opened{s, err}
-	}()
+		select {
+		case ch <- opened{s, err}:
+		case <-ctx.Done(): // nobody waits any more
+			if s != nil {
+				s.Close()
+			}
+		}
+	})
 	select {
 	case o := <-ch:
 		return o.s, o.err
 	case <-ctx.Done():
-		go func() {
-			if o := <-ch; o.s != nil {
-				o.s.Close()
-			}
-		}()
 		return nil, ctx.Err()
 	}
 }
