@@ -1088,34 +1088,6 @@ func (q *Queries) PipelineStepJobSet(ctx context.Context, arg PipelineStepJobSet
 	return err
 }
 
-const pipelineStepLineage = `-- name: PipelineStepLineage :one
-SELECT task_id,session_id,directed_by,pipeline_id,pipeline_revision,step_id FROM execution WHERE id=$1
-`
-
-type PipelineStepLineageRow struct {
-	TaskID           *string
-	SessionID        *string
-	DirectedBy       *string
-	PipelineID       *string
-	PipelineRevision *int64
-	StepID           *string
-}
-
-// The lineage columns of a step row its job's tool_run copies.
-func (q *Queries) PipelineStepLineage(ctx context.Context, id string) (PipelineStepLineageRow, error) {
-	row := q.db.QueryRow(ctx, pipelineStepLineage, id)
-	var i PipelineStepLineageRow
-	err := row.Scan(
-		&i.TaskID,
-		&i.SessionID,
-		&i.DirectedBy,
-		&i.PipelineID,
-		&i.PipelineRevision,
-		&i.StepID,
-	)
-	return i, err
-}
-
 const pipelineStepRecordSet = `-- name: PipelineStepRecordSet :exec
 UPDATE pipeline_step SET native_execution_id=$1,arguments=$2,output=$3,
  output_artifact_id=$4,job_id=$5,polls=$6,usage=$7,error=$8,

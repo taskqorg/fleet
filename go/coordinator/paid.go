@@ -97,13 +97,13 @@ func jobsRead(ctx context.Context, a *App, now time.Time) error {
 			continue
 		}
 		read := gatewayProviders[j.Provider].Tools[job.Read]
-		mint := func() (string, func(), error) { return readTokenFor(ctx, a, j.Connection, j.ProjectID) }
+		token, release, err := "", func() {}, errConnUnavailable
 		if j.DirectedBy != "" { // a connection may serve only its person
-			mint = func() (string, func(), error) {
-				return readTokenForPerson(ctx, a, j.Connection, j.ProjectID, j.DirectedBy)
-			}
+			token, release, err = readTokenForPerson(ctx, a, j.Connection, j.ProjectID, j.DirectedBy)
 		}
-		token, release, err := mint()
+		if err != nil { // nobody started it, or that person has left: the project's own read
+			token, release, err = readTokenFor(ctx, a, j.Connection, j.ProjectID)
+		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("job of %s: %w", j.ID, err))
 			continue

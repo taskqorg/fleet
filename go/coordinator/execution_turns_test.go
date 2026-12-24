@@ -5403,7 +5403,7 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: the Problem says %q, want %q", when, got, want)
 			}
 		}
-		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:jobs','jobs','meshy',jsonb_build_object('intake','all','tools',jsonb_build_array('image_to_3d','job_status'),'access',jsonb_build_object('people',jsonb_build_array($1::text))))`, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:jobs','jobs','meshy',jsonb_build_object('intake','all','tools',jsonb_build_array('image_to_3d','job_status'),'access',jsonb_build_object('people',jsonb_build_array($1::text),'projects',jsonb_build_array('specq'))))`, testOwnerEmail)
 		// A job is charged once, on the call that started it, whoever read its end; a job Fleet did not start on its first read.
 		jobLine := func(token, tool, job string, billed *bool, amount *float64) string {
 			id, key := newID(), "jobs:"+job
@@ -5430,12 +5430,31 @@ func TestSQLRules(t *testing.T) {
 		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != `/v1/call/jobs/job_status{"jobId":"started"}` {
 			t.Errorf("a job nobody read: %q (%v)", read, err)
 		}
+		read = ""
+		lifecycleSQL(t, e, "UPDATE execution SET directed_by='left@trial.test', project_id=$2 WHERE id=$1", submit, project)
+		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != `/v1/call/jobs/job_status{"jobId":"started"}` {
+			t.Errorf("a job of a person who left: %q (%v)", read, err)
+		}
 		reads := []string{jobLine("own-spend", "job_status", "started", nil, ptr(7.5)), jobLine("agent-spend", "job_status", "started", nil, ptr(7.5))}
 		reply := jobLine("own-spend", "image_to_3d", "at once", ptr(true), ptr(3.0))
 		reads = append(reads, jobLine("own-spend", "job_status", "at once", nil, ptr(3.0)))
 		foreign := jobLine("own-spend", "job_status", "foreign", nil, ptr(2.0))
 		reads = append(reads, jobLine("agent-spend", "job_status", "foreign", nil, ptr(2.0)))
-		charges := map[string]float64{submit: 7.5, reply: 3, foreign: 2}
+		// The release before kept a pipeline's job on a row of its own: the migration keys it, so a later read adds nothing.
+		const old = "spend-step:job:0"
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,started_at,data) VALUES ($1,'tool_run','succeeded',now(),'{"tool":"image_to_3d","connection":"jobs","requestId":"old"}')`, old)
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return writeConnectionCost(q, old, map[string]any{"unit": "credits", "credits": 20, "amount": 20, "connection": "jobs"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		keyed, err := os.ReadFile("migrations/20261224T1900Z_job_usage_key.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, string(keyed)[strings.Index(string(keyed), "UPDATE execution"):])
+		reads = append(reads, jobLine("own-spend", "job_status", "old", nil, ptr(20.0)))
+		charges := map[string]float64{submit: 7.5, reply: 3, foreign: 2, old: 20}
 		for _, id := range reads {
 			charges[id] = 0
 		}
@@ -5455,7 +5474,7 @@ func TestSQLRules(t *testing.T) {
 				if def.Job == nil {
 					continue
 				}
-				if read := p.Tools[def.Job.Read]; def.Billed == nil || read.UsageOnce == nil || read.UsageField == nil || read.UsageWhen == nil || !read.Idempotent || def.Job.KeepHours == 0 {
+				if read := p.Tools[def.Job.Read]; def.Billed == nil || read.UsageOnce == nil || read.UsageField == nil || read.UsageWhen == nil || def.UsageField != nil && def.UsageWhen == nil || !read.Idempotent || def.Job.KeepHours == 0 {
 					t.Errorf("%s %s starts a job whose read %q cannot charge it", name, tool, def.Job.Read)
 				}
 			}
