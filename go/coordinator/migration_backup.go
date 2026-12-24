@@ -90,6 +90,7 @@ var reviewedTriggers = map[string]string{
 	"fleet_append_only":                "ccfc6466358cd12d", // only refuses
 	"fleet_artifact_change":            "dcbb59fb9d741681", // appends to change and wake_outbox
 	"fleet_change":                     "be6151950a1b2d58", // appends to change and wake_outbox
+	"fleet_execution_created":          "71b9c8b3e956a8ac", // keeps the run's execution_created row; derived from data
 	"fleet_experiment_record":          "0fd6ff82e781e021", // own row: fills an empty decision or launched_at
 	"fleet_identity_assign":            "207c2ccdbd5b55a0", // adds an identity_colour row
 	"fleet_inherit_app":                "a3cb7c9b392e288b", // own new row

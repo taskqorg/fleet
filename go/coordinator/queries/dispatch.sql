@@ -586,10 +586,13 @@ SELECT (EXISTS(
 -- name: DispDesignPreviewBlocked :one
 -- A pre-selection writer can be parked without holding up the preview. A start
 -- already bound to a host, including an unconfirmed one, must settle first.
+-- A run's own deliveryId is its task_id (executionPutRaw), so data is not loaded to look for it.
+-- OFFSET 0 reads each run's session by its key: the planner read every session once per unfinished run.
 SELECT EXISTS(
- SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ SELECT 1 FROM execution e
+ LEFT JOIN LATERAL (SELECT x.task_id, x.payload FROM session x WHERE x.id=e.session_id OFFSET 0) s ON true
  WHERE (e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id)
-        OR e.data->>'deliveryId'=sqlc.arg(task_id) OR s.payload->>'deliveryId'=sqlc.arg(task_id))
+        OR s.payload->>'deliveryId'=sqlc.arg(task_id))
  AND e.kind NOT IN ('tool_run','child_agent') AND e.tombstoned_at IS NULL
  AND (e.state IN ('preparing','running','waiting') OR e.observation='unconfirmed')
  AND NOT (e.kind='agent_run' AND e.project_id IS NOT DISTINCT FROM 'fleet' AND e.state='preparing' AND e.host_id IS NULL AND e.started_at IS NULL
