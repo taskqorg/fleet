@@ -265,9 +265,23 @@ var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|
 // user's grants refuse the rest anyway). On PostgreSQL its own parser counts the statements when a ; is left, so one in
 // a string, quoted identifier, dollar quote or comment is not a second statement; the server refuses a second one too,
 // since runQuery's QueryContext uses the extended protocol. MySQL refuses every ; that is left.
-func sqlText(text string, level contract.GatewayAccessLevel, pg bool) (string, error) {
+func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (string, error) {
 	s := strings.TrimSpace(text)
-	for strings.HasPrefix(s, "--") || strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "#") {
+	if postgres { // leading comments as PostgreSQL reads them: block comments nest
+		scan, err := pgquery.Scan(s)
+		if err != nil {
+			return "", err
+		}
+		start := len(s)
+		for _, t := range scan.Tokens {
+			if t.Token != pg.Token_SQL_COMMENT && t.Token != pg.Token_C_COMMENT {
+				start = int(t.Start)
+				break
+			}
+		}
+		s = s[start:]
+	}
+	for !postgres && (strings.HasPrefix(s, "--") || strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "#")) {
 		if strings.HasPrefix(s, "/*") {
 			end := strings.Index(s, "*/")
 			if end < 0 {
@@ -287,7 +301,7 @@ func sqlText(text string, level contract.GatewayAccessLevel, pg bool) (string, e
 		return "", errors.New("sql is empty")
 	}
 	if strings.Contains(s, ";") {
-		if !pg {
+		if !postgres {
 			return "", errors.New("one statement per call (a ; inside a string literal counts too)")
 		}
 		tree, err := pgquery.Parse(s)

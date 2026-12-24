@@ -52,6 +52,9 @@ func readStatements(t *testing.T) {
 			t.Errorf("%q: %q, sql_query %v, sql_execute %v", s, got, readErr, writeErr)
 		}
 	}
+	if got, err := sqlText("-- a;\n/* outer /* inner */ ; end */ select 1", read, true); got != "select 1" || err != nil {
+		t.Errorf("leading nested comment: %q %v", got, err)
+	}
 	for _, s := range []string{"select ';'; commit", "select 1 -- ;\n; delete from t", "select $$;$$; drop table t",
 		`select 'a\'; rollback; --'`, "select /* ; */ 1; set transaction read write"} {
 		_, readErr := sqlText(s, read, true)
