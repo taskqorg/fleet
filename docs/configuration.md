@@ -225,7 +225,8 @@ owner approves POST only for a read-only endpoint. A run can select an eligible 
 `session_start`. Without an explicit selection, Fleet uses an eligible `defaultTargetId`, or the only
 eligible target. A read-only run can select only `verify_read_only`.
 
-For an approved target, the owner saves `<projectId>.<targetId>.grant.json` with mode `0600` in the existing
+The owner's approval in Fleet is the grant for the targets named in
+[Agent Site Access](designs/fleet-project-access.md#agent-site-access). For any other approved target, the owner saves `<projectId>.<targetId>.grant.json` with mode `0600` in the existing
 private `$FLEET_SECRET_DIR/project-browser` directory. Set `target` to the approved target object and
 `profiles` to the approved role-to-profile bindings. Set `generation` to a fresh random value of at least
 32 characters. Set `siteReadOnly` to true only when an app-side principal or policy enforces the read-only

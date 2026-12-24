@@ -464,6 +464,31 @@ func (q *Queries) AccessGrantOfConnection(ctx context.Context, connection string
 	return i, err
 }
 
+const accessGrantOfSite = `-- name: AccessGrantOfSite :one
+SELECT id, (payload->>'siteKey')::text AS site_key FROM access_grant
+WHERE project_id = $1 AND kind = 'site' AND state = 'ready' AND deleted_at IS NULL
+ AND payload ? 'siteKey' AND payload->'scope'->>'target' = $2::text
+ORDER BY created_at DESC LIMIT 1
+`
+
+type AccessGrantOfSiteParams struct {
+	ProjectID string
+	Target    string
+}
+
+type AccessGrantOfSiteRow struct {
+	ID      string
+	SiteKey string
+}
+
+// The live grant of a project's declared browser target (payload.siteKey: the approved settings); at most one is ready.
+func (q *Queries) AccessGrantOfSite(ctx context.Context, arg AccessGrantOfSiteParams) (AccessGrantOfSiteRow, error) {
+	row := q.db.QueryRow(ctx, accessGrantOfSite, arg.ProjectID, arg.Target)
+	var i AccessGrantOfSiteRow
+	err := row.Scan(&i.ID, &i.SiteKey)
+	return i, err
+}
+
 const accessGrantPendingForExecution = `-- name: AccessGrantPendingForExecution :one
 SELECT EXISTS (
  SELECT 1 FROM access_grant g JOIN question q ON q.id = g.question_id

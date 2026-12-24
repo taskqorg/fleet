@@ -205,6 +205,93 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 			t.Errorf("refusal for %s: %d %s", id, code, message)
 		}
 	}
+	// One approval by the owner, asked from another project's Problem, opens targets without a grant file. A file stays as
+	// it is, each site has a token of its own, and a revoked grant is asked for again.
+	token := func(file, id, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "project-browser", file), jsonBytes(doc{"clientId": id, "clientSecret": value}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('site-problem','problem:invented:site','direct','fleet','Invented','{}')`)
+	request := func(targets ...string) (int, string, string) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/problem_escalate", doc{"id": "site-problem", "kind": "authority", "text": "Invented reason",
+			"siteAccessTargets": targets}, e.ownerHeaders())
+		return code, rawText(jsonBytes(reply["questionId"])), rawText(jsonBytes(reply["message"]))
+	}
+	approve := func(question string) (int, string) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": question, "answer": approveSiteAccess}, e.ownerHeaders())
+		return code, rawText(jsonBytes(reply["message"]))
+	}
+	dev, open, own := project+"/dev", project+"/open", project+".dev.access.json"
+	token("site-agents.json", "fleet-account", "invented-fleet-key")
+	if code, _, message := request(dev, open); code != 409 || !strings.Contains(message, own) {
+		t.Errorf("a site without its own token: %d %s", code, message)
+	}
+	token(own, "fleet-account", "invented-fleet-key")
+	if code, _, message := request(dev); code != 409 || !strings.Contains(message, "opens Fleet") {
+		t.Errorf("a site with the token of Fleet itself: %d %s", code, message)
+	}
+	token(own, "invented-id", "invented-site-key-5")
+	code, question, message := request(dev, open, project+"/header")
+	if code != 200 {
+		t.Fatalf("one question for the sites of another project: %d %s", code, message)
+	}
+	var text string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1`, question).Scan(&text); err != nil ||
+		!strings.Contains(text, "may act there") || !strings.Contains(text, "invented-id") || !strings.Contains(text, project+"/header exists") {
+		t.Errorf("the question: %v %s", err, text)
+	}
+	// The second target cannot be opened any more: nothing is, and the owner can answer again.
+	header, err := os.ReadFile(filepath.Join(root, "project-browser", project+".header.grant.json"))
+	blocker := filepath.Join(root, "project-browser", project+".open.grant.json")
+	if err := errors.Join(err, os.WriteFile(blocker, []byte("{}"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if code, message := approve(question); code != 409 {
+		t.Errorf("an approval of a changed target: %d %s", code, message)
+	}
+	if code, _, message := ask("dev", doc{"pass": true}); code != 409 {
+		t.Errorf("a refused approval opened a site: %d %s", code, message)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if code, message := approve(question); code != 200 {
+		t.Fatalf("the owner's approval: %d %s", code, message)
+	}
+	signIns = nil
+	pass(nil)
+	token(own, "invented-id", "invented-site-key-6")
+	pass(nil)
+	if !slices.Equal(signIns, []string{"invented-site-key-5", "invented-site-key-6"}) {
+		t.Errorf("an approved grant signed in %d times", len(signIns))
+	}
+	if code, reply, message := ask("open", nil); code != 200 || reply.Generation == nil {
+		t.Errorf("an approved open site: %d %s", code, message)
+	}
+	if now, err := os.ReadFile(filepath.Join(root, "project-browser", project+".header.grant.json")); err != nil || string(now) != string(header) {
+		t.Errorf("an approval changed the owner's grant file: %v", err)
+	}
+	if code, again, message := request(dev); code != 200 || again != question {
+		t.Errorf("a granted site was asked for again: %d %s", code, message)
+	}
+	var grant string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM access_grant WHERE project_id=$1 AND state='ready' AND payload->'scope'->>'target'='dev'`, project).Scan(&grant); err != nil {
+		t.Fatal(err)
+	}
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_grant_revoke", doc{"grant": grant}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("revoke: %d %v", code, reply)
+	}
+	if code, _, message := ask("dev", doc{"pass": true}); code != 409 {
+		t.Errorf("a revoked grant still opens the site: %d %s", code, message)
+	}
+	if code, again, message := request(dev); code != 200 || again == question {
+		t.Errorf("a revoked site asked for again: %d %s", code, message)
+	}
+
 	headers = map[string]string{"Authorization": "Bearer " + e.registerHost(t, "site-pass-guest")}
 	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id='site-pass-guest'`)
 	if code, _, message := ask("dev", doc{"pass": true}); code != 403 || !strings.Contains(message, "not held by the Fleet owner") {

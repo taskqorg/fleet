@@ -237,7 +237,7 @@ func taskSiteProofMissing(q *Request, t db.Task, runID string) (bool, error) {
 		return false, err
 	}
 	current := func(target contract.AgentSiteTarget) string {
-		return readSiteAccessGrant(secretDir(), projectID, target, roles, now).generation
+		return siteAccessGrantOf(q, projectID, target, roles, now).generation
 	}
 	observations, err := retainedSiteProof(q, runID)
 	if err != nil {

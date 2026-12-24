@@ -33,6 +33,13 @@ FROM access_grant WHERE id = $1 AND deleted_at IS NULL;
 -- name: AccessGrantByQuestion :one
 SELECT id FROM access_grant WHERE question_id = $1 AND deleted_at IS NULL;
 
+-- name: AccessGrantOfSite :one
+-- The live grant of a project's declared browser target (payload.siteKey: the approved settings); at most one is ready.
+SELECT id, (payload->>'siteKey')::text AS site_key FROM access_grant
+WHERE project_id = @project_id AND kind = 'site' AND state = 'ready' AND deleted_at IS NULL
+ AND payload ? 'siteKey' AND payload->'scope'->>'target' = @target::text
+ORDER BY created_at DESC LIMIT 1;
+
 -- name: AccessGrantList :many
 -- Grants visible to the caller (row-level security), of one project or of all.
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at

@@ -54,6 +54,9 @@ type accessGrantPayload struct {
 	Error             string                      `json:"error,omitempty"`
 	YoutrackBinding   string                      `json:"youtrackBinding,omitempty"`
 	YoutrackProjectID string                      `json:"youtrackProjectId,omitempty"`
+	// SiteKey marks the grant of a declared browser target: the hash of the settings the owner approved. It names no
+	// people and no operations, so site_call never serves it.
+	SiteKey string `json:"siteKey,omitempty"`
 }
 
 // accessServerPayload: access_server.payload.
@@ -171,6 +174,9 @@ func accessPGRules(s contract.AccessScope) []string {
 
 // accessRecipe: what the provisioner runs for g, as the card and access_grants show it.
 func accessRecipe(g accessGrant, via string) []string {
+	if g.SiteKey != "" {
+		return []string{g.Reason, "Runs of this project open the site while this grant is ready. Revoke it to stop them: new passes stop at once, a pass already handed out ends within 24 hours."}
+	}
 	if g.Kind == "site" {
 		return siteRecipe(g)
 	}
@@ -272,6 +278,8 @@ func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 		if g.State == "ready" {
 			v.Connection = new(youtrackConnection)
 		}
+	} else if g.SiteKey != "" {
+		v.User = ""
 	} else if g.Kind == "site" {
 		v.User, v.Connection = "", g.Scope.Target
 	} else if g.Kind == "server" {
@@ -1105,6 +1113,9 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	}
 	if g.Kind == "youtrack" && g.State == "ready" {
 		return accessGrantView(g, via), verifyYoutrackGrantBinding(q, g)
+	}
+	if g.SiteKey != "" {
+		return accessGrantView(g, via), nil // the hosts check the site by themselves
 	}
 	if g.Kind == "site" {
 		if g.State != "ready" {

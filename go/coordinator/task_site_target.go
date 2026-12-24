@@ -108,7 +108,7 @@ func freezeRunSiteBinding(q *Request, e *agentExecution, s agentSession) {
 	target, _ := selectSiteTarget(project.Config, project.Roles, s.ProjectID, s.Role, profile.ID, s.Access, e.SiteTargetID)
 	e.SiteBinding = &runSiteBinding{Target: target}
 	if target != nil {
-		e.SiteBinding.Generation = readSiteAccessGrant(secretDir(), s.ProjectID, *target, project.Roles, nowMs()).generation
+		e.SiteBinding.Generation = siteAccessGrantOf(q, s.ProjectID, *target, project.Roles, nowMs()).generation
 	}
 }
 
@@ -145,5 +145,5 @@ func runSiteAccessBlocked(q *Request, id string) string {
 		}
 		return reason
 	}
-	return siteGrantForRun(live, readSiteAccessGrant(secretDir(), e.ProjectID, *target, project.Roles, nowMs())).reason
+	return siteGrantForRun(live, siteAccessGrantOf(q, e.ProjectID, *target, project.Roles, nowMs())).reason
 }

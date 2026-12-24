@@ -36,11 +36,34 @@ no second owner question for the same grant.
 
 For the owner-managed browser store, declare the intended targets first. The Problem owner bot uses
 `problem_escalate` with `kind: "authority"` and `siteAccessTargets` set to those target IDs. Fleet renders the
-approved scope, coordinator host, grant file, required fields and readiness check in that question. Approval
-records consent only. The owner still installs the grant privately. An open request or an approval for the
+approved scope in that question. An open request or an approval for the
 same target configuration and role bindings covers retries and overlapping requests. Submit only newly
 requested targets. A declined or withdrawn question leaves the scope available for a new decision.
-Telegram opens the same Fleet question so the owner sees the complete recipe before answering.
+Telegram opens the same Fleet question so the owner sees the complete text before answering.
+
+**The approval is the grant.** When the owner, in person, approves the question, the same transaction writes one
+`access_grant` row per target (kind `site`, `payload.siteKey`: the hash of project, target and role bindings). It
+serves a target that needs no credential and a `cloudflare_access` target. No file is written. The row names no people
+and no operations, so `site_call` never uses it. The answer is refused when the target, its roles or its grant changed
+after the question. A new approval of a target revokes its earlier row.
+
+- **Own token per site.** A `cloudflare_access` target needs a Cloudflare Access service token of its own in
+  `project-browser/<project>.<target>.access.json` (`clientId`, `clientSecret`, mode 0600). Without it the question is
+  refused with the file's name. The account that opens Fleet itself (`site-agents.json`) serves only Fleet's own site,
+  and its client ID in a site's file is refused.
+- **What the owner reads.** For each site: the address, whether runs may act or are to only look, how they sign in, and
+  that there is no end date. Fleet cannot prove that a site enforces reading only, so the question says "not enforced
+  by the site".
+- **Taking it back.** The owner revokes the row under Access in the project's setup (`access_grant_revoke`). New passes
+  and new requests of running browsers stop at once. A pass already handed out ends within 24 hours. A later request
+  makes a new question.
+
+**A grant file stays the owner's.** Where `<project>.<target>.grant.json` exists, it alone decides and Fleet never
+changes it; the question says that it exists. A `verification_header` target always needs that file. For these the
+question gives the coordinator host, file, fields and readiness check, and approval records consent only.
+
+**One question for several projects.** A person with access to all of them names the other projects' targets as
+`<project>/<target>` in `siteAccessTargets`. A run asks for its own project only.
 
 ### Site passes
 
