@@ -2178,6 +2178,7 @@ func (v *MembershipList) Validate() error {
 
 type MyAccessGrant struct {
 	Connection *string           `json:"connection,omitempty"`
+	ExpiresAt  *int64            `json:"expiresAt,omitempty"`
 	Id         string            `json:"id"`
 	Kind       AccessKind        `json:"kind"`
 	Level      AccessLevel       `json:"level"`

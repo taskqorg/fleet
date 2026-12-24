@@ -101,9 +101,13 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 	outside := outsideProjects != nil
 	offered := map[string][]string{}
 	served := map[string]bool{} // the YouTrack and site grants the hub serves (agentHubAllowedProjects)
+	var siteConns map[string]apiConnection
 	if !outside && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" || row.Kind == "site" }) {
 		outsideProjects, err = agentHubAllowedProjects(q, p)
 		if err != nil {
+			return out, err
+		}
+		if siteConns, err = siteTargetConns(q); err != nil {
 			return out, err
 		}
 	}
@@ -130,7 +134,9 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 		}
 		connection := g.connection()
 		if g.Kind == "youtrack" || g.Kind == "site" {
-			if !served[g.ID] {
+			// Outside the hub a site grant also serves the runs the person directs, whatever outsideAgents says.
+			if !served[g.ID] && (outside || g.Kind != "site" || !mayAccessProjectID(p, g.ProjectID) ||
+				len(hubSiteGrants(p, []accessGrant{g}, siteConns)) == 0) {
 				continue
 			}
 			connection = new(youtrackConnection)
@@ -143,7 +149,7 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 		source := grantAccessSource(g, p)
 		if source.Project || hasNamedSource(source) {
 			grants[g.ProjectID] = append(grants[g.ProjectID], contract.MyAccessGrant{Id: g.ID, Kind: contract.AccessKind(g.Kind),
-				Level: contract.AccessLevel(g.Level), Scope: g.Scope, Source: source, Connection: connection})
+				Level: contract.AccessLevel(g.Level), Scope: g.Scope, Source: source, Connection: connection, ExpiresAt: g.expiryMs()})
 			out.Table = append(out.Table, accessTableRow(g, p.Email, calls))
 		}
 	}
@@ -282,26 +288,23 @@ func newHubServing(q *Request, project string, grants []accessGrant) (*hubServin
 		h.youtrack[g.ID] = true
 	}
 	if site {
-		all, err := unscoped(q, func() ([]apiConnection, error) { return apiConnectionAll(q) })
-		if err != nil {
+		if h.conns, err = siteTargetConns(q); err != nil {
 			return h, err
-		}
-		for _, c := range all {
-			h.conns[c.Name] = c
 		}
 	}
 	return h, nil
 }
 
-// serves: whether the hub serves the live grant g to p now, as agentHubAllowedProjects decides it.
+// serves: whether the live grant g serves p now: a YouTrack grant as agentHubAllowedProjects decides it; a site grant
+// also when the project keeps outside agents out, because the runs p directs use it (projectSiteGrants).
 func (h *hubServing) serves(g accessGrant, p *Person) bool {
-	if p == nil || !h.allowed || !mayAccessProjectID(p, g.ProjectID) {
+	if p == nil || !mayAccessProjectID(p, g.ProjectID) {
 		return false
 	}
 	if g.Kind == "site" {
 		return len(hubSiteGrants(p, []accessGrant{g}, h.conns)) == 1
 	}
-	return h.youtrack[g.ID] && grantAudienceAllows(g, p)
+	return h.allowed && h.youtrack[g.ID] && grantAudienceAllows(g, p)
 }
 
 // accessGrantLive: a grant that serves now: ready and not past its expiry.
@@ -322,7 +325,7 @@ func accessTableCalls(q *Request, project string) (map[[2]string]db.AccessGrantC
 // accessTableRow: one row of the access table: person, project, kind, level, scope and the person's last call.
 func accessTableRow(g accessGrant, person string, calls map[[2]string]db.AccessGrantCallsRow) contract.AccessTableRow {
 	row := contract.AccessTableRow{Person: person, ProjectId: g.ProjectID, GrantId: g.ID, Kind: contract.AccessKind(g.Kind),
-		Level: contract.AccessLevel(g.Level), Scope: accessScopeText(g)}
+		Level: contract.AccessLevel(g.Level), Scope: accessScopeText(g), ExpiresAt: g.expiryMs()}
 	if c, ok := calls[[2]string{g.ID, person}]; ok {
 		row.LastCallAt, row.LastCallOutcome = new(c.At.UnixMilli()), new(c.Outcome)
 	}
