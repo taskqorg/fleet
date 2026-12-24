@@ -11,7 +11,7 @@ Host service definitions and administrative scripts for coordinator storage, ori
 - [agent-access-smoke.sh](agent-access-smoke.sh): site page and API access checks, including the `site-agents` identity.
 - [fleet-project-publisher.socket](fleet-project-publisher.socket) owns the host Unix listener for [fleet-project-publisher.service](fleet-project-publisher.service), which mediates scoped GitHub App publication on PDS18.
 - [fleet-browser-chrome.apparmor](fleet-browser-chrome.apparmor): the AppArmor profile that lets the pinned Chromium on PDS18 create its user-namespace sandbox.
-- [agent-browser-open.sh](agent-browser-open.sh): opens the production origin in Orca using host-scoped access headers and checks identity; returns a browser page ID for later commands.
+- [agent-browser-open.sh](agent-browser-open.sh): opens the production origin in Orca with a site pass and checks identity; returns a browser page ID for later commands.
 - [sse-smoke.sh](sse-smoke.sh): live SSE smoke against an explicitly selected test task, using the operator's Access session.
 - [pds18-ci/](pds18-ci/README.md): isolated trusted-main CI guest setup and runner registration.
 - PDS18 memory (owner decision 2026-11-26): [fleet-postgres-memory.conf](fleet-postgres-memory.conf) goes to `/etc/postgresql/18/main/conf.d/10-fleet-memory.conf` (`shared_buffers`, applied by a PostgreSQL restart); [postgresql-memory.conf](postgresql-memory.conf) to `/etc/systemd/system/postgresql@18-main.service.d/fleet-memory.conf` and [fleet-user-memory.conf](fleet-user-memory.conf) to `/etc/systemd/system/user-1005.slice.d/fleet-memory.conf` (`MemoryLow`, applied by `systemctl daemon-reload`). `MemoryLow` spares a cgroup from reclaim while others have reclaimable memory; it is no reservation and no cap.
@@ -21,7 +21,7 @@ Host service definitions and administrative scripts for coordinator storage, ori
 
 - `fleet-postgres.sql` gives the runtime role no table ownership or RLS bypass; migrations use the owner role. Peer rules must be configured separately.
 - `fleet-backup.sh` uses private host env files, sends ClickHouse credentials through stdin headers, and removes its temporary plaintext archive on exit. The Garage inventory uses the standard path encoding from rclone 1.60 or later, which escapes control characters. A repeated backup to the same day's existing ClickHouse destination fails.
-- `agent-browser-open.sh:call` removes Access credentials from the CLI child's environment. Its temporary header configuration is deleted after navigation; identity must be `site-agents` before success.
+- `agent-browser-open.sh` holds no site key. Its temporary pass file is deleted before navigation; identity must be `site-agents` before success.
 - `sse-smoke.sh` checks readiness, event arrival and pings; it requires an explicit test-task ID because it changes the task title.
 
 ## Side Effects

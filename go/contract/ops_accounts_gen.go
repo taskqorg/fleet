@@ -819,6 +819,7 @@ func (v *AccessStatusReply) Validate() error {
 type AccessStatusRequest = map[string]json.RawMessage
 
 type AccessTableRow struct {
+	ExpiresAt       *int64      `json:"expiresAt,omitempty"`
 	GrantId         string      `json:"grantId"`
 	Kind            AccessKind  `json:"kind"`
 	LastCallAt      *int64      `json:"lastCallAt,omitempty"`
@@ -2743,6 +2744,35 @@ func (v *PricesListRequest) Validate() error {
 	return nil
 }
 
+type SiteCallReply struct {
+	CallId         string          `json:"callId"`
+	ErrorCode      *string         `json:"errorCode,omitempty"`
+	GrantExpiresAt *int64          `json:"grantExpiresAt,omitempty"`
+	Operation      string          `json:"operation"`
+	Outcome        string          `json:"outcome"`
+	Reason         *string         `json:"reason,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
+	Status         int64           `json:"status"`
+	Target         string          `json:"target"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SiteCallReply) Validate() error {
+	return nil
+}
+
+type SiteCallRequest struct {
+	Operation string                     `json:"operation"`
+	Params    map[string]json.RawMessage `json:"params,omitempty"`
+	ProjectId string                     `json:"projectId"`
+	Target    *string                    `json:"target,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SiteCallRequest) Validate() error {
+	return nil
+}
+
 type SubscriptionLimitsRefreshReply struct {
 	Sent    []LimitRefreshSent    `json:"sent"`
 	Skipped []LimitRefreshSkipped `json:"skipped"`
@@ -2997,6 +3027,7 @@ func init() {
 		"price_add":                   {Read: false, Long: false, Errors: []int{400}, Auth: "architect", Agent: "tool", Description: "Record a price observation for a subject and unit (price, currency, source, optional sourceRef, observedAt, effectiveFrom)", InputSchema: json.RawMessage("{\"properties\":{\"currency\":{\"type\":\"string\"},\"effectiveFrom\":{\"type\":\"integer\"},\"observedAt\":{\"type\":\"integer\"},\"price\":{\"$comment\":\"Per one unit.\",\"type\":\"number\"},\"source\":{\"$comment\":\"vendor | snapshot | owner\",\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"subject\":{\"$comment\":\"A resolved model ID or \\u003cconnection\\u003e/\\u003ctool\\u003e.\",\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"subject\",\"unit\",\"price\",\"currency\",\"source\"],\"type\":\"object\"}")},
 		"price_refresh":               {Read: false, Long: true, Errors: []int{400, 403, 409}, Auth: "architect", Agent: "tool", Description: "Preview official standard provider API rate changes without writes. Apply a verified preview with its planId. Report provider gaps, proposed changes and appended IDs for prices_list and setting_changes readback.", InputSchema: json.RawMessage("{\"properties\":{\"planId\":{\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"prices_list":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Recorded prices, optionally of one subject", InputSchema: json.RawMessage("{\"properties\":{\"subject\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"site_call":                   {Read: false, Long: true, Errors: []int{400, 403, 404, 409, 503}, Auth: "project:projectId", Agent: "tool", Description: "Run one operation of the project's site through a site grant that names the person directing this run (docs/designs/fleet-project-access.md#site-operations-from-fleet-runs). The site's catalog decides the method and route; the site records the person and this run. projectId is the run's own project. operation is a name the grant lists; target is needed when several targets are granted; params holds path ids by name, the rest as query (reads) or JSON body (writes). The reply carries the site's answer, or the refusal code, its reason and the next step. After outcome unknown read the site before repeating a write. Fleet records no params or replies.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"operation\":{\"$comment\":\"An operation name the grant lists.\",\"type\":\"string\"},\"params\":{\"$comment\":\"Path ids by name; the rest goes to the query (reads) or the JSON body (writes).\",\"additionalProperties\":true,\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"target\":{\"$comment\":\"The site target; required when the project grants more than one.\",\"type\":\"string\"}},\"required\":[\"projectId\",\"operation\"],\"type\":\"object\"}")},
 		"subscription_limits":         {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Subscription limit windows and usage per account: windowHours or from/to, paceMargin", Changes: []string{"managed-account", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"from\":{\"$comment\":\"history start, ms (default 7 days back)\",\"type\":\"integer\"},\"paceMargin\":{\"$comment\":\"pace margin in points (default 5)\",\"type\":\"number\"},\"to\":{\"$comment\":\"projection end, ms (default 7 days ahead)\",\"type\":\"integer\"},\"windowHours\":{\"$comment\":\"burn window, hours (screen: 1, 3 or 6; default 3)\",\"type\":\"number\"}},\"required\":[],\"type\":\"object\"}")},
 		"subscription_limits_refresh": {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Read subscription limits now, without a run: one subscription (subscriptionId), or every one the caller holds (the owner: all)", InputSchema: json.RawMessage("{\"$comment\":\"fleet-people-access.md section 8 \\\"Read without a run\\\": one subscription, or every one the caller holds (the owner: all)\",\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"subscriptionId\":{\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}")},
 		"transport_authorize":         {Read: false, Long: false, Errors: []int{400, 409}, Auth: "architect", Agent: "tool", Description: "Exactly these four keys (the request signature is their hash).", InputSchema: json.RawMessage("{\"$comment\":\"Exactly these four keys (the request signature is their hash).\",\"additionalProperties\":false,\"properties\":{\"conflictId\":{\"type\":\"string\"},\"executionId\":{\"type\":\"string\"},\"frameSha256\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"conflictId\",\"executionId\",\"frameSha256\",\"requestId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

@@ -33,7 +33,7 @@ JSON Schema contracts shared by the coordinator, the app, the executor and the g
 
   | File | First words of operation names |
   | --- | --- |
-  | `ops-accounts` | `account`, `subscription`, `connections`, `transport`, `budget`, `budgets`, `price`, `prices` |
+  | `ops-accounts` | `account`, `subscription`, `site`, `connections`, `transport`, `budget`, `budgets`, `price`, `prices` |
   | `ops-analytics` | `analytics` |
   | `ops-artifacts` | `artifact`, `store`, `stores` |
   | `ops-bots` | `bot` |

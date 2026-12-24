@@ -16,6 +16,5 @@ test('redact keeps the first line and hides every credential value', () => {
   assert.equal(redact('authorization: Bearer abc.def'), 'authorization: [redacted]');
   assert.equal(redact('{"Cookie":"CF_Authorization=abc"}'), '{"Cookie":"[redacted]"}');
   assert.ok(!redact('set CF_Authorization=abc; path=/').includes('abc'));
-  process.env.CF_ACCESS_CLIENT_SECRET = 'zz-secret-value';
-  assert.equal(redact("headers: [{ name: 'cf-access-client-secret', value: 'zz-secret-value' }]"), "headers: [{ name: 'cf-access-client-secret', value: '[redacted]' }]");
+  assert.equal(redact("cookies: [{ name: 'CF_Authorization', value: 'eyJhbGciOi.eyJhdWQi.s1g-n_a' }]"), "cookies: [{ name: 'CF_Authorization', value: '[redacted]' }]");
 });

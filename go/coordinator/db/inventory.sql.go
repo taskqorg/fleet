@@ -218,6 +218,7 @@ WITH latest AS (
   SELECT DISTINCT ON (execution_id) execution_id, id, event_seq, at,
     coalesce(payload->'data'->>'reason', '')::text AS reason,
     coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head,
+    coalesce(payload->'data'->>'evidence', '')::text AS evidence,
     (payload #>> '{data,removed}' IS NOT DISTINCT FROM 'true')::boolean AS removed
   FROM event
   WHERE execution_id = ANY($1::text[]) AND type = 'teardown'
@@ -228,7 +229,8 @@ SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at, l.removed,
     CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
       THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
       ELSE '[]'::jsonb END
-  END)::jsonb AS prior_output_proof
+  END)::jsonb AS prior_output_proof,
+  l.evidence
 FROM latest l
 LEFT JOIN command c ON l.reason = 'output-unverified'
   AND c.id = left(split_part(l.id, ':', 3), -length(l.event_seq::text) - 1)
@@ -243,6 +245,7 @@ type KeptTeardownWorkspacesRow struct {
 	At               *time.Time
 	Removed          bool
 	PriorOutputProof []byte
+	Evidence         string
 }
 
 // A keep is scoped to the last execution of each workspace. Recover the
@@ -263,6 +266,7 @@ func (q *Queries) KeptTeardownWorkspaces(ctx context.Context, ids []string) ([]K
 			&i.At,
 			&i.Removed,
 			&i.PriorOutputProof,
+			&i.Evidence,
 		); err != nil {
 			return nil, err
 		}

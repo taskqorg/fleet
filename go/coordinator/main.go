@@ -63,6 +63,7 @@ type App struct {
 	browserSecret  string
 	agentHubOrigin string
 	agentHub       *agentHubState
+	siteRuns       sync.Map // a run's site_call by its journaled key: a resent call joins the first (run_site_call.go)
 	hostID         string
 	stream         *Broadcast
 
@@ -562,6 +563,7 @@ type Request struct {
 	peopleView           *peopleSnapshot
 	host                 *authHost
 	agent                string    // execution:<id> when a host agent calls on behalf of its director
+	toolKey              string    // the host agent call's journaled identity: a resent call carries the same one
 	agentRunProject      string    // set only after proving the project execution and its conversation match
 	agentRunTask         string    // the task of that proven execution, set with agentRunProject
 	reviewReplanWake     *kitClaim // external evidence for the current task wake

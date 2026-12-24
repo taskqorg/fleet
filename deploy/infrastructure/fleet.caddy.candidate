@@ -1,6 +1,23 @@
 # Fleet browser credential and X-Fleet-Person are injected only after Access JWT verification; client copies are stripped.
 fleet.ufobe.com {
     tls internal
+    # One line per request in Caddy's journal, to follow a lost reply (deploy/README.md, "Lost replies"). No request or
+    # reply object is logged, so no credential, identity or address header reaches the journal: only the fields below.
+    # Needs Caddy 2.8 or later (log_append); an older one refuses the file at validate.
+    log {
+        format filter {
+            wrap json
+            fields {
+                request delete
+                resp_headers delete
+                user_id delete
+            }
+        }
+    }
+    log_append method {http.request.method}
+    log_append path {http.request.uri.path}
+    log_append traceparent {http.request.header.Traceparent}
+    log_append cf_ray {http.request.header.Cf-Ray}
     request_header -X-Dashq-Subject
     request_header -X-Fleet-Person
     route {

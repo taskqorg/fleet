@@ -4,7 +4,7 @@
 # Prints one line per stage: merged <sha>, released v<version>, on hosts. Exit 0 when every polling host with auto-update on
 # runs that release or a newer one; exit 1 when the pull request leaves the queue unmerged; exit 2 on timeout; exit 3 after
 # the release when there is no site access.
-# Hosts are read through the deployed app as site-agents (AGENTS.md); without ~/.config/ufobe-agents/site-access.env it stops after the release.
+# Hosts are read through the deployed app as site-agents (AGENTS.md); without a Fleet site pass it stops after the release.
 set -euo pipefail
 if [ -n "${FLEET_EXECUTION_ID:-}" ]; then
   echo "Operator tool. In a managed run, use project-publishing status or publishing_status for delivery." >&2
@@ -93,22 +93,20 @@ echo "released $tag"
 published=$(gh release view "$tag" -R "$repo" --json publishedAt -q '.publishedAt // empty' 2>/dev/null || true)
 printf 'published_at=%s source=github_release tag=%s\n' "${published:-unavailable}" "$tag" >&2
 
-env_file=~/.config/ufobe-agents/site-access.env
-[ -f "$env_file" ] || { echo "no site access: check hosts_list yourself"; exit 3; }
-# The token goes into a 0600 header file read by curl (-H @file): never in ps, never printed (agent-access-smoke.sh).
-hdr=$(mktemp); chmod 600 "$hdr"; trap 'rm -f "$hdr"' EXIT
-( . "$env_file"; printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\n' "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" ) >"$hdr"
+# Fleet's site pass: a 0600 cookie file for this one host, never in ps, never printed.
+pass=$(mktemp); trap 'rm -f "$pass"' EXIT
+"${FLEET_EXECUTOR:-$HOME/releases/current/fleet-executor}" site-pass fleet web --curl --out "$pass" >/dev/null || { echo "no site access: check hosts_list yourself"; exit 3; }
 if [[ "$tag" == ui-*-v* ]]; then
   backend=${tag#ui-}; backend=${backend%-v*}; want=${tag##*-v}
   commit=$(git rev-parse "$tag^{commit}")
   while :; do
-    if curl -sf --max-time 3 -H @"$hdr" https://fleet.ufobe.com/ui-release.json | WANT="$want" BACKEND="$backend" COMMIT="$commit" python3 -I -c '
+    if curl -sf --max-time 3 -b "$pass" https://fleet.ufobe.com/ui-release.json | WANT="$want" BACKEND="$backend" COMMIT="$commit" python3 -I -c '
 import json,os,sys
 try: m=json.load(sys.stdin)
 except ValueError: sys.exit(1)
 sys.exit(0 if m.get("kind")=="ui" and m.get("version")==os.environ["WANT"] and m.get("backendVersion")==os.environ["BACKEND"] and m.get("commit")==os.environ["COMMIT"] else 1)
 '; then
-      if curl -sf --max-time 3 -H @"$hdr" https://fleet.ufobe.com/api/health | BACKEND="$backend" python3 -I -c '
+      if curl -sf --max-time 3 -b "$pass" https://fleet.ufobe.com/api/health | BACKEND="$backend" python3 -I -c '
 import json,os,sys
 try: h=json.load(sys.stdin)
 except ValueError: sys.exit(1)
@@ -127,7 +125,7 @@ site_seen=false
 while :; do
   # Evidence only, bounded by the existing deploy health probe's 3s request budget; never a new host gate.
   if [ "$site_seen" = false ]; then
-    site=$(curl -sf --max-time 3 -H @"$hdr" https://fleet.ufobe.com/api/health | WANT="$want" python3 -I -c '
+    site=$(curl -sf --max-time 3 -b "$pass" https://fleet.ufobe.com/api/health | WANT="$want" python3 -I -c '
 import json, os, sys
 try: h = json.load(sys.stdin)
 except ValueError: sys.exit(1)
@@ -137,7 +135,7 @@ if h.get("database") == "ok" and release(s) and tuple(map(int, s.split("."))) >=
 ') || site=""
     if [ -n "$site" ]; then observed "site_healthy version=$site"; site_seen=true; fi
   fi
-  behind=$(curl -sf -H @"$hdr" -H 'Content-Type: application/json' -H 'Origin: https://fleet.ufobe.com' \
+  behind=$(curl -sf -b "$pass" -H 'Content-Type: application/json' -H 'Origin: https://fleet.ufobe.com' \
     https://fleet.ufobe.com/api/ops/hosts_list -d '{}' | WANT="$want" python3 -I -c '
 import json, os, sys, time
 from datetime import datetime

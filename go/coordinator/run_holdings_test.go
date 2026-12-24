@@ -242,6 +242,37 @@ func TestWhatARunMayHold(t *testing.T) {
 		}
 	})
 
+	t.Run("site operations", func(t *testing.T) {
+		const director = "director@trial.test"
+		conns := map[string]apiConnection{"app-site": {Name: "app-site", Provider: contract.ProjectHTTPProvider, HTTP: &contract.ProjectHTTPConfig{},
+			Access: connAccess{Projects: []string{"app"}}}}
+		grant := func(level string, people ...string) accessGrant {
+			g := accessGrant{accessGrantPayload: accessGrantPayload{People: people,
+				Scope: contract.AccessScope{Target: ptr("app-site"), Operations: []string{"postUpdate"}}}}
+			g.Kind, g.Level, g.ProjectID = "site", level, "app"
+			return g
+		}
+		named, viewer := &Person{Email: director}, &Person{Email: director, Roles: []string{"viewer"}}
+		for _, c := range []struct {
+			name  string
+			p     *Person
+			grant accessGrant
+			want  int
+		}{
+			{"its director's grant", named, grant("write", director), 1},
+			{"another person's grant", named, grant("write", "other@trial.test"), 0},
+			{"a grant that names nobody", named, grant("read"), 0},
+			{"a viewer's write grant", viewer, grant("write", director), 0},
+		} {
+			if got := hubSiteGrants(c.p, []accessGrant{c.grant}, conns); len(got) != c.want {
+				t.Errorf("%s: %d grants, want %d", c.name, len(got), c.want)
+			}
+		}
+		if got := readOnlySites(hubSiteGrants(named, []accessGrant{grant("write", director)}, conns)); got[0].Level != "read" {
+			t.Error("a read-only run kept a write grant")
+		}
+	})
+
 	t.Run("repository of the task", func(t *testing.T) {
 		for _, c := range []struct {
 			name, dir string

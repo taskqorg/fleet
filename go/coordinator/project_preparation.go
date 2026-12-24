@@ -117,8 +117,10 @@ func projectReadinessPlacementWaits(q *Request, projectID string, settings rawOb
 		}
 		marked, _ := jsonBool(payload["verifyBeforePlacement"])
 		if marked && !projectReadinessInputsChanged(recOf(payload["project"]), settings) {
-			waits[deref(row.HostID)] = row.ExecutionState != db.ExecutionStateSucceeded ||
-				!agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Ok
+			r := agentView[contract.Readiness](json.RawMessage(row.ReadinessData))
+			// A check stored as failed for a project policy alone passed for the host.
+			policyOnly := row.ExecutionState == db.ExecutionStateFailed && len(r.Checks) > 0 && r.HostPasses()
+			waits[deref(row.HostID)] = !policyOnly && (row.ExecutionState != db.ExecutionStateSucceeded || !r.Ok)
 		}
 	}
 	return waits, nil
@@ -695,7 +697,7 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 						}
 					}
 				default:
-					if c.Status == contract.CheckStatusFailed {
+					if c.Status == contract.CheckStatusFailed && !c.ProjectPolicy() {
 						otherFailed = true
 						setReason(firstString(reason, c.Check))
 						row.Missing = appendUnique(row.Missing, missingOtherCheckText(c.Check, c.Target, reason))
@@ -983,7 +985,7 @@ func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
 	unknown := false
 	for _, c := range r.Checks {
 		switch {
-		case c.Status == contract.CheckStatusOk:
+		case c.Status == contract.CheckStatusOk || c.ProjectPolicy():
 		case c.Status == contract.CheckStatusUnknown && strings.HasPrefix(c.Check, "forge"):
 			unknown = true
 		default:

@@ -16,7 +16,7 @@ import (
 
 // Site operations (docs/designs/fleet-project-access.md#outside-agent-site-operations): site_call runs one operation of a
 // site's catalog through a project-http connection. Only the coordinator's own token reaches it (coordinatorRequires),
-// after the outside agent hub checked the person's site grant; the gateway reads the catalog with the connection's
+// after it checked the site grant of the person whose outside agent or Fleet run calls; the gateway reads the catalog with the connection's
 // credential, which never leaves PDS18, and refuses an operation the catalog does not name.
 
 const (
@@ -24,14 +24,16 @@ const (
 	siteActorHeader  = "X-Fleet-Actor"
 	siteCallIDHeader = "X-Fleet-Call-Id"
 	siteLevelHeader  = "X-Fleet-Grant-Level"
+	siteRunHeader    = "X-Fleet-Run"
 	siteCatalogBytes = 1 << 20
 )
 
 var (
 	// siteSetHeaders: every header site_call or send sets on a site request, canonical.
-	siteSetHeaders    = []string{"Accept", "Content-Type", siteActorHeader, siteCallIDHeader, siteLevelHeader}
+	siteSetHeaders    = []string{"Accept", "Content-Type", siteActorHeader, siteCallIDHeader, siteLevelHeader, siteRunHeader}
 	siteOperationName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,99}$`)
 	siteActorEmail    = regexp.MustCompile(`^[^\s@<>"]{1,200}@[A-Za-z0-9.-]{1,200}$`)
+	siteRunID         = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	sitePathParam     = regexp.MustCompile(`\{([A-Za-z][A-Za-z0-9_]{0,63})\}`)
 	sitePathValue     = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,200}$`)
 )
@@ -124,8 +126,8 @@ func siteRequest(op siteOperation, params map[string]json.RawMessage) (path stri
 	return path, nil, nil
 }
 
-// callSite serves site_call {operation, params?, actor, level}: catalog read, refusals, then the one upstream request
-// with the person and the call id in its headers. The spool line's detail names the operation, route and person; no
+// callSite serves site_call {operation, params?, actor, level, run?}: catalog read, refusals, then the one upstream request
+// with the person, the Fleet run and the call id in its headers. The spool line's detail names the operation, route, run and person; no
 // params and no reply body are recorded.
 func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json.RawMessage) *answer {
 	policy := q.c.Http
@@ -139,9 +141,9 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	}
 	for name := range args {
 		switch name {
-		case "operation", "params", "actor", "level":
+		case "operation", "params", "actor", "level", "run":
 		default:
-			return refusal(400, "error", "bad-request", "only operation, params, actor and level are accepted")
+			return refusal(400, "error", "bad-request", "only operation, params, actor, level and run are accepted")
 		}
 	}
 	var operation, actor, level string
@@ -154,8 +156,16 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	if raw, ok := args["params"]; ok && string(raw) != "null" && json.Unmarshal(raw, &params) != nil {
 		return refusal(400, "error", "bad-request", "params must be a JSON object")
 	}
+	run := ""
+	if raw, ok := args["run"]; ok && (json.Unmarshal(raw, &run) != nil || !siteRunID.MatchString(run)) {
+		return refusal(400, "error", "bad-request", "run must be an execution id")
+	}
+	by := "actor: " + actor
+	if run != "" {
+		by = "run: " + run + "; " + by
+	}
 	detail := func(route string) string {
-		return fmt.Sprintf("operation: %s; %sactor: %s", operation, route, actor)
+		return fmt.Sprintf("operation: %s; %s%s", operation, route, by)
 	}
 	if !policy.Allows(http.MethodGet, siteCatalogPath) {
 		a := refusal(403, "error", "http-route-not-granted", "the connection does not grant GET "+siteCatalogPath)
@@ -164,6 +174,9 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	}
 	p := provider{BaseUrl: strings.TrimSuffix(policy.BaseUrl, "/"), KeyHeader: policy.Header}
 	headers := map[string]string{"Accept": "application/json", siteActorHeader: actor, siteCallIDHeader: q.id, siteLevelHeader: level}
+	if run != "" {
+		headers[siteRunHeader] = run
+	}
 	catalog := g.call(ctx, q.connection, q.c, p, tool{Method: http.MethodGet, Unit: "calls", Idempotent: true, Headers: headers},
 		siteCatalogPath, body{})
 	if catalog.outcome != "ok" {
