@@ -373,6 +373,8 @@ type candidate struct {
 	quotaResetAt     int64
 	quotaPassed      bool
 	probeSince       time.Time
+	quotaUnknown     bool          // refused only until a quota reading arrives
+	readingOnItsWay  bool          // Fleet asked for that reading and its last attempt did not fail
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
 	Headroom         *hostHeadroom `json:"headroom,omitempty"`
@@ -1914,6 +1916,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
+					c.quotaUnknown = over != "" && c.limitReading == nil
 				}
 				if over != "" {
 					skip(RefusalSubscriptionLimit, over, "subscription:"+s.ID+":limit")
@@ -3069,7 +3072,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		if !eligibility {
 			afterCommit(q, func() {
-				st.addSubscriptions(blocked, cur.CreatedAt)
+				st.addSubscriptions(blocked, id, cur.CreatedAt)
 				if !changed && quota != nil && code == RefusalSubscriptionLimit {
 					if span := obs.From(q.ctx()); span != nil && span.Name == "dispatch.execution" {
 						span.Set("fleet.dispatch.quota_wait_unchanged", "true")

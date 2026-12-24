@@ -229,6 +229,40 @@ func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg Can
 	return items, nil
 }
 
+const dispRunCodes = `-- name: DispRunCodes :many
+SELECT x.id,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.session_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS conversation,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.task_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS task
+FROM execution x WHERE x.id = ANY($1::text[])
+`
+
+type DispRunCodesRow struct {
+	ID           string
+	Conversation string
+	Task         string
+}
+
+// The codes that name a run: its conversation and its task.
+func (q *Queries) DispRunCodes(ctx context.Context, ids []string) ([]DispRunCodesRow, error) {
+	rows, err := q.db.Query(ctx, dispRunCodes, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DispRunCodesRow
+	for rows.Next() {
+		var i DispRunCodesRow
+		if err := rows.Scan(&i.ID, &i.Conversation, &i.Task); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'

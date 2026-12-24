@@ -1010,3 +1010,10 @@ SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.a
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
   AND qu.asked_by = 'fleet'
 WHERE p.id = @id;
+
+-- name: DispRunCodes :many
+-- The codes that name a run: its conversation and its task.
+SELECT x.id,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.session_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS conversation,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.task_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS task
+FROM execution x WHERE x.id = ANY(@ids::text[]);

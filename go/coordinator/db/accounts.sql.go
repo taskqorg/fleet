@@ -529,6 +529,25 @@ func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbes
 	return items, nil
 }
 
+const accountLimitReadingOnItsWay = `-- name: AccountLimitReadingOnItsWay :one
+SELECT (EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
+   WHERE x.account_id=ANY($1::text[]) AND x.kind IN ('host_job','tool_run')
+     AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+     AND x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+ AND coalesce((SELECT c.status <> 'failed' FROM execution x JOIN command c ON c.execution_id=x.id
+   WHERE x.account_id=ANY($1::text[]) AND x.kind IN ('host_job','tool_run')
+     AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('completed','failed')
+   ORDER BY c.updated_at DESC, c.seq DESC LIMIT 1), true))::boolean AS coming
+`
+
+// A limits probe is outstanding and the last settled one did not fail.
+func (q *Queries) AccountLimitReadingOnItsWay(ctx context.Context, accountIds []string) (bool, error) {
+	row := q.db.QueryRow(ctx, accountLimitReadingOnItsWay, accountIds)
+	var coming bool
+	err := row.Scan(&coming)
+	return coming, err
+}
+
 const accountLimitRefreshFailures = `-- name: AccountLimitRefreshFailures :one
 SELECT count(*) FILTER (WHERE status = 'failed')::int AS failures
 FROM (

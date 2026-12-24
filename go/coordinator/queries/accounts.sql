@@ -51,6 +51,17 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
       (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
  ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
+-- name: AccountLimitReadingOnItsWay :one
+-- A limits probe is outstanding and the last settled one did not fail.
+SELECT (EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
+   WHERE x.account_id=ANY(@account_ids::text[]) AND x.kind IN ('host_job','tool_run')
+     AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+     AND x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+ AND coalesce((SELECT c.status <> 'failed' FROM execution x JOIN command c ON c.execution_id=x.id
+   WHERE x.account_id=ANY(@account_ids::text[]) AND x.kind IN ('host_job','tool_run')
+     AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('completed','failed')
+   ORDER BY c.updated_at DESC, c.seq DESC LIMIT 1), true))::boolean AS coming;
+
 -- name: AccountAntigravityQuotaDeferral :one
 -- A host may only see the active reset of the Antigravity binding registered on that host, for the asked quota periods.
 SELECT (count(a.id) > 0)::boolean AS registered,
