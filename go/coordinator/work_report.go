@@ -39,7 +39,7 @@ const (
 
 // workReportNotes: what Fleet does not record, so the report does not show it.
 var workReportNotes = []string{
-	"Cost basis subscription is the list-price equivalent of runs on a subscription login, not a bill; the billed cost is not recorded.",
+	"billedUsd is what was paid through provider keys; subscriptionUsd is the list-price value of runs on a subscription login, not a bill. They are never added. The subscription bill itself is not recorded.",
 	"A run is not linked to a pull request: unit.prCost has one row per project with pull requests merged in the window and divides that project's spend in the window by them; there is no figure across projects.",
 	"Cost per completed task divides the window's totals by the tasks completed in it; a task's spend before the window is not in it.",
 	"A task's time box is not recorded: there is no over-time figure.",
@@ -223,7 +223,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		}
 	}
 	out = workReportOf(in)
-	_, out.PreviousListPriceUsd, err = workReportPreviousSpend(q, db.AnalyticsSpendSummaryParams{
+	_, out.PreviousSpend, err = workReportPreviousSpend(q, db.AnalyticsSpendSummaryParams{
 		WinFrom: in.mid, WinTo: in.to, SystemMode: "exclude", ProjectID: project,
 	})
 	return out, err
@@ -233,7 +233,7 @@ func workReportPreviousStart(from, to time.Time) time.Time {
 	return time.Unix(2*from.Unix()-to.Unix(), int64(2*from.Nanosecond()-to.Nanosecond())).UTC()
 }
 
-func workReportPreviousSpend(q *Request, params db.AnalyticsSpendSummaryParams) (time.Time, *float64, error) {
+func workReportPreviousSpend(q *Request, params db.AnalyticsSpendSummaryParams) (time.Time, *contract.SpendMoney, error) {
 	params.WinTo, params.WinFrom = params.WinFrom, workReportPreviousStart(params.WinFrom, params.WinTo)
 	params.IncludeOverview, params.IncludeDaily, params.IncludeOutcome = false, false, false
 	params.GroupBy = "purpose"
@@ -256,7 +256,15 @@ func workReportDeliveryBound(at time.Time) string {
 
 // ---- cost and groups ----
 
-// workCost: the USD of a set of runs by basis. A run without one ready USD figure is unpriced, never zero; one whose
+func divideCents(m *contract.SpendMoney, n int64) *contract.SpendMoney {
+	out := divideSpend(m, n)
+	if out != nil {
+		out.BilledUsd, out.SubscriptionUsd = cents(out.BilledUsd), cents(out.SubscriptionUsd)
+	}
+	return out
+}
+
+// workCost: the USD of a set of runs, paid and subscription list value apart. A run without one ready USD figure is unpriced, never zero; one whose
 // cost row waits to be priced again (or holds several figures) is counted apart, in repricing.
 type workCost struct {
 	metered, subscription float64
@@ -297,12 +305,21 @@ func (c *workCost) merge(o workCost) {
 	}
 }
 
-func (c workCost) usd() float64 { return c.metered + c.subscription }
+// money: the pair in cents; nil without a priced run.
+func (c workCost) money() *contract.SpendMoney {
+	if len(c.bases) == 0 {
+		return nil
+	}
+	return &contract.SpendMoney{BilledUsd: cents(c.metered), SubscriptionUsd: cents(c.subscription)}
+}
+
+// rank orders rows by the larger of the two figures: they are never added into one.
+func rank(billed, subscription float64) float64 { return max(billed, subscription) }
 
 func cents(v float64) float64 { return math.Round(v*100) / 100 }
 
 func (c workCost) figure() contract.WorkReportCost {
-	out := contract.WorkReportCost{Usd: cents(c.usd()), Unpriced: c.unpriced, Repricing: c.repricing, Basis: "unavailable"}
+	out := contract.WorkReportCost{BilledUsd: cents(c.metered), SubscriptionUsd: cents(c.subscription), Unpriced: c.unpriced, Repricing: c.repricing, Basis: "unavailable"}
 	switch len(c.bases) {
 	case 0:
 	case 1:
@@ -311,7 +328,6 @@ func (c workCost) figure() contract.WorkReportCost {
 		}
 	default:
 		out.Basis = "mixed"
-		out.MeteredUsd = ptr(cents(c.metered))
 	}
 	return out
 }
@@ -350,7 +366,7 @@ func (g workGroups) rows() []contract.WorkReportGroup {
 		out = append(out, contract.WorkReportGroup{Key: k, Runs: x.runs, Sessions: int64(len(x.sessions)), Failed: x.failed, Cost: x.cost.figure()})
 	}
 	slices.SortFunc(out, func(a, b contract.WorkReportGroup) int {
-		return cmp.Or(cmp.Compare(b.Cost.Usd, a.Cost.Usd), cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.Key, b.Key))
+		return cmp.Or(cmp.Compare(rank(b.Cost.BilledUsd, b.Cost.SubscriptionUsd), rank(a.Cost.BilledUsd, a.Cost.SubscriptionUsd)), cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.Key, b.Key))
 	})
 	return out
 }
@@ -559,8 +575,8 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			}
 			var own workCost // the USD this run adds to the report names the session's profile
 			own.add(r)
-			if own.usd() > s.top {
-				s.row, s.top = r, own.usd()
+			if v := rank(own.metered, own.subscription); v > s.top {
+				s.row, s.top = r, v
 			}
 			s.runs, s.turns = s.runs+1, s.turns+r.TurnCount
 			s.cost.add(r)
@@ -610,7 +626,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		out.TopSessions = append(out.TopSessions, row)
 	}
 	slices.SortFunc(out.TopSessions, func(a, b contract.WorkReportSession) int {
-		return cmp.Or(cmp.Compare(b.Cost.Usd, a.Cost.Usd), cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.SessionId, b.SessionId))
+		return cmp.Or(cmp.Compare(rank(b.Cost.BilledUsd, b.Cost.SubscriptionUsd), rank(a.Cost.BilledUsd, a.Cost.SubscriptionUsd)), cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.SessionId, b.SessionId))
 	})
 	out.TopSessions = workTop(out.TopSessions, in.top)
 
@@ -656,7 +672,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		}
 	}
 	slices.SortFunc(dup.Top, func(a, b contract.WorkReportTask) int {
-		return cmp.Or(cmp.Compare(b.Cost.Usd, a.Cost.Usd), cmp.Compare(b.Sessions, a.Sessions), cmp.Compare(a.TaskId, b.TaskId))
+		return cmp.Or(cmp.Compare(rank(b.Cost.BilledUsd, b.Cost.SubscriptionUsd), rank(a.Cost.BilledUsd, a.Cost.SubscriptionUsd)), cmp.Compare(b.Sessions, a.Sessions), cmp.Compare(a.TaskId, b.TaskId))
 	})
 	dup.Top, dup.Cost, dup.ReviewCost = workTop(dup.Top, in.top), dupCost.figure(), reviewCost.figure()
 	w.DuplicateWork = dup
@@ -702,8 +718,8 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			row := contract.WorkReportPrCost{ProjectId: project, MergedPrs: n}
 			if g := byProject[project]; g != nil {
 				row.Cost = g.cost.figure()
-				if usd := g.cost.usd(); usd > 0 {
-					row.CostPerMergedPr = ptr(cents(usd / float64(n)))
+				if m := g.cost.money(); m != nil && rank(m.BilledUsd, m.SubscriptionUsd) > 0 {
+					row.CostPerMergedPr = divideCents(m, n)
 				}
 			} else {
 				row.Cost = workCost{}.figure()
@@ -720,16 +736,14 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	} else {
 		out.Notes = append(out.Notes, "The delivery history has no record this caller can read: merged pull requests and delivery are not in the report.")
 	}
-	if usd := deliveredCost.usd(); len(deliveredCost.bases) > 0 && unit.CompletedTasks > 0 {
-		unit.CostPerCompletedTask = ptr(cents(usd / float64(unit.CompletedTasks)))
-	}
+	unit.CostPerCompletedTask = divideCents(deliveredCost.money(), unit.CompletedTasks)
 	out.Repricing = repricing
 	if repricing.Runs > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d runs have a cost row waiting to be priced again or holding several figures: their cost is in no usd here (repricing has their tokens), so the totals are low by it; spend_summary prices them.", repricing.Runs))
 	}
 	cc := child.figure()
-	out.Notes = append(out.Notes, fmt.Sprintf("Only agent runs are counted. Measured child agents are their own executions and are left out: %d in the window, %.2f USD (basis %s, %d unpriced, %d repricing); spend_summary has them.",
-		childN, cc.Usd, cc.Basis, cc.Unpriced, cc.Repricing))
+	out.Notes = append(out.Notes, fmt.Sprintf("Only agent runs are counted. Measured child agents are their own executions and are left out: %d in the window, billed %.2f USD, subscription list-price value %.2f USD (basis %s, %d unpriced, %d repricing); spend_summary has them.",
+		childN, cc.BilledUsd, cc.SubscriptionUsd, cc.Basis, cc.Unpriced, cc.Repricing))
 	out.Unit = unit
 	return out
 }

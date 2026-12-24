@@ -1060,7 +1060,8 @@ selected_items AS NOT MATERIALIZED (
 ),
 ranked_items AS (
  SELECT item_key, task_id, sum(agent_runs)::bigint AS runs,
-  sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd
+  coalesce(sum(cost_val) FILTER (WHERE cost_currency = 'USD' AND cost_basis <> 'subscription'), 0) AS billed_usd,
+  coalesce(sum(cost_val) FILTER (WHERE cost_currency = 'USD' AND cost_basis = 'subscription'), 0) AS subscription_usd
  FROM overview_items
  WHERE $1::boolean AND item_key IS NOT NULL
  GROUP BY item_key, task_id
@@ -1070,17 +1071,19 @@ top_items AS (
  SELECT coalesce(t.id, s.id)::text AS id,
   CASE WHEN t.id IS NOT NULL THEN 'task' ELSE 'session' END AS kind,
   coalesce(t.code, s.code, '') AS code, coalesce(nullif(t.title, ''), nullif(s.title, ''), '') AS label,
-  CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END AS task_state, i.runs, i.usd
+  CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END AS task_state, i.runs, i.billed_usd, i.subscription_usd
  FROM ranked_items i
  LEFT JOIN task t ON t.id = i.task_id AND t.tombstoned_at IS NULL
  LEFT JOIN session s ON i.task_id IS NULL AND s.id = substring(i.item_key from 9) AND s.tombstoned_at IS NULL
  WHERE t.id IS NOT NULL OR s.id IS NOT NULL
- ORDER BY i.usd DESC, i.runs DESC, i.item_key
+ ORDER BY greatest(i.billed_usd, i.subscription_usd) DESC, i.runs DESC, i.item_key
  LIMIT 10
 ),
 task_spend AS (
  SELECT coalesce(to_char(utc_day, 'YYYY-MM-DD'), '') AS day, task_id AS id,
-  sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd,
+  CASE WHEN count(cost_val) FILTER (WHERE cost_currency = 'USD') > 0 THEN jsonb_build_object(
+   'billedUsd', coalesce(sum(cost_val) FILTER (WHERE cost_currency = 'USD' AND cost_basis <> 'subscription'), 0),
+   'subscriptionUsd', coalesce(sum(cost_val) FILTER (WHERE cost_currency = 'USD' AND cost_basis = 'subscription'), 0)) END AS spend,
   bool_or(unpriced > 0 OR coalesce(cost_currency <> 'USD', false)) AS partial,
   sum(fully_priced)::bigint AS priced, sum(expects_price)::bigint AS pricing
  FROM overview_items
@@ -1098,7 +1101,9 @@ task_spend AS (
  WHERE $1::boolean AND model_gap AND runs > 0 AND (agent_runs > 0 OR model IS NOT NULL)
  GROUP BY 1
 ), bad_runs AS (
- SELECT sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd,
+ SELECT CASE WHEN count(cost_val) FILTER (WHERE cost_currency = 'USD') > 0 THEN jsonb_build_object(
+   'billedUsd', coalesce(sum(cost_val) FILTER (WHERE cost_currency = 'USD' AND cost_basis <> 'subscription'), 0),
+   'subscriptionUsd', coalesce(sum(cost_val) FILTER (WHERE cost_currency = 'USD' AND cost_basis = 'subscription'), 0)) END AS spend,
   coalesce(bool_or(unpriced > 0 OR coalesce(cost_currency <> 'USD', false)), false) AS partial
  FROM overview_items WHERE bad_run
 )
@@ -1134,9 +1139,10 @@ SELECT
  sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs,
  CASE WHEN ($1::boolean OR $2::boolean) AND row_number() OVER () = 1 THEN
   jsonb_build_object('items', (SELECT coalesce(jsonb_agg(jsonb_build_object(
-   'id', i.id, 'kind', i.kind, 'code', i.code, 'label', i.label, 'runs', i.runs, 'usd', i.usd,
+   'id', i.id, 'kind', i.kind, 'code', i.code, 'label', i.label, 'runs', i.runs,
+   'spend', jsonb_build_object('billedUsd', i.billed_usd, 'subscriptionUsd', i.subscription_usd),
    'state', coalesce(i.task_state, (SELECT state FROM fleet_conversation_state(i.id))::text, '')
-  ) ORDER BY i.usd DESC, i.runs DESC, i.kind, i.id), '[]'::jsonb) FROM top_items i),
+  ) ORDER BY greatest(i.billed_usd, i.subscription_usd) DESC, i.runs DESC, i.kind, i.id), '[]'::jsonb) FROM top_items i),
   'taskSpend', (SELECT coalesce(jsonb_agg(to_jsonb(s)), '[]'::jsonb) FROM task_spend s),
   'badRuns', (SELECT to_jsonb(b) FROM bad_runs b),
   'coverageModels', (SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.runs DESC, m.model), '[]'::jsonb) FROM coverage_models m),

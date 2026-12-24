@@ -9,19 +9,42 @@ import (
 	"fleet/coordinator/db"
 )
 
+// spendMoneyOf puts one figure on its side of the pair: subscription is the list-price value, every other basis was paid.
+func spendMoneyOf(basis string, usd float64) *contract.SpendMoney {
+	if basis == string(contract.ResourceBasisSubscription) {
+		return &contract.SpendMoney{SubscriptionUsd: usd}
+	}
+	return &contract.SpendMoney{BilledUsd: usd}
+}
+
+// addSpend adds each side to its own side; nil is nothing known.
+func addSpend(a, b *contract.SpendMoney) *contract.SpendMoney {
+	if b == nil {
+		return a
+	}
+	sum := *b
+	if a != nil {
+		sum.BilledUsd += a.BilledUsd
+		sum.SubscriptionUsd += a.SubscriptionUsd
+	}
+	return &sum
+}
+
+func divideSpend(a *contract.SpendMoney, n int64) *contract.SpendMoney {
+	if a == nil || n <= 0 {
+		return nil
+	}
+	return &contract.SpendMoney{BilledUsd: a.BilledUsd / float64(n), SubscriptionUsd: a.SubscriptionUsd / float64(n)}
+}
+
 type spendAmount struct {
-	Usd             *float64
+	Spend           *contract.SpendMoney
 	Partial         bool
 	Priced, Pricing int64
 }
 
 func (a *spendAmount) add(b spendAmount) {
-	if b.Usd != nil {
-		if a.Usd == nil {
-			a.Usd = ptr(0.0)
-		}
-		*a.Usd += *b.Usd
-	}
+	a.Spend = addSpend(a.Spend, b.Spend)
 	a.Partial = a.Partial || b.Partial
 	a.Priced += b.Priced
 	a.Pricing += b.Pricing
@@ -133,11 +156,11 @@ func spendTaskOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, ids []
 type spendSplit [3]spendAmount
 
 func (s spendSplit) figures() *contract.SpendOutcomeAmounts {
-	value := func(a spendAmount) *float64 {
-		if a.Usd == nil && !a.Partial {
-			return ptr(0.0)
+	value := func(a spendAmount) *contract.SpendMoney {
+		if a.Spend == nil && !a.Partial {
+			return &contract.SpendMoney{}
 		}
-		return a.Usd
+		return a.Spend
 	}
 	coverage := func(a spendAmount) *contract.SpendPricingCoverage {
 		if a.Priced < a.Pricing {
@@ -201,9 +224,9 @@ func summarizeSpendOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, d
 		if overview != nil {
 			day := dayFor(outcome.deliveredAt.UTC().Format(time.DateOnly))
 			day.Delivered = ptr(int64OrZero(day.Delivered) + 1)
-			sum := spendAmount{Usd: day.DeliveredUsd, Partial: valueOr(day.DeliveredPartial)}
+			sum := spendAmount{Spend: day.DeliveredSpend, Partial: valueOr(day.DeliveredPartial)}
 			sum.add(cost)
-			day.DeliveredUsd, day.DeliveredPartial = sum.Usd, ptr(sum.Partial)
+			day.DeliveredSpend, day.DeliveredPartial = sum.Spend, ptr(sum.Partial)
 		}
 	}
 	if overview != nil {
@@ -217,10 +240,10 @@ func summarizeSpendOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, d
 		overview.OutcomeSpend = total.figures()
 		overview.StateFallback = ptr(fallback)
 		overview.ReviewSpendSince = ptr(since.UTC().Format(time.DateOnly))
-		overview.FailedRunUsd = details.BadRuns.Usd
+		overview.FailedRun = details.BadRuns.Spend
 		overview.FailedRunPartial = ptr(details.BadRuns.Partial)
-		if overview.FailedRunUsd == nil && !details.BadRuns.Partial {
-			overview.FailedRunUsd = ptr(0.0)
+		if overview.FailedRun == nil && !details.BadRuns.Partial {
+			overview.FailedRun = &contract.SpendMoney{}
 		}
 	}
 	return projects, nil

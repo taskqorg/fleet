@@ -145,6 +145,7 @@ WITH priced AS (
            (coalesce(e.bot_id,s.bot_id) IS NOT NULL)::bool AS bot,
            t.turn_count,
            CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END AS usd,
+           coalesce(sp.cost_basis <> 'subscription', false)::bool AS billed,
            (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL OR sp.cost_currency IS DISTINCT FROM 'USD'
              OR sp.cost_value IS NULL OR sp.cost_unpriced > 0)::bool AS incomplete
     FROM execution e
@@ -157,7 +158,7 @@ WITH priced AS (
       AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
 )
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, profile, bot,
-    coalesce(sum(usd),0)::float8 AS known_usd, count(usd)::bigint AS priced_runs,
+    coalesce(sum(usd),0)::float8 AS known_usd, coalesce(sum(usd) FILTER (WHERE billed),0)::float8 AS billed_usd, count(usd)::bigint AS priced_runs,
     count(*) FILTER (WHERE incomplete)::bigint AS unpriced_runs,
     coalesce(sum(turn_count),0)::bigint AS turns, count(*) FILTER (WHERE turn_count IS NULL)::bigint AS runs_missing_turns
 FROM priced GROUP BY 1,2,3 ORDER BY 1,2,3;
@@ -407,6 +408,7 @@ WITH relevant AS MATERIALIZED (
     SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id,
            coalesce(s.task_id,e.task_id) AS task_id,
            (CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END) AS usd,
+           coalesce(sp.cost_basis <> 'subscription', false) AS billed,
            (sp.cost_unpriced = 0 AND NOT sp.stale AND sp.payload IS NULL AND sp.cost_currency = 'USD'
              AND sp.cost_value IS NOT NULL) AS priced
     FROM execution e
@@ -452,6 +454,7 @@ WITH relevant AS MATERIALIZED (
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
+           r.billed,
            r.priced IS NOT TRUE AS incomplete_pricing,
            (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
               OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at) AS incomplete_timing,
@@ -466,7 +469,8 @@ WITH relevant AS MATERIALIZED (
         interval '1 hour') hour_at
 )
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, category,
-       coalesce(sum(known),0)::float8 AS usd, count(known)::bigint AS known_runs,
+       coalesce(sum(known),0)::float8 AS usd, coalesce(sum(known) FILTER (WHERE billed),0)::float8 AS billed_usd,
+       count(known)::bigint AS known_runs,
        bool_or(project_id IS DISTINCT FROM 'fleet')::bool AS external_spend,
        count(*) FILTER (WHERE incomplete_pricing OR incomplete_timing OR category = 'unattributed')::bigint AS incomplete_runs,
        count(*) FILTER (WHERE incomplete_pricing)::bigint AS pricing_gap_runs,

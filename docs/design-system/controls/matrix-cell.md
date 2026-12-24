@@ -4,7 +4,7 @@
 
 **Purpose.** One example × variant in a [Lab](../pages/laboratory.md) experiment: how its repeats went, at a glance (principle 1).
 
-**Anatomy.** A `surface` cell with a `line` border and `radius-md`: the [state icon](data-list.md#board), the score in mono at `font-size-lg` (per evaluator, never combined across forms), the repeats as `k/n`, and one line of time and cost with their basis ([number](number.md)).
+**Anatomy.** A `surface` cell with a `line` border and `radius-md`: the [state icon](data-list.md#board), the score in mono at `font-size-lg` (per evaluator, never combined across forms), the repeats as `k/n`, and the time with its basis ([number](number.md)) and cost as the two money figures, billed and not billed, wrapping instead of truncating.
 
 **States.**
 

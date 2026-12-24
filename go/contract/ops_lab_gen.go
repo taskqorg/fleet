@@ -1113,32 +1113,37 @@ func (v *LabJudgeOutput) Validate() error {
 }
 
 type LabLeaderboardEntry struct {
-	Collection         string   `json:"collection"`
-	ConfigRef          *string  `json:"configRef"`
-	CostBasis          string   `json:"costBasis"`
-	CostUsd            *float64 `json:"costUsd"`
-	Evaluator          string   `json:"evaluator"`
-	FailedTrials       int64    `json:"failedTrials"`
-	LatestAt           string   `json:"latestAt"`
-	LatestExperimentId string   `json:"latestExperimentId"`
-	Model              *string  `json:"model"`
-	PipelineId         string   `json:"pipelineId"`
-	Profile            *string  `json:"profile"`
-	Retired            bool     `json:"retired"`
-	ScoreForm          string   `json:"scoreForm"`
-	ScoreMax           *float64 `json:"scoreMax"`
-	ScoreMean          *float64 `json:"scoreMean"`
-	ScoreMin           *float64 `json:"scoreMin"`
-	SucceededTrials    int64    `json:"succeededTrials"`
-	TokensTotal        int64    `json:"tokensTotal"`
-	Trials             int64    `json:"trials"`
-	UseCaseId          string   `json:"useCaseId"`
-	VariantLabel       string   `json:"variantLabel"`
-	WallMsMedian       *int64   `json:"wallMsMedian"`
+	Collection         string      `json:"collection"`
+	ConfigRef          *string     `json:"configRef"`
+	Cost               *SpendMoney `json:"cost,omitempty"`
+	CostBasis          string      `json:"costBasis"`
+	Evaluator          string      `json:"evaluator"`
+	FailedTrials       int64       `json:"failedTrials"`
+	LatestAt           string      `json:"latestAt"`
+	LatestExperimentId string      `json:"latestExperimentId"`
+	Model              *string     `json:"model"`
+	PipelineId         string      `json:"pipelineId"`
+	Profile            *string     `json:"profile"`
+	Retired            bool        `json:"retired"`
+	ScoreForm          string      `json:"scoreForm"`
+	ScoreMax           *float64    `json:"scoreMax"`
+	ScoreMean          *float64    `json:"scoreMean"`
+	ScoreMin           *float64    `json:"scoreMin"`
+	SucceededTrials    int64       `json:"succeededTrials"`
+	TokensTotal        int64       `json:"tokensTotal"`
+	Trials             int64       `json:"trials"`
+	UseCaseId          string      `json:"useCaseId"`
+	VariantLabel       string      `json:"variantLabel"`
+	WallMsMedian       *int64      `json:"wallMsMedian"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LabLeaderboardEntry) Validate() error {
+	if v.Cost != nil {
+		if err := Check(v.Cost, "cost"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

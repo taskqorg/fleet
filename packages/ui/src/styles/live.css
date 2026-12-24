@@ -21,6 +21,7 @@
   .ft-label { font-size: var(--font-size-sm); }
   .ft-sub { font-size: var(--font-size-xs); }
   .ft-sub-wrap { white-space: normal; }
+  .ft-note { display: block; font-size: var(--font-size-xs); color: var(--fg-muted); }
   .ft-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--font-size-2xl); font-weight: var(--font-weight-bold); line-height: 1.25; }
   .ft-value .of, .ft-of { font-weight: var(--font-weight-regular); }
   .ftile[data-state=alert] :is(.ft-value, .ft-sub) { color: var(--danger-fg); }
@@ -553,7 +554,7 @@
   .live-figures .ft-label, .live-figures .ft-sub { white-space: normal; overflow: visible; }
   .live-figures .ft-value { font-size: var(--font-size-md); white-space: nowrap; }
   .li[data-composition]:not([data-details]) .ft-sub:not(.ft-reason) { display: none; }
-  .live-figures .ft-in:has(.ft-reason) { grid-template-columns: minmax(0, 1fr) minmax(1.3rem, 25%); }
+  .live-figures .ft-in:has(.ft-reason, .ft-note) { grid-template-columns: minmax(0, 1fr) minmax(1.3rem, 25%); }
 
   .live-side .live-list { margin-block-end: var(--space-1); }
   .live-projects { container: live-projects / inline-size; }

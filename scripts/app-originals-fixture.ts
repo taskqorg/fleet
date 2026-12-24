@@ -271,7 +271,7 @@ const liveIndices: Ops['analytics_live_indices']['reply'] = {
     return { from, lead, cycle, sampleCount: 6, firstPass: 0.75, milestones, releasesOnly: { lead, cycle, sampleCount: 4, firstPass: 0.75 } };
   }),
   leadMilestones: { onSite: 24 * milestones.onSite, merged: 24 * milestones.merged, done: 24 * milestones.done }, recentAgentWorkMs: 5.5 * hour, recentAgentWorkAt: clock,
-  waste: hours.map(({ i, from }) => ({ from, deliveredUsd: 1.2 + (i * 3 % 5) / 5, inProgressUsd: 0.6 + (i * 2 % 4) / 5, failedUsd: i % 6 === 3 ? 0.7 : 0.1,
+  waste: hours.map(({ i, from }) => ({ from, billedUsd: 0.05, deliveredUsd: 1.2 + (i * 3 % 5) / 5, inProgressUsd: 0.6 + (i * 2 % 4) / 5, failedUsd: i % 6 === 3 ? 0.7 : 0.1,
     unattributedUsd: null, incompleteRuns: 0, releases: i % 5 === 2 ? 1 : 0, releaseCoverageReason: '' })),
 };
 const hostsRead = response('hosts_list', {}, { hosts: liveHosts, serverNow: clock, staleAfterMs: 90_000 }, true);

@@ -239,7 +239,7 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 	if err != nil {
 		return out, err
 	}
-	total := float64(0)
+	var total *contract.SpendMoney
 	known := true
 	priced := 0
 	basis := "measured"
@@ -255,7 +255,7 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 				known = false
 				continue
 			}
-			total += *c.Value
+			total = addSpend(total, spendMoneyOf(string(c.Basis), *c.Value))
 			priced++
 			if c.Basis == "estimated" {
 				basis = "estimated"
@@ -263,7 +263,7 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 		}
 	}
 	if known && priced > 0 {
-		out.CostUsd, out.CostBasis = &total, basis
+		out.Cost, out.CostBasis = total, basis
 	}
 	return out, nil
 }
