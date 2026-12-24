@@ -63,8 +63,10 @@ function shareAmount(cost: readonly CostFigureLike[], basis: ShareBasis): number
   return amount;
 }
 
+/** The known USD at list price, a lower bound (`partial`) when some usage has no known price. */
 export function listPriceValue(cost: readonly CostFigureLike[]) {
   return {
+    partial: partialTaskCost(cost),
     value: cost.some(c => matchesShareBasis(c, 'billed') && c.value != null
       || matchesShareBasis(c, 'subscription') && c.value != null) ? usdOf(cost) : null,
     basis: 'estimated' as const,
@@ -78,7 +80,7 @@ export function paidSpend(cost: readonly CostFigureLike[]): string {
 }
 
 export function partialTaskCost(cost: readonly CostFigureLike[]): string | undefined {
-  return cost.some(c => c.basis === 'unavailable' || c.value == null || c.currency !== 'USD') ? 'Partial pricing' : undefined;
+  return cost.some(c => c.basis === 'unavailable' || c.value == null || c.currency !== 'USD') ? 'some usage has no known price' : undefined;
 }
 
 export function windowBounds(days: number, restart?: string): { from: string; to: string } {
@@ -127,7 +129,7 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
 
 function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?: boolean | string }) {
   return <Show when={props.value != null} fallback={<span class="muted" aria-label="USD spend unavailable" data-tip="USD spend unavailable">—</span>}>
-    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: typeof props.partial === 'string' ? props.partial : props.partial ? 'Partial pricing' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
+    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: typeof props.partial === 'string' ? props.partial : props.partial ? 'some usage has no known price' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
   </Show>;
 }
 
@@ -425,12 +427,12 @@ export function Spend() {
                     </Show>
                     <SpendBar value={listPriceValue(r().cost).value} max={totalUsd()} />
                   </th>
-                  <td class="num"><SpendAmount value={listPriceValue(r().cost).value} /></td>
+                  <td class="num"><SpendAmount {...listPriceValue(r().cost)} /></td>
                   <td class="num">{r().runs.toLocaleString()}</td>
                 </tr>}</For>
               </DataTable>
               <p class="small-note">Bars show share of known list-price spend.
-                <Show when={totalUnpriced() > 0}> {totalUnpriced().toLocaleString()} pricing gaps are excluded.</Show>
+                <Show when={totalUnpriced() > 0}> Spend is at least this: {totalUnpriced().toLocaleString()} parts of usage have no known price.</Show>
               </p>
             </Show>
           </section>

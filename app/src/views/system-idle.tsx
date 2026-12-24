@@ -247,11 +247,11 @@ export function SystemIdle(props: {
             sub={today.data ? [paidSpend(today.data.totals.cost), monthCost() == null ? '' : `≈ ${money(monthCost()!).text} at list price in 30 days`].filter(Boolean).join(' · ') : undefined}
             trend={dailySeries(daily.data, 12, r => usdOf(r.cost as CostFigureLike[]))} trendLabel="Spend by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
           <FigureTile label="Cost per task done" kind="money" value={{ value: perTask(), basis: perTask() == null ? 'unavailable' : 'estimated', reason: 'No priced task spend in 30 days', partial: partialTaskCost(month.data?.bought.taskCost ?? []) }}
-            sub={month.data ? `${month.data.bought.completedTasks} tasks, 30 days${partialTaskCost(month.data.bought.taskCost) ? ' (partial)' : ''}` : undefined}
+            sub={month.data ? `${month.data.bought.completedTasks} tasks, 30 days${partialTaskCost(month.data.bought.taskCost) ? ', at least' : ''}` : undefined}
             trend={[]} trendLabel="Cost per task by day" onOpen={() => props.onOpen('/spend')} />
           <Show when={(unpriced() ?? 0) > 0}>
-            <FigureTile label="Unpriced runs" value={{ value: unpriced(), basis: 'measured' }} sub="no price entry" alert
-              trend={dailySeries(daily.data, 12, r => r.unpriced)} trendLabel="Unpriced runs by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
+            <FigureTile label="Usage without a known price" value={{ value: unpriced(), basis: 'measured' }} sub="spend is at least the amount shown"
+              trend={dailySeries(daily.data, 12, r => r.unpriced)} trendLabel="Usage without a known price by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
           </Show>
         </div>
       </DetailSection>

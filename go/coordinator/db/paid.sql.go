@@ -94,28 +94,27 @@ func (q *Queries) PaidFreeGapsClear(ctx context.Context) (int64, error) {
 const paidGaps = `-- name: PaidGaps :many
 
 WITH rows AS (
- SELECT s.execution_id, s.project_id, s.started_at, s.kind, s.state, s.system_actor, s.purpose, s.profile_id, s.model, s.host_id, s.account_id, s.connection, s.conn_subject, s.conn_unit, s.conn_amount, s.has_conn_cost, s.has_direct_cost, s.is_sub, s.failed_i, s.tokens_input, s.tin_sub_i, s.tin_est_i, s.tin_exp_i, s.tokens_output, s.tout_sub_i, s.tout_est_i, s.tout_exp_i, s.stale, s.cost_currency, s.cost_basis, s.cost_value, s.cost_unpriced, s.cost_price_refs, s.payload, s.tombstoned_at, s.bot_id, s.review_task_id, e.harness,
+ SELECT s.kind, s.connection, s.conn_subject, s.model, s.cost_unpriced, e.harness,
   (NOT s.has_conn_cost AND s.tokens_input IS NULL AND s.tokens_output IS NULL) AS unreported,
-  (CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END) AS by_tokens
- FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+  CASE WHEN CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END
+   THEN (SELECT string_agg(u.unit, ', ') FROM (VALUES ('input_tokens', s.tokens_input), ('output_tokens', s.tokens_output),
+     ('cache_read_tokens', t.tokens_cache_read), ('cache_write_tokens', t.tokens_cache_write)) u(unit, amount)
+    WHERE u.amount > 0 AND NOT EXISTS (SELECT 1 FROM fleet_price(s.model, u.unit, s.started_at)))
+   WHEN s.has_conn_cost AND (s.conn_amount IS NULL OR NOT EXISTS (SELECT 1 FROM fleet_price(s.conn_subject, s.conn_unit, s.started_at)))
+   THEN coalesce(s.conn_unit, 'an unknown unit') END AS missing
+ FROM execution_spend s JOIN execution e ON e.id = s.execution_id LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
  WHERE s.started_at >= $1::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
   -- A started job has a day to report its charge.
   AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
   AND (CASE WHEN s.kind = 'tool_run' THEN s.state = 'succeeded' AND NOT fleet_free_call(e.kind::text, e.data, CASE WHEN s.has_conn_cost THEN '{}'::jsonb END)
    ELSE s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL END)
-), gaps AS (
- SELECT r.execution_id, r.project_id, r.started_at, r.kind, r.state, r.system_actor, r.purpose, r.profile_id, r.model, r.host_id, r.account_id, r.connection, r.conn_subject, r.conn_unit, r.conn_amount, r.has_conn_cost, r.has_direct_cost, r.is_sub, r.failed_i, r.tokens_input, r.tin_sub_i, r.tin_est_i, r.tin_exp_i, r.tokens_output, r.tout_sub_i, r.tout_est_i, r.tout_exp_i, r.stale, r.cost_currency, r.cost_basis, r.cost_value, r.cost_unpriced, r.cost_price_refs, r.payload, r.tombstoned_at, r.bot_id, r.review_task_id, r.harness, r.unreported, r.by_tokens FROM rows r
- WHERE NOT r.stale OR r.unreported AND r.cost_unpriced > 0
-  OR r.by_tokens AND EXISTS (SELECT 1 FROM (VALUES ('input_tokens', r.tokens_input), ('output_tokens', r.tokens_output)) u(unit, amount)
-   WHERE u.amount > 0 AND NOT EXISTS (SELECT 1 FROM price_entry p WHERE p.subject = r.model AND p.unit = u.unit AND p.effective_from <= r.started_at))
-  OR NOT r.by_tokens AND r.has_conn_cost
-   AND NOT EXISTS (SELECT 1 FROM price_entry p WHERE p.subject = r.conn_subject AND p.unit = r.conn_unit AND p.effective_from <= r.started_at)
 )
 SELECT coalesce(CASE WHEN g.kind = 'tool_run' THEN coalesce(c.provider, c.payload->>'provider', g.connection) ELSE nullif(g.harness, '') END, 'unknown')::text AS service,
- (CASE WHEN g.unreported THEN CASE WHEN g.kind = 'tool_run' THEN g.conn_subject ELSE coalesce(nullif(g.model, ''), 'unknown model') END
-  WHEN g.by_tokens THEN coalesce(nullif(g.model, ''), 'unknown model') ELSE g.conn_subject || ' in ' || coalesce(g.conn_unit, 'an unknown unit') END)::text AS subject,
+ (CASE WHEN g.kind = 'tool_run' AND (g.unreported OR coalesce(g.model, '') = '') THEN g.conn_subject ELSE coalesce(nullif(g.model, ''), 'unknown model') END
+  || CASE WHEN g.unreported THEN '' ELSE ' in ' || g.missing END)::text AS subject,
  g.unreported::boolean AS unreported, count(*)::bigint AS uses
-FROM gaps g LEFT JOIN api_connection c ON g.kind = 'tool_run' AND c.id = 'connection:' || g.connection
+FROM rows g LEFT JOIN api_connection c ON g.kind = 'tool_run' AND c.id = 'connection:' || g.connection
+WHERE CASE WHEN g.unreported THEN g.cost_unpriced > 0 ELSE g.missing IS NOT NULL END
 GROUP BY 1, 2, 3 ORDER BY 1, 3, 4 DESC, 2
 `
 
@@ -128,8 +127,8 @@ type PaidGapsRow struct {
 
 // What billed calls and runs cost and where their amount or price is missing (paid.go).
 // The billed calls and agent runs since @since whose cost is incomplete, per service (a call's provider, a run's harness)
-// and subject: without an amount from the provider, or with one and no price. A stale row is asked again against the
-// price table, so a price just saved closes its gap at once.
+// and subject: without an amount from the provider, or with one and no price for a part of it. The price table answers
+// now, so a price just saved closes its gap at once. A lower bound whose parts all have a price is no gap: nothing can close it.
 func (q *Queries) PaidGaps(ctx context.Context, since time.Time) ([]PaidGapsRow, error) {
 	rows, err := q.db.Query(ctx, paidGaps, since)
 	if err != nil {

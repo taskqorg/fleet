@@ -2,31 +2,30 @@
 
 -- name: PaidGaps :many
 -- The billed calls and agent runs since @since whose cost is incomplete, per service (a call's provider, a run's harness)
--- and subject: without an amount from the provider, or with one and no price. A stale row is asked again against the
--- price table, so a price just saved closes its gap at once.
+-- and subject: without an amount from the provider, or with one and no price for a part of it. The price table answers
+-- now, so a price just saved closes its gap at once. A lower bound whose parts all have a price is no gap: nothing can close it.
 WITH rows AS (
- SELECT s.*, e.harness,
+ SELECT s.kind, s.connection, s.conn_subject, s.model, s.cost_unpriced, e.harness,
   (NOT s.has_conn_cost AND s.tokens_input IS NULL AND s.tokens_output IS NULL) AS unreported,
-  (CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END) AS by_tokens
- FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+  CASE WHEN CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END
+   THEN (SELECT string_agg(u.unit, ', ') FROM (VALUES ('input_tokens', s.tokens_input), ('output_tokens', s.tokens_output),
+     ('cache_read_tokens', t.tokens_cache_read), ('cache_write_tokens', t.tokens_cache_write)) u(unit, amount)
+    WHERE u.amount > 0 AND NOT EXISTS (SELECT 1 FROM fleet_price(s.model, u.unit, s.started_at)))
+   WHEN s.has_conn_cost AND (s.conn_amount IS NULL OR NOT EXISTS (SELECT 1 FROM fleet_price(s.conn_subject, s.conn_unit, s.started_at)))
+   THEN coalesce(s.conn_unit, 'an unknown unit') END AS missing
+ FROM execution_spend s JOIN execution e ON e.id = s.execution_id LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
  WHERE s.started_at >= @since::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
   -- A started job has a day to report its charge.
   AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
   AND (CASE WHEN s.kind = 'tool_run' THEN s.state = 'succeeded' AND NOT fleet_free_call(e.kind::text, e.data, CASE WHEN s.has_conn_cost THEN '{}'::jsonb END)
    ELSE s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL END)
-), gaps AS (
- SELECT r.* FROM rows r
- WHERE NOT r.stale OR r.unreported AND r.cost_unpriced > 0
-  OR r.by_tokens AND EXISTS (SELECT 1 FROM (VALUES ('input_tokens', r.tokens_input), ('output_tokens', r.tokens_output)) u(unit, amount)
-   WHERE u.amount > 0 AND NOT EXISTS (SELECT 1 FROM price_entry p WHERE p.subject = r.model AND p.unit = u.unit AND p.effective_from <= r.started_at))
-  OR NOT r.by_tokens AND r.has_conn_cost
-   AND NOT EXISTS (SELECT 1 FROM price_entry p WHERE p.subject = r.conn_subject AND p.unit = r.conn_unit AND p.effective_from <= r.started_at)
 )
 SELECT coalesce(CASE WHEN g.kind = 'tool_run' THEN coalesce(c.provider, c.payload->>'provider', g.connection) ELSE nullif(g.harness, '') END, 'unknown')::text AS service,
- (CASE WHEN g.unreported THEN CASE WHEN g.kind = 'tool_run' THEN g.conn_subject ELSE coalesce(nullif(g.model, ''), 'unknown model') END
-  WHEN g.by_tokens THEN coalesce(nullif(g.model, ''), 'unknown model') ELSE g.conn_subject || ' in ' || coalesce(g.conn_unit, 'an unknown unit') END)::text AS subject,
+ (CASE WHEN g.kind = 'tool_run' AND (g.unreported OR coalesce(g.model, '') = '') THEN g.conn_subject ELSE coalesce(nullif(g.model, ''), 'unknown model') END
+  || CASE WHEN g.unreported THEN '' ELSE ' in ' || g.missing END)::text AS subject,
  g.unreported::boolean AS unreported, count(*)::bigint AS uses
-FROM gaps g LEFT JOIN api_connection c ON g.kind = 'tool_run' AND c.id = 'connection:' || g.connection
+FROM rows g LEFT JOIN api_connection c ON g.kind = 'tool_run' AND c.id = 'connection:' || g.connection
+WHERE CASE WHEN g.unreported THEN g.cost_unpriced > 0 ELSE g.missing IS NOT NULL END
 GROUP BY 1, 2, 3 ORDER BY 1, 3, 4 DESC, 2;
 
 -- name: ConnectionsSpend :many

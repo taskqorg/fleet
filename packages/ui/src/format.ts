@@ -187,13 +187,14 @@ export function measured(m: Measured, kind: Kind): Formatted {
     return { text: '—', long: `unavailable${m.reason ? `: ${m.reason}` : ''}` };
   }
   const f = kind === 'money' ? money(m.value, m.currency) : BY_KIND[kind](m.value);
+  const [mark, about] = m.partial ? ['≥', 'at least'] : ['≈', 'about'];
   if (m.basis === 'subscription') {
     return {
-      text: `≈ ${f.text}`,
-      long: `about ${f.long}, subscription list-price equivalent${m.partial ? `, ${m.partial}` : ''}${m.reason ? ` (${m.reason})` : ''}${m.note ? ` · ${m.note}` : ''}`,
+      text: `${mark} ${f.text}`,
+      long: `${about} ${f.long}, subscription list-price equivalent${m.partial ? `, ${m.partial}` : ''}${m.reason ? ` (${m.reason})` : ''}${m.note ? ` · ${m.note}` : ''}`,
     };
   }
-  if (m.basis === 'estimated') return { text: `≈ ${f.text}`, long: `about ${f.long}, estimated${m.reason ? ` from ${m.reason}` : ''}${m.partial ? `, ${m.partial}` : ''}` };
+  if (m.basis === 'estimated') return { text: `${mark} ${f.text}`, long: `${about} ${f.long}, estimated${m.reason ? ` from ${m.reason}` : ''}${m.partial ? `, ${m.partial}` : ''}` };
   if (m.partial) return { text: `≥ ${f.text}`, long: `at least ${f.long}, ${m.partial}` };
   return f;
 }
@@ -238,11 +239,11 @@ export function formatRowSpend(cost?: readonly CostFigureLike[], stale = false, 
   const known = (cost ?? []).filter(figure => figure.value !== null && figure.basis !== 'unavailable');
   const partial = known.length > 0 && (cost?.some(figure => figure.basis === 'unavailable') ?? false);
   const unpricedSub = known.length === 0 && (cost?.some(figure => figure.basis === 'subscription') ?? false);
-  const figures = known.map(figure => measured(costMeasured(figure), 'money'));
+  const figures = known.map(figure => measured({ ...costMeasured(figure), partial: partial ? 'some usage has no known price' : undefined }, 'money'));
   const names = figures.map(figure => figure.long).join(', ');
-  const detail = figures.length ? names + (partial ? ', partial' : '') : unpricedSub ? 'included in subscription' : 'unknown';
+  const detail = figures.length ? names : unpricedSub ? 'included in subscription' : 'unknown';
   const primaryText = figures.length ? figures[0].text : 'Spend —';
-  const suffix = figures.length ? (partial ? 'partial' : figures.length > 1 ? `+${figures.length - 1}` : '') : '';
+  const suffix = figures.length > 1 ? `+${figures.length - 1}` : '';
   const subscription = figures.length > 0 ? known[0].basis === 'subscription' : unpricedSub;
   const visible = suffix ? `${primaryText} ${suffix}` : primaryText;
   const tip = `Cumulative spend: ${detail}${stale && cost ? ', last confirmed' : ''}. Open resource breakdown.`;

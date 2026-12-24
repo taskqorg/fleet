@@ -194,6 +194,7 @@ leaves AS MATERIALIZED (
   coalesce(t.tokens_cache_read_basis, 'unavailable') AS tokens_cache_read_basis,
   t.tokens_cache_write,
   coalesce(t.tokens_cache_write_basis, 'unavailable') AS tokens_cache_write_basis,
+  t.tokens_long,
   t.wall_ms,
   coalesce(t.wall_ms_basis, 'unavailable') AS wall_ms_basis,
   t.active_ms,
@@ -253,107 +254,11 @@ leaves AS MATERIALIZED (
  LEFT JOIN conn_meta cm_conn ON e.data ? 'connection' AND nullif(e.data->>'connection', '') IS NOT NULL AND cm_conn.id = 'connection:' || (e.data->>'connection')
  LEFT JOIN conn_meta cm_acc ON e.account_id IS NOT NULL AND cm_acc.id = e.account_id
  WHERE e.kind NOT IN ('pipeline_run', 'pipeline_step') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL) AND e.id IN (SELECT leaf_id FROM scoped_leaves)),
-leaf_priced AS (
- SELECT
-  l.*,
-  pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
-  po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
-  pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
-  pcw.id AS pcw_id, pcw.price AS pcw_price, pcw.currency AS pcw_currency, pcw.obs_ms AS pcw_obs,
-  pc.id AS pc_id, pc.price AS pc_price, pc.currency AS pc_currency, pc.obs_ms AS pc_obs
- FROM leaves l
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_input > 0
-    AND p.subject = l.model AND p.unit = 'input_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pi ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_output > 0
-    AND p.subject = l.model AND p.unit = 'output_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) po ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_read > 0
-    AND p.subject = l.model AND p.unit = 'cache_read_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pcr ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_write > 0
-    AND p.subject = l.model AND p.unit = 'cache_write_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pcw ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE NOT l.by_tokens AND l.direct_currency IS NULL
-    AND l.conn_unit IS NOT NULL AND l.conn_amount IS NOT NULL AND l.leaf_at IS NOT NULL
-    AND p.subject = l.conn_subject AND p.unit = l.conn_unit AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pc ON true
-),
 leaf_cost_items AS (
- SELECT lp.*, ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced
- FROM leaf_priced lp
- CROSS JOIN LATERAL (
-  SELECT
-   CASE
-    WHEN lp.direct_currency IS NOT NULL THEN lp.direct_currency
-    WHEN NOT lp.by_tokens AND lp.pc_id IS NOT NULL THEN lp.pc_currency
-   END AS currency,
-   CASE
-    WHEN lp.direct_currency IS NOT NULL THEN CASE WHEN lp.is_sub THEN 'subscription' ELSE 'measured' END
-    WHEN NOT lp.by_tokens AND lp.pc_id IS NOT NULL THEN CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END
-   END AS cost_basis,
-   CASE
-    WHEN lp.direct_currency IS NOT NULL THEN lp.direct_amount
-    WHEN NOT lp.by_tokens AND lp.pc_id IS NOT NULL THEN lp.pc_price * lp.conn_amount
-   END AS amount,
-   CASE
-    WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL THEN lp.pc_id
-   END AS price_id,
-   CASE
-    WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL THEN lp.pc_obs
-   END AS obs_ms,
-   CASE
-    WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL AND lp.pc_id IS NULL THEN 1::bigint
-    ELSE 0::bigint
-   END AS unpriced
-  WHERE NOT lp.by_tokens AND NOT lp.free_call
-
-  UNION ALL
-
-  SELECT lp.pi_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.pi_price * lp.tokens_input::numeric, lp.pi_id, lp.pi_obs, CASE WHEN lp.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_input > 0
-
-  UNION ALL
-
-  SELECT lp.po_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.po_price * lp.tokens_output::numeric, lp.po_id, lp.po_obs, CASE WHEN lp.po_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_output > 0
-
-  UNION ALL
-
-  SELECT lp.pcr_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.pcr_price * lp.tokens_cache_read::numeric, lp.pcr_id, lp.pcr_obs, CASE WHEN lp.pcr_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_cache_read > 0
-
-  UNION ALL
-
-  SELECT lp.pcw_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.pcw_price * lp.tokens_cache_write::numeric, lp.pcw_id, lp.pcw_obs, CASE WHEN lp.pcw_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_cache_write > 0
-
-  UNION ALL
-
-  SELECT NULL::text, NULL::text, NULL::numeric, NULL::text, NULL::bigint, 1::bigint
-  WHERE lp.kind IN ('agent_run', 'child_agent') AND lp.connection_cost IS NULL
-    AND coalesce(lp.tokens_input, lp.tokens_output, lp.tokens_cache_read, lp.tokens_cache_write) IS NULL
- ) ci
+ SELECT l.*, ci.currency::text AS currency, ci.cost_basis::text AS cost_basis, ci.amount::numeric AS amount, ci.price_id::text AS price_id, ci.obs_ms::bigint AS obs_ms, ci.unpriced::bigint AS unpriced
+ FROM leaves l
+ CROSS JOIN LATERAL fleet_spend_items(l.kind, l.by_tokens, l.free_call, l.is_sub, l.direct_currency, l.direct_amount, l.conn_subject, l.conn_unit, l.conn_amount,
+  l.connection_cost IS NOT NULL, l.model, l.leaf_at, l.tokens_input, l.tokens_output, l.tokens_cache_read, l.tokens_cache_write, l.tokens_long) ci
 ),
 leaf_scope_map AS (
  SELECT coalesce(jsonb_object_agg(leaf_id, scopes), '{}'::jsonb) AS m
@@ -416,166 +321,8 @@ SELECT (
 )::bigint AS n;
 
 -- name: AnalyticsSpendSummary :many
--- Spend uses retained valuations and durations, with live price lookup only for stale rows.
-WITH stale_ids AS MATERIALIZED (
- SELECT s.execution_id
- FROM execution_spend s
- WHERE s.stale
-   AND (sqlc.narg(execution_ids)::text[] IS NULL OR s.execution_id = ANY(sqlc.narg(execution_ids)::text[]))
-   AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
-   AND (sqlc.arg(group_by)::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
-   AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
-   AND (sqlc.narg(project_id)::text IS NULL OR s.project_id = sqlc.narg(project_id)::text)
-   AND (sqlc.narg(project_ids)::text[] IS NULL OR s.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY(sqlc.narg(exclude_ids)::text[]), false)
-   AND (NOT sqlc.arg(exclude_null)::boolean OR s.project_id IS NOT NULL)
-   AND (
-    sqlc.arg(system_mode)::text = 'include'
-    OR (sqlc.arg(system_mode)::text = 'only' AND s.system_actor IS NOT NULL)
-    OR (sqlc.arg(system_mode)::text = 'exclude' AND s.system_actor IS NULL)
-   )
-),
-stale_conn AS MATERIALIZED (
- SELECT m.id::text AS id, m.provider::text AS provider FROM fleet_conn_meta_all() m WHERE EXISTS (SELECT 1 FROM stale_ids)
-),
-stale_leaves AS MATERIALIZED (
- SELECT
-  e.id,
-  e.kind::text AS kind,
-  (coalesce(e.harness, '') = 'antigravity' OR coalesce(t.model, e.model, '') ILIKE '%gemini%') AS gemini,
-  e.state::text AS state,
-  e.project_id,
-  coalesce(e.bot_id, e.spend_bot_id) AS bot_id, coalesce(e.review_task_id, e.task_id) AS task_id, e.session_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
-  CASE
-   WHEN e.system_actor IS NOT NULL THEN 'system'
-   WHEN e.experiment_id IS NOT NULL THEN 'lab'
-   WHEN coalesce(e.review_task_id, e.task_id) IS NOT NULL THEN 'task'
-   WHEN e.session_id IS NOT NULL THEN 'conversation'
-   ELSE 'other'
-  END AS purpose,
-  e.profile_id,
-  coalesce(t.model, e.model) AS model,
-  e.host_id,
-  e.started_at AS leaf_at,
-  (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND cm_acc.id IS NULL)) AS is_sub,
-  t.tokens_input,
-  coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
-  t.tokens_output,
-  coalesce(t.tokens_output_basis, 'unavailable') AS tokens_output_basis,
-  t.tokens_cache_read,
-  t.tokens_cache_write,
-  t.connection_cost,
-  coalesce(t.active_ms, t.wall_ms) AS active_ms,
-  (t.active_ms IS NULL AND t.wall_ms IS NOT NULL) AS wall_fallback,
-  (e.kind = 'tool_run' AND t.execution_id IS NOT NULL AND nullif(coalesce(t.model, e.model), '') IS NULL
-   AND t.connection_cost IS NULL AND num_nonnulls(t.tokens_input, t.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_reasoning) = 0) AS unmetered_tool,
-  -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
-  (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
-  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
-  coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
-  nullif(t.connection_cost->>'unit', '') AS conn_unit,
-  CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
-   CASE
-    WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
-     AND coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
-     THEN t.connection_cost->>'currency'
-    WHEN nullif(t.connection_cost->>'unit', '') ~ '^[A-Z]{3}$'
-     AND coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
-     THEN t.connection_cost->>'unit'
-   END
-  END AS direct_currency,
-  CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
-   CASE
-    WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
-     AND coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
-     THEN coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency'))::numeric
-    WHEN nullif(t.connection_cost->>'unit', '') ~ '^[A-Z]{3}$'
-     AND coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
-     THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
-   END
-  END AS direct_amount,
-  CASE
-   WHEN t.connection_cost IS NOT NULL AND coalesce(t.connection_cost->>'amount', CASE WHEN nullif(t.connection_cost->>'unit', '') IS NOT NULL THEN t.connection_cost->>(t.connection_cost->>'unit') END) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
-   THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
-  END AS conn_amount
- FROM execution e
- JOIN stale_ids si ON si.execution_id = e.id
- LEFT JOIN execution_totals t ON t.execution_id = e.id
- LEFT JOIN stale_conn cm_acc ON e.account_id IS NOT NULL AND cm_acc.id = e.account_id
- WHERE e.kind NOT IN ('pipeline_run', 'pipeline_step') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
-),
-stale_priced AS (
- SELECT
-  l.*,
-  pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
-  po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
-  pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
-  pcw.id AS pcw_id, pcw.price AS pcw_price, pcw.currency AS pcw_currency, pcw.obs_ms AS pcw_obs,
-  pc.id AS pc_id, pc.price AS pc_price, pc.currency AS pc_currency, pc.obs_ms AS pc_obs
- FROM stale_leaves l
- LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_input > 0 AND p.subject = l.model AND p.unit = 'input_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pi ON true
- LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_output > 0 AND p.subject = l.model AND p.unit = 'output_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) po ON true
- LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_read > 0 AND p.subject = l.model AND p.unit = 'cache_read_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pcr ON true
- LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_write > 0 AND p.subject = l.model AND p.unit = 'cache_write_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pcw ON true
- LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE NOT l.by_tokens AND l.direct_currency IS NULL AND l.conn_unit IS NOT NULL AND l.conn_amount IS NOT NULL AND l.leaf_at IS NOT NULL AND p.subject = l.conn_subject AND p.unit = l.conn_unit AND p.effective_from <= l.leaf_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pc ON true
-),
-stale_cost_items AS (
- SELECT
-  p.id,
-  CASE sqlc.arg(group_by)::text
-   WHEN 'execution' THEN p.id
-   WHEN 'purpose' THEN p.purpose
-   WHEN 'project' THEN coalesce(nullif(p.project_id, ''), 'unknown')
-   WHEN 'profile' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), 'unknown') END
-   WHEN 'category' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), '') END
-   WHEN 'model' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.model, ''), 'unknown') END
-   WHEN 'host' THEN coalesce(nullif(p.host_id, ''), CASE WHEN p.kind = 'tool_run' THEN '@coordinator' ELSE 'unknown' END)
-   WHEN 'balance' THEN jsonb_build_array(p.account_id, p.connection, p.task_id, p.key_fingerprint)::text
-   WHEN 'balance-now' THEN jsonb_build_array(p.account_id, p.connection, p.task_id, p.key_fingerprint)::text
-   WHEN 'bot' THEN coalesce(nullif(p.bot_id, ''), 'unknown')
-   WHEN 'day' THEN coalesce(to_char(p.leaf_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'unknown')
-  END AS dim_key,
-  CASE WHEN sqlc.arg(include_outcome)::boolean THEN p.task_id END AS task_id,
-  CASE WHEN sqlc.arg(include_overview)::boolean THEN coalesce(p.task_id, 'session:' || p.session_id) END AS item_key,
-  p.purpose,
-  coalesce(p.project_id, '') AS proj_key,
-  p.kind, p.state, p.leaf_at, p.gemini, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
-  p.active_ms, p.wall_fallback,
-  ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced,
-  p.bot_id, p.profile_id, p.model,
-  bool_or(ci.unpriced > 0) OVER (PARTITION BY p.id) AS pricing_gap,
-  bool_or(ci.currency IS NOT NULL OR ci.unpriced > 0) OVER (PARTITION BY p.id) AS expects_price,
-  (bool_or(ci.currency = 'USD' AND ci.amount IS NOT NULL) OVER (PARTITION BY p.id)
-   AND NOT bool_or(coalesce(ci.currency <> 'USD', false) OR coalesce(ci.unpriced > 0, false)) OVER (PARTITION BY p.id)) AS fully_priced,
-  row_number() OVER (PARTITION BY p.id ORDER BY ci.currency NULLS LAST, ci.cost_basis NULLS LAST, ci.price_id NULLS LAST) AS rn
- FROM stale_priced p
- LEFT JOIN LATERAL (
-  SELECT
-   CASE WHEN p.direct_currency IS NOT NULL THEN p.direct_currency WHEN p.pc_id IS NOT NULL THEN p.pc_currency END AS currency,
-   CASE WHEN p.direct_currency IS NOT NULL THEN CASE WHEN p.is_sub THEN 'subscription' ELSE 'measured' END WHEN p.pc_id IS NOT NULL THEN CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END END AS cost_basis,
-   CASE WHEN p.direct_currency IS NOT NULL THEN p.direct_amount WHEN p.pc_id IS NOT NULL THEN p.pc_price * p.conn_amount END AS amount,
-   CASE WHEN p.direct_currency IS NULL THEN p.pc_id END AS price_id,
-   CASE WHEN p.direct_currency IS NULL THEN p.pc_obs END AS obs_ms,
-   CASE WHEN p.direct_currency IS NULL AND p.pc_id IS NULL THEN 1::bigint ELSE 0::bigint END AS unpriced
-  WHERE NOT p.by_tokens AND NOT p.free_call
-  UNION ALL
-  SELECT p.pi_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pi_price * p.tokens_input::numeric, p.pi_id, p.pi_obs, CASE WHEN p.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE p.by_tokens AND p.tokens_input > 0
-  UNION ALL
-  SELECT p.po_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.po_price * p.tokens_output::numeric, p.po_id, p.po_obs, CASE WHEN p.po_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE p.by_tokens AND p.tokens_output > 0
-  UNION ALL
-  SELECT p.pcr_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pcr_price * p.tokens_cache_read::numeric, p.pcr_id, p.pcr_obs, CASE WHEN p.pcr_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE p.by_tokens AND p.tokens_cache_read > 0
-  UNION ALL
-  SELECT p.pcw_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pcw_price * p.tokens_cache_write::numeric, p.pcw_id, p.pcw_obs, CASE WHEN p.pcw_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE p.by_tokens AND p.tokens_cache_write > 0
-  UNION ALL
-  SELECT NULL::text, NULL::text, NULL::numeric, NULL::text, NULL::bigint, 1::bigint
-  WHERE p.kind IN ('agent_run', 'child_agent') AND p.connection_cost IS NULL AND coalesce(p.tokens_input, p.tokens_output, p.tokens_cache_read, p.tokens_cache_write) IS NULL
- ) ci ON true
-),
-cached_leaves AS NOT MATERIALIZED (
+-- Spend uses the stored valuations (a row waiting for repricing keeps its last one) and retained durations.
+WITH cached_leaves AS NOT MATERIALIZED (
  SELECT s.*,
   coalesce(t.active_ms, t.wall_ms) AS active_ms,
   (t.active_ms IS NULL AND t.wall_ms IS NOT NULL) AS wall_fallback,
@@ -583,8 +330,7 @@ cached_leaves AS NOT MATERIALIZED (
    AND NOT s.has_conn_cost AND num_nonnulls(s.tokens_input, s.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_reasoning) = 0) AS unmetered_tool
  FROM execution_spend s
  LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
- WHERE NOT s.stale
-   AND (sqlc.narg(execution_ids)::text[] IS NULL OR s.execution_id = ANY(sqlc.narg(execution_ids)::text[]))
+ WHERE (sqlc.narg(execution_ids)::text[] IS NULL OR s.execution_id = ANY(sqlc.narg(execution_ids)::text[]))
    AND (sqlc.arg(group_by)::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
    AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
    AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
@@ -602,8 +348,6 @@ cached_items AS NOT MATERIALIZED (
  SELECT l.*,
   CASE WHEN sqlc.arg(include_outcome)::boolean THEN coalesce(l.review_task_id, e.task_id) END AS task_id,
   CASE WHEN sqlc.arg(include_overview)::boolean THEN coalesce(l.review_task_id, e.task_id, 'session:' || e.session_id) END AS item_key,
-  (sqlc.arg(include_daily)::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')
-    AND l.kind = 'agent_run' AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)')) AS gemini_gap,
   CASE sqlc.arg(group_by)::text
    WHEN 'execution' THEN l.execution_id
    WHEN 'purpose' THEN l.purpose
@@ -617,12 +361,10 @@ cached_items AS NOT MATERIALIZED (
    WHEN 'bot' THEN coalesce(nullif(l.bot_id, ''), 'unknown')
    WHEN 'day' THEN to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
   END AS dim_key,
-  (sqlc.arg(token_only_gemini)::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')) AS token_only,
   l.cost_unpriced AS unpriced
  FROM cached_leaves l
  LEFT JOIN execution e ON (sqlc.arg(group_by)::text IN ('balance', 'balance-now') OR sqlc.arg(include_outcome)::boolean
-  OR sqlc.arg(token_only_gemini)::boolean OR (sqlc.arg(include_daily)::boolean AND l.kind = 'agent_run'
-    AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)'))) AND e.id = l.execution_id
+  OR sqlc.arg(include_overview)::boolean) AND e.id = l.execution_id
 ),
 spend_items AS NOT MATERIALIZED (
  -- Cached single-valuation path
@@ -630,9 +372,9 @@ spend_items AS NOT MATERIALIZED (
   s.dim_key,
   s.purpose,
   coalesce(s.project_id, '') AS proj_key,
-  CASE WHEN NOT s.token_only THEN s.cost_currency END AS cost_currency,
-  CASE WHEN NOT s.token_only THEN s.cost_basis END AS cost_basis,
-  CASE WHEN NOT s.token_only THEN s.cost_price_refs END AS cost_price_refs,
+  s.cost_currency AS cost_currency,
+  s.cost_basis AS cost_basis,
+  s.cost_price_refs AS cost_price_refs,
   1::bigint AS runs,
   s.failed_i::bigint AS failed,
   s.tokens_input::float8 AS tin,
@@ -645,23 +387,20 @@ spend_items AS NOT MATERIALIZED (
   s.tout_sub_i::bigint AS tout_sub,
   s.tout_est_i::bigint AS tout_est,
   s.tout_exp_i::bigint AS tout_exp,
-  CASE WHEN NOT s.token_only THEN s.cost_value::float8 END AS cost_val,
-  CASE WHEN s.token_only THEN 1 ELSE s.unpriced END AS unpriced,
+  s.cost_value::float8 AS cost_val,
+  s.unpriced,
   s.active_ms,
   (s.active_ms IS NOT NULL)::int AS active_have,
   s.wall_fallback::int AS wall_fallback,
   CASE WHEN sqlc.arg(include_daily)::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END AS utc_day,
   (s.kind = 'agent_run')::int AS agent_runs,
   (s.kind = 'tool_run')::int AS tool_calls,
-  CASE WHEN s.gemini_gap THEN 1 ELSE 0 END AS unpriced_gemini_runs,
-  CASE WHEN s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
-    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens,
   s.task_id, s.item_key,
   (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run,
-  coalesce(NOT s.token_only AND s.cost_currency = 'USD' AND s.cost_value IS NOT NULL AND s.unpriced = 0, false)::int AS fully_priced,
-  (s.token_only OR s.cost_currency IS NOT NULL OR s.unpriced > 0)::int AS expects_price,
+  coalesce(s.cost_currency = 'USD' AND s.cost_value IS NOT NULL AND s.unpriced = 0, false)::int AS fully_priced,
+  (s.cost_currency IS NOT NULL OR s.unpriced > 0)::int AS expects_price,
   s.bot_id, s.profile_id, s.model,
-  (s.token_only OR s.unpriced > 0) AS model_gap
+  (s.unpriced > 0) AS model_gap
  FROM cached_items s
  WHERE s.payload IS NULL
 
@@ -682,7 +421,7 @@ spend_items AS NOT MATERIALIZED (
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
   sum(t.wall_ms)::bigint, count(t.wall_ms), 0,
   CASE WHEN sqlc.arg(include_daily)::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
-  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false, 0, 0, NULL::text, NULL::text, NULL::text, false
+  0, count(*)::bigint, NULL::text, NULL::text, false, 0, 0, NULL::text, NULL::text, NULL::text, false
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
@@ -703,9 +442,9 @@ spend_items AS NOT MATERIALIZED (
   s.dim_key,
   s.purpose,
   coalesce(s.project_id, '') AS proj_key,
-  CASE WHEN NOT s.token_only THEN ci.currency END AS cost_currency,
-  CASE WHEN NOT s.token_only THEN ci.cost_basis END AS cost_basis,
-  CASE WHEN NOT s.token_only THEN ci.cost_price_refs END AS cost_price_refs,
+  ci.currency AS cost_currency,
+  ci.cost_basis AS cost_basis,
+  ci.cost_price_refs AS cost_price_refs,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN 1::bigint ELSE 0::bigint END AS runs,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.failed_i::bigint ELSE 0::bigint END AS failed,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.tokens_input::float8 END AS tin,
@@ -718,26 +457,22 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.tout_sub_i::bigint ELSE 0::bigint END AS tout_sub,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.tout_est_i::bigint ELSE 0::bigint END AS tout_est,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.tout_exp_i::bigint ELSE 0::bigint END AS tout_exp,
-  CASE WHEN NOT s.token_only THEN ci.cost_value END AS cost_val,
-  CASE WHEN s.token_only THEN (coalesce(ci.ord, 1) = 1)::int
-    ELSE (CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.unpriced ELSE 0::bigint END + coalesce(ci.unpriced, 0))::bigint END AS unpriced,
+  ci.cost_value AS cost_val,
+  (CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.unpriced ELSE 0::bigint END + coalesce(ci.unpriced, 0))::bigint AS unpriced,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.active_ms END AS active_ms,
   (coalesce(ci.ord, 1) = 1 AND s.active_ms IS NOT NULL)::int AS active_have,
   (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback,
   CASE WHEN sqlc.arg(include_daily)::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END,
   (coalesce(ci.ord, 1) = 1 AND s.kind = 'agent_run')::int,
   (coalesce(ci.ord, 1) = 1 AND s.kind = 'tool_run')::int,
-  CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap THEN 1 ELSE 0 END,
-  CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
-    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END,
   s.task_id, s.item_key,
   (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run,
-  (NOT s.token_only AND coalesce(ci.ord, 1) = 1 AND s.unpriced = 0
+  (coalesce(ci.ord, 1) = 1 AND s.unpriced = 0
    AND s.payload @? '$[*] ? (@.currency == "USD" && @.value != null)'
    AND NOT s.payload @? '$[*] ? ((@.currency != null && @.currency != "USD") || @.unpriced > 0)')::int,
   (coalesce(ci.ord, 1) = 1)::int,
   s.bot_id, s.profile_id, s.model,
-  (s.token_only OR s.unpriced > 0 OR s.payload @? '$[*] ? (@.unpriced > 0)')
+  (s.unpriced > 0 OR s.payload @? '$[*] ? (@.unpriced > 0)')
  FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
@@ -750,47 +485,6 @@ spend_items AS NOT MATERIALIZED (
   FROM jsonb_array_elements(s.payload) WITH ORDINALITY AS x(elem, ord)
  ) ci ON true
  WHERE s.payload IS NOT NULL
-
- UNION ALL
-
- -- Stale live-pricing fallback path (empty except immediately after backdated price_entry or connection edit)
- SELECT
-  sc.dim_key,
-  sc.purpose,
-  sc.proj_key,
-  CASE WHEN NOT (sqlc.arg(token_only_gemini)::boolean AND sc.gemini) THEN sc.currency END AS cost_currency,
-  CASE WHEN NOT (sqlc.arg(token_only_gemini)::boolean AND sc.gemini) THEN sc.cost_basis END AS cost_basis,
-  CASE WHEN NOT (sqlc.arg(token_only_gemini)::boolean AND sc.gemini) AND sc.price_id IS NOT NULL THEN jsonb_build_array(jsonb_build_object('id', sc.price_id, 'observedAt', sc.obs_ms))::text END AS cost_price_refs,
-  CASE WHEN sc.rn = 1 THEN 1::bigint ELSE 0::bigint END AS runs,
-  CASE WHEN sc.rn = 1 AND sc.state = 'failed' THEN 1::bigint ELSE 0::bigint END AS failed,
-  CASE WHEN sc.rn = 1 THEN sc.tokens_input::float8 END AS tin,
-  CASE WHEN sc.rn = 1 AND sc.tokens_input IS NOT NULL THEN 1::bigint ELSE 0::bigint END AS tin_have,
-  CASE WHEN sc.rn = 1 AND sc.tokens_input IS NOT NULL AND sc.tokens_input_basis = 'subscription' THEN 1::bigint ELSE 0::bigint END AS tin_sub,
-  CASE WHEN sc.rn = 1 AND sc.tokens_input IS NOT NULL AND sc.tokens_input_basis = 'estimated' THEN 1::bigint ELSE 0::bigint END AS tin_est,
-  CASE WHEN sc.rn = 1 AND (sc.kind IN ('agent_run', 'child_agent') OR sc.tokens_input IS NOT NULL) THEN 1::bigint ELSE 0::bigint END AS tin_exp,
-  CASE WHEN sc.rn = 1 THEN sc.tokens_output::float8 END AS tout,
-  CASE WHEN sc.rn = 1 AND sc.tokens_output IS NOT NULL THEN 1::bigint ELSE 0::bigint END AS tout_have,
-  CASE WHEN sc.rn = 1 AND sc.tokens_output IS NOT NULL AND sc.tokens_output_basis = 'subscription' THEN 1::bigint ELSE 0::bigint END AS tout_sub,
-  CASE WHEN sc.rn = 1 AND sc.tokens_output IS NOT NULL AND sc.tokens_output_basis = 'estimated' THEN 1::bigint ELSE 0::bigint END AS tout_est,
-  CASE WHEN sc.rn = 1 AND (sc.kind IN ('agent_run', 'child_agent') OR sc.tokens_output IS NOT NULL) THEN 1::bigint ELSE 0::bigint END AS tout_exp,
-  CASE WHEN NOT (sqlc.arg(token_only_gemini)::boolean AND sc.gemini) THEN sc.amount::float8 END AS cost_val,
-  CASE WHEN sqlc.arg(token_only_gemini)::boolean AND sc.gemini THEN (sc.rn = 1)::int ELSE coalesce(sc.unpriced, 0)::bigint END AS unpriced,
-  CASE WHEN sc.rn = 1 THEN sc.active_ms END AS active_ms,
-  (sc.rn = 1 AND sc.active_ms IS NOT NULL)::int AS active_have,
-  (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback,
-  CASE WHEN sqlc.arg(include_daily)::boolean THEN (sc.leaf_at AT TIME ZONE 'UTC')::date END,
-  (sc.rn = 1 AND sc.kind = 'agent_run')::int,
-  (sc.rn = 1 AND sc.kind = 'tool_run')::int,
-  CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap THEN 1 ELSE 0 END,
-  CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap
-    AND num_nonnulls(sc.tokens_input, sc.tokens_output) > 0
-    THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END,
-  sc.task_id, sc.item_key,
-  (sc.kind = 'agent_run' AND sc.state IN ('failed', 'cancelled')),
-  coalesce(sc.rn = 1 AND sc.fully_priced AND NOT (sqlc.arg(token_only_gemini)::boolean AND sc.gemini), false)::int,
-  coalesce(sc.rn = 1 AND (sc.expects_price OR (sqlc.arg(token_only_gemini)::boolean AND sc.gemini)), false)::int,
-  sc.bot_id, sc.profile_id, sc.model, (sc.pricing_gap OR (sqlc.arg(token_only_gemini)::boolean AND sc.gemini))
- FROM stale_cost_items sc
 ),
 overview_items AS MATERIALIZED (
  SELECT * FROM spend_items WHERE sqlc.arg(include_overview)::boolean OR sqlc.arg(include_outcome)::boolean
@@ -871,9 +565,6 @@ SELECT
  coalesce(to_char(utc_day, 'YYYY-MM-DD'), '')::text AS day_key,
  sum(agent_runs)::bigint AS agent_runs,
  sum(tool_calls)::bigint AS tool_calls,
- count(unpriced_gemini_tokens)::bigint AS unpriced_gemini_token_samples,
- coalesce(sum(unpriced_gemini_tokens), 0)::bigint AS unpriced_gemini_tokens,
- sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs,
  CASE WHEN (sqlc.arg(include_overview)::boolean OR sqlc.arg(include_outcome)::boolean) AND row_number() OVER () = 1 THEN
   jsonb_build_object('items', (SELECT coalesce(jsonb_agg(jsonb_build_object(
    'id', i.id, 'kind', i.kind, 'code', i.code, 'label', i.label, 'runs', i.runs, 'usd', i.usd,

@@ -2653,13 +2653,12 @@ func (v *PriceEntry) Validate() error {
 }
 
 type PriceRefreshChange struct {
-	Currency           string      `json:"currency"`
-	EffectiveFrom      *int64      `json:"effectiveFrom,omitempty"`
-	EffectiveSourceUrl *string     `json:"effectiveSourceUrl,omitempty"`
-	Previous           *PriceEntry `json:"previous,omitempty"`
-	Price              float64     `json:"price"`
-	Subject            string      `json:"subject"`
-	Unit               string      `json:"unit"`
+	Currency      string      `json:"currency"`
+	EffectiveFrom *int64      `json:"effectiveFrom,omitempty"`
+	Previous      *PriceEntry `json:"previous,omitempty"`
+	Price         float64     `json:"price"`
+	Subject       string      `json:"subject"`
+	Unit          string      `json:"unit"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

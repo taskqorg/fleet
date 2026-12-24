@@ -23,4 +23,4 @@ Monetary figures keep their currency and basis. Show a dash with an accessible r
 
 Target for T-FLT-843, absorbed into T-FLT-928. The [selected scene](../../../packages/ui/book/scenes/pages/spend/quota-headline/) shows the quota headline. The headline shows current quota used for each verified subscription account from Balance, with its reset and quota line when known, alongside delivered tasks for the selected UTC period. The quota snapshot stays current as the period changes. Show list-price spend and the change from the previous comparable period below the headline.
 
-Coverage shows unpriced runs and tokens by model, and the shares of known spend with unknown bot and category attribution. Gemini and Antigravity usage appears as tokens and quota. Keep existing price entries.
+Coverage shows unpriced runs and tokens by model, and the shares of known spend with unknown bot and category attribution. A figure that leaves usage out reads "at least". Gemini and Antigravity usage has a list-price amount like every other model (owner decision, 2026-12-24).

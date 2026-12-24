@@ -436,6 +436,7 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
   coalesce(t.tokens_cache_read_basis, 'unavailable') AS tokens_cache_read_basis,
   t.tokens_cache_write,
   coalesce(t.tokens_cache_write_basis, 'unavailable') AS tokens_cache_write_basis,
+  t.tokens_long,
   ` + wall + ` AS wall_ms,
   ` + wallBasis + ` AS wall_ms_basis,
   ` + active + ` AS active_ms,
@@ -489,110 +490,14 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
  LEFT JOIN conn_meta cm_acc ON e.account_id IS NOT NULL AND cm_acc.id = e.account_id`
 }
 
-// analyticsLeafCostCTEs assumes a `leaves` CTE is in scope and resolves every leaf's prices via LATERAL
-// lookups on `price_entry_subject` BEFORE any outer GROUP BY (`CA-04`).
+// analyticsLeafCostCTEs assumes a `leaves` CTE is in scope and prices every leaf (fleet_spend_items) BEFORE any outer
+// GROUP BY (`CA-04`).
 const analyticsLeafCostCTEs = `
-leaf_priced AS (
- SELECT
-  l.*,
-  pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
-  po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
-  pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
-  pcw.id AS pcw_id, pcw.price AS pcw_price, pcw.currency AS pcw_currency, pcw.obs_ms AS pcw_obs,
-  pc.id AS pc_id, pc.price AS pc_price, pc.currency AS pc_currency, pc.obs_ms AS pc_obs
- FROM leaves l
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_input > 0
-    AND p.subject = l.model AND p.unit = 'input_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pi ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_output > 0
-    AND p.subject = l.model AND p.unit = 'output_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) po ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_read > 0
-    AND p.subject = l.model AND p.unit = 'cache_read_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pcr ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_write > 0
-    AND p.subject = l.model AND p.unit = 'cache_write_tokens' AND l.leaf_at IS NOT NULL AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pcw ON true
- LEFT JOIN LATERAL (
-  SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms
-  FROM price_entry p
-  WHERE NOT l.by_tokens AND l.direct_currency IS NULL
-    AND l.conn_unit IS NOT NULL AND l.conn_amount IS NOT NULL AND l.leaf_at IS NOT NULL
-    AND p.subject = l.conn_subject AND p.unit = l.conn_unit AND p.effective_from <= l.leaf_at
-  ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1
- ) pc ON true
-),
 leaf_cost_items AS (
- SELECT lp.*, ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced
- FROM leaf_priced lp
- CROSS JOIN LATERAL (
-  SELECT
-   CASE
-    WHEN lp.direct_currency IS NOT NULL THEN lp.direct_currency
-    WHEN NOT lp.by_tokens AND lp.pc_id IS NOT NULL THEN lp.pc_currency
-   END AS currency,
-   CASE
-    WHEN lp.direct_currency IS NOT NULL THEN CASE WHEN lp.is_sub THEN 'subscription' ELSE 'measured' END
-    WHEN NOT lp.by_tokens AND lp.pc_id IS NOT NULL THEN CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END
-   END AS cost_basis,
-   CASE
-    WHEN lp.direct_currency IS NOT NULL THEN lp.direct_amount
-    WHEN NOT lp.by_tokens AND lp.pc_id IS NOT NULL THEN lp.pc_price * lp.conn_amount
-   END AS amount,
-   CASE
-    WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL THEN lp.pc_id
-   END AS price_id,
-   CASE
-    WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL THEN lp.pc_obs
-   END AS obs_ms,
-   CASE
-    WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL AND lp.pc_id IS NULL THEN 1::bigint
-    ELSE 0::bigint
-   END AS unpriced
-  WHERE NOT lp.by_tokens AND NOT lp.free_call
-
-  UNION ALL
-
-  SELECT lp.pi_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.pi_price * lp.tokens_input::numeric, lp.pi_id, lp.pi_obs, CASE WHEN lp.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_input > 0
-
-  UNION ALL
-
-  SELECT lp.po_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.po_price * lp.tokens_output::numeric, lp.po_id, lp.po_obs, CASE WHEN lp.po_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_output > 0
-
-  UNION ALL
-
-  SELECT lp.pcr_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.pcr_price * lp.tokens_cache_read::numeric, lp.pcr_id, lp.pcr_obs, CASE WHEN lp.pcr_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_cache_read > 0
-
-  UNION ALL
-
-  SELECT lp.pcw_currency, CASE WHEN lp.is_sub THEN 'subscription' ELSE 'estimated' END, lp.pcw_price * lp.tokens_cache_write::numeric, lp.pcw_id, lp.pcw_obs, CASE WHEN lp.pcw_id IS NULL THEN 1::bigint ELSE 0::bigint END
-  WHERE lp.by_tokens AND lp.tokens_cache_write > 0
-
-  UNION ALL
-
-  SELECT NULL::text, NULL::text, NULL::numeric, NULL::text, NULL::bigint, 1::bigint
-  WHERE lp.kind IN ('agent_run', 'child_agent') AND lp.connection_cost IS NULL
-    AND coalesce(lp.tokens_input, lp.tokens_output, lp.tokens_cache_read, lp.tokens_cache_write) IS NULL
- ) ci
+ SELECT l.*, ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced
+ FROM leaves l
+ CROSS JOIN LATERAL fleet_spend_items(l.kind, l.by_tokens, l.free_call, l.is_sub, l.direct_currency, l.direct_amount, l.conn_subject, l.conn_unit, l.conn_amount,
+  l.connection_cost IS NOT NULL, l.model, l.leaf_at, l.tokens_input, l.tokens_output, l.tokens_cache_read, l.tokens_cache_write, l.tokens_long) ci
 )`
 
 func appendStringFilter(conds *[]string, params *[]any, expr string, vals []string) {

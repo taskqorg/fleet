@@ -225,17 +225,21 @@ AS $function$
 DECLARE
  prev_scope text := current_setting('fleet.project_ids', true);
  prev_del text := current_setting('fleet.deleted', true);
+ since timestamptz;
 BEGIN
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  BEGIN
-  UPDATE execution_spend
-  SET stale = true
-  WHERE NOT stale
-    AND started_at >= NEW.effective_from
-    AND (
-     ((CASE WHEN kind = 'tool_run' THEN nullif(model, '') IS NOT NULL ELSE NOT has_conn_cost END) AND NOT has_direct_cost AND model = NEW.subject)
-     OR (NOT (CASE WHEN kind = 'tool_run' THEN nullif(model, '') IS NOT NULL ELSE NOT has_conn_cost END) AND NOT has_direct_cost AND conn_subject = NEW.subject AND conn_unit = NEW.unit)
-    );
+  -- The first price of a subject and unit also covers what ran before it (fleet_price); a later one starts on its day.
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM price_entry p WHERE p.subject = NEW.subject AND p.unit = NEW.unit AND p.id <> NEW.id
+    AND p.effective_from < NEW.effective_from) THEN NEW.effective_from ELSE '-infinity' END INTO since;
+  IF NEW.unit LIKE '%\_tokens' THEN
+   -- A dated model ID uses the price of its undated name; the bounds only let the index find those IDs
+   UPDATE execution_spend SET stale = true
+   WHERE NOT stale AND (model = NEW.subject OR model > NEW.subject || '-2' AND model < NEW.subject || '-3' AND fleet_model_undated(model) = NEW.subject)
+    AND started_at >= since AND NOT has_direct_cost AND (kind = 'tool_run' OR NOT has_conn_cost);
+  END IF;
+  UPDATE execution_spend SET stale = true
+  WHERE NOT stale AND has_conn_cost AND conn_subject = NEW.subject AND conn_unit = NEW.unit AND started_at >= since AND NOT has_direct_cost;
  EXCEPTION WHEN OTHERS THEN
   PERFORM set_config('fleet.project_ids', coalesce(prev_scope, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
   RAISE;
@@ -755,6 +759,45 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_long_context(p_model text)
+ RETURNS bigint
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ -- Above how many prompt tokens, cached ones included, one request pays the provider's long-context rates
+ SELECT CASE WHEN p_model LIKE 'gpt-%' THEN 272000 WHEN p_model LIKE 'gemini-%' THEN 200000 WHEN p_model LIKE 'claude-haiku-5-5%' THEN 100000 END::bigint
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_long_sum(parts jsonb[])
+ RETURNS jsonb
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ -- The sum of fleet_long_tokens values; NULL when one of them is
+ SELECT CASE WHEN array_position(parts, NULL) IS NULL THEN (SELECT coalesce(jsonb_object_agg(s.key, s.n), '{}'::jsonb)
+  FROM (SELECT v.key, sum(v.value::bigint) AS n FROM unnest(parts) x(part), jsonb_each_text(x.part) v GROUP BY v.key) s) END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_long_tokens(p_model text, p_request boolean, tin bigint, tout bigint, cache_read bigint, cache_write bigint)
+ RETURNS jsonb
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ -- The tokens of long requests in one usage reading: {} when none was long, NULL when a sum of several requests does not tell
+ SELECT CASE WHEN coalesce(tin, 0) + coalesce(cache_read, 0) + coalesce(cache_write, 0) <= fleet_long_context(p_model) THEN '{}'::jsonb
+  WHEN p_request AND fleet_long_context(p_model) IS NOT NULL THEN jsonb_build_object('input_tokens', coalesce(tin, 0), 'output_tokens', coalesce(tout, 0),
+   'cache_read_tokens', coalesce(cache_read, 0), 'cache_write_tokens', coalesce(cache_write, 0)) END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_model_undated(p_model text)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ -- gpt-5.4-nano for gpt-5.4-nano-2026-03-17
+ SELECT regexp_replace(p_model, '-20[0-9]{2}-?[0-9]{2}-?[0-9]{2}$', '')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_native_launch_work(event_type text, payload jsonb)
  RETURNS boolean
  LANGUAGE sql
@@ -829,6 +872,20 @@ BEGIN
  END LOOP;
  RETURN body;
 END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_price(p_subject text, p_unit text, p_at timestamp with time zone)
+ RETURNS SETOF price_entry
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- The one price lookup: the latest price in force at p_at. Before the first price, that first one, unless it was only
+ -- announced for later when it was read. A dated model ID without a price of its own has the price of its undated name.
+ SELECT p.* FROM price_entry p
+ WHERE p.subject IN (p_subject, fleet_model_undated(p_subject)) AND p.unit = p_unit
+  AND p_at IS NOT NULL AND p.effective_from <= greatest(p_at, p.observed_at)
+ ORDER BY p.subject = p_subject DESC, p.effective_from <= p_at DESC, CASE WHEN p.effective_from <= p_at THEN p.effective_from END DESC,
+  p.effective_from, p.seq DESC LIMIT 1
 $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_project_app_id_taken(app text)
@@ -995,6 +1052,7 @@ BEGIN
     CASE WHEN e.kind IN ('agent_run', 'child_agent') OR t.tokens_output IS NOT NULL THEN 1::smallint ELSE 0::smallint END AS tout_exp_i,
     t.tokens_cache_read,
     t.tokens_cache_write,
+    t.tokens_long,
     e.tombstoned_at
    FROM execution e
    LEFT JOIN execution_totals t ON t.execution_id = e.id
@@ -1003,49 +1061,11 @@ BEGIN
      AND e.kind NOT IN ('pipeline_run', 'pipeline_step')
      AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   ),
-  priced AS (
-   SELECT
-    l.*,
-    pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
-    po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
-    pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
-    pcw.id AS pcw_id, pcw.price AS pcw_price, pcw.currency AS pcw_currency, pcw.obs_ms AS pcw_obs,
-    pc.id AS pc_id, pc.price AS pc_price, pc.currency AS pc_currency, pc.obs_ms AS pc_obs
-   FROM leaves l
-   LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_input > 0 AND p.subject = l.model AND p.unit = 'input_tokens' AND p.effective_from <= l.started_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pi ON true
-   LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_output > 0 AND p.subject = l.model AND p.unit = 'output_tokens' AND p.effective_from <= l.started_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) po ON true
-   LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_read > 0 AND p.subject = l.model AND p.unit = 'cache_read_tokens' AND p.effective_from <= l.started_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pcr ON true
-   LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE l.by_tokens AND l.model IS NOT NULL AND l.tokens_cache_write > 0 AND p.subject = l.model AND p.unit = 'cache_write_tokens' AND p.effective_from <= l.started_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pcw ON true
-   LEFT JOIN LATERAL (SELECT p.id, p.price, p.currency, (extract(epoch FROM p.observed_at) * 1000)::bigint AS obs_ms FROM price_entry p WHERE NOT l.by_tokens AND l.direct_currency IS NULL AND l.conn_unit IS NOT NULL AND l.conn_amount IS NOT NULL AND p.subject = l.conn_subject AND p.unit = l.conn_unit AND p.effective_from <= l.started_at ORDER BY p.effective_from DESC, p.seq DESC LIMIT 1) pc ON true
-  ),
   cost_items AS (
-   SELECT p.execution_id, ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced
-   FROM priced p
-   CROSS JOIN LATERAL (
-    SELECT
-     CASE WHEN p.direct_currency IS NOT NULL THEN p.direct_currency WHEN p.pc_id IS NOT NULL THEN p.pc_currency END AS currency,
-     CASE WHEN p.direct_currency IS NOT NULL THEN CASE WHEN p.is_sub THEN 'subscription' ELSE 'measured' END WHEN p.pc_id IS NOT NULL THEN CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END END AS cost_basis,
-     CASE WHEN p.direct_currency IS NOT NULL THEN p.direct_amount WHEN p.pc_id IS NOT NULL THEN p.pc_price * p.conn_amount END AS amount,
-     CASE WHEN p.direct_currency IS NULL THEN p.pc_id END AS price_id,
-     CASE WHEN p.direct_currency IS NULL THEN p.pc_obs END AS obs_ms,
-     CASE WHEN p.direct_currency IS NULL AND p.pc_id IS NULL THEN 1::bigint ELSE 0::bigint END AS unpriced
-    WHERE NOT p.by_tokens AND NOT p.free_call
-    UNION ALL
-    SELECT p.pi_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pi_price * p.tokens_input::numeric, p.pi_id, p.pi_obs, CASE WHEN p.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
-    WHERE p.by_tokens AND p.tokens_input > 0
-    UNION ALL
-    SELECT p.po_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.po_price * p.tokens_output::numeric, p.po_id, p.po_obs, CASE WHEN p.po_id IS NULL THEN 1::bigint ELSE 0::bigint END
-    WHERE p.by_tokens AND p.tokens_output > 0
-    UNION ALL
-    SELECT p.pcr_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pcr_price * p.tokens_cache_read::numeric, p.pcr_id, p.pcr_obs, CASE WHEN p.pcr_id IS NULL THEN 1::bigint ELSE 0::bigint END
-    WHERE p.by_tokens AND p.tokens_cache_read > 0
-    UNION ALL
-    SELECT p.pcw_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pcw_price * p.tokens_cache_write::numeric, p.pcw_id, p.pcw_obs, CASE WHEN p.pcw_id IS NULL THEN 1::bigint ELSE 0::bigint END
-    WHERE p.by_tokens AND p.tokens_cache_write > 0
-    UNION ALL
-    SELECT NULL::text, NULL::text, NULL::numeric, NULL::text, NULL::bigint, 1::bigint
-    WHERE p.kind IN ('agent_run', 'child_agent') AND NOT p.has_conn_cost AND coalesce(p.tokens_input, p.tokens_output, p.tokens_cache_read, p.tokens_cache_write) IS NULL
-   ) ci
+   SELECT l.execution_id, ci.*
+   FROM leaves l
+   CROSS JOIN LATERAL fleet_spend_items(l.kind::text, l.by_tokens, l.free_call, l.is_sub, l.direct_currency, l.direct_amount, l.conn_subject, l.conn_unit, l.conn_amount,
+    l.has_conn_cost, l.model, l.started_at, l.tokens_input, l.tokens_output, l.tokens_cache_read, l.tokens_cache_write, l.tokens_long) ci
   ),
   cost_grouped AS (
    SELECT
@@ -1076,13 +1096,13 @@ BEGIN
    execution_id, project_id, bot_id, review_task_id, started_at, kind, state, system_actor, purpose, profile_id, model, host_id,
    account_id, connection, conn_subject, conn_unit, conn_amount, has_conn_cost, has_direct_cost, is_sub,
    failed_i, tokens_input, tin_sub_i, tin_est_i, tin_exp_i, tokens_output, tout_sub_i, tout_est_i, tout_exp_i,
-   stale, cost_currency, cost_basis, cost_value, cost_unpriced, cost_price_refs, payload, tombstoned_at
+   stale, priced_at, cost_currency, cost_basis, cost_value, cost_unpriced, cost_price_refs, payload, tombstoned_at
   )
   SELECT
    l.execution_id, l.project_id, l.bot_id, l.review_task_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id,
    l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, (l.direct_currency IS NOT NULL), l.is_sub,
    l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i,
-   false, cr.cost_currency, cr.cost_basis, cr.cost_value, coalesce(cr.cost_unpriced, 0), cr.cost_price_refs, cr.payload, l.tombstoned_at
+   false, now(), cr.cost_currency, cr.cost_basis, cr.cost_value, coalesce(cr.cost_unpriced, 0), cr.cost_price_refs, cr.payload, l.tombstoned_at
   FROM leaves l
   LEFT JOIN cost_rolled cr ON cr.execution_id = l.execution_id
   ON CONFLICT (execution_id) DO UPDATE SET
@@ -1115,6 +1135,7 @@ BEGIN
    tout_est_i = excluded.tout_est_i,
    tout_exp_i = excluded.tout_exp_i,
    stale = false,
+   priced_at = excluded.priced_at,
    cost_currency = excluded.cost_currency,
    cost_basis = excluded.cost_basis,
    cost_value = excluded.cost_value,
@@ -1129,6 +1150,7 @@ BEGIN
  PERFORM set_config('fleet.project_ids', coalesce(prev_scope, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
 END $function$;
 REVOKE ALL ON FUNCTION fleet_refresh_execution_spend_ids(eids text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fleet_refresh_execution_spend_ids(eids text[]) TO fleet_app;
 
 CREATE OR REPLACE FUNCTION public.fleet_resource_summary_change()
  RETURNS trigger
@@ -1533,6 +1555,46 @@ CREATE OR REPLACE FUNCTION public.fleet_show_deleted()
  LANGUAGE sql
  STABLE
 AS $function$ SELECT coalesce(current_setting('fleet.deleted', true), '') = 'on' $function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_spend_items(p_kind text, by_tokens boolean, free_call boolean, is_sub boolean, direct_currency text, direct_amount numeric, conn_subject text, conn_unit text, conn_amount numeric, has_conn_cost boolean, p_model text, p_at timestamp with time zone, tin bigint, tout bigint, cache_read bigint, cache_write bigint, tokens_long jsonb)
+ RETURNS TABLE(subject text, unit text, rate numeric, currency text, cost_basis text, amount numeric, price_id text, obs_ms bigint, unpriced bigint)
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- What one run or call cost: the one place that turns usage into money (docs/designs/fleet-analytics.md, Price table).
+ -- unpriced marks a part without a known price, so the sum is a lower bound.
+ WITH used AS (
+  SELECT v.unit, v.tokens, CASE WHEN p_kind = 'tool_run' THEN CASE WHEN x.request = '{}' OR v.unit = 'cache_write_tokens' AND p_model LIKE 'claude-%' THEN 0 ELSE v.tokens END
+    WHEN tokens_long IS NOT NULL THEN coalesce((tokens_long->>v.unit)::bigint, 0) WHEN x.request = '{}' OR fleet_long_context(p_model) IS NULL THEN 0 END AS long
+  FROM (VALUES ('input_tokens', tin), ('output_tokens', tout), ('cache_read_tokens', cache_read), ('cache_write_tokens', cache_write)) v(unit, tokens)
+  CROSS JOIN (SELECT coalesce(fleet_long_tokens(p_model, true, tin, tout, cache_read, cache_write), '{}') AS request) x
+  WHERE by_tokens AND v.tokens > 0
+ ), parts AS (
+  -- An API call's cache write is kept for 5 minutes, unless the call asked for more; the harness's is kept for an hour
+  SELECT p_model AS subject, CASE WHEN p_kind = 'tool_run' AND u.unit = 'cache_write_tokens' THEN '5m_' ELSE '' END || u.unit AS unit, u.unit AS other, u.tokens - coalesce(u.long, 0) AS n FROM used u
+  UNION ALL SELECT p_model, 'long_' || u.unit, u.unit, u.long FROM used u
+  UNION ALL SELECT conn_subject, conn_unit, NULL, conn_amount WHERE NOT by_tokens AND NOT free_call AND direct_currency IS NULL
+ )
+ SELECT coalesce(p.subject, x.subject), coalesce(p.unit, x.unit), p.price, p.currency, CASE WHEN p.id IS NOT NULL THEN CASE WHEN is_sub THEN 'subscription' ELSE 'estimated' END END,
+  p.price * x.n, p.id, (extract(epoch FROM p.observed_at) * 1000)::bigint, (p.id IS NULL)::int::bigint
+ FROM parts x LEFT JOIN LATERAL (
+  SELECT f.* FROM (SELECT 1 AS choice, a.* FROM fleet_price(x.subject, x.unit, p_at) a UNION ALL SELECT 2, b.* FROM fleet_price(x.subject, x.other, p_at) b) f
+  WHERE x.n IS NOT NULL ORDER BY f.choice LIMIT 1
+ ) p ON true
+ WHERE x.n > 0 OR NOT by_tokens
+ UNION ALL
+ SELECT conn_subject, direct_currency, NULL, direct_currency, CASE WHEN is_sub THEN 'subscription' ELSE 'measured' END, direct_amount, NULL, NULL, 0
+ WHERE NOT by_tokens AND direct_currency IS NOT NULL
+ UNION ALL
+ -- Not recorded: whether requests were long, which kind the tokens were, or how long the cache was kept, where that has a rate of its own
+ SELECT p_model, 'at least', NULL, NULL, NULL, NULL, NULL, NULL, 1
+ WHERE EXISTS (SELECT 1 FROM used u JOIN price_entry p ON p.subject IN (p_model, fleet_model_undated(p_model))
+   AND p.effective_from <= greatest(p_at, p.observed_at)
+  WHERE p.unit ~ ('^(text|image|audio|video|12h)_(long_)?' || u.unit || '$') OR p_kind = 'tool_run' AND p.unit = '5m_' || u.unit OR u.long IS NULL AND p.unit = 'long_' || u.unit)
+ UNION ALL
+ SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
+ WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL
+$function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_task_derived(p_task text)
  RETURNS void
@@ -2004,6 +2066,9 @@ AS $function$
    AND NOT (coalesce(type, '')='usage.observation' AND archive_sha256 IS NOT NULL
     AND coalesce(payload#>>'{data,fleetNormalized,lifecycle}', '')='usage.observation')
  ),
+ model AS (
+  SELECT coalesce(t.model, e.model) AS model FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.id=eid
+ ),
  evs AS (
   SELECT data->'data'->'fleetNormalized'->>'lifecycle' AS lc, data->'data'->'fleetNormalized'->'nativeUsage' AS u, seq
   FROM doc_evs WHERE jsonb_typeof(data->'data'->'fleetNormalized'->'nativeUsage')='object'
@@ -2032,14 +2097,17 @@ AS $function$
   ) m WHERE jsonb_typeof(mu)='object' ORDER BY mid, seq DESC
  ),
  rows AS (
-  SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
-  FROM (SELECT u FROM calls UNION ALL SELECT u FROM rep UNION ALL SELECT u FROM inc_native UNION ALL SELECT u FROM inc_assistant) x
-  CROSS JOIN LATERAL fleet_usage_counts(x.u)
-  UNION ALL SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM hourly
+  SELECT c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens,
+   fleet_long_tokens(m.model, x.request, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens) AS long
+  FROM (SELECT u, true AS request FROM calls UNION ALL SELECT u, false FROM rep UNION ALL SELECT u, false FROM inc_native UNION ALL SELECT u, true FROM inc_assistant) x
+  CROSS JOIN LATERAL fleet_usage_counts(x.u) c CROSS JOIN model m
+  UNION ALL SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+   coalesce(long_tokens, fleet_long_tokens(m.model, false, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)) FROM hourly CROSS JOIN model m
  ),
  n AS (
   SELECT sum(input_tokens) AS input, sum(output_tokens) AS output,
-   sum(cache_read_tokens) AS cache_read, sum(cache_write_tokens) AS cache_write
+   sum(cache_read_tokens) AS cache_read, sum(cache_write_tokens) AS cache_write,
+   fleet_long_sum(array_agg(long)) AS long
   FROM rows
  )
  UPDATE execution_totals SET
@@ -2050,7 +2118,8 @@ AS $function$
   tokens_cache_read=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN n.cache_read ELSE execution_totals.tokens_cache_read END,
   tokens_cache_read_basis=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN CASE WHEN n.cache_read IS NULL THEN 'unavailable' ELSE 'measured' END ELSE execution_totals.tokens_cache_read_basis END,
   tokens_cache_write=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN n.cache_write ELSE execution_totals.tokens_cache_write END,
-  tokens_cache_write_basis=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN CASE WHEN n.cache_write IS NULL THEN 'unavailable' ELSE 'measured' END ELSE execution_totals.tokens_cache_write_basis END
+  tokens_cache_write_basis=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN CASE WHEN n.cache_write IS NULL THEN 'unavailable' ELSE 'measured' END ELSE execution_totals.tokens_cache_write_basis END,
+  tokens_long=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN n.long ELSE execution_totals.tokens_long END
  FROM n WHERE execution_id=eid
 $function$;
 

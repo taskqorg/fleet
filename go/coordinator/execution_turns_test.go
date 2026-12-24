@@ -3792,29 +3792,21 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	t.Run("daily prices", func(t *testing.T) {
-		page := func(input string, models ...string) string {
-			head := "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |"
-			rows := []string{"Prices per 1M tokens.", "### Standard pricing data", head, strings.Repeat("| --- ", 11) + "|"}
-			for _, m := range models {
-				rows = append(rows, "| "+m+" | "+input+" | $77 | $7.7 "+strings.Repeat("| - ", 7)+"|")
+		// The price tables of the providers' pages, read on 24 December 2026 (testdata/prices).
+		pages := map[string]string{}
+		for _, name := range []string{"openai", "anthropic", "gemini"} {
+			raw, err := os.ReadFile("testdata/prices/" + name + ".md")
+			if err != nil {
+				t.Fatal(err)
 			}
-			return strings.Join(rows, "\n")
+			pages[name] = string(raw)
 		}
-		table := func(tier, input, output, cache string) string {
-			rows := tier + "\n\n<table>\n"
-			for _, r := range [][2]string{{"Feature", "Paid Tier, per 1M tokens in USD"}, {"Input price", input}, {"Output price (including thinking tokens)", output}, {"Context caching price", cache}} {
-				rows += "<tr>\n<th>\n\n" + r[0] + "\n\n</th>\n<th>\n\nFree Tier\n\n</th>\n<td>\n\n" + r[1] + "\n\n</td>\n</tr>\n"
-			}
-			return rows + "</table>\n\n"
+		page := func(input string) string {
+			return strings.Replace(pages["openai"], "| gpt-6.1-sol | $2.00 |", "| gpt-6.1-sol | "+input+" |", 1)
 		}
-		// Six rates: gemini-new's three, one of them with a second from a date, and two of gemini-mixed, whose input is not uniform. None of gemini-twice.
-		gemini := "# Prices\n\n## New {#new}\n\n*[`gemini-new`](/docs/models/gemini-new)*\n\n" +
-			table("Standard", "$70 through December 31, 2098.   \n$90 starting January 1, 2099.", "$77", "$7   \n$1.00 / 1,000,000 tokens per hour (storage price)") + table("Batch", "$1", "$1", "$1") +
-			strings.Repeat("## Twice\n\n*[`gemini-twice`](/docs/models/gemini-twice)*\n\n"+table("Standard", "$1", "$1", "$1"), 2) +
-			"## Mixed\n\n*[`gemini-mixed`](/docs/models/gemini-mixed)*\n\n" + table("Standard", "$1 (text)   \n$2 (audio)", "$77", "$7   \nImplicit caching only (explicit caching is not supported).")
-		all := []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"}
-		// Fleet does not know that -low is only the effort: gemini-new-low has no price.
-		for _, model := range append([]string{"gemini-new-low"}, all...) {
+		gone := strings.Replace(pages["openai"], "| gpt-6-luna |", "| x-luna |", 1)
+		// Fleet does not know that -low is only the effort: gemini-4-neon-low has no price. A dated ID has that of its undated name.
+		for _, model := range []string{"gemini-4-neon-low", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.4-nano-2026-03-17", "claude-haiku-4-5-20251001"} {
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,model,started_at) VALUES($1,'agent_run','succeeded',$2,now())", newID(), model)
 		}
 		since := fmt.Sprint(now.Add(2 * time.Minute).UnixMilli()) // when the third run first saw the change
@@ -3824,14 +3816,14 @@ func TestSQLRules(t *testing.T) {
 			says       []string // in the OpenAI Problem; nil: there is none
 			not        string
 		}{
-			{"new prices", page("$70", all...), 9 + 6, nil, ""},
-			{"rounding noise", page("$70.0000000000001", all...), 0, nil, ""},
-			{"a change, and the row of a priced model is gone", page("$71", all[:2]...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since, "price_add"}, "gpt-6-luna"},
-			{"the row is back", page("$71", all...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, "exact"},
-			{"snoozed, the same list", page("$71", all...), 0, []string{"saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, ""},
-			{"zero", page("$0", all...), 0, []string{"saved 0.00007 USD, page 0 USD"}, "0.000071"},
-			{"the saved price", page("$70", all...), 0, nil, ""},
-			{"another format", strings.ReplaceAll(page("$70", all...), "$", "USD "), 0, []string{"No rate could be read"}, ""},
+			{"new prices", page("$2.00"), 181 + 74 + 49, nil, ""},
+			{"rounding noise", page("$2.0000000000001"), 0, nil, ""},
+			{"a change, and the row of a priced model is gone", strings.Replace(gone, "| gpt-6.1-sol | $2.00 |", "| gpt-6.1-sol | $2.10 |", 1), 0, []string{"gpt-6.1-sol input_tokens: saved 0.000002 USD, page 0.0000021 USD, effectiveFrom " + since, "price_add"}, "gpt-6-luna"},
+			{"the row is back", page("$2.10"), 0, []string{"gpt-6.1-sol input_tokens: saved 0.000002 USD, page 0.0000021 USD, effectiveFrom " + since}, "exact"},
+			{"snoozed, the same list", page("$2.10"), 0, []string{"saved 0.000002 USD, page 0.0000021 USD, effectiveFrom " + since}, ""},
+			{"zero", page("$0"), 0, []string{"saved 0.000002 USD, page 0 USD"}, "0.0000021"},
+			{"the saved price", page("$2.00"), 0, nil, ""},
+			{"another format", strings.ReplaceAll(pages["openai"], "$", "USD "), 0, []string{"No rate could be read"}, ""},
 		} {
 			count := func() (entries int64, quiet bool, problems map[string]string) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM price_entry WHERE created_by='fleet'),
@@ -3849,7 +3841,9 @@ func TestSQLRules(t *testing.T) {
 				if strings.Contains(url, "openai") {
 					return c.page, nil
 				} else if strings.Contains(url, "aistudio") {
-					return gemini, nil
+					return pages["gemini"], nil
+				} else if i == 0 {
+					return pages["anthropic"], nil
 				}
 				return "", fmt.Errorf("invented")
 			}, func() time.Time { return now.Add(time.Duration(i) * time.Minute) }); err != nil {
@@ -3862,13 +3856,122 @@ func TestSQLRules(t *testing.T) {
 			if after-before != c.saved {
 				t.Errorf("%s: %d entries, want %d", c.name, after-before, c.saved)
 			}
-			if !strings.Contains(problems["problem:prices:google-gemini"], "without an input and output price: gemini-new-low.") || !strings.Contains(problems["problem:prices:anthropic"], "invented") {
-				t.Errorf("%s: an unreadable page and a model without a price: %v", c.name, problems)
+			if i > 0 && !strings.Contains(problems["problem:prices:anthropic"], "invented") {
+				t.Errorf("%s: an unreadable page: %v", c.name, problems)
 			}
 			text, open := problems["problem:prices:openai"]
 			if open != (c.says != nil) || c.not != "" && strings.Contains(text, c.not) || slices.ContainsFunc(c.says, func(s string) bool { return !strings.Contains(text, s) }) {
 				t.Errorf("%s: the OpenAI Problem says %q, want %q", c.name, text, c.says)
 			}
+		}
+		// Dollars per million tokens. Usage does not record the kind of a token: the lowest rate is the price, another one has its prefix.
+		for _, c := range []struct {
+			rate string
+			want float64
+		}{
+			{"gpt-6.1-sol cache_write_tokens", 2.5}, {"gpt-6.1-sol 12h_cache_write_tokens", 5}, {"gpt-6.1-sol long_output_tokens", 15}, {"gpt-6.1-sol 12h_long_cache_write_tokens", 10}, {"gpt-5.5 input_tokens", 5},
+			{"gpt-5.5 long_cache_read_tokens", 1}, {"gpt-5.4-nano input_tokens", 0.2}, {"gpt-image-2 input_tokens", 5}, {"gpt-image-2 image_input_tokens", 8}, {"gpt-image-2 output_tokens", 30},
+			{"claude-haiku-4-5-20251001 cache_write_tokens", 2}, {"claude-haiku-5-5 input_tokens", 0.1}, {"claude-haiku-5-5 long_output_tokens", 2.5}, {"claude-opus-5-5 5m_cache_write_tokens", 5}, {"claude-opus-5-5 cache_write_tokens", 8}, {"claude-sonnet-5 output_tokens", 10},
+			{"gemini-3.1-flash-lite input_tokens", 0.25}, {"gemini-3.1-flash-lite audio_input_tokens", 0.5}, {"gemini-3.1-pro-preview-customtools long_output_tokens", 18},
+			{"gemini-3.1-flash-image output_tokens", 3}, {"gemini-3.1-flash-image image_output_tokens", 60}, {"gemini-robotics-er-2-preview cache_read_tokens", 0.1}, {"gemini-3.8-flash-tts output_tokens", 9},
+		} {
+			var got float64
+			subject, unit, _ := strings.Cut(c.rate, " ")
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(sum(price*1000000),0)::float8 FROM fleet_price($1,$2,'2026-01-01')", subject, unit).Scan(&got); err != nil || got != c.want {
+				t.Errorf("%s: %v, want %v (%v)", c.rate, got, c.want, err)
+			}
+		}
+		// A row with a missing cell leaves its model without rates. A rate without a date stands beside the dated ones of each day.
+		cut, _ := openAIPrices(strings.Replace(pages["openai"], "| gpt-image-2 | Text | $5.00 | - | $1.25 |", "| gpt-image-2 | Text | $5.00 |", 1), now, nil)
+		if len(cut) != 181-5 {
+			t.Errorf("a row with a missing cell: %d rates", len(cut))
+		}
+		for _, day := range []string{"2026-12-24", "2027-01-02"} {
+			at, _ := time.Parse(time.DateOnly, day)
+			got := []string{}
+			for _, r := range geminiTokenRates("m", "input_tokens", "$0.50 (text) through December 31, 2026.\n$1.00 (text) starting January 1, 2027.\n$2.00 (audio)", at) {
+				got = append(got, fmt.Sprintf("%s %.1f %v", r.Unit, r.Price*1e6, r.EffectiveFrom != nil))
+			}
+			want := []string{"input_tokens 1.0 true", "audio_input_tokens 2.0 true"}
+			if day < "2027" {
+				want = []string{"input_tokens 0.5 false", "input_tokens 1.0 true", "audio_input_tokens 2.0 false", "audio_input_tokens 2.0 true"}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("dated rates on %s: %v, want %v", day, got, want)
+			}
+		}
+		// The first price of a unit also covers earlier runs. A request above the long-context limit has the higher rate; where
+		// that or the kind of token is not recorded, one part stays unpriced: the cost is a lower bound.
+		const project = "specq"
+		priced := []struct {
+			model        string
+			input        int64
+			requests     []int64 // input tokens of each retained request
+			before, cost float64 // before and after repricePass
+			unpriced     int64
+		}{
+			{"gpt-5.4-nano-2026-03-17", 1e6, nil, 0.2, 0.2, 0},
+			{"gpt-6.1-sol", 4e5, []int64{3e5, 1e5}, 0.8, 1.4, 0},
+			{"gpt-6.1-sol", 4e5, nil, 0.8, 0.8, 1},
+			{"gpt-6.1-sol", 2e5, nil, 0.4, 0.4, 0},
+			{"claude-haiku-5-5", 15e4, []int64{15e4}, 0.015, 0.075, 0},
+			{"gemini-3.1-flash-lite", 1e6, nil, 0.25, 0.25, 1},
+			{"gpt-invented", 1e6, nil, 0, 0, 1},
+		}
+		ids := make([]string, len(priced))
+		for i, r := range priced {
+			ids[i] = newID()
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,model,project_id,started_at,ended_at) VALUES($1,'agent_run','succeeded',$2,$3,now()-interval '2 days',now()-interval '1 day')", ids[i], r.model, project)
+			lifecycleSQL(t, e, "INSERT INTO execution_totals(execution_id,project_id,model,tokens_input) VALUES($1,$2,$3,$4)", ids[i], project, r.model, r.input)
+			for n, input := range r.requests {
+				lifecycleSQL(t, e, `INSERT INTO event(id,delta,execution_id,event_seq,type,at,payload) VALUES($1,false,$2,$3,'usage.observation',now(),
+					jsonb_build_object('data',jsonb_build_object('fleetNormalized',jsonb_build_object('lifecycle','usage.observation','nativeUsage',jsonb_build_object('last',jsonb_build_object('input_tokens',$4::bigint))))))`, newID(), ids[i], n, input)
+			}
+		}
+		costs := func(when string, want func(int) (float64, bool)) {
+			for i, r := range priced {
+				var cost float64
+				var unpriced int64
+				var queued bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (coalesce(cost_value,0)*1e6)::bigint/1e6::float8, cost_unpriced, (SELECT count(*) FROM resource_work w WHERE w.execution_id=s.execution_id)>0 FROM execution_spend s WHERE execution_id=$1`, ids[i]).Scan(&cost, &unpriced, &queued); err != nil {
+					t.Fatal(err)
+				}
+				if wantCost, final := want(i); cost != wantCost || final && (unpriced != r.unpriced || !queued) {
+					t.Errorf("%s: %s with %d tokens: %v, %d unpriced, queued %v, want %v, %+v", when, r.model, r.input, cost, unpriced, queued, wantCost, r)
+				}
+			}
+		}
+		costs("at first", func(i int) (float64, bool) { return priced[i].before, false })
+		lifecycleSQL(t, e, "UPDATE execution_spend SET priced_at=NULL, cost_value=9 WHERE execution_id=ANY($1)", ids) // as before this release
+		lifecycleSQL(t, e, "DELETE FROM resource_work WHERE execution_id=ANY($1)", ids)
+		if err := repricePass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		costs("after the pass", func(i int) (float64, bool) { return priced[i].cost, true })
+		// A first price and its correction for the same day reach back, a later one does not; the prepared project totals take the same figures.
+		for i, sql := range []string{
+			`INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES('first','gpt-invented','input_tokens',0.000003,'USD','owner',now(),now())`,
+			`INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES('second','gpt-invented','input_tokens',0.000009,'USD','owner',now(),now()+interval '1 second')`,
+			`INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) SELECT 'corrected',subject,unit,0.000004,'USD','owner',now(),effective_from FROM price_entry WHERE id='first'`,
+		} {
+			lifecycleSQL(t, e, sql)
+			if err := repricePass(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			priced[len(priced)-1].cost, priced[len(priced)-1].unpriced = []float64{3, 3, 4}[i], 0
+			costs([]string{"a first price", "a second price", "a correction"}[i], func(i int) (float64, bool) { return priced[i].cost, true })
+		}
+		projectCost := func(id string) (amount string) {
+			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { return resourceReplaceStep(q, time.Now().Add(time.Minute), &kitClaim{Key: id}) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT facts->'costs'->0->>'amount' FROM resource_contribution WHERE execution_id=$1", id).Scan(&amount); err != nil {
+				t.Fatal(err)
+			}
+			return amount
+		}
+		if got := projectCost(ids[1]) + " " + projectCost(ids[len(ids)-1]); got != "1.4 4" {
+			t.Errorf("the project's prepared costs are %s, want 1.4 4", got)
 		}
 		// The daily vulnerability check of main has one Problem, on the coordinator's list.
 		at := now.UTC()
@@ -5520,9 +5623,9 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		lifecycleSQL(t, e, `UPDATE execution_totals SET connection_cost='{"unit":"credits","amount":2}', connection_cost_basis='measured' WHERE execution_id=$1`, gap)
-		check("an amount without a price", "No price, 3 times: invented-model (2), paid/web_extract in credits (1)", 0)
+		check("an amount without a price", "No price, 3 times: invented-model in input_tokens, output_tokens (2), paid/web_extract in credits (1)", 0)
 		lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES ('paid-extract','paid/web_extract','credits',0.01,'USD','owner','2026-01-01','2026-01-01')`)
-		check("a price for one", "No price, 2 times: invented-model (2)", 0)
+		check("a price for one", "No price, 2 times: invented-model in input_tokens, output_tokens (2)", 0)
 		check("no gap", "", 15)
 		var unpriced int64
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT cost_unpriced FROM execution_spend WHERE execution_id=$1", free).Scan(&unpriced); err != nil || unpriced != 0 {
