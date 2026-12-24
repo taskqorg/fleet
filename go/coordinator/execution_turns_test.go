@@ -5549,6 +5549,31 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution_totals SET connection_cost='{"unit":"credits","amount":5}', connection_cost_basis='measured' WHERE execution_id=$1`, job)
 		readings("the job ended, a monthly refresh took unused credits", `"usage":2`, `"usage":155`, "1", "", 99, 121, 122)
 		readings("the job ended, a monthly refresh took unused credits", `"usage":2`, `"usage":50`, "2", "", 123, 145, 146)
+		// A key that is used in every interval has no settled reading: it is compared once a whole day passed without one.
+		for h := 147; h <= 193; h++ {
+			want := ""
+			if h >= 192 {
+				want = "credits used outside Fleet or not counted (provider 235, Fleet 0,|up to 5 of it may belong|credits used outside Fleet, expired or not counted (provider 220, Fleet 0,"
+			}
+			readings("a stranger all day", fmt.Sprintf(`"usage":%d`, 2+5*(h-145)), fmt.Sprintf(`"usage":%d`, 1000-5*(h-145)), "2", want, h)
+		}
+		for h := 194; h <= 265; h++ { // Fleet uses the key every hour; 200 foreign credits come on the second day
+			spendAt(h, "used", "web_search", "", 1)
+			used, want := 242+h-193, ""
+			if h >= 230 {
+				used += 200
+			}
+			switch {
+			case h < 217:
+				want = "credits used outside"
+			case h >= 240 && h < 264:
+				want = "200 credits used outside Fleet or not counted (provider 224, Fleet 24,"
+			}
+			readings("a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", want, h)
+		}
+		readings("a quiet day", `"usage":514`, `"usage":760`, "2", "", 266, 267, 289, 290)
+		spendAt(291, "used", "web_extract", "", 1)
+		readings("a second lost credit", `"usage":514`, `"usage":760`, "2", "2 credits recorded by Fleet and not counted by the provider (provider 0, Fleet 1,|1 of it from the days before", 292, 293, 313, 314)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")
 		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id IN ('connection:used','connection:left')")

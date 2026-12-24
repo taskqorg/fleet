@@ -135,7 +135,7 @@ SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = @id::text UNION ALL SELECT
 -- one of them used the tool @rounds.
 SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 AS amount, coalesce(bool_or(e.data->>'tool'= @rounds::text),false)::boolean AS rounded
  FROM execution e JOIN execution_totals t ON t.execution_id=e.id
- WHERE e.kind='tool_run' AND (e.data->>'keyFingerprint'=sqlc.narg(fingerprint)::text OR e.data->>'connection'=sqlc.narg(connection)::text)
+ WHERE e.kind='tool_run' AND e.data->>'connection'= @connection::text AND (sqlc.narg(fingerprint)::text IS NULL OR e.data->>'keyFingerprint'=sqlc.narg(fingerprint)::text)
  AND (e.data->>'startedAt')::bigint>= @since::bigint AND (e.data->>'startedAt')::bigint< @until::bigint;
 
 -- name: APIConnectionByID :one

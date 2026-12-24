@@ -574,14 +574,14 @@ func (q *Queries) ConnPersonExists(ctx context.Context, email string) (bool, err
 const connRecorded = `-- name: ConnRecorded :one
 SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 AS amount, coalesce(bool_or(e.data->>'tool'= $1::text),false)::boolean AS rounded
  FROM execution e JOIN execution_totals t ON t.execution_id=e.id
- WHERE e.kind='tool_run' AND (e.data->>'keyFingerprint'=$2::text OR e.data->>'connection'=$3::text)
+ WHERE e.kind='tool_run' AND e.data->>'connection'= $2::text AND ($3::text IS NULL OR e.data->>'keyFingerprint'=$3::text)
  AND (e.data->>'startedAt')::bigint>= $4::bigint AND (e.data->>'startedAt')::bigint< $5::bigint
 `
 
 type ConnRecordedParams struct {
 	Rounds      string
+	Connection  string
 	Fingerprint *string
-	Connection  *string
 	Since       int64
 	Until       int64
 }
@@ -596,8 +596,8 @@ type ConnRecordedRow struct {
 func (q *Queries) ConnRecorded(ctx context.Context, arg ConnRecordedParams) (ConnRecordedRow, error) {
 	row := q.db.QueryRow(ctx, connRecorded,
 		arg.Rounds,
-		arg.Fingerprint,
 		arg.Connection,
+		arg.Fingerprint,
 		arg.Since,
 		arg.Until,
 	)

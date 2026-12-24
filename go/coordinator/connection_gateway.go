@@ -597,7 +597,7 @@ func connReconcile(ctx context.Context, a *App) error {
 				}
 				since, _ := jsonAs[float64](k.UsageBaseline.At)
 				now, _ := jsonAs[float64](at)
-				recorded, err := q.db().ConnRecorded(q.ctx(), db.ConnRecordedParams{Fingerprint: &k.Fingerprint, Since: int64(since), Until: int64(now) + 1})
+				recorded, err := q.db().ConnRecorded(q.ctx(), db.ConnRecordedParams{Connection: k.ConnectionID, Fingerprint: &k.Fingerprint, Since: int64(since), Until: int64(now) + 1})
 				if err != nil {
 					return err
 				}
@@ -621,11 +621,12 @@ func connReconcile(ctx context.Context, a *App) error {
 	return errors.Join(reconcileErr, coverageErr)
 }
 
-// keyCompare takes one reading of a key. A window runs from one settled reading to the first settled one of a later UTC day;
-// a step against the direction of spending, or a new billing cycle, drops the open window without a comparison.
+// keyCompare takes one reading of a key. A window runs to the first settled reading of a later UTC day. When a whole day has
+// passed without a settled one, it ends at the next reading, and what moved in the interval before that edge is allowed for.
+// A step against the direction of spending, or a new billing cycle, drops the open window without a comparison.
 func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now usageReading, waiting bool, reported int) error {
-	rc, last := keyReconcile{}, k.UsageLast
-	if k.Reconcile != nil && k.Reconcile.From != 0 { // a release before kept a sum without a window
+	rc, last := keyReconcile{Since: now.At}, k.UsageLast
+	if k.Reconcile != nil && k.Reconcile.Since != 0 { // a release before kept a sum without a window
 		rc = *k.Reconcile
 	}
 	rc.At, rc.Unknown = jsonBytes(now.At), nil
@@ -638,12 +639,13 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 		return nil
 	}
 	recorded := func(from, until int64) (db.ConnRecordedRow, error) {
-		of := db.ConnRecordedParams{Since: from, Until: until, Rounds: deref(source.Rounds)}
-		if of.Fingerprint = &k.Fingerprint; balance {
-			of.Fingerprint, of.Connection = nil, &k.ConnectionID
+		of := db.ConnRecordedParams{Connection: k.ConnectionID, Fingerprint: &k.Fingerprint, Since: from, Until: until, Rounds: deref(source.Rounds)}
+		if balance {
+			of.Fingerprint = nil
 		}
 		return q.db().ConnRecorded(q.ctx(), of)
 	}
+	var end *usageReading
 	if last != nil {
 		step := now.Usage - last.Usage
 		if balance {
@@ -656,17 +658,30 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 		switch {
 		case step < 0 || valueOr(now.Cycle) != valueOr(last.Cycle):
 			k.UsageStart = nil
-		case step > 0 || since.Amount != 0 || waiting: // not settled
-		case k.UsageStart == nil:
-			k.UsageStart = last
-		case last.At/dayMs > k.UsageStart.At/dayMs:
-			used := last.Usage - k.UsageStart.Usage
-			if balance {
-				used = -used
+		case waiting: // the amount of a running job is not known, and it may be refunded
+		default:
+			edge := *last
+			settled := step == 0 && since.Amount == 0
+			if settled {
+				k.UsageSettled = last.At
+			} else {
+				edge = now
+				edge.Edge = step + since.Amount
 			}
-			rc.From, rc.To, rc.ProviderDelta = k.UsageStart.At, last.At, &used
-			k.UsageStart = last
+			if k.UsageStart == nil {
+				k.UsageStart = &edge
+			} else if edge.At/dayMs > k.UsageStart.At/dayMs && (settled || k.UsageSettled/dayMs < now.At/dayMs-1) {
+				end = &edge
+			}
 		}
+	}
+	if end != nil {
+		used := end.Usage - k.UsageStart.Usage
+		if balance {
+			used = -used
+		}
+		rc.From, rc.To, rc.ProviderDelta = k.UsageStart.At, end.At, &used
+		rc.Allowed, rc.Earlier = k.UsageStart.Edge+end.Edge, k.UsageStart.Earlier
 	}
 	if rc.From == 0 {
 		return nil
@@ -675,11 +690,21 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 	if err != nil {
 		return err
 	}
-	difference := math.Round((*rc.ProviderDelta-sum.Amount)*1e6) / 1e6 // amounts are fractions: no floating point noise
-	if sum.Rounded && math.Abs(difference) <= 1 {
+	difference, earlier := math.Round((*rc.ProviderDelta-sum.Amount)*1e6)/1e6, rc.Earlier // amounts are fractions: no floating point noise
+	beyond := math.Copysign(max(0, math.Abs(difference)-rc.Allowed), difference)
+	switch {
+	case beyond == 0:
 		difference = 0
+	case sum.Rounded && math.Abs(earlier+beyond) <= 1:
+		difference, earlier = 0, earlier+beyond
+	case sum.Rounded:
+		difference, earlier = difference+earlier, 0
 	}
 	rc.Recorded, rc.Difference = &sum.Amount, &difference
+	if end != nil {
+		end.Earlier = earlier
+		k.UsageStart = end
+	}
 	return nil
 }
 
@@ -717,8 +742,15 @@ func usageProblems(q *Request) error {
 				order = append(order, c.Provider)
 			}
 			stamp := func(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04") }
-			parts[c.Provider] = append(parts[c.Provider], fmt.Sprintf("Key %.12s of %s: %g credits %s (provider %g, Fleet %g, %s to %s UTC).",
-				k.Fingerprint, c.Name, math.Abs(*rc.Difference), what, *rc.ProviderDelta, *rc.Recorded, stamp(rc.From), stamp(rc.To)))
+			note := ""
+			if rc.Allowed > 0 {
+				note = fmt.Sprintf("; up to %g of it may belong to the hours before or after", rc.Allowed)
+			}
+			if raw := *rc.ProviderDelta - *rc.Recorded; math.Abs(raw-*rc.Difference) > 1e-6 {
+				note += fmt.Sprintf("; %g of it from the days before", math.Abs(*rc.Difference-raw))
+			}
+			parts[c.Provider] = append(parts[c.Provider], fmt.Sprintf("Key %.12s of %s: %g credits %s (provider %g, Fleet %g, %s to %s UTC%s).",
+				k.Fingerprint, c.Name, math.Abs(*rc.Difference), what, *rc.ProviderDelta, *rc.Recorded, stamp(rc.From), stamp(rc.To), note))
 		}
 	}
 	problems := []Problem{}

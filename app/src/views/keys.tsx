@@ -96,6 +96,13 @@ function connectionLimitFields(limits: ConnectionView['limits'] | undefined): Li
   ];
 }
 
+const DAY = 86_400_000;
+/** When the last compared day ended, once two whole UTC days have passed without another one. */
+const uncompared = (r: NonNullable<ConnectionKey['reconcile']>): number | undefined => {
+  const last = r.to ?? r.since;
+  return last && Math.floor(Date.now() / DAY) - Math.floor(last / DAY) > 2 ? last : undefined;
+};
+
 export function KeyDetail(props: {
   id: string;
   conn: Conn | undefined;
@@ -234,8 +241,8 @@ export function KeyDetail(props: {
                 <StateBadge family="key" state={k.state as StateOf<'key'>} compact />
                 <AgeChip t={k.addedAt} />
                 <Show when={k.reconcile}>{rec => (
-                  <span class={rec().difference ? 'attention' : 'muted'} data-tip={rec().unknown ? `Usage unknown: ${rec().unknown}` : rec().from ? `Last compared day: ${rec().providerDelta} credits at the provider, ${rec().recorded} recorded by Fleet` : 'The first comparison needs one closed day'}>
-                    {rec().unknown || !rec().from ? '—' : rec().difference ? `${rec().difference! > 0 ? '+' : ''}${rec().difference} against Fleet` : 'matches'}
+                  <span class={rec().difference || uncompared(rec()) ? 'attention' : 'muted'} data-tip={rec().unknown ? `Usage unknown: ${rec().unknown}` : rec().from ? `Last compared day: ${rec().providerDelta} credits at the provider, ${rec().recorded} recorded by Fleet` : 'The first comparison needs one closed day'}>
+                    {uncompared(rec()) ? `not compared since ${new Date(uncompared(rec())!).toISOString().slice(0, 10)}` : rec().unknown || !rec().from ? '—' : rec().difference ? `${rec().difference! > 0 ? '+' : ''}${rec().difference} against Fleet` : 'matches'}
                   </span>
                 )}</Show>
                 <Show when={k.state === 'active'}><Button label="Drain" icon="pause" iconOnly onClick={() => run('connections_key_state', { keyId: k.fingerprint, state: 'draining' })} /></Show>
