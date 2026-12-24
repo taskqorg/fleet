@@ -287,6 +287,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:backup:missing` | direct: backup check | no completed nightly PostgreSQL dump, newest older than 26 h, or freshness unknown | implemented for pds18 |
 | `problem:prices:<provider>` | direct: daily price refresh ([provider pricing](fleet-analytics.md#provider-pricing-refresh)) | an official pricing page cannot be read, lacks a rate for a model that ran and has no price, or shows a changed price or a zero; or a model ran in the last 14 days without a price; closes at the first run without a reason | implemented for pds18 |
 | `problem:cost:<service>` | direct: daily [paid check](fleet-analytics.md#price-table) | a billed call or an agent run of the last 14 days has no amount or no price; closes at the first run without one | implemented for pds18 |
+| `problem:usage:<provider>` | direct: [reconcile](fleet-connections.md#2-keys) | the provider counts another amount than Fleet for the last closed day of a key; closes when the next one matches | built |
 | `problem:design-verifier:pin-drift` | direct: pin check every 10 min | a capture part of the deployed release differs from the pinned release, or `current` is not the pinned release | implemented |
 | `problem:backup:drill-failed` | direct: drill | last drill failed | stage 1 (M6) |
 | `problem:telemetry:clickhouse` | direct: span writer | 3 failed flushes | built |

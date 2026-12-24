@@ -93,13 +93,8 @@ func paidPass(ctx context.Context, a *App, now time.Time) error {
 	})
 }
 
-// jobsRead reads the end of each job that Fleet started and that has no charge yet, so its amount is known also when nobody
-// read it, or its pipeline was cancelled. It only calls the job's read tool: hourly on the first day, then daily, until the
-// provider no longer keeps the job. The read's line charges the call that started the job (connAccount).
-func jobsRead(ctx context.Context, a *App, now time.Time) error {
-	if gatewayURL() == "" {
-		return nil
-	}
+// jobsUnread: the started jobs without a charge that the provider still keeps.
+func jobsUnread(q *Request, now time.Time) ([]db.ConnJobsUnreadRow, error) {
 	var keep int64
 	for _, p := range gatewayProviders {
 		for _, t := range p.Tools {
@@ -108,9 +103,23 @@ func jobsRead(ctx context.Context, a *App, now time.Time) error {
 			}
 		}
 	}
+	jobs, err := q.db().ConnJobsUnread(q.ctx(), now.Add(-time.Duration(keep)*time.Hour))
+	return slices.DeleteFunc(jobs, func(j db.ConnJobsUnreadRow) bool {
+		job := gatewayProviders[j.Provider].Tools[j.Tool].Job
+		return job == nil || int64(now.Sub(j.StartedAt)/time.Hour) > job.KeepHours
+	}), err
+}
+
+// jobsRead reads the end of each job that Fleet started and that has no charge yet, so its amount is known also when nobody
+// read it, or its pipeline was cancelled. It only calls the job's read tool: hourly on the first day, then daily, until the
+// provider no longer keeps the job. The read's line charges the call that started the job (connAccount).
+func jobsRead(ctx context.Context, a *App, now time.Time) error {
+	if gatewayURL() == "" {
+		return nil
+	}
 	var jobs []db.ConnJobsUnreadRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		jobs, err = q.db().ConnJobsUnread(q.ctx(), now.Add(-time.Duration(keep)*time.Hour))
+		jobs, err = jobsUnread(q, now)
 		return err
 	}); err != nil {
 		return err
@@ -118,7 +127,7 @@ func jobsRead(ctx context.Context, a *App, now time.Time) error {
 	var failed error
 	for _, j := range jobs {
 		job, hours := gatewayProviders[j.Provider].Tools[j.Tool].Job, int64(now.Sub(j.StartedAt)/time.Hour)
-		if job == nil || hours < 1 || hours > job.KeepHours || hours > 24 && hours%24 != 0 {
+		if hours < 1 || hours > 24 && hours%24 != 0 {
 			continue
 		}
 		read := gatewayProviders[j.Provider].Tools[job.Read]

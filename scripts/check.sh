@@ -14,9 +14,9 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # The expected wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU). It is a signal, not a
 # limit: a slower run passes with a warning (docs/designs/fleet-delivery-pipeline.md#checks-per-change; owner 2026-12-23).
 # Compiling the test binaries happens first and is printed on its own. The package timeout only ends a stalled test, with
-# a goroutine dump before the job limit in ci.yml.
+# a goroutine dump before the job limit in ci.yml. It stands far above any slow run: at 80 s it ended a healthy one.
 expected=${FLEET_GO_TEST_EXPECTED:-20}
-gotimeout=80s
+gotimeout=240s
 # go_test_build compiles every package's test binary into $out/bin, lists the tests of fleet/coordinator and
 # fleet/executor and splits them into shards; go_test_run then only runs binaries, writing go test -json events (through
 # test2json) into $out (cost.json: scripts/go-test-cost.ts).

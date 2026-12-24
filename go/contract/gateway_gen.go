@@ -674,8 +674,11 @@ func (v *GatewayUsageFields) Validate() error {
 
 // GatewayUsageSource: Per-key usage report (reconcile): GET path, and the dotted field holding the number.
 type GatewayUsageSource struct {
-	Field string `json:"field"`
-	Path  string `json:"path"`
+	Balance *bool   `json:"balance,omitempty"`
+	Cycle   *string `json:"cycle,omitempty"`
+	Field   string  `json:"field"`
+	Path    string  `json:"path"`
+	Rounds  *string `json:"rounds,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
