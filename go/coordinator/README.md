@@ -60,7 +60,8 @@ The authenticated executor startup poll checks the live host record and returns 
   writes. [`project_site_grant.go`](project_site_grant.go) matches the independent private grant and fences
   browser delivery by run role, host and credential generation. [`project_setup.go`](project_setup.go) projects
   shared setup and current-run access from host observations. [`project_site_problems.go`](project_site_problems.go)
-  reconciles one passive Problem per declared gap.
+  reconciles one passive Problem per declared gap. [`project_site_pass.go`](project_site_pass.go) signs in to a
+  declared site and hands an owner-held host its session cookie.
 
 - [`people.go`](people.go) projects the private people file and serves the versioned owner-only Humans roster and entry mutations. [`people_cloudflare.go`](people_cloudflare.go) synchronizes the Cloudflare Access group, records intent and results in the People audit, and reads current email rules for the roster. [`personal_lab.go`](personal_lab.go) serves author-scoped drafts and architect-confirmed promotion of submitted shared pipeline references. [`agent_hub.go`](agent_hub.go), [`agent_hub_mcp.go`](agent_hub_mcp.go) and [`agent_hub_ops.go`](agent_hub_ops.go) own the outside Agent Access Hub (behind `FLEET_AGENT_HUB_ORIGIN`): OAuth 2.1 metadata/DCR/PKCE/refresh rotation, Streamable HTTP `/mcp` with scoped tools and live grant + `outsideAgents` checks, per-call `tool_run` attribution, and connection list/disconnect/revoke ops. [`agent_hub_connections.go`](agent_hub_connections.go) serves the project's API connections and files grants (`connection_tools`, `connection_call`) and the download links. [`agent_hub_youtrack.go`](agent_hub_youtrack.go) resolves active, named YouTrack grants and routes scoped calls through the project connection. [`youtrack_access_setup.go`](youtrack_access_setup.go) provisions the project-scoped comment handler during grant approval.
 

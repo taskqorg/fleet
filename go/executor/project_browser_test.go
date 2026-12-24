@@ -29,6 +29,7 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("private production", browserHidesPrivatePages)
 	t.Run("revoked", browserStopsAfterRevocation)
 	t.Run("did not start", browserThatDidNotStartSaysSo)
+	t.Run("site pass", sitePassFollowsNoRedirect)
 }
 
 // The request's own timer ends a start that hangs: that is a launch failure, never a slow page.

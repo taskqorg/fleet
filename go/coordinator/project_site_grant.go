@@ -252,10 +252,15 @@ func siteGrantForRun(e agentExecution, grant siteGrantStatus) siteGrantStatus {
 }
 
 // Managed requests are made by the trusted executor. Empty project lists the host's check targets.
-// A project request with no execution checks one target. Execution requests resolve the calling run,
-// and a request that already holds a generation revalidates it without returning credential values.
+// A project request with no execution checks one target; the coordinator signs in to an authenticated one itself and
+// answers only the outcome. Execution requests resolve the calling run, and a request that already holds a generation
+// revalidates it without returning credential values.
 func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.BrowserAccessReply, error) {
+	if isTrue(r.Pass) {
+		return sitePass(q, r)
+	}
 	var out contract.BrowserAccessReply
+	var check *contract.BrowserProductionAccess
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
 		if r.ProjectId == "" && r.TargetId == nil && r.ExecutionId == nil && r.Generation == nil {
 			out.Managed = ptr(true)
@@ -316,7 +321,11 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return nil
 		}
 		out.Generation, out.TargetId, out.IssuedAt = &grant.generation, &target.Id, &at
-		if r.Generation == nil {
+		switch {
+		case r.Generation != nil:
+		case execution == nil && target.AuthKind != contract.AgentSiteAuthKindNone:
+			check = grant.production
+		default:
 			out.Production = grant.production
 		}
 		if len(jsonBytes(out)) > contract.BrowserAccessBytes {
@@ -324,6 +333,10 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		}
 		return nil
 	})
+	if err == nil && check != nil {
+		_, reason := siteSignIn(q.ctx(), siteSignInClient, check)
+		out.ReasonCode = &reason
+	}
 	return out, err
 }
 
