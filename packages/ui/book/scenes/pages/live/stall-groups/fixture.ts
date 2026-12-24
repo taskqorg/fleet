@@ -80,7 +80,8 @@ export const hostHistory: LiveHostHistoryReply = {
   hosts: [
     { hostId: 'owner-mac', buckets: series(i => ({ starts: [1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0][i], cpuLoadPct: [90, 120, 140, 165, 160, 150, 130, 120, 110, 100, 95, 165][i], ramUsedPct: 70, diskFreeBytes: 101e9, diskTotalBytes: 2e12 })) },
     { hostId: 'windows', buckets: series(i => ({ starts: 0, cpuLoadPct: i < 3 ? 40 : 1, ramUsedPct: 4, diskFreeBytes: 92e9, diskTotalBytes: 2e12, diskSeverity: 'danger' })) },
-    { hostId: 'pds18-native', buckets: series(i => ({ starts: [0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0][i], cpuLoadPct: 30 + i * 2, ramUsedPct: 67, diskFreeBytes: 89e9, diskTotalBytes: 942e9 })) },
+    { hostId: 'pds18-native', buckets: series(i => ({ starts: [0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0][i], cpuLoadPct: 30 + i * 2, ramUsedPct: 67, diskFreeBytes: 89e9, diskTotalBytes: 942e9,
+      swapUsedBytes: (2.4 + i * .2) * 1e9, swapTotalBytes: 8.6e9, swapPressure: i > 4 ? 'growing' : undefined })) },
   ],
 };
 

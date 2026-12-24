@@ -45,7 +45,7 @@ const SORTS = [['changed', 'Changed'], ['created', 'Created']] as const;
 type TaskRow = ContractTaskRow & { state: StateOf<'task'> };
 const SYSTEM_PRESET_TIPS = {
   Running: 'All unresolved tasks: queued, in progress, waiting, held, paused',
-  'Needs me': 'Tasks waiting on you or failed',
+  'Needs me': 'All waiting and failed tasks',
 };
 
 // System presets (P5): system-views.ts. Running: every non-terminal state.

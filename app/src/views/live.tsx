@@ -16,7 +16,7 @@ import {
   timeOf, billedText, notBilledText, spendOf, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
-import { liveWorkStatus, runBudgetText, runWorkText } from '../task-facts.ts';
+import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
@@ -54,20 +54,20 @@ const ms = (s: string | null | undefined) => timeOf(s, 0);
 const timeAt = (s: string | null | undefined) => timeOf(s, NaN);
 const fin = (t: number | undefined | null): t is number => t != null && Number.isFinite(t);
 const lifeOfTask = (state: string): Life => (lifeOf.task as Record<string, Life>)[state] ?? 'queued';
-const taskWorkLife = (t: Pick<TaskRow, 'state' | 'activeState' | 'outcome'>): Life => {
-  if (isLiveTaskActive(t)) return 'working';
-  if (t.outcome?.state === 'waiting') return 'waiting';
-  // An in_progress task between runs has no active execution on any host, so keep its dot calm instead of pulsing working.
-  if (t.state === 'in_progress') return 'waiting';
-  return lifeOfTask(t.state);
+type WorkTask = Pick<TaskRow, 'state'> & Partial<TaskRow>;
+/** A task row's dot and its words. A task between runs keeps a calm dot instead of pulsing working. */
+const taskDot = (t: WorkTask | undefined): { state: Life; stateLabel?: string } => {
+  if (!t) return { state: 'queued', stateLabel: states.task.waiting.label };
+  if (isLiveTaskActive(t)) return { state: 'working' };
+  const wait = taskWait(t);
+  return wait ? { state: wait.life, stateLabel: wait.label } : { state: lifeOfTask(t.state) };
 };
 /** The server states the budget only with no active non-tool run; the row shows it on its own work-status line, so a stall reason keeps its full width. */
 const budgetLabel = (t?: { runBudgetRuns?: number | null } | null) => runBudgetText(t?.runBudgetRuns);
-const taskWorkLabel = (t: Pick<TaskRow, 'state' | 'activeState' | 'outcome' | 'runBudgetRuns'>): string => {
+const taskWorkLabel = (t: WorkTask): string => {
   if (budgetLabel(t) && !isLiveTaskActive(t)) return budgetLabel(t)!;
-  if (t.outcome?.state === 'waiting') return states.task.waiting.label;
-  if (t.state === 'in_progress' && !isLiveTaskActive(t)) return 'In progress · idle';
-  return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
+  const wait = isLiveTaskActive(t) ? undefined : taskWait(t);
+  return wait?.label ?? states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };
 /** Delivery stages as the shared stage chip names them (registry stages). */
 const STAGE = CHIP_STAGE;
@@ -569,7 +569,7 @@ export function Live(props: { wall: boolean }) {
     const task = () => taskById().get(stall().taskId);
     // Read per row and reactively: the row's own typed cause says whether its start stalled.
     const start = () => isStartStall(stall());
-    return <LiveRow kind="task" state={start() ? 'waiting' : taskWorkLife(task() ?? { state: 'waiting' })} stateLabel={start() ? 'Start stalled' : undefined}
+    return <LiveRow kind="task" state={start() ? 'waiting' : taskDot(task()).state} stateLabel={start() ? 'Start stalled' : taskDot(task()).stateLabel}
       code={stall().code ?? undefined} title={stall().title}
       workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))}
       stale={stale() || kept(liveTasks)} returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
@@ -667,7 +667,7 @@ export function Live(props: { wall: boolean }) {
                 <For each={work()} keyed={t => t.id}>{row => {
                   const task = () => row().task;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
-                  return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
+                  return <LiveRow kind="task" state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel} code={row().code ?? undefined}
                     title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
                     stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : () => go(path())}

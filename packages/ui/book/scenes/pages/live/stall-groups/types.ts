@@ -33,5 +33,6 @@ export type HostRow = {
 };
 export type LiveHostBucket = {
   starts: number; cpuLoadPct?: number; ramUsedPct?: number; diskFreeBytes?: number; diskTotalBytes?: number; diskSeverity?: string;
+  swapUsedBytes?: number; swapTotalBytes?: number; swapPressure?: string;
 };
 export type LiveHostHistoryReply = { fromMs: number; bucketMs: number; hosts: { hostId: string; buckets: LiveHostBucket[] }[] };

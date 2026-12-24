@@ -1,6 +1,6 @@
 import type { TaskRow } from '../../contracts/generated/ops.ts';
 
-type LiveTaskActivity = Pick<TaskRow, 'activeState' | 'outcome'>;
+type LiveTaskActivity = Partial<Pick<TaskRow, 'activeState' | 'outcome'>>;
 type LiveProjectTask = LiveTaskActivity & Pick<TaskRow, 'projectId' | 'state' | 'pauseReason'>;
 type LiveProjectTaskCounts = { running: number; open: number; queued: number };
 

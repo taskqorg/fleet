@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -3505,7 +3506,8 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	// The lists on every open page ask the same facts for each of their rows, or sum rows they do not show. Risk: Live and
-	// the balance line answer only after seconds, and a shared answer or a dropped branch changes what they say.
+	// the balance line answer only after seconds, and a shared answer or a dropped branch changes what they say; or a
+	// host card warns of swap that is no trouble, or is silent while it grows.
 	t.Run("list reads", func(t *testing.T) {
 		until := now.Add(3 * time.Hour).UnixMilli()
 		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,intake,payload) VALUES('invented','Invented',$1,'codex','paused','{}')`, testOwnerEmail)
@@ -3550,6 +3552,25 @@ func TestSQLRules(t *testing.T) {
 		}
 		if calls != 1 {
 			t.Errorf("%d tool calls today, want 1", calls)
+		}
+		// Swap on Live's host cards: readings of one hour in GB of 10, and what the last one says.
+		for _, c := range []struct{ platform, level, readings, want string }{
+			{"linux", "", "3 3 3", ""}, {"linux", "", "3 3 4", "growing"}, {"linux", "", "4 4 3", ""}, {"linux", "", "8 8 8", ""}, {"linux", "", "9 9 9", "high"},
+			{"darwin", "normal", "3 5 9", ""}, {"darwin", "warning", "9 9 9", "high"}, {"linux", "", "3 11 3", ""},
+		} {
+			var b contract.LiveHostBucket
+			first := map[string]float64{}
+			for _, reading := range strings.Fields(c.readings) {
+				used, err := strconv.ParseFloat(reading, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = contract.LiveHostBucket{}
+				recordLiveSwap(&b, liveHostPoint{Host: "h", Platform: &c.platform, MemoryPressureLevel: &c.level, SwapUsed: ptr(used * 1e9), SwapTotal: ptr(10e9)}, first)
+			}
+			if got := deref(b.SwapPressure); got != c.want {
+				t.Errorf("swap %s on %s %s says %q, want %q", c.readings, c.platform, c.level, got, c.want)
+			}
 		}
 	})
 

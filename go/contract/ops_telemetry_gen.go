@@ -481,7 +481,7 @@ func (v *HostReading) Validate() error {
 	return nil
 }
 
-// LiveHostBucket: One completed five-minute bucket of scoped starts, maximum normalized CPU load and RAM occupancy, and minimum available disk bytes with capacity from that same reading. Absent readings are unknown.
+// LiveHostBucket: One completed five-minute bucket of scoped starts, maximum normalized CPU load and RAM occupancy, minimum available disk bytes and maximum swap use, each with the capacity from that same reading. Absent readings are unknown.
 type LiveHostBucket struct {
 	CpuLoadPct     *float64 `json:"cpuLoadPct,omitempty"`
 	DiskFreeBytes  *float64 `json:"diskFreeBytes,omitempty"`
@@ -489,6 +489,9 @@ type LiveHostBucket struct {
 	DiskTotalBytes *float64 `json:"diskTotalBytes,omitempty"`
 	RamUsedPct     *float64 `json:"ramUsedPct,omitempty"`
 	Starts         int64    `json:"starts"`
+	SwapPressure   *string  `json:"swapPressure,omitempty"`
+	SwapTotalBytes *float64 `json:"swapTotalBytes,omitempty"`
+	SwapUsedBytes  *float64 `json:"swapUsedBytes,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
