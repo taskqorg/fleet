@@ -262,8 +262,10 @@ type accessArgs struct {
 var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
 
 // sqlText: one statement without a trailing semicolon; for read, it must start with a read keyword (the database
-// user's grants refuse the rest anyway).
-func sqlText(text string, level contract.GatewayAccessLevel) (string, error) {
+// user's grants refuse the rest anyway). On PostgreSQL its own parser counts the statements when a ; is left, so one in
+// a string, quoted identifier, dollar quote or comment is not a second statement; the server refuses a second one too,
+// since runQuery's QueryContext uses the extended protocol. MySQL refuses every ; that is left.
+func sqlText(text string, level contract.GatewayAccessLevel, pg bool) (string, error) {
 	s := strings.TrimSpace(text)
 	for strings.HasPrefix(s, "--") || strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "#") {
 		if strings.HasPrefix(s, "/*") {
@@ -285,7 +287,16 @@ func sqlText(text string, level contract.GatewayAccessLevel) (string, error) {
 		return "", errors.New("sql is empty")
 	}
 	if strings.Contains(s, ";") {
-		return "", errors.New("one statement per call (a ; inside a string literal counts too)")
+		if !pg {
+			return "", errors.New("one statement per call (a ; inside a string literal counts too)")
+		}
+		tree, err := pgquery.Parse(s)
+		if err != nil {
+			return "", err
+		}
+		if len(tree.Stmts) != 1 {
+			return "", errors.New("one statement per call")
+		}
 	}
 	if level == contract.GatewayAccessLevelRead && !readStatement.MatchString(s) {
 		return "", errors.New("a read grant runs SELECT, SHOW, DESCRIBE, EXPLAIN or WITH only")
@@ -490,7 +501,7 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		text := ""
 		switch q.tool {
 		case "sql_query":
-			if text, err = sqlText(in.SQL, contract.GatewayAccessLevelRead); err != nil {
+			if text, err = sqlText(in.SQL, contract.GatewayAccessLevelRead, pg); err != nil {
 				return failed(400, "bad-query", err, "sql: "+in.SQL)
 			}
 		case "sql_execute":
