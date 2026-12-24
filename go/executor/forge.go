@@ -611,7 +611,7 @@ func forgeRunFor(cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
 
 func forgeRunContext(ctx context.Context, cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
 	if wait <= 0 {
-		return nil, "", errors.New("forge observation deadline reached")
+		return nil, "", fmt.Errorf("forge observation deadline reached: %w", context.DeadlineExceeded)
 	}
 	var se bytes.Buffer
 	cmd.Stderr = &se

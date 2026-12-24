@@ -35,9 +35,10 @@ func forgeStatus(stderr string) int {
 	return 0
 }
 
-// Keep enrichment within the readiness probe budget. An unavailable read must
-// leave time for the confirmed refusal to reach the coordinator's delivery path.
-const mergeProbeWait = 5 * time.Second
+// One window for all reads of a merge probe, made one after another. A working
+// but slow provider needs seconds per read (GitLab: about 1.35 s from owner-mac,
+// up to five reads). It stays below probeWait, the budget of one forge probe.
+const mergeProbeWait = 20 * time.Second
 
 func (ctx forgeContext) forgeProbeWait() time.Duration {
 	if ctx.mergeProbeDeadline.IsZero() {
@@ -69,6 +70,9 @@ func forgeRead(ctx forgeContext, cli, host, path string, out any, extra ...strin
 	if err != nil {
 		if status := forgeStatus(stderr); status != 0 {
 			return fmt.Errorf("HTTP %d", status)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("API read timed out")
 		}
 		return errors.New("API read failed")
 	}
@@ -220,6 +224,8 @@ func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		p.Reason = "GitLab protected branch rules unavailable"
 		if status := forgeStatus(stderr); status != 0 {
 			p.Reason += fmt.Sprintf(": HTTP %d", status)
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			p.Reason += ": API read timed out"
 		}
 		// GitLab also grants merge authority to users allowed to push to a protected branch.
 		if branch.CanPush != nil && *branch.CanPush && p.Actor != "" && level != nil && *level >= 30 {
@@ -256,6 +262,9 @@ func (a gitlabAdapter) checkTokenMergeScope(ctx forgeContext, p contract.ForgeMe
 	switch {
 	case err != nil || len(token.Scopes) == 0 || len(token.GranularScopes) > 0:
 		p.CanMerge, p.Reason = nil, "publishing credential API write scope unavailable"
+		if err != nil {
+			p.Reason += ": " + err.Error()
+		}
 	case !slices.Contains(token.Scopes, "api"):
 		p.CanMerge, p.Reason = new(false), "publishing credential lacks api write scope"
 	}

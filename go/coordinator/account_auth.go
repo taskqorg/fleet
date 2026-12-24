@@ -29,13 +29,18 @@ type accountAuthState struct {
 	AuthProbeErrors int   `json:"authProbeErrors,omitempty"`
 }
 
+// recheckPause: how long a host check that gave no verdict waits before it runs again, after failures such checks in a
+// row. Login checks and the unknown-forge readiness retry share it.
+func recheckPause(failures int) time.Duration {
+	if failures <= 1 {
+		return accountAuthPassInterval
+	}
+	return accountAuthInterval << min(failures, 6)
+}
+
 func (s *accountAuthState) backOff(now int64) {
 	s.AuthProbeErrors = min(s.AuthProbeErrors+1, 6)
-	wait := accountAuthInterval << s.AuthProbeErrors
-	if s.AuthProbeErrors == 1 {
-		wait = accountAuthPassInterval
-	}
-	s.AuthRetryAt = now + wait.Milliseconds()
+	s.AuthRetryAt = now + recheckPause(s.AuthProbeErrors).Milliseconds()
 }
 
 // loginNoVerdict: what to do when the last login check said nothing about the login and nothing has rejected it. Empty
