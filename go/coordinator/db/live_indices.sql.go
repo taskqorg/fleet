@@ -611,6 +611,7 @@ WITH relevant AS MATERIALIZED (
     SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id,
            coalesce(s.task_id,e.task_id) AS task_id,
            (CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END) AS usd,
+           coalesce(sp.cost_basis <> 'subscription', false) AS billed,
            (sp.cost_unpriced = 0 AND NOT sp.stale AND sp.payload IS NULL AND sp.cost_currency = 'USD'
              AND sp.cost_value IS NOT NULL) AS priced
     FROM execution e
@@ -629,7 +630,7 @@ WITH relevant AS MATERIALIZED (
       AND ($3::text IS NULL OR e.project_id = $3::text)
       AND ($4::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY($4::text[]))
 ), rated AS MATERIALIZED (
-    SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.priced, CASE
+    SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.billed, e.priced, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
         WHEN e.state IN ('failed','cancelled')
           OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.source_execution_id=e.id
@@ -655,6 +656,7 @@ WITH relevant AS MATERIALIZED (
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
+           r.billed,
            r.priced IS NOT TRUE AS incomplete_pricing,
            (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
               OR r.started_at IS NULL OR r.ended_at < r.started_at OR r.started_at < hour_at) AS incomplete_timing,
@@ -669,7 +671,8 @@ WITH relevant AS MATERIALIZED (
         interval '1 hour') hour_at
 )
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, category,
-       coalesce(sum(known),0)::float8 AS usd, count(known)::bigint AS known_runs,
+       coalesce(sum(known),0)::float8 AS usd, coalesce(sum(known) FILTER (WHERE billed),0)::float8 AS billed_usd,
+       count(known)::bigint AS known_runs,
        bool_or(project_id IS DISTINCT FROM 'fleet')::bool AS external_spend,
        count(*) FILTER (WHERE incomplete_pricing OR incomplete_timing OR category = 'unattributed')::bigint AS incomplete_runs,
        count(*) FILTER (WHERE incomplete_pricing)::bigint AS pricing_gap_runs,
@@ -689,6 +692,7 @@ type LiveWasteSpendRow struct {
 	HourAt         time.Time
 	Category       string
 	Usd            float64
+	BilledUsd      float64
 	KnownRuns      int64
 	ExternalSpend  bool
 	IncompleteRuns int64
@@ -716,6 +720,7 @@ func (q *Queries) LiveWasteSpend(ctx context.Context, arg LiveWasteSpendParams) 
 			&i.HourAt,
 			&i.Category,
 			&i.Usd,
+			&i.BilledUsd,
 			&i.KnownRuns,
 			&i.ExternalSpend,
 			&i.IncompleteRuns,

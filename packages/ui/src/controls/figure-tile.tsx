@@ -31,6 +31,8 @@ export function FigureTile(p: {
   /** "4 / 8": the whole the value is part of. */
   of?: number;
   suffix?: string;
+  /** A second figure that must stay with the value: compact layouts hide `sub`, never this line. */
+  note?: string;
   /** One line under the value; in alert it names the cause. */
   sub?: string;
   trend: readonly (number | null)[]; trendLabel: string;
@@ -42,12 +44,13 @@ export function FigureTile(p: {
   /** Opens the list behind the figure. Omit in wall mode. */
   onOpen?: () => void;
 }) {
-  const name = () => `${p.label}: ${p.value.value !== null && p.value.partial ? `${p.value.partial} ` : ''}${p.value.value ?? `unknown${p.value.reason ? `, ${p.value.reason}` : ''}`}${p.value.value !== null && p.suffix ? ` ${p.suffix}` : ''}${p.of !== undefined ? ` of ${p.of}` : ''}${p.value.value !== null && p.sub ? `, ${p.sub}` : ''}${p.stale ? ', stale' : ''}`;
+  const name = () => `${p.label}: ${p.value.value !== null && p.value.partial ? `${p.value.partial} ` : ''}${p.value.value ?? `unknown${p.value.reason ? `, ${p.value.reason}` : ''}`}${p.value.value !== null && p.suffix ? ` ${p.suffix}` : ''}${p.of !== undefined ? ` of ${p.of}` : ''}${p.value.value !== null && p.note ? `, ${p.note}` : ''}${p.value.value !== null && p.sub ? `, ${p.sub}` : ''}${p.stale ? ', stale' : ''}`;
   const body = () => (
     <>
       <span class="ft-text">
         <span class="ft-label">{p.shortLabel ?? p.label}</span>
         <span class="ft-value" data-tip={p.shortLabel && p.value.value !== null ? name() : undefined}><Show when={p.value.value !== null} fallback={<span data-tip={p.value.reason}>–</span>}><Num m={p.value} kind={p.kind ?? 'count'} /><Show when={p.suffix}><span class="ft-sub"> {p.suffix}</span></Show></Show><Show when={p.of !== undefined}><span class="ft-of"> / {p.of}</span></Show></span>
+        <Show when={p.value.value !== null && p.note}><span class="ft-note">{p.note}</span></Show>
         <Show when={p.value.value === null && p.value.reason} fallback={<Show when={p.sub}><span class={['ft-sub', { 'ft-sub-wrap': !!p.suffix }]}>{p.sub}</span></Show>}><span class="ft-sub ft-sub-wrap ft-reason">{p.value.reason}</span></Show>
       </span>
       <Sparkline values={p.trend} label={p.trendLabel} alertFrom={p.alert ? p.trend.length - (p.alertBars ?? 3) : undefined} />

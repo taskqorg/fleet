@@ -61,7 +61,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 |---|---|
 | Load and capacity by host and account | Host bands: gauges, worker slots, busy of all |
 | Everything that executes work, per host, with time and resources | Slot tiles and the 24-hour run strip |
-| Spend today and this month | Spend figure tile |
+| Spend today and this month | Spend figure tile: the billed figure, with the subscription value, not billed, under it |
 | Delivery stages in flight | Delivery list in the side column |
 | Route health | Routes list in the side column |
 | CI jobs and runners | CI runners list in the side column |
@@ -80,7 +80,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 | In work | `live_tasks` returns open tasks and recent completions from one scoped database snapshot: `executions` (agent turns), `lastStartedAt` (latest attempt), `startedAt` (first attempt), `state` and `stateAt`, `agent` else `lastAgent`; outliers against the same rows (`peerFence`) |
 | Failures | `failure` on `executions_list` rows and `bot_runs` records: `text` in plain words, `code` under Details, `cause` to group by |
 | Strips | `executions_runners` (the newest runs, per host, with time strips) |
-| Figures | `execution_totals` (via `executions_runners`: runs, tokens and list-price spend today and this month), `live_tasks` (tasks done today and their lead time) |
+| Figures | `execution_totals` (via `executions_runners`: runs, tokens and both spend figures today and this month), `live_tasks` (tasks done today and their lead time) |
 | Projects now | `live_tasks` project groups and completed tasks from the same snapshot |
 | Stalled tasks | `work_stalls_view`: confirmed count from the scoped list of tasks not finished, with the typed `cause` to group by, the server's `reason`, onset and typed recovery choices for current addressed decisions |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
@@ -120,7 +120,7 @@ Flow, Lead Time and Cost & Waste share one cursor and axis. Normal Live starts a
 
 - Flow keeps its share line, open-task stack, quiet wait tones and danger marks for hours without movement.
 - Lead Time stacks Queued, Agent work, Human wait and Delivery for the task at p50, with a thin total p90 line. The headline shows total p50 and the selected hour’s milestone counts. When duration coverage differs, it also shows how many tasks contributed to p50. Delivery shows a dash when unavailable for the median task. The Human wait row switches to Cycle Time, removing each task's human wait before calculating percentiles. Releases only appears beside Human wait when the visible window has on-site tasks and applies to Lead or Cycle Time and first-pass rate. First-pass rate uses tasks with a known classification. Hours without duration samples have gaps.
-- Cost & Waste stacks hourly spend by delivery attribution. Positive known spend with confirmed zero releases shows an amber marker and its side row. Unknown coverage names its reason. When only a lower bound is known, show the confirmed count with ≥. Unused quota stays in Balance.
+- Cost & Waste stacks the hourly subscription list value, not billed, by delivery attribution and names what was billed by key as its own figure. Positive known spend with confirmed zero releases shows an amber marker and its side row. Unknown coverage names its reason. When only a lower bound is known, show the confirmed count with ≥. Unused quota stays in Balance.
 - Lead Time uses a logarithmic scale with ticks at 15m, 1h, 4h and 1d. It caps the plot at 1d. Cost & Waste caps its axis at p95. Both mark clipped values. Side lists show true values and stack below their plots in a narrow column.
 
 Wall mode hides the app chrome, includes Human wait and keeps the charts static at the latest complete hour of a 24 h window. If the common read fails or is offline, keep any last confirmed hours and show their status. Retry on normal Live refreshes the common read.

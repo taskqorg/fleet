@@ -213,9 +213,26 @@ export type CostFigureLike = {
  */
 export const basisOf = (b: string | null | undefined): Basis =>
   b === 'measured' || b === 'estimated' || b === 'subscription' || b === 'unavailable' ? b : b === 'tokens' ? 'estimated' : 'unavailable';
-/** The USD total of cost figures: an unavailable figure or one without a currency is never summed, even with a value (formats.md, Money). */
-export const usdOf = (cost: readonly CostFigureLike[] | null | undefined): number =>
-  (cost ?? []).reduce((sum, c) => (c.basis !== 'unavailable' && c.currency === 'USD' && typeof c.value === 'number' ? sum + c.value : sum), 0);
+/** The two money figures, never added: paid through provider keys, and the list-price value of subscription work. */
+export type SpendPair = { billedUsd: number; subscriptionUsd: number };
+
+/** The pair of cost figures; null without a priced USD figure. An unavailable figure or one without a currency is never
+ * counted, even with a value (formats.md, Money). */
+export function spendOf(cost: readonly CostFigureLike[] | null | undefined): SpendPair | null {
+  let pair: SpendPair | null = null;
+  for (const c of cost ?? []) {
+    if (c.basis === 'unavailable' || c.currency !== 'USD' || typeof c.value !== 'number') continue;
+    pair ??= { billedUsd: 0, subscriptionUsd: 0 };
+    pair[c.basis === 'subscription' ? 'subscriptionUsd' : 'billedUsd'] += c.value;
+  }
+  return pair;
+}
+
+/** The short words that tell the bill from the list value, for one-line places. */
+export const billedText = (usd: number, partial?: boolean) => `${partial ? 'at least ' : ''}${money(usd).text} billed`;
+export const notBilledText = (usd: number, partial?: boolean) => `${partial ? 'at least' : '≈'} ${money(usd).text} subscriptions, not billed`;
+export const spendText = (pair: SpendPair | null, partial?: boolean) =>
+  pair ? `${billedText(pair.billedUsd, partial)} · ${notBilledText(pair.subscriptionUsd, partial)}` : 'Spend unavailable';
 
 /** Converts one CostFigure into a money Measured entry without altering currency or basis. */
 export function costMeasured(c: CostFigureLike): Measured {

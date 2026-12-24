@@ -35,7 +35,7 @@ for (const [i, {from}] of observed.flow.entries()) {
   }
   const cents = (value: number) => Math.round(value * 100) / 100;
   observed.waste.push({
-    from, deliveredUsd: cents((6 + i * 7 % 19) * count / 3), inProgressUsd: cents(2.2 + i * 19 % 32 / 3),
+    from, billedUsd: 0.05, deliveredUsd: cents((6 + i * 7 % 19) * count / 3), inProgressUsd: cents(2.2 + i * 19 % 32 / 3),
     failedUsd: cents(i % 5 === 0 ? 1.6 + i * 13 % 17 / 4 : i % 3 === 0 ? .8 : 0), releases: Math.ceil(count / 2),
     unattributedUsd: null, incompleteRuns: 0, releaseCoverageReason: '',
   });

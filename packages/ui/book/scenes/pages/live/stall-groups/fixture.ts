@@ -37,7 +37,7 @@ for (const [i, { from }] of flow.entries()) {
   const t = i - (n - today.length);
   if (t >= 0) {
     const [deliveredUsd, inProgressUsd, failedUsd, unattributedUsd, releases] = today[t].waste;
-    indices.waste!.push({ from, deliveredUsd, inProgressUsd, failedUsd, unattributedUsd, releases, incompleteRuns: t === 3 ? 1 : 4, releaseCoverageReason: '' });
+    indices.waste!.push({ from, billedUsd: 0.05, deliveredUsd, inProgressUsd, failedUsd, unattributedUsd, releases, incompleteRuns: t === 3 ? 1 : 4, releaseCoverageReason: '' });
     if (t < 2) {
       const stage = { queuedMs: t ? 1_027_251 : 50_503, agentMs: t ? 1_488_401 : 1_144_492, humanMs: 0, deliveryMs: t ? 2_897_689 : 2_482_764 };
       const total = stage.queuedMs + stage.agentMs + stage.deliveryMs;
@@ -55,7 +55,7 @@ for (const [i, { from }] of flow.entries()) {
     indices.lead!.push({ from, ...summary, milestones: { onSite: count, merged: 0, done: 0 }, releasesOnly: summary } as never);
   }
   const cents = (v: number) => Math.round(v * 100) / 100;
-  indices.waste!.push({ from, deliveredUsd: cents((6 + i * 7 % 19) * count / 3), inProgressUsd: cents(2.2 + i * 19 % 32 / 3),
+  indices.waste!.push({ from, billedUsd: 0.05, deliveredUsd: cents((6 + i * 7 % 19) * count / 3), inProgressUsd: cents(2.2 + i * 19 % 32 / 3),
     failedUsd: cents(i % 5 === 0 ? 1.6 : 0), releases: Math.ceil(count / 2), unattributedUsd: null, incompleteRuns: 0, releaseCoverageReason: '' });
 }
 export const selectedHour = NOW - HOUR;

@@ -1511,8 +1511,9 @@ func (a *spendBucketAcc) duration() *float64 {
 
 const spendCoordinatorKey = "@coordinator"
 
-func costUsdAndUnpriced(cost []contract.CostFigure) (float64, int64) {
-	var usd float64
+// costUsdAndUnpriced: the known USD of the figures, paid and subscription list value apart.
+func costUsdAndUnpriced(cost []contract.CostFigure) (contract.SpendMoney, int64) {
+	var usd contract.SpendMoney
 	var unpriced int64
 	for _, c := range cost {
 		if c.Basis == contract.ResourceBasisUnavailable {
@@ -1524,7 +1525,7 @@ func costUsdAndUnpriced(cost []contract.CostFigure) (float64, int64) {
 			continue
 		}
 		if c.Currency != nil && *c.Currency == "USD" && c.Value != nil {
-			usd += *c.Value
+			usd = *addSpend(&usd, spendMoneyOf(string(c.Basis), *c.Value))
 		}
 	}
 	return usd, unpriced
@@ -1548,8 +1549,9 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 		if key == spendCoordinatorKey {
 			sr.Label = "Coordinator"
 		}
-		if totalsUsd > 0 && usd > 0 {
-			s := usd / totalsUsd
+		// share is a ratio of list-priced usage, not a money figure.
+		if all := usd.BilledUsd + usd.SubscriptionUsd; totalsUsd > 0 && all > 0 {
+			s := all / totalsUsd
 			sr.Share = &s
 		}
 		out = append(out, sr)
@@ -1557,8 +1559,9 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 	sort.Slice(out, func(i, j int) bool {
 		ui, _ := costUsdAndUnpriced(out[i].Cost)
 		uj, _ := costUsdAndUnpriced(out[j].Cost)
-		if ui != uj {
-			return ui > uj
+		// Most first by the larger of the two figures: they are never added into one.
+		if a, b := max(ui.BilledUsd, ui.SubscriptionUsd), max(uj.BilledUsd, uj.SubscriptionUsd); a != b {
+			return a > b
 		}
 		if out[i].Runs != out[j].Runs {
 			return out[i].Runs > out[j].Runs
@@ -1732,8 +1735,7 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 			day.AgentRuns += row.AgentRuns
 			day.Unpriced += row.Unpriced
 			if row.CostCurrency == "USD" {
-				day.Usd += row.CostVal
-				day.Priced = ptr(true)
+				day.Spend = addSpend(day.Spend, spendMoneyOf(row.CostBasis, row.CostVal))
 			}
 		}
 		if err := totalAcc.add(row); err != nil {
@@ -1763,7 +1765,8 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 	}
 
 	totalCost := totalAcc.costFigures()
-	totalUsd, _ := costUsdAndUnpriced(totalCost)
+	total, _ := costUsdAndUnpriced(totalCost)
+	totalUsd := total.BilledUsd + total.SubscriptionUsd // denominator of the coverage and row shares only
 	if overview != nil {
 		coverage := contract.SpendCoverage{Unpriced: append([]contract.SpendUnpricedModel{}, details.CoverageModels...)}
 		if totalUsd > 0 {
@@ -1858,9 +1861,7 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 			TaskCost:       cost,
 			Unpriced:       unpriced,
 		}
-		if delivered.count > 0 && delivered.cost.Usd != nil {
-			item.CostPerTaskUsd = ptr(*delivered.cost.Usd / float64(delivered.count))
-		}
+		item.CostPerTask = divideSpend(delivered.cost.Spend, delivered.count)
 		bought.ByProject = append(bought.ByProject, item)
 	}
 	sort.Slice(bought.ByProject, func(i, j int) bool {
@@ -1966,7 +1967,7 @@ func spendOverviewComparisons(q *Request, params db.AnalyticsSpendSummaryParams,
 	if err != nil {
 		return err
 	}
-	out.PreviousFrom, out.PreviousUsd = ptr(previousFrom.Format(time.RFC3339Nano)), previousUSD
+	out.PreviousFrom, out.Previous = ptr(previousFrom.Format(time.RFC3339Nano)), previousUSD
 	params.IncludeOverview, params.IncludeDaily, params.IncludeOutcome = false, false, false
 	params.GroupBy = "purpose"
 	params.WinFrom, params.WinTo = now.Add(-time.Hour), now
@@ -1974,24 +1975,25 @@ func spendOverviewComparisons(q *Request, params db.AnalyticsSpendSummaryParams,
 	if err != nil {
 		return err
 	}
-	out.LastHourUsd, _ = spendKnownUsd(recent)
+	out.LastHour, _ = spendKnownUsd(recent)
 	params.WinFrom, params.GroupBy = time.Unix(0, 0), "balance-now"
 	active, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
 	if err != nil {
 		return err
 	}
-	out.ActiveUsd, out.ActiveRuns = spendKnownUsd(active)
+	out.Active, out.ActiveRuns = spendKnownUsd(active)
 	return nil
 }
 
-func spendKnownUsd(rows []db.AnalyticsSpendSummaryRow) (*float64, int64) {
-	var usd float64
+// spendKnownUsd: the known pair of the rows; nil when there are rows and none is priced in USD.
+func spendKnownUsd(rows []db.AnalyticsSpendSummaryRow) (*contract.SpendMoney, int64) {
+	var usd contract.SpendMoney
 	var priced bool
 	var runs int64
 	for _, row := range rows {
 		runs += row.AgentRuns
 		if row.CostCurrency == "USD" {
-			usd += row.CostVal
+			usd = *addSpend(&usd, spendMoneyOf(row.CostBasis, row.CostVal))
 			priced = true
 		}
 	}

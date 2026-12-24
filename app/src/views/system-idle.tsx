@@ -1,7 +1,7 @@
 // System idle: the Problem ledger, remaining readiness checks, spend and hourly service errors.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  AgeChip, Button, DetailSection, ErrorBanner, FigureTile, Icon, KvRow, Num, ProblemRow, ReadinessFindings, Skeleton, SplitButton, cause, duration, money,
+  AgeChip, Button, DetailSection, ErrorBanner, FigureTile, Icon, KvRow, Num, ProblemRow, ReadinessFindings, Skeleton, SplitButton, cause, duration, billedText, notBilledText, spendOf,
   type CostFigureLike, type ReadinessFinding,
 } from '../../../packages/ui/src/index.ts';
 import type { HostProblem, HostRow, ProblemRow as LedgerProblem, RunnerRun } from '../../../contracts/generated/ops.ts';
@@ -9,7 +9,7 @@ import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { prefsRead } from '../prefs.ts';
 import { accountHosts, accountName, nearLimit, readinessText, tightest, useAccountLimits, useCompatProfiles } from './accounts.tsx';
-import { dailySeries, listPriceValue, paidSpend, partialTaskCost, spendRequest, usdOf } from './spend.tsx';
+import { dailySeries, partialTaskCost, spendRequest } from './spend.tsx';
 import { profileGaps, type CompatAccount, type CompatProfile } from '../compat.ts';
 import type { navigate } from '../router.ts';
 import { needsAttention, problemDestination, problemPausedOwnerLabel, snoozeRequest } from './problem-signals.ts';
@@ -205,11 +205,13 @@ export function SystemIdle(props: {
   const services = createMemo(() => (tele.data?.operations ?? []).filter(o => o.errors > 0).toSorted((a, b) => b.errors - a.errors));
   // Host facts come from hosts_list alone: show what has arrived; a read that failed has its banner above.
   const ready = createMemo(() => !props.loading && (!!limits.data || !!limits.error) && (!!accounts.data || !!accounts.error));
-  const monthCost = () => listPriceValue(month.data?.totals.cost ?? []).value;
+  const todaySpend = () => spendOf(today.data?.totals.cost);
+  const monthSpend = () => spendOf(month.data?.totals.cost);
   const perTask = createMemo(() => {
     const b = month.data?.bought;
-    const value = listPriceValue(b?.taskCost ?? []).value;
-    return b && b.completedTasks > 0 && value != null ? value / b.completedTasks : null;
+    const spend = spendOf(b?.taskCost);
+    return b && b.completedTasks > 0 && spend
+      ? { billedUsd: spend.billedUsd / b.completedTasks, subscriptionUsd: spend.subscriptionUsd / b.completedTasks } : null;
   });
   const unpriced = createMemo(() => month.data ? month.data.rows.reduce((s, r) => s + r.unpriced, 0) : null);
   const errorText = () => props.error ?? limits.error ?? accounts.error;
@@ -243,11 +245,13 @@ export function SystemIdle(props: {
       <DetailSection title="Spend">
         <Show when={today.error ?? month.error}>{e => <ErrorBanner text={e()} onRetry={() => { void today.reload(); void month.reload(); }} />}</Show>
         <div class="sys-figures">
-          <FigureTile label="Spend today" kind="money" value={listPriceValue(today.data?.totals.cost ?? [])} suffix="at list price"
-            sub={today.data ? [paidSpend(today.data.totals.cost), monthCost() == null ? '' : `≈ ${money(monthCost()!).text} at list price in 30 days`].filter(Boolean).join(' · ') : undefined}
-            trend={dailySeries(daily.data, 12, r => usdOf(r.cost as CostFigureLike[]))} trendLabel="Spend by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
-          <FigureTile label="Cost per task done" kind="money" value={{ value: perTask(), basis: perTask() == null ? 'unavailable' : 'estimated', reason: 'No priced task spend in 30 days', partial: partialTaskCost(month.data?.bought.taskCost ?? []) }}
-            sub={month.data ? `${month.data.bought.completedTasks} tasks, 30 days${partialTaskCost(month.data.bought.taskCost) ? ' (partial)' : ''}` : undefined}
+          <FigureTile label="Spend today" kind="money" value={{ value: todaySpend()?.billedUsd ?? null, basis: 'estimated', reason: 'No priced USD usage' }} suffix="billed"
+            sub={today.data ? [todaySpend() ? notBilledText(todaySpend()!.subscriptionUsd) : '',
+              monthSpend() ? `30 days: ${billedText(monthSpend()!.billedUsd)}, ${notBilledText(monthSpend()!.subscriptionUsd)}` : ''].filter(Boolean).join(' · ') : undefined}
+            trend={dailySeries(daily.data, 12, r => spendOf(r.cost as CostFigureLike[])?.billedUsd ?? 0)} trendLabel="Billed spend by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
+          <FigureTile label="Cost per task done" kind="money" suffix="billed" value={{ value: perTask()?.billedUsd ?? null, basis: perTask() ? 'estimated' : 'unavailable', reason: 'No priced task spend in 30 days', partial: partialTaskCost(month.data?.bought.taskCost ?? []) }}
+            sub={month.data ? [perTask() ? notBilledText(perTask()!.subscriptionUsd, !!partialTaskCost(month.data.bought.taskCost)) : '',
+              `${month.data.bought.completedTasks} tasks, 30 days${partialTaskCost(month.data.bought.taskCost) ? ' (partial)' : ''}`].filter(Boolean).join(' · ') : undefined}
             trend={[]} trendLabel="Cost per task by day" onOpen={() => props.onOpen('/spend')} />
           <Show when={(unpriced() ?? 0) > 0}>
             <FigureTile label="Unpriced runs" value={{ value: unpriced(), basis: 'measured' }} sub="no price entry" alert

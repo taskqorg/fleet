@@ -317,25 +317,25 @@ func (v *AnalyticsWindow) Validate() error {
 }
 
 type AnalyticsWorkReportReply struct {
-	ByBot                []WorkReportGroup             `json:"byBot"`
-	ByHost               []WorkReportGroup             `json:"byHost"`
-	ByModel              []WorkReportGroup             `json:"byModel"`
-	ByProfile            []WorkReportGroup             `json:"byProfile"`
-	ByProject            []WorkReportGroup             `json:"byProject"`
-	Delivery             *WorkReportDelivery           `json:"delivery,omitempty"`
-	From                 string                        `json:"from"`
-	Hours                int64                         `json:"hours"`
-	Notes                []string                      `json:"notes"`
-	Previous             WorkReportTotals              `json:"previous"`
-	PreviousFrom         string                        `json:"previousFrom"`
-	PreviousListPriceUsd *float64                      `json:"previousListPriceUsd,omitempty"`
-	Repricing            WorkReportRepricing           `json:"repricing"`
-	Thresholds           AnalyticsWorkReportThresholds `json:"thresholds"`
-	To                   string                        `json:"to"`
-	TopSessions          []WorkReportSession           `json:"topSessions"`
-	Totals               WorkReportTotals              `json:"totals"`
-	Unit                 WorkReportUnit                `json:"unit"`
-	Waste                WorkReportWaste               `json:"waste"`
+	ByBot         []WorkReportGroup             `json:"byBot"`
+	ByHost        []WorkReportGroup             `json:"byHost"`
+	ByModel       []WorkReportGroup             `json:"byModel"`
+	ByProfile     []WorkReportGroup             `json:"byProfile"`
+	ByProject     []WorkReportGroup             `json:"byProject"`
+	Delivery      *WorkReportDelivery           `json:"delivery,omitempty"`
+	From          string                        `json:"from"`
+	Hours         int64                         `json:"hours"`
+	Notes         []string                      `json:"notes"`
+	Previous      WorkReportTotals              `json:"previous"`
+	PreviousFrom  string                        `json:"previousFrom"`
+	PreviousSpend *SpendMoney                   `json:"previousSpend,omitempty"`
+	Repricing     WorkReportRepricing           `json:"repricing"`
+	Thresholds    AnalyticsWorkReportThresholds `json:"thresholds"`
+	To            string                        `json:"to"`
+	TopSessions   []WorkReportSession           `json:"topSessions"`
+	Totals        WorkReportTotals              `json:"totals"`
+	Unit          WorkReportUnit                `json:"unit"`
+	Waste         WorkReportWaste               `json:"waste"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -390,6 +390,11 @@ func (v *AnalyticsWorkReportReply) Validate() error {
 	}
 	if err := Check(&v.Previous, "previous"); err != nil {
 		return err
+	}
+	if v.PreviousSpend != nil {
+		if err := Check(v.PreviousSpend, "previousSpend"); err != nil {
+			return err
+		}
 	}
 	if err := Check(&v.Repricing, "repricing"); err != nil {
 		return err
@@ -650,6 +655,7 @@ func (v *LiveLeadSummary) Validate() error {
 }
 
 type LiveWastePoint struct {
+	BilledUsd             *float64 `json:"billedUsd"`
 	ConfirmedReleases     *int64   `json:"confirmedReleases,omitempty"`
 	DeliveredUsd          *float64 `json:"deliveredUsd"`
 	FailedUsd             *float64 `json:"failedUsd"`
@@ -705,7 +711,7 @@ func (v *SpendBought) Validate() error {
 
 type SpendBoughtProject struct {
 	CompletedTasks int64        `json:"completedTasks"`
-	CostPerTaskUsd *float64     `json:"costPerTaskUsd,omitempty"`
+	CostPerTask    *SpendMoney  `json:"costPerTask,omitempty"`
 	ProjectId      string       `json:"projectId"`
 	TaskCost       []CostFigure `json:"taskCost"`
 	Unpriced       int64        `json:"unpriced"`
@@ -713,6 +719,11 @@ type SpendBoughtProject struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendBoughtProject) Validate() error {
+	if v.CostPerTask != nil {
+		if err := Check(v.CostPerTask, "costPerTask"); err != nil {
+			return err
+		}
+	}
 	if v.TaskCost == nil {
 		return Missing("taskCost")
 	}
@@ -879,24 +890,50 @@ func (v SpendGroupBy) Valid() bool {
 	return false
 }
 
+// SpendMoney: Two money figures that are never added. An absent pair is unknown, not zero.
+type SpendMoney struct {
+	BilledUsd       float64 `json:"billedUsd"`
+	SubscriptionUsd float64 `json:"subscriptionUsd"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SpendMoney) Validate() error {
+	return nil
+}
+
 type SpendOutcomeAmounts struct {
-	Delivered            *float64              `json:"delivered,omitempty"`
+	Delivered            *SpendMoney           `json:"delivered,omitempty"`
 	DeliveredCoverage    *SpendPricingCoverage `json:"deliveredCoverage,omitempty"`
-	InFlight             *float64              `json:"inFlight,omitempty"`
+	InFlight             *SpendMoney           `json:"inFlight,omitempty"`
 	InFlightCoverage     *SpendPricingCoverage `json:"inFlightCoverage,omitempty"`
-	NotDelivered         *float64              `json:"notDelivered,omitempty"`
+	NotDelivered         *SpendMoney           `json:"notDelivered,omitempty"`
 	NotDeliveredCoverage *SpendPricingCoverage `json:"notDeliveredCoverage,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendOutcomeAmounts) Validate() error {
+	if v.Delivered != nil {
+		if err := Check(v.Delivered, "delivered"); err != nil {
+			return err
+		}
+	}
 	if v.DeliveredCoverage != nil {
 		if err := Check(v.DeliveredCoverage, "deliveredCoverage"); err != nil {
 			return err
 		}
 	}
+	if v.InFlight != nil {
+		if err := Check(v.InFlight, "inFlight"); err != nil {
+			return err
+		}
+	}
 	if v.InFlightCoverage != nil {
 		if err := Check(v.InFlightCoverage, "inFlightCoverage"); err != nil {
+			return err
+		}
+	}
+	if v.NotDelivered != nil {
+		if err := Check(v.NotDelivered, "notDelivered"); err != nil {
 			return err
 		}
 	}
@@ -909,17 +946,17 @@ func (v *SpendOutcomeAmounts) Validate() error {
 }
 
 type SpendOverview struct {
+	Active           *SpendMoney          `json:"active,omitempty"`
 	ActiveRuns       int64                `json:"activeRuns"`
-	ActiveUsd        *float64             `json:"activeUsd"`
 	Coverage         *SpendCoverage       `json:"coverage,omitempty"`
+	FailedRun        *SpendMoney          `json:"failedRun,omitempty"`
 	FailedRunPartial *bool                `json:"failedRunPartial,omitempty"`
-	FailedRunUsd     *float64             `json:"failedRunUsd,omitempty"`
 	From             string               `json:"from"`
 	Items            []SpendTopItem       `json:"items"`
-	LastHourUsd      *float64             `json:"lastHourUsd"`
+	LastHour         *SpendMoney          `json:"lastHour,omitempty"`
 	OutcomeSpend     *SpendOutcomeAmounts `json:"outcomeSpend,omitempty"`
+	Previous         *SpendMoney          `json:"previous,omitempty"`
 	PreviousFrom     *string              `json:"previousFrom,omitempty"`
-	PreviousUsd      *float64             `json:"previousUsd"`
 	QuotaAccounts    []SpendQuotaAccount  `json:"quotaAccounts,omitempty"`
 	RestartAt        string               `json:"restartAt"`
 	ReviewSpendSince *string              `json:"reviewSpendSince,omitempty"`
@@ -929,8 +966,18 @@ type SpendOverview struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendOverview) Validate() error {
+	if v.Active != nil {
+		if err := Check(v.Active, "active"); err != nil {
+			return err
+		}
+	}
 	if v.Coverage != nil {
 		if err := Check(v.Coverage, "coverage"); err != nil {
+			return err
+		}
+	}
+	if v.FailedRun != nil {
+		if err := Check(v.FailedRun, "failedRun"); err != nil {
 			return err
 		}
 	}
@@ -942,8 +989,18 @@ func (v *SpendOverview) Validate() error {
 			return err
 		}
 	}
+	if v.LastHour != nil {
+		if err := Check(v.LastHour, "lastHour"); err != nil {
+			return err
+		}
+	}
 	if v.OutcomeSpend != nil {
 		if err := Check(v.OutcomeSpend, "outcomeSpend"); err != nil {
+			return err
+		}
+	}
+	if v.Previous != nil {
+		if err := Check(v.Previous, "previous"); err != nil {
 			return err
 		}
 	}
@@ -980,18 +1037,27 @@ type SpendOverviewDay struct {
 	AgentRuns        int64                `json:"agentRuns"`
 	Delivered        *int64               `json:"delivered,omitempty"`
 	DeliveredPartial *bool                `json:"deliveredPartial,omitempty"`
-	DeliveredUsd     *float64             `json:"deliveredUsd,omitempty"`
+	DeliveredSpend   *SpendMoney          `json:"deliveredSpend,omitempty"`
 	Key              string               `json:"key"`
 	OutcomeSpend     *SpendOutcomeAmounts `json:"outcomeSpend,omitempty"`
-	Priced           *bool                `json:"priced,omitempty"`
+	Spend            *SpendMoney          `json:"spend,omitempty"`
 	Unpriced         int64                `json:"unpriced"`
-	Usd              float64              `json:"usd"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendOverviewDay) Validate() error {
+	if v.DeliveredSpend != nil {
+		if err := Check(v.DeliveredSpend, "deliveredSpend"); err != nil {
+			return err
+		}
+	}
 	if v.OutcomeSpend != nil {
 		if err := Check(v.OutcomeSpend, "outcomeSpend"); err != nil {
+			return err
+		}
+	}
+	if v.Spend != nil {
+		if err := Check(v.Spend, "spend"); err != nil {
 			return err
 		}
 	}
@@ -1140,17 +1206,20 @@ func (v *SpendSummaryRequest) Validate() error {
 }
 
 type SpendTopItem struct {
-	Code  string  `json:"code"`
-	Id    string  `json:"id"`
-	Kind  string  `json:"kind"`
-	Label string  `json:"label"`
-	Runs  int64   `json:"runs"`
-	State string  `json:"state"`
-	Usd   float64 `json:"usd"`
+	Code  string     `json:"code"`
+	Id    string     `json:"id"`
+	Kind  string     `json:"kind"`
+	Label string     `json:"label"`
+	Runs  int64      `json:"runs"`
+	Spend SpendMoney `json:"spend"`
+	State string     `json:"state"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendTopItem) Validate() error {
+	if err := Check(&v.Spend, "spend"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1166,11 +1235,11 @@ func (v *SpendUnpricedModel) Validate() error {
 }
 
 type WorkReportCost struct {
-	Basis      string   `json:"basis"`
-	MeteredUsd *float64 `json:"meteredUsd,omitempty"`
-	Repricing  int64    `json:"repricing"`
-	Unpriced   int64    `json:"unpriced"`
-	Usd        float64  `json:"usd"`
+	Basis           string  `json:"basis"`
+	BilledUsd       float64 `json:"billedUsd"`
+	Repricing       int64   `json:"repricing"`
+	SubscriptionUsd float64 `json:"subscriptionUsd"`
+	Unpriced        int64   `json:"unpriced"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1275,7 +1344,7 @@ func (v *WorkReportGroup) Validate() error {
 
 type WorkReportPrCost struct {
 	Cost            WorkReportCost `json:"cost"`
-	CostPerMergedPr *float64       `json:"costPerMergedPr,omitempty"`
+	CostPerMergedPr *SpendMoney    `json:"costPerMergedPr,omitempty"`
 	MergedPrs       int64          `json:"mergedPrs"`
 	ProjectId       string         `json:"projectId"`
 }
@@ -1284,6 +1353,11 @@ type WorkReportPrCost struct {
 func (v *WorkReportPrCost) Validate() error {
 	if err := Check(&v.Cost, "cost"); err != nil {
 		return err
+	}
+	if v.CostPerMergedPr != nil {
+		if err := Check(v.CostPerMergedPr, "costPerMergedPr"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1510,7 +1584,7 @@ func (v *WorkReportTotals) Validate() error {
 type WorkReportUnit struct {
 	ByTaskState            []WorkReportGroup  `json:"byTaskState"`
 	CompletedTasks         int64              `json:"completedTasks"`
-	CostPerCompletedTask   *float64           `json:"costPerCompletedTask,omitempty"`
+	CostPerCompletedTask   *SpendMoney        `json:"costPerCompletedTask,omitempty"`
 	MergedPrs              int64              `json:"mergedPrs"`
 	PrCost                 []WorkReportPrCost `json:"prCost"`
 	PreviousCompletedTasks int64              `json:"previousCompletedTasks"`
@@ -1524,6 +1598,11 @@ func (v *WorkReportUnit) Validate() error {
 	}
 	for i := range v.ByTaskState {
 		if err := Check(&v.ByTaskState[i], "byTaskState"); err != nil {
+			return err
+		}
+	}
+	if v.CostPerCompletedTask != nil {
+		if err := Check(v.CostPerCompletedTask, "costPerCompletedTask"); err != nil {
 			return err
 		}
 	}
@@ -1588,7 +1667,7 @@ func init() {
 	for n, o := range map[string]Operation{
 		"analytics_live_indices": {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index.", View: true, Changes: []string{"execution", "task", "question", "session", "problem", "trigger", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"description\":\"Optional project filter within the caller's existing scope.\",\"type\":\"string\"},\"triad\":{\"description\":\"Include hourly task lead time and spend attribution.\",\"type\":\"boolean\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"analytics_query":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\",\"trigger\",\"quiet\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quiet\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"trigger\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
-		"analytics_work_report":  {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded.", Changes: []string{"execution", "task", "question", "session", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"from\":{\"$comment\":\"Explicit start (inclusive). Use instead of hours.\"},\"hours\":{\"$comment\":\"The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window.\",\"minimum\":1,\"type\":\"integer\"},\"thresholds\":{\"$comment\":\"Every threshold is a parameter; the reply returns the values it used.\",\"additionalProperties\":false,\"properties\":{\"cacheReadPerTurn\":{\"$comment\":\"A run with more cache-read tokens per turn than this is context-heavy; default 400000.\",\"minimum\":0,\"type\":\"integer\"},\"repeatedFailures\":{\"$comment\":\"A failed-launch reason seen more often than this is flagged repeated; default 5.\",\"minimum\":1,\"type\":\"integer\"},\"reviewProfile\":{\"$comment\":\"A profile is a review profile when a part of its id (between - or _) starts with this text; default review.\",\"type\":\"string\"},\"reviewSessionsPerTask\":{\"$comment\":\"A task with at least this many review sessions in the window is counted; default 2.\",\"minimum\":1,\"type\":\"integer\"},\"sessionsPerTask\":{\"$comment\":\"A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2.\",\"minimum\":2,\"type\":\"integer\"},\"smallRunOutputTokens\":{\"$comment\":\"A bot run with fewer output tokens than this is a small run (polling); default 300.\",\"minimum\":0,\"type\":\"integer\"},\"stuckHours\":{\"$comment\":\"An agent run not started for longer than this is stuck; default 2.\",\"minimum\":0,\"type\":\"number\"}},\"required\":[],\"type\":\"object\"},\"to\":{\"$comment\":\"The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now.\"},\"top\":{\"$comment\":\"Rows in the top lists (sessions, context weight, duplicate work); default 10.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"analytics_work_report":  {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state; money is two figures never added: billedUsd paid through provider keys, subscriptionUsd the list-price value of subscription work, not a bill), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded.", Changes: []string{"execution", "task", "question", "session", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"from\":{\"$comment\":\"Explicit start (inclusive). Use instead of hours.\"},\"hours\":{\"$comment\":\"The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window.\",\"minimum\":1,\"type\":\"integer\"},\"thresholds\":{\"$comment\":\"Every threshold is a parameter; the reply returns the values it used.\",\"additionalProperties\":false,\"properties\":{\"cacheReadPerTurn\":{\"$comment\":\"A run with more cache-read tokens per turn than this is context-heavy; default 400000.\",\"minimum\":0,\"type\":\"integer\"},\"repeatedFailures\":{\"$comment\":\"A failed-launch reason seen more often than this is flagged repeated; default 5.\",\"minimum\":1,\"type\":\"integer\"},\"reviewProfile\":{\"$comment\":\"A profile is a review profile when a part of its id (between - or _) starts with this text; default review.\",\"type\":\"string\"},\"reviewSessionsPerTask\":{\"$comment\":\"A task with at least this many review sessions in the window is counted; default 2.\",\"minimum\":1,\"type\":\"integer\"},\"sessionsPerTask\":{\"$comment\":\"A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2.\",\"minimum\":2,\"type\":\"integer\"},\"smallRunOutputTokens\":{\"$comment\":\"A bot run with fewer output tokens than this is a small run (polling); default 300.\",\"minimum\":0,\"type\":\"integer\"},\"stuckHours\":{\"$comment\":\"An agent run not started for longer than this is stuck; default 2.\",\"minimum\":0,\"type\":\"number\"}},\"required\":[],\"type\":\"object\"},\"to\":{\"$comment\":\"The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now.\"},\"top\":{\"$comment\":\"Rows in the top lists (sessions, context weight, duplicate work); default 10.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"list_spend":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Cumulative visible spend for a batch of task, conversation or project list rows", Changes: []string{"execution", "task", "session", "definition", "api-connection"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"tasks\",\"sessions\",\"projects\"],\"type\":\"string\"},\"rowIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"kind\",\"rowIds\"],\"type\":\"object\"}")},
 		"spend_configurations":   {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "bound:focus", Description: "Observational configuration comparison for completed tasks in one project and window", Changes: []string{"execution", "task", "delivery", "artifact", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"},\"split\":{\"enum\":[\"none\",\"harness\",\"host\",\"both\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"projectId\",\"split\",\"window\"],\"type\":\"object\"}")},
 		"spend_summary":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task", View: true, Changes: []string{"execution", "task", "session", "delivery", "artifact", "question", "managed-account", "setting-change", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"by\":{\"enum\":[\"purpose\",\"project\",\"category\",\"profile\",\"model\",\"host\",\"bot\",\"day\"],\"type\":\"string\"},\"calendarDays\":{\"description\":\"Resolve the overview preset using the current UTC day and 1, 7, 30, or 90 calendar days.\",\"type\":\"integer\"},\"configuration\":{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"},\"split\":{\"enum\":[\"none\",\"harness\",\"host\",\"both\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"projectId\",\"split\"],\"type\":\"object\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"includeDaily\":{\"description\":\"Include daily trends and run and tool counts for the Spend overview.\",\"type\":\"boolean\"},\"includeOverview\":{\"description\":\"Include Spend page comparisons, top items and delivered counts.\",\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"sinceRestart\":{\"description\":\"Resolve the overview window at the current coordinator restart and read time.\",\"type\":\"boolean\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\",\"by\"],\"type\":\"object\"}")},

@@ -51,7 +51,8 @@ For automation accounting (owner decision, 2026-12-09, T-FLT-772), group or filt
 The owner reads the [Spend screen](../design-system/pages/spend.md), and agents call the same spend operation through MCP. It reads stored leaf valuations, reprices stale valuations, and uses retained execution and call durations.
 
 * **Purpose** is a new `analytics_query` dimension, derived per leaf execution in this order: `lab` (it has an `experiment_id`), `task` (it is attributed to a task), `conversation` (a session with no task), `system` (`system_actor` set), else `other`. The screen names them Lab, project work, conversations, Fleet itself and other; research and review agents are told apart by the agent's [library](fleet-definition-editors.md#library) `category`, a second new dimension.
-* **Spend screen:** the [Spend screen](../design-system/pages/spend.md) compares the known USD list-price estimate across groups. The API keeps the billing bases separate.
+* **Two money figures.** What was paid through provider keys (`billedUsd`: `measured` and `estimated`) and the list-price value of subscription work (`subscriptionUsd`: `subscription`, not a bill) are shown side by side and never added. This holds on Live, System, Spend, their navigation figure and the work report. An incomplete figure says "at least". A reply carries them as one `{billedUsd, subscriptionUsd}` pair; an absent pair is unknown. Rows and top lists are ordered by the larger of the two. Shares and coverage percentages are ratios of list-priced usage, not money figures.
+* **Spend screen:** the [Spend screen](../design-system/pages/spend.md) shows both figures for each item. Its bars and daily chart draw the subscription value only.
 * **What it bought:** per project, tasks delivered in the window, the spend in that window attributed to those tasks, and cost per delivered task. Lab and conversations buy answers, not tasks, and are named as such instead of a per-task figure.
 * **By model** (harness and model, runs, cost, unpriced runs) and **by host** (runs, execution duration, cost).
 * **Cost per completed task** against the same project and agent's 30-day median, so an expensive task stands out on Overview and in the task's detail.
@@ -91,23 +92,23 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 
 | Part | Content |
 |---|---|
-| `previousListPriceUsd` | Known spend across the previous window on the same list-price basis as Spend. |
+| `previousSpend` | Known pair across the previous window, on the Spend valuation path. |
 | `totals`, `previous` | Runs, runs that never started, sessions, input, output and cache-read tokens, wall hours, cost, failed and cancelled count and share. |
 | `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost per merged pull request, one row per project), and spend by the current state of the run's task (the task's state, with `waiting_question` and `awaiting_result` for a waiting task, `bot_session`, `no_task`). |
-| `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, most spend first. Accounting links group spend by bot. Bot-run waste signals use the executing bot. |
+| `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, larger figure first. Accounting links group spend by bot. Bot-run waste signals use the executing bot. |
 | `topSessions` | The `top` (default 10) sessions by cost: code, title, profile, runs, turns, cost, task state. |
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
 | `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
-| `notes` | The count and cost of the window's child agents, which are left out, and what is not recorded: the billed cost, the run-to-pull-request link, a task's time box, typed review outcomes, the cost of a question, local sessions Fleet did not run. |
+| `notes` | The count and cost of the window's child agents, which are left out, and what is not recorded: the subscription bill, the run-to-pull-request link, a task's time box, typed review outcomes, the cost of a question, local sessions Fleet did not run. |
 
-**Cost.** `{usd, basis, meteredUsd?, unpriced, repricing}`: the known USD with the one basis of its runs (`subscription` is a
-list-price equivalent, not a bill), `mixed` with the metered part beside it, or `unavailable`. A run without one ready
+**Cost.** `{billedUsd, subscriptionUsd, basis, unpriced, repricing}`: the two known USD figures, never added, with the one
+basis of their runs, `mixed` when they differ, or `unavailable`. A run without one ready
 USD figure in `execution_spend` counts in `unpriced` and never as zero; so does one whose figure leaves usage out,
-with its known part in `usd`. A cost row a price change marked stale is not priced live here as `spend_summary` does:
+with its known part counted. A cost row a price change marked stale is not priced live here as `spend_summary` does:
 it counts in `repricing`, apart from `unpriced`, and the reply's `repricing` gives those runs' tokens, so a low total
 is visible. A run is not linked to a pull request: `unit.prCost` divides a project's spend in the window by that
-project's pull requests merged in it, per project and never across projects. Cost per completed task divides known spend on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
+project's pull requests merged in it, per project and never across projects. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
 count and cost in the window.
 
 **Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.

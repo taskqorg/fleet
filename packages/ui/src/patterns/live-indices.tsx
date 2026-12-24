@@ -54,7 +54,7 @@ const knownSpend = (point?: Waste) => {
   if (point.incompleteRuns && total === 0) return null;
   return values.some(value => value != null) ? total : null;
 };
-const burn = (point?: Waste) => point?.releases === 0 && (knownSpend(point) ?? 0) > 0;
+const burn = (point?: Waste) => point?.releases === 0 && ((knownSpend(point) ?? 0) > 0 || (point.billedUsd ?? 0) > 0);
 /** One canvas layer. `max` is the top of the value axis; `days` are the hour indexes where a local day starts. */
 function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?: Map<number, StackPoint>; max: number; days: number[] }) {
   let canvas!: HTMLCanvasElement;
@@ -313,7 +313,9 @@ export function LiveIndices(p: {
     return [`${count} ${count === 1 ? 'milestone' : 'milestones'}`, details,
       timed != null && timed !== count ? `${timed} timed` : ''].filter(Boolean).join(' · ');
   };
+  // The chart and its categories are the subscription list value; what was billed is its own figure, never added.
   const spendSummary = () => usd(knownSpend(w()));
+  const billedSummary = () => usd(w()?.billedUsd);
   const chartName = {flow: 'Flow', lead: 'Lead Time', cost: 'Cost & Waste'};
   const plotArea = (kind: ChartKind, children: JSX.Element) =>
     <div class="li-plot" ref={element => { if (kind === 'flow') flowPlot = element; }} data-plot={kind}
@@ -322,7 +324,7 @@ export function LiveIndices(p: {
       aria-valuemin={p.wall ? undefined : 0} aria-valuemax={p.wall ? undefined : hours().length - 1}
       aria-valuenow={p.wall ? undefined : index()}
       aria-valuetext={p.wall ? undefined : [formatHour(), `flow ${flowSummary()}`,
-        `${leadTitle()} ${leadSummary()}`, closes(), leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
+        `${leadTitle()} ${leadSummary()}`, closes(), leadSamples(), `subscription value ${spendSummary()}, not billed`, `billed ${billedSummary()}`].filter(Boolean).join(', ')}
       onPointerDown={p.wall ? undefined : e => { if (e.pointerType !== 'mouse') pick(atPointer(e)); }}
       onPointerMove={p.wall ? undefined : e => {
         if (e.pointerType === 'mouse') setHover(atPointer(e));
@@ -496,8 +498,8 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>Cost &amp; Waste</h2><p>Spend accrued in the hour</p></div>
-          <div class="li-stat"><strong>{spendSummary()}</strong><span class="li-hour">{hourOnly()}</span></div>
+          <div><h2>Cost &amp; Waste</h2><p>Subscription value at list price in the hour, not billed</p></div>
+          <div class="li-stat"><strong>{spendSummary()} not billed</strong><span class="li-hour">{hourOnly()}</span></div>
         </header>
         <div class="li-body">
           <div class="li-chart">{plotArea('cost',
@@ -506,6 +508,7 @@ export function LiveIndices(p: {
             {axis()}
             <dl class="li-compact-facts">
               {row(() => 'Failed / retries', () => usd(w()?.failedUsd), 'failedUsd')}
+              {row(() => 'Billed by key', billedSummary)}
               {row(() => 'Releases', () => w()?.releases ?? (w()?.confirmedReleases ? `≥${w()!.confirmedReleases}` : '–'))}
               <div class="li-legend">
                 <For each={spendKeys.filter(key => key !== 'failedUsd' && (key !== 'unattributedUsd' || w()?.unattributedUsd != null))}>{key =>
@@ -522,6 +525,7 @@ export function LiveIndices(p: {
             <Show when={hours().some(hour => waste().get(hour)?.unattributedUsd != null)}>
               {row(() => spendNames[3], () => usd(w()?.unattributedUsd), 'unattributedUsd')}
             </Show>
+            {row(() => 'Billed by key', billedSummary)}
             {row(() => 'Releases on site', () => {
               const point = w();
               return point?.releases ?? (point?.confirmedReleases ? `≥${point.confirmedReleases}` : '–');
