@@ -351,6 +351,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 		return err
 	}
 	holders := map[string]string{}
+	only := map[string]contract.BalanceOnly{} // by project: a pair its placement excludes has no gaps
 	for _, h := range hosts {
 		holders[h.ID] = deref(h.Holder)
 	}
@@ -364,6 +365,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 			if err != nil {
 				continue
 			}
+			only[p] = balanceOnly(st)
 			cfg := agentView[runSettings](st)
 			needsBrowserGrant := projectNeedsBrowserGrant(p, cfg)
 			for _, env := range cfg.Environments {
@@ -467,7 +469,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 				}
 				continue
 			}
-			if bindingSignInExpired(b, now) {
+			if bindingSignInExpired(b, now) && placementHostAllowed(only[proj], hostID) {
 				add := hostGap{Key: hostGapSignin + "|" + harness + "|" + a.ID, Kind: hostGapSignin, Project: proj,
 					Line: fmt.Sprintf("%s sign-in expired (%s): start a new sign-in", hLabel, aName)}
 				gaps[hostID] = append(gaps[hostID], add)
@@ -519,6 +521,9 @@ func syncReadinessProblems(q *Request, now int64) error {
 	boundProjects := map[string]bool{}
 	for h, ts := range targetsByHost {
 		for _, t := range ts {
+			if !placementHostAllowed(only[t.Project], h) {
+				continue // no work of the project goes there: no new gap, and an open one is not kept
+			}
 			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
 				prov, fh := strings.ToLower(*t.Forge), strings.ToLower(*t.ForgeHost)
 				activeHostForge[h+"|"+t.Project+"|"+prov+"|"+fh] = true
