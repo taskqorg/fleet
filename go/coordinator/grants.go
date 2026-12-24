@@ -21,6 +21,10 @@ import (
 	"fleet/coordinator/db"
 )
 
+// optInTools: catalogue tools that listing a connection in a profile does not make a use; each is granted by name when
+// somebody needs it (P-304).
+var optInTools = map[string][]string{"youtrack": {"app_status", "app_logs", "project_app_detach"}}
+
 // gatewayUse: catalogue tools a part of the coordinator calls. Conn names the connection; "" is every connection of
 // the provider (GitHub and GitLab reads pick the connection by repository owner), ciConn the one serving the CI
 // repository (githubConnectionOf(ciOwner)). A new coordinator call adds its row by hand.
@@ -254,7 +258,9 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 			for _, p := range profiles {
 				if slices.Contains(p.Connections, c.Name) || (c.Provider == "gitlab" && slices.Contains(p.Connections, "gitlab")) {
 					for _, t := range eligible {
-						need(t, "profile "+p.ID)
+						if !slices.Contains(optInTools[c.Provider], t) {
+							need(t, "profile "+p.ID)
+						}
 					}
 				}
 			}

@@ -252,12 +252,12 @@ The levels use both. Without a total there is no level and no forecast.
 
 | Level | Available bytes | Projected time to placement refusal |
 |---|---|---|
-| Warning | Below twice the cleanup floor | At or below 24 hours |
+| Warning | Below twice the floor for new work, and below twice the cleanup floor | At or below 24 hours |
 | Critical, "placement refused for disk" | At or below the floor for new work (placement refuses below it) | At or below 1 hour |
 
 The forecast divides the bytes above the floor for new work by a positive burn rate; zero means the host is already refused. Either condition triggers the level; critical wins. The settings are `FLEET_RULE_DISK_CAPACITY_WARN_HOURS` and `FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS`.
 
-A Problem opens only when self-healing failed. The executor runs its urgent sweep when free space falls below twice the cleanup floor, and its heartbeat carries `fleet.disk.urgent_sweep_at` once that sweep has finished in the current episode. A reading without it opens nothing, and a volume the sweep restored above twice the cleanup floor opens nothing. The marker is read before the heartbeat reads the volume, so a marked reading was taken after the sweep, and a sweep credits only the episode it started in. A forecast escalates the level of the host reading but never opens a Problem while free space is above twice the cleanup floor. Critical applies at the floor for new work or below it.
+A Problem opens only when self-healing failed. The executor runs its urgent sweep when free space falls below twice the cleanup floor, and its heartbeat carries `fleet.disk.urgent_sweep_at` once that sweep has finished in the current episode. A reading without it opens nothing, and a volume the sweep restored above twice the cleanup floor opens nothing. The marker is read before the heartbeat reads the volume, so a marked reading was taken after the sweep, and a sweep credits only the episode it started in. A forecast escalates the level of the host reading; it opens a Problem only under the same condition, a finished sweep, so never while free space is above twice the cleanup floor. Critical applies at the floor for new work or below it.
 
 `disk-growth` counts `fleet.disk.other` only when both compared readings have it; an absent reading is not zero.
 

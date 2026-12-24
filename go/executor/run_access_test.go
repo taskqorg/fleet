@@ -480,7 +480,9 @@ func privateFoldersAreDenied(t *testing.T) {
 		c := exec.Command("claude", "--tools", tools, "--settings", claudePrivateSettings(tools, folders, ""))
 		launch := c.Args[4]
 		c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + filepath.Join(t.TempDir(), "guard", "sh")}
-		noErr(t, claudeBindLaunches(c, M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, folders))
+		code, err := wrapMCPServers(M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, "/tmp/o.sock", "/w")
+		noErr(t, err)
+		noErr(t, claudeBindLaunches(c, code, folders))
 		for _, settings := range []string{launch, c.Args[4]} {
 			if strings.Contains(settings, `"Read(//**)"`) != all {
 				t.Errorf("tools %q: %s", tools, settings)
