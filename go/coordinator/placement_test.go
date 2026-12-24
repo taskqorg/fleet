@@ -198,7 +198,7 @@ func TestPlacement(t *testing.T) {
 		{"personal login only", login, false, "", RefusalHostForge},
 		{"publisher offline", app, false, RefusalHostOffline, RefusalHostOffline},
 	} {
-		if got, _, _ := hostProjectPublishingRefusal(c.caps, settings, publisher, c.ready, c.wait); got != c.want {
+		if got, _, _, _ := hostProjectPublishingRefusal(c.caps, settings, publisher, c.ready, c.wait); got != c.want {
 			t.Errorf("publishing with %s: %q, want %q", c.name, got, c.want)
 		}
 	}

@@ -5,6 +5,7 @@ package main
 // report distinct stall causes to Problems and supply subscription skips to the digest rules.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -387,6 +388,7 @@ type candidate struct {
 	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
 	loginPaused      bool   // its subscription is paused: nobody needs this login now
+	appRouteGap      bool   // refused for a missing App route of Fleet's publisher: no stall, the placement defect reports it
 	unprobedModel    bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
@@ -1634,9 +1636,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 
 			if requirements != nil && requirements.Forge && publishes(e) {
-				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
+				code, reason, appRouteHost, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
 				if code != "" {
-					cause := "host:" + id + ":forge"
+					cause := "host:" + cmp.Or(appRouteHost, id) + ":forge"
+					// Fleet's own App route drops out while its executor starts: only the placement defect, which waits
+					// for a gap that lasts, reports it (P-4681). In another project the route is never ready.
+					c.appRouteGap = appRouteHost != "" && deref(projectID) == "fleet"
 					switch code {
 					case RefusalHostOffline:
 						cause = "host:" + projectpublisher.Executor + ":offline"
@@ -1648,6 +1653,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				if appRouteReady {
 					a.clearAppPublishingDefect(q, id, deref(projectID))
+					a.clearAppPublishingDefect(q, projectpublisher.Executor, deref(projectID))
 				}
 			}
 			if needsMergeReadiness {
@@ -3092,6 +3098,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			})
 		}
 		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
+			!slices.ContainsFunc(cs, func(c *candidate) bool { return c.appRouteGap && c.Cause == cause }) &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {
