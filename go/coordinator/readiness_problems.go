@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,11 +21,17 @@ const (
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
 	readinessCheckClaudeLogin   = "claude-login"
+
+	readinessCauseCheckoutMissing = "checkout-missing"
+	readinessHostCausePrefix      = "problem:readiness:host:"
 )
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, readinessProblemSource, time.Minute, func(ctx context.Context) error {
+			if err := a.recheckDailyReadiness(ctx); err != nil {
+				return err
+			}
 			return a.store.Write(ctx, nil, nil, func(q *Request) error {
 				if err := syncReadinessProblems(q, nowMs()); err != nil {
 					return err
@@ -51,7 +59,45 @@ type readinessProblemData struct {
 	AccountID string           `json:"accountId,omitempty"`
 	Check     string           `json:"check,omitempty"`
 	Target    string           `json:"target,omitempty"`
+	Gaps      []hostGap        `json:"gaps,omitempty"`
 	Readiness readinessFinding `json:"readiness"`
+}
+
+// hostGap is one thing a host is not ready for. All gaps of a host share its one Problem.
+type hostGap struct {
+	Key     string `json:"key"` // identifies the gap across syncs
+	Kind    string `json:"kind"`
+	Project string `json:"project,omitempty"`
+	Ref     string `json:"ref,omitempty"` // the configured target that keeps the gap alive: checkout key or forge
+	Line    string `json:"line"`
+}
+
+const (
+	hostGapSignin   = "signin"   // known from the account records on every sync
+	hostGapWorktree = "worktree" // the host's poll reports
+	hostGapForge    = "forge"
+	hostGapClaude   = "claude"
+	hostGapFull     = "full" // the latest full readiness check of a project on the host
+)
+
+// readinessCheckLine: the plain sentence of one failed check of a full readiness check.
+func readinessCheckLine(c contract.ReadinessCheck) string {
+	reason, target := deref(c.Reason), c.Target
+	text := ""
+	switch c.Check {
+	case "checkout":
+		if reason == readinessCauseCheckoutMissing {
+			text = "checkout directory is missing (" + target + ")"
+		}
+	case "remote":
+		text, _ = missingRemoteText(reason, target, "")
+	case "forge-repo", "forge-merge": // "forge" names the host, not a repository
+		text, _ = missingForgeText(c.Check, reason, target)
+	}
+	if text == "" {
+		text = missingOtherCheckText(c.Check, target, reason)
+	}
+	return text
 }
 
 func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.SandboxWriteProof {
@@ -87,10 +133,9 @@ func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.Sandbo
 	}
 }
 
-// hostWorktreeReadOnly reports whether the host's latest measured readiness marks the worktree root
-// read-only for the requested (project, checkout, harness, bindingName) tuple.
+// hostWorktreeFailure reports the failed worktree-write entry (a read-only root or a missing checkout) of the requested (project, checkout, harness, bindingName) tuple.
 // Account-scoped and checkout-scoped entries match only explicitly (never wildcarded by empty values).
-func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, checkout, harness, bindingName string) bool {
+func hostWorktreeFailure(entries []contract.HostReadinessEntry, project, checkout, harness, bindingName string) *contract.HostReadinessEntry {
 	for _, e := range entries {
 		if e.Check != readinessCheckWorktreeWrite || e.State != contract.ReadinessProbeStateFailed {
 			continue
@@ -111,9 +156,9 @@ func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, checko
 		if ea != "" && ea != bindingName {
 			continue
 		}
-		return true
+		return &e
 	}
-	return false
+	return nil
 }
 
 func worktreeCheckoutKey(checkout string) string {
@@ -364,6 +409,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 		q.app.setReadinessTargets(targetsByHost)
 	}
 
+	gaps := map[string][]hostGap{}
 	var current []Problem
 	seenCause := map[string]bool{}
 	add := func(p Problem) {
@@ -422,37 +468,9 @@ func syncReadinessProblems(q *Request, now int64) error {
 				continue
 			}
 			if bindingSignInExpired(b, now) {
-				cause := fmt.Sprintf("problem:readiness:signin-expired:%s:%s:%s", hostID, harness, a.ID)
-				title := hLabel + " sign-in expired"
-				remedy := "Start a new sign-in on " + hostID + "."
-				actor := "Subscription holder or Fleet owner"
-				scope := readinessScope(hostID, proj, hLabel, aName)
-				finding := readinessFinding{
-					ID:     cause,
-					Title:  title,
-					Scope:  scope,
-					Remedy: remedy,
-					Actor:  actor,
-					Href:   "/access",
-					Label:  "Open " + hLabel + " access",
-				}
-				add(Problem{
-					Cause:       cause,
-					Rule:        "readiness-signin-expired",
-					ProjectID:   proj,
-					Severity:    contract.ProblemSeverityNormal,
-					RefreshText: true,
-					RefreshData: true,
-					Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, actor, remedy),
-					Data: readinessProblemData{
-						HostID:    hostID,
-						ProjectID: proj,
-						Harness:   harness,
-						AccountID: a.ID,
-						Check:     "signin-expired",
-						Readiness: finding,
-					},
-				})
+				add := hostGap{Key: hostGapSignin + "|" + harness + "|" + a.ID, Kind: hostGapSignin, Project: proj,
+					Line: fmt.Sprintf("%s sign-in expired (%s): start a new sign-in", hLabel, aName)}
+				gaps[hostID] = append(gaps[hostID], add)
 			}
 		}
 
@@ -494,15 +512,11 @@ func syncReadinessProblems(q *Request, now int64) error {
 		}
 	}
 
-	// 2. Missing forge credentials & 4. Worktree root is read-only (from online hosts).
-	onlineIDs := make([]string, 0, len(onlineHosts))
-	for id := range onlineHosts {
-		onlineIDs = append(onlineIDs, id)
-	}
-	sort.Strings(onlineIDs)
-
+	// 2. Missing forge credentials & 4. Worktree root and checkout (from online hosts).
 	activeHostForge := map[string]bool{}
 	activeHostCheckout := map[string]bool{}
+	bound := map[string]bool{} // host|project
+	boundProjects := map[string]bool{}
 	for h, ts := range targetsByHost {
 		for _, t := range ts {
 			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
@@ -510,17 +524,15 @@ func syncReadinessProblems(q *Request, now int64) error {
 				activeHostForge[h+"|"+t.Project+"|"+prov+"|"+fh] = true
 			}
 			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
+			bound[h+"|"+t.Project] = true
+			boundProjects[t.Project] = true
 		}
 	}
 
-	confirmedStates := map[string]contract.ReadinessProbeState{}
-	for _, hostID := range onlineIDs {
-		o := onlineHosts[hostID]
-		platform := deref(o.Platform)
-		admin := readinessHostAdmin(platform)
-
-		// Track confirmed states per cause so hold() preserves Problems during remeasurement or omitted reports.
+	passed := map[string]bool{} // host|gap key: confirmed cleared
+	for hostID, o := range onlineHosts {
 		for _, entry := range o.Readiness {
+			var gap hostGap
 			switch entry.Check {
 			case readinessCheckWorktreeWrite:
 				proj := deref(entry.Project)
@@ -528,180 +540,154 @@ func syncReadinessProblems(q *Request, now int64) error {
 				if proj != "" && !activeHostCheckout[hostID+"|"+proj+"|"+checkoutKey] {
 					continue // skip stale poll entry for a removed or replaced project/checkout target
 				}
-				harness := deref(entry.Harness)
-				acctID := deref(entry.Account)
-				cause := fmt.Sprintf("problem:readiness:worktree-readonly:%s:%s:%s:%s", hostID, proj, harness, acctID)
-				if checkoutKey != "" {
-					cause += ":" + checkoutKey
+				harness, acctID := deref(entry.Harness), deref(entry.Account)
+				gap = hostGap{Key: strings.Join([]string{hostGapWorktree, proj, harness, acctID, checkoutKey}, "|"),
+					Kind: hostGapWorktree, Project: proj, Ref: checkoutKey}
+				if deref(entry.Cause) == readinessCauseCheckoutMissing {
+					gap.Line = "checkout directory is missing (" + deref(entry.Target) + ")"
+				} else {
+					aName := firstString(bindingAccountName[hostID+"|"+acctID], accountNameByID[acctID], acctID)
+					gap.Line = fmt.Sprintf("worktree root is read-only for %s: grant write access to the executor account", readinessScope(readinessHarnessLabel(harness), aName))
 				}
-				confirmedStates[cause] = entry.State
-				if entry.State != contract.ReadinessProbeStateFailed {
-					continue
-				}
-				aName := bindingAccountName[hostID+"|"+acctID]
-				if aName == "" {
-					aName = accountNameByID[acctID]
-				}
-				if aName == "" {
-					aName = acctID
-				}
-				title := "Worktree root is read-only"
-				remedy := "Grant worktree-root write access to the executor account."
-				scope := readinessScope(hostID, proj, readinessHarnessLabel(harness), aName)
-				finding := readinessFinding{
-					ID:     cause,
-					Title:  title,
-					Scope:  scope,
-					Remedy: remedy,
-					Actor:  admin,
-					Href:   "/hosts/" + url.PathEscape(hostID),
-					Label:  "Open " + hostID,
-				}
-				add(Problem{
-					Cause:       cause,
-					Rule:        "readiness-worktree-readonly",
-					ProjectID:   proj,
-					Severity:    contract.ProblemSeverityNormal,
-					RefreshText: true,
-					RefreshData: true,
-					Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, admin, remedy),
-					Data: readinessProblemData{
-						HostID:    hostID,
-						ProjectID: proj,
-						Harness:   harness,
-						AccountID: acctID,
-						Check:     readinessCheckWorktreeWrite,
-						Target:    deref(entry.Target),
-						Readiness: finding,
-					},
-				})
-
 			case readinessCheckClaudeLogin:
 				acctID := deref(entry.Account)
-				cause := fmt.Sprintf("problem:readiness:claude-login:%s:claude:%s", hostID, acctID)
-				confirmedStates[cause] = entry.State
-				if entry.State != contract.ReadinessProbeStateFailed {
-					continue
-				}
-				aName := bindingAccountName[hostID+"|"+acctID]
-				if aName == "" {
-					aName = accountNameByID[acctID]
-				}
-				if aName == "" {
-					aName = acctID
-				}
-				title := "Claude credentials missing"
-				remedy := "Sign in to Claude on " + hostID + "."
-				actor := "Subscription holder or Fleet owner"
-				scope := readinessScope(hostID, "Claude", aName)
-				finding := readinessFinding{
-					ID:     cause,
-					Title:  title,
-					Scope:  scope,
-					Remedy: remedy,
-					Actor:  actor,
-					Href:   "/access",
-					Label:  "Open Claude access",
-				}
-				add(Problem{
-					Cause:       cause,
-					Rule:        "readiness-claude-login",
-					Severity:    contract.ProblemSeverityNormal,
-					RefreshText: true,
-					RefreshData: true,
-					Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, actor, remedy),
-					Data: readinessProblemData{
-						HostID:    hostID,
-						Harness:   "claude",
-						AccountID: acctID,
-						Check:     readinessCheckClaudeLogin,
-						Readiness: finding,
-					},
-				})
-
+				aName := firstString(bindingAccountName[hostID+"|"+acctID], accountNameByID[acctID], acctID)
+				gap = hostGap{Key: hostGapClaude + "|" + acctID, Kind: hostGapClaude,
+					Line: "Claude credentials missing (" + aName + "): sign in to Claude"}
 			case readinessCheckForgeLogin:
-				target := strings.ToLower(deref(entry.Target))
-				provider, fhost, _ := strings.Cut(target, ":")
-				proj := deref(entry.Project)
-				if proj == "" || !activeHostForge[hostID+"|"+proj+"|"+provider+"|"+fhost] {
+				provider, fhost, _ := strings.Cut(strings.ToLower(deref(entry.Target)), ":")
+				proj, ref := deref(entry.Project), provider+"|"+fhost
+				if proj == "" || !activeHostForge[hostID+"|"+proj+"|"+ref] {
 					continue // only track forge targets configured on active project environments (matches Access)
 				}
-				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, proj, provider, fhost)
-				confirmedStates[cause] = entry.State
-				if entry.State != contract.ReadinessProbeStateFailed {
-					continue
-				}
-				pLabel := readinessProviderLabel(provider)
-				title := pLabel + " credentials missing"
-				remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
-				scope := readinessScope(hostID, proj, fhost)
-				href := "/access"
-				if provider != "" && fhost != "" {
-					href = "/access?item=" + url.QueryEscape("forge:"+provider+"|"+fhost)
-				}
-				finding := readinessFinding{
-					ID:     cause,
-					Title:  title,
-					Scope:  scope,
-					Remedy: remedy,
-					Actor:  admin,
-					Href:   href,
-					Label:  "Open " + pLabel + " access",
-				}
-				add(Problem{
-					Cause:       cause,
-					Rule:        "readiness-forge-credentials",
-					ProjectID:   proj,
-					Severity:    contract.ProblemSeverityNormal,
-					RefreshText: true,
-					RefreshData: true,
-					Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, admin, remedy),
-					Data: readinessProblemData{
-						HostID:    hostID,
-						ProjectID: proj,
-						Check:     readinessCheckForgeLogin,
-						Target:    target,
-						Readiness: finding,
-					},
-				})
+				gap = hostGap{Key: hostGapForge + "|" + proj + "|" + ref, Kind: hostGapForge, Project: proj, Ref: ref,
+					Line: fmt.Sprintf("%s credentials missing for %s: sign in", readinessProviderLabel(provider), fhost)}
+			default:
+				continue
+			}
+			switch entry.State {
+			case contract.ReadinessProbeStateFailed:
+				gaps[hostID] = append(gaps[hostID], gap)
+			case contract.ReadinessProbeStatePassed:
+				passed[hostID+"|"+gap.Key] = true
 			}
 		}
 	}
 
+	// 5. The failed checks of the latest full readiness check of each bound project and host.
+	evaluated := map[string]bool{} // host|project: a finished check answered
+	unknown := map[string]bool{}   // host|gap key: that check could not tell
+	for _, p := range slices.Sorted(maps.Keys(boundProjects)) {
+		settings := projectSettingsOf(q, p)
+		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), p)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			hostID := deref(row.HostID)
+			if _, online := onlineHosts[hostID]; !online || row.Kind != "readiness" || !bound[hostID+"|"+p] ||
+				len(row.ReadinessData) == 0 || now-row.CreatedAtMs >= projectReadinessDailyMs || // too old to say
+				projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
+				continue
+			}
+			complete := true
+			for _, c := range agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Checks {
+				gap := hostGap{Key: strings.Join([]string{hostGapFull, p, c.Check, c.Target}, "|"), Kind: hostGapFull, Project: p}
+				switch c.Status {
+				case contract.CheckStatusFailed:
+					gap.Line = readinessCheckLine(c)
+					gaps[hostID] = append(gaps[hostID], gap)
+					complete = complete && c.Check != "project-readiness" // the deadline: the other checks did not run
+				case contract.CheckStatusUnknown:
+					unknown[hostID+"|"+gap.Key] = true
+				}
+			}
+			if complete {
+				evaluated[hostID+"|"+p] = true
+			}
+		}
+	}
+
+	// A gap of the open Problem stays until something confirms it cleared: the host is offline, measuring again or
+	// has not reported it, or its check is in flight.
+	open, err := q.db().ProblemsOpenOfSource(q.ctx(), readinessProblemSource)
+	if err != nil {
+		return err
+	}
+	for _, row := range open {
+		hostID, ok := strings.CutPrefix(row.Cause, readinessHostCausePrefix)
+		if _, live := holders[hostID]; !ok || !live {
+			continue
+		}
+		var data readinessProblemData
+		if err := json.Unmarshal(row.Data, &data); err != nil {
+			return err
+		}
+		for _, gap := range data.Gaps {
+			key := hostID + "|" + gap.Key
+			held := false
+			switch gap.Kind {
+			case hostGapWorktree:
+				held = !passed[key] && (gap.Project == "" || activeHostCheckout[hostID+"|"+gap.Project+"|"+gap.Ref])
+			case hostGapForge:
+				held = !passed[key] && activeHostForge[hostID+"|"+gap.Project+"|"+gap.Ref]
+			case hostGapClaude:
+				held = !passed[key]
+			case hostGapFull:
+				held = bound[hostID+"|"+gap.Project] && (!evaluated[hostID+"|"+gap.Project] || unknown[key])
+			}
+			if held && !slices.ContainsFunc(gaps[hostID], func(g hostGap) bool { return g.Key == gap.Key }) {
+				gaps[hostID] = append(gaps[hostID], gap)
+			}
+		}
+	}
+
+	for _, hostID := range slices.Sorted(maps.Keys(gaps)) {
+		list := gaps[hostID]
+		slices.SortFunc(list, func(a, b hostGap) int { return strings.Compare(a.Key, b.Key) })
+		var lines []string
+		for _, g := range list {
+			line := g.Line
+			if g.Project != "" {
+				line = g.Project + ": " + line
+			}
+			lines = appendUnique(lines, line)
+		}
+		slices.Sort(lines)
+		cause := readinessHostCausePrefix + hostID
+		title := "Host is not ready"
+		remedy := strings.Join(lines, "; ")
+		actor := readinessHostAdmin(deref(obsByHost[hostID].Platform))
+		add(Problem{
+			Cause:       cause,
+			Rule:        "readiness-host-gaps",
+			Severity:    contract.ProblemSeverityNormal,
+			RefreshText: true,
+			RefreshData: true,
+			Text:        fmt.Sprintf("%s (%s). %s · %s", title, hostID, actor, remedy),
+			Data: readinessProblemData{
+				HostID: hostID,
+				Check:  "host-gaps",
+				Gaps:   list,
+				Readiness: readinessFinding{
+					ID:     cause,
+					Title:  title,
+					Scope:  hostID,
+					Remedy: remedy,
+					Actor:  actor,
+					Href:   "/hosts/" + url.PathEscape(hostID),
+					Label:  "Open " + hostID,
+				},
+			},
+		})
+	}
+
 	hold := func(open db.ProblemsOpenOfSourceRow) (*Problem, bool, error) {
+		// A host's Problem already carries what it must keep; the account Problem waits while its host is offline.
 		parts := strings.Split(open.Cause, ":")
-		if len(parts) >= 4 && parts[0] == "problem" && parts[1] == "readiness" && parts[3] != "" {
-			kind, hostID := parts[2], parts[3]
-			if _, online := onlineHosts[hostID]; !online {
-				return nil, true, nil // hold while the host is offline
-			}
-			// If a project-scoped target (exact forge host or checkout) was removed or replaced, allow closure.
-			if kind == "forge-credentials" && len(parts) >= 7 {
-				fhost := strings.Join(parts[6:], ":")
-				if parts[4] == "" || !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+fhost] {
-					if _, seen := confirmedStates[open.Cause]; !seen {
-						return nil, false, nil
-					}
-				}
-			}
-			if kind == "worktree-readonly" && len(parts) >= 7 && parts[4] != "" {
-				ck := ""
-				if len(parts) >= 8 {
-					ck = parts[7]
-				}
-				if !activeHostCheckout[hostID+"|"+parts[4]+"|"+ck] {
-					if _, seen := confirmedStates[open.Cause]; !seen {
-						return nil, false, nil
-					}
-				}
-			}
-			// For executor-reported checks, hold during remeasurement/unknown or omitted reports
-			// rather than closing without a confirmed passing observation.
-			if kind == "worktree-readonly" || kind == "forge-credentials" || kind == "claude-login" {
-				if st, seen := confirmedStates[open.Cause]; !seen || st != contract.ReadinessProbeStatePassed {
-					return nil, true, nil
-				}
-			}
+		if len(parts) >= 4 && parts[2] == "no-quota-reading" {
+			_, online := onlineHosts[parts[3]]
+			return nil, !online, nil
 		}
 		return nil, false, nil
 	}

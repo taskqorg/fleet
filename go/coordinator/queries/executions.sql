@@ -24,8 +24,12 @@ WHERE id = sqlc.arg(execution_id) AND data @> '{"taskStopRequested":true}'
   AND NOT (data ? 'taskStopReceipt');
 
 -- name: ExecutionRetainEnvironmentBlocker :exec
+-- An avoided host also keeps the worker's reason and the report's place in the sequence, so a later success ends it.
 UPDATE execution SET data = data || jsonb_build_object('environmentBlockers',
  coalesce(data->'environmentBlockers','{}') || jsonb_build_object(sqlc.arg(blocker)::text,true))
+ || CASE WHEN sqlc.arg(blocker)::text = 'avoid_current_host'
+  THEN jsonb_build_object('avoidHostReason', sqlc.arg(reason)::text, 'avoidHostSeq', nextval('fleet_seq'))
+  ELSE '{}'::jsonb END
 WHERE id=sqlc.arg(execution_id);
 
 -- name: ExecutionBindReviewAlias :one
@@ -39,10 +43,18 @@ WHERE id = sqlc.arg(execution_id) AND tombstoned_at IS NULL
 RETURNING id;
 
 -- name: TaskEnvironmentBlockers :many
-SELECT DISTINCT coalesce(host_id,'')::text AS host_id,
- (data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
- (data->'environmentBlockers' @> '{"avoid_current_host":true}')::boolean AS avoid_host
-FROM execution WHERE task_id=$1 AND kind='agent_run' AND data ? 'environmentBlockers';
+-- An avoided host stays avoided until another run of the same project, started there after the report, succeeds. A
+-- report stored without its place in the sequence counts from the start of the run that made it.
+SELECT DISTINCT coalesce(e.host_id,'')::text AS host_id,
+ (e.data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
+ (e.data->'environmentBlockers' @> '{"avoid_current_host":true}' AND NOT EXISTS (
+   SELECT 1 FROM execution s JOIN command sc ON sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=e.host_id
+    AND sc.seq > coalesce((e.data->>'avoidHostSeq')::bigint,
+     (SELECT max(oc.seq) FROM command oc WHERE oc.execution_id=e.id AND oc.kind='start'), e.seq)
+   WHERE s.id<>e.id AND s.host_id=e.host_id AND s.project_id=e.project_id AND s.kind='agent_run' AND s.state='succeeded'
+    AND s.observation='confirmed'))::boolean AS avoid_host,
+ coalesce(e.data->>'avoidHostReason','')::text AS avoid_reason
+FROM execution e WHERE e.task_id=$1 AND e.kind='agent_run' AND e.data ? 'environmentBlockers';
 
 -- name: ExecutionMove :exec
 -- One move: a success clears the problem; a failure without one records unknown:unreported (a later cause replaces it); an end keeps a known end time, else now; a reopened step loses its end.

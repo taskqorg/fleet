@@ -24,7 +24,10 @@ const (
 	readinessCauseWorktreeReadOnly = "worktree-root-readonly"
 	readinessCauseForgeMissing     = "forge-credentials-missing"
 	readinessCauseClaudeLogin      = "claude-login-absent"
+	readinessCauseCheckoutMissing  = "checkout-missing"
 )
+
+var errCheckoutMissing = errors.New("checkout directory does not exist")
 
 type worktreeProbeKey struct {
 	project, checkout, harness, account string
@@ -96,6 +99,10 @@ func probeWorktreeRootWritable(sessions, checkoutPath string) error {
 		return err
 	}
 	if checkoutPath != "" {
+		// Only a confirmed absence: any other stat error says nothing about the directory.
+		if info, err := os.Stat(checkoutPath); errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+			return errCheckoutMissing
+		}
 		gitDir := filepath.Join(checkoutPath, ".git")
 		if info, err := os.Stat(gitDir); err == nil && info.IsDir() {
 			wtDir := filepath.Join(gitDir, "worktrees")
@@ -153,6 +160,9 @@ func (c *hostReadinessCache) observeWorktreeWrite(key worktreeProbeKey, sig, ses
 			if err != nil {
 				slot.state = contract.ReadinessProbeStateFailed
 				slot.detail = "worktree root is read-only"
+				if errors.Is(err, errCheckoutMissing) {
+					slot.detail = errCheckoutMissing.Error()
+				}
 			} else {
 				slot.state = contract.ReadinessProbeStatePassed
 				slot.detail = ""
@@ -189,6 +199,9 @@ func (c *hostReadinessCache) observeWorktreeWrite(key worktreeProbeKey, sig, ses
 	entry.CheckedAt = &checkedAt
 	if slot.state == contract.ReadinessProbeStateFailed {
 		cause := readinessCauseWorktreeReadOnly
+		if slot.detail == errCheckoutMissing.Error() {
+			cause = readinessCauseCheckoutMissing
+		}
 		entry.Cause = &cause
 		if slot.detail != "" {
 			d := slot.detail

@@ -1843,6 +1843,13 @@
             "null"
           ]
         },
+        "check": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short command every readiness check runs in the checkout of each host: a failure is a readiness gap."
+        },
         "teardown": {
           "type": [
             "string",

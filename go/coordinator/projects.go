@@ -954,7 +954,7 @@ func init() {
 		}
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
 		if r.ResumePlacement != nil {
-			if err := retainEnvironmentBlocker(q, eid, deref(taskID), r.ProjectId, string(*r.ResumePlacement)); err != nil {
+			if err := retainEnvironmentBlocker(q, eid, deref(taskID), r.ProjectId, string(*r.ResumePlacement), r.Text); err != nil {
 				return v, err
 			}
 		}

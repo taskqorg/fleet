@@ -585,7 +585,7 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 }
 
 // retainEnvironmentBlocker trusts the bound execution for task and host identity.
-func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker string) error {
+func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker, reason string) error {
 	if err := lockExecutionTask(q, eid); err != nil {
 		return err
 	}
@@ -615,7 +615,7 @@ func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker string
 		return fail(403, "Only the task worker can report a resume placement requirement")
 	}
 	return q.db().ExecutionRetainEnvironmentBlocker(q.ctx(), db.ExecutionRetainEnvironmentBlockerParams{
-		ExecutionID: eid, Blocker: blocker,
+		ExecutionID: eid, Blocker: blocker, Reason: reason,
 	})
 }
 
@@ -627,7 +627,11 @@ func environmentHostRefusal(blockers []db.TaskEnvironmentBlockersRow, host, plat
 	}
 	for _, b := range blockers {
 		if b.AvoidHost && b.HostID == host {
-			return RefusalHostAvoided, "The task worker reported a sandbox capability failure on " + host, "host:" + host + ":avoided"
+			reason := "The task worker asked to avoid " + host
+			if b.AvoidReason != "" {
+				reason += ": " + b.AvoidReason
+			}
+			return RefusalHostAvoided, reason, "host:" + host + ":avoided"
 		}
 	}
 	return "", "", ""

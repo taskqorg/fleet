@@ -1104,7 +1104,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 }
 
 // A host job has no conversation. The caller's session can read its result.
-func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string, verifyBeforePlacement bool) (string, error) {
+func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string, verifyBeforePlacement bool, daily ...bool) (string, error) {
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,
@@ -1130,6 +1130,9 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	payload := rawObject{"projectId": jsonBytes(projectID), "project": jsonBytes(pr)}
 	if verifyBeforePlacement {
 		payload["verifyBeforePlacement"] = jsonBytes(true)
+	}
+	if slices.Contains(daily, true) {
+		payload["daily"] = jsonBytes(true) // nobody asked for it: it opens no owner question
 	}
 	c := agentCommand{ID: newID(), ExecutionID: id, HostID: hostID, ProjectID: projectID, Kind: "readiness",
 		Status: "pending", Payload: jsonBytes(payload)}

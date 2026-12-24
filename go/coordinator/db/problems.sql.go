@@ -2383,7 +2383,7 @@ func (q *Queries) ProblemsOpenOf(ctx context.Context, arg ProblemsOpenOfParams) 
 }
 
 const problemsOpenOfSource = `-- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening FROM problem WHERE state = 'open' AND source = $1::text AND cause LIKE 'problem:%' ORDER BY id
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = $1::text AND cause LIKE 'problem:%' ORDER BY id
 `
 
 type ProblemsOpenOfSourceRow struct {
@@ -2391,6 +2391,7 @@ type ProblemsOpenOfSourceRow struct {
 	Cause   string
 	Misses  int32
 	Opening []byte
+	Data    []byte
 }
 
 func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]ProblemsOpenOfSourceRow, error) {
@@ -2407,6 +2408,7 @@ func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]Pr
 			&i.Cause,
 			&i.Misses,
 			&i.Opening,
+			&i.Data,
 		); err != nil {
 			return nil, err
 		}

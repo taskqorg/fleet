@@ -469,16 +469,21 @@ func (q *Queries) ExecutionProcessClosed(ctx context.Context, executionID *strin
 const executionRetainEnvironmentBlocker = `-- name: ExecutionRetainEnvironmentBlocker :exec
 UPDATE execution SET data = data || jsonb_build_object('environmentBlockers',
  coalesce(data->'environmentBlockers','{}') || jsonb_build_object($1::text,true))
-WHERE id=$2
+ || CASE WHEN $1::text = 'avoid_current_host'
+  THEN jsonb_build_object('avoidHostReason', $2::text, 'avoidHostSeq', nextval('fleet_seq'))
+  ELSE '{}'::jsonb END
+WHERE id=$3
 `
 
 type ExecutionRetainEnvironmentBlockerParams struct {
 	Blocker     string
+	Reason      string
 	ExecutionID string
 }
 
+// An avoided host also keeps the worker's reason and the report's place in the sequence, so a later success ends it.
 func (q *Queries) ExecutionRetainEnvironmentBlocker(ctx context.Context, arg ExecutionRetainEnvironmentBlockerParams) error {
-	_, err := q.db.Exec(ctx, executionRetainEnvironmentBlocker, arg.Blocker, arg.ExecutionID)
+	_, err := q.db.Exec(ctx, executionRetainEnvironmentBlocker, arg.Blocker, arg.Reason, arg.ExecutionID)
 	return err
 }
 
@@ -1115,18 +1120,27 @@ func (q *Queries) TaskAgentRuns(ctx context.Context, taskID string) ([]TaskAgent
 }
 
 const taskEnvironmentBlockers = `-- name: TaskEnvironmentBlockers :many
-SELECT DISTINCT coalesce(host_id,'')::text AS host_id,
- (data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
- (data->'environmentBlockers' @> '{"avoid_current_host":true}')::boolean AS avoid_host
-FROM execution WHERE task_id=$1 AND kind='agent_run' AND data ? 'environmentBlockers'
+SELECT DISTINCT coalesce(e.host_id,'')::text AS host_id,
+ (e.data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
+ (e.data->'environmentBlockers' @> '{"avoid_current_host":true}' AND NOT EXISTS (
+   SELECT 1 FROM execution s JOIN command sc ON sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=e.host_id
+    AND sc.seq > coalesce((e.data->>'avoidHostSeq')::bigint,
+     (SELECT max(oc.seq) FROM command oc WHERE oc.execution_id=e.id AND oc.kind='start'), e.seq)
+   WHERE s.id<>e.id AND s.host_id=e.host_id AND s.project_id=e.project_id AND s.kind='agent_run' AND s.state='succeeded'
+    AND s.observation='confirmed'))::boolean AS avoid_host,
+ coalesce(e.data->>'avoidHostReason','')::text AS avoid_reason
+FROM execution e WHERE e.task_id=$1 AND e.kind='agent_run' AND e.data ? 'environmentBlockers'
 `
 
 type TaskEnvironmentBlockersRow struct {
-	HostID    string
-	Linux     bool
-	AvoidHost bool
+	HostID      string
+	Linux       bool
+	AvoidHost   bool
+	AvoidReason string
 }
 
+// An avoided host stays avoided until another run of the same project, started there after the report, succeeds. A
+// report stored without its place in the sequence counts from the start of the run that made it.
 func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) ([]TaskEnvironmentBlockersRow, error) {
 	rows, err := q.db.Query(ctx, taskEnvironmentBlockers, taskID)
 	if err != nil {
@@ -1136,7 +1150,12 @@ func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) (
 	var items []TaskEnvironmentBlockersRow
 	for rows.Next() {
 		var i TaskEnvironmentBlockersRow
-		if err := rows.Scan(&i.HostID, &i.Linux, &i.AvoidHost); err != nil {
+		if err := rows.Scan(
+			&i.HostID,
+			&i.Linux,
+			&i.AvoidHost,
+			&i.AvoidReason,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -121,6 +122,133 @@ func projectReadinessPlacementWaits(q *Request, projectID string, settings rawOb
 		}
 	}
 	return waits, nil
+}
+
+// readinessCommandProject: the project settings the readiness check of row was queued with.
+func readinessCommandProject(row db.ProjectHostPreparationLatestRow) json.RawMessage {
+	payload := recOf(json.RawMessage(row.CommandPayload))
+	if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
+		payload = wrapped
+	}
+	return payload["project"]
+}
+
+const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
+
+type dueReadiness struct {
+	project, host string
+	placement     bool // keeps a placement check that is still holding the host
+}
+
+// dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, older
+// than a day, from before the host came back (the status drops it) or of other repositories or checkouts. One per
+// host at a time, the oldest first, so a host never gets all its projects at once.
+func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
+	online, err := projectSetupHosts(q, now)
+	if err != nil {
+		return nil, err
+	}
+	live, err := hostsLive(q)
+	if err != nil {
+		return nil, err
+	}
+	holders := map[string]string{}
+	for _, h := range live {
+		if h.executes() {
+			holders[h.ID] = h.holder()
+		}
+	}
+	since := map[string]int64{}
+	for _, h := range online {
+		since[h.id] = h.onlineSince
+	}
+	ids, err := projectIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	busy := map[string]bool{}
+	next := map[string]dueReadiness{}
+	age := map[string]int64{}
+	for _, pid := range ids {
+		settings := projectSettingsOf(q, pid)
+		var bound []string
+		for _, env := range agentView[preparationSettings](settings).Environments {
+			holder, executes := holders[env.HostID]
+			if _, up := since[env.HostID]; up && executes && hostHolderAllowsProject(q, holder, pid) {
+				bound = appendUnique(bound, env.HostID)
+			}
+		}
+		if len(bound) == 0 {
+			continue
+		}
+		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), pid)
+		if err != nil {
+			return nil, err
+		}
+		latest := map[string]db.ProjectHostPreparationLatestRow{}
+		for _, row := range rows {
+			if row.Kind == "readiness" {
+				latest[deref(row.HostID)] = row
+			}
+		}
+		for _, host := range bound {
+			row, checked := latest[host]
+			due, placement, at := true, false, int64(0)
+			if checked {
+				active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
+				old := now-row.CreatedAtMs >= projectReadinessDailyMs
+				if active && !old {
+					busy[host] = true
+					continue
+				}
+				project := recOf(readinessCommandProject(row))
+				changed := projectReadinessInputsChanged(project, settings)
+				due = old || row.ObservedAtMs < since[host] || changed
+				payload := recOf(json.RawMessage(row.CommandPayload))
+				if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
+					payload = wrapped
+				}
+				marked, _ := jsonBool(payload["verifyBeforePlacement"])
+				placement = marked && !changed && (row.ExecutionState != db.ExecutionStateSucceeded ||
+					!agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Ok)
+				at = row.CreatedAtMs
+			}
+			if _, have := next[host]; due && (!have || at < age[host]) {
+				next[host], age[host] = dueReadiness{project: pid, host: host, placement: placement}, at
+			}
+		}
+	}
+	var out []dueReadiness
+	for _, host := range slices.Sorted(maps.Keys(next)) {
+		if !busy[host] {
+			out = append(out, next[host])
+		}
+	}
+	return out, nil
+}
+
+// recheckDailyReadiness queues the due full readiness checks. It keeps its state in the stored checks alone.
+func (a *App) recheckDailyReadiness(ctx context.Context) error {
+	var due []dueReadiness
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		due, err = dueProjectReadiness(q, nowMs())
+		return err
+	}); err != nil || len(due) == 0 {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+		due, err := dueProjectReadiness(q, nowMs())
+		if err != nil {
+			return err
+		}
+		for _, d := range due {
+			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", d.placement, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // startProjectPreparation dispatches prepare_checkout to every eligible online executor host
@@ -792,6 +920,11 @@ func reconcileProjectPreparationQuestion(q *Request, pid string) error {
 			})
 		}
 
+		// The daily checks keep an open question current; only a check or preparation somebody caused opens one.
+		asked, err := q.db().ProjectPreparationAsked(q.ctx(), pid)
+		if err != nil || !asked {
+			return struct{}{}, err
+		}
 		owner := ownerEmail(q)
 		if owner == "" {
 			return struct{}{}, nil

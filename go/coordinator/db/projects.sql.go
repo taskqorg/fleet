@@ -151,6 +151,21 @@ func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectID st
 	return items, nil
 }
 
+const projectPreparationAsked = `-- name: ProjectPreparationAsked :one
+SELECT EXISTS (SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
+ WHERE c.project_id = $1::text AND c.kind IN ('prepare-checkout', 'readiness')
+  AND c.payload->'payload'->>'daily' IS NULL AND c.payload->>'daily' IS NULL
+  AND c.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND e.updated_at >= now() - interval '15 minutes')::bool
+`
+
+// A recent preparation or readiness command of the project that is not a daily recheck.
+func (q *Queries) ProjectPreparationAsked(ctx context.Context, projectID string) (bool, error) {
+	row := q.db.QueryRow(ctx, projectPreparationAsked, projectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const projectPreparationOpenQuestion = `-- name: ProjectPreparationOpenQuestion :many
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE project_id = $1::text
