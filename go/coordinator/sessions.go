@@ -1091,7 +1091,9 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 			return kept, nil
 		}
 		// The branch was readable when ownership was refused: only changed Git registration files are new evidence (P-4175).
-		if f.priorKeep.Reason == "worktree-ownership-unknown" && deref(f.branchScan.Refs[i].Evidence) == f.priorKeep.Evidence {
+		// A scan without their digest (an older executor) says nothing about them.
+		digest := deref(f.branchScan.Refs[i].Evidence)
+		if f.priorKeep.Reason == "worktree-ownership-unknown" && (digest == "" || digest == f.priorKeep.Evidence) {
 			return kept, nil
 		}
 	}

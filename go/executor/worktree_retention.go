@@ -63,7 +63,7 @@ func worktreeEvidence(w string) string {
 		}
 		return s
 	}
-	link := read(filepath.Join(w, ".git"))
+	link := strings.TrimRight(read(filepath.Join(w, ".git")), "\r\n") // as Git reads the link, CRLF included
 	parts := []string{read(privateGitSourcePath(w)), link}
 	if admin, ok := strings.CutPrefix(link, "gitdir: "); ok {
 		if !filepath.IsAbs(admin) {
