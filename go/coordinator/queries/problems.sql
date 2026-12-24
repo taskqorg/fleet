@@ -727,9 +727,10 @@ UPDATE problem SET woken_at = now() WHERE id = ANY(@ids::text[]);
 -- Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
 -- of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
 -- windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
+-- data is read only for a run without its execution_created row (coalesce stops at the first value).
 WITH runs AS (
- SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM bot JOIN execution e ON e.bot_id = bot.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
+ SELECT e.bot_id, coalesce(c.created_at, to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
+ FROM bot JOIN execution e ON e.bot_id = bot.id LEFT JOIN execution_created c ON c.execution_id = e.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
 ), rates AS MATERIALIZED (
  SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => @window_minutes::int) GROUP BY 1
 )
@@ -771,8 +772,9 @@ WHERE s.bot_id IS NOT NULL AND s.archived_at IS NULL AND s.tombstoned_at IS NULL
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 3, 4;
 
 -- name: BotRunsSince :one
-SELECT count(*)::int FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run'
- AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > @since::timestamptz;
+SELECT count(*)::int FROM execution e LEFT JOIN execution_created c ON c.execution_id = e.id
+ WHERE e.bot_id = @bot::text AND e.kind = 'agent_run'
+ AND coalesce(c.created_at, to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > @since::timestamptz;
 
 -- name: OpenDeliveryProblems :many
 -- A provider observation only touches open CI/delivery problems for its bound repository.

@@ -723,6 +723,10 @@ CREATE TABLE execution (
   "spend_bot_id" text,
   "works_for_bot_id" text
 );
+CREATE TABLE execution_created (
+  "execution_id" text NOT NULL,
+  "created_at" timestamp with time zone NOT NULL
+);
 -- view
 CREATE TABLE execution_observation (
   "id" text,
