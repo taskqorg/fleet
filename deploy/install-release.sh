@@ -2,6 +2,8 @@
 # Installs a Fleet release tarball on this host and restarts the Fleet services it runs (deploy/README.md runbook):
 #   deploy/install-release.sh <fleet-<version>-<os>-<arch>.tgz>   SHA256SUMS of the release must sit next to it
 #   deploy/install-release.sh --rollback                           back to the release before the current one
+#   deploy/install-release.sh --agent                              macOS: write the executor's LaunchAgent from the
+#                                                                  current release and reload it; no run may be active
 # First install and manual recovery only: fleet-update installs every later release (docs/designs/fleet-self-update.md).
 # Releases unpack into $FLEET_RELEASES (default ~/releases) as <version>/ (version from release.json); `current`
 # points at the active one and `previous` at the one before. Restarted: the systemd user units fleet, fleet-gateway, fleet-access-guard and
@@ -11,11 +13,25 @@ set -eu
 . "$(dirname "$0")/status.sh"
 releases=${FLEET_RELEASES:-$HOME/releases}
 mkdir -p "$releases"
+if [ "${1:-}" = --agent ]; then
+  # A restart keeps the job launchd loaded: only bootout and bootstrap read a changed file.
+  [ "$(uname)" = Darwin ] || { echo "--agent is for macOS" >&2; exit 2; }
+  if pgrep -f 'fleet-executor run-worker' >/dev/null; then echo "runs are active: try again when none is" >&2; exit 1; fi
+  domain=gui/$(id -u); file=$HOME/Library/LaunchAgents/com.ufobe.fleet-executor.plist
+  sed "s#FLEET_HOME#$HOME#g" "$releases/current/deploy/hosts/macos/fleet-executor.plist" >"$file.new"
+  plutil -lint "$file.new" >/dev/null
+  mv "$file.new" "$file"
+  if launchctl print "$domain/com.ufobe.fleet-executor" >/dev/null 2>&1; then launchctl bootout "$domain/com.ufobe.fleet-executor"; fi
+  i=0; until launchctl bootstrap "$domain" "$file"; do  # fails while launchd still removes the old job
+    i=$((i+1)); [ $i -lt 30 ] || { echo "the agent is not loaded: run this again" >&2; exit 1; }; sleep 1; done
+  status done 100 "executor agent reloaded"
+  exit 0
+fi
 activated=no
 if [ "${1:-}" = --rollback ]; then
   target=$(readlink "$releases/previous") || { echo "no previous release" >&2; exit 1; }
 else
-  [ $# -eq 1 ] || { echo 'usage: deploy/install-release.sh <tarball> | --rollback' >&2; exit 2; }
+  [ $# -eq 1 ] || { echo 'usage: deploy/install-release.sh <tarball> | --rollback | --agent' >&2; exit 2; }
   status working 10 "verifying $(basename "$1")"
   (cd "$(dirname "$1")" && grep " $(basename "$1")\$" SHA256SUMS | { shasum -a 256 -c 2>/dev/null || sha256sum -c; }) >/dev/null
   partial=$(mktemp -d "$releases/install.XXXXXX")

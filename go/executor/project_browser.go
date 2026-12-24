@@ -732,13 +732,12 @@ func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
 		return failed
 	}
 	guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", "browser-probe")
-	host, env := filepath.Join(guard, "host"), []string{"PATH=" + path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
-	if err := freshHostDir(host); err != nil {
-		return failed
-	}
-	wrapper, err := writePrivateShell(guard, selfPath, "", privateFolders(), browserLaunch(servers, env, host, pid))
-	if err != nil {
-		return failed
+	wrapper := filepath.Join(guard, "private-shell.sh")
+	env := []string{"PATH=" + path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
+	bound := &exec.Cmd{Env: append([]string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}, env...)}
+	if err := claudePrivateLaunches(bound, servers); err != nil {
+		log.Printf("browser probe: the run's shell prefix cannot be bound: %v", err)
+		return errors.New("browser-prefix-unbound")
 	}
 	command, _ := jAt(servers, "project-browser", "command").(string)
 	cmd := exec.Command(wrapper, claudeLine(append([]string{command}, jStrings(jAt(servers, "project-browser", "args"))...)...))

@@ -5,6 +5,7 @@ package main
 // permission, so the read fails (EPERM) and no dialog appears.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -360,6 +361,8 @@ func claudeBindLaunches(c *exec.Cmd, servers M, folders []string) error {
 			if err := freshHostDir(host); err != nil {
 				return err
 			}
+		} else if has(servers, "project-browser") {
+			return errors.New("project-browser cannot leave the shell guard, where Chromium does not start: Fleet's executable, Node, Playwright or Chromium is not in a trusted install path")
 		}
 	}
 	if spec == "" && browser == "" {
