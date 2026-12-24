@@ -2054,9 +2054,8 @@ const taskOutcomeInputs = `-- name: TaskOutcomeInputs :many
 SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
  EXISTS (
   SELECT 1 FROM question q
-  WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
-   AND q.state='open' AND q.tombstoned_at IS NULL AND $1::text<>''
-   AND q.addressed_to=$1::text AND (q.data->>'blockerBot') IS NULL
+  WHERE q.task_id=t.id AND q.state='open' AND $1::text<>''
+   AND question_asks_person(q) AND NOT (q.data ? 'taskFailureTriage') AND question_subject_live(q.id, q.task_id, q.data)
  ) AS waits_for_viewer,
  (x.id IS NOT NULL)::boolean AS start_waits, coalesce(nullif(x.wait_reason,''),x.data->>'waitReason','')::text AS start_wait_kind,
  coalesce(x.data->>'waitDetail','')::text AS start_wait_detail, (x.data->'dispatchQuotaWait')::jsonb AS start_quota_wait,

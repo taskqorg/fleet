@@ -49,7 +49,7 @@ FROM execution e LEFT JOIN task t ON t.id = e.task_id WHERE e.id = ANY (@executi
 SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id, x.task_id,
  (CASE WHEN sqlc.arg(include_question_artifact_ids)::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
  CASE WHEN x.data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', x.data->'productChoice', 'designOffer', x.data->'designOffer', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation', 'samePicturesAs', x.data->'samePicturesAs') END::jsonb AS choice_data,
- x.answer, x.answered_at
+ x.answer, x.answered_at, (question_asks_person(x) AND NOT (x.data ? 'taskFailureTriage'))::boolean AS asks_you
 FROM question x WHERE x.session_id = ANY (@session_ids::text[]) AND (
  x.state = 'open' AND question_subject_live(x.id, x.task_id, x.data) OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (
    SELECT y.id FROM question y WHERE y.session_id = x.session_id AND y.options ? 'machineEnrollment'

@@ -1895,6 +1895,7 @@ func (v *SessionViewMachineAnswer) Validate() error {
 type SessionViewQuestion struct {
 	AnswerEligibility *string                   `json:"answerEligibility,omitempty"`
 	ArtifactIds       []string                  `json:"artifactIds,omitempty"`
+	AsksYou           bool                      `json:"asksYou"`
 	BlockedAnswers    []string                  `json:"blockedAnswers,omitempty"`
 	ChoiceCard        *ProductChoiceCard        `json:"choiceCard,omitempty"`
 	Code              *string                   `json:"code,omitempty"`

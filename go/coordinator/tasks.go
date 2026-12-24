@@ -3617,6 +3617,7 @@ type taskListDBRow struct {
 	Host              *string         `db:"host"`
 	StartedAt         *string         `db:"started_at"`
 	OpenQuestions     int64           `db:"open_questions"`
+	AsksYou           bool            `db:"asks_you"`
 	StateAt           *string         `db:"state_at"`
 	Executions        int64           `db:"executions"`
 	LastAgent         *string         `db:"last_agent"`
@@ -3638,7 +3639,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 	_ = json.Unmarshal(x.RunWork, &runWork)
 	return contract.TaskRow{Id: x.ID, Code: x.Code, ProjectId: x.ProjectID, Title: x.Title, State: x.State, PauseReason: x.PauseReason,
 		HeldBy: x.HeldBy, HeldByName: x.HeldByName, HoldReason: x.HoldReason, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
-		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
+		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, AsksYou: x.AsksYou, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
 		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
 }

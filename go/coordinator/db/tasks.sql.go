@@ -2144,10 +2144,8 @@ WHERE ($2::text IS NULL OR id = $2)
  AND ($8::text[] IS NULL OR project_id = ANY($8::text[]) OR ($9::boolean AND project_id IS NULL))
  AND NOT coalesce(project_id = ANY($10::text[]), false) AND (NOT $11::boolean OR project_id IS NOT NULL)
  AND (NOT $12::boolean OR (
-  coalesce(addressed_to, '') NOT LIKE 'bot:%'
-  AND class IN ('owner_action', 'owner_decision')
+  question_asks_person(question)
   AND ($13::boolean OR NOT (data ? 'taskFailureTriage'))
-  AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
 LIMIT $14::bigint

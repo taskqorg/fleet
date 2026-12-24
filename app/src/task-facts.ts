@@ -116,22 +116,25 @@ export function runWorkText(work: RunWork | null | undefined, now: number): stri
   return work.nothingDelivered ? `Nothing delivered after ${elapsed}` : `Nothing landed since start, ${elapsed}`;
 }
 
-/** What a task without an active run waits for, and its dot (pages/live.md, In work). Only a question to this person reads
- *  "Waiting for you"; any other wait has the neutral dot, except a start that no host takes. Undefined: it does not wait, its state says enough. */
-export function taskWait(t: Pick<ContractTaskRow, 'state'> & Partial<Pick<ContractTaskRow, 'waitReason' | 'openQuestions' | 'outcome'>>): { life: Life; label: string } | undefined {
-  if (t.outcome?.state === 'waiting_for_you') return { life: 'waiting', label: 'Waiting for you' };
-  if (t.outcome?.state === 'waiting') return { life: 'waiting', label: 'Waiting for a host' };
+/** The recorded kinds of a start's wait (preparingStallReason) that a host cannot end. */
+const START_WAITS: Record<string, string> = { permission: 'Waiting for permission', auth: 'Waiting for an eligible login' };
+/** What a task without an active run waits for, and its dot (pages/live.md, In work). Only a question that Home
+ *  counts as this person's (asksYou) reads "Waiting for you"; any other wait has the neutral dot, except a start that no host takes. Undefined: it does not wait, its state says enough. */
+export function taskWait(t: Pick<ContractTaskRow, 'state'> & Partial<Pick<ContractTaskRow, 'waitReason' | 'openQuestions' | 'asksYou' | 'outcome'>>): { life: Life; label: string } | undefined {
+  if (t.asksYou) return { life: 'waiting', label: 'Waiting for you' };
+  if (t.outcome?.state === 'waiting') return { life: 'waiting', label: START_WAITS[t.outcome.waitKind ?? ''] ?? 'Waiting for a host' };
   const neutral = (label: string) => ({ life: 'queued' as const, label });
   if (t.state === 'held') return neutral('Held'); // its life is waiting too, and nobody has to act
   if (t.state !== 'waiting' && t.state !== 'in_progress') return undefined;
   if (t.openQuestions || t.waitReason === 'question') return neutral('Waiting for an answer'); // of a bot, the coordinator or another person
+  // The coordinator's own reasons read "awaiting <what> (<who>)"; any other text stands as it is.
+  const reason = (t.waitReason ?? '').replace(/ \(.*\)$/, ''), waitsFor = reason.startsWith('awaiting ') ? reason.slice(9) : '';
+  if (t.outcome?.state === 'delivered' && t.outcome.proof === 'cannot_be_proven') return neutral('Delivered · cannot be proven' + (waitsFor && `, waiting for ${waitsFor}`));
   if (t.outcome?.state === 'delivered' && t.outcome.proof !== 'proven') return neutral('Delivered · unproven, waiting for live proof');
   if (t.state === 'in_progress') return neutral('In progress · idle');
   if (t.waitReason === 'dependency') return neutral('Waiting for another task');
   if (t.waitReason === 'delivered') return neutral('Delivered, waiting for acceptance');
-  // The coordinator's own reasons read "awaiting <what> (<who>)"; any other text stands as it is.
-  const reason = (t.waitReason ?? '').replace(/ \(.*\)$/, '');
-  return neutral(!reason ? 'Waiting' : reason.startsWith('awaiting ') ? `Waiting for ${reason.slice(9)}` : `Waiting: ${reason}`);
+  return neutral(!reason ? 'Waiting' : waitsFor ? `Waiting for ${waitsFor}` : `Waiting: ${reason}`);
 }
 
 /** An open task past its run mark with no active run (task_get, task_page runBudgetRuns). */

@@ -58,7 +58,7 @@ type WorkTask = Pick<TaskRow, 'state'> & Partial<TaskRow>;
 /** A task row's dot and its words. A task between runs keeps a calm dot instead of pulsing working. */
 const taskDot = (t: WorkTask | undefined): { state: Life; stateLabel?: string } => {
   if (!t) return { state: 'queued', stateLabel: states.task.waiting.label };
-  if (isLiveTaskActive(t)) return { state: 'working' };
+  if (isLiveTaskActive(t) && !t.asksYou) return { state: 'working' };
   const wait = taskWait(t);
   return wait ? { state: wait.life, stateLabel: wait.label } : { state: lifeOfTask(t.state) };
 };
@@ -66,7 +66,7 @@ const taskDot = (t: WorkTask | undefined): { state: Life; stateLabel?: string } 
 const budgetLabel = (t?: { runBudgetRuns?: number | null } | null) => runBudgetText(t?.runBudgetRuns);
 const taskWorkLabel = (t: WorkTask): string => {
   if (budgetLabel(t) && !isLiveTaskActive(t)) return budgetLabel(t)!;
-  const wait = isLiveTaskActive(t) ? undefined : taskWait(t);
+  const wait = isLiveTaskActive(t) && !t.asksYou ? undefined : taskWait(t);
   return wait?.label ?? states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };
 /** Delivery stages as the shared stage chip names them (registry stages). */

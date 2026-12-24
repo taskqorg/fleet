@@ -1385,9 +1385,8 @@ ORDER BY t.id;
 SELECT sqlc.embed(t), p.proof, coalesce(p.verification_key, '')::text AS verification_key,
  EXISTS (
   SELECT 1 FROM question q
-  WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
-   AND q.state='open' AND q.tombstoned_at IS NULL AND sqlc.arg(viewer)::text<>''
-   AND q.addressed_to=sqlc.arg(viewer)::text AND (q.data->>'blockerBot') IS NULL
+  WHERE q.task_id=t.id AND q.state='open' AND sqlc.arg(viewer)::text<>''
+   AND question_asks_person(q) AND NOT (q.data ? 'taskFailureTriage') AND question_subject_live(q.id, q.task_id, q.data)
  ) AS waits_for_viewer,
  (x.id IS NOT NULL)::boolean AS start_waits, coalesce(nullif(x.wait_reason,''),x.data->>'waitReason','')::text AS start_wait_kind,
  coalesce(x.data->>'waitDetail','')::text AS start_wait_detail, (x.data->'dispatchQuotaWait')::jsonb AS start_quota_wait,
