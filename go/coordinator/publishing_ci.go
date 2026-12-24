@@ -176,7 +176,7 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string, automatic 
 		}
 		return ciRecoveryPayload{Session: s.ID, Task: taskID, Director: director, OwnerAnswer: ownerAnswer, Automatic: automatic, Target: contract.PublishingCommandPayload{
 			Action: "rerun_failed", ProjectId: projectID, RepoId: &repo.ID, Repo: ref.Slug, Provider: ref.Provider, Host: ref.Host,
-			Prefix: &prefix, Branch: ptr(prefix + "/" + s.ID), BaseBranch: firstString(repo.DefaultBranch, "main"),
+			Prefix: &prefix, Branch: ptr(publicationExecutionBranch(prefix, e)), BaseBranch: firstString(repo.DefaultBranch, "main"),
 			SourceExecutionId: &e.ID, StaleBaseDays: staleDays, CiRecovery: &contract.PublishingCICommand{Policy: *policy},
 		}}, nil
 	}

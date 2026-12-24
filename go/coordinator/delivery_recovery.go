@@ -1050,7 +1050,7 @@ func deliveryRecoveryBinding(q *Request, target deliveryRecoveryTarget, s *agent
 		return false, err
 	}
 	w := target.worker
-	return settings.Execution != nil && settings.Execution.Forge && w.Branch == prefix+"/"+s.ID &&
+	return settings.Execution != nil && settings.Execution.Forge && w.Branch == prefix+"/"+contract.WorkspaceSession(s.ID, s.WorkspaceKey) &&
 		s.Access == "write" && isTrue(s.Branch) && slices.ContainsFunc(settings.Repos, func(repo projectRepo) bool {
 		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
 		return ok && ref.Provider == target.ref.Provider && ref.Host == target.ref.Host &&
