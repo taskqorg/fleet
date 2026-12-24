@@ -380,7 +380,7 @@ func TestSQLRules(t *testing.T) {
 		// The stall ladder: a pass that failed is asked once more in its stage; one that ended well moves the stall on.
 		stall := newID()
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id,stall_since,stall_stage,stall_deadline,wake_reason)
-			VALUES ($1,$2,'work-stall',$3,'Invented','{"stallKind":"system"}','outcome-bot',now(),'system',now()+interval '20 minutes','new')`, stall, systemWorkStallCause, project)
+			VALUES ($1,$2,'work-stall',$3,'Invented: "/home/invented/stall.log" is missing','{"stallKind":"system"}','outcome-bot',now(),'system',now()+interval '20 minutes','new')`, stall, systemWorkStallCause, project)
 		advance := func(name, wantStage string, wantPass bool) (run string) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -402,7 +402,49 @@ func TestSQLRules(t *testing.T) {
 		end := func(run, state string) {
 			lifecycleSQL(t, e, "UPDATE execution SET state=$2::execution_state,observation='confirmed',ended_at=now() WHERE id=$1", run, state)
 		}
+		// Text Fleet generates or quotes from records places no run: a batch and the operations digest after it.
+		generated := operationsSignals{clusters: []db.ProblemStuckClustersRow{{Project: project, Source: "tasks", Reason: "/home/invented/digest.log is missing", Victims: 1, Examples: []int64{1}}}}.digest()
+		rulesMu.Lock()
+		oldDigest, oldDigestAt := rulesDigests[project], rulesDigestAt
+		if rulesDigests == nil {
+			rulesDigests = map[string]string{}
+		}
+		rulesDigests[project], rulesDigestAt = generated, time.Now()
+		rulesMu.Unlock()
+		t.Cleanup(func() {
+			rulesMu.Lock()
+			defer rulesMu.Unlock()
+			rulesDigests[project], rulesDigestAt = oldDigest, oldDigestAt
+		})
+		placedBy := func(q *Request, name, run string, want []string, quoted ...string) {
+			t.Helper()
+			x, err := getExecution(q, run)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			ex, err := executionMaybeAs[dispatchExecution](q, run)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			for _, p := range quoted {
+				if !strings.Contains(x.Dispatch.Input, p) {
+					t.Errorf("%s: the message does not quote %s: %s", name, p, x.Dispatch.Input)
+				}
+			}
+			if got := taskNamedPaths(taskPathText(q, ex, x.Dispatch.Input)); !slices.Equal(got, want) {
+				t.Errorf("%s: paths that place the run %v, want %v", name, got, want)
+			}
+		}
+		duty := func(value string) {
+			lifecycleSQL(t, e, "UPDATE bot_revision SET duty=$1 WHERE bot_id='outcome-bot'", value)
+		}
+		duty(`{"problems":{"system":true}}`)
 		first := advance("first pass", "system", true)
+		write(func(q *Request) error {
+			placedBy(q, "a work-stall batch", first, nil, "/home/invented/stall.log", "/home/invented/digest.log")
+			return nil
+		})
+		duty(`{"problems":{}}`)
 		end(first, "failed")
 		second := advance("failed pass", "system", true)
 		if second == first {
@@ -493,6 +535,31 @@ func TestSQLRules(t *testing.T) {
 			}
 			return run
 		}
+		undo := errors.New("undo")
+		duty(`{"problems":{"system":true}}`)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // a trigger's own instruction still places the run
+			if _, err := q.tx.Exec(q.ctx(), "UPDATE question SET text='Why is \"/home/invented/card.log\" missing?' WHERE id='ask-duty'"); err != nil {
+				return err
+			}
+			bot, err := readBotFull(q, "outcome-bot")
+			if err != nil {
+				return err
+			}
+			wake, err := q.db().TriggerGet(q.ctx(), "outcome-bot-wake")
+			if err != nil {
+				return err
+			}
+			wake.Text = "Read /Users/invented/instruction.md"
+			rec, _, _, err := admitBotWake(q, &bot, botWakeReq{Cause: "needs_you", DedupKey: newID(), SentBy: "Fleet", Source: "trigger", Trigger: &wake, Thread: problemsSubject})
+			if err != nil || rec == nil {
+				return fmt.Errorf("trigger batch: %v, %w", rec, err)
+			}
+			placedBy(q, "a trigger batch", rec.Id, []string{"/Users/invented/instruction.md"}, "/home/invented/card.log", "/home/invented/digest.log")
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
+		duty(`{"problems":{}}`)
 		finish(batch("a question alone", "question ask-duty on task none"), "failed", lost)
 		finish(batch("a question of a lost run", "question ask-duty"), "failed", refused)
 		batch("a question of a failed run")

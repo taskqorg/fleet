@@ -1257,7 +1257,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if subject == "" {
 		subject = "trigger:" + t.ID // a timed wake or Run now: the trigger's own conversation
 	}
-	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, SentBy: "Fleet", Source: "trigger", Trigger: &t, Thread: subject, At: now, PMChange: pmChange})
+	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, FleetText: true, SentBy: "Fleet", Source: "trigger", Trigger: &t, Thread: subject, At: now, PMChange: pmChange})
 	// A retry of a partially committed slot can confirm a wake from its retained run.
 	return sent || run != nil, err
 }
