@@ -248,7 +248,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, hubConnectionFailure(line)
 	}
-	if len(line.Output) <= agentHubMaxReplyBytes {
+	if len(jsonBytes(line.Output)) <= agentHubMaxReplyBytes { // as the hub writes it: escaping can grow a reply
 		return out, nil
 	}
 	dir, err := os.MkdirTemp("", "fleet-hub-")
