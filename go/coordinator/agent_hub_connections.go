@@ -41,10 +41,10 @@ type hubConnection struct {
 }
 
 // hubConnectionProvider: whether connection_call may serve the provider at all. The others have their own hub tools
-// with narrower checks (databases, Bugsink, YouTrack, sites) or belong to the coordinator alone (Telegram).
+// with narrower checks (databases, Bugsink, YouTrack, sites, server commands) or belong to the coordinator alone (Telegram).
 func hubConnectionProvider(provider string) bool {
 	switch provider {
-	case "project-mysql", "project-postgres", bugsinkConn, youtrackConnection, telegramConn, contract.ProjectHTTPProvider:
+	case "project-mysql", "project-postgres", bugsinkConn, youtrackConnection, telegramConn, serverCommandsProvider, contract.ProjectHTTPProvider:
 		return false
 	}
 	return gatewayProviders[provider].Tools != nil

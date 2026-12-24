@@ -23,7 +23,7 @@ const accessGrantAll = "project-access"
 func accessProvider(kind string) string { return "project-" + kind }
 
 func isAccessProvider(p string) bool {
-	return p == "project-mysql" || p == "project-postgres" || p == "project-files"
+	return p == "project-mysql" || p == "project-postgres" || p == "project-files" || p == serverCommandsProvider
 }
 
 // The coordinator connection operations accept names up to 63 bytes. Preserve the kind and suffix when shortening
@@ -127,6 +127,11 @@ func accessConnectionTools(g accessGrant) []string {
 	if g.Level != "write" { // sql_execute serves write grants only
 		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
 	}
+	if g.Kind == "server" {
+		tools = slices.DeleteFunc(tools, func(t string) bool {
+			return t == "server_host" && !serverWholeHost(g.Scope) || serverChange(t) && g.Level != "write"
+		})
+	}
 	return tools
 }
 
@@ -227,6 +232,9 @@ func accessGatewayAccess(q *Request, g *accessGrant) (*contract.GatewayAccess, e
 	for _, h := range hops {
 		a.Hops = append(a.Hops, contract.GatewayHop{Address: h.hostPort(), HostKey: h.HostKey})
 	}
+	if g.Kind == "server" {
+		a.User, a.Key, a.Server, a.Services = serverCommandsUser, serverCommandsKey(g.ServerID)+"/id_ed25519", &g.ServerID, g.Scope.Services
+	}
 	if g.Kind == "mysql" || g.Kind == "postgres" {
 		a.DbUser, a.Password, a.Database, a.Tables = new(accessDBUser(g.ProjectID, g.ID)), new(accessPasswordName(*g)), g.Scope.Database, g.Scope.Tables
 	}
@@ -259,6 +267,12 @@ func grantAudienceAllows(g accessGrant, p *Person) bool {
 		return grantUsesProjectAudience(g)
 	}
 	return hasNamedSource(audienceSource(p, g.People, g.Groups))
+}
+
+// grantRestricted: only the people and groups the grant names may use it. A write grant that names nobody (any more)
+// is restricted too: it serves nobody.
+func grantRestricted(g accessGrant) bool {
+	return len(g.People)+len(g.Groups) != 0 || !grantUsesProjectAudience(g)
 }
 
 func grantUsesProjectAudience(g accessGrant) bool {

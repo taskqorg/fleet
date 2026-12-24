@@ -38,6 +38,13 @@ func TestProductionAccessGrants(t *testing.T) {
 			{"files", contract.AccessScope{Paths: []string{"/home/app/web/uploads"}}, true},
 			{"files", contract.AccessScope{Paths: []string{"/home/../etc"}}, false},
 			{"files", contract.AccessScope{Paths: []string{"relative"}}, false},
+			{"server", contract.AccessScope{Services: []string{"caddy", "app/app-web", "lead@demo"}}, true},
+			{"server", contract.AccessScope{Services: []string{"*"}}, true},
+			{"server", contract.AccessScope{Services: []string{"*", "caddy"}}, false},
+			{"server", contract.AccessScope{Services: []string{"app/../caddy"}}, false},
+			{"server", contract.AccessScope{Services: []string{"-caddy"}}, false},
+			{"server", contract.AccessScope{Services: []string{"caddy"}, Paths: []string{"/etc"}}, false},
+			{"server", contract.AccessScope{}, false},
 			{"ssh", contract.AccessScope{}, false},
 		} {
 			if err := accessScopeCheck(c.kind, &c.scope); (err == nil) != c.ok {
@@ -55,6 +62,36 @@ func TestProductionAccessGrants(t *testing.T) {
 			if out, err := osexec.Command("bash", append([]string{"fleet-provision.sh"}, args...)...).CombinedOutput(); err != nil {
 				t.Errorf("fleet-provision %v: %v\n%s", args, err, out)
 			}
+		}
+		if out, err := osexec.Command("python3", "-I", "fleet-commands.py", "--self-test").CombinedOutput(); err != nil {
+			t.Errorf("fleet-commands --self-test: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("server commands of outside agents", func(t *testing.T) {
+		p := agentHubProject{ID: "app", Servers: []hubServerGrant{
+			{ID: "g1", Server: "one", Connection: "app-server", Services: []string{"app/app-web"}},
+			{ID: "g2", Server: "two", Connection: "app-two-server", Services: []string{"caddy"}, Write: true}}}
+		for _, c := range []struct{ server, service, grant string }{
+			{"one", "app/app-web", "g1"}, {"two", "", "g2"}, {"", "caddy", ""}, {"three", "caddy", ""}, {"one", "change", ""}, {"two", "change", "g2"},
+		} {
+			got := ""
+			if g, _, _ := hubServerPick(p, c.server, c.service, c.service == "change"); g != nil {
+				got = g.ID
+			}
+			if got != c.grant {
+				t.Errorf("server %q, service %q: grant %q, want %q", c.server, c.service, got, c.grant)
+			}
+		}
+		var names []string
+		for _, tool := range listHubServerTools([]agentHubProject{p, {ID: "bare"}}) {
+			names = append(names, tool.Name)
+			if s := string(tool.InputSchema); !strings.Contains(s, `"app"`) || strings.Contains(s, "bare") {
+				t.Errorf("%s offers the wrong projects: %s", tool.Name, s)
+			}
+		}
+		if got := strings.Join(names, " "); got != "server_logs server_release server_restart server_state server_timers" { // no whole-host grant, no server_host
+			t.Errorf("offered %q", got)
 		}
 	})
 
@@ -100,7 +137,7 @@ func TestProductionAccessGrants(t *testing.T) {
 			return s
 		}
 		client, server := key(), key()
-		addr := fakeSSH(t, client.PublicKey(), server)
+		addr := fakeSSH(t, client.PublicKey(), server, func(command string) string { return "ran " + command })
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		dial := func(pinned string, learned *string) (*accessConn, error) {
@@ -125,11 +162,46 @@ func TestProductionAccessGrants(t *testing.T) {
 		if out, err := accessRun(c, []string{"probe-files", "app", "ro:/srv/x"}, ""); err != nil || out != "ran probe-files app ro:/srv/x" {
 			t.Fatalf("run on the pinned server: %q %v", out, err)
 		}
+
+		// A server grant becomes ready only when its command login answers and the server knows every service.
+		t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+		command, err := accessKey(serverCommandsKey("one"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, level := `{"services":[{"service":"caddy","state":"running"}]}`, "read"
+		commands := fakeSSH(t, command.PublicKey(), server, func(name string) string {
+			if name == "version" {
+				return `{"version":1}`
+			}
+			return state
+		})
+		check := func(address string) error {
+			var g accessGrant
+			g.ServerID, g.Kind, g.Scope.Services = "one", "server", []string{"caddy"}
+			g.Level = level
+			_, _, err := accessPlan{Hops: []accessHop{{ID: "one", Address: address, HostKey: learned}}, Grant: g}.serverCheck(ctx)
+			return err
+		}
+		if err := check(commands); err != nil {
+			t.Fatalf("an installed server: %v", err)
+		}
+		state = `{"services":[{"service":"caddy","state":"unknown"}]}`
+		if err := check(commands); err == nil || !strings.Contains(err.Error(), "no service caddy") {
+			t.Fatalf("an unknown service: %v", err)
+		}
+		state, level = `{"services":[{"service":"caddy","state":"running"}]}`, "write"
+		if err := check(commands); err == nil || !strings.Contains(err.Error(), "--change caddy") {
+			t.Fatalf("a write grant the server does not allow: %v", err)
+		}
+		if err := check(addr); err == nil || !strings.Contains(err.Error(), "fleet-commands install") {
+			t.Fatalf("a server without the installation: %v", err)
+		}
 	})
 }
 
-// fakeSSH: an SSH server on loopback for one user key; exec answers "ran <command>".
-func fakeSSH(t *testing.T, user ssh.PublicKey, host ssh.Signer) string {
+// fakeSSH: an SSH server on loopback for one user key; exec answers answer(<command>).
+func fakeSSH(t *testing.T, user ssh.PublicKey, host ssh.Signer, answer func(string) string) string {
 	t.Helper()
 	cfg := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 		if string(k.Marshal()) == string(user.Marshal()) {
@@ -157,7 +229,8 @@ func fakeSSH(t *testing.T, user ssh.PublicKey, host ssh.Signer) string {
 			for r := range in {
 				_ = r.Reply(r.Type == "exec", nil)
 				if r.Type == "exec" {
-					_, _ = ch.Write([]byte("ran " + string(r.Payload[4:]) + "\n"))
+					_, _ = io.Copy(io.Discard, ch) // a caller's input ends before the answer
+					_, _ = ch.Write([]byte(answer(string(r.Payload[4:])) + "\n"))
 					_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
 					ch.Close()
 				}

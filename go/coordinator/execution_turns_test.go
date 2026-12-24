@@ -1341,7 +1341,7 @@ func TestSQLRules(t *testing.T) {
 				continue
 			}
 			var tools []string
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || len(tools) != map[string]int{itself: 5, worker: 3}[r.who] {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || len(tools) != map[string]int{itself: 7, worker: 5}[r.who] {
 				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
 			}
 		}
@@ -1362,31 +1362,31 @@ func TestSQLRules(t *testing.T) {
 		}
 		logins = append(logins, turnOf{"by the clock, a trigger of " + machine, fired(saved(machine, opened), opened, ""), 0}) // an outside agent saves none
 		for _, r := range append(logins, []turnOf{                                                                             // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
-			{"the worker of its task in another project", foreignWorker, 3}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), 3},
-			{"a conversation that worker opened", started(doc{}, foreignWorker, bot(foreignWorker)), 5}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, "", bot(pipelineRun)), 5},
-			{"another's worker, started by its message", lastly, 3}, {"a turn that answers a person and that run", started(doc{"sessionId": there}, "", starter{testOwnerEmail}.and(bot(lastly))), 3},
-			{"the bot's run on a person's task", taken, 3}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), 0}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), 0},
-			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), 3}, {"a person's trigger that such a run fired", fired(saved(testOwnerEmail, there), there, lastly), 3},
+			{"the worker of its task in another project", foreignWorker, 5}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), 5},
+			{"a conversation that worker opened", started(doc{}, foreignWorker, bot(foreignWorker)), 7}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, "", bot(pipelineRun)), 7},
+			{"another's worker, started by its message", lastly, 5}, {"a turn that answers a person and that run", started(doc{"sessionId": there}, "", starter{testOwnerEmail}.and(bot(lastly))), 5},
+			{"the bot's run on a person's task", taken, 5}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), 0}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), 0},
+			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), 5}, {"a person's trigger that such a run fired", fired(saved(testOwnerEmail, there), there, lastly), 5},
 			{"by the clock, a person's trigger where the bot opened", fired(saved(testOwnerEmail, opened), opened, ""), 0},
-			{"another's worker, woken by its board post", posted("", botRun), 3}, {"the next one, woken by a person's post", posted("", testOwnerEmail), 0},
-			{"woken by its board post out of the queue", posted(kept, botRun), 3}, {"a person's post out of the queue", posted(kept, testOwnerEmail), 0}, {"its post queued by an older release", posted(older, botRun), 3},
-			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), 3}, {"a recovery by Fleet", recovered("", "", ""), 0},
-			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), 3}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), 0},
-			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), 3}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
-			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), 3}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), 0},
-			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), 3}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), 0},
-			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), 3},
-			{"a person's run on it", person(doc{"taskId": rewritten}), 3}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), 3},
-			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), 3},
-			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), 3}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), 0},
-			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), 3}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), 0},
-			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), 3},
-			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), 0}, {"Fleet's next step there", answered(opened, ""), 3},
-			{"Fleet's recovery there with a person's review", reviewed(opened, mine), 3}, {"another's worker, recovered with its review", reviewed(plain, botRun), 3}, {"with a person's review", reviewed(plain, mine), 0},
-			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), 5}, {"a worker from before the column", before, 3},
-			{"Fleet's recovery where the bot opened", recovered("", "", botRun), 3}, {"a replan that the bot's run decided", replanned(plain, botRun), 3}, {"Fleet's own replan step", replanned(opened, ""), 3},
-			{"the bot's text for a free running turn", steered(botRun, false), 3}, {"another's text for it", steered(mine, true), 0},
-			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 3}}...) {
+			{"another's worker, woken by its board post", posted("", botRun), 5}, {"the next one, woken by a person's post", posted("", testOwnerEmail), 0},
+			{"woken by its board post out of the queue", posted(kept, botRun), 5}, {"a person's post out of the queue", posted(kept, testOwnerEmail), 0}, {"its post queued by an older release", posted(older, botRun), 5},
+			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), 5}, {"a recovery by Fleet", recovered("", "", ""), 0},
+			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), 5}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), 0},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), 5}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
+			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), 5}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), 0},
+			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), 5}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), 0},
+			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), 5},
+			{"a person's run on it", person(doc{"taskId": rewritten}), 5}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), 5},
+			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), 5},
+			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), 5}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), 0},
+			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), 5}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), 0},
+			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), 5},
+			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), 0}, {"Fleet's next step there", answered(opened, ""), 5},
+			{"Fleet's recovery there with a person's review", reviewed(opened, mine), 5}, {"another's worker, recovered with its review", reviewed(plain, botRun), 5}, {"with a person's review", reviewed(plain, mine), 0},
+			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), 7}, {"a worker from before the column", before, 5},
+			{"Fleet's recovery where the bot opened", recovered("", "", botRun), 5}, {"a replan that the bot's run decided", replanned(plain, botRun), 5}, {"Fleet's own replan step", replanned(opened, ""), 5},
+			{"the bot's text for a free running turn", steered(botRun, false), 5}, {"another's text for it", steered(mine, true), 0},
+			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 5}}...) {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 			q.agent = "execution:" + r.run
 			var tools []string
@@ -1395,6 +1395,73 @@ func TestSQLRules(t *testing.T) {
 			if refused := called != nil && strings.Contains(called.Error(), "A bot's run cannot"); err != nil || len(tools) != r.tools || refused != (r.tools > 0) {
 				t.Errorf("%s: tools %v, %v, access_grant_revoke: %v", r.name, tools, err, called)
 			}
+		}
+	})
+
+	t.Run("server changes", func(t *testing.T) {
+		const grant, conn = "grant:server-changes", "desiign-server"
+		lifecycleSQL(t, e, `INSERT INTO access_server(id,address,host_key) VALUES('invented','127.0.0.1','ssh-ed25519 invented')`)
+		lifecycleSQL(t, e, `INSERT INTO access_grant(id,project_id,server_id,kind,level,state,request_id,asked_by,payload) VALUES($1,'desiign','invented','server','write','ready','r','x',$2::text::jsonb)`,
+			grant, string(jsonBytes(doc{"connection": conn, "scope": doc{"services": []string{"caddy"}}, "people": []string{testOwnerEmail}})))
+		project, director := "desiign", testOwnerEmail
+		if err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			g, _, err := accessGrantGet(q, grant)
+			if err != nil {
+				return err
+			}
+			if err := apiConnectionPut(q, apiConnection{ID: "connection:" + conn, Name: conn, Provider: serverCommandsProvider, Holder: testOwnerEmail,
+				Intake: "all", Tools: accessConnectionTools(g), Access: connAccess{Projects: []string{project}}}); err != nil {
+				return err
+			}
+			for _, c := range []struct {
+				name    string
+				run     mintRun
+				changes bool
+			}{
+				{"worker", mintRun{SessionRole: "worker", SessionProfile: "coding-worker"}, true},
+				{"reviewer", mintRun{SessionRole: "reviewer"}, false},
+				{"review without a role", mintRun{SessionProfile: claudeReviewProfile}, false},
+				{"read-only run", mintRun{ReadOnly: true}, false},
+				{"agent step of a pipeline", mintRun{PipelineRunID: ptr("run")}, false},
+				{"api step of a pipeline", mintRun{Step: true}, false},
+			} {
+				c.run.ProjectID, c.run.DirectedBy = &project, &director
+				got, err := mintGrantFor(q, c.run, []string{accessGrantAll})
+				if err != nil {
+					return err
+				}
+				if text := string(jsonBytes(got.Connections)); strings.Contains(text, "server_restart") != c.changes || strings.Contains(text, "server_release") != c.changes || !strings.Contains(text, "server_logs") {
+					t.Errorf("%s: %s", c.name, text)
+				}
+			}
+			holders := func() (n int) {
+				snap, err := connSnapshot(q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tok := range snap.Tokens {
+					if slices.Contains(tok.Connections, conn) {
+						n++
+					}
+				}
+				return n
+			}
+			if n := holders(); n != 6 {
+				t.Errorf("%d tokens reach the grant of their director, want 6", n)
+			}
+			if _, err := accessGrantPeople(q, &contract.AccessGrantPeopleRequest{Grant: grant, Remove: []string{testOwnerEmail}}); err != nil {
+				return err
+			}
+			if n := holders(); n != 0 {
+				t.Errorf("%d tokens reach a grant that names nobody", n)
+			}
+			got, err := mintGrantFor(q, mintRun{ProjectID: &project, DirectedBy: &director, SessionRole: "worker"}, []string{conn})
+			if err == nil && len(got.Connections) != 0 {
+				t.Errorf("a new run got a grant that names nobody: %s", jsonBytes(got.Connections))
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 

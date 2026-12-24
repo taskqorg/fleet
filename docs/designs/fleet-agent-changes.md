@@ -134,7 +134,7 @@ Two stalls that no tool removes, by design: the key paste (`connections_key_requ
 
 ### 6.4 `host_read`
 
-Owner decision 2026-12-14: an agent proves a delivery that needs the coordinator's log or PostgreSQL activity through a Fleet tool that answers numbers only. No root on a host, `fleet-agent` does not join `systemd-journal`, and no database role gets `pg_read_all_stats` or `pg_monitor`. The coordinator needs no new right: it reads the journal of its own systemd unit as its own Linux user, and its own database role sees the query text of its own sessions in `pg_stat_activity`.
+Owner decision 2026-12-14: an agent proves a delivery that needs the coordinator's log or PostgreSQL activity through a Fleet tool that answers numbers only. The owner replaced its rule for logs on 2026-12-24: agents, outside agents included, read the logs of named services through [server commands](fleet-project-access.md#server-commands), recorded per call. `host_read` keeps answering numbers only and stays closed to outside agents. Still in force: no root on a host, `fleet-agent` does not join `systemd-journal`, and no database role gets `pg_read_all_stats` or `pg_monitor`. The coordinator needs no new right: it reads the journal of its own systemd unit as its own Linux user, and its own database role sees the query text of its own sessions in `pg_stat_activity`.
 
 `host_read {recipe, …}` ([`host_read.go`](../../go/coordinator/host_read.go)) has two recipes. The reply never carries a log line or query text.
 

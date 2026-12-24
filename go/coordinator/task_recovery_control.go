@@ -1306,7 +1306,7 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	if s.ProjectID != e.ProjectID || s.TaskID != taskID || s.PipelineRunID != "" || s.BotID != "" {
 		return block, nil
 	}
-	run := mintRun{DirectedBy: strPtr(s.DirectedBy), ProjectID: strPtr(s.ProjectID), SessionRole: s.Role}
+	run := mintRun{DirectedBy: strPtr(s.DirectedBy), ProjectID: strPtr(s.ProjectID), SessionRole: s.Role, ReadOnly: s.Access == "read"}
 	project := firstString(s.ProjectID, "(no project)")
 	need := blocked.Connection
 	if blocked.Tool != nil {

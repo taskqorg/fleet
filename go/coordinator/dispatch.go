@@ -4038,7 +4038,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if !design && !e.ReviewReplan && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
-			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID}, granted)
+			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID,
+			ReadOnly: deref(liveSession.Access) == "read" || deref(d.Access) == "read"}, granted)
 		if err != nil {
 			return none, err
 		}

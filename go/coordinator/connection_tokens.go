@@ -120,6 +120,7 @@ type mintRun struct {
 	SubscriptionHolder                                                                     *string
 	SessionRole, SessionProfile                                                            string
 	Step                                                                                   bool
+	ReadOnly                                                                               bool // its session or this turn has read access
 }
 
 // coordinatorOnlyAllowed: the pin write connection (pins_publish.go) goes only to the coordinator's own read token,
@@ -272,6 +273,12 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 	if err != nil {
 		return mintedSpecs{}, err
 	}
+	if slices.ContainsFunc(granted, func(c apiConnection) bool { return c.Provider == serverCommandsProvider }) {
+		reviewer := presetSettingsOf(projectSettingsOf(q, deref(run.ProjectID))).Roles["reviewer"]
+		if runChangesNothing(run, reviewer) {
+			refusedTools = append(slices.Clone(refusedTools), serverChangeTools...)
+		}
+	}
 	names, specs, refused := []string{}, []connSpec{}, []string{}
 	var fileDownloads []string
 	for _, c := range granted {
@@ -330,7 +337,7 @@ func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {
 	if err != nil {
 		return false
 	}
-	if g == nil || len(g.Groups)+len(g.People) == 0 {
+	if g == nil || !grantRestricted(*g) {
 		return true // the gateway separately checks that its snapshot contains ready access
 	}
 	p, err := resolveAccessTx(q.ctx(), q.tx, deref(run.DirectedBy))

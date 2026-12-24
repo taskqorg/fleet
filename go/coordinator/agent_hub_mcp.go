@@ -457,7 +457,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	tools := []mcpserve.Tool{
 		{
 			Name:        "my_access",
-			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database and Bugsink grants.",
+			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{}, AdditionalProperties: false}),
 		},
 	}
@@ -567,7 +567,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "access_grants",
-				Description: "List database and file access grants of a granted project.",
+				Description: "List the access grants of a granted project: databases, files, YouTrack, sites and servers.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:       "object",
 					Required:   []string{"projectId"},
@@ -704,6 +704,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	tools = append(tools, listHubYoutrackTools(projects)...)
 	tools = append(tools, listHubSiteTool(projects)...)
 	tools = append(tools, listHubConnectionTools(projects)...)
+	tools = append(tools, listHubServerTools(projects)...)
 	return append(tools, hubFleetTools(p, allIDs)...), nil
 }
 
@@ -785,7 +786,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	}
 	out.settle(callErr)
 	auditCtx := ctx
-	if tool == "sql_execute" || tool == siteCallTool || tool == hubConnectionCall || strings.HasPrefix(tool, "youtrack_") {
+	if tool == "sql_execute" || tool == siteCallTool || tool == hubConnectionCall || hubServerTool(tool) || strings.HasPrefix(tool, "youtrack_") {
 		// Keep history even if the caller disconnects after dispatch.
 		auditCtx = context.WithoutCancel(ctx)
 	}
@@ -848,6 +849,9 @@ func hubToolClass(tool string, fleet bool) string {
 		return "site"
 	case hubConnectionTools, hubConnectionCall:
 		return "connection"
+	}
+	if hubServerTool(tool) {
+		return "server"
 	}
 	if fleet {
 		return "fleet-op"
@@ -1064,6 +1068,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 		return a.dispatchHubConnection(ctx, auth, tool, rawArgs)
 
 	default:
+		if hubServerTool(tool) {
+			return a.dispatchHubServerTool(ctx, auth, tool, rawArgs)
+		}
 		for _, read := range hubSummaryReads {
 			if read.name == tool {
 				return a.dispatchHubSummaryRead(ctx, r, auth, tool, read.focus, rawArgs)

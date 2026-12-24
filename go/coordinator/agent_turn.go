@@ -578,7 +578,7 @@ func mayDirectTaskRun(q *Request, sender *Person, s agentSession, holder *string
 func taskRunConnectionsCovered(q *Request, sender string, s agentSession, holder *string) (bool, error) {
 	profile := recOf(s.AgentConfig)
 	requested := runConnections(jsonStrings(profile["connections"]))
-	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(s.ProjectID), SessionRole: s.Role, SessionProfile: rawText(profile["id"])}
+	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(s.ProjectID), SessionRole: s.Role, SessionProfile: rawText(profile["id"]), ReadOnly: s.Access == "read"}
 	use := source
 	use.DirectedBy, use.SubscriptionHolder = &s.DirectedBy, holder
 	permitted, err := mintSpecs(q, source, requested)

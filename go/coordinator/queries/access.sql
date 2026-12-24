@@ -41,8 +41,9 @@ ORDER BY project_id, created_at;
 
 -- name: AccessGrantLiveForUser :many
 -- The other live grants of one project on one server: they share the OS user, so a revoke keeps it while any is live.
+-- A server grant uses the gateway's own login instead.
 SELECT id, kind, level, payload FROM access_grant
-WHERE project_id = @project_id AND server_id = @server_id AND id <> @id AND deleted_at IS NULL
+WHERE project_id = @project_id AND server_id = @server_id AND id <> @id AND deleted_at IS NULL AND kind <> 'server'
  AND state IN ('provisioning', 'ready', 'failed');
 
 -- name: AccessGrantLockState :one
@@ -103,7 +104,7 @@ ORDER BY (state = 'ready') DESC, CASE WHEN state = 'ready' THEN updated_at END D
 -- Ready grants of the kinds that own a connection (not youtrack or site) need it open. Other live holders may need their duplicate reservations cleared.
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
- AND kind IN ('mysql', 'postgres', 'files') AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ AND kind IN ('mysql', 'postgres', 'files', 'server') AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id;
 
 -- name: AccessGrantCallTouch :exec
