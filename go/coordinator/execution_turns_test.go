@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -5400,6 +5403,66 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: the Problem says %q, want %q", when, got, want)
 			}
 		}
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:jobs','jobs','meshy',jsonb_build_object('intake','all','tools',jsonb_build_array('image_to_3d','job_status'),'access',jsonb_build_object('people',jsonb_build_array($1::text))))`, testOwnerEmail)
+		// A job is charged once, on the call that started it, whoever read its end; a job Fleet did not start on its first read.
+		jobLine := func(token, tool, job string, billed *bool, amount *float64) string {
+			id, key := newID(), "jobs:"+job
+			l := contract.CallLine{CallId: id, TokenSha256: &token, ExecutionId: ptr(""), Connection: "jobs", Tool: tool, Status: 200, Outcome: contract.CallOutcomeOk,
+				StartedAt: nowMs() - 2*3600_000, Ms: 5, Billed: billed, UsageKey: &key}
+			if amount != nil {
+				l.Usage = &contract.CallUsage{Unit: "credits", Amount: *amount}
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{"usageKey:" + key}, func(q *Request) error { _, err := connRecord(q, l); return err }); err != nil {
+				t.Fatal(err)
+			}
+			return "call:" + id
+		}
+		submit := jobLine("agent-spend", "image_to_3d", "started", ptr(true), nil)
+		read := ""
+		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			read += r.URL.Path + string(body)
+			w.Header().Set("X-Fleet-Outcome", "ok")
+			io.WriteString(w, "{}")
+		}))
+		defer gateway.Close()
+		t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != `/v1/call/jobs/job_status{"jobId":"started"}` {
+			t.Errorf("a job nobody read: %q (%v)", read, err)
+		}
+		reads := []string{jobLine("own-spend", "job_status", "started", nil, ptr(7.5)), jobLine("agent-spend", "job_status", "started", nil, ptr(7.5))}
+		reply := jobLine("own-spend", "image_to_3d", "at once", ptr(true), ptr(3.0))
+		reads = append(reads, jobLine("own-spend", "job_status", "at once", nil, ptr(3.0)))
+		foreign := jobLine("own-spend", "job_status", "foreign", nil, ptr(2.0))
+		reads = append(reads, jobLine("agent-spend", "job_status", "foreign", nil, ptr(2.0)))
+		charges := map[string]float64{submit: 7.5, reply: 3, foreign: 2}
+		for _, id := range reads {
+			charges[id] = 0
+		}
+		for id, want := range charges {
+			var got float64
+			var gaps int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(conn_amount,0)::float8, cost_unpriced FROM execution_spend WHERE execution_id=$1", id).Scan(&got, &gaps); err != nil || got != want || want == 0 && gaps != 0 {
+				t.Errorf("job call %s: %v charged, %d gaps (%v), want %v", id, got, gaps, err, want)
+			}
+		}
+		read = ""
+		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != "" {
+			t.Errorf("a charged job was read again: %q (%v)", read, err)
+		}
+		for name, p := range gatewayProviders {
+			for tool, def := range p.Tools {
+				if def.Job == nil {
+					continue
+				}
+				if read := p.Tools[def.Job.Read]; def.Billed == nil || read.UsageOnce == nil || read.UsageField == nil || read.UsageWhen == nil || !read.Idempotent || def.Job.KeepHours == 0 {
+					t.Errorf("%s %s starts a job whose read %q cannot charge it", name, tool, def.Job.Read)
+				}
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id='connection:jobs'")
+		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data ? 'usageKey') SELECT 1")
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE data ? 'usageKey'")
 		check("no amount", "Amount not reported by the provider, 1 times: paid/web_extract (1)", 0)
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			spend, err := connectionsSpend(q)

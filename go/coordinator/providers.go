@@ -350,6 +350,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/v2/openapi/task",
     "unit": "credits",
+    "billed": true,
+    "job": {"id": "data.task_id", "read": "task_get", "keepHours": 168},
     "idempotent": false,
     "description": "Start a task. Body {type, prompt?, file?, files?, model_version?, texture?, pbr?}. Returns data.task_id.",
     "inputSchema": {"type": "object", "required": ["type"], "properties": {"type": {"type": "string"}, "prompt": {"type": "string"}, "file": {"type": "object"}, "files": {"type": "array"}, "model_version": {"type": "string"}, "texture": {"type": "boolean"}, "pbr": {"type": "boolean"}}}
@@ -359,6 +361,8 @@ const providersJSON = `
     "path": "/v2/openapi/task/{task_id}",
     "unit": "credits",
     "usageField": "data.consumed_credit",
+    "usageWhen": {"field": "data.status", "equals": "success", "free": ["failed", "cancelled"]},
+    "usageOnce": "task_id",
     "idempotent": true,
     "description": "Read a task: data.status, data.progress, data.output (model, pbr_model, rendered_image URLs).",
     "inputSchema": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"type": "string"}}}
@@ -430,6 +434,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/openapi/v1/image-to-3d",
     "unit": "credits",
+    "billed": true,
+    "job": {"id": "result", "read": "job_status", "keepHours": 72},
     "idempotent": false,
     "description": "Start an Image to 3D task from an image URL. Returns {result: <task id>}.",
     "inputSchema": {
@@ -517,7 +523,8 @@ const providersJSON = `
     "usageField": "consumed_credits",
     "usageWhen": {
      "field": "status",
-     "equals": "SUCCEEDED"
+     "equals": "SUCCEEDED",
+     "or": ["FAILED", "CANCELED", "EXPIRED"]
     },
     "usageOnce": "jobId"
    },
@@ -536,6 +543,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/openapi/v1/multi-image-to-3d",
     "unit": "credits",
+    "billed": true,
+    "job": {"id": "result", "read": "multi_job_status", "keepHours": 72},
     "idempotent": false,
     "description": "Start a Multi-Image to 3D task from one to four views of one object. Returns {result: <task id>}.",
     "inputSchema": {
@@ -644,7 +653,8 @@ const providersJSON = `
     "usageField": "consumed_credits",
     "usageWhen": {
      "field": "status",
-     "equals": "SUCCEEDED"
+     "equals": "SUCCEEDED",
+     "or": ["FAILED", "CANCELED", "EXPIRED"]
     },
     "usageOnce": "jobId"
    },
@@ -663,6 +673,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/openapi/v1/image-to-image",
     "unit": "credits",
+    "billed": true,
+    "job": {"id": "result", "read": "image_job_status", "keepHours": 72},
     "idempotent": false,
     "description": "Prepare images from exact reference images and prompt; returns a job ID. Never repeat an uncertain submit.",
     "adoptMatch": "reference_image_urls",
@@ -722,7 +734,8 @@ const providersJSON = `
     "usageField": "consumed_credits",
     "usageWhen": {
      "field": "status",
-     "equals": "SUCCEEDED"
+     "equals": "SUCCEEDED",
+     "or": ["FAILED", "CANCELED", "EXPIRED"]
     },
     "usageOnce": "jobId"
    },
@@ -741,6 +754,8 @@ const providersJSON = `
     "method": "POST",
     "path": "/openapi/v1/rigging",
     "unit": "credits",
+    "billed": true,
+    "job": {"id": "result", "read": "rigging_job_status", "keepHours": 72},
     "idempotent": false,
     "description": "Rig the confirmed generated textured humanoid task for source joint guides; output mesh is reference only. Never repeat an uncertain submit.",
     "adoptMatch": "input_task_id",
@@ -786,7 +801,8 @@ const providersJSON = `
     "usageField": "consumed_credits",
     "usageWhen": {
      "field": "status",
-     "equals": "SUCCEEDED"
+     "equals": "SUCCEEDED",
+     "or": ["FAILED", "CANCELED", "EXPIRED"]
     },
     "usageOnce": "jobId"
    },
@@ -908,9 +924,11 @@ const providersJSON = `
     "method": "POST",
     "path": "/v1beta/interactions",
     "unit": "tokens",
+    "billed": true,
+    "job": {"id": "id", "read": "interaction_get", "keepHours": 1320},
     "idempotent": false,
     "usageField": "usage.total_tokens",
-    "description": "Create a Gemini interaction (Interactions API). Body {model | agent, input, response_format?, generation_config?, agent_config?, system_instruction?, tools?, previous_interaction_id?, background?, store?}. With background true the reply is {id, status: in_progress}; read it with interaction_get. Video (gemini-omni-1.2-flash) and agents (deep-research-preview-04-2026) should run in the background. A call without background is charged here; reading it again with interaction_get charges it again, so read only background interactions. A finished video is base64 in the reply, which is capped at 16 MiB: keep clips short (720p, up to about 8 s).",
+    "description": "Create a Gemini interaction (Interactions API). Body {model | agent, input, response_format?, generation_config?, agent_config?, system_instruction?, tools?, previous_interaction_id?, background?, store?}. With background true the reply is {id, status: in_progress}; read it with interaction_get. Video (gemini-omni-1.2-flash) and agents (deep-research-preview-04-2026) should run in the background. A finished video is base64 in the reply, which is capped at 16 MiB: keep clips short (720p, up to about 8 s).",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -960,7 +978,8 @@ const providersJSON = `
     "usageField": "usage.total_tokens",
     "usageWhen": {
      "field": "status",
-     "equals": "completed"
+     "equals": "completed",
+     "or": ["incomplete", "failed", "cancelled"]
     },
     "usageOnce": "jobId",
     "description": "Read a Gemini interaction by id: status (in_progress, requires_action, completed, failed, cancelled, incomplete), steps with the model output (a video is base64 in content[].data) and usage once completed.",

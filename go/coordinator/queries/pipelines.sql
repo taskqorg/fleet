@@ -242,6 +242,10 @@ SELECT task_id,session_id,directed_by,pipeline_id,pipeline_revision,step_id FROM
 SELECT count(*)::int AS calls,coalesce(sum((t.connection_cost->>'credits')::numeric),0)::float8 AS credits
 FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.parent_execution_id=$1 AND e.kind='tool_run';
 
+-- name: PipelineJobUsage :one
+SELECT (t.connection_cost-'connection')::jsonb AS usage FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND e.data->>'usageKey'= @usage_key::text AND t.connection_cost IS NOT NULL ORDER BY e.seq LIMIT 1;
+
 -- name: PipelineOpenJobs :many
 -- The open jobs under a step, locked.
 SELECT id FROM execution WHERE parent_execution_id=$1 AND state IN ('preparing','running','waiting') ORDER BY id FOR UPDATE;

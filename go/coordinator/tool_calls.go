@@ -11,6 +11,9 @@ import (
 func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "tool-call-telemetry", time.Hour, func(ctx context.Context) error {
+			if err := jobsRead(ctx, a, time.Now()); err != nil {
+				log.Printf("unread jobs: %v", err)
+			}
 			if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 				return q.db().ToolCallPrune(q.ctx())
 			}); err != nil {

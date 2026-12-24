@@ -527,7 +527,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 				return true, err
 			}
 		}
-		return true, connAccount(q, id, l, t.Step)
+		return true, connAccount(q, id, l)
 	}
 	if err != nil || !inserted {
 		return false, err
@@ -549,7 +549,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 			}
 		}
 	}
-	if err := connAccount(q, id, l, t.Step); err != nil {
+	if err := connAccount(q, id, l); err != nil {
 		return false, err
 	}
 	if t.Personal != nil && !outside {
@@ -620,29 +620,42 @@ func siteLineRun(l contract.CallLine) string {
 }
 
 // connAccount applies provider usage and key consequences after a call or upload completion is recorded.
-func connAccount(q *Request, id string, l contract.CallLine, step bool) error {
+func connAccount(q *Request, id string, l contract.CallLine) error {
+	charged := id
+	if l.UsageKey != nil {
+		// A job is charged once, on the call that started it, whoever read its end: a run, an outside agent, a pipeline step or
+		// Fleet itself (jobsRead). A job that Fleet did not start is charged on the first read with an amount.
+		// Concurrent ingests of two reads of one job serialize on the key.
+		if err := acquireTxLock(q, "usageKey:"+*l.UsageKey); err != nil {
+			return err
+		}
+		job, err := q.db().ConnJobCall(q.ctx(), db.ConnJobCallParams{UsageKey: *l.UsageKey, ID: id})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		switch {
+		case err != nil:
+			if err := q.db().ConnSetUsageKey(q.ctx(), db.ConnSetUsageKeyParams{UsageKey: *l.UsageKey, ID: id}); err != nil {
+				return err
+			}
+		case job.Charged:
+			charged = ""
+		default:
+			charged = job.ID
+		}
+	}
 	var cost any
 	if u := l.Usage; u != nil {
-		amount := u.Amount
-		if l.UsageKey != nil {
-			// A finished job's charge (Meshy consumed_credits) counts once per (connection, job); later polls cost 0. A
-			// pipeline step's job is counted by recordJob instead.
-			// Concurrent ingests of two polls of one job serialize on the key.
-			if err := acquireTxLock(q, "usageKey:"+*l.UsageKey); err != nil {
-				return err
-			}
-			n, err := q.db().ConnUsageKeyCount(q.ctx(), db.ConnUsageKeyCountParams{UsageKey: *l.UsageKey, ID: id})
-			if err != nil {
-				return err
-			}
-			if n > 0 || step {
-				amount = 0
-			} else if err := q.db().ConnSetUsageKey(q.ctx(), db.ConnSetUsageKeyParams{UsageKey: *l.UsageKey, ID: id}); err != nil {
+		// The cost names its amount under its unit as well (a JSON object keyed by the provider's unit).
+		cost = map[string]json.RawMessage{"unit": jsonBytes(u.Unit), u.Unit: jsonBytes(u.Amount), "amount": jsonBytes(u.Amount), "connection": jsonBytes(l.Connection)}
+	}
+	if charged != id {
+		if cost != nil && charged != "" {
+			if err := writeConnectionCost(q, charged, cost); err != nil {
 				return err
 			}
 		}
-		// The cost names its amount under its unit as well (a JSON object keyed by the provider's unit).
-		cost = map[string]json.RawMessage{"unit": jsonBytes(u.Unit), u.Unit: jsonBytes(amount), "amount": jsonBytes(amount), "connection": jsonBytes(l.Connection)}
+		cost = nil
 	}
 	if err := writeConnectionCost(q, id, cost); err != nil {
 		return err
@@ -776,7 +789,7 @@ func connComplete(q *Request, l contract.CallLine) (recorded bool, err error) {
 		}
 		if upload {
 			// A file upload has no usageOnce. Its usage and key effects are known only after the POST.
-			if err := connAccount(q, id, l, false); err != nil {
+			if err := connAccount(q, id, l); err != nil {
 				return false, err
 			}
 		} else if err := connObserveKey(q, l); err != nil {

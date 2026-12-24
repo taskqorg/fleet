@@ -10,6 +10,8 @@ WITH rows AS (
   (CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END) AS by_tokens
  FROM execution_spend s JOIN execution e ON e.id = s.execution_id
  WHERE s.started_at >= @since::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
+  -- A started job has a day to report its charge.
+  AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
   AND (s.kind = 'tool_run' OR s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL)
 ), gaps AS (
  SELECT r.* FROM rows r

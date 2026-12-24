@@ -70,6 +70,8 @@ WITH rows AS (
   (CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END) AS by_tokens
  FROM execution_spend s JOIN execution e ON e.id = s.execution_id
  WHERE s.started_at >= $1::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
+  -- A started job has a day to report its charge.
+  AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
   AND (s.kind = 'tool_run' OR s.kind = 'agent_run' AND s.state = 'succeeded' OR s.tokens_input IS NOT NULL)
 ), gaps AS (
  SELECT r.execution_id, r.project_id, r.started_at, r.kind, r.state, r.system_actor, r.purpose, r.profile_id, r.model, r.host_id, r.account_id, r.connection, r.conn_subject, r.conn_unit, r.conn_amount, r.has_conn_cost, r.has_direct_cost, r.is_sub, r.failed_i, r.tokens_input, r.tin_sub_i, r.tin_est_i, r.tin_exp_i, r.tokens_output, r.tout_sub_i, r.tout_est_i, r.tout_exp_i, r.stale, r.cost_currency, r.cost_basis, r.cost_value, r.cost_unpriced, r.cost_price_refs, r.payload, r.tombstoned_at, r.bot_id, r.review_task_id, r.harness, r.unreported, r.by_tokens FROM rows r

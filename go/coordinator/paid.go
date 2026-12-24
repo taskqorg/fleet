@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -65,6 +66,52 @@ func paidPass(ctx context.Context, a *App, now time.Time) error {
 		}
 		return problemsSet(q, "paid-check", "^"+paidCause, problems)
 	})
+}
+
+// jobsRead reads the end of each job that Fleet started and that has no charge yet, so its amount is known also when nobody
+// read it, or its pipeline was cancelled. It only calls the job's read tool: hourly on the first day, then daily, until the
+// provider no longer keeps the job. The read's line charges the call that started the job (connAccount).
+func jobsRead(ctx context.Context, a *App, now time.Time) error {
+	if gatewayURL() == "" {
+		return nil
+	}
+	var keep int64
+	for _, p := range gatewayProviders {
+		for _, t := range p.Tools {
+			if t.Job != nil {
+				keep = max(keep, t.Job.KeepHours)
+			}
+		}
+	}
+	var jobs []db.ConnJobsUnreadRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		jobs, err = q.db().ConnJobsUnread(q.ctx(), now.Add(-time.Duration(keep)*time.Hour))
+		return err
+	}); err != nil {
+		return err
+	}
+	var failed error
+	for _, j := range jobs {
+		job, hours := gatewayProviders[j.Provider].Tools[j.Tool].Job, int64(now.Sub(j.StartedAt)/time.Hour)
+		if job == nil || hours < 1 || hours > job.KeepHours || hours > 24 && hours%24 != 0 {
+			continue
+		}
+		read := gatewayProviders[j.Provider].Tools[job.Read]
+		mint := func() (string, func(), error) { return readTokenFor(ctx, a, j.Connection, j.ProjectID) }
+		if j.DirectedBy != "" { // a connection may serve only its person
+			mint = func() (string, func(), error) {
+				return readTokenForPerson(ctx, a, j.Connection, j.ProjectID, j.DirectedBy)
+			}
+		}
+		token, release, err := mint()
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("job of %s: %w", j.ID, err))
+			continue
+		}
+		gatewayCall(ctx, token, j.Connection, job.Read, map[string]string{*read.UsageOnce: strings.TrimPrefix(j.UsageKey, j.Connection+":")}, true)
+		release()
+	}
+	return failed
 }
 
 // connectionsSpend: what each connection used in the last days, by its name.

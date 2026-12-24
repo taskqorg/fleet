@@ -337,6 +337,18 @@ func (q *Queries) PipelineInputRefLeft(ctx context.Context, runID string) (int64
 	return column_1, err
 }
 
+const pipelineJobUsage = `-- name: PipelineJobUsage :one
+SELECT (t.connection_cost-'connection')::jsonb AS usage FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND e.data->>'usageKey'= $1::text AND t.connection_cost IS NOT NULL ORDER BY e.seq LIMIT 1
+`
+
+func (q *Queries) PipelineJobUsage(ctx context.Context, usageKey string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, pipelineJobUsage, usageKey)
+	var usage []byte
+	err := row.Scan(&usage)
+	return usage, err
+}
+
 const pipelineOpenJobs = `-- name: PipelineOpenJobs :many
 SELECT id FROM execution WHERE parent_execution_id=$1 AND state IN ('preparing','running','waiting') ORDER BY id FOR UPDATE
 `

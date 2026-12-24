@@ -792,6 +792,10 @@ func pipelineAdopt(q *Request, run *runRecord, i int, code string, recent contra
 		return run.failStep(q, i, "unknown:submit-unconfirmed", fmt.Sprintf("Job submit %s; %s; not sent again", code, why))
 	}
 	s.AdoptedAfter = code
+	def := run.def(i)
+	if err := q.db().ConnJobAdopt(q.ctx(), db.ConnJobAdoptParams{UsageKey: def.Connection + ":" + mine[0], Step: run.row(i), Tool: def.Tool}); err != nil {
+		return err
+	}
 	return pipelineJobStarted(q, run, i, contract.CallLine{Outcome: contract.CallOutcomeOk, Output: jsonBytes(struct {
 		JobID string `json:"jobId"`
 	}{mine[0]})})
@@ -822,24 +826,22 @@ func pipelineJobStarted(q *Request, run *runRecord, i int, line contract.CallLin
 	return pipelineLater(q, run.ID)
 }
 
-// pipelinePoll: a job poll's answer: the job's state, its output and usage, and its error.
+// pipelinePoll: a job poll's answer: the job's state, its output and its error.
 type pipelinePoll struct {
 	State  string          `json:"state"`
 	Output json.RawMessage `json:"output"`
-	Usage  json.RawMessage `json:"usage"`
 	Error  json.RawMessage `json:"error"`
 }
 
 // meshyTask: Meshy's task shape (status SUCCEEDED | FAILED | CANCELED | EXPIRED | PENDING | IN_PROGRESS).
 type meshyTask struct {
-	Status          *string         `json:"status"`
-	State           json.RawMessage `json:"state"`
-	Result          json.RawMessage `json:"result"`
-	ModelURLs       json.RawMessage `json:"model_urls"`
-	ThumbnailURL    json.RawMessage `json:"thumbnail_url"`
-	ImageURLs       json.RawMessage `json:"image_urls"`
-	ConsumedCredits json.RawMessage `json:"consumed_credits"`
-	TaskError       struct {
+	Status       *string         `json:"status"`
+	State        json.RawMessage `json:"state"`
+	Result       json.RawMessage `json:"result"`
+	ModelURLs    json.RawMessage `json:"model_urls"`
+	ThumbnailURL json.RawMessage `json:"thumbnail_url"`
+	ImageURLs    json.RawMessage `json:"image_urls"`
+	TaskError    struct {
 		Message json.RawMessage `json:"message"`
 	} `json:"task_error"`
 }
@@ -850,9 +852,6 @@ type geminiInteraction struct {
 	Object string          `json:"object"`
 	Status string          `json:"status"`
 	Error  json.RawMessage `json:"error"`
-	Usage  struct {
-		TotalTokens *float64 `json:"total_tokens"`
-	} `json:"usage"`
 }
 
 // geminiInteractionPoll maps a Gemini interaction to a job poll's answer (the whole reply is the output); nil when the
@@ -877,11 +876,7 @@ func geminiInteractionPoll(raw json.RawMessage) *pipelinePoll {
 			problem = g.Error
 		}
 	}
-	var usage json.RawMessage
-	if state == "succeeded" && g.Usage.TotalTokens != nil {
-		usage = jsonBytes(pipelineUnits{Unit: "tokens", Amount: *g.Usage.TotalTokens})
-	}
-	return &pipelinePoll{State: state, Output: raw, Usage: usage, Error: problem}
+	return &pipelinePoll{State: state, Output: raw, Error: problem}
 }
 
 // meshyOutput: a Meshy job's output as the step keeps it.
@@ -921,15 +916,8 @@ func pipelinePolled(ctx context.Context, a *App, run *runRecord, i int, line con
 		if isNull(urls) {
 			urls = json.RawMessage("{}")
 		}
-		var usage json.RawMessage
-		if jsonKind(m.ConsumedCredits) != '"' && !isNull(m.ConsumedCredits) {
-			var c float64
-			if json.Unmarshal(m.ConsumedCredits, &c) == nil {
-				usage = jsonBytes(pipelineCredits{Credits: c})
-			}
-		}
 		out = &pipelinePoll{State: state, Output: jsonBytes(meshyOutput{JobID: s.JobID, Request: orNull(s.Arguments), Result: orNull(m.Result), ModelURLs: urls,
-			ThumbnailURL: orNull(m.ThumbnailURL), ImageURLs: orNull(m.ImageURLs), Receipt: raw}), Usage: usage, Error: m.TaskError.Message}
+			ThumbnailURL: orNull(m.ThumbnailURL), ImageURLs: orNull(m.ImageURLs), Receipt: raw}), Error: m.TaskError.Message}
 	}
 	if g := geminiInteractionPoll(raw); g != nil {
 		out = g
@@ -950,7 +938,7 @@ func pipelinePolled(ctx context.Context, a *App, run *runRecord, i int, line con
 // anything else (an unknown poll included) polls again later.
 func pipelinePollRecord(q *Request, now time.Time, run *runRecord, i int, line contract.CallLine, out *pipelinePoll, artifact string, saveErr error) error {
 	s, def := &run.Steps[i], run.def(i)
-	runID, row := run.ID, run.row(i)
+	runID := run.ID
 	if line.Outcome != contract.CallOutcomeOk {
 		if line.Outcome == contract.CallOutcomeUnknown {
 			return pipelineLater(q, runID)
@@ -970,13 +958,12 @@ func pipelinePollRecord(q *Request, now time.Time, run *runRecord, i int, line c
 			return saveErr
 		}
 		s.OutputArtifactID = artifact
-		if err := run.completeStep(q, i, out.Output, out.Usage); err != nil {
+		usage, err := jobUsage(q, def.Connection, s.JobID)
+		if err != nil {
 			return err
 		}
-		if jsonKind(out.Usage) == '{' {
-			if err := run.recordJob(q, row, def.Tool, s.JobID, def.Connection, out.Usage); err != nil {
-				return err
-			}
+		if err := run.completeStep(q, i, out.Output, usage); err != nil {
+			return err
 		}
 		return pipelineSoon(q, runID)
 	case "failed":

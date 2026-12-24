@@ -590,7 +590,14 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		if t.UsageField != nil {
 			field = *t.UsageField
 		}
-		counts := t.UsageWhen == nil || stringAt(data, t.UsageWhen.Field) == t.UsageWhen.Equals
+		counts := true
+		if w := t.UsageWhen; w != nil {
+			state := stringAt(data, w.Field)
+			counts = state == w.Equals || slices.Contains(w.Or, state)
+			if slices.Contains(w.Free, state) {
+				a.usage = new(float64)
+			}
+		}
 		if f := t.UsageFields; f != nil && counts && status >= 200 && status <= 299 {
 			if tokens, model, ok := tokensAt(data, f); ok {
 				if total, ok := tokenSum(tokens.Input, tokens.Output, ptrValue(tokens.CacheRead), ptrValue(tokens.CacheWrite)); ok {
@@ -900,6 +907,11 @@ func (g *gateway) line(q *request, a *answer) contract.CallLine {
 		line.Usage = &contract.CallUsage{Unit: q.t.Unit, Amount: *a.usage}
 		if q.usageKey != "" {
 			line.UsageKey = &q.usageKey
+		}
+	}
+	if job := q.t.Job; job != nil && a.outcome == "ok" {
+		if id := stringAt(a.body, job.Id); id != "" {
+			line.UsageKey = ptr(q.connection + ":" + id)
 		}
 	}
 	if (a.disabled != 0 || a.problem != nil) && a.attemptedAt != 0 {

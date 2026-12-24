@@ -92,12 +92,28 @@ SELECT EXISTS (SELECT 1 FROM person WHERE email=$1);
 -- A failed call's problem, unless one is recorded.
 UPDATE execution SET problem= @problem::text WHERE id= @id::text AND (problem IS NULL OR problem='unknown:unreported');
 
--- name: ConnUsageKeyCount :one
--- Other call rows that already counted a usage key.
-SELECT count(*) FROM execution WHERE kind='tool_run' AND data->>'usageKey'= @usage_key::text AND id<> @id::text;
+-- name: ConnJobCall :one
+-- The other call that holds a job's key, and whether the job is charged.
+SELECT e.id, coalesce(t.connection_cost IS NOT NULL, false)::boolean AS charged
+FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND e.data->>'usageKey'= @usage_key::text AND e.id<> @id::text
+ORDER BY charged DESC, e.seq LIMIT 1;
 
 -- name: ConnSetUsageKey :exec
 UPDATE execution SET data=jsonb_set(data,'{usageKey}',to_jsonb(@usage_key::text)) WHERE id= @id::text;
+
+-- name: ConnJobAdopt :exec
+-- The submit of a pipeline step that had no clear answer started this job.
+UPDATE execution SET data=jsonb_set(data,'{usageKey}',to_jsonb(@usage_key::text)) WHERE id=(SELECT s.id FROM execution s
+ WHERE s.parent_execution_id= @step::text AND s.kind='tool_run' AND s.data->>'tool'= @tool::text AND NOT s.data ? 'usageKey' ORDER BY s.seq DESC LIMIT 1);
+
+-- name: ConnJobsUnread :many
+-- The jobs Fleet started since @since that have no charge yet, with the provider of their connection.
+SELECT e.id, (e.data->>'connection')::text AS connection, (e.data->>'tool')::text AS tool, (e.data->>'usageKey')::text AS usage_key,
+ coalesce(e.project_id,'')::text AS project_id, coalesce(e.directed_by,'')::text AS directed_by, e.started_at::pg_catalog.timestamptz AS started_at,
+ coalesce(c.provider,c.payload->>'provider','')::text AS provider
+FROM execution e JOIN api_connection c ON c.id='connection:'||(e.data->>'connection') LEFT JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND t.connection_cost IS NULL AND e.started_at>= @since::pg_catalog.timestamptz ORDER BY e.seq;
 
 -- name: ConnTransferComplete :execrows
 -- A transfer's completion over its started row (or an upload's completed row not yet accounted): problem, the patch
