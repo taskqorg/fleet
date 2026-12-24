@@ -66,6 +66,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** A grant's resource: kind, what it covers (a database's every table, a tables count, a paths count) and its server. */
 export function grantResource(g: AccessGrant): string {
   if (g.kind === 'youtrack') return resourceKind(g.kind) + ' · ' + g.scope.youtrackProject;
+  if (g.kind === 'site') return resourceKind(g.kind) + ' · ' + g.scope.target;
   if (g.kind === 'server') return `${resourceKind(g.kind)} · ${g.scope.services?.[0] === '*' ? 'whole host' : plural(g.scope.services?.length ?? 0, 'service')} · ${g.server}`;
   const t = g.scope.tables ?? [], p = g.scope.paths ?? [];
   const what = g.kind !== 'files' ? (t.length === 1 && t[0] === '*' ? g.scope.database ?? 'every table' : plural(t.length, 'table')) : plural(p.length, 'path');
@@ -187,6 +188,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   const scope = createMemo(() => {
     const s = g().scope;
     if (youtrack()) return s.youtrackProject ?? '—';
+    if (g().kind === 'site') return s.target ?? '—';
     if (g().kind === 'server') return (s.services ?? []).join(', ');
     const except = s.exclude?.length ? ` except ${s.exclude.join(', ')}` : '';
     return g().kind !== 'files' ? `${s.database ?? '—'}: ${(s.tables ?? []).join(', ')}${except}` : (s.paths ?? []).join(', ');
@@ -235,6 +237,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
         <span>{g().state === 'asked'
           ? 'Withdraw the ask and its approval card? The project can ask again.'
           : youtrack() ? `Revoke ${grantResource(g())}? Fleet removes access from outside agents.`
+          : g().kind === 'site' ? `Revoke ${grantResource(g())}? Fleet stops opening this site at once; the project can ask again.`
           : `Revoke ${grantResource(g())}? Fleet removes the database user, OS user and keys on ${g().server} and on PDS18; the project can ask again.`}</span>
         <Button label={revokeLabel()} kind="danger" onClick={revoke} />
         <Button label="Cancel" kind="quiet" onClick={() => setConfirm(false)} />
@@ -266,7 +269,7 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
         <ReflowTable label="Project access" head={['Resource', 'State', 'Access', 'Audience']}
           cols="minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)">
           <For each={ids()}>{id => <Show when={byId().get(id)}>{grant =>
-            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (grant().scope.youtrackProject ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
+            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (grant().scope.youtrackProject ?? grant().scope.target ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
               cells={[
                 { part: 'state', el: <StateBadge family="accessGrant" state={grant().state} /> },
                 { part: 'meta', el: accessLevelLabel(grant().level) },

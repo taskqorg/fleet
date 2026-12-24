@@ -2387,7 +2387,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	if len(data.SiteAccessKeys) > 0 && answer == approveSiteAccess {
-		if err := installApprovedSites(q, cur.Data); err != nil {
+		if err := grantApprovedSites(q, cur); err != nil {
 			return nil, err
 		}
 	}

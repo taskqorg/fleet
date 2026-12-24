@@ -173,6 +173,11 @@ func readGenericBrowserAccess(root, projectID string) (contract.BrowserAccessRep
 }
 
 func readProductionBrowserAccess(root string) (contract.BrowserAccessReply, error) {
+	return readBrowserToken(root, "site-agents.json")
+}
+
+// readBrowserToken reads one Access service token (clientId, clientSecret) of the private browser store.
+func readBrowserToken(root, name string) (contract.BrowserAccessReply, error) {
 	var access contract.BrowserAccessReply
 	unready := errors.New("Coordinator production browser credential is missing or invalid")
 	if !filepath.IsAbs(root) {
@@ -183,7 +188,7 @@ func readProductionBrowserAccess(root string) (contract.BrowserAccessReply, erro
 	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
 		return access, unready
 	}
-	raw, err := readPrivateBrowserFile(filepath.Join(dir, "site-agents.json"))
+	raw, err := readPrivateBrowserFile(filepath.Join(dir, name))
 	if err != nil || json.Unmarshal(raw, &access) != nil || access.Production != nil ||
 		!validBrowserCredential(access.ClientId) || !validBrowserCredential(access.ClientSecret) {
 		return contract.BrowserAccessReply{}, unready

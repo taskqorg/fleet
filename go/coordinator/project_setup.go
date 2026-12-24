@@ -266,7 +266,7 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 		caller.Availability = contract.ProjectSiteAccessAvailabilityUnavailable
 	}
 	for _, target := range project.Config.Targets {
-		grant := readSiteAccessGrant(secretDir(), pid, target, project.Roles, now)
+		grant := siteAccessGrantOf(q, pid, target, project.Roles, now)
 		view := projectSiteTarget(pid, target, grant, eligible, now)
 		if grant.reason == "" && (project.Execution == nil || !slices.Contains(project.Execution.Tools, "browser") || len(project.Environments) == 0) {
 			view.State, view.ReasonCode, view.NextAction = contract.ProjectSetupCheckStateMissing, "browser_environment_missing", ptr("configure")

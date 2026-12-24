@@ -795,6 +795,9 @@ SELECT seq FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1;
 -- name: ProblemSiteAccessDecision :one
 SELECT * FROM question
 WHERE kind = 'operator_decision' AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
+  -- Access that was taken back is asked for again.
+  AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.question_id = question.id AND g.state = 'revoked'
+    AND (cardinality(sqlc.arg(keys)::text[]) = 0 OR g.payload->>'siteKey' = ANY(sqlc.arg(keys)::text[])))
   AND (
     (cardinality(sqlc.arg(keys)::text[]) > 0
       AND data->'siteAccessKeys' ?| sqlc.arg(keys)::text[]

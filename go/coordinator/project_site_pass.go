@@ -295,7 +295,7 @@ func sitePassGrant(q *Request, projectID, id string, refuse func(code int, cause
 		return none, refuse(409, target.Origin+" is opened by a secret header on every request and gives no session, so there is nothing short-lived to hand out",
 			"open it with project-browser in a Fleet run, or call its operations with site_call")
 	}
-	grant := readSiteAccessGrant(secretDir(), projectID, *target, p.Roles, nowMs())
+	grant := siteAccessGrantOf(q, projectID, *target, p.Roles, nowMs())
 	if grant.reason != "" {
 		return none, refuse(409, siteGrantCause(grant.reason), "the owner repairs the grant; run project_readiness for the project, its Problem names the file")
 	}

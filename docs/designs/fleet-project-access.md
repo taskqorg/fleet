@@ -41,17 +41,26 @@ same target configuration and role bindings covers retries and overlapping reque
 requested targets. A declined or withdrawn question leaves the scope available for a new decision.
 Telegram opens the same Fleet question so the owner sees the complete text before answering.
 
-**Fleet installs what it can.** When the owner, in person, approves the question, the coordinator writes the grant
-file itself for a target that needs no credential (`authKind: none`) and for an `operator` target behind Cloudflare
-Access. The latter signs in with Fleet's own site account: the grant's `accessFile` is `site-agents.json`, so
-replacing that one file replaces the key of every such grant. The site's Access policy must already admit the
-account. The answer is refused and nothing is written when the target, its roles or its grant changed after the
-question. Each installation is an audit row on `site:<project>/<target>`. The file, not the answer, is the
-grant: removing it ends the access, and nothing writes it again without a new approval.
+**The approval is the grant.** When the owner, in person, approves the question, the same transaction writes one
+`access_grant` row per target (kind `site`, `payload.siteKey`: the hash of project, target and role bindings). It
+serves a target that needs no credential and a `cloudflare_access` target. No file is written. The row names no people
+and no operations, so `site_call` never uses it. The answer is refused when the target, its roles or its grant changed
+after the question. A new approval of a target revokes its earlier row.
 
-**The owner installs the rest.** A `verification_header` target, a `verify_read_only` target behind Access (Fleet's
-account is not read-only there) and a target whose grant uses another credential keep the exact manual step in the
-question: coordinator host, file, fields and readiness check. There approval records consent only.
+- **Own token per site.** A `cloudflare_access` target needs a Cloudflare Access service token of its own in
+  `project-browser/<project>.<target>.access.json` (`clientId`, `clientSecret`, mode 0600). Without it the question is
+  refused with the file's name. The account that opens Fleet itself (`site-agents.json`) serves only Fleet's own site,
+  and its client ID in a site's file is refused.
+- **What the owner reads.** For each site: the address, whether runs may act or are to only look, how they sign in, and
+  that there is no end date. Fleet cannot prove that a site enforces reading only, so the question says "not enforced
+  by the site".
+- **Taking it back.** The owner revokes the row under Access in the project's setup (`access_grant_revoke`). New passes
+  and new requests of running browsers stop at once. A pass already handed out ends within 24 hours. A later request
+  makes a new question.
+
+**A grant file stays the owner's.** Where `<project>.<target>.grant.json` exists, it alone decides and Fleet never
+changes it; the question says that it exists. A `verification_header` target always needs that file. For these the
+question gives the coordinator host, file, fields and readiness check, and approval records consent only.
 
 **One question for several projects.** A person with access to all of them names the other projects' targets as
 `<project>/<target>` in `siteAccessTargets`. A run asks for its own project only.
