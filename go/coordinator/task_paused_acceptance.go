@@ -154,7 +154,7 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 	if err != nil {
 		return result, basis, errAcceptanceDeliveryProof
 	}
-	verified, err := taskOutcomeVerification(q, t, proof, *pr, installedAt, true)
+	verified, err := taskOutcomeVerification(q, t, proof, *pr, installedAt)
 	if err != nil || verified.verdict != "proven" {
 		return result, basis, firstError(err, errAcceptanceLiveCheckProof)
 	}

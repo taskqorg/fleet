@@ -199,20 +199,15 @@ WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
 
 -- name: TaskStallObservationSchedules :many
 -- A scheduled observation names its task and installed change. These
--- instructions can retain a wait and confer no work authority. The three
--- arrays are parallel, one place per task, so a list read asks once.
-SELECT w.task_id::text AS task_id, sqlc.embed(tr)
-FROM (SELECT unnest(sqlc.arg(task_ids)::text[]) AS task_id, unnest(sqlc.arg(project_ids)::text[]) AS project_id,
-  unnest(sqlc.arg(observation_patterns)::text[]) AS observation_pattern) w
-JOIN trigger tr ON tr.project_id=w.project_id
-JOIN session s ON s.id=tr.session_id
-WHERE s.project_id=tr.project_id
+-- instructions can retain a wait and confer no work authority.
+SELECT tr.* FROM trigger tr JOIN session s ON s.id=tr.session_id
+WHERE tr.project_id=sqlc.arg(project_id)::text AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
-  AND (s.task_id=w.task_id OR
+  AND (s.task_id=sqlc.arg(task_id)::text OR
     (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
-  AND tr.text ~* w.observation_pattern
-ORDER BY w.task_id, tr.id;
+  AND tr.text ~* sqlc.arg(observation_pattern)::text
+ORDER BY tr.id;
 
 -- name: TaskStallExternalDecisions :many
 SELECT * FROM question
