@@ -100,7 +100,7 @@ export const MASTERS_LIVE: MasterSpec[] = [
   { name: 'Status bar', axes: { state: ['working', 'problem'] }, w: 1400,
     render: v => <header class="live-bar">
       <b class="brand">{slot('mark', 'Fleet live')}</b>
-      {v.state === 'problem' ? <StatusPill state="problem" text="pds18-native cannot start Codex" more={1} /> : <StatusPill state="working" />}
+      {v.state === 'problem' ? <StatusPill state="problem" text="pds18-native cannot start Codex" /> : <StatusPill state="working" />}
       <span class="grow" />
       <span class="live-focus muted">{slot('focus', 'focus: all projects')}</span>
       <time class="live-clock mono">{slot('clock', '22:47')}</time>

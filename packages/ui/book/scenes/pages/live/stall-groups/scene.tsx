@@ -49,8 +49,8 @@ export default function Scene(props: SceneProps) {
     if (unconfirmed()) return <StatusPill state="stalled" text="Stalled tasks not confirmed" />;
     if (clear()) return <StatusPill state="working" text="Operational" />;
     if (!revised()) return <StatusPill state="stalled" text={`${total()} tasks stalled`} />;
-    // Something breaks: the danger pill names the first problem, the other causes are counted (OR-56, OR-58).
-    return <StatusPill state="problem" text={`Starts refused ×${starts().length}`} more={groups().length} />;
+    // Something breaks: the danger pill names the first problem; the line under it counts the stalled tasks (OR-56).
+    return <StatusPill state="problem" text="Starts refused" />;
   };
 
   const figuresBlock = () => <section class="live-figures" aria-label="Figures">
@@ -65,6 +65,7 @@ export default function Scene(props: SceneProps) {
   const intake = () => <>
     <header class="live-bar">
       {pill()}
+      <Show when={revised() && !clear() && !unconfirmed()}><span class="live-trouble muted">{total()} stalled tasks · 2 hosts with trouble</span></Show>
       <Disclosure summary="Balancing"><p class="muted">Balancing (unchanged)</p></Disclosure>
     </header>
     <LiveIntake hosts={shownHosts()} history={hostHistory} fresh={() => true} stale={false} historyStale={false} passive={false} onHost={() => {}} />

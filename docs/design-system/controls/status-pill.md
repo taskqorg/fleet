@@ -12,7 +12,7 @@
 |---|---|---|
 | Working | success | "Operational" in compact Live and "All systems working" in wall mode |
 | Stalled | attention | "N tasks stalled"; shown only when no host or failure problem leads; a click opens the stalled list (In work). "All systems working" needs a confirmed zero stalled tasks; a failed stall read or one kept offline reads "N tasks stalled, not confirmed" or "Stalled tasks not confirmed" in the same tone |
-| Problem | danger | the first problem in words, then "· N more" when there are more ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)) |
+| Problem | danger | the first problem in words, with no stalled-task count and no "more" ([OR-56](../owner-rules.md)); Live counts tasks and hosts on the [line under it](../pages/live.md#task-and-host-diagnostics) |
 | Connecting | neutral | "Connecting…" while the first read loads |
 | Unknown | neutral | "Host status unconfirmed" opens Hosts in normal Live |
 | Stale | neutral | "Last update 2m ago" ([offline marker](offline-marker.md)) |
