@@ -14,7 +14,7 @@ import {
   type IconName, ShellStatus, ShellActions, actions, Presets, QuestionCard, DetailHead, StateDot, MatrixCell, DiffRow,
   InheritedRows, AgeChip, cause, finishedStates, type Life, type MatrixCellState, type View,
   timeOf, basisOf, LiveRow,
-  spendOf,
+  spendOf, sumSpend,
 } from '../../../packages/ui/src/index.ts';
 import { op, useAlive, type OpName, type Ops } from '../api.ts';
 import { useAnswers } from '../answers.ts';
@@ -1036,7 +1036,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
       state, score, k: counted.length, n: Math.max(ts.length, e.repeats),
       step: live && live.planned ? `${Math.min(live.planned, live.selected ?? 0)}/${live.planned}` : undefined,
       time: durations.length ? msMeasured(durations[Math.floor((durations.length - 1) / 2)]) : undefined,
-      spend: spendOf(ts.flatMap(t => t.cost ?? [])),
+      spend: sumSpend(ts.map(t => spendOf(t.cost))),
       note: state === 'fail' ? problemText(failed[0]?.problem) ?? 'failed'
         : state === 'partial' ? `${ts.length - counted.length} of ${ts.length} left out${failed.length ? `: ${problemText(failed[0].problem) ?? 'failed'}` : ''}`
           : state === 'excluded' ? (e.state === 'draft' ? 'not run yet' : undefined) : undefined,

@@ -13,7 +13,7 @@ import {
   AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, zone,
-  timeOf, billedText, notBilledText, spendOf,
+  timeOf, billedText, notBilledText, spendOf, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText } from '../task-facts.ts';
@@ -405,7 +405,7 @@ export function Live(props: { wall: boolean }) {
     const lead = median(done().flatMap(x => { const a = timeOf(x.createdAt), b = timeOf(x.stateAt); return a != null && b != null ? [b - a] : []; }));
     const hostJobs = kindRuns('host_job'), toolCalls = kindRuns('tool_run');
     const tokToday = tokensOf(today()), tokMonth = tokensOf(month());
-    const none = { billedUsd: 0, subscriptionUsd: 0 };
+    const none: SpendPair = { billedUsd: 0, subscriptionUsd: 0 };
     const spentToday = spendOf(today().flatMap(s => s.cost)) ?? none, spentMonth = spendOf(month().flatMap(s => s.cost)) ?? none;
     const nothingPriced = spentToday.billedUsd === 0 && spentToday.subscriptionUsd === 0 && unpriced() > 0;
     const fs = failedStarts(), cause = problems().find(p => p.host);
@@ -424,7 +424,7 @@ export function Live(props: { wall: boolean }) {
       { key: 'runs', stale: kept(runnersOp), label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingAgentRuns, t, 2 * HOUR, r => r.startedAt, undefined, runsCapped()), trendLabel: 'agent runs started, last 24 hours' + historyNote },
       { key: 'done', stale: kept(liveTasks), label: 'Tasks done today', value: liveTasks.data ? m(done().length) : m(null, { reason: liveTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · '), trend: liveBuckets(liveTasks.data?.completed ?? null, t, 2 * HOUR, x => ms(x.stateAt)), trendLabel: 'tasks done, last 24 hours' },
       { key: 'tokens', stale: kept(runnersOp), label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') + kindRuns('child_agent') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(tokens, t, 2 * HOUR, r => r.startedAt, r => r.tokens, runsCapped()), trendLabel: 'known tokens, last 24 hours' + historyNote },
-      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', note: notBilledText(spentToday.subscriptionUsd, unpriced() > 0), value: runsGone() ? m(null, { reason: runsGone() }) : nothingPriced ? m(null, { reason: `No price for ${unpricedText()}` }) : m(spentToday.billedUsd, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }), kind: 'money' as const, sub: [`month: ${billedText(spentMonth.billedUsd)}, ${notBilledText(spentMonth.subscriptionUsd)}`, unpriced() > 0 && !nothingPriced ? `no price for ${unpricedText()}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingRuns, t, 2 * HOUR, r => r.startedAt, spendSample, runsCapped()), trendLabel: 'known billed spend, last 24 hours' + historyNote },
+      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', note: notBilledText(spentToday.subscriptionUsd, unpriced() > 0), value: runsGone() ? m(null, { reason: runsGone() }) : nothingPriced ? m(null, { reason: `No price for ${unpricedText()}` }) : m(spentToday.billedUsd, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }), kind: 'money' as const, sub: [`month: ${billedText(spentMonth.billedUsd, spentMonth.partial)}, ${notBilledText(spentMonth.subscriptionUsd, spentMonth.partial)}`, unpriced() > 0 && !nothingPriced ? `no price for ${unpricedText()}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingRuns, t, 2 * HOUR, r => r.startedAt, spendSample, runsCapped()), trendLabel: 'known billed spend, last 24 hours' + historyNote },
       { key: 'failed', stale: kept(runnersOp), label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length, failedCapped() ? { partial: 'at least' } : {}), alert: !!cause, sub: cause?.text, trend: liveBuckets(rollingRuns ? fs : null, t, 30 * MIN, r => r.startedAt ?? r.endedAt, undefined, runsCapped()), trendLabel: 'failed starts, last 6 hours' + historyNote },
     ];
   });

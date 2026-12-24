@@ -13,7 +13,7 @@ export function QuotaHeadline(p: {
   spend: SpendPair | null; previous: SpendPair | null | undefined; coverage?: SpendCoverage;
 }) {
   const moneyText = (amount: number) => money(amount).text;
-  const change = (side: keyof SpendPair) => {
+  const change = (side: 'billedUsd' | 'subscriptionUsd') => {
     if (!p.spend || !p.previous) return '';
     const delta = p.spend[side] - p.previous[side];
     return `· ${delta < 0 ? '−' : '+'}${moneyText(Math.abs(delta))} vs ${p.previousDates || 'previous period'}`;
@@ -30,10 +30,10 @@ export function QuotaHeadline(p: {
       <span class="muted">{p.dates}</span>
     </div>
     <div class="spend-coverage">
-      <p><strong>{p.spend ? '≈ ' + moneyText(p.spend.billedUsd) : '—'}</strong> billed through provider keys
+      <p><strong>{p.spend ? (p.spend.partial ? 'at least ' : '≈ ') + moneyText(p.spend.billedUsd) : '—'}</strong> billed through provider keys
         <span class="muted"> {change('billedUsd')}</span>
       </p>
-      <p><strong>{p.spend ? '≈ ' + moneyText(p.spend.subscriptionUsd) : '—'}</strong> subscription value at list price, not billed
+      <p><strong>{p.spend ? (p.spend.partial ? 'at least ' : '≈ ') + moneyText(p.spend.subscriptionUsd) : '—'}</strong> subscription value at list price, not billed
         <span class="muted"> {change('subscriptionUsd')}</span>
       </p>
       <p><strong>Coverage</strong> <span class="muted">· {p.coverage?.unknownBot == null ? 'Bot share unknown' : Math.round(p.coverage.unknownBot) + '% of priced spend has unknown bot'}

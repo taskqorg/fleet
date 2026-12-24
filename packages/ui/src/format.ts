@@ -213,26 +213,39 @@ export type CostFigureLike = {
  */
 export const basisOf = (b: string | null | undefined): Basis =>
   b === 'measured' || b === 'estimated' || b === 'subscription' || b === 'unavailable' ? b : b === 'tokens' ? 'estimated' : 'unavailable';
-/** The two money figures, never added: paid through provider keys, and the list-price value of subscription work. */
-export type SpendPair = { billedUsd: number; subscriptionUsd: number };
+/** The two money figures, never added: paid through provider keys, and the list-price value of subscription work.
+ * The pair owns its rules: both figures are always shown, and an incomplete pair says "at least". */
+export type SpendPair = { billedUsd: number; subscriptionUsd: number; partial?: boolean };
 
 /** The pair of cost figures; null without a priced USD figure. An unavailable figure or one without a currency is never
- * counted, even with a value (formats.md, Money). */
+ * counted, even with a value, and makes the pair incomplete (formats.md, Money). */
 export function spendOf(cost: readonly CostFigureLike[] | null | undefined): SpendPair | null {
-  let pair: SpendPair | null = null;
+  let pair: SpendPair | null = null, partial = false;
   for (const c of cost ?? []) {
-    if (c.basis === 'unavailable' || c.currency !== 'USD' || typeof c.value !== 'number') continue;
+    if (c.basis === 'unavailable' || c.currency !== 'USD' || typeof c.value !== 'number') { partial = true; continue; }
     pair ??= { billedUsd: 0, subscriptionUsd: 0 };
     pair[c.basis === 'subscription' ? 'subscriptionUsd' : 'billedUsd'] += c.value;
   }
-  return pair;
+  return pair && { ...pair, partial };
 }
+
+/** Each side summed apart; a part without a pair makes the sum incomplete. */
+export function sumSpend(parts: readonly (SpendPair | null | undefined)[]): SpendPair | null {
+  const known = parts.filter((p): p is SpendPair => !!p);
+  return known.length ? known.reduce<SpendPair>((a, b) => ({ billedUsd: a.billedUsd + b.billedUsd,
+    subscriptionUsd: a.subscriptionUsd + b.subscriptionUsd, partial: a.partial || b.partial }),
+    { billedUsd: 0, subscriptionUsd: 0, partial: known.length < parts.length }) : null;
+}
+
+/** One side as a Num entry: an incomplete one reads "≥". */
+export const spendMeasured = (pair: SpendPair, side: 'billedUsd' | 'subscriptionUsd', reason = 'Partial pricing'): Measured => ({
+  value: pair[side], basis: pair.partial ? 'measured' : side === 'billedUsd' ? 'estimated' : 'subscription', partial: pair.partial ? reason : undefined });
 
 /** The short words that tell the bill from the list value, for one-line places. */
 export const billedText = (usd: number, partial?: boolean) => `${partial ? 'at least ' : ''}${money(usd).text} billed`;
 export const notBilledText = (usd: number, partial?: boolean) => `${partial ? 'at least' : '≈'} ${money(usd).text} subscriptions, not billed`;
-export const spendText = (pair: SpendPair | null, partial?: boolean) =>
-  pair ? `${billedText(pair.billedUsd, partial)} · ${notBilledText(pair.subscriptionUsd, partial)}` : 'Spend unavailable';
+export const spendText = (pair: SpendPair | null) =>
+  pair ? `${billedText(pair.billedUsd, pair.partial)} · ${notBilledText(pair.subscriptionUsd, pair.partial)}` : 'Spend unavailable';
 
 /** Converts one CostFigure into a money Measured entry without altering currency or basis. */
 export function costMeasured(c: CostFigureLike): Measured {

@@ -333,7 +333,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       { id: NAV_RUNNERS_ID, label: 'Runners', icon: 'play', root: true, href: '/runners', searchText: 'runners executions ci' },
       { id: 'nav:balancing', label: 'Balancing', icon: 'sliders-horizontal', root: true, href: '/system/balancing' },
       { id: NAV_SPEND_ID, label: 'Spend', icon: 'chart-no-axes-column', root: true, href: '/spend', searchText: 'spend cost money',
-        right: spendToday ? <Fact tip={`Spend today (UTC) · ${spendText(spendToday)}`}><span class="muted">{billedText(spendToday.billedUsd)}</span></Fact> : undefined },
+        right: spendToday ? <Fact tip={`Spend today (UTC) · ${spendText(spendToday)}`}><span class="muted">{billedText(spendToday.billedUsd, spendToday.partial)}</span></Fact> : undefined },
       ...(me.data?.owner || me.data?.managesPeople ? [{ id: ROOT_PEOPLE_ID, label: 'People', icon: 'shield' as const, defaultCollapsed: true, href: '/humans', children: personLeaves }] : []),
     ];
   });

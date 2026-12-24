@@ -3,7 +3,7 @@ import { QuotaHeadline } from '../../../packages/ui/book/scenes/pages/spend/quot
 import { For, Show, createMemo, createSignal } from 'solid-js';
 import {
   Button, Choice, ConfigurationComparison, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, GroupControl, Icon, Num,
-  ShellStatus, OfflineMarker, Skeleton, SortColHead, Sparkline, StateBadge, count, healthRange, spendOf, spendText, states, duration, utcClock, utcDayLabel,
+  ShellStatus, OfflineMarker, Skeleton, SortColHead, Sparkline, StateBadge, count, healthRange, spendMeasured, spendOf, states, duration, utcClock, utcDayLabel,
   type CostFigureLike, type SpendPair, type StateOf,
 } from '../../../packages/ui/src/index.ts';
 import { accessGeneration } from '../access.ts';
@@ -98,12 +98,12 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
 
 /** Both figures, never added: what was billed, then the list value of subscription work. An incomplete one reads "≥". */
 function SpendAmount(props: { value?: SpendPair | null; hourly?: boolean; partial?: boolean | string }) {
-  const partial = () => typeof props.partial === 'string' ? props.partial : props.partial ? 'Partial pricing' : undefined;
   const unit = () => props.hourly ? '/h' : '';
-  return <Show when={props.value} fallback={<span class="muted" aria-label="USD spend unavailable" data-tip="USD spend unavailable">—</span>}>{pair =>
+  const reason = () => typeof props.partial === 'string' ? props.partial : undefined;
+  return <Show when={props.value && { ...props.value, partial: !!props.partial || props.value.partial }} fallback={<span class="muted" aria-label="USD spend unavailable" data-tip="USD spend unavailable">—</span>}>{pair =>
     <span class="spend-pair">
-      <span><Num m={{ value: pair().billedUsd, basis: partial() ? 'measured' : 'estimated', partial: partial() }} kind="money" />{unit()} billed</span>
-      <small class="muted"><Num m={{ value: pair().subscriptionUsd, basis: partial() ? 'measured' : 'subscription', partial: partial() }} kind="money" />{unit()} not billed</small>
+      <span><Num m={spendMeasured(pair(), 'billedUsd', reason())} kind="money" />{unit()} billed</span>
+      <small class="muted"><Num m={spendMeasured(pair(), 'subscriptionUsd', reason())} kind="money" />{unit()} not billed</small>
     </span>
   }</Show>;
 }
@@ -228,7 +228,7 @@ export function Spend() {
     const spend = total();
     if (!window || !spend) return null;
     const hours = (Date.parse(window.to) - Date.parse(window.from)) / HOUR_MS;
-    return hours > 0 ? { billedUsd: spend.billedUsd / hours, subscriptionUsd: spend.subscriptionUsd / hours } : null;
+    return hours > 0 ? { ...spend, billedUsd: spend.billedUsd / hours, subscriptionUsd: spend.subscriptionUsd / hours } : null;
   };
   const perDelivered = (spend: SpendPair | undefined, delivered: number | undefined) => spend && delivered
     ? { billedUsd: spend.billedUsd / delivered, subscriptionUsd: spend.subscriptionUsd / delivered } : null;

@@ -1,7 +1,7 @@
 // Matrix cell: one example × variant of a Lab experiment, how its repeats went (controls/matrix-cell.md).
 import { createMemo, Show } from 'solid-js';
 import type { IconName } from '../registry.ts';
-import { type Measured, type SpendPair, money, score } from '../format.ts';
+import { type Measured, type SpendPair, score, spendText } from '../format.ts';
 import { Icon, Num, Button } from './primitives.tsx';
 
 export type MatrixCellState = 'pass' | 'partial' | 'fail' | 'running' | 'excluded';
@@ -14,10 +14,6 @@ const LOOK: Record<MatrixCellState, { icon: IconName; word: string }> = {
 };
 
 // A share as a whole percent; a small non-zero share never reads as 0%.
-// Both figures, never added; a side with nothing is left out of the small cell.
-const spendShort = (s: SpendPair) => [s.billedUsd > 0 || !s.subscriptionUsd ? `${money(s.billedUsd).text} billed` : '',
-  s.subscriptionUsd > 0 ? `≈ ${money(s.subscriptionUsd).text} not billed` : ''].filter(Boolean).join(' · ');
-
 const percentText = (r: number) => r <= 0 ? '0%' : r < 0.01 ? '<1%' : `${Math.round(r * 100)}%`;
 
 export function MatrixCell(p: {
@@ -59,7 +55,7 @@ export function MatrixCell(p: {
             <Show when={p.failRate !== undefined} fallback={<>
               <Show when={p.time} keyed>{t => <Num m={t} kind="duration" />}</Show>
               <Show when={p.time && p.spend}> · </Show>
-              <Show when={p.spend} keyed>{s => <span class="mono">{spendShort(s)}</span>}</Show>
+              <Show when={p.spend} keyed>{s => <span class="mc-spend mono">{spendText(s)}</span>}</Show>
             </>}>
               <Show when={p.time} keyed>{t => <>median <Num m={t} kind="duration" /> · </>}</Show>
               <span class="mono">{percentText(p.failRate!)}</span> failed

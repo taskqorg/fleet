@@ -23,6 +23,7 @@
   .mc-head { flex: 1; min-width: 0; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--font-size-lg); font-weight: var(--font-weight-bold); }
   .mc-k { flex: none; font-size: var(--font-size-xs); color: var(--fg-muted); }
   .mc-l2 { min-height: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xs); color: var(--fg-muted); }
+  .mc-l2:has(.mc-spend) { white-space: normal; }
   .mcell[data-state=pass] .mc-l1 .icon { color: var(--success-fg); }
   .mcell[data-state=partial] { border-color: var(--attention-line); }
   .mcell[data-state=partial] :is(.mc-l1 .icon, .mc-k) { color: var(--attention-fg); }

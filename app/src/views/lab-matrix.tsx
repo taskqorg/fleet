@@ -4,7 +4,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
-  Button, DataTable, Empty, ErrorBanner, MatrixCell, Num, ProblemRow, Skeleton, TableName, TableRow, agentLabel, msMeasured, spendText, type SpendPair,
+  Button, DataTable, Empty, ErrorBanner, MatrixCell, Num, ProblemRow, Skeleton, TableName, TableRow, agentLabel, msMeasured, spendText, sumSpend, type SpendPair,
   type MatrixCellState,
   } from '../../../packages/ui/src/index.ts';
 import { op, useAlive, type Ops } from '../api.ts';
@@ -68,7 +68,6 @@ export function comparisonCells(entries: readonly LabLeaderboardEntry[]): { form
     const scored = es.filter(e => e.scoreForm === form && e.scoreMean != null && e.succeededTrials > 0);
     const w = scored.reduce((n, e) => n + e.succeededTrials, 0);
     const score = w ? scored.reduce((n, e) => n + e.scoreMean! * e.succeededTrials, 0) / w : null;
-    const priced = es.flatMap(e => e.cost ?? []);
     const best = (scored.length ? scored : es).toSorted((a, b) => (b.scoreMean ?? -1) - (a.scoreMean ?? -1) || b.trials - a.trials)[0];
     cells.push({
       row, col, best, groups: es.length,
@@ -78,7 +77,7 @@ export function comparisonCells(entries: readonly LabLeaderboardEntry[]): { form
       score,
       wallMs: weightedMedian(es.filter(e => e.wallMsMedian != null).map(e => ({ v: e.wallMsMedian!, w: e.trials }))),
       tokens: es.reduce((n, e) => n + e.tokensTotal, 0),
-      cost: priced.length ? priced.reduce((a, b) => ({ billedUsd: a.billedUsd + b.billedUsd, subscriptionUsd: a.subscriptionUsd + b.subscriptionUsd })) : null,
+      cost: sumSpend(es.map(e => e.cost)),
       useCases: new Set(es.map(e => e.useCaseId)).size,
     });
   }
