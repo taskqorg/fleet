@@ -75,6 +75,22 @@ func accessGrantAudienceOf(q *Request, g accessGrant, via string, resolved map[s
 	return view, nil
 }
 
+// runSitesServed adds to served the live site grants the runs p directs use, also where outsideAgents is off: what a
+// caller in Fleet itself reads, beside what the hub serves.
+func runSitesServed(q *Request, p *Person, rows []db.AccessGrantListRow, served map[string]bool) error {
+	conns, err := siteTargetConns(q)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if g := accessGrantOf(db.AccessGrantGetRow(row)); g.Kind == "site" && accessGrantLive(g) && mayAccessProjectID(p, g.ProjectID) &&
+			len(hubSiteGrants(p, []accessGrant{g}, conns)) == 1 {
+			served[g.ID] = true
+		}
+	}
+	return nil
+}
+
 func myAccess(q *Request, r *contract.MyAccessRequest) (contract.MyAccessReply, error) {
 	return myAccessFor(q, q.person, deref(r.ProjectId), nil)
 }
@@ -101,13 +117,12 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 	outside := outsideProjects != nil
 	offered := map[string][]string{}
 	served := map[string]bool{} // the YouTrack and site grants the hub serves (agentHubAllowedProjects)
-	var siteConns map[string]apiConnection
 	if !outside && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" || row.Kind == "site" }) {
 		outsideProjects, err = agentHubAllowedProjects(q, p)
 		if err != nil {
 			return out, err
 		}
-		if siteConns, err = siteTargetConns(q); err != nil {
+		if err := runSitesServed(q, p, rows, served); err != nil {
 			return out, err
 		}
 	}
@@ -134,9 +149,7 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 		}
 		connection := g.connection()
 		if g.Kind == "youtrack" || g.Kind == "site" {
-			// Outside the hub a site grant also serves the runs the person directs, whatever outsideAgents says.
-			if !served[g.ID] && (outside || g.Kind != "site" || !mayAccessProjectID(p, g.ProjectID) ||
-				len(hubSiteGrants(p, []accessGrant{g}, siteConns)) == 0) {
+			if !served[g.ID] {
 				continue
 			}
 			connection = new(youtrackConnection)

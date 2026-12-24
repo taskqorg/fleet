@@ -561,6 +561,11 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		if err != nil {
 			return out, err
 		}
+		if q.hubProject == "" && q.hubFleet == nil {
+			if err := runSitesServed(q, q.person, rows, served); err != nil {
+				return out, err
+			}
+		}
 		for _, project := range allowed {
 			for _, grant := range project.Youtrack {
 				served[grant.ID] = true
