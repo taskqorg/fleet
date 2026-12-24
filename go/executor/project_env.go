@@ -85,8 +85,9 @@ func podmanEnv(home, runtime, path string) []string {
 }
 
 func (c projectEnvConfig) podman(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "podman", args...)
-	cmd.Env = podmanEnv(c.Home, c.Runtime, c.Path)
+	env := podmanEnv(c.Home, c.Runtime, c.Path)
+	cmd := exec.CommandContext(ctx, podmanPath(env), args...)
+	cmd.Env = env
 	cmd.Dir = c.Home
 	cmd.WaitDelay = 10 * time.Second // a stopped call never waits for a leftover that holds a pipe
 	return cmd
