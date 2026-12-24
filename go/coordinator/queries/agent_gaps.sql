@@ -102,16 +102,20 @@ ON CONFLICT (class) DO UPDATE SET state = EXCLUDED.state, problem_id = EXCLUDED.
 DELETE FROM agent_gap_finding WHERE class = @class::text;
 
 -- name: AgentGapCorrected :many
--- The database refusals of a window that open no finding: those their run corrected (within 5 minutes of the refusal
--- the same run token, and MCP session of an outside agent, starts a successful call of the same tool on the same
--- connection) and those of the last 5 minutes, which the run may still correct.
+-- The database refusals of a window that open no finding. A run is judged when it is over (without a session, after 5
+-- minutes), and it corrected a refusal if it later read the same connection with success. served matches a statement
+-- that reads a Fleet table another tool serves: that recovery is no stored call, and the grant leaves the table out.
 SELECT g.id FROM agent_gap g JOIN execution c ON c.id = g.id
-WHERE g.family = 'database-error' AND g.at >= @since::timestamptz AND g.at < @until::timestamptz AND (c.ended_at > now() - interval '5 minutes' OR EXISTS (
-  SELECT 1 FROM execution o
-  WHERE o.project_id = c.project_id AND o.state = 'succeeded' AND o.kind = 'tool_run'
-    AND o.started_at >= c.ended_at AND o.started_at <= c.ended_at + interval '5 minutes'
-    AND o.data->>'tokenRef' = c.data->>'tokenRef' AND o.data->>'mcpSessionId' IS NOT DISTINCT FROM c.data->>'mcpSessionId'
-    AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool'));
+WHERE g.family = 'database-error' AND g.at >= @since::timestamptz AND g.at < @until::timestamptz AND (
+  EXISTS (SELECT 1 FROM execution r WHERE r.session_id = c.session_id AND r.kind = 'agent_run' AND r.ended_at IS NULL AND r.started_at <= c.started_at)
+  OR (c.session_id IS NULL AND c.ended_at > now() - interval '5 minutes')
+  OR (c.data->>'sqlState' = '42501' AND c.project_id = @served_project::text AND c.data->>'detail' ~* @served::text)
+  OR EXISTS (SELECT 1 FROM execution o
+    WHERE o.project_id = c.project_id AND o.state = 'succeeded' AND o.kind = 'tool_run'
+      -- the day bounds the index scan, not the rule
+      AND o.started_at >= c.ended_at AND o.started_at < c.ended_at + interval '1 day'
+      AND o.data->>'tokenRef' = c.data->>'tokenRef' AND o.data->>'mcpSessionId' IS NOT DISTINCT FROM c.data->>'mcpSessionId'
+      AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool'));
 
 -- name: AgentGapClassCount :one
 -- Failures of one class in [since, until) (the watch's before and after windows).

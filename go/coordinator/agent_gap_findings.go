@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -104,9 +105,13 @@ func agentGapFindingOf(q *Request, class string) (*gapFinding, error) {
 	return nil, nil
 }
 
-// agentGapCorrected: the ids of the window's refusals that their run corrected or may still correct. Never nil: <> ALL(NULL) keeps no row.
+// gapServedRead matches a statement that reads one of contract.FleetTableTools.
+var gapServedRead = `\m(from|join)\s+(public\.)?(` + strings.Join(slices.Sorted(maps.Keys(contract.FleetTableTools)), "|") + `)\M`
+
+// agentGapCorrected: the ids of the window's refusals that open no finding (the query says which). Never nil:
+// <> ALL(NULL) keeps no row.
 func agentGapCorrected(q *Request, since, until time.Time) ([]string, error) {
-	ids, err := q.db().AgentGapCorrected(q.ctx(), db.AgentGapCorrectedParams{Since: gapTime(since), Until: gapTime(until)})
+	ids, err := q.db().AgentGapCorrected(q.ctx(), db.AgentGapCorrectedParams{Since: gapTime(since), Until: gapTime(until), ServedProject: ciProject, Served: gapServedRead})
 	return append([]string{}, ids...), err
 }
 
@@ -166,7 +171,7 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	if err != nil {
 		return err
 	}
-	// A refusal its run corrected, or may still correct, opens no finding; the agent_gaps read still counts it.
+	// A refusal its run corrected, or may still correct, opens no finding (AgentGapCorrected); the agent_gaps read still counts it.
 	corrected, err := agentGapCorrected(q, from, now.Add(time.Minute))
 	if err != nil {
 		return err

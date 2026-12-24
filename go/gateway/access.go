@@ -420,23 +420,12 @@ func (g *gateway) queryHint(ctx context.Context, db *sql.DB, a *contract.Gateway
 		if !ok {
 			return ""
 		}
-		if tool := fleetTableTools[table]; tool != "" && deref(a.Database) == "fleet" {
+		if tool := contract.FleetTableTools[table]; tool != "" && deref(a.Database) == "fleet" {
 			return "The grant does not include table " + table + "; use " + tool
 		}
 		return "The grant does not include table " + table + "; sql_schema lists the granted tables"
 	}
 	return ""
-}
-
-// fleetTableTools names the tools that serve the tables of Fleet's own database that its read grant leaves out.
-var fleetTableTools = map[string]string{
-	"problem":                    "problem_get or problems_list",
-	"task_delivery_result":       "task_get or delivery_status",
-	"task_delivery_verification": "task_get or delivery_status",
-	"task_site_release":          "delivery_status or publishing_status",
-	"youtrack_binding":           "the YouTrack tools",
-	"youtrack_task":              "the YouTrack tools",
-	"youtrack_comment_work":      "the YouTrack tools",
 }
 
 var sqlWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
