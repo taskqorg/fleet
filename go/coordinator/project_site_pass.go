@@ -76,7 +76,7 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 	if now.UnixMilli() < s.pass.RenewAfter && (!renew || now.Sub(s.signedIn) < sitePassRenewGap) {
 		return s.pass, ""
 	}
-	cookie, reason := siteSignIn(ctx, client, grant.production)
+	cookie, reason := siteSession(ctx, client, grant.production)
 	if reason != "verified" {
 		return pass, reason
 	}
@@ -91,6 +91,29 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 	}
 	s.pass, s.signedIn = pass, now
 	return pass, ""
+}
+
+// checkSite is the coordinator's own check of an authenticated target. An Access target is verified only with a session:
+// an open readiness page answers anyone, so it alone proves no sign-in.
+func checkSite(ctx context.Context, client *http.Client, kind contract.AgentSiteAuthKind, site *contract.BrowserProductionAccess) string {
+	if kind != contract.AgentSiteAuthKindCloudflareAccess {
+		_, reason := siteSignIn(ctx, client, site)
+		return reason
+	}
+	cookie, reason := siteSession(ctx, client, site)
+	if reason == "verified" && cookie == "" {
+		return "auth_rejected"
+	}
+	return reason
+}
+
+// siteSession signs in to an Access site: with its readiness request, else at its root.
+func siteSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
+	cookie, reason = siteSignIn(ctx, client, site)
+	if reason == "verified" && cookie == "" {
+		return siteRootSession(ctx, client, site)
+	}
+	return cookie, reason
 }
 
 // siteSignIn makes the target's readiness request with its credential and checks the identity it answers. cookie is the
@@ -117,10 +140,8 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 		return "", "probe_failed"
 	}
 	defer resp.Body.Close()
-	to, _ := url.Parse(resp.Header.Get("Location"))
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden,
-		to != nil && strings.HasSuffix(to.Hostname(), ".cloudflareaccess.com"):
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, toSignIn(resp):
 		return "", "auth_rejected"
 	case probe.Status != nil && resp.StatusCode != int(*probe.Status), probe.Status == nil && resp.StatusCode != http.StatusOK:
 		return "", "unexpected_status"
@@ -135,12 +156,49 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 			return "", "identity_mismatch"
 		}
 	}
-	for _, set := range resp.Cookies() {
-		if set.Name == siteSessionCookie && set.Domain == "" && set.Valid() == nil {
-			cookie = set.Value
-		}
+	return sessionCookie(resp), "verified"
+}
+
+// siteRootSession takes the session from the site's root when the verified readiness page is open to everyone: Access
+// lets such a page through and signs nobody in there. The answer's status counts only without a
+// session: a busy or failing root (429, 5xx) proves nothing about the credential.
+func siteRootSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.Origin+"/", nil)
+	if err != nil {
+		return "", "probe_failed"
+	}
+	for _, h := range site.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "probe_failed"
+	}
+	defer resp.Body.Close()
+	if toSignIn(resp) {
+		return "", "auth_rejected"
+	}
+	cookie = sessionCookie(resp)
+	if cookie == "" && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) {
+		return "", "unexpected_status"
 	}
 	return cookie, "verified"
+}
+
+// toSignIn: Access sends the request to its sign-in page.
+func toSignIn(resp *http.Response) bool {
+	to, err := url.Parse(resp.Header.Get("Location"))
+	return err == nil && strings.HasSuffix(to.Hostname(), ".cloudflareaccess.com")
+}
+
+// sessionCookie: the Access session resp sets for its own host only, or empty.
+func sessionCookie(resp *http.Response) (value string) {
+	for _, set := range resp.Cookies() {
+		if set.Name == siteSessionCookie && set.Domain == "" && set.Valid() == nil {
+			value = set.Value
+		}
+	}
+	return value
 }
 
 // sessionLife reads when an Access session began and ends from its token, in Unix milliseconds.

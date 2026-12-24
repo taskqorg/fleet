@@ -261,6 +261,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 	}
 	var out contract.BrowserAccessReply
 	var check *contract.BrowserProductionAccess
+	var kind contract.AgentSiteAuthKind
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
 		if r.ProjectId == "" && r.TargetId == nil && r.ExecutionId == nil && r.Generation == nil {
 			out.Managed = ptr(true)
@@ -324,7 +325,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		switch {
 		case r.Generation != nil:
 		case execution == nil && target.AuthKind != contract.AgentSiteAuthKindNone:
-			check = grant.production
+			check, kind = grant.production, target.AuthKind
 		default:
 			out.Production = grant.production
 		}
@@ -334,7 +335,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		return nil
 	})
 	if err == nil && check != nil {
-		_, reason := siteSignIn(q.ctx(), siteSignInClient, check)
+		reason := checkSite(q.ctx(), siteSignInClient, kind, check)
 		out.ReasonCode = &reason
 	}
 	return out, err
