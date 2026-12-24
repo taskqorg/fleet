@@ -55,13 +55,13 @@ func TestOutbox(t *testing.T) {
 	holdMu.Unlock()
 	t.Cleanup(func() { clearRetry(rowKey(-1)) })
 	for _, c := range []struct {
-		name                 string
-		row                  outboxRow
-		failed               bool // its last failure was no timeout
-		behind, aging        bool // set aside with the completion behind it, after 30 minutes of 500
-		ownLane              bool // moves to its own lane so that the completion does not wait
+		name          string
+		row           outboxRow
+		failed        bool // its last failure was no timeout
+		behind, aging bool // set aside with the completion behind it, after 30 minutes of 500
+		ownLane       bool // moves to its own lane so that the completion does not wait
 	}{
-		{name: "event or tool result that timed out", aging: true, ownLane: true}, // set aside although taken (2026-12-24)
+		{name: "event or tool result that timed out", ownLane: true},                        // set aside although taken (2026-12-24)
 		{name: "event or tool result that failed", failed: true, behind: true, aging: true}, // held a completion for two hours (2026-11-26)
 		{name: "run's completion", row: outboxRow{completion: true}},
 		{name: "completion report", row: outboxRow{workerDone: true}},
@@ -76,10 +76,9 @@ func TestOutbox(t *testing.T) {
 		if own := r.outlivesLane(true); own != c.ownLane {
 			t.Errorf("%s: own lane %t, want %t", c.name, own, c.ownLane)
 		}
-		r.timeoutStreak = timeoutAttemptLimit
-		limit, aging := r.expired(false) != "", r.serverFailedLong(answer{kind: answerRetry, status: 500})
-		if once || behind != c.behind || limit || aging != c.aging {
-			t.Errorf("%s set aside: once %t, completion behind %t, timeout limit %t, 30 minutes %t", c.name, once, behind, limit, aging)
+		aging := r.serverFailedLong(answer{kind: answerRetry, status: 500})
+		if once || behind != c.behind || aging != c.aging {
+			t.Errorf("%s set aside: once %t, completion behind %t, 30 minutes %t", c.name, once, behind, aging)
 		}
 	}
 	// The poll names a finished run until its completion is delivered: without it the coordinator settles the run as lost,

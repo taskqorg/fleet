@@ -62,7 +62,7 @@ func init() {
 		if !allowed {
 			return nil, fail(403, "Account observations need an owner-held host")
 		}
-		return accountReport(q, b, q.hostID(), "", 0)
+		return accountReport(q, b, q.hostID(), "", 0, newID())
 	})
 }
 
@@ -1527,7 +1527,7 @@ type accountBindingOut struct {
 }
 
 // accountReport: a host's observation of one binding of a subscription.
-func accountReport(q *Request, b *contract.AccountObservation, host, loginExecutor string, sentAt int64) (any, error) {
+func accountReport(q *Request, b *contract.AccountObservation, host, loginExecutor string, sentAt int64, checkID string) (any, error) {
 	a, err := accountGetForUpdate(q, b.AccountId)
 	if err != nil {
 		return nil, err
@@ -1556,6 +1556,15 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	}
 	if err := accountBound(q, a, host, &b.Binding); err != nil {
 		return nil, err
+	}
+	checks, err := q.db().AccountChecks(q.ctx(), db.AccountChecksParams{AccountID: a.ID, HostID: &host, Binding: &b.Binding})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range checks {
+		if c.ID == checkID {
+			return a, nil
+		}
 	}
 	var previous *accountBinding
 	for _, x := range a.bindings() {
@@ -1623,7 +1632,7 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	case previous != nil:
 		binding.Models, binding.ModelsObservedAt, binding.RejectedModels = previous.Models, previous.ModelsObservedAt, previous.RejectedModels
 	}
-	check := accountCheckRec{ID: newID(), AccountID: a.ID, HostID: host, Binding: b.Binding,
+	check := accountCheckRec{ID: checkID, AccountID: a.ID, HostID: host, Binding: b.Binding,
 		accountCheckPayload: accountCheckPayload{Readiness: b.Readiness, Roots: roots, Reason: jsonBytes(reason), NativeLoginObserved: b.NativeLoginObserved,
 			Quota: "unknown", ObservedAt: jsonBytes(observedAt)}}
 	if err := q.db().AccountCheckPut(q.ctx(), db.AccountCheckPutParams{

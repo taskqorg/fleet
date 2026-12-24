@@ -221,10 +221,10 @@ const serverFailLimit = 30 * 60 * 1000
 const timeoutAttemptLimit = 3
 
 // serverFailedLong: the row has failed since at least serverFailLimit and the coordinator answered a server error. A
-// completion and a publishing receipt report finished work and wait for a definite answer instead; the host's outbox
+// completion, a publishing receipt and a row that ever timed out wait for a definite answer instead; the host's outbox
 // problem shows the wait.
 func (r outboxRow) serverFailedLong(a answer) bool {
-	if r.completion || r.workerDone || r.durable || a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
+	if r.completion || r.workerDone || r.durable || r.timeoutStreak > 0 || a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
 		return false
 	}
 	holdMu.Lock()
@@ -561,19 +561,21 @@ func (r outboxRow) retryKey() string {
 const ownLane = "own "
 
 // outlivesLane: a row that stays queued leaves its execution's lane for its own, so the run's completion never waits for
-// it: a row whose last delivery alone timed out, and a failing durable receipt (which also leaves after repeated timeouts
-// or 30 minutes of failures).
+// it: a failing row that ever timed out, and a failing durable receipt (which also leaves after repeated timeouts or 30
+// minutes of failures). A child request never leaves: the coordinator takes a new one only before the run's completion.
 func (r outboxRow) outlivesLane(completionBehind bool) bool {
-	if r.durable {
-		return r.lastIndividualRetry != "" &&
-			(completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit)
+	if r.lastIndividualRetry == "" || r.completion || r.workerDone || r.route == contract.RouteDelegations.Path {
+		return false
 	}
-	return completionBehind && r.timeoutStreak > 0 && !r.completion && !r.workerDone
+	if r.durable {
+		return completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit
+	}
+	return completionBehind && r.timeoutStreak > 0
 }
 
-// expired: why the row leaves the queue with its outcome unknown, "" while it is still tried. A timeout is no such
-// reason: the coordinator may have taken the row, so the same body goes again until it is confirmed or refused. A
-// completion or publishing receipt never leaves this way.
+// expired: why the row leaves the queue with its outcome unknown, "" while it is still tried. A row that ever timed out
+// (timeoutStreak) never does: the coordinator may have taken it, so the same body goes again until it is confirmed or
+// refused. A completion or publishing receipt never leaves this way.
 func (r outboxRow) expired(completionBehind bool) string {
 	if r.durable || r.completion || r.workerDone || r.timeoutStreak > 0 || !completionBehind || r.lastIndividualRetry == "" {
 		return ""
@@ -916,7 +918,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		r := rows[i]
-		releaseCompletion := i < lastCompletion && !r.completion && !r.workerDone
+		releaseCompletion := i < lastCompletion && !r.completion && !r.workerDone && r.route != contract.RouteDelegations.Path
 		expired := r.expired(releaseCompletion)
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
@@ -977,12 +979,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		}
 		// Consecutive event rows of the lane go in one request, under the coordinator's body cap.
 		batch := []outboxRow{r}
-		if r.route == contract.RouteEvents.Path && !single && r.timeoutStreak == 0 {
+		if r.route == contract.RouteEvents.Path && !single && r.lastIndividualRetry == "" {
 			size := len(r.body)
 			for i+len(batch) < len(rows) {
 				nx := rows[i+len(batch)]
 				events, _ := value["events"].([]any)
-				if !nx.loaded || nx.timeoutStreak > 0 || releaseCompletion && nx.lastIndividualRetry != "" || nx.route != r.route || nx.execution != r.execution || len(events) >= 500 || size+len(nx.body) > maxRequestBytes {
+				if !nx.loaded || nx.lastIndividualRetry != "" || nx.route != r.route || nx.execution != r.execution || len(events) >= 500 || size+len(nx.body) > maxRequestBytes {
 					break
 				}
 				size += len(nx.body)
@@ -1096,7 +1098,10 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				return nil
 			}
 		}
-		if individual && localRetry && releaseCompletion && (r.durable || a.timeout) {
+		if individual && localRetry {
+			r.timeoutStreak, r.lastIndividualRetry = timeoutStreak, outboxFailure(a)
+		}
+		if individual && localRetry && releaseCompletion && (r.durable || r.timeoutStreak > 0) {
 			// The completion goes now; the next scan gives this row its own lane (outlivesLane).
 			markRetry(r.retryKey())
 			p.mu.Lock()
@@ -1110,7 +1115,6 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		if individual && localRetry {
-			r.timeoutStreak, r.lastIndividualRetry = timeoutStreak, outboxFailure(a)
 			expired = r.expired(releaseCompletion)
 		}
 		if expired != "" {
@@ -1282,10 +1286,10 @@ func recordOutboxFailureForRow(db *sql.DB, row outboxRow, a answer, individual, 
 	reason := outboxFailure(a)
 	var streak int
 	err := db.QueryRow(`UPDATE outbox SET attempts=attempts+1,last_error=?,
-		timeout_streak=CASE WHEN NOT ? THEN timeout_streak WHEN ? THEN timeout_streak+1 ELSE 0 END,
+		timeout_streak=timeout_streak+?, -- timed-out attempts, alone or in a batch; never reset
 		last_individual_retry=CASE WHEN NOT ? THEN last_individual_retry WHEN ? THEN ? ELSE '' END
 		WHERE rowid=? AND route=? AND body=? RETURNING timeout_streak`,
-		reason, individual, localRetry && a.timeout, individual, localRetry, reason, row.n, row.route, row.body).Scan(&streak)
+		reason, localRetry && a.timeout, individual, localRetry, reason, row.n, row.route, row.body).Scan(&streak)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
