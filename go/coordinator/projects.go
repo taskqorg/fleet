@@ -603,15 +603,20 @@ func projectSettingsOf(q *Request, id string) rawObject {
 	return s
 }
 
-func catalogue(q *Request, id string) (rawObject, error) {
+// catalogue: a project's catalogue with each method's assessment; with a capability only its methods, compared.
+func catalogue(q *Request, id string, capability *string) (rawObject, error) {
 	c, err := catalogueBase(q, id)
 	if err != nil {
 		return nil, err
 	}
-	if err := enrichCatalogue(q, c); err != nil {
+	ev, err := enrichCatalogue(q, c, capability)
+	if err != nil || capability == nil {
+		return c, err
+	}
+	if err := scopeCatalogue(c, *capability); err != nil {
 		return nil, err
 	}
-	return c, nil
+	return c, compareCatalogue(q, c, ev)
 }
 
 func catalogueBase(q *Request, id string) (rawObject, error) {
@@ -834,12 +839,7 @@ func init() {
 		return reply, err
 	})
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
-		c, err := catalogue(q, r.ProjectId)
-		if err == nil && r.Capability != nil {
-			if err = scopeCatalogue(c, *r.Capability); err == nil {
-				err = compareCatalogue(q, c)
-			}
-		}
+		c, err := catalogue(q, r.ProjectId, r.Capability)
 		return replyAs[contract.CatalogueReply](c, err)
 	})
 	op("recommendation_set", func(q *Request, r *contract.RecommendationSetRequest) (contract.RecommendationSetReply, error) {

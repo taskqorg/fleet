@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -14,13 +17,15 @@ import (
 
 // The comparison of one capability's methods (catalogue with capability; docs/design-system/pages/laboratory.md, Method
 // for a purpose). Unlike a method's own assessment, which reads the newest experiment of that method alone, every figure
-// here is over trials that can be compared: one task set, one evaluator, the newest evaluator version of each task.
+// here is over trials that can be compared: one task set, one evaluator, the same evaluator version of a task.
 
-// methodRun: a method's newest experiment on a task set.
+// methodRun: a finished experiment of a method on a task set.
 type methodRun struct {
-	method  int
 	exp     evidenceExperiment
 	variant string
+	scored  []scoredTrial
+	failed  int64
+	newer   *string // the newest later experiment that gave no scored trial
 }
 
 // comparisonKey: what makes the experiments of two methods comparable: the scored split's pinned tasks and the primary
@@ -40,39 +45,50 @@ func comparisonKey(exp *labExperiment) (string, map[string]bool) {
 	return exp.primary() + "\n" + strings.Join(key, "\n"), pins
 }
 
-// commonTasks keeps of each method's scored trials those on tasks every measured method has a score for, under the
-// newest evaluator version of the task. A method without a score takes no part. It answers the tasks kept.
-func commonTasks(scored map[int][]scoredTrial) []string {
-	all := []scoredTrial{}
-	for _, ts := range scored {
-		all = append(all, ts...)
-	}
-	newest := newestVersions(all)
-	tasks := map[string]int{}
-	measured := 0
-	for m, ts := range scored {
-		seen := map[string]bool{}
-		scored[m] = slices.DeleteFunc(ts, func(t scoredTrial) bool { return t.score.EvaluatorVersion != newest[t.example] })
+// comparableTrials: the trials that can be compared across methods, by method, and on how many tasks. Two trials compare
+// when they ran one task under one evaluator version. Of the groups of methods scored together on a task, the one with
+// the most evidence (methods times the tasks all of them have) is compared, at least two methods when there are two; a
+// method outside it has no comparable trial and takes no task from the others.
+func comparableTrials(scored map[int][]scoredTrial) (map[int][]scoredTrial, int) {
+	type rubricTask struct{ example, version string }
+	methods, at := map[rubricTask][]int{}, map[rubricTask]time.Time{}
+	for _, m := range slices.Sorted(maps.Keys(scored)) {
 		for _, t := range scored[m] {
-			seen[t.example] = true
-		}
-		if len(seen) > 0 {
-			measured++
-		}
-		for t := range seen {
-			tasks[t]++
-		}
-	}
-	out := []string{}
-	for t, n := range tasks {
-		if n == measured {
-			out = append(out, t)
+			k := rubricTask{t.example, t.score.EvaluatorVersion}
+			if !slices.Contains(methods[k], m) {
+				methods[k] = append(methods[k], m)
+			}
+			if t.score.CreatedAt.After(at[k]) {
+				at[k] = t.score.CreatedAt
+			}
 		}
 	}
-	for m, ts := range scored {
-		scored[m] = slices.DeleteFunc(ts, func(t scoredTrial) bool { return !slices.Contains(out, t.example) })
+	var group []int
+	var version map[string]string // the newest evaluator version of a task that the whole group has
+	for _, g := range slices.SortedFunc(maps.Values(methods), slices.Compare) {
+		v := map[string]string{}
+		for k, ms := range methods {
+			if slices.ContainsFunc(g, func(m int) bool { return !slices.Contains(ms, m) }) {
+				continue
+			}
+			old, ok := v[k.example]
+			if was := at[rubricTask{k.example, old}]; !ok || at[k].After(was) || at[k].Equal(was) && k.version > old {
+				v[k.example] = k.version
+			}
+		}
+		if c := cmp.Or(cmp.Compare(min(len(g), 2), min(len(group), 2)), cmp.Compare(len(g)*len(v), len(group)*len(version)), cmp.Compare(len(g), len(group))); c > 0 {
+			group, version = g, v
+		}
 	}
-	return out
+	out := map[int][]scoredTrial{}
+	for _, m := range group {
+		for _, t := range scored[m] {
+			if v, ok := version[t.example]; ok && v == t.score.EvaluatorVersion {
+				out[m] = append(out[m], t)
+			}
+		}
+	}
+	return out, len(version)
 }
 
 // taskMean: the mean over tasks of each task's mean score, so a task with more repeats does not weigh more.
@@ -90,20 +106,12 @@ func taskMean(trials []scoredTrial) float64 {
 }
 
 // compareCatalogue adds each method's revision and evidence, the comparison they share and the caller's right to change
-// the recommendation to c, a catalogue scoped to one capability.
-func compareCatalogue(q *Request, c rawObject) error {
+// the recommendation to c, a catalogue scoped to one capability whose assessments ev was read for.
+func compareCatalogue(q *Request, c rawObject, ev *catalogueEvidence) error {
 	view, _ := asT[labCatalogueView](c)
-	rows, err := q.db().CatalogueExperiments(q.ctx(), view.ProjectID)
-	if err != nil {
-		return err
-	}
-	exps, err := evidenceExperiments(rows)
-	if err != nil {
-		return err
-	}
 	methods := make([]rawObject, len(view.Methods))
 	evidence := make([]contract.MethodEvidence, len(view.Methods))
-	groups := map[string][]methodRun{}
+	groups := map[string]map[int][]methodRun{}
 	keys := []string{} // newest experiment first
 	for i, raw := range view.Methods {
 		methods[i] = recOf(raw)
@@ -122,7 +130,7 @@ func compareCatalogue(q *Request, c rawObject) error {
 			methods[i]["revision"] = jsonBytes(head)
 		}
 	}
-	for _, exp := range exps {
+	for _, exp := range ev.exps {
 		key, _ := comparisonKey(exp.lab)
 		for i, raw := range view.Methods {
 			method := agentView[labMethod](raw)
@@ -134,124 +142,129 @@ func compareCatalogue(q *Request, c rawObject) error {
 				continue
 			}
 			if evidence[i].ExperimentId == nil {
-				evidence[i].ExperimentId = ptr(exp.ID)
+				evidence[i].ExperimentId, evidence[i].ExperimentCode = ptr(exp.ID), exp.Code
 			}
-			if key == "" || exp.State != "done" && exp.State != "stopped" || slices.ContainsFunc(groups[key], func(r methodRun) bool { return r.method == i }) {
+			if key == "" || exp.State != "done" && exp.State != "stopped" {
 				continue
 			}
 			if groups[key] == nil {
-				keys = append(keys, key)
+				keys, groups[key] = append(keys, key), map[int][]methodRun{}
 			}
-			groups[key] = append(groups[key], methodRun{i, exp, v.Label})
+			groups[key][i] = append(groups[key][i], methodRun{exp: exp, variant: v.Label})
 		}
 	}
-	// The task set that measures most methods, the newest first among equals; one without a comparable trial gives way.
+	// The task set that compares most methods, the newest first among equals. A set fewer methods ran cannot compare more.
 	sort.SliceStable(keys, func(a, b int) bool { return len(groups[keys[a]]) > len(groups[keys[b]]) })
+	var runs map[int]methodRun
+	var compared map[int][]scoredTrial
+	tasks := 0
 	for _, key := range keys {
-		comparison, err := compareGroup(q, groups[key], evidence)
+		if len(groups[key]) <= len(compared) {
+			break
+		}
+		ran, trials, n, err := compareRuns(q, ev, groups[key])
 		if err != nil {
 			return err
 		}
-		if comparison != nil {
-			c["comparison"] = jsonBytes(comparison)
-			break
+		if len(trials) > len(compared) {
+			runs, compared, tasks = ran, trials, n
+		}
+	}
+	for m, r := range runs {
+		_, pins := comparisonKey(r.exp.lab)
+		planned := len(pins)
+		c["comparison"] = jsonBytes(contract.CatalogueComparison{Evaluator: r.exp.lab.primary(), Tasks: int64(tasks), PlannedTasks: int64(planned)})
+		e := &evidence[m]
+		e.ExperimentId, e.ExperimentCode, e.NewerUnscoredCode = ptr(r.exp.ID), r.exp.Code, r.newer
+		e.ExpectedTrials, e.FailedTrials = int64(planned)*int64(r.exp.Repeats), r.failed
+		if len(compared[m]) > 0 {
+			evidenceFigures(e, compared[m], ev.reads[r.exp.ID].costs)
 		}
 	}
 	for i := range evidence {
-		if id := evidence[i].ExperimentId; id != nil {
-			exp, err := expRow(q, *id)
-			if err != nil {
-				return err
-			}
-			evidence[i].ExperimentCode = exp.Code
-		}
 		methods[i]["evidence"] = jsonBytes(evidence[i])
 	}
 	c["methods"], c["canRecommend"] = jsonBytes(methods), jsonBytes(!isViewer(q.person))
 	return nil
 }
 
-// compareGroup fills the evidence of the methods that ran one task set; nil when no trial of them can be compared.
-func compareGroup(q *Request, group []methodRun, evidence []contract.MethodEvidence) (*contract.CatalogueComparison, error) {
-	views := map[string]labExperimentView{}
-	scored, failed := map[int][]scoredTrial{}, map[int]int64{}
-	_, pins := comparisonKey(group[0].exp.lab)
-	for _, r := range group {
-		if _, ok := views[r.exp.ID]; !ok {
-			v, err := expGet(q, r.exp.ID)
-			if err != nil {
-				return nil, err
+// compareRuns: the run of each method on one task set that counts, its comparable trials and the number of tasks compared.
+func compareRuns(q *Request, ev *catalogueEvidence, group map[int][]methodRun) (map[int]methodRun, map[int][]scoredTrial, int, error) {
+	ran, scored := map[int]methodRun{}, map[int][]scoredTrial{}
+	for m, runs := range group {
+		r, err := lastScoredRun(q, ev, runs)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		ran[m], scored[m] = r, r.scored
+	}
+	trials, tasks := comparableTrials(scored)
+	return ran, trials, tasks, nil
+}
+
+// lastScoredRun: of a method's finished experiments on a task set, newest first, the first with a scored trial, else the
+// newest. The newest without one is named with it, so figures of an older experiment do not hide that the method now fails.
+func lastScoredRun(q *Request, ev *catalogueEvidence, runs []methodRun) (methodRun, error) {
+	for i := range runs {
+		r := &runs[i]
+		read, err := ev.read(q, r.exp.ID)
+		if err != nil {
+			return *r, err
+		}
+		_, pins := comparisonKey(r.exp.lab)
+		for _, t := range scoredLatest(r.exp.lab, read.trials, read.scores, func(sc labScore) bool { return r.exp.lab.primaryScore(sc) && !sc.unscored() }) {
+			if t.variant == r.variant && pins[t.example] {
+				r.scored = append(r.scored, t)
 			}
-			views[r.exp.ID] = v
 		}
-		runs, err := expRuns(q, r.exp.ID)
-		if err != nil {
-			return nil, err
-		}
-		scores, err := scoresCurrent(q, r.exp.ID)
-		if err != nil {
-			return nil, err
-		}
-		trials := expTrials(runs)
-		_, last := expLatest(trials)
+		_, last := expLatest(read.trials)
 		for _, t := range last {
 			if c := t.cell(); c.Variant == r.variant && pins[c.Example] && t.State == "failed" {
-				failed[r.method]++
+				r.failed++
 			}
 		}
-		for _, t := range scoredLatest(r.exp.lab, trials, scores, func(sc labScore) bool { return r.exp.lab.primaryScore(sc) && !sc.unscored() }) {
-			if t.variant == r.variant && pins[t.example] {
-				scored[r.method] = append(scored[r.method], t)
+		if len(r.scored) > 0 {
+			if i > 0 {
+				r.newer = runs[0].exp.Code
 			}
+			return *r, nil
 		}
 	}
-	tasks := commonTasks(scored)
-	if len(tasks) == 0 {
-		return nil, nil
+	return runs[0], nil
+}
+
+// evidenceFigures fills e with the figures over trials, a method's comparable ones.
+func evidenceFigures(e *contract.MethodEvidence, trials []scoredTrial, costs map[string][]contract.CostFigure) {
+	e.Trials, e.Score = int64(len(trials)), ptr(taskMean(trials))
+	durations := []float64{}
+	var total *contract.SpendMoney
+	for _, t := range trials {
+		if t.trial.DurationMs != nil {
+			durations = append(durations, *t.trial.DurationMs)
+		}
+		for _, ref := range agentView[[]contract.DefinitionRef](t.trial.Definitions) {
+			if ref.Kind == contract.DefinitionKindPipeline && !slices.Contains(e.Revisions, ref.Revision) {
+				e.Revisions = append(e.Revisions, ref.Revision)
+			}
+		}
+		priced := len(costs[t.trial.ID]) > 0
+		for _, f := range costs[t.trial.ID] {
+			if f.Value == nil || deref(f.Currency) != "USD" {
+				priced = false
+				continue
+			}
+			total = addSpend(total, spendMoneyOf(string(f.Basis), *f.Value))
+			e.CostEstimated = e.CostEstimated || f.Basis != contract.ResourceBasisMeasured && f.Basis != contract.ResourceBasisSubscription
+		}
+		if priced {
+			e.PricedTrials++
+		}
 	}
-	for _, r := range group {
-		e, trials := &evidence[r.method], scored[r.method]
-		e.ExperimentId, e.Trials, e.ExpectedTrials = ptr(r.exp.ID), int64(len(trials)), int64(len(pins))*int64(r.exp.Repeats)
-		e.FailedTrials = failed[r.method]
-		if len(trials) == 0 {
-			continue
-		}
-		e.Score = ptr(taskMean(trials))
-		costs := map[string][]contract.CostFigure{}
-		for _, t := range views[r.exp.ID].Trials {
-			costs[t.Id] = t.Cost
-		}
-		durations := []float64{}
-		var total *contract.SpendMoney
-		for _, t := range trials {
-			if t.trial.DurationMs != nil {
-				durations = append(durations, *t.trial.DurationMs)
-			}
-			for _, ref := range agentView[[]contract.DefinitionRef](t.trial.Definitions) {
-				if ref.Kind == contract.DefinitionKindPipeline && !slices.Contains(e.Revisions, ref.Revision) {
-					e.Revisions = append(e.Revisions, ref.Revision)
-				}
-			}
-			priced := len(costs[t.trial.ID]) > 0
-			for _, f := range costs[t.trial.ID] {
-				if f.Value == nil || deref(f.Currency) != "USD" {
-					priced = false
-					continue
-				}
-				total = addSpend(total, spendMoneyOf(string(f.Basis), *f.Value))
-				e.CostEstimated = e.CostEstimated || f.Basis != contract.ResourceBasisMeasured && f.Basis != contract.ResourceBasisSubscription
-			}
-			if priced {
-				e.PricedTrials++
-			}
-		}
-		slices.Sort(e.Revisions)
-		// A median of some of the trials would not be over the same trials as the score.
-		if len(durations) == len(trials) {
-			sort.Float64s(durations)
-			e.WallMsMedian = ptr(int64(durations[(len(durations)-1)/2]))
-		}
-		e.Cost = divideSpend(total, e.Trials)
+	slices.Sort(e.Revisions)
+	// A median of some of the trials would not be over the same trials as the score.
+	if len(durations) == len(trials) {
+		sort.Float64s(durations)
+		e.WallMsMedian = ptr(int64(durations[(len(durations)-1)/2]))
 	}
-	return &contract.CatalogueComparison{Evaluator: group[0].exp.lab.primary(), Tasks: int64(len(tasks)), PlannedTasks: int64(len(pins))}, nil
+	e.Cost = divideSpend(total, e.Trials)
 }

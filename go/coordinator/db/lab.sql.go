@@ -1203,27 +1203,28 @@ func (q *Queries) LabRunCredits(ctx context.Context, experimentID *string) ([]La
 	return items, nil
 }
 
-const labRunIDs = `-- name: LabRunIDs :many
-SELECT id,variant,problem FROM execution WHERE experiment_id=$1 AND kind='pipeline_run' AND data ? 'pipelineId' ORDER BY seq
+const labRuns = `-- name: LabRuns :many
+SELECT variant,problem,(data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at))::jsonb AS record
+FROM execution WHERE experiment_id=$1 AND kind='pipeline_run' AND data ? 'pipelineId' ORDER BY seq
 `
 
-type LabRunIDsRow struct {
-	ID      string
+type LabRunsRow struct {
 	Variant *string
 	Problem *string
+	Record  []byte
 }
 
-// An experiment's pipeline runs in order (lab.go expRuns; pipelines.go runRows).
-func (q *Queries) LabRunIDs(ctx context.Context, experimentID *string) ([]LabRunIDsRow, error) {
-	rows, err := q.db.Query(ctx, labRunIDs, experimentID)
+// An experiment's pipeline runs in order, each with its record as PipelineRun answers it (lab_launch.go expRuns).
+func (q *Queries) LabRuns(ctx context.Context, experimentID *string) ([]LabRunsRow, error) {
+	rows, err := q.db.Query(ctx, labRuns, experimentID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []LabRunIDsRow
+	var items []LabRunsRow
 	for rows.Next() {
-		var i LabRunIDsRow
-		if err := rows.Scan(&i.ID, &i.Variant, &i.Problem); err != nil {
+		var i LabRunsRow
+		if err := rows.Scan(&i.Variant, &i.Problem, &i.Record); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -12,12 +12,13 @@ import (
 
 const catalogueExperiments = `-- name: CatalogueExperiments :many
 
-SELECT id, state, stop_reason, created_at, pipeline_id, primary_evaluator, examples, variants, repeats FROM experiment
+SELECT id, code, state, stop_reason, created_at, pipeline_id, primary_evaluator, examples, variants, repeats FROM experiment
  WHERE project_id=$1 AND state <> 'draft' ORDER BY created_at DESC, id DESC
 `
 
 type CatalogueExperimentsRow struct {
 	ID               string
+	Code             *string
 	State            string
 	StopReason       *string
 	CreatedAt        time.Time
@@ -41,6 +42,7 @@ func (q *Queries) CatalogueExperiments(ctx context.Context, projectID string) ([
 		var i CatalogueExperimentsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Code,
 			&i.State,
 			&i.StopReason,
 			&i.CreatedAt,
@@ -61,7 +63,7 @@ func (q *Queries) CatalogueExperiments(ctx context.Context, projectID string) ([
 }
 
 const catalogueSourceExperiment = `-- name: CatalogueSourceExperiment :many
-SELECT id, state, stop_reason, created_at, pipeline_id, primary_evaluator, examples, variants, repeats FROM experiment
+SELECT id, code, state, stop_reason, created_at, pipeline_id, primary_evaluator, examples, variants, repeats FROM experiment
  WHERE id=$1 AND project_id=$2
 `
 
@@ -72,6 +74,7 @@ type CatalogueSourceExperimentParams struct {
 
 type CatalogueSourceExperimentRow struct {
 	ID               string
+	Code             *string
 	State            string
 	StopReason       *string
 	CreatedAt        time.Time
@@ -93,6 +96,7 @@ func (q *Queries) CatalogueSourceExperiment(ctx context.Context, arg CatalogueSo
 		var i CatalogueSourceExperimentRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Code,
 			&i.State,
 			&i.StopReason,
 			&i.CreatedAt,

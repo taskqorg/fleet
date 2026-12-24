@@ -15,6 +15,8 @@ export type MethodCompareRow = {
   cost: { billedUsd: number; subscriptionUsd: number; estimated?: boolean } | null; priced: number;
   /** Revisions the trials ran, when they are not the current one. */
   measuredOn?: number[];
+  /** A newer experiment that gave no scored trial: the figures are from an older one. */
+  newerUnscored?: string;
   experiment?: { code: string; href: string };
 };
 
@@ -113,7 +115,7 @@ export function MethodCompare(p: {
               <Show when={p.canChange} fallback={<span class="mth-name">{m().name}</span>}>
                 <Button cls="mth-pick" kind="quiet" label={m().name} name={`Select ${m().name}`} pressed={selected()?.id === m().id} onClick={() => choose(m().id)} />
               </Show>
-              <span class="reflow-subtitle">{[m().id, version(m()), m().measuredOn?.length ? `measured on ${m().measuredOn!.map(r => `r${r}`).join(', ')}` : '', m().failedTrials ? `${m().failedTrials} of ${m().expectedTrials} trials failed` : ''].filter(Boolean).join(' · ')}</span>
+              <span class="reflow-subtitle">{[m().id, version(m()), m().measuredOn?.length ? `measured on ${m().measuredOn!.map(r => `r${r}`).join(', ')}` : '', m().failedTrials ? `${m().failedTrials} of ${m().expectedTrials} trials failed` : '', m().newerUnscored ? `newer ${m().newerUnscored} gave no scored trial` : ''].filter(Boolean).join(' · ')}</span>
             </span>
             <For each={METRICS}>{x => <span class="reflow-meta" role="cell">
               <span class="mth-cell">{metric(m(), x.key)}<span class="mth-narrow">{x.narrow}</span></span>

@@ -155,9 +155,10 @@ SELECT count(*)::int AS calls,coalesce(sum((t.connection_cost->>'credits')::nume
   count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured' AND NOT fleet_free_call(e.kind::text, e.data, t.connection_cost))::int AS unmeasured
 FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.experiment_id=sqlc.arg(experiment_id) AND e.kind='tool_run';
 
--- name: LabRunIDs :many
--- An experiment's pipeline runs in order (lab.go expRuns; pipelines.go runRows).
-SELECT id,variant,problem FROM execution WHERE experiment_id=sqlc.arg(experiment_id) AND kind='pipeline_run' AND data ? 'pipelineId' ORDER BY seq;
+-- name: LabRuns :many
+-- An experiment's pipeline runs in order, each with its record as PipelineRun answers it (lab_launch.go expRuns).
+SELECT variant,problem,(data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at))::jsonb AS record
+FROM execution WHERE experiment_id=sqlc.arg(experiment_id) AND kind='pipeline_run' AND data ? 'pipelineId' ORDER BY seq;
 
 -- name: LabStepAgents :many
 -- The agent steps of an experiment's runs (lab.go expGet).
