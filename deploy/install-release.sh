@@ -3,8 +3,7 @@
 #   deploy/install-release.sh <fleet-<version>-<os>-<arch>.tgz>   SHA256SUMS of the release must sit next to it
 #   deploy/install-release.sh --rollback                           back to the release before the current one
 #   deploy/install-release.sh --agent                              macOS: write the executor's LaunchAgent from the
-#                                                                  current release and reload it. First set the host's
-#                                                                  intake to paused and wait until no run is active
+#                                                                  current release and reload it once the executor is idle
 # First install and manual recovery only: fleet-update installs every later release (docs/designs/fleet-self-update.md).
 # Releases unpack into $FLEET_RELEASES (default ~/releases) as <version>/ (version from release.json); `current`
 # points at the active one and `previous` at the one before. Restarted: the systemd user units fleet, fleet-gateway, fleet-access-guard and
@@ -16,14 +15,16 @@ releases=${FLEET_RELEASES:-$HOME/releases}
 mkdir -p "$releases"
 if [ "${1:-}" = --agent ]; then
   # A restart keeps the job launchd loaded: only bootout and bootstrap read a changed file.
-  # The paused intake is what keeps a run from starting until then; the check below only catches a forgotten wait.
   [ "$(uname)" = Darwin ] || { echo "--agent is for macOS" >&2; exit 2; }
-  if pgrep -f 'fleet-executor run-worker' >/dev/null; then echo "runs are active: pause the host's intake and wait until none is" >&2; exit 1; fi
   domain=gui/$(id -u); file=$HOME/Library/LaunchAgents/com.ufobe.fleet-executor.plist
   sed "s#FLEET_HOME#$HOME#g" "$releases/current/deploy/hosts/macos/fleet-executor.plist" >"$file.new"
   plutil -lint "$file.new" >/dev/null
   mv "$file.new" "$file"
-  if launchctl print "$domain/com.ufobe.fleet-executor" >/dev/null 2>&1; then launchctl bootout "$domain/com.ufobe.fleet-executor"; fi
+  if launchctl print "$domain/com.ufobe.fleet-executor" >/dev/null 2>&1; then
+    # bootout runs under the executor's update drain: it fails while a launch exists, and none starts meanwhile.
+    "$releases/current/fleet-update" idle launchctl bootout "$domain/com.ufobe.fleet-executor" ||
+      { echo "the executor is not idle: run this again when no run is active" >&2; exit 1; }
+  fi
   i=0; until launchctl bootstrap "$domain" "$file"; do  # fails while launchd still removes the old job
     i=$((i+1)); [ $i -lt 30 ] || { echo "the agent is not loaded: run this again" >&2; exit 1; }; sleep 1; done
   status done 100 "executor agent reloaded"
