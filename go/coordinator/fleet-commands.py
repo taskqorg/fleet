@@ -486,7 +486,11 @@ def change(args):
         out = job(["sudo", "-n", "/usr/bin/systemctl", "restart", name + ".service"], ENV)
     if args.get("action") != "status" and out["state"] != "running":
         time.sleep(3)  # a program that dies at its start shows it by then
-    return {"service": args["service"], **out, "now": {**states([(user, name)])[0], **release(user, name)}}
+    try:
+        out["now"] = {**states([(user, name)])[0], **release(user, name)}
+    except Refused as e:  # the change itself is answered
+        out["now"] = {"state": "not read: " + str(e)}
+    return {"service": args["service"], **out}
 
 
 def server_restart(args):
