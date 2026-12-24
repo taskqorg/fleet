@@ -325,22 +325,20 @@ export function Live(props: { wall: boolean }) {
   // The status pill: every host trouble and every failure off a host, first in words, the rest counted.
   const trouble = createMemo(() => [...bands().filter(b => b.trouble && !b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null })),
     ...problems().filter(p => !p.host).map(p => ({ text: p.text + (p.n > 1 ? ` ×${p.n}` : ''), host: null }))]);
-  // The cause of a stall group in the pill, with its task count (OR-58).
-  const causeText = (g: StallGroup) => `${g.cause.text} ×${g.rows.length}`;
   const pill = createMemo(() => {
     if (!hostsOp.data) return { state: 'connecting' as const };
     if (stale() || hostsOp.error || hostsOp.restored) return { state: 'stale' as const, at: hostsOp.data.serverNow - offset() };
-    // Red only for trouble (OR-56): refused starts and host trouble, the cause first with its count, the rest counted.
+    // Red only for trouble (OR-56): refused starts and host trouble. The red pill names the first cause without a count;
+    // the line under it counts stalled tasks and hosts with trouble (pages/live.md).
     // Trouble groups (danger tone, start causes first) make the pill red; work waiting on a person or a prerequisite stays amber.
-    const item = (g: StallGroup) => ({ text: causeText(g), host: null as string | null });
+    const item = (g: StallGroup) => ({ text: g.cause.text, host: null as string | null, tasks: g.rows.length });
     const start = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone === 'danger'), ...otherGroups().filter(g => g.cause.tone === 'danger')].map(item) : [];
     const other = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone !== 'danger'), ...otherGroups().filter(g => g.cause.tone !== 'danger')].map(item) : [];
     // A host that refuses starts is its own item until a confirmed start stall names the same cause.
     const refusing = stallsConfirmed() && startGroups().some(g => g.cause.key === 'start_refused') ? [] : bands().filter(b => b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null }));
-    // A stall read that failed is counted too: it never hides behind a host problem.
-    const unread = stallsConfirmed() || !stalls.data && !stalls.error ? [] : [{ text: 'Stalled tasks not confirmed', host: null as string | null }];
     const t = [...start, ...trouble(), ...refusing];
-    if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1 + other.length + unread.length, host: t[0].host, stalls: start.length > 0 };
+    const hosts = bands().filter(b => b.trouble && !b.refusesOnly).length + refusing.length;
+    if (t.length) return { state: 'problem' as const, text: t[0].text, hosts, host: t[0].host, stalls: start.length > 0 };
     // Green only when the current stalls were read and none is stalled; unread or failed is never green.
     // A failed stall read, or one kept while offline, is not confirmed: amber, with the last count when there is one. (The
     // store's `stale` is set for the moment between a change touching the read and its reread; it is not used here, so the
@@ -349,8 +347,17 @@ export function Live(props: { wall: boolean }) {
     if (stalls.error || (stalls.data && (stalls.state === 'offline' || stalls.state === 'signed-out'))) return { state: 'stalled' as const, text: n ? `${n} ${n === 1 ? 'task' : 'tasks'} stalled, not confirmed` : 'Stalled tasks not confirmed' };
     if (!stalls.data || stalls.restored) return { state: 'connecting' as const };
     if (bands().some(b => b.host.lastSeenAt == null)) return { state: 'unknown' as const, text: 'Host status unconfirmed' };
-    return other.length ? { state: 'stalled' as const, text: other[0].text + (other.length > 1 ? ` · ${other.length - 1} more` : '') } : { state: 'working' as const, text: props.wall ? undefined : 'Operational' };
+    return other.length ? { state: 'stalled' as const, text: `${other[0].text} ×${other[0].tasks}` + (other.length > 1 ? ` · ${other.length - 1} more` : '') } : { state: 'working' as const, text: props.wall ? undefined : 'Operational' };
   });
+  // The line under the red pill: each confirmed stalled task and each host with trouble counted once. A failed stall read is
+  // named, never hidden behind a host problem.
+  const troubleLine = () => {
+    const n = stalledCount(), hosts = pill().hosts ?? 0;
+    return [
+      stallsConfirmed() ? n > 0 && `${n} stalled ${n === 1 ? 'task' : 'tasks'}` : (stalls.error || stalls.data) && 'Stalled tasks not confirmed',
+      hosts > 0 && `${hosts} ${hosts === 1 ? 'host' : 'hosts'} with trouble`,
+    ].filter(Boolean).join(' · ');
+  };
   // The stalled pill opens the list: In work leads with the stalled rows.
   const openStalls = () => {
     const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
@@ -611,10 +618,11 @@ export function Live(props: { wall: boolean }) {
           intake: <>
             <header class="live-bar">
               <Show when={props.wall}><b class="brand">Fleet live</b></Show>
-              <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
+              <StatusPill state={pill().state} text={pill().text} at={pill().at}
                 onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
-              <Show when={stallsConfirmed()}><LiveStallCount count={stalledCount()} tone={dangerCount() ? 'danger' : 'attention'} /></Show>
-              <Show when={pill().state === 'problem' && !stallsConfirmed() && (stalls.error || stalls.data)}><span class="muted">Stalled tasks not confirmed</span></Show>
+              <Show when={pill().state === 'problem'} fallback={<Show when={stallsConfirmed()}><LiveStallCount count={stalledCount()} tone={dangerCount() ? 'danger' : 'attention'} /></Show>}>
+                <Show when={troubleLine()}><span class="live-trouble muted">{troubleLine()}</span></Show>
+              </Show>
               <Show when={props.wall}>
                 <span class="live-focus muted">focus: {focus()}</span>
                 <time class="live-clock mono">{wallClock()}</time>
