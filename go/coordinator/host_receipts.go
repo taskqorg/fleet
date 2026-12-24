@@ -353,7 +353,8 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return accountReport(q, o, p.NativeHostID, c.HostID, authExecutionStartedAt(e))
+	// The check is named by its command and report, so a resend of a report already taken records nothing twice.
+	return accountReport(q, o, p.NativeHostID, c.HostID, authExecutionStartedAt(e), c.ID+":"+frameHash(o))
 }
 
 // projectReceiptRoute: an operation registered with read=true (project_context, catalogue, ...) runs in a read
@@ -495,6 +496,10 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	cur := receiptRank[c.Status]
 	restore := lateStartReceiptCandidate(c, status) &&
 		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
+	// An earlier progress report resent after its answer timed out, once the run moved on, changes nothing.
+	if !restore && receiptRank[status] < cur && (b.Status == contract.ReceiptStatusAccepted || b.Status == contract.ReceiptStatusStarted) {
+		return contract.ReceiptReply{Ok: true}, "", nil
+	}
 	if !restore && (receiptRank[status] < cur || cur == 3 && status != c.Status) {
 		return nil, "", fail(409, "Receipt regression")
 	}

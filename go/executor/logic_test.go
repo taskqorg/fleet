@@ -55,26 +55,30 @@ func TestOutbox(t *testing.T) {
 	holdMu.Unlock()
 	t.Cleanup(func() { clearRetry(rowKey(-1)) })
 	for _, c := range []struct {
-		name                 string
-		row                  outboxRow
-		behind, limit, aging bool // set aside with the completion behind it, at the timeout limit, after 30 minutes of 500
-		ownLane              bool // moves to its own lane so that the completion does not wait
+		name          string
+		row           outboxRow
+		failed        bool // its last failure was no timeout
+		behind, aging bool // set aside with the completion behind it, after 30 minutes of 500
+		ownLane       bool // moves to its own lane so that the completion does not wait
 	}{
-		{name: "event or tool result", behind: true, limit: true, aging: true}, // held a completion for two hours (2026-11-26)
+		{name: "event or tool result that timed out", ownLane: true},                        // set aside although taken (2026-12-24)
+		{name: "event or tool result that failed", failed: true, behind: true, aging: true}, // held a completion for two hours (2026-11-26)
 		{name: "run's completion", row: outboxRow{completion: true}},
 		{name: "completion report", row: outboxRow{workerDone: true}},
 		{name: "publishing receipt", row: outboxRow{durable: true}, ownLane: true}, // set aside for good (2026-12-21)
 	} {
 		r := c.row
-		r.n, r.timeoutStreak, r.lastIndividualRetry, r.enqueuedAt = -1, 1, "delivery timed out", nowMs()
+		r.n, r.lastIndividualRetry, r.enqueuedAt = -1, "failed", nowMs()
+		if !c.failed {
+			r.timeoutStreak = 1
+		}
 		once, behind := r.expired(false) != "", r.expired(true) != ""
 		if own := r.outlivesLane(true); own != c.ownLane {
 			t.Errorf("%s: own lane %t, want %t", c.name, own, c.ownLane)
 		}
-		r.timeoutStreak = timeoutAttemptLimit
-		limit, aging := r.expired(false) != "", r.serverFailedLong(answer{kind: answerRetry, status: 500})
-		if once || behind != c.behind || limit != c.limit || aging != c.aging {
-			t.Errorf("%s set aside: once %t, completion behind %t, timeout limit %t, 30 minutes %t", c.name, once, behind, limit, aging)
+		aging := r.serverFailedLong(answer{kind: answerRetry, status: 500})
+		if once || behind != c.behind || aging != c.aging {
+			t.Errorf("%s set aside: once %t, completion behind %t, 30 minutes %t", c.name, once, behind, aging)
 		}
 	}
 	// The poll names a finished run until its completion is delivered: without it the coordinator settles the run as lost,
