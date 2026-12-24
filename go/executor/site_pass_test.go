@@ -18,7 +18,9 @@ import (
 // script that asks before every run gets a renewed pass before the old one ends.
 func sitePassFollowsNoRedirect(t *testing.T) {
 	var strangerSaw []string
-	stranger := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { strangerSaw = append(strangerSaw, r.Header.Get("Cookie")) }))
+	stranger := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		strangerSaw = append(strangerSaw, r.Header.Get("Cookie"))
+	}))
 	defer stranger.Close()
 	signedIn := 0
 	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -29,9 +31,13 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 	}))
 	defer site.Close()
 
-	asked, status, life := 0, 200, 24*time.Hour
+	asked, status, life, edge := 0, 200, 24*time.Hour, false
 	fleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
+		if edge {
+			http.Error(w, "<html>invented edge page</html>", http.StatusForbidden)
+			return
+		}
 		if status != 200 {
 			w.WriteHeader(status)
 			w.Write([]byte(`{"message":"No pass for project cs, target dev: invented cause. Next: invented step."}`))
@@ -79,6 +85,14 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 		t.Errorf("the site saw the session %d times, the other host %q", signedIn, strangerSaw)
 	}
 
+	// An hour later Fleet confirms the pass, so a changed site does not wait for the renewal.
+	keep, hourAgo := filepath.Join(dir, "keep", "cs+dev.json"), time.Now().Add(-61*time.Minute)
+	noErr(t, os.Chtimes(keep, hourAgo, hourAgo))
+	_, err = run(1)
+	noErr(t, err)
+	_, err = run(0)
+	noErr(t, err)
+
 	life = 12 * time.Hour
 	_, err = run(1, "--renew")
 	noErr(t, err)
@@ -88,7 +102,11 @@ func sitePassFollowsNoRedirect(t *testing.T) {
 	if said, err = run(1); err != nil || !strings.Contains(said, "the kept pass goes on") {
 		t.Errorf("Fleet is away and the pass is valid: %q %v", said, err)
 	}
-	status = 409
+	status, edge = 200, true // not Fleet's answer: no reason to drop a valid pass
+	if said, err = run(1); err != nil || !strings.Contains(said, "the kept pass goes on") {
+		t.Errorf("an edge page answers and the pass is valid: %q %v", said, err)
+	}
+	status, edge = 409, false
 	if _, err = run(1); err == nil || err.Error() != "No pass for project cs, target dev: invented cause. Next: invented step." {
 		t.Errorf("refused: %v", err)
 	}
