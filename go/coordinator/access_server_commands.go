@@ -27,6 +27,18 @@ var serverServiceName = regexp.MustCompile(`^([a-z_][a-z0-9_-]{0,31}/)?[A-Za-z0-
 // gateway checks each grant's services.
 func serverCommandsKey(server string) string { return "server-commands/" + server }
 
+// serverChangeTools: the commands a write grant adds. A bot's run (botRefusedTools), a read-only run and a review are
+// refused them.
+var serverChangeTools = []string{"server_restart", "server_release"}
+
+func serverChange(tool string) bool { return slices.Contains(serverChangeTools, tool) }
+
+// runChangesNothing: a read-only run, or a review by its role or its profile: a review can start without a role.
+func runChangesNothing(run mintRun, projectReviewer string) bool {
+	return run.ReadOnly || run.SessionRole == "reviewer" || standardReviewChoice(run.SessionProfile) != "" ||
+		run.SessionProfile != "" && run.SessionProfile == projectReviewer
+}
+
 func serverWholeHost(s contract.AccessScope) bool { return slices.Equal(s.Services, []string{"*"}) }
 
 func serverScopeCheck(s *contract.AccessScope) error {
@@ -52,15 +64,23 @@ func serverRecipe(g accessGrant) []string {
 	if serverWholeHost(g.Scope) {
 		what = "The whole host: every service and container, disk, memory and load"
 	}
+	commands := "Commands: state, log lines, timers and running release. Read only: nothing is restarted or changed, and no free command or path"
+	if g.Level == "write" {
+		commands = "Commands: state, log lines, timers and running release; also restart, rollback and activation of a release that is already on the server. " +
+			"A release moves every service of the same user. No free command or path"
+	}
 	out := []string{
 		what + ", on " + g.ServerID,
-		"Commands: state, log lines, timers and running release. Read only: nothing is restarted or changed, and no free command or path",
+		commands,
 		"Values that look like secrets are masked on the server. Log lines can still hold personal data",
 		"The gateway logs in as " + serverCommandsUser + ", a user without root that may read the journal; its key can start only /usr/local/sbin/fleet-commands",
 		"Each call is recorded with its person, service, time window and filter; the log lines are not",
 	}
 	if len(g.People) > 0 {
 		out = append(out, "People: "+strings.Join(g.People, ", "))
+	}
+	if g.Level == "write" {
+		return append(out, "Check: the server answers, and a person allowed Fleet to change every named service there")
 	}
 	return append(out, "Check: the server answers and knows every named service")
 }
@@ -100,7 +120,10 @@ func (p accessPlan) serverCheck(ctx context.Context) ([]string, string, error) {
 		}
 		return json.Unmarshal([]byte(text), into)
 	}
-	var installed struct{ Version int }
+	var installed struct {
+		Version int
+		Change  []string
+	}
 	if err := call("version", &installed); err != nil {
 		return nil, fingerprint, err
 	}
@@ -119,6 +142,14 @@ func (p accessPlan) serverCheck(ctx context.Context) ([]string, string, error) {
 	}
 	if len(unknown) > 0 {
 		return steps, fingerprint, fmt.Errorf("%s has no service %s: revoke this grant and ask again with the right names", server, strings.Join(unknown, ", "))
+	}
+	if p.Grant.Level == "write" {
+		closed := slices.DeleteFunc(slices.Clone(p.Grant.Scope.Services), func(s string) bool { return slices.Contains(installed.Change, s) })
+		if len(closed) > 0 {
+			return steps, fingerprint, fmt.Errorf("%s does not let Fleet change %s. A person installs the current go/coordinator/fleet-commands.py there and runs as root: "+
+				"fleet-commands install %s <address the gateway comes from> --change %s, and then access_grant_check repeats this check without a new approval",
+				server, strings.Join(closed, ", "), body, strings.Join(slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(installed.Change), p.Grant.Scope.Services...)))), " "))
+		}
 	}
 	return append(steps, fmt.Sprintf("%s: %d services seen", server, len(state.Services))), fingerprint, nil
 }

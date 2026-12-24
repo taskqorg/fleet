@@ -299,7 +299,7 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 			continue
 		}
 		if c.Provider == serverCommandsProvider {
-			serverByProject[g.ProjectID] = append(serverByProject[g.ProjectID], hubServerGrant{ID: g.ID, Server: g.ServerID, Connection: c.Name, Services: g.Scope.Services})
+			serverByProject[g.ProjectID] = append(serverByProject[g.ProjectID], hubServerGrant{ID: g.ID, Server: g.ServerID, Connection: c.Name, Services: g.Scope.Services, Write: g.Level == "write"})
 			continue
 		}
 		into := dbByProject

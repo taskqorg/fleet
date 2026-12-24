@@ -124,11 +124,11 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 			if accessErr != nil {
 				log.Printf("connection %s: access not published: %v", c.Name, accessErr)
 			}
-			if g != nil && len(g.People)+len(g.Groups) != 0 {
+			if g != nil && grantRestricted(*g) {
 				restrictedGrants[c.Name] = *g
 			}
 
-			if gc.Access != nil && gc.Access.Level == contract.GatewayAccessLevelWrite && c.Provider != "project-files" {
+			if gc.Access != nil && gc.Access.Level == contract.GatewayAccessLevelWrite && c.Provider != "project-files" && c.Provider != serverCommandsProvider {
 				writeSQL[c.Name] = true
 			}
 		}

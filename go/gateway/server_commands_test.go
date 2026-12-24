@@ -38,6 +38,7 @@ func serverCommands(t *testing.T) {
 	var mu sync.Mutex
 	var command, sent string
 	var conns []net.Conn
+	silent := false
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +77,12 @@ func serverCommands(t *testing.T) {
 							stdin, _ := io.ReadAll(ch)
 							mu.Lock()
 							command, sent = string(r.Payload[4:]), string(stdin)
+							quiet := silent
 							mu.Unlock()
+							if quiet {
+								ch.Close()
+								return
+							}
 							reply := `{"service":"app/app-web","lines":[{"text":"a"},{"text":"b"}]}`
 							if strings.Contains(string(stdin), `"service":"gone"`) {
 								reply = `{"error":"service-unknown","reason":"this server has no service gone"}`
@@ -93,14 +99,16 @@ func serverCommands(t *testing.T) {
 
 	server, transport := "one", contract.GatewayTransportServer
 	g := &gateway{config: &config{requestTimeout: 5 * time.Second, KeysDir: filepath.Join(dir, "keys")}}
-	call := func(tool, args string) *answer {
+	level := contract.GatewayAccessLevelRead
+	call := func(name, args string) *answer {
 		mu.Lock()
 		command, sent = "", ""
 		mu.Unlock()
 		var in map[string]json.RawMessage
 		_ = json.Unmarshal([]byte(args), &in)
-		return g.serveAccess(nil, t.Context(), &request{id: "call-1", connection: "app-server", tool: tool, p: provider{Transport: &transport},
-			c: connection{Access: &contract.GatewayAccess{User: "fleetcmd", Key: "server-commands/one/id_ed25519", Server: &server, Services: []string{"app/app-web", "gone"},
+		return g.serveAccess(nil, t.Context(), &request{id: "call-1", connection: "app-server", tool: name, p: provider{Transport: &transport},
+			t: tool{Idempotent: name != "server_restart"},
+			c: connection{Access: &contract.GatewayAccess{Level: level, User: "fleetcmd", Key: "server-commands/one/id_ed25519", Server: &server, Services: []string{"app/app-web", "gone"},
 				Hops: []contract.GatewayHop{{Address: l.Addr().String(), HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey())))}}}},
 			run: &token{GatewayRunToken: contract.GatewayRunToken{DirectedBy: "person@example.test"}}}, in, "application/json")
 	}
@@ -118,6 +126,7 @@ func serverCommands(t *testing.T) {
 		{"server_state", `{"service":"other"}`, "not-granted"},
 		{"server_host", `{}`, "not-granted"},
 		{"server_logs", `{}`, "bad-request"},
+		{"server_restart", `{"service":"app/app-web"}`, "not-granted"},
 	} {
 		if got := call(c.tool, c.args); got.err != c.code || command != "" {
 			t.Errorf("%s %s: %q, reached the server: %v", c.tool, c.args, got.err, command != "")
@@ -133,5 +142,20 @@ func serverCommands(t *testing.T) {
 	mu.Unlock()
 	if got := call("server_state", `{}`); got.status != 200 {
 		t.Errorf("after the login died: %d %s", got.status, got.body)
+	}
+
+	// A change whose answer is lost is unknown, and is not sent again.
+	level = contract.GatewayAccessLevelWrite
+	if got := call("server_restart", `{"service":"app/app-web"}`); got.status != 200 || command != "server_restart" {
+		t.Errorf("restart: %d %s", got.status, got.body)
+	}
+	if got := call("server_restart", `{"service":"other"}`); got.err != "not-granted" || command != "" {
+		t.Errorf("restart of another service: %d %s", got.status, got.body)
+	}
+	mu.Lock()
+	silent = true
+	mu.Unlock()
+	if got := call("server_restart", `{"service":"app/app-web"}`); got.outcome != "unknown" || got.err != unconfirmed {
+		t.Errorf("a lost answer: %s %q", got.outcome, got.err)
 	}
 }

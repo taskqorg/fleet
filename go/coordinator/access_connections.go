@@ -127,8 +127,10 @@ func accessConnectionTools(g accessGrant) []string {
 	if g.Level != "write" { // sql_execute serves write grants only
 		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
 	}
-	if g.Kind == "server" && !serverWholeHost(g.Scope) {
-		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "server_host" })
+	if g.Kind == "server" {
+		tools = slices.DeleteFunc(tools, func(t string) bool {
+			return t == "server_host" && !serverWholeHost(g.Scope) || serverChange(t) && g.Level != "write"
+		})
 	}
 	return tools
 }
@@ -265,6 +267,12 @@ func grantAudienceAllows(g accessGrant, p *Person) bool {
 		return grantUsesProjectAudience(g)
 	}
 	return hasNamedSource(audienceSource(p, g.People, g.Groups))
+}
+
+// grantRestricted: only the people and groups the grant names may use it. A write grant that names nobody (any more)
+// is restricted too: it serves nobody.
+func grantRestricted(g accessGrant) bool {
+	return len(g.People)+len(g.Groups) != 0 || !grantUsesProjectAudience(g)
 }
 
 func grantUsesProjectAudience(g accessGrant) bool {

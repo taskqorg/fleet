@@ -81,17 +81,17 @@ func botRefusal(name string) string {
 	return botRefusedOps[name]
 }
 
-// botRefusedTools: the connection tools that merge, deploy or run a pipeline again. The gateway refuses them on the
+// botRefusedTools: the connection tools that merge, deploy, run a pipeline again or change a server. The gateway refuses them on the
 // run's token, on every connection. botWorkerTools: those the worker of a bot's task keeps, because Fleet's own CI
 // rerun (publishing_rerun_failed) does not reach a GitLab project.
 var (
-	botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry"}
+	botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry", "server_restart", "server_release"}
 	botWorkerTools  = []string{"pipeline_retry", "job_retry"}
 )
 
 // botLimitLine: the line in the prompt of a run that works for a bot. The tools of botRefusedTools are missing from its
 // tool list, so no refusal explains them.
-const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy or run a pipeline, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
+const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy, run a pipeline or restart a server's service, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
 
 // botProjectSettings: the settings a bot's run may change. Any other one, a new or unknown one too, is a person's:
 // integration.autoMerge is the owner's grant for merges in the project, and scripts, setupStart and cleanup decide what
