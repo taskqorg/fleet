@@ -367,64 +367,75 @@ func (q *Queries) TaskStallLatestReviewRefusal(ctx context.Context, arg TaskStal
 }
 
 const taskStallObservationSchedules = `-- name: TaskStallObservationSchedules :many
-SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by FROM trigger tr JOIN session s ON s.id=tr.session_id
-WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
+SELECT w.task_id::text AS task_id, tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by
+FROM (SELECT unnest($1::text[]) AS task_id, unnest($2::text[]) AS project_id,
+  unnest($3::text[]) AS observation_pattern) w
+JOIN trigger tr ON tr.project_id=w.project_id
+JOIN session s ON s.id=tr.session_id
+WHERE s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
-  AND (s.task_id=$2::text OR
+  AND (s.task_id=w.task_id OR
     (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
-  AND tr.text ~* $3::text
-ORDER BY tr.id
+  AND tr.text ~* w.observation_pattern
+ORDER BY w.task_id, tr.id
 `
 
 type TaskStallObservationSchedulesParams struct {
-	ProjectID          string
-	TaskID             string
-	ObservationPattern string
+	TaskIds             []string
+	ProjectIds          []string
+	ObservationPatterns []string
+}
+
+type TaskStallObservationSchedulesRow struct {
+	TaskID  string
+	Trigger Trigger
 }
 
 // A scheduled observation names its task and installed change. These
-// instructions can retain a wait and confer no work authority.
-func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskStallObservationSchedulesParams) ([]Trigger, error) {
-	rows, err := q.db.Query(ctx, taskStallObservationSchedules, arg.ProjectID, arg.TaskID, arg.ObservationPattern)
+// instructions can retain a wait and confer no work authority. The three
+// arrays are parallel, one place per task, so a list read asks once.
+func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskStallObservationSchedulesParams) ([]TaskStallObservationSchedulesRow, error) {
+	rows, err := q.db.Query(ctx, taskStallObservationSchedules, arg.TaskIds, arg.ProjectIds, arg.ObservationPatterns)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Trigger
+	var items []TaskStallObservationSchedulesRow
 	for rows.Next() {
-		var i Trigger
+		var i TaskStallObservationSchedulesRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.SessionID,
-			&i.BotID,
-			&i.ProjectID,
-			&i.Revision,
-			&i.Name,
-			&i.PresetID,
-			&i.Text,
-			&i.WhenKind,
-			&i.EveryMs,
-			&i.DailyTime,
-			&i.DailyZone,
-			&i.IfChanged,
-			&i.Enabled,
-			&i.EffectiveSince,
-			&i.ChangeCursor,
-			&i.NextAt,
-			&i.LastSlot,
-			&i.Fires,
-			&i.LastFireAt,
-			&i.QuietChecks,
-			&i.QuietSince,
-			&i.LastError,
-			&i.LimitsSignaled,
-			&i.CreatedAt,
-			&i.ObservedScheduleDay,
-			&i.ScheduledFires,
-			&i.DeliveryWatch,
-			&i.Shadow,
-			&i.EnabledBy,
+			&i.TaskID,
+			&i.Trigger.ID,
+			&i.Trigger.SessionID,
+			&i.Trigger.BotID,
+			&i.Trigger.ProjectID,
+			&i.Trigger.Revision,
+			&i.Trigger.Name,
+			&i.Trigger.PresetID,
+			&i.Trigger.Text,
+			&i.Trigger.WhenKind,
+			&i.Trigger.EveryMs,
+			&i.Trigger.DailyTime,
+			&i.Trigger.DailyZone,
+			&i.Trigger.IfChanged,
+			&i.Trigger.Enabled,
+			&i.Trigger.EffectiveSince,
+			&i.Trigger.ChangeCursor,
+			&i.Trigger.NextAt,
+			&i.Trigger.LastSlot,
+			&i.Trigger.Fires,
+			&i.Trigger.LastFireAt,
+			&i.Trigger.QuietChecks,
+			&i.Trigger.QuietSince,
+			&i.Trigger.LastError,
+			&i.Trigger.LimitsSignaled,
+			&i.Trigger.CreatedAt,
+			&i.Trigger.ObservedScheduleDay,
+			&i.Trigger.ScheduledFires,
+			&i.Trigger.DeliveryWatch,
+			&i.Trigger.Shadow,
+			&i.Trigger.EnabledBy,
 		); err != nil {
 			return nil, err
 		}

@@ -109,8 +109,21 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 		policies[projectID] = p
 		return p
 	}
+	// A scheduled observation can hold a proof, and few tasks have one: ask for all rows at once.
+	tasks := make([]db.Task, len(rows))
+	for i, row := range rows {
+		tasks[i] = row.Task
+	}
+	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), observationScheduleParams(tasks))
+	if err != nil {
+		return nil, err
+	}
+	scheduled := make(map[string]bool, len(schedules))
+	for _, s := range schedules {
+		scheduled[s.TaskID] = true
+	}
 	for _, row := range rows {
-		delivery, proof, err := taskOutcomeDeliveryWithPolicy(q, row, policyOf)
+		delivery, proof, err := taskOutcomeDeliveryWithPolicy(q, row, policyOf, scheduled[row.Task.ID])
 		if err != nil {
 			return nil, err
 		}
@@ -121,7 +134,7 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 	return out, nil
 }
 
-func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, policyOf func(string) deliveryProjectPolicy) (string, taskProofObservation, error) {
+func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, policyOf func(string) deliveryProjectPolicy, scheduled bool) (string, taskProofObservation, error) {
 	pending := taskProofObservation{verdict: "not_yet_proven"}
 	t := row.Task
 	retained := db.TaskDeliveryResult{TaskID: t.ID, ProjectID: t.ProjectID, Proof: row.Proof, VerificationKey: row.VerificationKey}
@@ -129,7 +142,7 @@ func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, poli
 	if err != nil || delivery != "installed" {
 		return delivery, pending, err
 	}
-	proof, err := taskOutcomeVerification(q, t, retained, pr, installed)
+	proof, err := taskOutcomeVerification(q, t, retained, pr, installed, scheduled)
 	return delivery, proof, err
 }
 
@@ -166,16 +179,19 @@ func taskOutcomeInstallationWithPolicy(q *Request, t db.Task, retained db.TaskDe
 	return "installed", pr, installed, nil
 }
 
-func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResult, pr deliveryMergedPR, installed time.Time) (taskProofObservation, error) {
+// taskOutcomeVerification: scheduled is false only when a read of the task's observation schedules found none.
+func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResult, pr deliveryMergedPR, installed time.Time, scheduled bool) (taskProofObservation, error) {
 	pending := taskProofObservation{verdict: "not_yet_proven", reason: "Waiting for the required live check"}
 	requirement, err := taskLiveCheck(t)
 	if err != nil {
 		return taskProofObservation{verdict: pending.verdict}, nil
 	}
-	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
-		return pending, err
-	} else if wait.Reason != "" {
-		return taskProofObservation{verdict: "not_yet_proven", reason: wait.Reason}, nil
+	if scheduled {
+		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+			return pending, err
+		} else if wait.Reason != "" {
+			return taskProofObservation{verdict: "not_yet_proven", reason: wait.Reason}, nil
+		}
 	}
 	registration := registeredLiveCheck(t)
 	if requirement == "" && registration == nil {

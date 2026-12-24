@@ -188,6 +188,22 @@ func noStallPublicationPrerequisite(q *Request, taskID, projectID string) bool {
 	return !needed
 }
 
+// observationScheduleParams: each task with a project and a code, and the pattern that names it.
+func observationScheduleParams(tasks []db.Task) db.TaskStallObservationSchedulesParams {
+	const after = `($|[^[:alnum:]_-])`
+	var out db.TaskStallObservationSchedulesParams
+	for _, t := range tasks {
+		if t.ProjectID == nil || deref(t.Code) == "" {
+			continue
+		}
+		out.TaskIds = append(out.TaskIds, t.ID)
+		out.ProjectIds = append(out.ProjectIds, *t.ProjectID)
+		out.ObservationPatterns = append(out.ObservationPatterns,
+			`^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+`+regexp.QuoteMeta(*t.Code)+after)
+	}
+	return out
+}
+
 func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallWait, error) {
 	var none taskStallWait
 	if t.ProjectID == nil || deref(t.Code) == "" {
@@ -207,11 +223,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 			return none, err
 		}
 	}
-	const after = `($|[^[:alnum:]_-])`
-	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
-		TaskID: t.ID, ProjectID: *t.ProjectID,
-		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
-	})
+	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), observationScheduleParams([]db.Task{t}))
 	if err != nil || len(schedules) == 0 {
 		return none, err
 	}
@@ -230,7 +242,8 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	}
 	var next *time.Time
 	var selected db.Trigger
-	for _, schedule := range schedules {
+	for _, row := range schedules {
+		schedule := row.Trigger
 		if !observationMatchesInstalledChange(schedule, installed) {
 			continue
 		}
