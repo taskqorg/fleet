@@ -61,7 +61,7 @@ func newProvider(t *testing.T, script func(key string) int) *fakeProvider {
 		if strings.HasPrefix(r.URL.Path, "/usage") {
 			io.WriteString(w, `{"key":{"usage":40}}`)
 		} else {
-			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2.5}}`)
+			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2.5},"id":"invented-job","object":"interaction","status":"requires_action","steps":[{"type":"function_call","name":"invented"}]}`)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -87,8 +87,8 @@ func testSnapshot(url string, keys []keyState, tokens []string, intake string) m
 	return map[string]any{"schema": 2, "generated_ms": 1,
 		"providers": map[string]any{"tavily": map[string]any{"baseUrl": url, "usage": map[string]any{"path": "/usage", "field": "key.usage"}, "tools": map[string]any{
 			"web_search": map[string]any{"method": "POST", "path": "/search", "unit": "credits", "idempotent": true, "inject": map[string]any{"include_usage": true}, "headers": map[string]any{"X-Opt-In": "true"}},
-			"submit":     map[string]any{"method": "POST", "path": "/submit", "unit": "credits", "idempotent": false},
-			"status":     map[string]any{"method": "GET", "path": "/tasks/{jobId}", "unit": "credits", "idempotent": true}}}},
+			"submit":     map[string]any{"method": "POST", "path": "/submit", "unit": "credits", "usageWhen": map[string]any{"field": "status", "equals": "completed"}, "job": map[string]any{"id": "id", "read": "status", "keepHours": 1}, "idempotent": false},
+			"status":     map[string]any{"method": "GET", "path": "/tasks/{jobId}", "unit": "credits", "usageOnce": "jobId", "usageWhen": map[string]any{"field": "status", "equals": "completed", "or": []string{"requires_action"}}, "idempotent": true}}}},
 		"connections": map[string]any{"tavily": map[string]any{"provider": "tavily", "tools": []string{"web_search", "submit", "status"}, "intake": intake, "keys": ks, "blocked": blocked}},
 		"tokens":      ts, "usageTokenSha256": sha("usage-token")}
 }
@@ -309,6 +309,13 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	gw.halt()
 	gw.start() // starts from the retained copy
 	served("tavily/web_search", testToken, "{}", "", "a restart on a bad snapshot")
+	// The call that starts a job carries the job's key without an amount; the read of its end carries both.
+	served("tavily/submit", testToken, "{}", "", "a job")
+	served("tavily/status", testToken, `{"jobId":"invented-job"}`, "", "the job's end")
+	lines, _ = gw.spool()
+	submit, read := lines[len(lines)-2], lines[len(lines)-1]
+	expect(t, []any{submit["usageKey"], submit["usage"], read["usageKey"], field(read, "usage", "amount")},
+		[]any{"tavily:invented-job", nil, "tavily:invented-job", 2.5}, "a job")
 	paused := testSnapshot(gw.url, keys, tokens, "paused")
 	field(paused, "connections", "tavily").(map[string]any)["tools"] = []string{"web_search"}
 	gw.write(paused)
@@ -324,7 +331,7 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	gw.write(testSnapshot(gw.url, keys, tokens, "blocked"))
 	gw.adoptWritten()
 	served("tavily/web_search", testToken, "{}", "budget-reached", "a reached budget")
-	expect(t, len(upstream.calls()), 5, "provider requests")
+	expect(t, len(upstream.calls()), 7, "provider requests")
 }
 
 // Caddy forwards /v1/call/* alone; a listener on another address exposes /v1/usage.

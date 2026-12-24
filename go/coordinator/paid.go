@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,8 +30,19 @@ func init() {
 	})
 }
 
-// paidPass first clears the gaps that an earlier release counted for free calls. It keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
+// paidPass first marks the billed calls that an earlier release recorded, and clears the gaps it counted for free calls. It keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
 func paidPass(ctx context.Context, a *App, now time.Time) error {
+	tools := []string{}
+	for name, p := range gatewayProviders {
+		for tool, t := range p.Tools {
+			if charge(t) != contract.GatewayChargeFree && t.Job == nil { // an older release charged a job on its read
+				tools = append(tools, name+"/"+tool)
+			}
+		}
+	}
+	if err := a.store.Write(ctx, nil, nil, func(q *Request) error { return q.db().PaidCallsMark(q.ctx(), tools) }); err != nil {
+		return err
+	}
 	for n := int64(1); n > 0; {
 		if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
 			n, err = q.db().PaidFreeGapsClear(q.ctx())
@@ -79,6 +91,52 @@ func paidPass(ctx context.Context, a *App, now time.Time) error {
 		}
 		return problemsSet(q, "paid-check", "^"+paidCause, problems)
 	})
+}
+
+// jobsRead reads the end of each job that Fleet started and that has no charge yet, so its amount is known also when nobody
+// read it, or its pipeline was cancelled. It only calls the job's read tool: hourly on the first day, then daily, until the
+// provider no longer keeps the job. The read's line charges the call that started the job (connAccount).
+func jobsRead(ctx context.Context, a *App, now time.Time) error {
+	if gatewayURL() == "" {
+		return nil
+	}
+	var keep int64
+	for _, p := range gatewayProviders {
+		for _, t := range p.Tools {
+			if t.Job != nil {
+				keep = max(keep, t.Job.KeepHours)
+			}
+		}
+	}
+	var jobs []db.ConnJobsUnreadRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		jobs, err = q.db().ConnJobsUnread(q.ctx(), now.Add(-time.Duration(keep)*time.Hour))
+		return err
+	}); err != nil {
+		return err
+	}
+	var failed error
+	for _, j := range jobs {
+		job, hours := gatewayProviders[j.Provider].Tools[j.Tool].Job, int64(now.Sub(j.StartedAt)/time.Hour)
+		if job == nil || hours < 1 || hours > job.KeepHours || hours > 24 && hours%24 != 0 {
+			continue
+		}
+		read := gatewayProviders[j.Provider].Tools[job.Read]
+		token, release, err := "", func() {}, errConnUnavailable
+		if j.DirectedBy != "" { // a connection may serve only its person
+			token, release, err = readTokenForPerson(ctx, a, j.Connection, j.ProjectID, j.DirectedBy)
+		}
+		if err != nil { // nobody started it, or that person has left: the project's own read
+			token, release, err = readTokenFor(ctx, a, j.Connection, j.ProjectID)
+		}
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("job of %s: %w", j.ID, err))
+			continue
+		}
+		gatewayCall(ctx, token, j.Connection, job.Read, map[string]string{*read.UsageOnce: strings.TrimPrefix(j.UsageKey, j.Connection+":")}, true)
+		release()
+	}
+	return failed
 }
 
 // connectionsSpend: what each connection used in the last days, by its name.

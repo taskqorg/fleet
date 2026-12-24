@@ -413,82 +413,14 @@ func (run *runRecord) outputFiles(q *Request, n int) ([]fileRef, error) {
 	return out, nil
 }
 
-// pipelineToolRun: the tool_run of a finished job (insertExecution writes it).
-type pipelineToolRun struct {
-	ID                string          `json:"id"`
-	Kind              string          `json:"kind"`
-	State             string          `json:"state"`
-	ProjectID         *string         `json:"projectId"`
-	ParentExecutionID string          `json:"parentExecutionId"`
-	ExperimentID      *string         `json:"experimentId"`
-	Variant           *string         `json:"variant"`
-	TaskID            *string         `json:"taskId"`
-	SessionID         *string         `json:"sessionId"`
-	DirectedBy        *string         `json:"directedBy"`
-	PipelineID        *string         `json:"pipelineId"`
-	PipelineRevision  *int64          `json:"pipelineRevision"`
-	StepID            *string         `json:"stepId"`
-	StartedAt         int64           `json:"startedAt"`
-	EndedAt           int64           `json:"endedAt"`
-	Data              pipelineJobCall `json:"data"`
-}
-
-type pipelineJobCall struct {
-	Tool       string          `json:"tool"`
-	RequestID  string          `json:"requestId"`
-	Outcome    string          `json:"outcome"`
-	ErrorCode  *string         `json:"errorCode"`
-	Usage      json.RawMessage `json:"usage"`
-	Connection string          `json:"connection"`
-}
-
-type pipelineCost struct {
-	Unit       string  `json:"unit"`
-	Credits    float64 `json:"credits"`
-	Connection string  `json:"connection"`
-}
-
-// pipelineUnits: a finished job's usage in a provider unit other than credits.
-type pipelineUnits struct {
-	Unit   string  `json:"unit"`
-	Amount float64 `json:"amount"`
-}
-
-// recordJob: a finished job's usage as one tool_run child of the step.
-func (run *runRecord) recordJob(q *Request, stepID, tool, jobID, connection string, usage json.RawMessage) error {
-	id := stepID + ":job:0"
-	lineage, err := q.db().PipelineStepLineage(q.ctx(), stepID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+// jobUsage: a finished job's charge as its step's usage, read from the call that started it (connAccount); none yet when the
+// provider has not reported it.
+func jobUsage(q *Request, connection, jobID string) (json.RawMessage, error) {
+	usage, err := q.db().PipelineJobUsage(q.ctx(), connection+":"+jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	dir := agentOpt(firstString(deref(lineage.DirectedBy), run.director()))
-	taskID := lineage.TaskID
-	if taskID == nil {
-		taskID = agentOpt(firstString(run.DeliveryID, run.TaskID))
-	}
-	jobNow := nowMs()
-	if _, err := insertExecution(q, pipelineToolRun{
-		ID: id, Kind: "tool_run", State: "succeeded", ProjectID: run.ProjectID, ParentExecutionID: stepID,
-		ExperimentID: agentOpt(run.ExperimentID), Variant: agentOpt(run.Variant),
-		TaskID: taskID, SessionID: lineage.SessionID, DirectedBy: dir,
-		PipelineID: lineage.PipelineID, PipelineRevision: lineage.PipelineRevision, StepID: lineage.StepID,
-		StartedAt: jobNow, EndedAt: jobNow,
-		Data: pipelineJobCall{Tool: tool, RequestID: jobID, Outcome: "ok", Usage: usage, Connection: connection},
-	}, goesOnWith(stepID, fleetToolCall)); err != nil {
-		return err
-	}
-	var cost any
-	var u struct {
-		Credits *float64 `json:"credits"`
-	}
-	var units pipelineUnits
-	if lenientDecode(usage, &u) == nil && u.Credits != nil {
-		cost = pipelineCost{Unit: "credits", Credits: *u.Credits, Connection: connection}
-	} else if lenientDecode(usage, &units) == nil && units.Unit != "" {
-		// A job measured in another unit (Gemini interaction tokens), in the shape connAccount writes.
-		cost = map[string]json.RawMessage{"unit": jsonBytes(units.Unit), units.Unit: jsonBytes(units.Amount), "amount": jsonBytes(units.Amount), "connection": jsonBytes(connection)}
-	}
-	return writeConnectionCost(q, id, cost)
+	return usage, err
 }
 
 // creditsOf: an execution's measured provider credits as a step's usage; none without calls.

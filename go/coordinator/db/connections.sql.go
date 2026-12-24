@@ -400,6 +400,97 @@ func (q *Queries) ConnHasActiveKey(ctx context.Context, name string) (bool, erro
 	return exists, err
 }
 
+const connJobAdopt = `-- name: ConnJobAdopt :exec
+UPDATE execution SET data=jsonb_set(data,'{usageKey}',to_jsonb($1::text)) WHERE id=(SELECT s.id FROM execution s
+ WHERE s.parent_execution_id= $2::text AND s.kind='tool_run' AND s.data->>'tool'= $3::text AND NOT s.data ? 'usageKey' ORDER BY s.seq DESC LIMIT 1)
+`
+
+type ConnJobAdoptParams struct {
+	UsageKey string
+	Step     string
+	Tool     string
+}
+
+// The submit of a pipeline step that had no clear answer started this job.
+func (q *Queries) ConnJobAdopt(ctx context.Context, arg ConnJobAdoptParams) error {
+	_, err := q.db.Exec(ctx, connJobAdopt, arg.UsageKey, arg.Step, arg.Tool)
+	return err
+}
+
+const connJobCall = `-- name: ConnJobCall :one
+SELECT e.id, coalesce(t.connection_cost IS NOT NULL, false)::boolean AS charged
+FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND e.data->>'usageKey'= $1::text AND e.id<> $2::text
+ORDER BY charged DESC, e.seq LIMIT 1
+`
+
+type ConnJobCallParams struct {
+	UsageKey string
+	ID       string
+}
+
+type ConnJobCallRow struct {
+	ID      string
+	Charged bool
+}
+
+// The other call that holds a job's key, and whether the job is charged.
+func (q *Queries) ConnJobCall(ctx context.Context, arg ConnJobCallParams) (ConnJobCallRow, error) {
+	row := q.db.QueryRow(ctx, connJobCall, arg.UsageKey, arg.ID)
+	var i ConnJobCallRow
+	err := row.Scan(&i.ID, &i.Charged)
+	return i, err
+}
+
+const connJobsUnread = `-- name: ConnJobsUnread :many
+SELECT e.id, (e.data->>'connection')::text AS connection, (e.data->>'tool')::text AS tool, (e.data->>'usageKey')::text AS usage_key,
+ coalesce(e.project_id,'')::text AS project_id, coalesce(e.directed_by,'')::text AS directed_by, e.started_at::pg_catalog.timestamptz AS started_at,
+ coalesce(c.provider,c.payload->>'provider','')::text AS provider
+FROM execution e JOIN api_connection c ON c.id='connection:'||(e.data->>'connection') LEFT JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND t.connection_cost IS NULL AND e.started_at>= $1::pg_catalog.timestamptz ORDER BY e.seq
+`
+
+type ConnJobsUnreadRow struct {
+	ID         string
+	Connection string
+	Tool       string
+	UsageKey   string
+	ProjectID  string
+	DirectedBy string
+	StartedAt  time.Time
+	Provider   string
+}
+
+// The jobs Fleet started since @since that have no charge yet, with the provider of their connection.
+func (q *Queries) ConnJobsUnread(ctx context.Context, since time.Time) ([]ConnJobsUnreadRow, error) {
+	rows, err := q.db.Query(ctx, connJobsUnread, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConnJobsUnreadRow
+	for rows.Next() {
+		var i ConnJobsUnreadRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Connection,
+			&i.Tool,
+			&i.UsageKey,
+			&i.ProjectID,
+			&i.DirectedBy,
+			&i.StartedAt,
+			&i.Provider,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const connKeyRecordedSince = `-- name: ConnKeyRecordedSince :one
 SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 FROM execution e JOIN execution_totals t ON t.execution_id=e.id
  WHERE e.kind='tool_run' AND e.data->>'keyFingerprint'= $1::text AND (e.data->>'startedAt')::bigint>= $2::bigint
@@ -586,23 +677,6 @@ type ConnTransferTotalsParams struct {
 func (q *Queries) ConnTransferTotals(ctx context.Context, arg ConnTransferTotalsParams) error {
 	_, err := q.db.Exec(ctx, connTransferTotals, arg.Ms, arg.ID)
 	return err
-}
-
-const connUsageKeyCount = `-- name: ConnUsageKeyCount :one
-SELECT count(*) FROM execution WHERE kind='tool_run' AND data->>'usageKey'= $1::text AND id<> $2::text
-`
-
-type ConnUsageKeyCountParams struct {
-	UsageKey string
-	ID       string
-}
-
-// Other call rows that already counted a usage key.
-func (q *Queries) ConnUsageKeyCount(ctx context.Context, arg ConnUsageKeyCountParams) (int64, error) {
-	row := q.db.QueryRow(ctx, connUsageKeyCount, arg.UsageKey, arg.ID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const connectionHealthClaimProbe = `-- name: ConnectionHealthClaimProbe :execrows

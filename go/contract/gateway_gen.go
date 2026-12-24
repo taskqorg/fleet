@@ -369,6 +369,18 @@ func (v *GatewayHop) Validate() error {
 	return nil
 }
 
+// GatewayJob: A tool that starts a job, whose charge another tool reports: the dotted reply field with the job id, the tool that reads the job (its usageOnce field takes the id), and how many hours after its start the provider still answers for it.
+type GatewayJob struct {
+	Id        string `json:"id"`
+	KeepHours int64  `json:"keepHours"`
+	Read      string `json:"read"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GatewayJob) Validate() error {
+	return nil
+}
+
 type GatewayKey struct {
 	EnabledAt *int64  `json:"enabledAt,omitempty"`
 	Id        string  `json:"id"`
@@ -547,6 +559,7 @@ type GatewayTool struct {
 	Headers             map[string]string          `json:"headers,omitempty"`
 	Idempotent          bool                       `json:"idempotent"`
 	Inject              map[string]json.RawMessage `json:"inject,omitempty"`
+	Job                 *GatewayJob                `json:"job,omitempty"`
 	Method              string                     `json:"method"`
 	Path                string                     `json:"path"`
 	PathPatterns        map[string]string          `json:"pathPatterns,omitempty"`
@@ -591,6 +604,11 @@ func (v *GatewayTool) Validate() error {
 	}
 	if v.FileFrom != nil {
 		if err := Check(v.FileFrom, "fileFrom"); err != nil {
+			return err
+		}
+	}
+	if v.Job != nil {
+		if err := Check(v.Job, "job"); err != nil {
 			return err
 		}
 	}
@@ -659,10 +677,12 @@ func (v *GatewayUsageSource) Validate() error {
 	return nil
 }
 
-// GatewayUsageWhen: Usage counts only when this reply field equals the value (Meshy job_status: status SUCCEEDED).
+// GatewayUsageWhen: Usage counts only when this reply field equals the value (Meshy job_status: status SUCCEEDED) or one of or, the other ends at which the reported amount is final. At one of free the provider charges nothing, whatever amount the reply shows.
 type GatewayUsageWhen struct {
-	Equals string `json:"equals"`
-	Field  string `json:"field"`
+	Equals string   `json:"equals"`
+	Field  string   `json:"field"`
+	Free   []string `json:"free,omitempty"`
+	Or     []string `json:"or,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
