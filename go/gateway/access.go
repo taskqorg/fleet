@@ -398,6 +398,47 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 	return out, rows.Err()
 }
 
+// queryHint says how to correct a refused read: the columns for an unknown column, the granted tables for an unknown
+// table, and for a table outside the grant what to call instead. Empty for any other refusal.
+func (g *gateway) queryHint(ctx context.Context, db *sql.DB, a *contract.GatewayAccess, text string, err error) string {
+	var pe *pgconn.PgError
+	if !errors.As(err, &pe) {
+		return ""
+	}
+	switch pe.Code {
+	case "42703":
+		if columns := g.queryColumns(ctx, db, text); columns != "" {
+			return "Columns: " + columns
+		}
+	case "42P01":
+		out, err := g.runQuery(ctx, db, true, "SELECT string_agg(DISTINCT table_name::text, ', ') FROM information_schema.columns WHERE table_schema = current_schema()", 1, 16<<10)
+		if err == nil && len(out.Rows) == 1 && out.Rows[0][0] != nil {
+			return fmt.Sprint("Granted tables: ", out.Rows[0][0])
+		}
+	case "42501":
+		table, ok := strings.CutPrefix(pe.Message, "permission denied for table ")
+		if !ok {
+			return ""
+		}
+		if tool := fleetTableTools[table]; tool != "" && deref(a.Database) == "fleet" {
+			return "The grant does not include table " + table + "; use " + tool
+		}
+		return "The grant does not include table " + table + "; sql_schema lists the granted tables"
+	}
+	return ""
+}
+
+// fleetTableTools names the tools that serve the tables of Fleet's own database that its read grant leaves out.
+var fleetTableTools = map[string]string{
+	"problem":                    "problem_get or problems_list",
+	"task_delivery_result":       "task_get or delivery_status",
+	"task_delivery_verification": "task_get or delivery_status",
+	"task_site_release":          "delivery_status or publishing_status",
+	"youtrack_binding":           "the YouTrack tools",
+	"youtrack_task":              "the YouTrack tools",
+	"youtrack_comment_work":      "the YouTrack tools",
+}
+
 var sqlWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 
 // queryColumns names the columns of the tables that a query with an unknown column mentions, so that the next query is
@@ -570,9 +611,9 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 			if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
 				g.drop(q.connection, l)
 			}
-			if pg && accessSQLState(err) == "42703" {
-				if columns := g.queryColumns(ctx, db, text); columns != "" {
-					err = fmt.Errorf("%w. Columns: %s", err, columns)
+			if pg {
+				if hint := g.queryHint(ctx, db, a, text, err); hint != "" {
+					err = fmt.Errorf("%w. %s", err, hint)
 				}
 			}
 			return failed(400, code, err, detail)

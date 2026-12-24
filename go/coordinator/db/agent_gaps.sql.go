@@ -18,7 +18,7 @@ SELECT coalesce(sum(n), 0)::int FROM (
  FROM agent_gap g
  LEFT JOIN execution c ON g.family = 'gateway-rejected' AND c.id = g.id
  LEFT JOIN execution x ON g.family = 'gateway-rejected' AND x.id = g.execution_id
- WHERE g.class = $1::text AND g.at >= $2::timestamptz AND g.at < $3::timestamptz
+ WHERE g.class = $1::text AND g.at >= $2::timestamptz AND g.at < $3::timestamptz AND g.id <> ALL($4::text[])
  GROUP BY g.family, g.line
  HAVING g.family <> 'gateway-rejected' OR count(DISTINCT nullif(
    coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
@@ -27,17 +27,60 @@ SELECT coalesce(sum(n), 0)::int FROM (
 `
 
 type AgentGapClassCountParams struct {
-	Class string
-	Since pgtype.Timestamptz
-	Until pgtype.Timestamptz
+	Class     string
+	Since     pgtype.Timestamptz
+	Until     pgtype.Timestamptz
+	Corrected []string
 }
 
 // Failures of one class in [since, until) (the watch's before and after windows).
 func (q *Queries) AgentGapClassCount(ctx context.Context, arg AgentGapClassCountParams) (int32, error) {
-	row := q.db.QueryRow(ctx, agentGapClassCount, arg.Class, arg.Since, arg.Until)
+	row := q.db.QueryRow(ctx, agentGapClassCount,
+		arg.Class,
+		arg.Since,
+		arg.Until,
+		arg.Corrected,
+	)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const agentGapCorrected = `-- name: AgentGapCorrected :many
+SELECT g.id FROM agent_gap g JOIN execution c ON c.id = g.id
+WHERE g.family = 'database-error' AND g.at >= $1::timestamptz AND g.at < $2::timestamptz AND EXISTS (
+  SELECT 1 FROM execution o
+  WHERE o.project_id = c.project_id AND o.state = 'succeeded' AND o.kind = 'tool_run'
+    AND o.started_at > c.started_at AND o.started_at <= c.started_at + interval '1 hour'
+    AND o.data->>'tokenRef' = c.data->>'tokenRef' AND o.data->>'mcpSessionId' IS NOT DISTINCT FROM c.data->>'mcpSessionId'
+    AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool')
+`
+
+type AgentGapCorrectedParams struct {
+	Since pgtype.Timestamptz
+	Until pgtype.Timestamptz
+}
+
+// The database refusals of a window that their run corrected: within an hour the same run token (and MCP session, for an
+// outside agent) has a successful call of the same tool on the same connection. They open no finding.
+func (q *Queries) AgentGapCorrected(ctx context.Context, arg AgentGapCorrectedParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, agentGapCorrected, arg.Since, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const agentGapDispatchRows = `-- name: AgentGapDispatchRows :many

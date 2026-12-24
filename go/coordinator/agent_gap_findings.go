@@ -104,6 +104,12 @@ func agentGapFindingOf(q *Request, class string) (*gapFinding, error) {
 	return nil, nil
 }
 
+// agentGapCorrected: the ids of the window's refusals that their run corrected. Never nil: <> ALL(NULL) keeps no row.
+func agentGapCorrected(q *Request, since, until time.Time) ([]string, error) {
+	ids, err := q.db().AgentGapCorrected(q.ctx(), db.AgentGapCorrectedParams{Since: gapTime(since), Until: gapTime(until)})
+	return append([]string{}, ids...), err
+}
+
 // gapProblemText: the problem's text, what agents lack and where the fix goes.
 func gapProblemText(c contract.AgentGapClass, days int, prefix string) string {
 	hosts := []string{}
@@ -160,6 +166,12 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	if err != nil {
 		return err
 	}
+	// A refusal its run corrected opens no finding; the agent_gaps read still counts it.
+	corrected, err := agentGapCorrected(q, from, now.Add(time.Minute))
+	if err != nil {
+		return err
+	}
+	rows = slices.DeleteFunc(rows, func(x db.AgentGapRowsRow) bool { return slices.Contains(corrected, x.ID) })
 	reply := agentGapsReplyOf(rules, rows, &contract.AgentGapsRequest{}, nil, from, now, fr.Days)
 	classes := map[string]contract.AgentGapClass{}
 	for _, c := range reply.Classes {
@@ -201,7 +213,11 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 		f, held := findings[c.Class]
 		prefix := ""
 		if held && f.State == "fixed" {
-			n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: c.Class, Since: gapTime(*f.VerdictAt), Until: gapTime(now.Add(time.Minute))})
+			since, err := agentGapCorrected(q, *f.VerdictAt, now.Add(time.Minute))
+			if err != nil {
+				return err
+			}
+			n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: c.Class, Since: gapTime(*f.VerdictAt), Until: gapTime(now.Add(time.Minute)), Corrected: since})
 			if err != nil {
 				return err
 			}
@@ -441,7 +457,11 @@ func gapVerdict(q *Request, rules *gapRules, f gapFinding, c contract.AgentGapCl
 	}
 	at := *f.ChangeAt
 	count := func(since, until time.Time) (int32, int32, error) {
-		n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: f.Class, Since: gapTime(since), Until: gapTime(until)})
+		corrected, err := agentGapCorrected(q, since, until)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: f.Class, Since: gapTime(since), Until: gapTime(until), Corrected: corrected})
 		if err != nil {
 			return 0, 0, err
 		}
