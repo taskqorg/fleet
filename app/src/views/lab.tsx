@@ -14,6 +14,7 @@ import {
   type IconName, ShellStatus, ShellActions, actions, Presets, QuestionCard, DetailHead, StateDot, MatrixCell, DiffRow,
   InheritedRows, AgeChip, cause, finishedStates, type Life, type MatrixCellState, type View,
   timeOf, basisOf, LiveRow,
+  spendOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, useAlive, type OpName, type Ops } from '../api.ts';
 import { useAnswers } from '../answers.ts';
@@ -1031,12 +1032,11 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
       : failed.length === ts.length ? 'fail' : counted.length < ts.length ? 'partial' : 'pass';
     const live = running[0]?.planSummary;
     const durations = ts.map(t => t.durationMs).filter((d): d is number => d != null).sort((x, y) => x - y);
-    const usd = ts.flatMap(t => t.cost ?? []).filter(x => x.value != null && x.currency === 'USD');
     return {
       state, score, k: counted.length, n: Math.max(ts.length, e.repeats),
       step: live && live.planned ? `${Math.min(live.planned, live.selected ?? 0)}/${live.planned}` : undefined,
       time: durations.length ? msMeasured(durations[Math.floor((durations.length - 1) / 2)]) : undefined,
-      cost: usd.length ? { value: usd.reduce((n, x) => n + x.value!, 0), basis: costBasisOf(usd[0].basis), currency: 'USD' } : undefined,
+      spend: spendOf(ts.flatMap(t => t.cost ?? [])),
       note: state === 'fail' ? problemText(failed[0]?.problem) ?? 'failed'
         : state === 'partial' ? `${ts.length - counted.length} of ${ts.length} left out${failed.length ? `: ${problemText(failed[0].problem) ?? 'failed'}` : ''}`
           : state === 'excluded' ? (e.state === 'draft' ? 'not run yet' : undefined) : undefined,
@@ -1197,7 +1197,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
                   return (
                     <td data-label={v.label}>
                       <MatrixCell state={view().state} label={`Example ${p.id}, variant ${v.label}`} score={view().score} k={view().k} n={view().n}
-                        step={view().step} time={view().time} cost={view().cost} note={view().note} confounders={view().confounders}
+                        step={view().step} time={view().time} spend={view().spend} note={view().note} confounders={view().confounders}
                         onOpen={() => setOpenCell(c => c === key ? null : key)}
                         onRetry={view().retryKeys.length ? () => { for (const cell of view().retryKeys) void act('lab_cell_action', { experimentId: props.id, cell, action: 'retry' }); } : undefined} />
                     </td>

@@ -55,19 +55,16 @@
     },
     "LiveCostPoint": {
       "type": "object", "additionalProperties": false,
-      "required": ["from", "to", "completedTasks", "servedBotRequests", "knownUsd", "knownBotUsd", "unpricedRuns", "runsMissingTurns", "baselineDaysKnown", "costPerResultUsd", "baselineMeanUsd", "index", "indexPartial", "stepPriceUsd", "stepPriceIndex", "turnsPerResult", "botSpendShare"],
+      "required": ["from", "to", "completedTasks", "servedBotRequests", "unpricedRuns", "runsMissingTurns", "baselineDaysKnown", "index", "indexPartial", "stepPriceIndex", "turnsPerResult", "botSpendShare"],
       "properties": {
         "from": {"type": "string"}, "to": {"type": "string"},
         "completedTasks": {"type": "integer"}, "servedBotRequests": {"type": "integer"},
-        "knownUsd": {"type": ["number", "null"], "description": "Subtotal of known USD price figures, including partial figures and subscription list-price equivalents. Null when none is known."},
-        "knownBotUsd": {"type": ["number", "null"], "description": "Known bot subtotal with the same USD basis."},
+        "known": {"$ref": "#/$defs/SpendMoney", "description": "Known USD price figures of the day, including partial ones: paid and subscription list value apart, never to be added. Absent when none is known."},
         "unpricedRuns": {"type": "integer"}, "runsMissingTurns": {"type": "integer"},
         "baselineDaysKnown": {"type": "integer", "description": "Baseline days with computable known USD per result, including days with partial pricing."},
-        "costPerResultUsd": {"type": ["number", "null"], "description": "Known USD per completed result. A subtotal when unpricedRuns is positive."},
-        "baselineMeanUsd": {"type": ["number", "null"], "description": "Mean cost per result across usable baseline days."},
+        "costPerResult": {"$ref": "#/$defs/SpendMoney", "description": "Each known figure per completed result; a subtotal when unpricedRuns is positive."},
         "index": {"type": ["number", "null"]},
         "indexPartial": {"type": "boolean", "description": "A numeric index with incomplete current or baseline pricing, or fewer than seven usable baseline days."},
-        "stepPriceUsd": {"type": ["number", "null"], "description": "USD per turn, weighted by the previous seven days' profile mix."},
         "stepPriceIndex": {"type": ["number", "null"], "description": "Step price with the previous seven days' price for the same basket fixed at 100."},
         "turnsPerResult": {"type": ["number", "null"]}, "botSpendShare": {"type": ["number", "null"]}
       }

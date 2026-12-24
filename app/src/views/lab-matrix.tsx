@@ -4,10 +4,9 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
-  Button, DataTable, Empty, ErrorBanner, MatrixCell, Num, ProblemRow, Skeleton, TableName, TableRow, agentLabel, msMeasured,
+  Button, DataTable, Empty, ErrorBanner, MatrixCell, Num, ProblemRow, Skeleton, TableName, TableRow, agentLabel, msMeasured, spendText, type SpendPair,
   type MatrixCellState,
-  money,
-} from '../../../packages/ui/src/index.ts';
+  } from '../../../packages/ui/src/index.ts';
 import { op, useAlive, type Ops } from '../api.ts';
 import { useLocation } from '../router.ts';
 import type { LabLeaderboardEntry } from '../../../contracts/generated/ops.ts';
@@ -32,7 +31,7 @@ export type ComparisonCell = {
   row: string; col: string;
   trials: number; succeeded: number; failed: number;
   score: number | null; wallMs: number | null;
-  tokens: number; costUsd: number | null; costBases: string[];
+  tokens: number; cost: SpendPair | null;
   useCases: number; groups: number;
   /** The group with the best score: Promote and the click open its latest experiment. */
   best: LabLeaderboardEntry;
@@ -69,7 +68,7 @@ export function comparisonCells(entries: readonly LabLeaderboardEntry[]): { form
     const scored = es.filter(e => e.scoreForm === form && e.scoreMean != null && e.succeededTrials > 0);
     const w = scored.reduce((n, e) => n + e.succeededTrials, 0);
     const score = w ? scored.reduce((n, e) => n + e.scoreMean! * e.succeededTrials, 0) / w : null;
-    const priced = es.filter(e => e.costUsd != null);
+    const priced = es.flatMap(e => e.cost ?? []);
     const best = (scored.length ? scored : es).toSorted((a, b) => (b.scoreMean ?? -1) - (a.scoreMean ?? -1) || b.trials - a.trials)[0];
     cells.push({
       row, col, best, groups: es.length,
@@ -79,8 +78,7 @@ export function comparisonCells(entries: readonly LabLeaderboardEntry[]): { form
       score,
       wallMs: weightedMedian(es.filter(e => e.wallMsMedian != null).map(e => ({ v: e.wallMsMedian!, w: e.trials }))),
       tokens: es.reduce((n, e) => n + e.tokensTotal, 0),
-      costUsd: priced.length ? priced.reduce((n, e) => n + e.costUsd!, 0) : null,
-      costBases: [...new Set(es.map(e => e.costBasis).filter(Boolean))],
+      cost: priced.length ? priced.reduce((a, b) => ({ billedUsd: a.billedUsd + b.billedUsd, subscriptionUsd: a.subscriptionUsd + b.subscriptionUsd })) : null,
       useCases: new Set(es.map(e => e.useCaseId)).size,
     });
   }
@@ -103,7 +101,7 @@ const pct = (r: number) => r <= 0 ? '0%' : r < 0.01 ? '<1%' : `${Math.round(r * 
 
 /** Details of a cell, in its tooltip (OR-59): tokens, cost with basis, how many groups and use cases it joins. */
 function cellDetails(c: ComparisonCell, form: string | null): string {
-  const cost = c.costUsd == null ? 'cost unavailable' : `cost ${money(c.costUsd).text}${c.costBases.length && !c.costBases.includes('measured') ? ` (${c.costBases.join(', ')})` : ''}`;
+  const cost = c.cost ? `cost ${spendText(c.cost)}` : 'cost unavailable';
   return [
     `${c.succeeded} succeeded, ${c.failed} failed of ${c.trials} trials`,
     `tokens ${c.tokens.toLocaleString('en')}`, cost,

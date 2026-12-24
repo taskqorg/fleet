@@ -100,7 +100,7 @@ func cloneLabLeaderboardReply(in contract.LabLeaderboardReply) contract.LabLeade
 	entries := make([]contract.LabLeaderboardEntry, len(in.Entries))
 	for i, e := range in.Entries {
 		e.ConfigRef = clonePtr(e.ConfigRef)
-		e.CostUsd = clonePtr(e.CostUsd)
+		e.Cost = clonePtr(e.Cost)
 		e.Model = clonePtr(e.Model)
 		e.Profile = clonePtr(e.Profile)
 		e.ScoreMax = clonePtr(e.ScoreMax)
@@ -234,7 +234,7 @@ type leaderboardAcc struct {
 	failedTrials       int64
 	durationsMs        []float64
 	tokensTotal        int64
-	costUsd            float64
+	cost            *contract.SpendMoney
 	costPriced         int
 	costUnpriced       int
 	costBases          []contract.ResourceBasis
@@ -409,7 +409,7 @@ func int64OrZero(v *int64) int64 {
 
 type trialSpendAcc struct {
 	tokensTotal  int64
-	costUsd      float64
+	cost      *contract.SpendMoney
 	costPriced   int
 	costUnpriced int
 	costBases    []contract.ResourceBasis
@@ -424,7 +424,7 @@ func addTrialCostFigures(ts *trialSpendAcc, figs []contract.CostFigure) bool {
 			continue
 		}
 		if cf.Value != nil && deref(cf.Currency) == "USD" {
-			ts.costUsd += *cf.Value
+			ts.cost = addSpend(ts.cost, spendMoneyOf(string(cf.Basis), *cf.Value))
 			ts.costPriced++
 			ts.costBases = append(ts.costBases, cf.Basis)
 		}
@@ -686,7 +686,7 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 						ts.costUnpriced += int(sp.CostUnpriced)
 					}
 					if sp.CostCurrency != nil && *sp.CostCurrency == "USD" && sp.CostBasis != nil && sp.CostValue != nil {
-						ts.costUsd += *sp.CostValue
+						ts.cost = addSpend(ts.cost, spendMoneyOf(*sp.CostBasis, *sp.CostValue))
 						ts.costPriced++
 						ts.costBases = append(ts.costBases, contract.ResourceBasis(*sp.CostBasis))
 					}
@@ -784,7 +784,7 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 			}
 			acc.tokensTotal += trialTokens
 			if ts != nil {
-				acc.costUsd += ts.costUsd
+				acc.cost = addSpend(acc.cost, ts.cost)
 				acc.costPriced += ts.costPriced
 				acc.costUnpriced += ts.costUnpriced
 				acc.costBases = append(acc.costBases, ts.costBases...)
@@ -825,11 +825,10 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 			mean := sum / float64(len(acc.scores))
 			meanPtr, minPtr, maxPtr = &mean, &lo, &hi
 		}
-		var costPtr *float64
+		var costPtr *contract.SpendMoney
 		costBasis := string(contract.ResourceBasisUnavailable)
 		if acc.costPriced > 0 && acc.costUnpriced == 0 {
-			v := acc.costUsd
-			costPtr = &v
+			costPtr = acc.cost
 			costBasis = string(weakestBasis(acc.costBases...))
 		}
 		out.Entries = append(out.Entries, contract.LabLeaderboardEntry{
@@ -850,7 +849,7 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 			FailedTrials:       acc.failedTrials,
 			WallMsMedian:       medianInt64(acc.durationsMs),
 			TokensTotal:        acc.tokensTotal,
-			CostUsd:            costPtr,
+			Cost:               costPtr,
 			CostBasis:          costBasis,
 			LatestExperimentId: acc.latestExperimentID,
 			LatestAt:           acc.latestAt.UTC().Format(time.RFC3339Nano),

@@ -244,7 +244,7 @@ function ShareDemo() {
 
 function MatrixDemo() {
   return <div class="grid2">
-    <MatrixCell state="pass" label="Example 3, variant codeMode" score={0.91} k={3} n={3} time={m(252)} cost={{ value: 1.84, basis: 'measured', currency: 'USD' }} confounders="pds18-native · claude · opus-5.5" onOpen={() => {}} />
+    <MatrixCell state="pass" label="Example 3, variant codeMode" score={0.91} k={3} n={3} time={m(252)} spend={{ billedUsd: 1.84, subscriptionUsd: 0 }} confounders="pds18-native · claude · opus-5.5" onOpen={() => {}} />
     <MatrixCell state="partial" label="Example 3, variant baseline" score={0.64} k={2} n={3} note="1 repeat left out: host changed" onOpen={() => {}} />
     <MatrixCell state="fail" label="Example 4, variant codeMode" k={0} n={3} note="timeout at step 4/6" onOpen={() => {}} onRetry={() => {}} />
     <MatrixCell state="running" label="Example 4, variant baseline" k={1} n={3} step="3/6" time={m(125)} onOpen={() => {}} />

@@ -77,7 +77,7 @@ const SHARE = [{ label: 'PR checks', v: 41, tone: 'd1' as const }, { label: 'Que
 const SHARE_LEGEND = SHARE.flatMap((_, i) => [`part ${i + 1}`, `part ${i + 1} value`, `part ${i + 1} share`]);
 
 const MATRIX: Record<string, Parameters<typeof MatrixCell>[0]> = {
-  pass: { state: 'pass', label: 'Example 3, variant codeMode', score: 0.91, k: 3, n: 3, time: m(252), cost: usd(1.84), confounders: 'pds18-native · claude · opus-5.5', onOpen: noop },
+  pass: { state: 'pass', label: 'Example 3, variant codeMode', score: 0.91, k: 3, n: 3, time: m(252), spend: { billedUsd: 1.84, subscriptionUsd: 0 }, confounders: 'pds18-native · claude · opus-5.5', onOpen: noop },
   partial: { state: 'partial', label: 'Example 3, variant baseline', score: 0.64, k: 2, n: 3, note: '1 repeat left out: host changed', onOpen: noop },
   fail: { state: 'fail', label: 'Example 4, variant codeMode', k: 0, n: 3, note: 'timeout at step 4/6', onOpen: noop, onRetry: noop },
   running: { state: 'running', label: 'Example 4, variant baseline', k: 1, n: 3, step: '3/6', time: m(125), onOpen: noop },

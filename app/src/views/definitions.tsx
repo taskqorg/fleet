@@ -8,6 +8,7 @@ import {
   Totals, CostFigures, Num, Icon, duration, msMeasured, matchSearch, SearchField,
   type CostFigureLike, type IconName, type PickProject, type StateOf, type StepItem, type TotalItem,
   basisOf,
+  spendText,
 } from '../../../packages/ui/src/index.ts';
 import { op, writeOnce, useAlive, type Ops } from '../api.ts';
 import { usePins } from '../prefs.ts';
@@ -862,7 +863,7 @@ function CatalogueMethods() {
             icon="clock"
             label="Time / cost"
             meta={a.wallMsMedian == null ? 'Time unavailable' : <><Num m={msMeasured(a.wallMsMedian, 'measured')} kind="duration" /> · {a.durationSamples == null ? 'pipeline usage window' : `${a.durationSamples} samples`}</>}
-            value={a.costUsd == null ? 'Cost unavailable' : <Num m={{ value: a.costUsd, currency: 'USD', basis: costBasisOf(a.costBasis) }} kind="money" />}
+            value={a.cost ? spendText(a.cost) : 'Cost unavailable'}
           />
           <KvRow icon="folder-open" label="Recommended for" meta={m.recommendedFor.join(', ') || 'None'} />
           {a.state && <p class="muted">{a.state} · {a.stopReason ?? ''} · {a.failedCells ?? 0} failed · {a.excludedCells ?? 0} excluded</p>}

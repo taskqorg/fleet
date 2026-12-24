@@ -509,27 +509,34 @@ func (v *ListSpendRequest) Validate() error {
 }
 
 type LiveCostPoint struct {
-	BaselineDaysKnown int64    `json:"baselineDaysKnown"`
-	BaselineMeanUsd   *float64 `json:"baselineMeanUsd"`
-	BotSpendShare     *float64 `json:"botSpendShare"`
-	CompletedTasks    int64    `json:"completedTasks"`
-	CostPerResultUsd  *float64 `json:"costPerResultUsd"`
-	From              string   `json:"from"`
-	Index             *float64 `json:"index"`
-	IndexPartial      bool     `json:"indexPartial"`
-	KnownBotUsd       *float64 `json:"knownBotUsd"`
-	KnownUsd          *float64 `json:"knownUsd"`
-	RunsMissingTurns  int64    `json:"runsMissingTurns"`
-	ServedBotRequests int64    `json:"servedBotRequests"`
-	StepPriceIndex    *float64 `json:"stepPriceIndex"`
-	StepPriceUsd      *float64 `json:"stepPriceUsd"`
-	To                string   `json:"to"`
-	TurnsPerResult    *float64 `json:"turnsPerResult"`
-	UnpricedRuns      int64    `json:"unpricedRuns"`
+	BaselineDaysKnown int64       `json:"baselineDaysKnown"`
+	BotSpendShare     *float64    `json:"botSpendShare"`
+	CompletedTasks    int64       `json:"completedTasks"`
+	CostPerResult     *SpendMoney `json:"costPerResult,omitempty"`
+	From              string      `json:"from"`
+	Index             *float64    `json:"index"`
+	IndexPartial      bool        `json:"indexPartial"`
+	Known             *SpendMoney `json:"known,omitempty"`
+	RunsMissingTurns  int64       `json:"runsMissingTurns"`
+	ServedBotRequests int64       `json:"servedBotRequests"`
+	StepPriceIndex    *float64    `json:"stepPriceIndex"`
+	To                string      `json:"to"`
+	TurnsPerResult    *float64    `json:"turnsPerResult"`
+	UnpricedRuns      int64       `json:"unpricedRuns"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LiveCostPoint) Validate() error {
+	if v.CostPerResult != nil {
+		if err := Check(v.CostPerResult, "costPerResult"); err != nil {
+			return err
+		}
+	}
+	if v.Known != nil {
+		if err := Check(v.Known, "known"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

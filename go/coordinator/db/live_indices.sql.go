@@ -259,6 +259,7 @@ WITH priced AS (
            (coalesce(e.bot_id,s.bot_id) IS NOT NULL)::bool AS bot,
            t.turn_count,
            CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END AS usd,
+           coalesce(sp.cost_basis <> 'subscription', false)::bool AS billed,
            (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL OR sp.cost_currency IS DISTINCT FROM 'USD'
              OR sp.cost_value IS NULL OR sp.cost_unpriced > 0)::bool AS incomplete
     FROM execution e
@@ -271,7 +272,7 @@ WITH priced AS (
       AND ($3::text IS NULL OR e.project_id = $3::text)
 )
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, profile, bot,
-    coalesce(sum(usd),0)::float8 AS known_usd, count(usd)::bigint AS priced_runs,
+    coalesce(sum(usd),0)::float8 AS known_usd, coalesce(sum(usd) FILTER (WHERE billed),0)::float8 AS billed_usd, count(usd)::bigint AS priced_runs,
     count(*) FILTER (WHERE incomplete)::bigint AS unpriced_runs,
     coalesce(sum(turn_count),0)::bigint AS turns, count(*) FILTER (WHERE turn_count IS NULL)::bigint AS runs_missing_turns
 FROM priced GROUP BY 1,2,3 ORDER BY 1,2,3
@@ -288,6 +289,7 @@ type LiveIndexSpendRow struct {
 	Profile          string
 	Bot              bool
 	KnownUsd         float64
+	BilledUsd        float64
 	PricedRuns       int64
 	UnpricedRuns     int64
 	Turns            int64
@@ -309,6 +311,7 @@ func (q *Queries) LiveIndexSpend(ctx context.Context, arg LiveIndexSpendParams) 
 			&i.Profile,
 			&i.Bot,
 			&i.KnownUsd,
+			&i.BilledUsd,
 			&i.PricedRuns,
 			&i.UnpricedRuns,
 			&i.Turns,
