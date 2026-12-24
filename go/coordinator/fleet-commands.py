@@ -249,7 +249,7 @@ def every_service():
 
 def containers():
     """Docker's list needs root, so sudo allows this one exact command. Podman containers are services of their user."""
-    if not os.path.exists(SUDOERS):
+    if not os.path.exists(DOCKER_PS[0]):
         return None
     out = []
     for line in output(["sudo", "-n", *DOCKER_PS]).splitlines():
@@ -300,9 +300,12 @@ def server_state(args):
     if names is not None:
         return {"services": states(names)}
     out = {"services": every_service(), "note": "Stopped services of a user are not listed; ask for one by name."}
-    found = containers()
-    if found is not None:
-        out["containers"] = found
+    try:
+        found = containers()
+        if found is not None:
+            out["containers"] = found
+    except Refused as e:  # the services are still an answer
+        out["note"] += f" The container list failed: {e}."
     return out
 
 
