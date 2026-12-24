@@ -121,7 +121,8 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 		case "retry":
 			err = previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
 		case "offer":
-			decides := operator && checkHumanAcceptance(q, t, "", true) == nil
+			bot, _ := problemCaller(q)
+			decides := (operator || bot != "" && !assignedRecoveryBot(q, p, bot)) && checkHumanAcceptance(q, t, "", true) == nil
 			err = previewTaskRecoveryOffer(q, t, latest, decides)
 		case "complete_with_gap":
 			_, err = planRecoveryDeliveredGapFor(q, t, cache)

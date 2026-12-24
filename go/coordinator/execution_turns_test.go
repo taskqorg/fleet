@@ -3156,6 +3156,18 @@ func TestSQLRules(t *testing.T) {
 			// a run of other work. The task's own run and a retry leave the stop in force.
 			otherRun := newID()
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,project_id,state,started_at,last_seen_at,data) VALUES($1,'agent_run',$2,'running',now(),now(),'{}')", otherRun, project)
+			// A reviewer of the task and a helper that the task's run started work for the task, though neither names it.
+			reviewer, helper, reviewSession, helperSession := newID(), newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES($1,$2,$3,jsonb_build_object('reviewTaskId',$4::text))`, reviewSession, testOwnerEmail, project, task)
+			lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,directed_by,project_id) VALUES($1,$2,$3,$4)", helperSession, run, testOwnerEmail, project)
+			for id, session := range map[string]string{reviewer: reviewSession, helper: helperSession} {
+				lifecycleSQL(t, e, "INSERT INTO execution(id,kind,project_id,session_id,state,started_at,last_seen_at,data) VALUES($1,'agent_run',$2,$3,'running',now(),now(),'{}')", id, project, session)
+			}
+			managed := func(id string) func(*Request) { // as /api/hosts/agent-tools binds the call of a run or a bot
+				return func(q *Request) {
+					q.person, q.agent, q.host = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+id, &authHost{HostID: "stop-host"}
+				}
+			}
 			held := "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='github:anna' WHERE id=$1"
 			for _, c := range []struct {
 				name, trigger string
@@ -3164,9 +3176,10 @@ func TestSQLRules(t *testing.T) {
 			}{
 				{"site-agents", "release", true, func(q *Request) { q.person = &Person{Email: "site-agents", Owner: true} }},
 				{"an outside agent", "release", true, func(q *Request) { q.person, q.hubProject = &Person{Email: testOwnerEmail, Owner: true}, project }},
-				{"a run of other work", "release", true, func(q *Request) {
-					q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+otherRun
-				}},
+				{"a run of other work", "release", true, managed(otherRun)},
+				{"the task's own run", "release", false, managed(run)},
+				{"a reviewer of the task", "release", false, managed(reviewer)},
+				{"a helper of the task's run", "release", false, managed(helper)},
 				{"a person's retry", "retry", false, func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }},
 			} {
 				events = []forgeStopEvent{{"2", forgeDraft, "anna", time.Now()}}
@@ -3179,8 +3192,11 @@ func TestSQLRules(t *testing.T) {
 					c.who(q)
 					_, err := taskTransition(q, task, c.trigger, "")
 					return err
-				}); err != nil {
+				}); (err != nil) != (c.trigger == "release" && !c.ends) {
 					t.Errorf("%s: %v", c.name, err)
+				}
+				if c.trigger == "release" && !c.ends {
+					continue // still held
 				}
 				err := ready()
 				if c.ends && err != nil {
@@ -3190,6 +3206,7 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("mark ready after the %s by %s: %v", c.trigger, c.name, err)
 				}
 			}
+			lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id IN ($1,$2,$3)", otherRun, reviewer, helper)
 			// An ordinary hold and a pause cover the stops too, and so does the person's own request to go on.
 			for i, letGo := range []func() (int, map[string]any){
 				func() (int, map[string]any) {

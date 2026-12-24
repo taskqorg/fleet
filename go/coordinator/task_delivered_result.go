@@ -35,13 +35,13 @@ type acceptanceBasis struct {
 	resultID    string
 	gap         bool // the close records a verification gap: requirement rows stay open
 	gapDetail   string
-	named       []string                           // requirement rows a person's acceptance names
+	named       []string                           // requirement rows the acceptance names
 	observed    []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
 	paused      *pausedAcceptanceRecord
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
-	person := q != nil && q.person != nil && by == q.person.Email && answersInPerson(q)
+	decided := q != nil && q.person != nil && (by == q.person.Email && answersInPerson(q) || b.policy == "" && by == actor(q, q.person.Email))
 	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}, ResultId: strPtr(b.resultID)}
 	if b.delivery != nil {
 		p := b.delivery
@@ -82,7 +82,7 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 	if len(out.Checked) == 0 {
 		out.Checked = append(out.Checked, "nothing")
 	}
-	if !person && b.paused == nil {
+	if !decided && b.paused == nil { // nobody, person or agent, asked for this acceptance
 		out.AutomaticBy = strPtr(firstString(b.policy, by))
 	}
 	return out
@@ -133,7 +133,7 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 }
 
 // noChangeOffer: the delivered result is a judgement of a no-change report (noChangeResult). Whoever may access the
-// task's project settles it, the coordinator's login included, but not a run or conversation and not a bot (q.agent),
+// task's project settles it, the coordinator's login and other agents included, but not the task's own runs (mayDecideTask),
 // not a viewer, and no machine login when the task asks for a person (checkHumanAcceptance).
 func noChangeOffer(q *Request, t db.Task, offer deliveredTaskResult) bool {
 	_, judge, err := noChangeResult(q, t, offer.ExecutionID)
@@ -402,7 +402,7 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 	case rec.AutomaticBy != nil || len(basis.named) == 0:
 		c.Gap = "acceptance proved the result, not a named requirement"
 	default:
-		// Only the rows a person's acceptance names settle, on that acceptance and the facts it rests on.
+		// Only the rows that the acceptance names settle, on that acceptance and the facts it rests on.
 		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
 		for _, f := range rec.Checked {
 			if f != "nothing" {
@@ -426,12 +426,12 @@ func (b acceptanceBasis) liveCheckMet(t db.Task) (string, bool) {
 }
 
 // recordedGap: what this acceptance leaves unproven, "" when nothing is. A person who accepts a result has looked at it;
-// an automatic acceptance of an installed delivery has not, so an unproven live check stays a gap there.
+// for an agent and an automatic acceptance the evidence counts, so an unproven live check stays a gap there.
 func (b acceptanceBasis) recordedGap(q *Request, id string, evidence contract.TaskAcceptanceEvidence) (string, error) {
 	if b.gap {
 		return firstString(b.gapDetail, b.policy, "a check was not completed"), nil
 	}
-	if evidence.AutomaticBy == nil {
+	if evidence.AutomaticBy == nil && answersInPerson(q) {
 		return "", nil
 	}
 	t, err := taskLoad(q, id)
