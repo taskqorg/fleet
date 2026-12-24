@@ -87,6 +87,7 @@ type App struct {
 	triggerCoverage     atomic.Pointer[triggerPassCoverage]
 
 	hostPollListener *hostPollListener
+	sitePasses       sitePasses
 
 	closedChangeReopen  func(context.Context, string, closedChangeDecision) error
 	fenceTaskPublishing func(context.Context, string) error
