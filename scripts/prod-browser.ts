@@ -1,9 +1,14 @@
 // The one way a walk or check script opens the deployed site in Playwright (AGENTS.md, "Opening the deployed web app"):
-// a context that sends the Access service token to that origin only, and output that never carries a credential. A
+// a context that holds Fleet's 24-hour site pass (docs/designs/fleet-project-access.md#site-passes), the session cookie of
+// that one host and never its key, and output that never carries a credential. A
 // Playwright error (a TimeoutError's call log, a response dump) can quote request headers and cookies, among them
 // CF_Authorization; such a script prints only an error's first line, with Cookie, Authorization, CF-Access-* and
 // CF_Authorization values redacted (redact), and an error nothing caught ends the process the same way (guardOutput).
-import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 
 export const ORIGIN = new URL(process.env.FLEET_ORIGIN ?? 'https://fleet.ufobe.com').origin;
 
@@ -15,9 +20,8 @@ export function redact(e: unknown): string {
     // A Cloudflare Access cookie anywhere else.
     .replace(/(CF_Authorization|CF_AppSession|CF_Binding)=[^;\s"',}]+/g, '$1=[redacted]')
     .replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
-    // The token itself, however it is quoted (a name/value header pair, a URL).
-    .split(process.env.CF_ACCESS_CLIENT_SECRET || '\u0000never').join('[redacted]')
-    .split(process.env.CF_ACCESS_CLIENT_ID || '\u0000never').join('[redacted]');
+    // The session itself, however it is quoted (a name/value pair, a URL): an Access session is a JSON Web Token.
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]');
 }
 
 /** An error nothing caught ends the process with its redacted first line instead of Node's full dump. */
@@ -27,16 +31,43 @@ export function guardOutput() {
   process.on('unhandledRejection', stop);
 }
 
-/** The Access service token from the environment (sourced from ~/.config/ufobe-agents/site-access.env), or null. */
-export function token(): { id: string; secret: string } | null {
-  const id = process.env.CF_ACCESS_CLIENT_ID, secret = process.env.CF_ACCESS_CLIENT_SECRET;
-  return id && secret ? { id, secret } : null;
+type Pass = { name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Lax' };
+
+/** Fleet's pass for its own site. Fleet keeps and renews it, so every run asks; renew: the site refused the last one. */
+export function sitePass(renew = false): Pass {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-site-pass-'));
+  try {
+    const file = join(dir, 'state.json');
+    execFileSync(process.env.FLEET_EXECUTOR ?? join(homedir(), 'releases/current/fleet-executor'),
+      ['site-pass', 'fleet', 'web', '--out', file, ...(renew ? ['--renew'] : [])], { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+    return JSON.parse(readFileSync(file, 'utf8')).cookies[0];
+  } catch (e) {
+    throw Error(String((e as { stderr?: string }).stderr || (e as Error).message).trim());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** A context that sends the token to ORIGIN only: requests to any other host are aborted. */
-export async function prodContext(browser: Browser, cred: { id: string; secret: string }, opts: BrowserContextOptions = {}, origin = ORIGIN): Promise<BrowserContext> {
-  const ctx = await browser.newContext({ ...opts, extraHTTPHeaders: { 'CF-Access-Client-Id': cred.id, 'CF-Access-Client-Secret': cred.secret } });
+/** A context signed in to ORIGIN: the pass belongs to that host, and requests to any other host are aborted. */
+export async function prodContext(browser: Browser, opts: BrowserContextOptions = {}, origin = ORIGIN): Promise<BrowserContext> {
+  const ctx = await browser.newContext(opts);
   const only = new URL(origin).origin;
+  const pass = sitePass();
+  if (new URL(only).hostname === pass.domain) await ctx.addCookies([pass]);
   await ctx.route(u => new URL(u).origin !== only, r => r.abort());
   return ctx;
+}
+
+/** Opens url; when the site sends the page to a sign-in instead, renews the pass and opens it once more. */
+export async function openSignedIn(page: Page, url: string, opts?: Parameters<Page['goto']>[1]) {
+  const open = async () => {
+    try { return { reply: await page.goto(url, opts), away: new URL(page.url()).origin !== new URL(url).origin }; }
+    catch (e) { return { error: e, away: /cloudflareaccess\.com/.test(String(e)) }; }
+  };
+  let was = await open();
+  if (was.away) {
+    await page.context().addCookies([sitePass(true)]);
+    was = await open();
+  }
+  if ('error' in was) throw was.error;
+  if (was.away) throw Error(`${new URL(url).origin} still asks to sign in after a renewed pass`);
+  return was.reply;
 }

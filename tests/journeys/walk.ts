@@ -1,31 +1,17 @@
 // J1–J5 walk on the deployed app (docs/designs/fleet-ia-and-journeys.md §3, §4 item 4). Information only: it prints a short
 // Markdown report on stdout and exits 0 whatever it finds. It never writes: it stops before Launch, Promote, task creation
 // and every other action that changes state, and says so.
-// Opens https://fleet.ufobe.com as site-agents (AGENTS.md "Opening the deployed web app"): the Access service token comes
-// from CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET or ~/.config/ufobe-agents/site-access.env, is set only on a browser
-// context that opens this origin, and is never printed.
+// Opens https://fleet.ufobe.com as site-agents (AGENTS.md "Opening the deployed web app"): with
+// Fleet's site pass (scripts/prod-browser.ts), never printed.
 // Run: node tests/journeys/walk.ts [origin] [WIDTHxHEIGHT], 1440x900 by default (390x844 for the phone).
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { chromium, type Page } from 'playwright';
-import { guardOutput, prodContext, redact } from '../../scripts/prod-browser.ts';
+import { guardOutput, openSignedIn, prodContext, redact } from '../../scripts/prod-browser.ts';
 
 guardOutput();
 
 const origin = new URL(process.argv[2] ?? 'https://fleet.ufobe.com').origin;
 const size = /^(\d+)x(\d+)$/.exec(process.argv[3] ?? '1440x900') ?? (console.error('viewport must be WIDTHxHEIGHT; using 1440x900'), ['', '1440', '900']);
 const [width, height] = [Number(size[1]), Number(size[2])];
-
-function access(): { id: string; secret: string } | null {
-  let id = process.env.CF_ACCESS_CLIENT_ID, secret = process.env.CF_ACCESS_CLIENT_SECRET;
-  const file = join(homedir(), '.config/ufobe-agents/site-access.env');
-  if ((!id || !secret) && existsSync(file)) {
-    const env = Object.fromEntries(readFileSync(file, 'utf8').split('\n').map(l => l.replace(/^\s*export\s+/, '').match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/)).filter(m => m !== null).map(m => [m[1], m[2].replace(/^(['"])(.*)\1$/, '$2')]));
-    id ??= env.CF_ACCESS_CLIENT_ID; secret ??= env.CF_ACCESS_CLIENT_SECRET;
-  }
-  return id && secret ? { id, secret } : null;
-}
 
 // A step either passes (optionally with a note), records a gap and goes on, or stops the journey.
 class Stop extends Error { kind: 'missing' | 'broken' | 'write'; constructor(msg: string, kind: 'missing' | 'broken' | 'write') { super(msg); this.kind = kind; } }
@@ -38,7 +24,7 @@ type Journey = { id: string; title: string; steps: Step[] };
 const T = 15000;
 // The phone keeps desktop-only parts in the DOM, hidden; only a shown element counts.
 const visible = async (l: ReturnType<Page['locator']>, ms = T) => { try { await l.filter({ visible: true }).first().waitFor({ state: 'visible', timeout: ms }); return true; } catch { return false; } };
-const open = async (page: Page, path: string) => { await page.goto(origin + path, { waitUntil: 'domcontentloaded' }); };
+const open = async (page: Page, path: string) => { await openSignedIn(page, origin + path, { waitUntil: 'domcontentloaded' }); };
 const RAW_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{12,40}\b/;
 
 // A CatalogueTree item by its label; expanding a folder clicks its disclosure button.
@@ -214,13 +200,11 @@ async function walk(page: Page, j: Journey): Promise<Outcome> {
 }
 
 const out: string[] = [`## J1–J5 walk on ${origin}`];
-const cred = access();
-if (!cred) { out.push('', 'Not run: no Access service token (CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET or ~/.config/ufobe-agents/site-access.env).'); console.log(out.join('\n')); process.exit(0); }
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 try {
   browser = await chromium.launch();
-  // The token goes only to this origin: other hosts are not opened.
-  const context = await prodContext(browser, cred, { viewport: { width, height } }, origin);
+  // Other hosts are not opened.
+  const context = await prodContext(browser, { viewport: { width, height } }, origin);
   const results: Outcome[] = [];
   let version = '';
   for (const j of JOURNEYS) {

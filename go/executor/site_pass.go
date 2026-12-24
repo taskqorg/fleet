@@ -22,12 +22,25 @@ import (
 	"fleet/contract"
 )
 
+// sitePassConfirm: how long a kept pass is used without asking Fleet, so a changed site or a withdrawn grant reaches the
+// host soon. Fleet answers from memory; the site is not signed in to again.
+const sitePassConfirm = time.Hour
+
+// With a valid pass at hand a silent Fleet costs a script sitePassPatience, once per sitePassRetry.
+const (
+	sitePassPatience = 5 * time.Second
+	sitePassRetry    = 5 * time.Minute
+)
+
 const sitePassUsage = "usage: site-pass <project> <target> --out <file> [--curl] [--renew]"
 
 var sitePassID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // passHost is where this host's executor reaches the coordinator and proves which host it is.
-type passHost struct{ url, secretFile, keep string }
+type passHost struct {
+	url, secretFile, keep string
+	patience              time.Duration // the wait for Fleet while a kept pass is valid
+}
 
 // installedPassHost reads the executor's own env file: a person's shell does not carry its values.
 func installedPassHost() (passHost, error) {
@@ -50,7 +63,7 @@ func installedPassHost() (passHost, error) {
 		return envOr(k, def)
 	}
 	return passHost{url: value("FLEET_COORDINATOR_URL", defaultCoordinatorURL), secretFile: value("FLEET_HOST_SECRET_FILE", defaultSecretFile()),
-		keep: filepath.Join(dir, "site-pass")}, nil
+		keep: filepath.Join(dir, "site-pass"), patience: sitePassPatience}, nil
 }
 
 func sitePassCLI(args []string) error {
@@ -97,48 +110,64 @@ func (h passHost) run(ctx context.Context, args []string, out io.Writer) error {
 	return nil
 }
 
-// pass: the kept pass while it is in the first half of its life, else a new one from the coordinator. While the
+// pass: the kept pass while Fleet confirmed it within the hour and it is in the first half of its life, else the
+// coordinator's current one. While the
 // coordinator or the site cannot answer, a kept pass that is still valid goes on.
 func (h passHost) pass(ctx context.Context, project, target string, renew bool) (contract.SitePass, string, error) {
 	keep := filepath.Join(h.keep, project+"+"+target+".json")
 	var kept contract.SitePass
-	if private(keep) == nil {
+	var next time.Time // when to ask Fleet again, kept as the file's modification time
+	if st, err := os.Stat(keep); err == nil && private(keep) == nil {
+		next = st.ModTime()
 		raw, _ := os.ReadFile(keep)
 		if json.Unmarshal(raw, &kept) != nil {
 			kept = contract.SitePass{}
 		}
 	}
-	now := time.Now().UnixMilli()
-	if !renew && now < kept.RenewAfter {
-		return kept, "", nil
+	now := time.Now()
+	valid := !renew && now.UnixMilli() < kept.ValidUntil
+	if valid {
+		if now.Before(next) {
+			return kept, "", nil
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.patience)
+		defer cancel()
 	}
 	pass, refused, err := h.ask(ctx, project, target, renew)
 	if err == nil {
 		raw, _ := json.Marshal(pass)
-		return pass, "", writePrivate(keep, raw)
+		next = now.Add(sitePassConfirm)
+		if half := time.UnixMilli(pass.RenewAfter); half.Before(next) {
+			next = half
+		}
+		return pass, "", errors.Join(writePrivate(keep, raw), os.Chtimes(keep, next, next))
 	}
 	if refused {
 		os.Remove(keep)
 		return pass, "", err
 	}
-	if !renew && now < kept.ValidUntil {
-		return kept, "Not renewed yet, the kept pass goes on: " + err.Error(), nil
+	if valid {
+		next = time.Now().Add(sitePassRetry)
+		_ = os.Chtimes(keep, next, next)
+		return kept, "Fleet could not confirm it now, the kept pass goes on: " + err.Error(), nil
 	}
 	return pass, "", err
 }
 
-// ask: refused is a definite no; otherwise the same request may work later.
+// ask: refused is a no in Fleet's own words, which alone ends a kept pass; anything else, an edge page included, may
+// work later.
 func (h passHost) ask(ctx context.Context, project, target string, renew bool) (pass contract.SitePass, refused bool, err error) {
 	say := func(cause, next string) error {
 		return fmt.Errorf("No pass for project %s, target %s: %s. Next: %s.", project, target, cause, next)
 	}
 	base, err := url.Parse(h.url)
 	if err != nil || base.Scheme != "https" && !(base.Scheme == "http" && (base.Hostname() == "127.0.0.1" || base.Hostname() == "::1" || base.Hostname() == "localhost")) {
-		return pass, true, say("the coordinator address of this host is not https", "correct FLEET_COORDINATOR_URL in the executor's env file")
+		return pass, false, say("the coordinator address of this host is not https", "correct FLEET_COORDINATOR_URL in the executor's env file")
 	}
 	token, err := hostSecret(h.secretFile)
 	if err != nil {
-		return pass, true, say("this program may not read the host's Fleet secret", "in a Fleet run open the site with project-browser; elsewhere run it as the user of the Fleet executor")
+		return pass, false, say("this program may not read the host's Fleet secret", "in a Fleet run open the site with project-browser; elsewhere run it as the user of the Fleet executor")
 	}
 	request := contract.BrowserAccessRequest{Managed: new(true), Pass: new(true), ProjectId: project, TargetId: &target}
 	if renew {
@@ -151,7 +180,8 @@ func (h passHost) ask(ctx context.Context, project, target string, renew bool) (
 	defer resp.Body.Close()
 	var reply struct {
 		contract.BrowserAccessReply
-		Message string `json:"message"`
+		StatusCode int    `json:"statusCode"`
+		Message    string `json:"message"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	parsed := err == nil && json.Unmarshal(raw, &reply) == nil
@@ -161,7 +191,10 @@ func (h passHost) ask(ctx context.Context, project, target string, renew bool) (
 	case parsed && reply.Message != "" && (strings.HasPrefix(reply.Message, "No pass for ") || strings.HasPrefix(reply.Message, "No new pass for ")):
 		return pass, resp.StatusCode < 500, errors.New(reply.Message)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return pass, true, say("Fleet does not accept this host's secret", "check the host in System › Hosts")
+		if parsed && reply.StatusCode == resp.StatusCode && reply.Message != "" {
+			return pass, true, say("Fleet does not accept this host: "+reply.Message, "check the host in System › Hosts")
+		}
+		return pass, false, say(fmt.Sprintf("something in front of Fleet answered HTTP %d", resp.StatusCode), "try again in a minute")
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest:
 		return pass, false, say("the coordinator does not serve passes yet", "update it to this program's release")
 	}
