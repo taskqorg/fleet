@@ -375,7 +375,7 @@ type candidate struct {
 	quotaPassed      bool
 	probeSince       time.Time
 	quotaUnknown     bool          // refused only until a quota reading arrives
-	readingOnItsWay  bool          // Fleet asked for that reading and its last attempt did not fail
+	readingOnItsWay  bool          // a probe can still bring that reading (AccountLimitReadingAwaited)
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
 	Headroom         *hostHeadroom `json:"headroom,omitempty"`

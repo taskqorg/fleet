@@ -58,12 +58,20 @@ SELECT x.id FROM execution x JOIN command c ON c.execution_id=x.id
  AND (x.state NOT IN ('preparing','running','waiting') OR c.status NOT IN ('pending','accepted','started'))
  AND c.updated_at >= sqlc.arg(since)::timestamptz;
 
--- name: AccountLimitProbeFailed :one
--- The last settled limits probe of these accounts failed.
-SELECT coalesce((SELECT c.status = 'failed' FROM execution x JOIN command c ON c.execution_id=x.id
+-- name: AccountLimitReadingAwaited :one
+-- A reading is awaited while any limits probe of these accounts on these hosts can still bring one: it is not among
+-- the probes that had settled before the readings were read, it is one AccountLimitProbes would reuse, and the last
+-- settled probe on its host did not fail.
+SELECT EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
  WHERE x.account_id=ANY(@account_ids::text[]) AND x.kind IN ('host_job','tool_run')
- AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('completed','failed')
- ORDER BY c.updated_at DESC, c.seq DESC LIMIT 1), false)::boolean AS failed;
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.host_id=ANY(@hosts::text[])
+ AND NOT x.id=ANY(coalesce(sqlc.arg(answered)::text[], '{}'))
+ AND ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+      OR c.updated_at >= sqlc.arg(since)::timestamptz)
+ AND coalesce((SELECT d.status <> 'failed' FROM execution y JOIN command d ON d.execution_id=y.id
+   WHERE y.account_id=ANY(@account_ids::text[]) AND y.kind IN ('host_job','tool_run') AND d.host_id=c.host_id
+   AND d.kind='account-inspect' AND d.payload->'payload'->>'mode'='limits' AND d.status IN ('completed','failed')
+   ORDER BY d.updated_at DESC, d.seq DESC LIMIT 1), true))::boolean AS awaited;
 
 -- name: AccountAntigravityQuotaDeferral :one
 -- A host may only see the active reset of the Antigravity binding registered on that host, for the asked quota periods.

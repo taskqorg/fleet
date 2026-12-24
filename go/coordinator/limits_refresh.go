@@ -77,20 +77,19 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchCont
 	}
 	for _, id := range ordered {
 		r := byAccount[id]
-		sent, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since)
-		if err != nil {
+		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since); err != nil {
 			return err
 		}
-		// The answer is still to come when the probe these routes rely on is not among those the readings hold.
-		if len(r.unknown) == 0 || sent.ExecutionId == "" || slices.Contains(k.answeredProbes, sent.ExecutionId) {
+		if len(r.unknown) == 0 {
 			continue
 		}
-		failed, err := q.db().AccountLimitProbeFailed(q.ctx(), r.accounts)
+		awaited, err := q.db().AccountLimitReadingAwaited(q.ctx(), db.AccountLimitReadingAwaitedParams{AccountIds: r.accounts,
+			Hosts: r.hosts, Answered: k.answeredProbes, Since: pgtype.Timestamptz{Time: r.since, Valid: true}})
 		if err != nil {
 			return err
 		}
 		for _, c := range r.unknown {
-			c.readingOnItsWay = !failed
+			c.readingOnItsWay = awaited
 		}
 	}
 	return nil
