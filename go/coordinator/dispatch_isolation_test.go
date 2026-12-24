@@ -450,6 +450,47 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	}
 	e.opInto(t, "project_update", doc{"projectId": bare, "requestId": "bare-env", "baseRevision": created.Revision,
 		"content": doc{"settings": bareSettings(host), "contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
+	// T-FLT-1293: a placement check that ended only on an unknown forge result is repeated after the pause of host
+	// rechecks, which grows with each further one, not in the next pass. The host reports as its executor does.
+	latest := func() (command, execution string, before, checks int) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, execution_id, coalesce((payload::jsonb->>'forgeUnknownBefore')::int,
+			(payload::jsonb->'payload'->>'forgeUnknownBefore')::int, 0), count(*) OVER () FROM command
+			WHERE project_id=$1 AND host_id=$2 AND kind='readiness' ORDER BY seq DESC LIMIT 1`, bare, host).Scan(&command, &execution, &before, &checks); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	unknownForge := func() {
+		t.Helper()
+		command, execution, _, _ := latest()
+		data := jsonBytes(contract.Readiness{HostId: host, Checks: []contract.ReadinessCheck{{Check: "forge-merge", Target: "invented",
+			Status: contract.CheckStatusUnknown, Reason: ptr("unknown: API read timed out")}}})
+		if code, reply := e.callJSON(t, "POST", contract.RouteEvents.Path, contract.HostEvents{HostId: host, ExecutionId: execution,
+			Events: []contract.HostEvent{{Id: command + "-0", Type: string(contract.FleetEventTypeReadiness), Timestamp: nowMs(), Data: data}}}, headers); code != 200 {
+			t.Fatalf("events: %d %v", code, reply)
+		}
+		if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: execution, CommandId: command,
+			Status: contract.ReceiptStatusFailed}, headers); code != 200 {
+			t.Fatalf("receipt: %d %v", code, reply)
+		}
+	}
+	for n, pause := range []time.Duration{accountAuthPassInterval, 4 * accountAuthInterval} {
+		unknownForge()
+		_, execution, _, checks := latest()
+		for _, step := range []struct {
+			age    time.Duration
+			queued int
+		}{{0, 0}, {pause - time.Minute, 0}, {time.Minute, 1}} {
+			lifecycleSQL(t, e, `UPDATE execution SET ended_at=ended_at-$2*interval '1 millisecond' WHERE id=$1`, execution, step.age.Milliseconds())
+			if err := e.app.retryUnknownForgeReadiness(e.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, before, got := latest(); got != checks+step.queued || step.queued == 1 && before != n+1 {
+				t.Fatalf("unknown forge check %d, %s later: %d new checks, want %d (%d before)", n+1, step.age, got-checks, step.queued, before)
+			}
+		}
+	}
 	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
 	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
 	var fixed contract.SessionStartReply

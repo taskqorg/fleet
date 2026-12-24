@@ -137,7 +137,6 @@ const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 
 type dueReadiness struct {
 	project, host string
-	placement     bool // keeps a placement check that is still holding the host
 }
 
 // dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, older
@@ -193,7 +192,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 		}
 		for _, host := range bound {
 			row, checked := latest[host]
-			due, placement, at := true, false, int64(0)
+			due, at := true, int64(0)
 			if checked {
 				active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
 				old := now-row.CreatedAtMs >= projectReadinessDailyMs
@@ -202,19 +201,11 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 					continue
 				}
 				project := recOf(readinessCommandProject(row))
-				changed := projectReadinessInputsChanged(project, settings)
-				due = old || row.ObservedAtMs < since[host] || changed
-				payload := recOf(json.RawMessage(row.CommandPayload))
-				if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
-					payload = wrapped
-				}
-				marked, _ := jsonBool(payload["verifyBeforePlacement"])
-				placement = marked && !changed && (row.ExecutionState != db.ExecutionStateSucceeded ||
-					!agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Ok)
+				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings)
 				at = row.CreatedAtMs
 			}
 			if _, have := next[host]; due && (!have || at < age[host]) {
-				next[host], age[host] = dueReadiness{project: pid, host: host, placement: placement}, at
+				next[host], age[host] = dueReadiness{project: pid, host: host}, at
 			}
 		}
 	}
@@ -243,7 +234,8 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 			return err
 		}
 		for _, d := range due {
-			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", d.placement, true); err != nil {
+			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,
+				rawObject{"daily": jsonBytes(true)}); err != nil { // nobody asked for it: it opens no owner question
 				return err
 			}
 		}
@@ -1001,10 +993,19 @@ func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
 	return unknown
 }
 
+// forgeRetryMark: on a repeated readiness check, how many checks in a row before it ended on an unknown forge result.
+// A check queued for any other reason does not carry it, so the pause starts again.
+const forgeRetryMark = "forgeUnknownBefore"
+
+type readinessRetry struct {
+	previous string // the execution to repeat
+	unknown  int    // checks in a row that ended on an unknown forge result, previous included
+}
+
 // projectReadinessRetryHosts: the hosts of project whose latest readiness check is a placement check of the current
-// settings that ended only on an unknown forge result. The latest check per host is the only one read, so a newer
-// check of any kind, or one still open, ends the repetition.
-func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject) (map[string]string, error) {
+// settings that ended only on an unknown forge result, and whose pause (recheckPause) has passed. The latest check per
+// host is the only one read, so a newer check of any kind, or one still open, ends the repetition.
+func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject, now int64) (map[string]readinessRetry, error) {
 	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), projectID)
 	if err != nil {
 		return nil, err
@@ -1013,7 +1014,7 @@ func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject
 	for _, env := range agentView[preparationSettings](settings).Environments {
 		declared[env.HostID] = true
 	}
-	hosts := map[string]string{}
+	hosts := map[string]readinessRetry{}
 	for _, row := range rows {
 		host := deref(row.HostID)
 		if row.Kind != "readiness" || !declared[host] || !readinessForgeUnknown(row) {
@@ -1024,16 +1025,19 @@ func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject
 			payload = wrapped
 		}
 		if marked, _ := jsonBool(payload["verifyBeforePlacement"]); marked && !projectReadinessInputsChanged(recOf(payload["project"]), settings) {
-			hosts[host] = deref(row.ExecutionID)
+			before, _ := jsonAs[int](payload[forgeRetryMark])
+			if unknown := before + 1; now >= row.ObservedAtMs+recheckPause(unknown).Milliseconds() {
+				hosts[host] = readinessRetry{previous: deref(row.ExecutionID), unknown: unknown}
+			}
 		}
 	}
 	return hosts, nil
 }
 
 // retryUnknownForgeReadiness queues the placement readiness check again on each host where the last one ended only
-// because the forge could not be read. It runs in every dispatch pass (FLEET_DISPATCH_FALLBACK_MS), keeps its state in
-// the stored checks alone, so it survives a restart, and re-reads the latest check under the DISPATCH lock before it
-// queues, so a host never has two open checks of one project.
+// because the forge could not be read, once its pause has passed. It looks in every dispatch pass
+// (FLEET_DISPATCH_FALLBACK_MS), keeps its state in the stored checks alone, so it survives a restart, and re-reads the
+// latest check under the DISPATCH lock before it queues, so a host never has two open checks of one project.
 func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 	var projects []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -1059,7 +1063,7 @@ func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 	for _, id := range projects {
 		var due bool
 		if err := a.store.Read(ctx, nil, func(q *Request) error {
-			hosts, err := projectReadinessRetryHosts(q, id, projectSettingsOf(q, id))
+			hosts, err := projectReadinessRetryHosts(q, id, projectSettingsOf(q, id), nowMs())
 			due = len(hosts) != 0
 			return err
 		}); err != nil {
@@ -1070,11 +1074,11 @@ func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 		}
 		if err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
 			settings := projectSettingsOf(q, id)
-			hosts, err := projectReadinessRetryHosts(q, id, settings)
+			hosts, err := projectReadinessRetryHosts(q, id, settings, nowMs())
 			if err != nil {
 				return err
 			}
-			for host, previous := range hosts {
+			for host, retry := range hosts {
 				known, err := knownHost(q, host)
 				if err != nil || !known {
 					if err != nil {
@@ -1082,7 +1086,7 @@ func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 					}
 					continue
 				}
-				prev, err := executionMaybeAs[agentExecution](q, previous)
+				prev, err := executionMaybeAs[agentExecution](q, retry.previous)
 				if err != nil {
 					return err
 				}
@@ -1090,7 +1094,8 @@ func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 				if prev != nil {
 					session, director = prev.ReadinessOfSessionID, prev.DirectedBy
 				}
-				if _, err := queueProjectReadiness(q, id, host, session, settings, director, true); err != nil {
+				if _, err := queueProjectReadiness(q, id, host, session, settings, director, true,
+					rawObject{forgeRetryMark: jsonBytes(retry.unknown)}); err != nil {
 					return err
 				}
 			}
