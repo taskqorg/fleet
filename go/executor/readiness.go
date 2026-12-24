@@ -407,7 +407,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 					failed = "coding-tool-unready: " + err.Error()
 				}
 			} else if err = codingToolContext(ctx, tool, home); err != nil {
-				failed = "coding-tool-unready"
+				failed = "coding-tool-unready: " + err.Error()
 			}
 			checks = append(checks, check("tool:"+tool, name, failed))
 		}

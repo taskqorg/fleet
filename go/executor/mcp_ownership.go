@@ -31,6 +31,7 @@ type mcpOwner struct {
 	browser                *browserAuthority
 	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
+	projectEnv             *projectEnvConfig // the project environment this run may call; nil: none
 	local                  *workerMCPStore
 	execution, dir, socket string
 	listener               *net.UnixListener
@@ -69,6 +70,8 @@ type ownerRequest struct {
 	Scene             string            `json:"scene"`
 	HTMLSHA           string            `json:"htmlSha256"`
 	Path              string            `json:"path"` // browser-call: the target page the browser loaded
+	Tool              string            `json:"tool"` // project-env: the tool and its arguments
+	Arguments         map[string]any    `json:"arguments"`
 	Dependencies      map[string]string `json:"dependencies"`
 	OwnedDependencies []string          `json:"ownedDependencies"`
 }
@@ -162,6 +165,11 @@ func (o *mcpOwner) accept() {
 			select {
 			case <-o.ready:
 			case <-time.After(probeWait):
+				return
+			}
+
+			if request.Action == "project-env" {
+				o.serveProjectEnv(c, request)
 				return
 			}
 

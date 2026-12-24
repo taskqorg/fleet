@@ -493,7 +493,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			err = codingTool(tool, commandHome(cmd))
 		}
 		if err != nil {
-			return fail(1, "coding-tool-unready: "+tool)
+			return fail(1, "coding-tool-unready: "+tool+": "+err.Error())
 		}
 	}
 	observed := e.observeHarness(cmd, name)
