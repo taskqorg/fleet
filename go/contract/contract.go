@@ -283,6 +283,20 @@ func ForgeCapability(repo string) string { return "forge:" + repo }
 // FfmpegCapability: the host's ffmpeg version (ffmpeg:<version>).
 func FfmpegCapability(version string) string { return "ffmpeg:" + version }
 
+// RunsWithoutCheckout: the agent configuration grants no shell and no file tool, so its run needs no checkout or
+// worktree. Only a Claude profile can say so: its explicit tools list is its whole native grant.
+func RunsWithoutCheckout(harness string, agentConfig []byte) bool {
+	var c struct {
+		Tools []string `json:"tools"`
+	}
+	if harness != "claude" || json.Unmarshal(agentConfig, &c) != nil || c.Tools == nil {
+		return false
+	}
+	return !slices.ContainsFunc(c.Tools, func(t string) bool {
+		return slices.Contains([]string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}, t)
+	})
+}
+
 // WorkspaceSession is the branch and worktree identifier for a session in its keyed workspace.
 func WorkspaceSession(session, key string) string {
 	if key == "" {

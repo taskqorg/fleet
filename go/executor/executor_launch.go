@@ -428,12 +428,19 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		return fail(1, err.Error())
 	}
 	resolved, err := resolveStartAttemptContext(project, sp.ContextSourceBindings, e.host, e.forbidden(), inputDir)
+	sourceGap := ""
 	if err != nil {
-		return fail(1, err.Error())
+		// A source is read from a host checkout. A run without one of its own starts all the same, and is told.
+		agentConfig, _ := json.Marshal(sp.AgentConfig)
+		if !contract.RunsWithoutCheckout(name, agentConfig) {
+			return fail(1, err.Error())
+		}
+		resolved, sourceGap = attemptContext{Sources: []any{}}, "\nThe project's shared instruction sources could not be read on this host, so this run has none of them: "+err.Error()
 	}
 	if name == "claude" {
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
 	}
+	resolved.Runtime += sourceGap
 	if (hasW || sp.ReviewBundle != nil) && exactHeadReview(sp, project) {
 		base := "main" // a recovery review compares with Fleet main, which its checkout fetched
 		if hasW {
