@@ -391,7 +391,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			if ctx.Err() != nil {
 				return contract.Readiness{}
 			}
-			failed := ""
+			failed, started := "", false
 			var err error
 			if tool == "browser" {
 				if project.AgentSiteAccess != nil {
@@ -404,7 +404,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				if legacyBrowser == nil {
 					err = errors.New("browser-runtime-unready")
 				} else {
-					_, _, err = legacyBrowser(payload, home)
+					_, _, err = legacyBrowser(payload, home) // it starts the browser on every path without an error
+					started = err == nil
 				}
 				if err != nil {
 					failed = "coding-tool-unready: " + err.Error()
@@ -412,7 +413,11 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			} else if err = codingToolContext(ctx, tool, home); err != nil {
 				failed = "coding-tool-unready: " + err.Error()
 			}
-			checks = append(checks, check("tool:"+tool, name, failed))
+			c := check("tool:"+tool, name, failed)
+			if started {
+				c.Reason = new(contract.CheckStarted)
+			}
+			checks = append(checks, c)
 		}
 	}
 	result := contract.Readiness{HostId: host, Checks: checks}
