@@ -42,4 +42,5 @@ FROM problem p LEFT JOIN problem s ON s.state = 'open' AND s.tombstoned_at IS NU
  AND s.project_id IS NOT DISTINCT FROM p.project_id
 WHERE p.id = ANY(@ids::text[]) AND p.state = 'open' AND p.tombstoned_at IS NULL
  AND (p.severity = 'critical' OR p.wake_reason IS DISTINCT FROM 'filter-wait')
-GROUP BY p.id HAVING p.severity = 'critical' OR NOT coalesce(bool_or(s.woken_at IS NOT NULL), false);
+GROUP BY p.id HAVING p.severity = 'critical'
+ OR NOT coalesce(bool_or(s.woken_at IS NOT NULL AND (p.woken_at IS NULL OR s.seq < p.seq)), false);

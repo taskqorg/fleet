@@ -1054,7 +1054,19 @@ func TestSQLRules(t *testing.T) {
 			if rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids[1:]); err != nil || len(rows) != 0 {
 				t.Fatalf("second wake while the first reason is open: %+v, %v", rows, err)
 			}
-			return problemsCloseIDs(q, ids, "cleared")
+			if err := q.db().ProblemQuietWake(q.ctx(), ids[1:]); err != nil {
+				return err
+			}
+			if rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids); err != nil || len(rows) != 1 || rows[0].ID != ids[0] {
+				t.Fatalf("multiple reasons already woken: %+v, %v", rows, err)
+			}
+			if err := problemsCloseIDs(q, ids[:1], "cleared"); err != nil {
+				return err
+			}
+			if rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids[1:]); err != nil || len(rows) != 1 {
+				t.Fatalf("remaining reason after close: %+v, %v", rows, err)
+			}
+			return problemsCloseIDs(q, ids[1:], "cleared")
 		})
 
 		// The history of a Problem keeps its first opening and why a person or a bot closed it. A deleted project gets no
