@@ -107,12 +107,13 @@ func (e *executor) recordSiteCall(execution, target, path string) {
 	}
 }
 
-// probeSiteTarget: ctx bounds the request for the access and the wait for the browser.
-func (e *executor) probeSiteTarget(ctx context.Context, ref contract.BrowserTargetRef) {
+// probeSiteTarget: ctx bounds the request for the access and the wait for the browser. replied: the coordinator
+// answered the request.
+func (e *executor) probeSiteTarget(ctx context.Context, ref contract.BrowserTargetRef) (replied bool) {
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: ref.ProjectId, TargetId: &ref.TargetId}
 	reply, status := requestBrowserAccess(ctx, e.url, e.token, request)
 	if status != http.StatusOK || reply.TargetId == nil || *reply.TargetId != ref.TargetId {
-		return
+		return status == http.StatusOK
 	}
 	started := time.Now()
 	reason := "runtime_unavailable"
@@ -127,10 +128,10 @@ func (e *executor) probeSiteTarget(ctx context.Context, ref contract.BrowserTarg
 		if e.baseCtx().Err() == nil {
 			e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
 		}
-		return
+		return true
 	}
 	if reply.Production == nil {
-		return
+		return true
 	}
 	authority, err := newBrowserAuthority(M{"projectId": ref.ProjectId}, reply)
 	if err == nil {
@@ -143,6 +144,7 @@ func (e *executor) probeSiteTarget(ctx context.Context, ref contract.BrowserTarg
 	if e.baseCtx().Err() == nil {
 		e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
 	}
+	return true
 }
 
 func managedSiteProbeReason(err error) string {

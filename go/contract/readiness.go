@@ -6,16 +6,18 @@ import "slices"
 // reported once per project and never makes a host unready.
 func (c ReadinessCheck) ProjectPolicy() bool { return c.Check == "forge-pipeline" }
 
+// HoldsNoWork: a project setting, or the push dry run, which the project's readiness alone reads.
+func (c ReadinessCheck) HoldsNoWork() bool { return c.ProjectPolicy() || c.Check == "push" }
+
 const (
 	CheckFetched = "fetched" // an ok remote check: the repository was fetched into the checkout, not only listed
 	CheckStarted = "started" // an ok browser tool check: the browser was started, not only its files found
 )
 
-// HostPasses: every check of the host itself is ok. The push dry run is read by the project's readiness alone: it
-// holds no work.
+// HostPasses: every check of the host itself that can hold work is ok.
 func (r Readiness) HostPasses() bool {
 	return !slices.ContainsFunc(r.Checks, func(c ReadinessCheck) bool {
-		return c.Status != CheckStatusOk && !c.ProjectPolicy() && c.Check != "push"
+		return c.Status != CheckStatusOk && !c.HoldsNoWork()
 	})
 }
 

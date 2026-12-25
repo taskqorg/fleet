@@ -496,11 +496,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 					defer cancel()
 					v := projectpublisher.ProbePush(bounded)
 					out := contract.ReadinessCheck{Check: "push", Target: contract.ForgeMergeTarget(str0(repo.Remote), firstStr(str0(repo.DefaultBranch), "main")), Status: contract.CheckStatusOk}
-					switch {
-					case v.PushAccepted == nil: // the publisher is away or older: nothing was tested
-						return nil
-					case !*v.PushAccepted:
-						// git's answer is not passed on: a refusal shows in the merge check, which reads the token's right.
+					if v.PushAccepted == nil || !*v.PushAccepted {
+						// No reply, or git's answer, which is not passed on: a refusal shows in the merge check, which reads the token's right.
 						out.Status, out.Reason = contract.CheckStatusUnknown, new("push-unconfirmed")
 					}
 					return []contract.ReadinessCheck{out}

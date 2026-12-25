@@ -3244,6 +3244,13 @@
           "items": {
             "$ref": "#/$defs/ReadinessCheck"
           }
+        },
+        "unansweredSites": {
+          "description": "Site targets this check asked to sign in to and got no reply for in time.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

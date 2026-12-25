@@ -621,16 +621,27 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	return i
 }
 
-// readinessSites: each declared site as this one host verified it.
-func readinessSites(q *Request, in *readinessInputs, pid string, site siteAccessProject, host string, report *readinessReport) []readinessItem {
+// readinessSites: each declared site as this one host verified it; a sign-in its latest check got no reply to is no
+// answer, unless the host verified the site after that check was queued.
+func readinessSites(q *Request, in *readinessInputs, pid string, site siteAccessProject, host string, jobs *readinessJobs,
+	report *readinessReport) []readinessItem {
 	if site.Config == nil || site.Config.Mode != contract.AgentSiteAccessModeWeb || len(site.Config.Targets) == 0 {
 		return nil
 	}
 	at := slices.DeleteFunc(slices.Clone(in.online), func(h projectSetupHost) bool { return h.id != host })
+	var last contract.Readiness
+	var queued, ended int64
+	if jobs != nil && jobs.done != nil && len(jobs.done.ReadinessData) > 0 {
+		last, queued, ended = agentView[contract.Readiness](json.RawMessage(jobs.done.ReadinessData)), jobs.done.CreatedAtMs, jobs.done.ObservedAtMs
+	}
 	var out []readinessItem
 	for _, t := range projectSiteSetup(q, pid, site, at, in.now).Targets {
 		i := readinessSite(t)
 		i.HostId = ptr(host)
+		if slices.Contains(last.UnansweredSites, t.TargetId) && valueOr(i.TestedAt) < queued &&
+			(i.State == itemProven || i.State == itemNotTested) {
+			readinessFail(&i, itemNoAnswer, "site identity probe", ended, "Fleet", "Repeats at the next readiness check")
+		}
 		if len(at) == 0 {
 			i.State, i.Actor, i.Next = itemNoAnswer, "Host administrator", "Start the host: it does not answer"
 		}
@@ -816,7 +827,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			return report, err
 		}
 		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID, State: readinessStateOf(got), Items: got})
-		got = append(got, readinessSites(q, in, pid, site, h.ID, &report)...)
+		got = append(got, readinessSites(q, in, pid, site, h.ID, jobs[h.ID], &report)...)
 		hosts[len(hosts)-1].State, hosts[len(hosts)-1].Items = readinessStateOf(got), got
 		bad, unsure := readinessCounts(got)
 		if bound && placementHostAllowed(only, h.ID) && (best < 0 || bad < bestBad || bad == bestBad && unsure < bestUnsure) {

@@ -158,12 +158,13 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	sitesCtx, stopSites := context.WithDeadline(hostCtx, deadline.Add(-readinessReportMargin))
 	sites := make(chan struct{})
 	targets, projectID := project.AgentSiteAccess.Targets, browserProject(payload)
+	replied := make(chan string, len(targets))
 	errtrack.Go("readiness.sites", func() {
 		defer close(sites)
 		defer stopSites()
 		for _, target := range targets {
-			if sitesCtx.Err() == nil {
-				e.probeSiteTarget(sitesCtx, contract.BrowserTargetRef{ProjectId: projectID, TargetId: target.Id})
+			if e.probeSiteTarget(sitesCtx, contract.BrowserTargetRef{ProjectId: projectID, TargetId: target.Id}) {
+				replied <- target.Id
 			}
 		}
 	})
@@ -192,6 +193,16 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 		select {
 		case <-sites:
 		case <-sitesCtx.Done():
+		}
+		// A sign-in that got no reply in time is part of the result: the answer is "no answer", not an older one.
+		answered := map[string]bool{}
+		for len(replied) > 0 {
+			answered[<-replied] = true
+		}
+		for _, target := range targets {
+			if !answered[target.Id] {
+				result.UnansweredSites = append(result.UnansweredSites, target.Id)
+			}
 		}
 		done <- result
 	})

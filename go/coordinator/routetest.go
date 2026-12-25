@@ -185,7 +185,7 @@ func routeVerdict(data []byte) routeEvent {
 	var lines, faults []string
 	cause := ""
 	for _, c := range report.Checks {
-		if c.ProjectPolicy() || c.Check == "forge-merge" || c.Check == "account" || c.Check == readinessCheckClaudeLogin {
+		if c.HoldsNoWork() || c.Check == "forge-merge" || c.Check == "account" || c.Check == readinessCheckClaudeLogin {
 			continue
 		}
 		fetched = fetched || c.Check == contract.RouteCheckFetch

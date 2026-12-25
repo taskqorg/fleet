@@ -736,7 +736,7 @@ func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
 	unknown := false
 	for _, c := range r.Checks {
 		switch {
-		case c.Status == contract.CheckStatusOk || c.ProjectPolicy():
+		case c.Status == contract.CheckStatusOk || c.HoldsNoWork():
 		case c.Status == contract.CheckStatusUnknown && strings.HasPrefix(c.Check, "forge"):
 			unknown = true
 		default:
