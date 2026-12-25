@@ -12,6 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const botHostWithoutOperations = `-- name: BotHostWithoutOperations :one
+SELECT coalesce((SELECT CASE WHEN e.problem LIKE $1::text || '%' THEN e.host_id END FROM execution e
+ WHERE e.bot_id = $2::text AND e.kind = 'agent_run' AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.host_id IS NOT NULL
+ ORDER BY e.ended_at DESC NULLS LAST LIMIT 1), '')::text AS host
+`
+
+type BotHostWithoutOperationsParams struct {
+	Cause string
+	Bot   string
+}
+
+// The host of the bot's last ended run, when that run had no Fleet operations; else ”.
+func (q *Queries) BotHostWithoutOperations(ctx context.Context, arg BotHostWithoutOperationsParams) (string, error) {
+	row := q.db.QueryRow(ctx, botHostWithoutOperations, arg.Cause, arg.Bot)
+	var host string
+	err := row.Scan(&host)
+	return host, err
+}
+
 const botWakeEnded = `-- name: BotWakeEnded :exec
 UPDATE bot SET failed_wakes = CASE WHEN $1::bool THEN failed_wakes + 1 ELSE 0 END WHERE id = $2::text
 `
@@ -189,6 +208,43 @@ func (q *Queries) ProblemsDossier(ctx context.Context, ids []string) ([]Problems
 	return items, nil
 }
 
+const problemsHeldByBrokenRuns = `-- name: ProblemsHeldByBrokenRuns :many
+SELECT p.id, p.seq, p.project_id FROM problem p
+WHERE p.owner_bot_id = $1::text AND p.state = 'open' AND p.held_by = 'bot:' || $1::text AND p.held_need LIKE 'Two runs left no outcome.%'
+ AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = $1::text AND e.kind = 'agent_run' AND e.state = 'succeeded'
+   AND e.ended_at <= p.held_at AND e.data->'settledProblems' ? p.id ORDER BY e.ended_at DESC LIMIT 2) counted
+  WHERE NOT run_had_operations(counted.id))
+ORDER BY p.seq FOR UPDATE OF p
+`
+
+type ProblemsHeldByBrokenRunsRow struct {
+	ID        string
+	Seq       int64
+	ProjectID *string
+}
+
+// The Problems that the outcome rule handed to the coordinator although one of the two runs it counted had no Fleet
+// operations. Runs recorded so before Fleet failed them ended as succeeded.
+func (q *Queries) ProblemsHeldByBrokenRuns(ctx context.Context, bot string) ([]ProblemsHeldByBrokenRunsRow, error) {
+	rows, err := q.db.Query(ctx, problemsHeldByBrokenRuns, bot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsHeldByBrokenRunsRow
+	for rows.Next() {
+		var i ProblemsHeldByBrokenRunsRow
+		if err := rows.Scan(&i.ID, &i.Seq, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemsIdle = `-- name: ProblemsIdle :many
 UPDATE problem p SET wake_reason = 'idle',
  phase = CASE WHEN p.phase = 'snoozed' THEN 'new' ELSE p.phase END, phase_at = CASE WHEN p.phase = 'snoozed' THEN now() ELSE p.phase_at END,
@@ -314,6 +370,18 @@ func (q *Queries) QuestionsForBatch(ctx context.Context, arg QuestionsForBatchPa
 	return items, nil
 }
 
+const runOperations = `-- name: RunOperations :one
+SELECT CASE run_had_operations($1::text) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
+`
+
+// 'present' or 'missing' by the run's start records (run_had_operations); ” when they do not say.
+func (q *Queries) RunOperations(ctx context.Context, executionID string) (string, error) {
+	row := q.db.QueryRow(ctx, runOperations, executionID)
+	var operations string
+	err := row.Scan(&operations)
+	return operations, err
+}
+
 const runProblemsGiven = `-- name: RunProblemsGiven :exec
 
 WITH given AS (
@@ -354,14 +422,20 @@ func (q *Queries) RunProblemsRelease(ctx context.Context, arg RunProblemsRelease
 }
 
 const runProblemsSettle = `-- name: RunProblemsSettle :one
-UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', data->'wakeProblems')
-WHERE id = $1::text AND data ? 'wakeProblems'
+UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', coalesce(data->'wakeProblems', '{}'))
+WHERE id = $1::text AND (data ? 'wakeProblems' OR $2::boolean AND NOT data ? 'settledProblems')
 RETURNING (data->'settledProblems')::jsonb AS problems
 `
 
-// Takes the run's Problems once: a second settlement of the same run finds none.
-func (q *Queries) RunProblemsSettle(ctx context.Context, executionID string) ([]byte, error) {
-	row := q.db.QueryRow(ctx, runProblemsSettle, executionID)
+type RunProblemsSettleParams struct {
+	ExecutionID string
+	Recorded    bool
+}
+
+// Takes the run's Problems once: a second settlement of the same run finds none. A run that was given none is settled once
+// too when its start records say whether it had its operations.
+func (q *Queries) RunProblemsSettle(ctx context.Context, arg RunProblemsSettleParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, runProblemsSettle, arg.ExecutionID, arg.Recorded)
 	var problems []byte
 	err := row.Scan(&problems)
 	return problems, err

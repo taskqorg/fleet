@@ -2102,6 +2102,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
+	if e.BotContext != nil {
+		if err := preferOtherBotHost(q, e.BotContext.BotID, out); err != nil {
+			return nil, err
+		}
+	}
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
@@ -4215,6 +4220,28 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 			skipCandidate(c, code, cause, reason)
 		}
 	}
+}
+
+// preferOtherBotHost: the host where the bot's last run had no Fleet operations is skipped while another host can take this
+// one; with no other it stays, and its routes say so. Called after every other refusal is on the candidates.
+func preferOtherBotHost(q *Request, bot string, out []*candidate) error {
+	host, err := unscoped(q, func() (string, error) {
+		return q.db().BotHostWithoutOperations(q.ctx(), db.BotHostWithoutOperationsParams{Bot: bot, Cause: botNoOperations})
+	})
+	if err != nil || host == "" {
+		return err
+	}
+	other := slices.ContainsFunc(out, func(c *candidate) bool { return c.Host != host && (c.Skipped == "" || routeShareLiftable(c)) })
+	for _, c := range out {
+		switch {
+		case c.Host != host || c.Skipped != "":
+		case other:
+			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
+		default:
+			c.Warnings = append(c.Warnings, "No other allowed host can take this bot: its last wake on "+host+" had no Fleet operations")
+		}
+	}
+	return nil
 }
 
 // browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.

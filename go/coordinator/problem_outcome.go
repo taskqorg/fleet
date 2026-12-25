@@ -21,15 +21,47 @@ const (
 	wakeRunEnded     = "run-ended"        // the run that its work names has ended
 )
 
+// botNoOperations is the registered cause (contracts/vocabulary.json) of a bot run that started without the Fleet
+// operations its profile requires. Such a run is a failed wake whatever its harness reports.
+const botNoOperations = "bot-no-operations"
+
+// runOperations: 'present', 'missing' or ” (no start record says), from run_had_operations.
+func runOperations(q *Request, executionID string) (string, error) {
+	return unscoped(q, func() (string, error) { return q.db().RunOperations(q.ctx(), executionID) })
+}
+
+// giveBackBrokenRunHolds returns to the bot what the outcome rule handed up only because of runs without operations.
+func giveBackBrokenRunHolds(q *Request, bot, executionID string) error {
+	rows, err := q.db().ProblemsHeldByBrokenRuns(q.ctx(), bot)
+	if err != nil {
+		return err
+	}
+	for _, p := range rows {
+		if _, err := q.db().ProblemGiveBack(q.ctx(), p.ID); err != nil {
+			return err
+		}
+		if err := audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID,
+			Reason: "A run it was handed up for had no Fleet operations; run " + executionID + " has them again."}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // settleRunProblems returns to the bot's pending list every Problem and question that an ended run left without an outcome. After
 // the bot's second run that looked at it for nothing, whatever came between the two, the coordinator gets it. A run that
-// failed for a reason outside its Problems is counted for the bot instead (BotWakeEnded).
+// failed for a reason outside its Problems is counted for the bot instead (BotWakeEnded), and so is every run without its
+// Fleet operations, also one that was given no Problem.
 func settleRunProblems(q *Request, e *agentExecution) error {
 	run, err := q.db().ExecutionByID(q.ctx(), e.ID)
 	if err != nil || e.unconfirmed() && deref(run.Problem) != "unknown:abandoned" {
 		return err // the host may still report how the run ended
 	}
-	raw, err := q.db().RunProblemsSettle(q.ctx(), e.ID)
+	operations, err := runOperations(q, e.ID)
+	if err != nil {
+		return err
+	}
+	raw, err := q.db().RunProblemsSettle(q.ctx(), db.RunProblemsSettleParams{ExecutionID: e.ID, Recorded: operations != ""})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -40,8 +72,10 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 	if err := json.Unmarshal(raw, &given); err != nil {
 		return err
 	}
-	bot, looked := e.BotContext.BotID, runLookedAtProblems(e.State, deref(run.Problem))
-	if looked || e.State == "failed" {
+	bot, missing := e.BotContext.BotID, operations == "missing"
+	looked := !missing && runLookedAtProblems(e.State, deref(run.Problem))
+	// A run that was given no Problem counts only for what its start records show.
+	if missing || len(given) > 0 && (looked || e.State == "failed") || looked && operations == "present" {
 		if err := q.db().BotWakeEnded(q.ctx(), db.BotWakeEndedParams{ID: bot, Failed: !looked}); err != nil {
 			return err
 		}
@@ -63,7 +97,7 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 		return err
 	}
 	why := "The run ended without an outcome."
-	if e.State != "succeeded" {
+	if e.State != "succeeded" || missing {
 		why = "The run " + e.State + ": " + firstString(deref(run.Problem), "no reason recorded")
 	}
 	for _, p := range rows {
@@ -92,6 +126,9 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 			auditExtra{ProjectID: p.ProjectID, Reason: cutRunes(why, 300)}); err != nil {
 			return err
 		}
+	}
+	if looked && operations == "present" {
+		return giveBackBrokenRunHolds(q, bot, e.ID)
 	}
 	return nil
 }

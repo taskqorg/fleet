@@ -9,10 +9,15 @@ UPDATE execution SET data = jsonb_set(data, '{wakeProblems}', coalesce(data->'wa
   SELECT coalesce(jsonb_object_agg(id, reason), '{}') FROM given))
 WHERE id = @execution_id::text;
 
+-- name: RunOperations :one
+-- 'present' or 'missing' by the run's start records (run_had_operations); '' when they do not say.
+SELECT CASE run_had_operations(@execution_id::text) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations;
+
 -- name: RunProblemsSettle :one
--- Takes the run's Problems once: a second settlement of the same run finds none.
-UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', data->'wakeProblems')
-WHERE id = @execution_id::text AND data ? 'wakeProblems'
+-- Takes the run's Problems once: a second settlement of the same run finds none. A run that was given none is settled once
+-- too when its start records say whether it had its operations.
+UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', coalesce(data->'wakeProblems', '{}'))
+WHERE id = @execution_id::text AND (data ? 'wakeProblems' OR @recorded::boolean AND NOT data ? 'settledProblems')
 RETURNING (data->'settledProblems')::jsonb AS problems;
 
 -- name: RunProblemsWithoutOutcome :many
@@ -85,6 +90,22 @@ WHERE state = 'open' AND addressed_to = 'bot:' || @bot::text AND data->>'batchRu
 -- name: BotWakeEnded :exec
 -- Counts the bot's failed wakes in a row; a run that looked at its Problems ends the row.
 UPDATE bot SET failed_wakes = CASE WHEN @failed::bool THEN failed_wakes + 1 ELSE 0 END WHERE id = @id::text;
+
+-- name: ProblemsHeldByBrokenRuns :many
+-- The Problems that the outcome rule handed to the coordinator although one of the two runs it counted had no Fleet
+-- operations. Runs recorded so before Fleet failed them ended as succeeded.
+SELECT p.id, p.seq, p.project_id FROM problem p
+WHERE p.owner_bot_id = @bot::text AND p.state = 'open' AND p.held_by = 'bot:' || @bot::text AND p.held_need LIKE 'Two runs left no outcome.%'
+ AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run' AND e.state = 'succeeded'
+   AND e.ended_at <= p.held_at AND e.data->'settledProblems' ? p.id ORDER BY e.ended_at DESC LIMIT 2) counted
+  WHERE NOT run_had_operations(counted.id))
+ORDER BY p.seq FOR UPDATE OF p;
+
+-- name: BotHostWithoutOperations :one
+-- The host of the bot's last ended run, when that run had no Fleet operations; else ''.
+SELECT coalesce((SELECT CASE WHEN e.problem LIKE @cause::text || '%' THEN e.host_id END FROM execution e
+ WHERE e.bot_id = @bot::text AND e.kind = 'agent_run' AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.host_id IS NOT NULL
+ ORDER BY e.ended_at DESC NULLS LAST LIMIT 1), '')::text AS host;
 
 -- name: BotWakesFailing :one
 SELECT wakes_failing FROM bot WHERE id = @id::text;

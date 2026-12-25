@@ -182,6 +182,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = e.HomeUpdateWaitSince != nil && now-*e.HomeUpdateWaitSince >= continuationHostWait
 		case home.Cause == hostLostPlacementCause(host):
 			forced = true // the home lost its last run: another host takes it
+		case home.Cause == "host:"+host+":no-operations":
+			forced = true // another host can take the bot (preferOtherBotHost)
 		case home.Cause == "route:"+host+":down":
 			forced = true // the home route is down: another route takes the work
 		case home.Cause == missingProjectEnvironmentCause(host) || deref(e.TaskID) != "" && hardHomeRefusal(home.Cause):

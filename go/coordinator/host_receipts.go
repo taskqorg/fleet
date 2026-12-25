@@ -628,6 +628,15 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			e.Observation, lost = "unconfirmed", true
 		}
 	}
+	if confirmed && kind == "start" && e.BotContext != nil && (status == "completed" || status == "failed") {
+		operations, err := runOperations(q, e.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if operations == "missing" {
+			e.State, reason = "failed", botNoOperations+": the run on "+c.HostID+" started without its Fleet operations"
+		}
+	}
 	// A control acknowledgement is not execution evidence; an unknown stop cannot clear uncertainty.
 	if !wasFinal && kind == "stop" && status == "unknown" {
 		e.Observation, lost = "unconfirmed", true
