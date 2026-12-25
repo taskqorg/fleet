@@ -201,14 +201,14 @@ The executor's local sweep also releases prunable Git registrations for missing 
 
 #### Worktrees made outside Fleet
 
-The hourly pass removes a registered worktree of a repository Fleet knows once its code is in the default branch (`go/executor/foreign_worktrees.go`). Its `HEAD` is an ancestor of `origin/HEAD`, or the whole change since the merge base is one commit there with the same patch, whitespace included (`git patch-id --verbatim`, a squash merge). No fetch and no forge call. Removal is `git worktree remove` without force, after a second decision; the local branch goes only when its tip is still that commit, it is not checked out elsewhere and it is not the default branch. The first reason that applies keeps the worktree:
+The hourly pass removes a registered worktree of a repository Fleet knows once its code is in the default branch (`go/executor/foreign_worktrees.go`). Its `HEAD` is an ancestor of `origin/HEAD`, or, on a branch, merging it would change nothing: `git merge-tree --write-tree` answers the tree of `origin/HEAD` (most squash merges; one whose lines changed later stays `unmerged`). A detached `HEAD` has to be an ancestor. No fetch and no forge call. Removal is `git worktree remove` without force, after a second decision; the local branch goes only when its tip is still that commit, it is not checked out elsewhere and it is not the default branch. The first reason that applies keeps the worktree:
 
 | Reason | Kept when |
 |---|---|
 | `claude-session` | it is under `.claude/worktrees` |
 | `locked` | Git has it locked |
 | `recent` | `HEAD`, `index`, `logs/HEAD` or `gitdir` was touched in the last two days (also covers a new branch and a rebase in progress) |
-| `in-use` | a process of this user has its working directory there (an unreadable one of this user reads `unknown`) |
+| `in-use` | a process of this user has its working directory there |
 | `changed` | a file is modified or untracked, or marked assume-unchanged or skip-worktree |
 | `ignored-files` | an ignored entry is neither on the rebuildable list nor a plain file identical in the main checkout |
 | `unmerged` | the code is not in the default branch |
@@ -217,7 +217,7 @@ The hourly pass removes a registered worktree of a repository Fleet knows once i
 
 Folders under a Fleet data or session folder belong to teardown, and a missing directory belongs to `git worktree prune`; neither is counted. The span `host.cleanup` carries `fleet.cleanup.worktrees_removed` and `fleet.cleanup.worktrees_kept.<reason>`.
 
-Not covered: a program that holds files open there without its working directory inside, another user's process, commits reachable only from the worktree's reflog, a commit made on a detached `HEAD` between the last decision and the removal, a change that was merged and later reverted, and a mode-only difference from the merged change.
+Not covered: a program that holds files open there without its working directory inside, another user's process, and commits reachable only from the worktree's reflog. Accepted limits (decision on review R-FLT-46865): a commit made on a detached `HEAD` within milliseconds of the removal, and on Linux a process whose working directory cannot be read, such as one whose main thread ended.
 
 #### Personal output attribution
 

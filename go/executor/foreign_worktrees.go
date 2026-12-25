@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,7 +14,6 @@ import (
 // Worktrees made outside Fleet in a repository Fleet knows go once their commit is merged
 // (docs/designs/fleet-host-cleanup.md#worktrees-made-outside-fleet). Anything unreadable keeps.
 
-// rebuildable: ignored entries that a build or an install makes again.
 var rebuildable = []string{"node_modules", "dist", ".next", ".turbo", ".vite", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store"}
 
 func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []string) cleanupLedger {
@@ -39,15 +36,17 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 				main = path
 				continue
 			}
-			// A missing directory is git's to prune.
 			if !ok || ctx.Err() != nil || !realDirectory(path) || slices.ContainsFunc(owned, func(o string) bool { return under(path, o) }) {
 				continue
 			}
-			reason := keepReason(ctx, main, path)
 			head, _ := teardownGit(path, "rev-parse", "HEAD")
 			branch, _ := teardownGit(path, "symbolic-ref", "-q", "HEAD") // empty when detached
+			reason := keepReason(ctx, main, path, head, branch)
 			if reason == "" {
-				reason = keepReason(ctx, main, path) // again, right before the removal
+				reason = keepReason(ctx, main, path, head, branch) // again, right before the removal
+			}
+			if now, err := teardownGit(path, "rev-parse", "HEAD"); reason == "" && (err != nil || now != head) {
+				reason = "unknown" // HEAD moved since it was judged
 			}
 			if reason == "" && hardenedGit("-C", main, "worktree", "remove", "--", path).Run() != nil {
 				reason = "remove-failed"
@@ -60,7 +59,7 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 			// update-ref deletes only a tip that is still head. A branch checked out elsewhere stays.
 			defaultRef, _ := teardownGit(main, "symbolic-ref", "refs/remotes/origin/HEAD")
 			used, err := teardownGit(main, "for-each-ref", "--format=%(worktreepath)", branch)
-			if name, local := strings.CutPrefix(branch, "refs/heads/"); local && head != "" && err == nil && used == "" && "refs/remotes/origin/"+name != defaultRef {
+			if name, local := strings.CutPrefix(branch, "refs/heads/"); local && err == nil && used == "" && "refs/remotes/origin/"+name != defaultRef {
 				_ = hardenedGit("-C", main, "update-ref", "-d", branch, head).Run()
 			}
 		}
@@ -69,7 +68,7 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 }
 
 // keepReason is the one decision: "" removes, anything else names why the worktree stays.
-func keepReason(ctx context.Context, main, path string) string {
+func keepReason(ctx context.Context, main, path, head, branch string) string {
 	if strings.Contains(path, "/.claude/worktrees/") {
 		return "claude-session"
 	}
@@ -107,60 +106,40 @@ func keepReason(ctx context.Context, main, path string) string {
 		if entry == "" || slices.Contains(rebuildable, filepath.Base(entry)) {
 			continue
 		}
-		// Only a plain file with the same bytes in the main checkout passes.
-		st, statErr := os.Lstat(filepath.Join(path, entry))
-		own, ownErr := os.ReadFile(filepath.Join(path, entry))
-		kept, keptErr := os.ReadFile(filepath.Join(main, entry))
-		if statErr != nil || !st.Mode().IsRegular() || ownErr != nil || keptErr != nil || !bytes.Equal(own, kept) {
+		// Only a plain file with the same bytes as a plain file in the main checkout passes; nothing else is read.
+		a, b := filepath.Join(path, entry), filepath.Join(main, entry)
+		own, ownErr := os.Lstat(a)
+		kept, keptErr := os.Lstat(b)
+		if ownErr != nil || keptErr != nil || !own.Mode().IsRegular() || !kept.Mode().IsRegular() {
+			return "ignored-files"
+		}
+		left, leftErr := os.ReadFile(a)
+		right, rightErr := os.ReadFile(b)
+		if leftErr != nil || rightErr != nil || !bytes.Equal(left, right) {
 			return "ignored-files"
 		}
 	}
 	const def = "refs/remotes/origin/HEAD"
-	if hardenedGit("-C", path, "merge-base", "--is-ancestor", "HEAD", def).Run() == nil {
+	if hardenedGit("-C", path, "merge-base", "--is-ancestor", head, def).Run() == nil {
 		return ""
 	}
-	// Squash-merged: the whole change since the merge base is one commit of the default branch, whitespace included.
-	base, _ := teardownGit(path, "merge-base", "HEAD", def) // none fails the next command
-	patchIDs := func(args ...string) (string, error) {
-		diff, err := hardenedGit(append([]string{"-C", path}, args...)...).Output()
-		if err != nil {
-			return "", err
-		}
-		cmd := hardenedGit("-C", path, "patch-id", "--verbatim")
-		cmd.Stdin = bytes.NewReader(diff)
-		out, err := cmd.Output()
-		return "\n" + string(out), err
+	// Squash-merged: merging the branch would change nothing. A detached head has to be an ancestor.
+	tree, _ := teardownGit(path, "rev-parse", def+"^{tree}") // unread, it equals no merge result
+	if merged, err := teardownGit(path, "merge-tree", "--write-tree", def, head); branch != "" && err == nil && merged == tree {
+		return ""
 	}
-	mine, mineErr := patchIDs("diff-tree", "-p", "--full-index", base, "HEAD")
-	theirs, err := patchIDs("log", "-p", "--full-index", "--no-renames", "--no-textconv", "--no-merges", "--format=commit %H", base+".."+def)
-	if mineErr != nil || err != nil {
-		return "unknown"
-	}
-	if id, _, ok := strings.Cut(mine, " "); !ok || !strings.Contains(theirs, id+" ") {
-		return "unmerged"
-	}
-	return ""
+	return "unmerged"
 }
 
 // programInside: some process of this user has its working directory in the worktree.
 func programInside(ctx context.Context, work string) (bool, error) {
 	inside := func(cwd string) bool { return under(cwd, work) }
 	if runtime.GOOS == "linux" {
-		procs, _ := filepath.Glob("/proc/[0-9]*")
-		for _, proc := range procs {
-			cwd, err := os.Readlink(proc + "/cwd")
-			if err == nil && inside(cwd) {
-				return true, nil
-			}
-			// An ended process and another user's one say nothing; an own one that cannot be read does.
-			if st, gone := os.Stat(proc); err != nil && !errors.Is(err, fs.ErrNotExist) && gone == nil && owner(st) == os.Geteuid() {
-				return false, err
-			}
-		}
-		if len(procs) == 0 {
-			return false, fs.ErrNotExist
-		}
-		return false, nil
+		links, err := filepath.Glob("/proc/[0-9]*/cwd")
+		return slices.ContainsFunc(links, func(link string) bool {
+			cwd, err := os.Readlink(link)
+			return err == nil && inside(cwd)
+		}), err
 	}
 	out, err := boundedOutputContext(ctx, cleanCmd("/usr/sbin/lsof", "-w", "-d", "cwd", "-Fn").Cmd, probeWait)
 	return slices.ContainsFunc(bytes.Split(out, []byte("\n")), func(line []byte) bool {
