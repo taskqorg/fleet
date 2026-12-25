@@ -72,16 +72,16 @@ A saved bot has a director, allowed projects, Fleet profile, versioned instructi
 
 ## Home and spare host
 
-A bot's run in its own conversation goes to its home host: the bot setting `homeHost`, or without one the Fleet server (the executor on the coordinator's machine, as `pds18-state.json` records it). Where neither is known, only a named `spareHost` takes it, and with no spare either nothing limits the host. The one other host that may take it is `spareHost`; no third host does, and neither a host the run names nor the host of its last turn changes this (`go/coordinator/bot_hosts.go`). Both are settings of `bot_settings_save`; a queued run uses the settings revision it is pinned to. A start not yet handed out to a host that is no longer the bot's is taken back and placed again.
+A bot's run in its own conversation goes to its home host: the bot setting `homeHost`, or without one the Fleet server (the executor on the coordinator's machine, as `pds18-state.json` records it, or else the registered `pds18-native`). An installation with neither has no Fleet server, and an unnamed bot's host is not limited. The one other host that may take it is `spareHost`; no third host does, and neither a host the run names nor the host of its last turn changes this (`go/coordinator/bot_hosts.go`). Both are settings of `bot_settings_save`; a queued run uses the settings revision it is pinned to. A start not yet handed out to a host that is no longer the bot's is taken back and placed again.
 
 - The spare takes the run at once when the home refuses: no login for the agent, offline, paused, or any other refusal that does not end by itself.
 - A home that is only busy (overloaded, at its limit of runs, updating) is waited for `spareAfterMinutes` (default 2), then the spare takes the run.
 - While the bot is not on its home, its page says why (`bot_get` `hostLine`). The line follows the last start or wait of a run; saving settings clears it. A line that says work waits (`hostBlocked`) also clears when a run ends.
 - While the bot waits, for a busy home or for either host, the line says what waits and who acts; the bot's page and Live show it.
 - A host with no ready login of the agent's subscriptions reads as having no login, and the owner signs in; any other refusal is named as it is, and the coordinator repairs it.
-- When neither host takes it, the line says the cause of each and one Problem `bot-host:<bot>` goes to the coordinator's list, not to a bot. It closes when a run is placed or the waiting run ends.
+- When neither host takes it, the line says the cause of each and one Problem `bot-host:<bot>` goes to the coordinator's list, not to a bot. It closes when a run is placed, when the spare can take the bot again, or when the waiting run ends.
 
-A host marked "bots only" on a subscription ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)) serves, for that agent kind, these runs and no other. Task, pipeline, Lab and review runs of a bot are not among them.
+Claude on a Linux server, and a binding marked "bots only" ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)), serve these runs and no other. Task, pipeline, Lab and review runs of a bot are not among them.
 
 ## What a bot's run may not do
 

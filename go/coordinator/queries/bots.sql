@@ -508,9 +508,11 @@ SELECT s.name, s.home_host, s.spare_host, s.spare_after_minutes
 FROM bot_revision s WHERE s.bot_id = @id::text AND s.revision = @revision::int;
 
 -- name: BotHostLineSet :execrows
--- Why the bot is not on its home host; written only on a change.
+-- Why the bot is not on its home host; written only on a change, and only for a run that still waits or starts: the
+-- row lock orders this after a concurrent stop of the run.
 UPDATE bot SET host_line = @host_line::text, host_blocked = @host_blocked::boolean
-WHERE id = @id::text AND (host_line, host_blocked) IS DISTINCT FROM (@host_line::text, @host_blocked::boolean);
+WHERE id = @id::text AND (host_line, host_blocked) IS DISTINCT FROM (@host_line::text, @host_blocked::boolean)
+  AND EXISTS (SELECT 1 FROM execution e WHERE e.id = @execution_id::text AND e.state = 'preparing' FOR UPDATE);
 
 -- name: BotHostWaitClear :execrows
 UPDATE bot SET host_line = '', host_blocked = false WHERE id = @id::text AND host_blocked;

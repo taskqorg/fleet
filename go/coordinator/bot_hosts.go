@@ -3,12 +3,14 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +18,9 @@ import (
 
 // botSpareAfter: how long a busy home is waited for, unless the bot names its own time.
 const botSpareAfter = 2 * time.Minute
+
+// fleetServerHost: the Fleet server's executor, when pds18-state.json does not name it.
+const fleetServerHost = "pds18-native"
 
 // botPlacement: what placement knows of the bot whose run it places. home "" limits nothing (no home named and no
 // Fleet server recorded).
@@ -38,8 +43,14 @@ func botPlacementOf(q *Request, e *dispatchExecution, x *dispatchSpec) (*botPlac
 		return nil, err
 	}
 	b := &botPlacement{id: e.BotContext.BotID, name: row.Name, home: firstString(row.HomeHost, pds18Host()), spare: row.SpareHost, after: botSpareAfter}
-	if b.home == "" { // the Fleet server is unknown: the named spare is then the one named host
-		b.home, b.spare = b.spare, ""
+	if b.home == "" { // no updater record: the registered Fleet server is still the unnamed bot's home
+		hosts, err := executionHostIDs(q)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(hosts, fleetServerHost) {
+			b.home = fleetServerHost
+		}
 	}
 	if b.spare == b.home {
 		b.spare = ""
@@ -63,12 +74,17 @@ func botStartForbidden(q *Request, e *dispatchExecution) (string, error) {
 		}
 		return "", nil
 	}
+	// Only a mark can appear after placement: R3.8 already held when the host was chosen.
+	var bound resolvedAccount
+	if json.Unmarshal(e.EffectiveAccount, &bound) != nil || bound.AccountID == "" {
+		return "", nil
+	}
 	accounts, err := accountRecs(q)
 	if err != nil {
 		return "", err
 	}
 	for _, a := range accounts {
-		if a.Harness == e.Dispatch.Harness && slices.Contains(a.BotsOnlyHosts, *e.HostID) {
+		if a.ID == bound.AccountID && slices.Contains(a.BotsOnlyHosts, *e.HostID) {
 			return botsOnlyReason(a.Harness, *e.HostID), nil
 		}
 	}
@@ -79,12 +95,10 @@ func botsOnlyReason(harness, host string) string {
 	return readinessHarnessLabel(harness) + " on " + host + " is for bots only"
 }
 
-// botsOnly: one subscription's mark closes the host to people and tasks for its agent kind, so no other login of
-// that kind on the host, a second subscription's or the host's own, is open to them.
-func botsOnly(accounts []dispatchAccountRec, harness, host string) bool {
-	return slices.ContainsFunc(accounts, func(a dispatchAccountRec) bool {
-		return deref(a.Harness) == harness && slices.Contains(a.BotsOnlyHosts, host)
-	})
+// botsOnly: whether a route serves bots' own runs only. R3.8 decides it for Claude on a Linux server, whichever login
+// is there; a subscription's own mark does it for that subscription's binding on a host.
+func botsOnly(s *dispatchAccountRec, harness, platform, host string) bool {
+	return harness == "claude" && platform == string(contract.PlatformLinux) || s != nil && slices.Contains(s.BotsOnlyHosts, host)
 }
 
 // botHostRunEnded: a line that says work waits ends with a run; the next placement of a still waiting one writes it
@@ -176,12 +190,13 @@ func botSignedIn(accounts []dispatchAccountRec, harness, host string) bool {
 // botHostState: why a host does not take the bot, as a phrase after the host's name; login is a missing sign-in and
 // passing a state that ends by itself.
 func botHostState(cs []*candidate, accounts []dispatchAccountRec, host, harness string) (why string, login, passing bool) {
-	var first *candidate
+	var first, other *candidate // other: a refusal no sign-in resolves
 	for _, c := range cs {
 		if c.Host != host || c.Skipped == "" {
 			continue
 		}
-		switch code, _ := ClassifyCauseString(c.Cause); code {
+		code, _ := ClassifyCauseString(c.Cause)
+		switch code {
 		case RefusalHostOverloaded, RefusalHostConcurrency:
 			return "is busy", false, true
 		case RefusalHostUpdating:
@@ -194,8 +209,13 @@ func botHostState(cs []*candidate, accounts []dispatchAccountRec, host, harness 
 		if first == nil {
 			first = c
 		}
+		if other == nil && code != RefusalDirectorSubscription && code != RefusalHostSubscriptionHarness && !strings.HasPrefix(c.Cause, "subscription:") {
+			other = c
+		}
 	}
-	if !botSignedIn(accounts, harness, host) {
+	if other != nil {
+		first = other
+	} else if !botSignedIn(accounts, harness, host) {
 		return "has no " + readinessHarnessLabel(harness) + " login", true, false
 	}
 	if first == nil {
@@ -206,7 +226,7 @@ func botHostState(cs []*candidate, accounts []dispatchAccountRec, host, harness 
 
 // report keeps the line the bot's page and Live show and, when neither host takes the bot for a reason that does not
 // end by itself, the Problem on the coordinator's list. best is the route the run starts on, nil while it waits.
-func (b *botPlacement) report(q *Request, accounts []dispatchAccountRec, cs []*candidate, best *candidate, projectID, harness string) error {
+func (b *botPlacement) report(q *Request, executionID string, accounts []dispatchAccountRec, cs []*candidate, best *candidate, projectID, harness string) error {
 	if b == nil || b.home == "" {
 		return nil
 	}
@@ -245,14 +265,15 @@ func (b *botPlacement) report(q *Request, accounts []dispatchAccountRec, cs []*c
 		}
 		line += ". " + b.name + "'s work waits. " + actor
 	}
-	n, err := q.db().BotHostLineSet(q.ctx(), db.BotHostLineSetParams{ID: b.id, HostLine: line, HostBlocked: blocked})
+	n, err := q.db().BotHostLineSet(q.ctx(), db.BotHostLineSetParams{ID: b.id, HostLine: line, HostBlocked: blocked, ExecutionID: executionID})
 	if err != nil {
 		return err
 	}
-	if best != nil {
+	// The Problem stands only while neither host can take the bot: not once a run is placed or the spare's turn comes.
+	if best != nil || waiting {
 		return problemClose(q, cause)
 	}
-	if n == 0 || !blocked || waiting {
+	if n == 0 || !blocked {
 		return nil
 	}
 	id, err := problemRaiseID(q, "bot-host", Problem{Cause: cause, ProjectID: projectID, Unowned: true, RefreshText: true,

@@ -307,10 +307,11 @@ Host setting `FLEET_CLAUDE_PLACEMENT` (`mac | windows-wsl | linux-server`, [conf
 
 `linux-server` names one Linux server for Claude: `pds18-native`, the Fleet server. Claude serves bots only there:
 
-- The subscription's binding on that host is marked "bots only" (`account_update {accountId, botsOnlyHosts}`). The mark is stored on the subscription by host, so it holds before any login exists, and it covers the agent kind on that host: another subscription's login or the host's own login there is closed too. Placement never gives it to a task, a pipeline, Lab or review run, or a person's own conversation; only a bot's run in its own conversation gets it. A start already placed and not yet handed out is taken back ([persistent bots](../contracts/persistent-bots.md#home-and-spare-host)).
-- Project readiness on that host does not check or wait for Claude, so a missing Claude login never holds other work there.
+- Claude on a Linux server is for bots only. Placement decides it from the agent kind and the host's platform (`botsOnly`, `go/coordinator/bot_hosts.go`), so it holds before any login exists and for every login there: any subscription's, or the host's own. No task, pipeline, Lab or review run, and no person's own conversation, gets it; only a bot's run in its own conversation does ([persistent bots](../contracts/persistent-bots.md#home-and-spare-host)).
+- A subscription's binding on another host can be marked the same way (`account_update {accountId, botsOnlyHosts}`). The mark covers that subscription alone. A start already placed and not yet handed out is taken back; a prepared pipeline start stays, as after any other change to a subscription.
+- The executor's project readiness does not check or wait for Claude on that server, so a missing Claude login never holds other work there.
 
-Not protected: every agent that runs on that server as the executor's user can read the login file, as it can read the Codex logins there today. The mark limits what Fleet places, not what a process on the host can read.
+Not protected: every agent that runs on that server as the executor's user can read the login file, as it can read the Codex logins there today. The rule limits what Fleet places, not what a process on the host can read.
 
 ## Removal in one cut (R3.1)
 

@@ -1626,7 +1626,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostNotBots, bot.refusal(id), "host:"+id+":not-bot-host")
 				continue
 			}
-			if bot == nil && botsOnly(k.accounts, harness, id) {
+			if bot == nil && botsOnly(s, harness, hv.Platform, id) {
 				skip(RefusalSubscriptionBotsOnly, botsOnlyReason(harness, id), "host:"+id+":bots-only")
 				continue
 			}
@@ -2838,7 +2838,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
 			}
-			if err := bot.report(q, k.accounts, cs, best, deref(e.projectID()), botX.Harness); err != nil {
+			if err := bot.report(q, id, k.accounts, cs, best, deref(e.projectID()), botX.Harness); err != nil {
 				return err
 			}
 			if deref(e.TaskID) != "" {
@@ -2846,7 +2846,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return nil
 		}
-		if err := bot.report(q, k.accounts, cs, nil, deref(e.projectID()), botX.Harness); err != nil {
+		if err := bot.report(q, id, k.accounts, cs, nil, deref(e.projectID()), botX.Harness); err != nil {
 			return err
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"

@@ -349,17 +349,25 @@ func (q *Queries) BotGet(ctx context.Context, id string) (BotGetRow, error) {
 const botHostLineSet = `-- name: BotHostLineSet :execrows
 UPDATE bot SET host_line = $1::text, host_blocked = $2::boolean
 WHERE id = $3::text AND (host_line, host_blocked) IS DISTINCT FROM ($1::text, $2::boolean)
+  AND EXISTS (SELECT 1 FROM execution e WHERE e.id = $4::text AND e.state = 'preparing' FOR UPDATE)
 `
 
 type BotHostLineSetParams struct {
 	HostLine    string
 	HostBlocked bool
 	ID          string
+	ExecutionID string
 }
 
-// Why the bot is not on its home host; written only on a change.
+// Why the bot is not on its home host; written only on a change, and only for a run that still waits or starts: the
+// row lock orders this after a concurrent stop of the run.
 func (q *Queries) BotHostLineSet(ctx context.Context, arg BotHostLineSetParams) (int64, error) {
-	result, err := q.db.Exec(ctx, botHostLineSet, arg.HostLine, arg.HostBlocked, arg.ID)
+	result, err := q.db.Exec(ctx, botHostLineSet,
+		arg.HostLine,
+		arg.HostBlocked,
+		arg.ID,
+		arg.ExecutionID,
+	)
 	if err != nil {
 		return 0, err
 	}
