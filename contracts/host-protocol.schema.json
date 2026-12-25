@@ -351,6 +351,7 @@
           "type": "array",
           "items": {"type": "string"}
         },
+        "modelsEmpty": {"type": "boolean", "$comment": "The CLI answered the probe and offers no model (an empty models list is left out of the receipt)."},
         "login": {"$ref": "#/$defs/AccountLoginPrompt"}
       }
     },

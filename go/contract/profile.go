@@ -45,13 +45,43 @@ func ParseProfile(raw []byte) (Profile, error) {
 		}
 	}
 	if p.ModelClass == nil {
-		if _, ok := top["model"]; !ok {
+		if _, ok := top["model"]; !ok && p.ModelLine == nil {
 			return p, errors.New("invalid profile: model is missing")
 		}
 	} else if _, ok := top["model"]; ok || top["effort"] != nil {
 		return p, errors.New("model and effort belong to the model class")
 	}
-	return p, p.check()
+	checked := p
+	if p.ModelLine != nil {
+		line, ok := ModelLines[*p.ModelLine]
+		if !ok || p.ModelClass != nil || p.Harness == nil && line.Harness != ProfileHarnessCodex || p.Harness != nil && *p.Harness != line.Harness {
+			return p, errors.New("invalid profile: modelLine is for a line's harness, without a model class")
+		}
+		if p.Model == nil {
+			checked.Model = &line.Seed // the save writes it (lineSeeded)
+		}
+	}
+	return p, checked.check()
+}
+
+// ProfileLineKeys are the profile keys only the coordinator reads; a start payload leaves them out, so a host on an
+// earlier release still accepts the profile.
+var ProfileLineKeys = []string{"modelLine", "previousModel", "modelUnchecked"}
+
+// ModelLineInfo: a model line a profile can follow. Match holds the version numbers as its groups; a line without
+// numbers cannot order its models. Seed is the model a profile saved without one starts from.
+type ModelLineInfo struct {
+	Name    string
+	Harness ProfileHarness
+	Match   *regexp.Regexp
+	Seed    string
+}
+
+// ModelLines: the lines Fleet follows.
+var ModelLines = map[ModelLine]ModelLineInfo{
+	ModelLineClaudeOpus:         {"Claude Opus", ProfileHarnessClaude, regexp.MustCompile(`^claude-opus-(\d{1,2})(?:-(\d{1,2}))?$`), "claude-opus-5-6"},
+	ModelLineCodexSol:           {"Codex Sol", ProfileHarnessCodex, regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?-sol$`), "gpt-6.2-sol"},
+	ModelLineGeminiOrchestrator: {"Gemini Orchestrator", ProfileHarnessAntigravity, regexp.MustCompile(`^gemini-pro-orchestrator-[a-z]+$`), "gemini-pro-orchestrator-neon"},
 }
 
 // MarshalJSON preserves an explicit empty native tool grant across typed API round trips.

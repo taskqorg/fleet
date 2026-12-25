@@ -136,6 +136,7 @@ func (v *BotDuty) Validate() error {
 type BotGetReply struct {
 	Bot     BotRecord          `json:"bot"`
 	CanEdit *bool              `json:"canEdit,omitempty"`
+	Model   *BotModel          `json:"model,omitempty"`
 	Waiting *PausedBotRequests `json:"waiting,omitempty"`
 }
 
@@ -143,6 +144,11 @@ type BotGetReply struct {
 func (v *BotGetReply) Validate() error {
 	if err := Check(&v.Bot, "bot"); err != nil {
 		return err
+	}
+	if v.Model != nil {
+		if err := Check(v.Model, "model"); err != nil {
+			return err
+		}
 	}
 	if v.Waiting != nil {
 		if err := Check(v.Waiting, "waiting"); err != nil {
@@ -261,6 +267,20 @@ type BotMemorySaveRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BotMemorySaveRequest) Validate() error {
+	return nil
+}
+
+type BotModel struct {
+	Answered      *string `json:"answered,omitempty"`
+	Line          string  `json:"line"`
+	Mismatch      *string `json:"mismatch,omitempty"`
+	Model         string  `json:"model"`
+	PreviousModel *string `json:"previousModel,omitempty"`
+	Unchecked     bool    `json:"unchecked"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotModel) Validate() error {
 	return nil
 }
 

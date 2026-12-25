@@ -33,6 +33,8 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("review commit", reviewReadsThePushedCommit)
 	t.Run("review commands", reviewerRunsOnlyTheHead)
 	t.Run("start origin", startNeedsItsRepository)
+	t.Run("start refused without origin", startRefusedWithoutOrigin)
+	t.Run("start after a short outage", startAfterShortOutage)
 }
 
 // A reviewer's commands run on the exact head in a copy that reaches nothing of the host; what the host lacks is
@@ -601,7 +603,7 @@ func startNeedsItsRepository(t *testing.T) {
 		runGit(t, repo, "config", "--local", "protocol.https.allow", "never")
 	}
 	prepare := func(dir, checkout string) error {
-		_, _, _, _, err := worktreeWithCheckoutOrigin(dir, "writer", checkout, true, []string{filepath.Dir(a)}, nil, proj(project), "", true, false, false, want)
+		_, _, _, _, err := worktreeWithCheckoutOrigin(dir, "writer", checkout, true, []string{filepath.Dir(a)}, nil, proj(project), "", true, false, false, want, nil)
 		return err
 	}
 	if err := prepare(t.TempDir(), b); err == nil || !strings.Contains(err.Error(), "checkout origin does not match") {

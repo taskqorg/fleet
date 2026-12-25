@@ -24,6 +24,7 @@ type transactionQueue struct {
 type transactionWaiter struct {
 	ready chan struct{}
 	queueEntry
+	blocked bool // somebody waited while this entry held the queue
 }
 
 // queueEntry says who holds a transactionQueue or waits in it, readable while that lasts. Memory only: a restart ends
@@ -56,17 +57,27 @@ func (q *transactionQueue) enter(ctx context.Context, spanName string) (release 
 	q.mu.Lock()
 	entry := q.entries.PushBack(w)
 	first := entry.Prev() == nil
+	if !first {
+		q.entries.Front().Value.(*transactionWaiter).blocked = true
+	}
 	q.mu.Unlock()
 	release = func() {
 		q.mu.Lock()
 		front := entry == q.entries.Front()
+		held, since := front && w.blocked, w.since
 		q.entries.Remove(entry)
 		if next := q.entries.Front(); front && next != nil {
 			w := next.Value.(*transactionWaiter)
 			w.since = time.Now()
+			w.blocked = next.Next() != nil
 			close(w.ready)
 		}
 		q.mu.Unlock()
+		if held { // one span for each hold that blocked: its duration is the hold
+			_, span := obs.StartAt(ctx, strings.Replace(spanName, "queue-wait", "queue-hold", 1), obs.KindInternal, since)
+			span.Set("fleet.queue.holder", w.operation)
+			span.End(nil)
+		}
 	}
 	if first {
 		return release, 0, arrived, nil

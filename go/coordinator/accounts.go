@@ -1619,6 +1619,9 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if b.Login == nil && previous != nil {
 		binding.Login = previous.Login
 	}
+	if b.ModelsEmpty != nil && *b.ModelsEmpty {
+		b.Models = []string{} // stored as absent, so placement reads it as not probed
+	}
 	switch {
 	case b.Models != nil:
 		// A malformed name is dropped, never the observation: readiness still counts.
@@ -1631,6 +1634,17 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		binding.Models, binding.ModelsObservedAt = kept, &observedAt
 	case previous != nil:
 		binding.Models, binding.ModelsObservedAt, binding.RejectedModels = previous.Models, previous.ModelsObservedAt, previous.RejectedModels
+	}
+	if b.Models != nil {
+		before := previous
+		if before == nil { // a new slot takes over the host's login
+			before = a.binding(host, nil, false)
+		}
+		offered := binding.Models
+		if before != nil && before.Models != nil {
+			offered = before.Models
+		}
+		modelOffersChanged(q, contract.ProfileHarness(a.Harness), offered, binding.Models)
 	}
 	check := accountCheckRec{ID: checkID, AccountID: a.ID, HostID: host, Binding: b.Binding,
 		accountCheckPayload: accountCheckPayload{Readiness: b.Readiness, Roots: roots, Reason: jsonBytes(reason), NativeLoginObserved: b.NativeLoginObserved,

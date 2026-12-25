@@ -416,6 +416,9 @@ func appendRevision(q *Request, kind, id string, head int64, text, repoBase *str
 }
 
 func appendRevisionWithDraft(q *Request, kind, id string, head int64, text, repoBase *string, source, message string, preserveDraft bool) (contract.Revision, error) {
+	if kind == "agent" && text != nil {
+		text = ptr(lineSeeded(*text))
+	}
 	actorKind, byEmail, byExec := "person", ptr(director(q)), (*string)(nil)
 	if q.person == nil && q.agent == "" {
 		actorKind, byEmail = "system", nil

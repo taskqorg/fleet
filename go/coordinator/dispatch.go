@@ -3575,6 +3575,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if jsonIsObject(liveSession.AgentConfig) {
 		_ = json.Unmarshal(liveSession.AgentConfig, &cfg)
 		_ = lenientDecode(liveSession.AgentConfig, &prof)
+		for _, key := range contract.ProfileLineKeys {
+			delete(cfg, key)
+		}
 	}
 	setup := "run"
 	if liveSession.Setup != nil {

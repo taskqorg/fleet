@@ -1514,7 +1514,18 @@ func renewCopy(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow
 			}
 		}
 	}
-	return c.State, lease(ctx, a, x.ID, s.ID, false, true)
+	return c.State, keepLease(ctx, a, x.ID, s.ID)
+}
+
+// keepLease renews a transfer's lease, never shortening it, without the GLOBAL lane: the one row update serializes on
+// artifact_copy(artifact_id, store_id) with commit and expiry, which locks the row and reads the lease again.
+func keepLease(ctx context.Context, a *App, artifactID, storeID string) error {
+	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx {
+		return lease(ctx, a, artifactID, storeID, false, true)
+	}
+	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+		return lease(context.WithValue(ctx, txKey{}, q.tx), a, artifactID, storeID, false, true)
+	})
 }
 
 func verificationOpen(ctx context.Context, a *App, artifactID string, s *StoreRow) (bool, error) {
@@ -1701,6 +1712,12 @@ func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why stri
 	})
 	if err != nil || renewed {
 		return err
+	}
+	// An expired multipart upload is aborted only now: a renewal can commit until the row lock above, and keeps its parts.
+	if reservation != nil && reservation.expiredLease && reservation.UploadID != nil && s.Bucket != "" && s.State != "unreachable" {
+		if t, err := tunnel(s); err == nil {
+			_ = t.AbortMultipartUpload(s.Bucket, key, *reservation.UploadID)
+		}
 	}
 	deleteRejectedStaging(s, key)
 	return settleCopy(ctx, a, x)
@@ -2381,14 +2398,8 @@ func expireLeases(ctx context.Context, a *App) error {
 			continue
 		}
 		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID, expiredLease: true}
-		if s.Bucket != "" {
-			if up := deref(c.UploadID); up != "" {
-				if s.State != "unreachable" {
-					if t, err := tunnel(s); err == nil {
-						_ = t.AbortMultipartUpload(s.Bucket, deref(c.StagingKey), up)
-					}
-				}
-			} else if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
+		if s.Bucket != "" && deref(c.UploadID) == "" {
+			if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
 				stored, waiting, err := settleReservation(ctx, a, x, s, c)
 				if err != nil {
 					return err

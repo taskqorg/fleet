@@ -136,7 +136,11 @@ func shippedDefinitions() (files []definitionFile, broken map[string]error) {
 				continue
 			}
 			f := definitionFile{kind, id, repoDir + "/" + n, raw}
-			if err := validDefinition(kind, id, raw); err != nil {
+			err = validDefinition(kind, id, raw)
+			if err == nil && kind == "agent" && lineSeeded(string(raw)) != string(raw) { // only a save fills the seed
+				err = errors.New("a shipped profile names its model beside modelLine")
+			}
+			if err != nil {
 				// Not imported. A broken pipeline or catalogue keeps its last valid revision; a file in the profile directory that
 				// is not a profile is not a definition (as listProfiles skips it), and an imported one stays while its file exists.
 				if kind == "agent" {

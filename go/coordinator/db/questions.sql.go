@@ -116,6 +116,43 @@ func (q *Queries) AgentQuestions(ctx context.Context, arg AgentQuestionsParams) 
 	return items, nil
 }
 
+const modelLineQuestions = `-- name: ModelLineQuestions :many
+SELECT id, state, answer, data FROM question WHERE tombstoned_at IS NULL AND data->>'modelLine' = $1::text ORDER BY seq
+`
+
+type ModelLineQuestionsRow struct {
+	ID     string
+	State  QuestionState
+	Answer *string
+	Data   []byte
+}
+
+// Fleet's cost cards of a profile: only Fleet writes the marker modelLine into a question's data.
+func (q *Queries) ModelLineQuestions(ctx context.Context, profile string) ([]ModelLineQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, modelLineQuestions, profile)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ModelLineQuestionsRow
+	for rows.Next() {
+		var i ModelLineQuestionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.Answer,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const questionAnswer = `-- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=$1,answered_by=$2,
  answered_at=CASE WHEN $3::boolean THEN clock_timestamp() ELSE $4 END WHERE id=$5

@@ -59,9 +59,15 @@ func checkoutRecoveryReview(work, bundle, head, remote string) error {
 	if hardenedGit("init", "--quiet", "--template=", work).Run() != nil {
 		return errors.New("could not initialize isolated recovery checkout")
 	}
-	if hardenedGit("-C", work, "fetch", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
-		"--", remote, "refs/heads/main:refs/remotes/origin/main").Run() != nil {
-		return errors.New("could not fetch Fleet main for recovery review")
+	fetchMain := func() error {
+		return hardenedGit("-C", work, "fetch", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
+			"--", remote, "refs/heads/main:refs/remotes/origin/main").Run()
+	}
+	if fetchMain() != nil {
+		fetchRetryPause()
+		if fetchMain() != nil {
+			return errors.New(remoteReadinessFailure + "could not fetch Fleet main for recovery review")
+		}
 	}
 	if hardenedGit("-c", "fetch.fsckObjects=true", "-c", "protocol.file.allow=always", "-C", work,
 		"fetch", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--", bundle, "HEAD").Run() != nil {
