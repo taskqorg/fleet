@@ -68,7 +68,9 @@ In **Roster**, select the conversation code in the **Transcript** column, then s
 
 ### Independent verification
 
-The default Claude Swarm verifier (`swarm-verifier-claude`) can inspect files and use its granted Fleet tools. Shell and browser checks depend on the execution's effective grants. When either capability is unavailable, record its checks as unverified until an authorized reviewer runs them.
+The `swarm-coordinator` and `swarm-worker` profiles use the `coding` model class (Codex, Claude and Antigravity). The Swarm coordinator can start `swarm-worker` as either the helper or the independent verifier. Start the verifier with `access: "read", branch: false`. When a brief requires a specific harness, use its project-mapped profile with Swarm board tools.
+
+The three general bots can lead from their standing conversations. In their own project they can start `swarm-worker` or one of the three general bot profiles as a separate helper or verifier session. The [check-bots skill](../../config/skills/check-bots/SKILL.md#check-the-swarm) exercises this on request. Shell and browser checks depend on each run's effective grants.
 
 Use a separate reviewer with read access to the frozen revision and a host and profile with the required project-granted tools. Check the effective grant and host readiness before assigning the review. The reviewer runs the checks and retains the results. Record missing access, readiness or check evidence on the board. [Fleet delivery review](fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)
 
@@ -150,6 +152,6 @@ All Swarm views live inside Fleet's closed [information architecture](fleet-ia-a
 1. **Slice 1 — Shared core board and coordination primitives (shipped):** Variant C `work_plan` and `board_message` tables (migration 89) with `live` + `project_scope` RLS and `fleet_change` triggers (`board` kind); `work_plan_set`, `board_post` (monotonic `seq` under `board:*` lock, `@mention` parsing, `wakeTargets` resolution), `board_read` (`since` cursor & filters), and `work_board_get` (live `session`/`execution`/`execution_totals`/`execution_spend` roster join + summary counts); starter `swarm-coordinator` agent profile and `swarm-plan-execute` pipeline.
 2. **Slice 2 — Cross-harness Code Mode, wake delivery, and Swarm qualification:** `board_post` submits mention wakes to eligible sessions and reports `woken` and any `wakeError` per target. A busy session can queue a wake. Use `wake: false` for posts that only need to appear on the board.
 
-   Not built: full qualification of `codeMode` (`add`/`only`) and Swarm tools across `codex`, `claude`, `antigravity`, and `acp`, including `inherit`/`share`/`branch` isolation, per-worker profile and tool scope, and mixed-harness handoffs (T-FLT-1328).
+   Not built: full qualification of `codeMode` (`add`/`only`) and Swarm tools across `codex`, `claude`, `antigravity`, and `acp`, including `inherit`/`share`/`branch` isolation, per-worker profile and tool scope, and mixed-harness handoffs.
 3. **Slice 3 — Fleet Swarm GUI:** the shared panel provides `Overview`, `Board`, `Roster` and `Timeline & Screenshots` under the matching task, session or pipeline run scope. The target panels are listed in [Visual Swarm GUI in Fleet](#4-visual-swarm-gui-in-fleet).
 4. **Slice 4 — Lab comparative benchmarks.** Not built: the parameterized Lab benchmark suite comparing single-agent baselines vs `swarm-plan-execute` variants, `codeMode` modes, and harness pairings on quality, latency, token/cost efficiency, and observability, ready for `Promote` to `Library → Methods`.

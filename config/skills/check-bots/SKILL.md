@@ -1,11 +1,11 @@
 ---
 name: check-bots
-description: Check the three general bots against the table of bot functions. Only when a person asks to "check the bots"; never by itself.
+description: Run "check the bots" or "check the swarm" on explicit request.
 ---
 
 # Check the bots
 
-Run only when a person asks. The hub offers neither `bot_run` nor `message_send`: there, `task_create` a task for a worker that names this file, and answer with its table.
+Run the bot check only when a person asks. The hub offers neither `bot_run` nor `message_send`: there, `task_create` a task for a worker that names this file and the requested check, and answer with its table.
 
 Work on the three general bots (project `fleet-canary`, profiles `bot-claude`, `bot-codex`, `bot-antigravity`; `bot_list`) side by side.
 
@@ -20,3 +20,7 @@ Work on the three general bots (project `fleet-canary`, profiles `bot-claude`, `
 Answer with one table: a row per case, a column per bot, each cell `works`, `broken`, `cannot` or `not checked`. Under it: time and cost per bot, the slowest and the dearest case named, unknown cost said as unknown.
 
 A broken case goes into one Problem, or, without that right, into the answer. Save the table with `artifact_save` on the task or conversation; compare with the previous one when there is one.
+
+## Check the swarm
+
+Run this separately, only when asked to “check the swarm.” In `fleet-canary`, use `bot_run` on Claude, Codex and Antigravity in turn. Give each leader one small real task, such as finding and independently checking a README heading. Tell it to create a Held task with a fresh marker in the title and use its ID only as board scope. Have it write the plan with `work_plan_set` and use `session_start` with explicit `bot-*` profiles and detached read-only access. Assign the next bot as helper and the remaining bot as checker, wrapping after Antigravity. Use stable request IDs and link each child session and execution in the plan. Have both children post their findings on the board, the checker after the helper, and the leader post the checked result. Use child completion wakes to continue. Before the next leader, verify the marker, plan, actual harnesses, linked executions and posts with `bot_runs`, `task_get` and `work_board_get`. Report each verdict using the table and artifact procedure above, then cancel the check’s Held tasks.
