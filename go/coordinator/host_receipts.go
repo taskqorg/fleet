@@ -628,13 +628,14 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			e.Observation, lost = "unconfirmed", true
 		}
 	}
-	if confirmed && kind == "start" && e.BotContext != nil && (status == "completed" || status == "failed") {
+	deaf := false // a bot run without its Fleet operations: a failed wake, whatever its harness reports
+	if confirmed && kind == "start" && e.BotContext != nil {
 		operations, err := runOperations(q, e.ID)
 		if err != nil {
 			return nil, "", err
 		}
-		if operations == "missing" {
-			e.State = "failed" // settleRunProblems records the cause
+		if deaf = operations == "missing"; deaf && status != "stopped" {
+			e.State = "failed"
 		}
 	}
 	// A control acknowledgement is not execution evidence; an unknown stop cannot clear uncertainty.
@@ -651,7 +652,17 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if reason != "" {
 		e.Error = reason
 	}
-	if !wasFinal && e.State == "failed" {
+	// The registered cause replaces one that an event of the run recorded before. A restored run keeps the abandonment
+	// marker until it is restored (abandonedAgentRun).
+	recordDeaf := func() error {
+		cause := botNoOperations + ": the run on " + c.HostID + " started without its Fleet operations"
+		return q.db().RunProblemSet(q.ctx(), db.RunProblemSetParams{ID: e.ID, Problem: &cause})
+	}
+	if deaf && !restore {
+		if err := recordDeaf(); err != nil {
+			return nil, "", err
+		}
+	} else if !wasFinal && e.State == "failed" {
 		if err := recordExecutionProblem(q, e.ID, reason); err != nil {
 			return nil, "", err
 		}
@@ -721,6 +732,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		}
 	} else if err := executionPut(q, &e); err != nil {
 		return nil, "", err
+	}
+	if deaf && restore {
+		if err := recordDeaf(); err != nil {
+			return nil, "", err
+		}
 	}
 	// Once an execution is terminal, withheld pending work no longer owns
 	// a delivery or cleanup obligation. Keep started commands for late receipts.

@@ -109,9 +109,9 @@ ORDER BY p.seq FOR UPDATE OF p;
 
 -- name: BotHostWithoutOperations :one
 -- The host of the bot's last ended run, when that run had no Fleet operations; else ''.
-SELECT coalesce((SELECT CASE WHEN e.problem LIKE @cause::text || '%' THEN e.host_id END FROM execution e
+SELECT coalesce((SELECT CASE WHEN NOT run_had_operations(last.id) THEN last.host_id END FROM (SELECT e.id, e.host_id FROM execution e
  WHERE e.bot_id = @bot::text AND e.kind = 'agent_run' AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.host_id IS NOT NULL
- ORDER BY e.seq DESC LIMIT 1), '')::text AS host;
+ ORDER BY e.seq DESC LIMIT 1) last), '')::text AS host;
 
 -- name: BotWakesFailing :one
 SELECT wakes_failing FROM bot WHERE id = @id::text;

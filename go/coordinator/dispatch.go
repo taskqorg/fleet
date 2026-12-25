@@ -1108,6 +1108,7 @@ type dispatchExecution struct {
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
 	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
+	avoidBotHost        string                          // preferOtherBotHost's second ranking
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -2102,6 +2103,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
+	skipAvoidedBotHost(out, e.avoidBotHost)
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
@@ -4217,37 +4219,32 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 	}
 }
 
-// preferOtherBotHost: the host where the bot's last run had no Fleet operations is skipped while another host can take this
-// one; with no other it stays, and its routes say so. Called once, on the routes of every model and after every other
-// refusal is on them. A conversation home there gives up its hold, and the run records the move.
-func preferOtherBotHost(q *Request, bot string, out []*candidate) error {
-	host, err := unscoped(q, func() (string, error) {
-		return q.db().BotHostWithoutOperations(q.ctx(), db.BotHostWithoutOperationsParams{Bot: bot, Cause: botNoOperations})
-	})
+// preferOtherBotHost: the host where the bot's last run had no Fleet operations is left out while another host can take this
+// one; with no other it stays, and its routes say so. The question is asked of the routes of every model (out); without
+// ranks them again with that host skipped, so a conversation home there moves by the rules of every other move.
+func preferOtherBotHost(q *Request, bot string, out []*candidate, without func(host string) ([]*candidate, error)) ([]*candidate, error) {
+	host, err := unscoped(q, func() (string, error) { return q.db().BotHostWithoutOperations(q.ctx(), bot) })
 	if err != nil || host == "" {
-		return err
+		return out, err
 	}
-	other := slices.ContainsFunc(out, func(c *candidate) bool { return c.Host != host && (c.Skipped == "" || routeShareLiftable(c)) })
-	reason, left := "The bot's last wake on "+host+" had no Fleet operations", false
+	if slices.ContainsFunc(out, func(c *candidate) bool { return c.Host != host && (c.Skipped == "" || routeShareLiftable(c)) }) {
+		return without(host)
+	}
 	for _, c := range out {
-		switch {
-		case c.Host != host || c.Skipped != "":
-		case other:
-			left = left || c.isHome
-			c.isHome, c.HoldsHome = false, false
-			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", reason)
-		default:
+		if c.Host == host && c.Skipped == "" {
 			c.Warnings = append(c.Warnings, "No other allowed host can take this bot: its last wake on "+host+" had no Fleet operations")
 		}
 	}
-	if left {
-		to := slices.IndexFunc(out, func(c *candidate) bool { return c.Skipped == "" })
-		if to < 0 {
-			to = slices.IndexFunc(out, routeShareLiftable)
+	return out, nil
+}
+
+// skipAvoidedBotHost gives the routes on the host that preferOtherBotHost leaves out their refusal.
+func skipAvoidedBotHost(out []*candidate, host string) {
+	for _, c := range out {
+		if host != "" && c.Host == host && (c.Skipped == "" || routeShareSkipped(c)) {
+			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
 		}
-		out[to].move = &placementMove{Host: host, Cause: "host:" + host + ":no-operations", Reason: reason}
 	}
-	return nil
 }
 
 // browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.

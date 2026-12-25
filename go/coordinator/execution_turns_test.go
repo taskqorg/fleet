@@ -116,6 +116,16 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id) VALUES ($1,$2,'direct',$3,'Invented','{}',$4)`, id, "problem:invented:"+id, project, bot)
 			return id
 		}
+		event := func(id string, seq int, kind string, data doc) contract.HostEvent {
+			return contract.HostEvent{Id: fmt.Sprintf("%s-%d", id, seq), Seq: int64(seq), Timestamp: nowMs(), Type: kind, Data: jsonBytes(data)}
+		}
+		started := func(id, fleet string, tools ...string) contract.HostEvents {
+			return contract.HostEvents{HostId: host, ExecutionId: id, Events: []contract.HostEvent{
+				event(id, 3, "harness", doc{"harness": "claude", "codeMode": "add", "fleetTools": true, "fleetMcpTools": []string{"code", "fleet"}}),
+				event(id, 5, "system", doc{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": []doc{
+					{"name": "code", "source": "dynamic", "status": fleet}, {"name": "fleet", "source": "dynamic", "status": fleet}}}),
+			}}
+		}
 		// The start records as HAL0's host stored them on 24 December 2026, cut to the fields that are read: with the Fleet
 		// server failed (the runs from 15:39 UTC) and connected (a healthy run).
 		run := func(problem, fleet string, status contract.ReceiptStatus, failure string, tools ...string) string {
@@ -125,17 +135,10 @@ func TestSQLRules(t *testing.T) {
 				VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,$5,$6,now(),jsonb_build_object('botContext',jsonb_build_object('botId',$4::text,'cause','needs_you')))`, id, project, session, bot, host, testOwnerEmail)
 			lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload) VALUES ($1,$2,$3,$4,'start','started','{}')", command, id, session, host)
 			write(func(q *Request) error { return recordProblemWake(q, []string{problem}, id, false) })
-			event := func(seq int, kind string, data doc) contract.HostEvent {
-				return contract.HostEvent{Id: fmt.Sprintf("%s-%d", id, seq), Seq: int64(seq), Timestamp: nowMs(), Type: kind, Data: jsonBytes(data)}
-			}
-			events := contract.HostEvents{HostId: host, ExecutionId: id, Events: []contract.HostEvent{
-				event(3, "harness", doc{"harness": "claude", "codeMode": "add", "fleetTools": true, "fleetMcpTools": []string{"code", "fleet"}}),
-				event(5, "system", doc{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": []doc{
-					{"name": "code", "source": "dynamic", "status": fleet}, {"name": "fleet", "source": "dynamic", "status": fleet}}}),
-			}}
+			events := started(id, fleet, tools...)
 			receipt := contract.Receipt{HostId: host, ExecutionId: id, CommandId: command, Status: status}
 			if failure != "" { // the harness's own error is stored before the receipt arrives
-				events.Events = append(events.Events, event(7, "result", doc{"type": "result", "is_error": true, "result": failure}))
+				events.Events = append(events.Events, event(id, 7, "result", doc{"type": "result", "is_error": true, "result": failure}))
 				lifecycleSQL(t, e, "UPDATE execution SET problem=$2 WHERE id=$1", id, failure)
 				receipt.Error = &failure
 			}
@@ -181,16 +184,38 @@ func TestSQLRules(t *testing.T) {
 		if state != "cancelled" || !strings.HasPrefix(cause, botNoOperations) || wakes != 1 {
 			t.Errorf("a stopped deaf run: %s %q, %d failed wakes", state, cause, wakes)
 		}
-		// The next wake goes to another host; with no other it stays and says so.
+		// A lost one keeps the marker that its late receipt recovers from, and the receipt then records the cause.
+		lost, command := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,session_id,bot_id,host_id,directed_by,started_at,data)
+			VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,$5,$6,now(),jsonb_build_object('botContext',jsonb_build_object('botId',$4::text,'cause','needs_you')))`, lost, project, session, bot, host, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload) VALUES ($1,$2,$3,$4,'start','started',true,'{}')", command, lost, session, host)
+		post(contract.RouteEvents.Path, started(lost, "failed", "Skill", "ToolSearch"))
+		write(func(q *Request) error {
+			_, err := executionAbandon(q, lost, "invented")
+			return err
+		})
+		post(contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: lost, CommandId: command, Status: done})
+		read(lost, item)
+		if state != "failed" || !strings.HasPrefix(cause, botNoOperations) {
+			t.Errorf("a lost deaf run after its late receipt: %s %q", state, cause)
+		}
+		// The next wake is ranked again without that host; with no other host it stays and says so.
 		for _, hosts := range [][]string{{host, "other-host"}, {host}} {
 			var cs []*candidate
 			for _, h := range hosts {
-				cs = append(cs, &candidate{Host: h, Warnings: []string{}, isHome: h == host})
+				cs = append(cs, &candidate{Host: h, Warnings: []string{}})
 			}
-			write(func(q *Request) error { return preferOtherBotHost(q, bot, cs) })
-			if moved := len(hosts) > 1; (cs[0].Skipped != "") != moved || (len(cs[0].Warnings) > 0) == moved || cs[0].isHome == moved ||
-				moved && (cs[1].move == nil || cs[1].move.Host != host) {
-				t.Errorf("hosts %v: skipped %q, warnings %v", hosts, cs[0].Skipped, cs[0].Warnings)
+			avoided := ""
+			write(func(q *Request) error {
+				_, err := preferOtherBotHost(q, bot, cs, func(h string) ([]*candidate, error) {
+					avoided = h
+					skipAvoidedBotHost(cs, h)
+					return cs, nil
+				})
+				return err
+			})
+			if moved := len(hosts) > 1; (avoided == host) != moved || (cs[0].Skipped != "") != moved || (len(cs[0].Warnings) > 0) == moved {
+				t.Errorf("hosts %v: avoided %q, skipped %q, warnings %v", hosts, avoided, cs[0].Skipped, cs[0].Warnings)
 			}
 		}
 		// What the outcome rule handed up before Fleet failed such runs: one Problem that a deaf run counted for, one that only

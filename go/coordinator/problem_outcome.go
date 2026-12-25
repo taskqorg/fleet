@@ -77,12 +77,6 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 		return err
 	}
 	bot, missing := e.BotContext.BotID, operations == "missing"
-	if missing { // the registered cause replaces whatever the harness reported
-		run.Problem = ptr(botNoOperations + ": the run on " + deref(run.HostID) + " started without its Fleet operations")
-		if err := q.db().RunProblemSet(q.ctx(), db.RunProblemSetParams{ID: e.ID, Problem: run.Problem}); err != nil {
-			return err
-		}
-	}
 	looked := !missing && runLookedAtProblems(e.State, deref(run.Problem))
 	// A run that was no wake (given is nil) counts only for what its start records show.
 	if missing || given != nil && (looked || e.State == "failed") || looked && operations == "present" {
@@ -107,7 +101,7 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 		return err
 	}
 	why := "The run ended without an outcome."
-	if e.State != "succeeded" || missing {
+	if e.State != "succeeded" {
 		why = "The run " + e.State + ": " + firstString(deref(run.Problem), "no reason recorded")
 	}
 	for _, p := range rows {
