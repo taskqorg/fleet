@@ -5,7 +5,7 @@ description: Code review for Fleet workers and read-only reviewers, using the ex
 
 # Code review
 
-[Review](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/review.md#review) in specq owns the rule: one full search, then only a closing check; only shown harm blocks; "good enough" ends it. This skill says how that runs in Fleet. A reviewer follows the read-only workflow, a writer the publishing worker workflow.
+[Review](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/review.md#review) in specq owns the rule: one full search, then only a closing check; only shown harm blocks; "good enough" ends it. This skill says how that runs in Fleet. A reviewer follows the read-only workflow, a writer the publishing worker workflow.
 
 ## Read-only workflow
 
@@ -13,7 +13,7 @@ description: Code review for Fleet workers and read-only reviewers, using the ex
 2. Confirm the head: `git rev-parse HEAD` is the pushed head the writer named. Without a shell, a `Change under review` section in the launch context confirms the head and names the staged diff: read that file first, then the changed files. Without that section, read the files the writer listed and say that head and diff were not confirmed. At another commit, say so and do not give `Pass`.
 3. Review.
    - Which one it is: a closing check only if an earlier review searched this change, otherwise a first review. An earlier report about another pull request, or one that could not confirm its head, searched nothing here. Fleet lists the earlier reviews of the task in the launch context, with each report it could fetch and the difference since that head when both belong to the same pull request.
-   - **First review**: search the whole of `origin/<base>...HEAD` once, within the task's scope, and report everything in one report.
+   - **First review**: search the whole of `origin/<base>...HEAD` once, within the task's scope, and report everything in one report. When a much smaller form would do the same, say so in one line and name it.
    - **Closing check**: check whether each open blocking finding is closed and whether the repair brought in new harm. Read the difference since the review that searched or last checked the change; when Fleet names none, use Git or the delta patch from the caller. Do not search the change again. Serious harm you notice by chance still counts.
 4. Write the report under [Findings and verdict](#findings-and-verdict) and return it in the final reply, in the caller's requested format. Fleet stores the reply. If separate retention is requested and `artifact_save` is granted, pass inline `text`, `name` and `media_type`.
 5. When the `review_run` tool is available, it runs a shell command on the head under review in a closed copy without network. Go only: `cd <module folder> && go test ./<package> -run <name>`, with no pipe after `go test`: the exit code would be that of the last program. Check with it a claim that a command can check, and cite the command and its result. You may write a test into the copy; it never reaches the checkout. The answer `not run`, or a test that fails only because a program such as Node is missing in the copy, is never a finding: report the claim as not verified. Nothing obliges you to run anything.
@@ -38,9 +38,7 @@ A finding blocks only when it shows harm: lost work or data, access for the wron
 - the proof: the command, input and observed output, or the exact line;
 - the broken rule and the other entry points, states and inputs you know that break it.
 
-"Main goal not reached" means that the ordinary case the task was created for does not work on this head, and the report shows it. A further path, input or state that is not covered, a duplicate or missing record in a rare path, or an incomplete diagnostic is a named gap under a `Pass`, unless it shows one of the other harms or something the shared rule's "What blocks" names, such as a dropped accepted item or a narrowed owner request.
-
-Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
+The main goal is what the owner asked for; an extra sentence that a coordinator or agent added to the task is no ground to block. "Main goal not reached" means that the ordinary case of it does not work on this head, and the report shows it. A rare path that is not covered or checked is a named gap under a `Pass`, unless it shows one of the other harms or something the shared rule's "What blocks" names, such as a dropped accepted item or a narrowed owner request. A rare case is answered by removing its cause or by "not checked"; only access, money and lost data justify new code for it. Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
 
 Everything else, a suspicion from reading included, is a remark: one line for the pull request, no push.
 
@@ -65,12 +63,12 @@ Start the report with a `head_sha: <40-character head SHA>` line, then a `## Ver
 ## Depth levels
 
 - `quick`: obvious bugs, compile and type issues, `git diff --check`, and the results of the checks that ran.
-- `medium` (default): the full diff on task fit and implementation quality, edge cases, error and retry paths, and the evidence for the changed paths. A missing test is not a finding.
+- `medium` (default): the full diff on task fit and implementation quality, the ordinary paths and their evidence, and access, money and data loss also in rare cases. A missing test is not a finding.
 - `thorough`: also cross-module invariants, concurrency, security boundaries, recovery paths and documentation contracts.
 
 ## Contracts the reviewer checks
 
-1. The task's acceptance items (numbered items in `expectedOutcome` and any agreement round linked there).
+1. What the owner asked for: the quoted owner text, the task's acceptance items and any agreement round linked there.
 2. The repository instructions: `AGENTS.md`, `fleet.md`, the `README.md` contracts along the changed paths, and the specq pages they cite at the pinned commit (`$FLEET_INPUT_DIR/context-sources/` when present).
 3. The open blocking findings of the earlier reports.
 
