@@ -406,14 +406,18 @@ AND (NOT sqlc.arg(preserve_task_questions)::boolean OR task_id IS NULL);
 -- name: DispPendingSessions :many
 -- The sessions with queued messages or unplaced agent runs. The runs are read in seq order (walkingIndex), so
 -- execution_undispatched serves them: under row security the planner read every execution without a host instead.
+-- OFFSET 0 works out each message's task id first: with the payload read inside the join, row security kept task_pkey
+-- out of it, so every message read every task and its session's payload once per task.
 WITH unplaced AS MATERIALIZED (
  SELECT session_id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL ORDER BY seq
 )
 SELECT DISTINCT sid::text FROM (
- SELECT m.session_id AS sid FROM queued_message m
- LEFT JOIN session s ON s.id=m.session_id
- LEFT JOIN task t ON t.id=coalesce(nullif(s.payload->>'deliveryId',''),s.task_id)
- WHERE m.state='queued' AND (t.state IS DISTINCT FROM 'paused' AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
+ SELECT m.session_id AS sid FROM (
+  SELECT m.session_id, m.sent_by, m.source, coalesce(nullif(s.payload->>'deliveryId',''),s.task_id) AS task_id
+  FROM queued_message m LEFT JOIN session s ON s.id=m.session_id WHERE m.state='queued' OFFSET 0
+ ) m
+ LEFT JOIN task t ON t.id=m.task_id
+ WHERE (t.state IS DISTINCT FROM 'paused' AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
   OR m.sent_by IS NOT DISTINCT FROM 'Fleet' OR coalesce(m.source,'') NOT IN ('','agent','web','telegram'))
  UNION ALL
  SELECT session_id AS sid FROM unplaced
