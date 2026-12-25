@@ -143,7 +143,7 @@ Rules for the values:
 
 *   `task.created`, then `task.<state>` when a state, wait reason or pause reason ends: start and end of that interval, `fleet.wait_reason`, `fleet.pause_reason`, `fleet.held_by`, `fleet.waited_on` (question codes with their addressee, or blocker task codes), `fleet.next_state` and `fleet.next_wait_reason`. `task.completed`, `task.failed` and `task.cancelled` are instants. The state a task is in now is not listed until it ends.
 *   `task.delivery.<stage>`: an instant when the stored delivery proof changes stage (pull request, merge, installation), with `fleet.pr`, `fleet.merged_at` and `fleet.release`.
-*   `task.run_wait`: the time a run of the task, or a review of it, stood in `preparing` under one `wait_reason` (`placement` covers hosts, limits and quota; `auth`, `permission`, `bot-paused`), with its execution id, `fleet.wait_reason`, `fleet.next_state` and `fleet.next_wait_reason`. `execution.wait_since` keeps the start; the same reason written again does not restart it.
+*   `task.run_wait`: the time a run of the task, or a review of it, stood in `preparing` under one `wait_reason` (`placement` covers hosts, limits and quota; `auth`, `permission`, `bot-paused`), also a pipeline step's run of the task's primary pipeline, with its execution id, `fleet.wait_reason`, `fleet.next_state` and `fleet.next_wait_reason`. `execution.wait_since` keeps the start; the same reason written again does not restart it.
 *   A run is its `execution` span; `fleet.role` tells a review from the work.
 
 An error inside either trigger is a PostgreSQL warning and loses the span; the task write goes on. No title, text, hold reason or error goes into these spans. `telemetry_trace {taskId}` (code or id) returns the chain in time order.

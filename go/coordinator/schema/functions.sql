@@ -629,14 +629,21 @@ BEGIN
  IF was AND waits AND NEW.wait_reason = OLD.wait_reason THEN RETURN NEW; END IF;
  NEW.wait_since := CASE WHEN waits THEN now() END;
  -- A wait that began before wait_since was kept has no start, so it gets no span.
- IF since IS NULL OR task IS NULL THEN RETURN NEW; END IF;
+ IF since IS NULL THEN RETURN NEW; END IF;
  -- Its own insert and scope, as in fleet_task_span.
  old_scope := current_setting('fleet.project_ids', true);
  PERFORM set_config('fleet.project_ids', '*', true);
+ -- A pipeline step's agent run names no task: the primary pipeline run does, as in PipelinePrimaryTaskForRun.
+ IF task IS NULL THEN
+  SELECT p.task_id INTO task FROM execution p WHERE p.id = NEW.data->>'pipelineRunId' AND p.kind = 'pipeline_run'
+   AND p.parent_execution_id IS NULL AND p.experiment_id IS NULL AND p.tombstoned_at IS NULL;
+ END IF;
+ IF task IS NOT NULL THEN
  INSERT INTO wake_outbox(channel, payload) VALUES ('fleet_task_span', jsonb_build_object('name', 'task.run_wait', 'task', task, 'project', NEW.project_id,
   'execution', NEW.id, 'start', (extract(epoch FROM since) * 1000000)::bigint, 'end', (extract(epoch FROM now()) * 1000000)::bigint,
   'attrs', jsonb_strip_nulls(jsonb_build_object('fleet.wait_reason', OLD.wait_reason, 'fleet.next_state', NEW.state,
    'fleet.next_wait_reason', CASE WHEN waits THEN NEW.wait_reason END)))::text);
+ END IF;
  PERFORM set_config('fleet.project_ids', coalesce(old_scope, ''), true);
  RETURN NEW;
 EXCEPTION WHEN OTHERS THEN
