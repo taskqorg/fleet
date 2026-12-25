@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"fleet/obs"
 )
 
 type harness struct{ name string }
@@ -69,11 +71,11 @@ func private(p string) error {
 func owner(st os.FileInfo) int { return int(st.Sys().(*syscall.Stat_t).Uid) }
 
 func newCmd(exe, dir string) *exec.Cmd {
-	c := exec.Command(exe)
+	c := obs.Command(exe)
 	c.Env = []string{}
 	c.Dir = dir
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return c
+	return c.Cmd
 }
 
 func setEnv(c *exec.Cmd, k, v string) {

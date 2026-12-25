@@ -7,13 +7,13 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // boundedDir: one cache folder of the per-project cache root <root>/go-cache/<sha256(project)> (projectCacheEnv). The
@@ -183,7 +183,7 @@ func bodyHasProject(v any, hash string) bool {
 }
 
 func runFstrim(path string) error {
-	out, err := exec.Command("fstrim", "-v", path).CombinedOutput()
+	out, err := obs.Command("fstrim", "-v", path).CombinedOutput()
 	if err != nil {
 		return errors.New(strings.TrimSpace(string(out)))
 	}

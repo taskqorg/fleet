@@ -21,9 +21,9 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -49,7 +49,7 @@ func main() {
 	log.SetFlags(0)
 	// Unexpected errors and panics go to Bugsink (docs/designs/fleet-error-tracking.md), as in the coordinator.
 	host, _ := os.Hostname()
-	obs.Service, obs.HostID, obs.Version = "fleet-update", host, version
+	obs.Main("fleet-update", version)
 	if err := errtrack.Start(errtrack.DSN(), "fleet-update", host, version); err != nil {
 		log.Print("fleet-update: error tracking off: ", err)
 	}
@@ -59,7 +59,28 @@ func main() {
 			panic(p)
 		}
 	}()
-	if err := run(os.Args[1:]); err != nil {
+	command := ""
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
+	finish := func(error) {}
+	done := func() {}
+	if command != "selftest" {
+		done = spanDestination(command)
+		name := "unknown" // never the raw argument
+		if slices.Contains([]string{"install-local", "stage-candidate", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup"}, command) {
+			name = command
+		}
+		finish = obs.Root("update." + name)
+	}
+	err := run(os.Args[1:])
+	if errors.Is(err, updatedrain.ErrBusy) {
+		finish(nil) // a wait to try again
+	} else {
+		finish(err)
+	}
+	done()
+	if err != nil {
 		// ErrBusy: `idle` found running work and did not run its command. It is a wait to try again, not a fault.
 		// The timed runs record the same wait as a pending result and do not come here.
 		if !errors.Is(err, updatedrain.ErrBusy) {
@@ -114,11 +135,11 @@ func run(args []string) error {
 		}
 		p := &part{r: root, root: args[2], stage: args[2]}
 		if filepath.Clean(args[2]) != pdsCoordinatorReleases {
-			if err := u.prepareHarnesses(p, args[1]); err != nil {
+			if err := stepSpan("harnesses", ver, func() error { return u.prepareHarnesses(p, args[1]) }); err != nil {
 				return err
 			}
 		}
-		return u.install(p, ver, args[1])
+		return stepSpan("install", ver, func() error { return u.install(p, ver, args[1]) })
 	case "stage-candidate":
 		path, err := u.stageCandidate(args[1], args[2], args[3], []byte(args[4]))
 		if err != nil {
@@ -271,7 +292,12 @@ func (u *updater) runPDS18() error {
 			}
 		}
 	}
-	if freed, err := pruneDumps(filepath.Join(backupRoot, "pre-deploy"), &st.Coordinator, healthy...); freed > 0 || err != nil {
+	var freed int64
+	err = stepSpan("retention", "", func() (err error) {
+		freed, err = pruneDumps(filepath.Join(backupRoot, "pre-deploy"), &st.Coordinator, healthy...)
+		return err
+	})
+	if freed > 0 || err != nil {
 		status := "ok"
 		if err != nil {
 			status = "failed"
@@ -311,7 +337,9 @@ func (u *updater) runPDS18() error {
 	}
 	// UI state is independent; native rollout and discovery retain their own versions.
 	backend, _ := u.coordinatorSelf()
-	if err := u.cycleUI(backend, "on", "/home/fleet/ui", stage, filepath.Join(s, "ui-state.json")); err != nil {
+	if err := stepSpan("ui", "", func() error {
+		return u.cycleUI(backend, "on", "/home/fleet/ui", stage, filepath.Join(s, "ui-state.json"))
+	}); err != nil {
 		log.Print(err)
 	}
 	// The PDS18 executor follows the coordinator's offer to it (the target in its update.json), in the same run: the
@@ -334,7 +362,7 @@ func (u *updater) runPDS18() error {
 			return err
 		}
 	}
-	return reconcilePublisher(context.Background(), execR)
+	return stepSpan("publisher", "", func() error { return reconcilePublisher(context.Background(), execR) })
 }
 
 type coordinatorRestartFailure contract.CoordinatorFailureStage
@@ -342,10 +370,10 @@ type coordinatorRestartFailure contract.CoordinatorFailureStage
 func (s coordinatorRestartFailure) Error() string { return string(s) + " failed" }
 
 func restartPDS18Coordinator() error {
-	if err := exec.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet").Run(); err != nil {
+	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet").Run(); err != nil {
 		return coordinatorRestartFailure(contract.CoordinatorFailureStageCoordinatorRestart)
 	}
-	if err := exec.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard").Run(); err != nil {
+	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard").Run(); err != nil {
 		return coordinatorRestartFailure(contract.CoordinatorFailureStageGatewayOriginGuardRestart)
 	}
 	return nil
@@ -360,7 +388,7 @@ func reconcilePublisher(ctx context.Context, releases *os.Root) error {
 		return err
 	}
 	const socket, service = "fleet-project-publisher.socket", "fleet-project-publisher.service"
-	active, err := exec.Command("systemctl", "show", "--property=ActiveState", "--value", socket).Output()
+	active, err := obs.Command("systemctl", "show", "--property=ActiveState", "--value", socket).Output()
 	if err != nil {
 		return fmt.Errorf("publisher socket state: %w", err)
 	}
@@ -372,7 +400,7 @@ func reconcilePublisher(ctx context.Context, releases *os.Root) error {
 		return fmt.Errorf("publisher release binary: %w", err)
 	}
 	matches := func(allowStopped bool) (bool, error) {
-		out, err := exec.Command("systemctl", "show", "--property=MainPID", "--value", service).Output()
+		out, err := obs.Command("systemctl", "show", "--property=MainPID", "--value", service).Output()
 		if err != nil {
 			return false, fmt.Errorf("publisher MainPID: %w", err)
 		}

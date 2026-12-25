@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"fleet/obs"
 )
 
 func trustedMCPExecutable(path string) (string, error) {
@@ -199,21 +201,21 @@ func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 		}
 		args = append(args, s)
 	}
-	cmd := exec.Command(command, args...)
+	cmd := obs.Command(command, args...)
 	cmd.Env = mcpChildEnv(spec.ChildPath)
 	if home := spec.ChildHome; home != "" {
 		st, err := os.Lstat(home)
 		if err != nil || !filepath.IsAbs(home) || !st.IsDir() || st.Mode().Perm() != 0700 || owner(st) != os.Geteuid() {
 			return nil, nil, errors.New("MCP child HOME must be a private execution-owned directory")
 		}
-		setEnv(cmd, "HOME", home)
+		setEnv(cmd.Cmd, "HOME", home)
 	}
 
 	if generation := spec.Generation; generation != "" {
 		cmd.Env = append(cmd.Env, "FLEET_MCP_GENERATION="+generation, "FLEET_MCP_OWNER="+spec.OwnerSocket)
 	}
 	cmd.Dir, _ = os.Getwd()
-	return cmd, func() {}, nil
+	return cmd.Cmd, func() {}, nil
 }
 func wrapMCPServers(servers M, socket, root string, receiptDir ...string) (M, error) {
 	wrapped := M{}

@@ -28,6 +28,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func init() {
@@ -168,7 +169,7 @@ func appCallbackStep(q *Request, now time.Time, c *kitClaim) error {
 }
 
 // appCallbackClient: one post at a time per call, never following a redirect (the origin was approved, its targets not).
-var appCallbackClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var appCallbackClient = obs.Client("app", &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 
 func appCallbackPost(ctx context.Context, target, app, sig string, body []byte) appCallbackResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))

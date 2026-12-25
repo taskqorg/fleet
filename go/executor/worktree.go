@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fleet/contract"
+	"fleet/obs"
 	"fmt"
 	"io/fs"
 	"os"
@@ -48,8 +49,8 @@ const gitFsync = "committed"
 
 // hardenedGit: cleared environment, no system or global config, hooks and fsmonitor off, file protocol refused, objects
 // and refs fsynced.
-func hardenedGit(args ...string) *exec.Cmd {
-	c := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never", "-c", "core.fsync=" + gitFsync}, args...)...)
+func hardenedGit(args ...string) *obs.Cmd {
+	c := obs.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never", "-c", "core.fsync=" + gitFsync}, args...)...)
 	c.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 	if p, ok := os.LookupEnv("PATH"); ok {
 		c.Env = append(c.Env, "PATH="+p)
@@ -58,12 +59,12 @@ func hardenedGit(args ...string) *exec.Cmd {
 }
 
 // cleanCmd: child environment from an allowlist only, never executor secrets.
-func cleanCmd(name string, args ...string) *exec.Cmd {
+func cleanCmd(name string, args ...string) *obs.Cmd {
 	return cleanCmdContext(context.Background(), name, args...)
 }
 
-func cleanCmdContext(ctx context.Context, name string, args ...string) *exec.Cmd {
-	c := exec.CommandContext(ctx, name, args...)
+func cleanCmdContext(ctx context.Context, name string, args ...string) *obs.Cmd {
+	c := obs.CommandContext(ctx, name, args...)
 	c.Env = []string{}
 	keys := []string{"PATH", "HOME", "SSH_AUTH_SOCK", "LANG"}
 	for _, k := range keys {
@@ -352,7 +353,7 @@ func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contra
 		ran = true
 		var se bytes.Buffer
 		c.Stderr = &se
-		err := c.Run()
+		err := obs.RunCmd(c)
 		if err != nil {
 			reason = gitFailureReason(err, se.String())
 		}
@@ -425,8 +426,8 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 		args = append(args, "-c", "remote.origin.fetch=+refs/heads/"+def+":refs/remotes/origin/"+def)
 	}
 	c := cleanCmd("git", append(args, "-C", top, "fetch", "--quiet", "--no-prune", "origin")...) // a failing fetch must never prune refs
-	gitApply(c, access)
-	if run(c) == nil {
+	gitApply(c.Cmd, access)
+	if run(c.Cmd) == nil {
 		return "origin/" + def, true
 	}
 	if def == "" {
@@ -466,7 +467,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	var se bytes.Buffer
 	fetch := func() error {
 		c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
-		gitApply(c, access)
+		gitApply(c.Cmd, access)
 		se.Reset()
 		c.Stderr = &se
 		return c.Run()
@@ -482,7 +483,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 		}
 		// A local ref names a missing or corrupt object: bring the branch in through a scratch repository that reads
 		// neither, then set only its remote-tracking ref, as the plain fetch would have.
-		sha, ok := fetchIsolated((*exec.Cmd).Run, top, access, branch)
+		sha, ok := fetchIsolated(obs.RunCmd, top, access, branch)
 		if ok {
 			u := hardenedGit("-C", top, "update-ref", "refs/remotes/origin/"+branch, sha)
 			if u.Run() == nil {
@@ -551,10 +552,10 @@ func fetchIsolated(run func(*exec.Cmd) error, top string, access []string, def s
 	git := func(dir string, args ...string) (string, bool) {
 		c := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=user"}, args...)...)
 		c.Dir = dir
-		gitApply(c, access)
+		gitApply(c.Cmd, access)
 		var o bytes.Buffer
 		c.Stdout = &o
-		err := run(c)
+		err := run(c.Cmd)
 		return strings.TrimSuffix(o.String(), "\n"), err == nil // verbatim: a url may carry spaces
 	}
 	url, ok := git(top, "remote", "get-url", "origin")

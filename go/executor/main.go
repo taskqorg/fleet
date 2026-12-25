@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"fleet/errtrack"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	_ "modernc.org/sqlite"
@@ -177,7 +179,26 @@ var subcommands = map[string]func(args []string) error{
 	"local-agent":    localAgentCLI, // local-agent <claude|codex|antigravity> <token name> [< token]
 }
 
+// childSpans: a subcommand is a child of the executor; its spans join the executor's staged file, which the executor
+// sends. Without that folder (a sandbox, another user) it records nothing. The publisher has its own sink.
+func childSpans(subcommand string) {
+	if subcommand == "project-publisher" {
+		return // its own service user: it keeps its spans in memory until the executor takes them
+	}
+	dir := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "spans")
+	host, err := os.ReadFile(filepath.Join(dir, spanHostFile))
+	if err != nil {
+		return
+	}
+	spanDir, obs.HostID = dir, strings.TrimSpace(string(host))
+	obs.SetSink(appendSpan)
+}
+
 func main() {
+	obs.Main("executor", version)
+	if len(os.Args) > 1 {
+		childSpans(os.Args[1])
+	}
 	run := runExecutor
 	if mcpDependencyInvocation() {
 		run = mcpOwnedCommand

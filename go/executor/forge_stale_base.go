@@ -66,17 +66,17 @@ func branchUpdateMethod(ctx forgeContext) string {
 // staleBaseAgeSeconds reports how many seconds older the merge base between baseRef and headRef
 // is than baseRef. Fails closed if either ref, their merge base, or commit timestamps are missing.
 func staleBaseAgeSeconds(dir, baseRef, headRef string) (baseHead, mergeBase string, ageSec int64, err error) {
-	bOut, err := boundedOutput(hardenedGit("-C", dir, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}"), probeWait)
+	bOut, err := boundedOutput(hardenedGit("-C", dir, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}").Cmd, probeWait)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("base ref %s unavailable", baseRef)
 	}
 	baseHead = strings.TrimSpace(string(bOut))
-	hOut, err := boundedOutput(hardenedGit("-C", dir, "rev-parse", "--verify", "--quiet", headRef+"^{commit}"), probeWait)
+	hOut, err := boundedOutput(hardenedGit("-C", dir, "rev-parse", "--verify", "--quiet", headRef+"^{commit}").Cmd, probeWait)
 	if err != nil {
 		return baseHead, "", 0, fmt.Errorf("head ref %s unavailable", headRef)
 	}
 	head := strings.TrimSpace(string(hOut))
-	mbOut, err := boundedOutput(hardenedGit("-C", dir, "merge-base", baseHead, head), probeWait)
+	mbOut, err := boundedOutput(hardenedGit("-C", dir, "merge-base", baseHead, head).Cmd, probeWait)
 	if err != nil {
 		return baseHead, "", 0, fmt.Errorf("no common merge base between %s and %s", baseRef, headRef)
 	}
@@ -99,7 +99,7 @@ func staleBaseAgeSeconds(dir, baseRef, headRef string) (baseHead, mergeBase stri
 }
 
 func gitCommitTimestamp(dir, sha string) (int64, error) {
-	out, err := boundedOutput(hardenedGit("-C", dir, "show", "-s", "--format=%ct", sha), probeWait)
+	out, err := boundedOutput(hardenedGit("-C", dir, "show", "-s", "--format=%ct", sha).Cmd, probeWait)
 	if err != nil {
 		return 0, fmt.Errorf("read commit timestamp for %s: %w", sha, err)
 	}
@@ -129,7 +129,7 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 		c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", ctx.Workdir, "fetch", "--quiet", "--no-tags", remote, refspec)
 		c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		c.Env = append(c.Env, env...)
-		if _, err := boundedOutput(c, probeWait); err != nil {
+		if _, err := boundedOutput(c.Cmd, probeWait); err != nil {
 			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
 		}
 		return nil
@@ -147,7 +147,7 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 	}
 	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", ctx.Workdir, "fetch", "--quiet", "--no-tags", remote, refspec)
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	if _, err := boundedOutput(c, probeWait); err != nil {
+	if _, err := boundedOutput(c.Cmd, probeWait); err != nil {
 		return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
 	}
 	return nil
@@ -171,7 +171,7 @@ func staleBaseGitIdentityEnv(ctx forgeContext) []string {
 }
 
 func conflictingFiles(dir string) []string {
-	out, err := boundedOutput(hardenedGit("-C", dir, "diff", "--name-only", "--diff-filter=U"), probeWait)
+	out, err := boundedOutput(hardenedGit("-C", dir, "diff", "--name-only", "--diff-filter=U").Cmd, probeWait)
 	if err != nil {
 		return nil
 	}
@@ -187,7 +187,7 @@ func conflictingFiles(dir string) []string {
 }
 
 func isBareGitDir(dir string) bool {
-	out, err := boundedOutput(hardenedGit("-C", dir, "rev-parse", "--is-bare-repository"), probeWait)
+	out, err := boundedOutput(hardenedGit("-C", dir, "rev-parse", "--is-bare-repository").Cmd, probeWait)
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
@@ -208,11 +208,11 @@ func ensureFreshBaseBeforePublish(ctx forgeContext, args publishingArgs) (publis
 	if ctx.Branch == baseBranch || ctx.Branch == "main" {
 		return args, staleBaseUpdate{}, nil
 	}
-	symOut, symErr := boundedOutput(hardenedGit("-C", ctx.Workdir, "symbolic-ref", "--short", "HEAD"), probeWait)
+	symOut, symErr := boundedOutput(hardenedGit("-C", ctx.Workdir, "symbolic-ref", "--short", "HEAD").Cmd, probeWait)
 	if symErr != nil || strings.TrimSpace(string(symOut)) != ctx.Branch {
 		return args, staleBaseUpdate{}, errors.New("execution branch changed")
 	}
-	headOut, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "rev-parse", "--verify", "HEAD^{commit}"), probeWait)
+	headOut, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "rev-parse", "--verify", "HEAD^{commit}").Cmd, probeWait)
 	if err != nil {
 		return args, staleBaseUpdate{}, errors.New("execution head unavailable")
 	}
@@ -240,17 +240,17 @@ func ensureFreshBaseBeforePublish(ctx forgeContext, args publishingArgs) (publis
 		if err != nil {
 			return args, staleBaseUpdate{}, fmt.Errorf("stale base update: could not create staging worktree: %w", err)
 		}
-		if _, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "worktree", "add", wtDir, ctx.Branch), probeWait); err != nil {
+		if _, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "worktree", "add", wtDir, ctx.Branch).Cmd, probeWait); err != nil {
 			_ = removeTree(wtDir)
 			return args, staleBaseUpdate{}, fmt.Errorf("stale base update: could not checkout branch in staging worktree: %w", err)
 		}
 		defer func() {
-			_, _ = boundedOutput(hardenedGit("-C", ctx.Workdir, "worktree", "remove", "--force", wtDir), probeWait)
+			_, _ = boundedOutput(hardenedGit("-C", ctx.Workdir, "worktree", "remove", "--force", wtDir).Cmd, probeWait)
 			_ = removeTree(wtDir)
 		}()
 		runDir = wtDir
 	} else {
-		dirty, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "status", "--porcelain", "--untracked-files=no"), probeWait)
+		dirty, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "status", "--porcelain", "--untracked-files=no").Cmd, probeWait)
 		if err != nil {
 			return args, staleBaseUpdate{}, fmt.Errorf("check worktree status before stale base update: %w", err)
 		}
@@ -265,12 +265,12 @@ func ensureFreshBaseBeforePublish(ctx forgeContext, args publishingArgs) (publis
 		updateCmd = hardenedGit("-C", runDir, "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "merge", "--no-edit", baseHead)
 	}
 	updateCmd.Env = append(updateCmd.Env, staleBaseGitIdentityEnv(ctx)...)
-	if _, err := boundedOutput(updateCmd, probeWait); err != nil {
+	if _, err := boundedOutput(updateCmd.Cmd, probeWait); err != nil {
 		conflicts := conflictingFiles(runDir)
 		if method == "merge" {
-			_, _ = boundedOutput(hardenedGit("-C", runDir, "merge", "--abort"), probeWait)
+			_, _ = boundedOutput(hardenedGit("-C", runDir, "merge", "--abort").Cmd, probeWait)
 		} else {
-			_, _ = boundedOutput(hardenedGit("-C", runDir, "rebase", "--abort"), probeWait)
+			_, _ = boundedOutput(hardenedGit("-C", runDir, "rebase", "--abort").Cmd, probeWait)
 		}
 		if len(conflicts) > 0 {
 			return args, staleBaseUpdate{}, fmt.Errorf("stale base update (%s from %s, %d days behind, threshold %d days) stopped due to conflicts in: %s; resolve conflicts manually", method, baseBranch, ageDays, days, strings.Join(conflicts, ", "))
@@ -278,7 +278,7 @@ func ensureFreshBaseBeforePublish(ctx forgeContext, args publishingArgs) (publis
 		return args, staleBaseUpdate{}, fmt.Errorf("stale base update (%s from %s, %d days behind, threshold %d days) failed: %v", method, baseBranch, ageDays, days, err)
 	}
 
-	newHeadOut, err := boundedOutput(hardenedGit("-C", runDir, "rev-parse", "--verify", "HEAD^{commit}"), probeWait)
+	newHeadOut, err := boundedOutput(hardenedGit("-C", runDir, "rev-parse", "--verify", "HEAD^{commit}").Cmd, probeWait)
 	if err != nil {
 		return args, staleBaseUpdate{}, fmt.Errorf("read updated branch head after stale base update: %w", err)
 	}
@@ -308,18 +308,18 @@ func syncUpdatedPrivateWorktree(ctx forgeContext, newHead string) {
 	if err != nil {
 		return
 	}
-	dirty, err := boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "status", "--porcelain", "--untracked-files=no"), probeWait)
+	dirty, err := boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "status", "--porcelain", "--untracked-files=no").Cmd, probeWait)
 	if err != nil || strings.TrimSpace(string(dirty)) != "" {
 		return
 	}
-	curOut, err := boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "rev-parse", "--verify", "HEAD^{commit}"), probeWait)
+	curOut, err := boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "rev-parse", "--verify", "HEAD^{commit}").Cmd, probeWait)
 	if err != nil || strings.TrimSpace(string(curOut)) != ctx.privateHead {
 		return
 	}
 	if err := fetchLocalGit(repo, ctx.Workdir, newHead); err != nil {
 		return
 	}
-	_, _ = boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "reset", "--hard", newHead), probeWait)
+	_, _ = boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "reset", "--hard", newHead).Cmd, probeWait)
 }
 
 // reviewBaseBranch: the default branch a review compares its head with.

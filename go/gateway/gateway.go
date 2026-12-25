@@ -183,7 +183,7 @@ func newGateway(c *config) (*gateway, error) {
 	}
 	g := &gateway{config: c, disabled: map[string]disabledKey{}, cooldown: map[string]cooldownKey{}, used: map[string]int64{}, current: map[string]int{}, started: time.Now(), staging: map[string]func(){},
 		// Redirects are never followed: a 307/308 resends the method and body, which could charge a call twice.
-		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64}}}
+		client: obs.Client("provider", &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64}})}
 	if err := os.MkdirAll(g.uploadDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("resumable directory: %w", err)
 	}
@@ -435,17 +435,20 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.finish(w, q, a, nil)
 }
 
-// spanRoute names a request's span by its method and first two path segments (/v1/call), never by connection or tool.
+// spanRoute names a request's span by a known route, never by what the caller sent.
 func spanRoute(r *http.Request) string {
-	seg := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 3)
-	if len(seg) > 2 {
-		seg = seg[:2]
+	switch p := r.URL.Path; {
+	case p == "/healthz" || p == "/v1/usage" || p == tokenSpecsPath:
+		return r.Method + " " + p
+	case strings.HasPrefix(p, "/v1/call/"):
+		return r.Method + " /v1/call"
 	}
-	return r.Method + " /" + strings.Join(seg, "/")
+	return "unmatched"
 }
 
 // serve answers on listener until stop closes, then drains for drain_timeout.
 func serve(c *config, listener net.Listener, stop <-chan struct{}) error {
+	obs.SetSink(obs.Spool(filepath.Join(c.StateDir, "spans"))) // the coordinator drains it
 	g, err := newGateway(c)
 	if err != nil {
 		listener.Close()

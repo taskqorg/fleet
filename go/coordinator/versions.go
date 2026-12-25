@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 var coordinatorStarted = time.Now().UTC()
@@ -172,8 +173,7 @@ func probeGateway(ctx context.Context) contract.GatewayVersion {
 		}
 	}
 	req.Header.Set("Cache-Control", "no-cache")
-	client := *http.DefaultClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := obs.Client("versions", &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 	res, err := client.Do(req)
 	if err != nil {
 		return unreachable

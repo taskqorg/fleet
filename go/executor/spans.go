@@ -7,11 +7,9 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -30,6 +28,7 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/obs"
+	"fleet/projectpublisher"
 
 	"golang.org/x/sys/unix"
 )
@@ -39,6 +38,8 @@ var fleetProcesses = map[string][]string{
 	"coordinator": {"fleet-coordinator"}, "gateway": {"fleet-gateway"}, "executor": {"fleet-executor"}, "fleet-update": {"fleet-update"},
 	"postgres": {"postgres"}, "clickhouse": {"clickhouse-server", "clickhouse"}, "garage": {"garage"}, "cloudflared": {"cloudflared"},
 }
+
+const spanHostFile = "host-id"
 
 var (
 	spanDir            string
@@ -66,6 +67,10 @@ func startTelemetry(root string, db *sql.DB, host string) {
 		return
 	}
 	obs.SetSink(appendSpan)
+	// The executor's child programs stamp their spans with this host.
+	if err := os.WriteFile(filepath.Join(spanDir, spanHostFile), []byte(host), 0o600); err != nil {
+		log.Printf("telemetry: host id for child programs: %v", err)
+	}
 	var memoryOnset hostMemoryOnset
 	memoryOnset.start(root, db)
 	errtrack.Go("telemetry.minute", func() {
@@ -74,6 +79,7 @@ func startTelemetry(root string, db *sql.DB, host string) {
 		var cpu hostCPUSampler
 		for t := time.Now(); ; t = time.Now() {
 			heartbeat(root, prev, &memoryActivity, &memoryOnset, &cpu)
+			drainPublisherSpans(context.Background(), host)
 			queueSpans(db, spanOutboxBytes)
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
@@ -91,68 +97,37 @@ func appendSpan(s *obs.Span) {
 
 // Sidecars share the same spool and never wait on its lock or append beyond its byte budget.
 func appendSpanLine(dir string, line []byte, maxBytes int64) {
-	lock := lockSpanSpool(dir)
-	if lock == nil {
+	if !obs.SpoolLine(dir, line, maxBytes) {
 		spanStagingDropped.Add(1)
+	}
+}
+
+// drainPublisherSpans moves the publisher's spans into this host's staged file: the publisher runs as its own service
+// user with no folder the executor can read, so it keeps them in memory until asked. Only PDS18 has its socket.
+func drainPublisherSpans(ctx context.Context, host string) {
+	if _, err := os.Stat(projectpublisher.Socket); err != nil {
 		return
 	}
-	defer lock.Close()
-	f, err := os.OpenFile(filepath.Join(dir, "current.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	lines, err := projectpublisher.DrainSpans(ctx)
 	if err != nil {
-		spanStagingDropped.Add(1)
-		return
+		return // an older or stopped publisher keeps what it has
 	}
-	defer f.Close()
-	stat, err := f.Stat()
-	if err == nil && int64(len(line))+1 > maxBytes-stat.Size() {
-		// All producers share the existing lock inode and can publish its fixed-size count.
-		if n, ok := stageCapDrops(lock); ok {
-			var raw [8]byte
-			binary.LittleEndian.PutUint64(raw[:], n+1)
-			if _, err := lock.WriteAt(raw[:], 0); err == nil {
-				return
-			}
+	for _, line := range lines {
+		var s obs.Span
+		if json.Unmarshal(line, &s) == nil {
+			s.HostID = host
+			appendSpan(&s)
 		}
-		spanStagingDropped.Add(1)
-		return
 	}
-	if err == nil {
-		_, err = f.Write(append(line, '\n'))
-	}
-	if err != nil {
-		spanStagingDropped.Add(1)
-	}
-}
-
-func lockSpanSpool(dir string) *os.File {
-	if dir == "" {
-		return nil
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, "span.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil
-	}
-	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		lock.Close()
-		return nil
-	}
-	return lock
-}
-
-func stageCapDrops(lock *os.File) (uint64, bool) {
-	var raw [8]byte
-	n, err := lock.ReadAt(raw[:], 0)
-	if n == 0 && errors.Is(err, io.EOF) {
-		return 0, true
-	}
-	return binary.LittleEndian.Uint64(raw[:]), err == nil
 }
 
 // queueSpans rotates the shared spool and any browser file left by an older executor.
 func queueSpans(db *sql.DB, maxBytes int64) {
 	files, _ := filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
 	if len(files) == 0 {
-		if lock := lockSpanSpool(spanDir); lock != nil {
+		if lock := obs.LockSpool(spanDir); lock != nil {
 			current := filepath.Join(spanDir, "current.jsonl")
 			if st, err := os.Stat(current); err == nil && st.Size() > 0 {
 				os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-%d.jsonl", time.Now().UnixNano())))
@@ -813,8 +788,8 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	hb.Set("fleet.process_started", spanProcessStarted)
 	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
 	hb.Set("fleet.span_staging_dropped", strconv.FormatUint(spanStagingDropped.Load(), 10))
-	if lock := lockSpanSpool(spanDir); lock != nil {
-		if n, ok := stageCapDrops(lock); ok {
+	if lock := obs.LockSpool(spanDir); lock != nil {
+		if n, ok := obs.SpoolCapDrops(lock); ok {
 			hb.Set("fleet.span_staging_cap_dropped", strconv.FormatUint(n, 10))
 		}
 		lock.Close()

@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"math"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // hostPressure: the readings beside free memory that show what holds a host (docs/designs/fleet-host-cleanup.md#5-readings):
@@ -48,7 +48,7 @@ func (s *hostCPUSampler) sample(out *contract.HostLoad) []int64 {
 		user = "user:32="
 	}
 	at := time.Now()
-	b, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,"+user+",rss=,etime=,time=,comm=").Output()
+	b, err := obs.Command("/bin/ps", "-axww", "-o", "pid=,"+user+",rss=,etime=,time=,comm=").Output()
 	if err != nil {
 		*s = hostCPUSampler{}
 		return nil

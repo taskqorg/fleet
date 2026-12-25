@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/user"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 
 	"fleet/contract"
 	"fleet/executor/supervise"
+	"fleet/obs"
 
 	"golang.org/x/sys/unix"
 )
@@ -40,6 +40,18 @@ type publisher struct {
 	recoveryMu   sync.Mutex
 	tickets      map[string]pushTicket
 	activePushes map[string]int
+	spans        *obs.Buffer
+}
+
+// publisherSpanName names a request's span; "" leaves out the one that takes the spans away.
+func publisherSpanName(r *http.Request) string {
+	switch r.URL.Path {
+	case "/spans":
+		return ""
+	case "/readiness", "/operation", "/push":
+		return r.Method + " " + r.URL.Path
+	}
+	return "unmatched"
 }
 
 type pushTicket struct {
@@ -49,6 +61,9 @@ type pushTicket struct {
 
 // Serve runs only as the dedicated system service. Worker and coordinator UIDs have distinct IPC authority.
 func Serve() error {
+	obs.Main("publisher", obs.Version)
+	spans := &obs.Buffer{}
+	obs.SetSink(spans.Add) // no folder another service can read: the executor takes them (GET /spans)
 	l, err := activatedPublisherListener(Socket, 0)
 	if err != nil {
 		return err
@@ -82,8 +97,8 @@ func Serve() error {
 	}
 
 	p := publisher{installation: &installation{app: app, id: id, key: key, do: githubClient().Do},
-		coordinator: coordinator, executor: executor, tickets: make(map[string]pushTicket)}
-	s := http.Server{Handler: &p, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
+		coordinator: coordinator, executor: executor, tickets: make(map[string]pushTicket), spans: spans}
+	s := http.Server{Handler: obs.Handler(&p, publisherSpanName), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
 		IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: log.New(io.Discard, "", 0), ConnContext: withPeer}
 	return s.Serve(l)
 }
@@ -172,6 +187,8 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/spans" && uid == p.executor && p.spans != nil:
+		_ = json.NewEncoder(w).Encode(p.spans.Take())
 	case r.Method == http.MethodGet && r.URL.Path == "/readiness" && (uid == p.executor || uid == p.coordinator || uid == 0):
 		v := Identity()
 		v.IncrementalPack = true
@@ -652,7 +669,7 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("/usr/bin/git", append(hardening, args...)...)
+	cmd := obs.Command("/usr/bin/git", append(hardening, args...)...)
 	cmd.Dir, cmd.Stdin = dir, stdin
 	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1"}
@@ -663,7 +680,7 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, KillLeftovers: true})
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, KillLeftovers: true})
 	if err != nil {
 		return nil, err
 	}

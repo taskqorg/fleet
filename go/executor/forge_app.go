@@ -302,7 +302,7 @@ func appJournalRequest(ctx forgeContext, req contract.PublishingAppRequest) (con
 func appLocalGit(ctx forgeContext, args ...string) *exec.Cmd {
 	cmd := cleanCmd("git", append([]string{"--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-C", ctx.Workdir}, args...)...)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
-	return cmd
+	return cmd.Cmd
 }
 
 func checkAppLocalHead(ctx forgeContext, expected string, fence bool) error {

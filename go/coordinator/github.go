@@ -334,7 +334,7 @@ func githubPublic(ctx context.Context, path string) (_ []byte, _ providerPollRep
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "fleet-coordinator")
-	res, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	res, err := (obs.Client("github", &http.Client{Timeout: 20 * time.Second})).Do(req)
 	if err != nil {
 		return nil, providerPollReply{}, err
 	}
@@ -730,8 +730,20 @@ func isDeferredDeliveryReadError(err error) bool {
 	return errors.As(err, &direct)
 }
 
+// forgeLabels names the repository and pull request of a provider read on its spans.
+func forgeLabels(ctx context.Context, args map[string]string) context.Context {
+	if args["owner"] != "" && args["repo"] != "" {
+		ctx = obs.WithLabels(ctx, "fleet.repo", args["owner"]+"/"+args["repo"])
+	}
+	if n := firstString(args["number"], args["mr_iid"]); n != "" {
+		ctx = obs.WithLabels(ctx, "fleet.pull", n)
+	}
+	return ctx
+}
+
 // readForgeGateway makes one provider call with the shared read token, recorded as a tool_run.
 func readForgeGateway(ctx context.Context, a *App, provider, connection, project, tool string, args map[string]string) ([]byte, error) {
+	ctx = forgeLabels(ctx, args)
 	return forgePollRead(ctx, a, project, provider, connection, tool, func() (_ []byte, _ providerPollReply, err error) {
 		if gatewayURL() == "" {
 			return nil, providerPollReply{}, fmt.Errorf("%s %s: connection-unavailable", provider, tool)

@@ -485,6 +485,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 		key := targets[i]
 		t := byKey[key]
 		var replyAt, openReadAt, openStartedAt, closedReplyAt, closedReadAt, closedStartedAt time.Time
+		// One span per repository; everything under it, database blocks too, carries the repository's name.
+		repoCtx, turn := deliverySpan(obs.WithLabels(repoCtx, "fleet.repo", t.slug), "repo")
+		defer turn.End(nil)
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}

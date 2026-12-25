@@ -20,6 +20,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -190,7 +191,7 @@ func gitLabDeployPipeline(ctx context.Context, read gitLabDeliveryRead, required
 
 // The probe gets no provider credential. Check each resolved address before
 // dialing it and never follow redirects.
-var gitLabHealthClient = http.Client{
+var gitLabHealthClient = obs.Client("gitlab", &http.Client{
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
 			endpoint, err := netip.ParseAddrPort(address)
@@ -201,7 +202,7 @@ var gitLabHealthClient = http.Client{
 		}}).DialContext,
 	},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+})
 
 func gitLabHealthSHA(ctx context.Context, target string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

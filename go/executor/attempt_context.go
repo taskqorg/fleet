@@ -109,7 +109,7 @@ func resolveAttemptContextWithContext(ctx context.Context, project contract.Proj
 			c := hardenedGit(append([]string{"--no-replace-objects", "--no-lazy-fetch", "--literal-pathspecs", "-C", root}, args...)...)
 			c.Env = append(c.Env, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
 			if ctx != nil {
-				return boundedOutputContext(ctx, c, probeWait)
+				return boundedOutputContext(ctx, c.Cmd, probeWait)
 			}
 			return c.Output()
 		}

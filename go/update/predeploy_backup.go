@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -16,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"fleet/obs"
 )
 
 const backupRoot = "/backup/fleet"
@@ -29,17 +30,17 @@ const (
 )
 
 func stagedMigrates(staged string) (backupMode, error) {
-	applied, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-XAtc",
+	applied, err := obs.Command("runuser", "-u", "postgres", "--", "psql", "-XAtc",
 		"SELECT coalesce(to_jsonb(m)->>'id', to_jsonb(m)->>'version') FROM schema_migration m", "-d", "fleet").Output()
 	if err != nil {
 		return backupFresh, err
 	}
-	cmd := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
+	cmd := obs.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
 	indexTyped := "0"
 	if !slices.Contains(strings.Fields(string(applied)), "20261125T2050Z_execution_pinned") {
 		// The coordinator repeats this shape check under the index build lock
 		// and resolves the statement inside the PostgreSQL catalog.
-		out, err := exec.Command("runuser", "-u", "fleet", "--", "psql", "-XqAtc", `
+		out, err := obs.Command("runuser", "-u", "fleet", "--", "psql", "-XqAtc", `
 SET search_path = pg_catalog, pg_temp;
 SELECT count(*) = 2
 FROM pg_catalog.pg_attribute
@@ -233,7 +234,7 @@ func syncDir(root *os.Root) error {
 }
 
 func reportBackup(job, status, detail string) error {
-	cmd := exec.Command("runuser", "-u", "fleet", "--", "/bin/bash", "-c", fleetBackupScript, "_", "--receipt", "", job, status, detail)
+	cmd := obs.Command("runuser", "-u", "fleet", "--", "/bin/bash", "-c", fleetBackupScript, "_", "--receipt", "", job, status, detail)
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
@@ -283,7 +284,7 @@ func pgDump(ver, file string) (err error) {
 	defer f.Close()
 	defer root.Remove(temp)
 	started := time.Now()
-	cmd := exec.Command("runuser", "-u", "postgres", "--", "nice", "-n", "19", "ionice", "-c", "3", "pg_dump",
+	cmd := obs.Command("runuser", "-u", "postgres", "--", "nice", "-n", "19", "ionice", "-c", "3", "pg_dump",
 		"--no-password", "-Fc", "--compress=lz4", "--lock-wait-timeout=1s", "-d", "fleet")
 	cmd.Stdout, cmd.Stderr = f, os.Stderr
 	log.Printf("%s: starting pre-deploy dump %s", ver, filepath.Base(file))
@@ -399,7 +400,7 @@ func watchPredeployProofs(dir string, now time.Time, start func() error, report 
 }
 
 func startPredeployProof() error {
-	return exec.Command("systemctl", "start", "--no-block", predeployProofUnit+".service").Run()
+	return obs.Command("systemctl", "start", "--no-block", predeployProofUnit+".service").Run()
 }
 
 // removeMarks ignores the marks that are not there.
@@ -494,7 +495,7 @@ func proveDump(root *os.Root, name string, restore func(*os.File, int64) (string
 }
 
 func restoreDump(f *os.File, size int64) (string, error) {
-	cmd := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
+	cmd := obs.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
 		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(size, 10))
 	cmd.Stdin, cmd.Stderr = f, os.Stderr
 	out, err := cmd.Output()

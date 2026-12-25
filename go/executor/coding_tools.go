@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // codingTool checks the same clean HOME and PATH used by a managed native command.
@@ -23,7 +24,7 @@ func codingToolContext(ctx context.Context, tool, home string) error {
 	var c *exec.Cmd
 	switch tool {
 	case "node", "pnpm":
-		c = exec.Command(tool, "--version")
+		c = obs.Command(tool, "--version").Cmd
 	case "podman": // rootless storage is the executor user's own, never the harness HOME
 		return podmanReady(ctx, podmanEnv(os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getenv("PATH")), os.Getenv("HOME"))
 	default:
@@ -39,7 +40,7 @@ func codingToolContext(ctx context.Context, tool, home string) error {
 // process was lost), the user's systemd manager, which has no such limit, starts one and the check runs once more.
 func podmanReady(ctx context.Context, env []string, dir string) error {
 	info := func() error {
-		c := exec.Command(podmanPath(env), "info", "--format", "{{.Host.Security.Rootless}}")
+		c := obs.Command(podmanPath(env), "info", "--format", "{{.Host.Security.Rootless}}").Cmd
 		c.Env, c.Dir = env, dir
 		return toolProbe(ctx, c)
 	}
@@ -52,8 +53,8 @@ func podmanReady(ctx context.Context, env []string, dir string) error {
 		return err
 	}
 	// KillMode=process: the pause process outlives the transient unit that made it.
-	start := exec.Command("/usr/bin/systemd-run", "--user", "--wait", "--collect", "--quiet", "--no-ask-password",
-		"--property=KillMode=process", "--", podman, "unshare", "/bin/true")
+	start := obs.Command("/usr/bin/systemd-run", "--user", "--wait", "--collect", "--quiet", "--no-ask-password",
+		"--property=KillMode=process", "--", podman, "unshare", "/bin/true").Cmd
 	start.Env, start.Dir = slices.Clone(env), dir
 	systemdUserEnv(start)
 	if startErr := toolProbe(ctx, start); startErr != nil {

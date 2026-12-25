@@ -30,7 +30,7 @@ func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.
 	command := func(args ...string) *exec.Cmd {
 		cmd := cleanCmd(git, append([]string{"-c", "core.fsmonitor=false", "--no-optional-locks"}, args...)...)
 		cmd.Dir = dir
-		return cmd
+		return cmd.Cmd
 	}
 	run := func(args ...string) ([]byte, error) {
 		return boundedOutput(command(args...), probeWait)

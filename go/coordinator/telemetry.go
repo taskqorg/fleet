@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,9 +92,8 @@ var stopTelemetry = func() {}
 // startTelemetry: called by main before the other starters, so every loop's first span already has the identity and sink.
 func startTelemetry(ctx context.Context, a *App) {
 	{
-		obs.Service, obs.Version, obs.HostID = "coordinator", version, pds18Host()
-		if obs.HostID == "" {
-			obs.HostID, _ = os.Hostname()
+		if h := pds18Host(); h != "" {
+			obs.HostID = h
 		}
 		// Unexpected errors and panics go to Bugsink (docs/designs/fleet-error-tracking.md); no DSN, no events.
 		if err := errtrack.Start(os.Getenv("FLEET_BUGSINK_DSN"), "coordinator", obs.HostID, version); err != nil {
@@ -115,7 +115,13 @@ func startTelemetry(ctx context.Context, a *App) {
 		stopTelemetry = func() { a.store.meter.writeOut(); cancel(); spanWriter.Wait(2 * time.Second) }
 		spanWriter.Run(wctx)
 		obs.SetSink(spanWriter.Add)
-		every(ctx, "", time.Minute, func(context.Context) error { a.store.meter.writeOut(); return nil })
+		every(ctx, "", time.Minute, func(context.Context) error {
+			a.store.meter.writeOut()
+			if err := drainSpanFiles(); err != nil {
+				log.Printf("telemetry: span files: %v", err)
+			}
+			return nil
+		})
 	}
 }
 
@@ -149,7 +155,7 @@ func telemetryProblem(ctx context.Context, a *App, open bool) {
 
 // hostService: the services a host may write spans as.
 func hostService(s string) bool {
-	return s == "executor" || s == "gateway" || s == "fleet-update" || strings.HasPrefix(s, "harness:")
+	return s == "executor" || s == "gateway" || s == "fleet-update" || s == "publisher" || strings.HasPrefix(s, "harness:")
 }
 
 // Attribute the HTTP span only after the host's command/execution binding has been proved.
@@ -808,7 +814,7 @@ const spanColumns = `trace_id AS TraceID, span_id AS SpanID, parent_span_id AS P
 	name AS Name, toString(kind) AS Kind, toString(start) AS Start, if(` + statementFailed + `, 'error', toString(outcome)) AS Outcome, error_class AS ErrorClass,
 	ifNull(project_id, '') AS ProjectID, ifNull(task_id, '') AS TaskID, ifNull(execution_id, '') AS ExecutionID, duration_ns AS DurationNs,
 	items AS Items, load1 AS Load1, mem_free AS MemFree, disk_free AS DiskFree, store_free AS StoreFree,
-	cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak, open_files AS Files, %s AS Attrs`
+	cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak, open_files AS Files, pg_calls AS PgCalls, pg_ms AS PgMs, %s AS Attrs`
 
 type spanRow struct {
 	TraceID, SpanID, Parent, Service, HostID, Version, Name, Kind, Start, Outcome, ErrorClass string
@@ -818,6 +824,8 @@ type spanRow struct {
 	Load1, MemFree, DiskFree, StoreFree, CPU                                                  *float64
 	Attrs                                                                                     map[string]string
 	Visible                                                                                   uint8
+	PgCalls                                                                                   *uint32
+	PgMs                                                                                      *float64
 }
 
 func (x *spanRow) span() contract.Span {
@@ -826,6 +834,13 @@ func (x *spanRow) span() contract.Span {
 			return nil
 		}
 		return &s
+	}
+	if x.PgCalls != nil && x.PgMs != nil { // the span's database work reads as attributes
+		if x.Attrs == nil {
+			x.Attrs = map[string]string{}
+		}
+		x.Attrs["db.calls"] = strconv.FormatUint(uint64(*x.PgCalls), 10)
+		x.Attrs["db.ms"] = strconv.FormatFloat(*x.PgMs, 'f', 1, 64)
 	}
 	s := contract.Span{TraceId: x.TraceID, SpanId: x.SpanID, ParentSpanId: opt(x.Parent), Service: x.Service, HostId: ptr(x.HostID), Version: opt(x.Version),
 		Name: x.Name, Kind: contract.SpanKind(x.Kind), Start: chTime(x.Start), DurationMs: float64(x.DurationNs) / 1e6, Outcome: contract.SpanOutcome(x.Outcome),
@@ -1068,7 +1083,13 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 		err = spanStore.QueryWith(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, attrs)+` FROM span WHERE `+where+
 			` ORDER BY `+orders[order]+`, trace_id LIMIT {limit:UInt32} OFFSET {offset:UInt32}`, params, telemetryQueryLimits, &rows)
 		for _, x := range rows {
-			out.Spans = append(out.Spans, x.span())
+			s := x.span()
+			for _, k := range []string{"db.calls", "db.ms"} { // made from columns, so the SQL filter does not see them
+				if r.Attributes != nil && !slices.Contains(r.Attributes, k) {
+					delete(s.Attrs, k)
+				}
+			}
+			out.Spans = append(out.Spans, s)
 		}
 	}
 	if hit := obs.LimitHit(err); hit != "" {

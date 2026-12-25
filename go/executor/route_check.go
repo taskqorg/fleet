@@ -48,7 +48,7 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 	}
 	if repair {
 		// A failed prune shows in the worktree check below.
-		_ = boundedRunContext(e.baseCtx(), hardenedGit("-C", top, "worktree", "prune"), routeFetchWait)
+		_ = boundedRunContext(e.baseCtx(), hardenedGit("-C", top, "worktree", "prune").Cmd, routeFetchWait)
 	}
 	def := startBranch(project, repo)
 	ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
@@ -86,13 +86,13 @@ func routeWorktree(ctx context.Context, top, sessions, ref string, wait time.Dur
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	failed := ""
-	if boundedRunContext(ctx, hardenedGit("-C", top, "worktree", "add", "--detach", work, ref), wait) != nil {
+	if boundedRunContext(ctx, hardenedGit("-C", top, "worktree", "add", "--detach", work, ref).Cmd, wait) != nil {
 		failed = "worktree-add-failed"
 	}
 	// Removed also after a failed add, which can leave a record behind.
 	cleanup, done := context.WithTimeout(context.Background(), wait)
 	defer done()
-	if boundedRunContext(cleanup, hardenedGit("-C", top, "worktree", "remove", "--force", work), wait) != nil && failed == "" {
+	if boundedRunContext(cleanup, hardenedGit("-C", top, "worktree", "remove", "--force", work).Cmd, wait) != nil && failed == "" {
 		failed = "worktree-remove-failed"
 	}
 	return failed

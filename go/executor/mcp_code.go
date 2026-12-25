@@ -27,6 +27,7 @@ import (
 	"fleet/errtrack"
 	"fleet/executor/supervise"
 	"fleet/mcpserve"
+	"fleet/obs"
 )
 
 //go:embed code_runtime.js
@@ -674,7 +675,7 @@ func (s *codeServer) runtime() (*codeRuntime, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := obs.Command(argv[0], argv[1:]...)
 	// Node asks for its working directory at start, which macOS refuses in a folder the profile does not let it read. A
 	// runtime without read roots therefore starts in "/", which every profile allows, not in the server's worktree.
 	cmd.Dir = "/"
@@ -697,7 +698,7 @@ func (s *codeServer) runtime() (*codeRuntime, bool, error) {
 	}
 	cmd.ExtraFiles = []*os.File{proto}
 	// The runtime stays in the code server's group: the MCP guardian's group kill ends it (macOS has no --die-with-parent).
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, SameGroup: true})
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, SameGroup: true})
 	proto.Close()
 	if err != nil {
 		stdout.Close()
@@ -1167,7 +1168,7 @@ func probeCodeHost() (node, sandbox string, err error) {
 	// A probe that hangs (a stuck sandbox setup) fails the launch instead of holding every later one.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, node, "--version").Output()
+	out, err := obs.CommandContext(ctx, node, "--version").Output()
 	v := strings.TrimSpace(string(out))
 	var major, minor int
 	// --permission (not only --experimental-permission): 22.13 or later in 22, 23.5 or later in 23, every later major.
@@ -1189,7 +1190,7 @@ func probeCodeHost() (node, sandbox string, err error) {
 	// The sandbox must start here: a host without network namespaces (Linux user-namespace limits) fails the launch.
 	argv, err := sandboxArgv(sandbox, nil, nil, []string{node, "--permission", "-e", ""})
 	if err == nil {
-		err = exec.CommandContext(ctx, argv[0], argv[1:]...).Run()
+		err = obs.CommandContext(ctx, argv[0], argv[1:]...).Run()
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("code-mode-unready: %s does not start: %v", tool, err)

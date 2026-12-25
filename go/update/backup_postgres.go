@@ -3,7 +3,8 @@ package main
 import (
 	_ "embed"
 	"os"
-	"os/exec"
+
+	"fleet/obs"
 )
 
 //go:embed backup-postgres.sh
@@ -83,7 +84,7 @@ WantedBy=timers.target
 }
 
 func backupPostgres(mode string) error {
-	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, fleetBackupScript, postgresBackupLock)
+	cmd := obs.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, fleetBackupScript, postgresBackupLock)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

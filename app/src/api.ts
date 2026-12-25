@@ -7,7 +7,7 @@ export { AccessChanged } from './access.ts';
 import type { Ops } from '../../contracts/generated/ops.ts';
 import { readOps } from '../../contracts/read-ops.ts';
 import { setDraftBackend } from '../../packages/ui/src/drafts.ts';
-import { fleetFetch, objectReply, reportFleetReply } from './errors.ts';
+import { fleetFetch, objectReply, reportFleetReply, reportWait } from './errors.ts';
 
 export const online = cell(typeof navigator === 'undefined' ? true : navigator.onLine);
 export const signedOut = cell(false);
@@ -35,10 +35,18 @@ export const opReceipts = new Set<(name: OpName, body: unknown, reply: unknown) 
 // op calls one operation of contracts/ops-<domain>.schema.json: the name picks the request and reply types.
 // keepalive: the request outlives the page (a save sent on pagehide).
 export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opts: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<Ops[K]['reply']> {
+  // A write sent while the person's click or key press is fresh is an action they wait for.
+  const asked = !readOps.has(name) && !opts.keepalive && globalThis.navigator?.userActivation?.isActive ? performance.now() : undefined;
   const generation = accessGeneration();
   await ensureAccessGeneration(); assertAccessGeneration(generation);
   const signal = opts.signal ? AbortSignal.any([opts.signal, accessSignal(generation)]) : accessSignal(generation);
-  const reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive);
+  let reply: Ops[K]['reply'] | undefined, ok = false;
+  try {
+    reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive);
+    ok = true;
+  } finally {
+    if (asked !== undefined && !signal.aborted) reportWait({ kind: 'action', ok, ms: performance.now() - asked });
+  }
   assertAccessGeneration(generation);
   for (const receive of opReceipts) receive(name, body, reply);
   return reply;

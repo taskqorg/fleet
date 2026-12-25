@@ -20,6 +20,7 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/harnessrelease"
+	"fleet/obs"
 )
 
 type harnessRelease struct {
@@ -168,7 +169,7 @@ func stagePinnedAsset(ctx context.Context, kind harnessrelease.Kind, name, cache
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "fleet-update"), "stage-candidate", kind.Name, name, cache, enc(asset))
+	cmd := obs.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "fleet-update"), "stage-candidate", kind.Name, name, cache, enc(asset))
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -317,7 +318,7 @@ func checkVersion(path string, o *cliObservation, re *regexp.Regexp, pathEnv str
 func probeVersion(path string, sample *cliObservation, re *regexp.Regexp, pathEnv string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd := obs.CommandContext(ctx, path, "--version")
 	cmd.Env = []string{}
 	if pathEnv != "" { // a tool shim (corepack, mise, asdf) finds its cache and config under HOME
 		cmd.Env = []string{"PATH=" + pathEnv}

@@ -20,6 +20,7 @@ import (
 
 	"fleet/contract"
 	"fleet/harnessrelease"
+	"fleet/obs"
 	"fleet/projectpublisher"
 )
 
@@ -555,7 +556,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 		ref, refOK := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 		store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
-		branchBytes, err := exec.Command("git", "-C", work, "symbolic-ref", "--short", "HEAD").Output()
+		branchBytes, err := obs.Command("git", "-C", work, "symbolic-ref", "--short", "HEAD").Output()
 		if err != nil || !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {
 			return fail(1, "project-forge-unready")
 		}
@@ -603,18 +604,18 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			branchSession = workspaceSession(session, key)
 		}
 		context := forgeContext{
-			Repositories:     os.Getenv("FLEET_FORGE_REPOSITORIES"),
-			CredentialHome:   os.Getenv("HOME"),
-			Provider:         ref.Provider,
-			Host:             ref.Host,
-			Repo:             ref.Slug,
-			Remote:           str0(repo.Remote),
-			Connection:       str0(repo.Connection),
-			ConnectionsDir:   connectionsDir(),
-			Base:             base,
-			Branch:           strings.TrimSpace(string(branchBytes)),
-			SessionBranch:    contract.SessionBranch(project, branchSession),
-			Prefix:           prefix,
+			Repositories:       os.Getenv("FLEET_FORGE_REPOSITORIES"),
+			CredentialHome:     os.Getenv("HOME"),
+			Provider:           ref.Provider,
+			Host:               ref.Host,
+			Repo:               ref.Slug,
+			Remote:             str0(repo.Remote),
+			Connection:         str0(repo.Connection),
+			ConnectionsDir:     connectionsDir(),
+			Base:               base,
+			Branch:             strings.TrimSpace(string(branchBytes)),
+			SessionBranch:      contract.SessionBranch(project, branchSession),
+			Prefix:             prefix,
 			AutoMerge:          autoMerge,
 			MergeMethod:        mergeMethod,
 			StaleBaseDays:      staleDays,
@@ -622,17 +623,17 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			AuthorName:         authorName,
 			AuthorEmail:        authorEmail,
 			Workdir:            work,
-			Home:             commandHome(cmd),
-			Store:            store,
-			GlabStore:        resolveGlabStore(store),
-			HostId:           e.host,
-			CommandId:        cid,
-			ExecutionId:      execution,
-			ProjectId:        str0(sp.ProjectId),
-			RepoId:           str0(repo.Id),
-			Journal:          filepath.Join(e.root, "journal.sqlite"),
-			ReadOnly:         sp.ReadOnly != nil && *sp.ReadOnly,
-			ReportPublishing: true,
+			Home:               commandHome(cmd),
+			Store:              store,
+			GlabStore:          resolveGlabStore(store),
+			HostId:             e.host,
+			CommandId:          cid,
+			ExecutionId:        execution,
+			ProjectId:          str0(sp.ProjectId),
+			RepoId:             str0(repo.Id),
+			Journal:            filepath.Join(e.root, "journal.sqlite"),
+			ReadOnly:           sp.ReadOnly != nil && *sp.ReadOnly,
+			ReportPublishing:   true,
 		}
 		servers["project-publishing"] = M{"command": exe(), "args": []any{"mcp", "project-publishing", enc(context)}, "tools": []any{"capabilities", "publish_draft", "status", "ci_logs", "rerun_failed", "ci_recovery", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}}
 		servers["project-forge"] = M{"command": exe(), "args": []any{"mcp", "project-forge", enc(context)}, "tools": []any{"publish_draft", "delivery", "ci_logs"}}
@@ -1022,7 +1023,7 @@ func (e *executor) observeHarness(cmd *exec.Cmd, harness string) M {
 		return maps.Clone(v) // callers set top-level keys only
 	}
 	var version any
-	if o, err := exec.Command(exe, "--version").Output(); err == nil {
+	if o, err := obs.Command(exe, "--version").Output(); err == nil {
 		version = strings.TrimSpace(string(o))
 	}
 	v := M{"harness": harness, "executable": exe, "version": version}
@@ -1038,7 +1039,7 @@ func (e *executor) observeHarness(cmd *exec.Cmd, harness string) M {
 				i++
 			}
 		}
-		probe := exec.Command(exe, append(pargs, "tools")...)
+		probe := obs.Command(exe, append(pargs, "tools")...)
 		probe.Env, probe.Dir = cmd.Env, cmd.Dir
 		if probe.Env == nil {
 			probe.Env = []string{}
@@ -1171,7 +1172,7 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	var trial *[2]string
 	var cmd *exec.Cmd
 	if capture {
-		cmd = cleanCmd(exe(), "design-capture-client", input)
+		cmd = cleanCmd(exe(), "design-capture-client", input).Cmd
 		cmd.Dir, cmd.Env = dir, []string{}
 	} else {
 		project, err := projectContext(sp.Project)
@@ -1191,7 +1192,7 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 		default:
 			return refuse("script needs both a repository and a commit, or neither")
 		}
-		cmd = cleanCmd("sh", "-c", command)
+		cmd = cleanCmd("sh", "-c", command).Cmd
 		cmd.Dir = work
 		realSession, _ := idOf(c, "sessionId") // empty for a sessionless host job
 		cmd.Env = append(cmd.Env, "FLEET_INPUT_DIR="+input, "FLEET_OUTPUT_DIR="+output, "FLEET_SESSION_ID="+realSession, "FLEET_EXECUTION_ID="+execution,

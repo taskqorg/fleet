@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -66,7 +65,7 @@ func memory() (free, total float64, ok bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	out, err := exec.Command("/usr/bin/vm_stat").Output()
+	out, err := obs.Command("/usr/bin/vm_stat").Output()
 	if err != nil {
 		return 0, float64(t), false
 	}
@@ -126,7 +125,7 @@ func swap() (used, total float64, ok bool) {
 
 // compressed: bytes held by the memory compressor (vm_stat "Pages occupied by compressor").
 func compressed() (float64, bool) {
-	out, err := exec.Command("/usr/bin/vm_stat").Output()
+	out, err := obs.Command("/usr/bin/vm_stat").Output()
 	if err != nil {
 		return 0, false
 	}

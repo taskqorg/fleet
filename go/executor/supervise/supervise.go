@@ -3,12 +3,14 @@
 package supervise
 
 import (
+	"context"
 	"os/exec"
 	"sync"
 	"syscall"
 	"time"
 
 	"fleet/errtrack"
+	"fleet/obs"
 )
 
 // Spec: one child. Cmd is configured by the caller (path, args, env, files, pipes) and started by Spawn.
@@ -48,7 +50,9 @@ func Spawn(s Spec) (*Proc, error) {
 		}
 		c.SysProcAttr.Setpgid = true
 	}
+	ran := obs.Child(context.Background(), c.Path)
 	if err := c.Start(); err != nil {
+		ran(err)
 		return nil, err
 	}
 	p := &Proc{Cmd: c, Pid: c.Process.Pid, leaderOnly: s.SameGroup, done: make(chan struct{})}
@@ -81,6 +85,7 @@ func Spawn(s Spec) (*Proc, error) {
 		}
 		p.mu.Unlock()
 		err := c.Wait()
+		ran(err)
 		if timer != nil {
 			timer.Stop()
 		}

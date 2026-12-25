@@ -7,7 +7,7 @@ import { createAgent, registerTools } from '@ui-sdk/core/agent';
 import { AppShell, EntityCards, Empty, Button, ErrorBanner, ListDetail, WorkRoute, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
 import { useLocation, useSearch, syncLocation, routeFrames, RouteFrameContext, type RouteFrame } from './router.ts';
 import { botConversationOrigin, botConversationRoute } from './bot-conversation-route.ts';
-import { projectCodesPending, projectSegment, setProjectCodes, targetUrl } from './routes.ts';
+import { projectCodesPending, projectSegment, setProjectCodes, targetUrl, toInternal } from './routes.ts';
 import type { InfraSection } from './views/hosts.tsx';
 import { keepScroll, notifyServerUIHash, probeSiteRelease, setBeforeReload, startVersionChecks, versionInfo, tabVersion } from './version.ts';
 import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalidateAccess, registerAccessValidator, AccessChanged } from './access.ts';
@@ -65,7 +65,13 @@ const History = lazy(() => import('./views/history.tsx'), { export: 'History' })
 
 // Not reported: an operation's own failure (OpError) is in the coordinator's spans, and an access change aborts reads on
 // purpose. The release is the version this tab runs.
-configureErrors({ ignore: e => e instanceof OpError || e instanceof AccessChanged, release: () => tabVersion.value });
+// The route name of the address bar, never its ids or codes: a known screen, with "/:id" when an item of it is open.
+const routeName = () => {
+  const [, screen, item] = toInternal(location.pathname).split('/');
+  const known = !screen ? 'overview' : screen === 'access' || workspaces.some(w => w.id === screen) ? screen : 'other';
+  return item && known !== 'other' ? known + '/:id' : known;
+};
+configureErrors({ ignore: e => e instanceof OpError || e instanceof AccessChanged, release: () => tabVersion.value, route: routeName });
 
 const CHUNK_RELOAD_KEY = 'fleet-chunk-reload';
 const isChunkLoadError = (err: unknown) => {

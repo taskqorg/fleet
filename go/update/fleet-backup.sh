@@ -19,7 +19,7 @@ write_backup_receipt() (
 
 backup_receipt() {
     local receipt
-    printf -v receipt '%s-%04x%04x.receipt' "${EPOCHREALTIME/./}" "$RANDOM" "$RANDOM"
+    printf -v receipt '%s-%04x%04x.%s' "${EPOCHREALTIME/./}" "$RANDOM" "$RANDOM" "${receipt_suffix:-receipt}"
     if [[ -n $1 ]]; then
         write_backup_receipt "$1" "$2" "$3" "$4" "$receipt"
         return
@@ -129,6 +129,17 @@ prove_restore() {
     printf 'tree=%s/garage/fleet objects=%s bytes=%s\n' "$day" "$objects" "$bytes"
 }
 
+step_name=
+step_started=
+# The running stage ends with its times (the coordinator makes a span of it), then stage $1 starts; "" starts none.
+step() {
+    local now=${EPOCHREALTIME/./}
+    if [[ -n $step_name ]]; then
+        receipt_suffix=step backup_receipt "$receipt_dir" "$step_name" "${2:-ok}" "$step_started $now" || true
+    fi
+    step_name=$1 step_started=$now
+}
+
 work=
 plain=
 sampler=
@@ -137,6 +148,7 @@ receipt_failed=0
 finish() {
     local status=$?
     trap - EXIT
+    if ((status == 0)); then step ""; else step "" failed; fi
     if [[ -n $sampler ]]; then
         kill "$sampler" 2>/dev/null || true
         wait "$sampler" 2>/dev/null || true
@@ -176,7 +188,7 @@ if [[ ! $keep =~ ^[1-9][0-9]{0,2}$ ]]; then
     printf 'fleet_backup: FLEET_BACKUP_KEEP_DAYS must be an integer from 1 to 999\n' >&2
     exit 1
 fi
-stage=clickhouse
+stage=clickhouse; step clickhouse
 # ClickHouse refuses an existing same-day destination. Pass credentials through stdin.
 # The server does the copy, so this unit's limits do not bind it: at full speed it stalled PDS18 every night (P-602).
 mkdir -p -- "$dest/garage"
@@ -186,7 +198,7 @@ clickhouse_result=$(printf 'X-ClickHouse-User: %s\nX-ClickHouse-Key: %s\n' "$CLI
 [[ $clickhouse_result == *$'\t'BACKUP_CREATED ]]
 
 # A successful new ClickHouse copy supersedes every earlier day's copy.
-stage=clickhouse_rotation
+stage=clickhouse_rotation; step clickhouse_rotation
 clickhouse_pruned_bytes=0
 while IFS= read -r path; do
     if [[ ${path##*/} < $day && -d $path/clickhouse && ! -L $path/clickhouse ]]; then
@@ -196,7 +208,7 @@ while IFS= read -r path; do
     fi
 done < <(dated_backups)
 
-stage=garage_inventory
+stage=garage_inventory; step garage_inventory
 inventory="$work/inventory"
 # rclone's standard path encoding escapes control characters, including line
 # breaks, so lsf paths can be passed directly to --files-from-raw.
@@ -206,7 +218,7 @@ rclone lsf "$source_bucket" --recursive --files-only | sort > "$inventory"
 # check look up only the named files, so memory follows the batch (under 400 MB measured).
 split -l 100000 -- "$inventory" "$work/batch."
 
-stage=garage_sync
+stage=garage_sync; step garage_sync
 # rclone v1.60 can overwrite local files in place. Move replaced and removed names
 # out of the staged tree first, so copy cannot write through a shared inode.
 mkdir -- "$work/fleet"
@@ -224,7 +236,7 @@ for batch in "$work"/batch.*; do
         --files-from-raw "$batch"
 done
 rm -rf -- "$work/replaced"
-stage=garage_restore
+stage=garage_restore; step garage_restore
 if proof=$(prove_restore "$work/fleet"); then
     printf 'garage_restore status=match %s\n' "$proof"
     backup_receipt "$receipt_dir" garage-restore ok "$proof" || receipt_failed=1
@@ -232,11 +244,11 @@ else
     backup_receipt "$receipt_dir" garage-restore failed "tree=$day/garage/fleet read_or_comparison_failed"
     exit 1
 fi
-stage=garage_publish
+stage=garage_publish; step garage_publish
 mv -T -- "$work/fleet" "$mirror"
 mirror_bytes=$(du -sx -B1 -- ${previous:+"$previous"} "$mirror" | tail -n 1 | cut -f1)
 
-stage=secrets
+stage=secrets; step secrets
 # The age identity stays off this host. Remove plaintext even on failure.
 if [[ -f $config/backup-age.env ]]; then
     set -a
@@ -251,7 +263,7 @@ if [[ -f $config/backup-age.env ]]; then
 fi
 
 # Count retained trees first so du only charges inodes removed from the backup.
-stage=dated_rotation
+stage=dated_rotation; step dated_rotation
 mapfile -t days < <(dated_garage_trees)
 pruned_bytes=0
 pruned_count=0
@@ -262,6 +274,7 @@ if (("${#days[@]}" > keep)); then
     disk_free >> "$work/free"
     rm -rf -- "${days[@]:0:pruned_count}"
 fi
+step ""
 after=$(disk_free)
 kill "$sampler" 2>/dev/null || true
 wait "$sampler" 2>/dev/null || true

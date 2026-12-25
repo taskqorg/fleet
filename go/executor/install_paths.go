@@ -20,6 +20,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"fleet/obs"
 )
 
 // installSet is the trusted install paths of this host: the one list every launch surface consumes. Paths are
@@ -346,7 +348,7 @@ func reachesInstall(target, root string) bool {
 // bwrapStarts runs a command in this bwrap, at every launch, never cached; the error is the end of bwrap's own message
 // on one line. The command has a full path: a worker's PATH holds only the pinned host tools (useManagedTools).
 func bwrapStarts(bwrap string) error {
-	out, err := exec.Command(bwrap, "--dev-bind", "/", "/", "/bin/true").CombinedOutput()
+	out, err := obs.Command(bwrap, "--dev-bind", "/", "/", "/bin/true").CombinedOutput()
 	if err == nil {
 		return nil
 	}

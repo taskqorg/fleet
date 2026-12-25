@@ -71,10 +71,14 @@ type Span struct {
 	RSSBytes         *uint64           `json:"rss_bytes"`
 	PeakRSSBytes     *uint64           `json:"peak_rss_bytes"`
 	OpenFiles        *uint32           `json:"open_files"`
+	PgCalls          *uint32           `json:"pg_calls"`
+	PgMs             *float32          `json:"pg_ms"`
 	Attrs            map[string]string `json:"attrs"`
 
 	begin           time.Time
 	ended           bool
+	parent          *Span // in this process
+	pg              *pgUse
 	writerEnqueueUs int64
 	writerDequeueUs int64
 }
@@ -190,13 +194,19 @@ func Start(ctx context.Context, name, kind string) (context.Context, *Span) {
 
 // StartAt is Start for work that began at t (a run measured from its process start).
 func StartAt(ctx context.Context, name, kind string, t time.Time) (context.Context, *Span) {
-	s := &Span{SpanID: id(8), Service: Service, HostID: HostID, Version: Version, Name: name, Kind: kind, Outcome: OK, begin: t}
+	s := &Span{SpanID: id(8), Service: Service, HostID: HostID, Version: Version, Name: name, Kind: kind, Outcome: OK, begin: t, pg: &pgUse{}}
 	if p := From(ctx); p != nil {
-		s.TraceID, s.ParentSpanID = p.TraceID, p.SpanID
+		s.TraceID, s.ParentSpanID, s.parent = p.TraceID, p.SpanID, p
 	} else if r, ok := ctx.Value(remoteKey).(remote); ok {
 		s.TraceID, s.ParentSpanID = r.trace, r.span
+	} else if p := root.Load(); p != nil {
+		s.TraceID, s.ParentSpanID, s.parent = p.TraceID, p.SpanID, p
 	} else {
 		s.TraceID = id(16)
+	}
+	labels, _ := ctx.Value(ctxLabels{}).(map[string]string)
+	for k, v := range labels {
+		s.Set(k, v)
 	}
 	r := RunOf(ctx)
 	s.ProjectID, s.TaskID, s.ExecutionID, s.ExperimentID, s.AccountID = opt(r.ProjectID), opt(r.TaskID), opt(r.ExecutionID), opt(r.ExperimentID), opt(r.AccountID)
@@ -267,6 +277,7 @@ func (s *Span) finish(err error, ns uint64) {
 	}
 	s.Start = s.begin.UTC().Format(TimeFormat)
 	s.DurationNs = ns
+	s.finishStatements()
 	if f := sink.Load(); f != nil {
 		(*f)(s)
 	}
@@ -417,7 +428,9 @@ func Handler(next http.Handler, name func(*http.Request) string) http.Handler {
 		r2 := r.WithContext(ctx) // the mux records the matched pattern on the request it serves
 		defer func() {
 			p := recover()
-			n := name(r2)
+			named := *r2 // the name is built from a copy that holds no method of the caller's own
+			named.Method = method(r2.Method)
+			n := name(&named)
 			if n == "" {
 				if p != nil {
 					panic(p)
@@ -452,6 +465,15 @@ func Handler(next http.Handler, name func(*http.Request) string) http.Handler {
 }
 
 // Transport records one client span named name per outbound call and sends traceparent.
+// method is the request's method as a span name may carry it: a known one, never the caller's text.
+func method(m string) string {
+	switch m {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		return m
+	}
+	return "OTHER"
+}
+
 func Transport(name string, rt http.RoundTripper) http.RoundTripper {
 	if rt == nil {
 		rt = http.DefaultTransport
@@ -464,8 +486,22 @@ type roundTripper struct {
 	rt   http.RoundTripper
 }
 
+func (t roundTripper) CloseIdleConnections() {
+	if c, ok := t.rt.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+// A call that already runs under a client span is measured by it; it only carries that span's traceparent.
 func (t roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
-	ctx, s := Start(r.Context(), t.name, KindClient)
+	if p := From(r.Context()); r.Context().Value(unrecordedKey{}) != nil || p != nil && p.Kind == KindClient {
+		if tp := Traceparent(r.Context()); tp != "" && r.Header.Get("traceparent") == "" {
+			r = r.Clone(r.Context())
+			r.Header.Set("traceparent", tp)
+		}
+		return t.rt.RoundTrip(r)
+	}
+	ctx, s := Start(r.Context(), t.name+"."+strings.ToLower(method(r.Method)), KindClient)
 	s.Set("server.address", r.URL.Hostname())
 	r = r.Clone(ctx)
 	r.Header.Set("traceparent", Traceparent(ctx))

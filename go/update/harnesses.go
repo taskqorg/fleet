@@ -7,13 +7,13 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fleet/harnessrelease"
+	"fleet/obs"
 	"fmt"
 	"hash"
 	"io"
 	"io/fs"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -210,7 +210,7 @@ func harnessVersionRuns(exe, stage, version string, path []string) error {
 	defer os.RemoveAll(home)
 	ctx, cancel := context.WithTimeout(context.Background(), harnessVersionWait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "--version")
+	cmd := obs.CommandContext(ctx, exe, "--version")
 	cmd.Env = []string{"PATH=" + strings.Join(append(path, os.Getenv("PATH")), string(os.PathListSeparator)), "HOME=" + home, "TMPDIR=" + home, "DISABLE_AUTOUPDATER=1"}
 	cmd.Dir = home
 	cmd.WaitDelay = time.Second

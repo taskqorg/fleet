@@ -24,6 +24,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func init() {
@@ -106,9 +107,9 @@ func cloudflareAccountFromEnv() (*cloudflareAccountAPI, error) {
 	if v := os.Getenv("FLEET_CLOUDFLARE_API_BASE"); v != "" { // tests only
 		base = strings.TrimRight(v, "/") + "/accounts/" + account + "/access"
 	}
-	return &cloudflareAccountAPI{client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return &cloudflareAccountAPI{client: obs.Client("cloudflare", &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
-	}}, base: base, token: token, account: account}, nil
+	}}), base: base, token: token, account: account}, nil
 }
 
 // cfDenied: Cloudflare refused the token for a step: the permission it lacks.
@@ -359,7 +360,7 @@ func appsEdgeProbe(ctx context.Context) error {
 			req.Header.Set("CF-Access-Client-Id", id)
 			req.Header.Set("CF-Access-Client-Secret", secret)
 		}
-		c := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		c := obs.Client("app", &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 		resp, err := c.Do(req)
 		if err != nil {
 			return 0, false, err

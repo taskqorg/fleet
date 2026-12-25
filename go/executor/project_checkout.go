@@ -115,7 +115,7 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 	git := cleanCmdContext(ctx, "git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
 		"clone", "--", *payload.Repo.Remote, checkout)
 	git.Dir = stage
-	gitApply(git, access)
+	gitApply(git.Cmd, access)
 	var diagnostic tailBuf
 	git.Stderr = &diagnostic
 	if err := git.Run(); err != nil {

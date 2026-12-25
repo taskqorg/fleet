@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 	"fleet/projectpublisher"
 )
 
@@ -38,19 +39,19 @@ func forgeRepo(remote string) string {
 
 // forgeContext is the project-publishing / project-forge server context built by the executor at launch.
 type forgeContext struct {
-	Repositories     string `json:"repositories"`
-	CredentialHome   string `json:"credentialHome"`
-	Provider         string `json:"provider,omitempty"`
-	Host             string `json:"host,omitempty"`
-	Repo             string `json:"repo"`
-	Remote           string `json:"remote,omitempty"`
-	Connection       string `json:"connection,omitempty"`
-	ConnectionsDir   string `json:"connectionsDir,omitempty"`
-	Base             string `json:"base"`
-	Branch           string `json:"branch"`
-	SessionBranch    string `json:"sessionBranch,omitempty"`
-	Prefix           string `json:"prefix"`
-	Number           int64  `json:"number,omitempty"`
+	Repositories       string `json:"repositories"`
+	CredentialHome     string `json:"credentialHome"`
+	Provider           string `json:"provider,omitempty"`
+	Host               string `json:"host,omitempty"`
+	Repo               string `json:"repo"`
+	Remote             string `json:"remote,omitempty"`
+	Connection         string `json:"connection,omitempty"`
+	ConnectionsDir     string `json:"connectionsDir,omitempty"`
+	Base               string `json:"base"`
+	Branch             string `json:"branch"`
+	SessionBranch      string `json:"sessionBranch,omitempty"`
+	Prefix             string `json:"prefix"`
+	Number             int64  `json:"number,omitempty"`
 	AutoMerge          bool   `json:"autoMerge"`
 	MergeMethod        string `json:"mergeMethod"`
 	StaleBaseDays      *int64 `json:"staleBaseDays,omitempty"`
@@ -58,29 +59,29 @@ type forgeContext struct {
 	AuthorName         string `json:"authorName,omitempty"`
 	AuthorEmail        string `json:"authorEmail,omitempty"`
 	Workdir            string `json:"workdir"`
-	Home             string `json:"home"`
-	Store            string `json:"store"`
-	GlabStore        string `json:"glabStore,omitempty"`
-	HostId           string `json:"hostId,omitempty"`
-	CommandId        string `json:"commandId,omitempty"`
-	ExecutionId      string `json:"executionId,omitempty"`
-	ProjectId        string `json:"projectId,omitempty"`
-	RepoId           string `json:"repoId,omitempty"`
-	Journal          string `json:"journal,omitempty"`
-	ReadOnly         bool   `json:"readOnly,omitempty"`
-	SkipWorktreeHead bool   `json:"skipWorktreeHead,omitempty"`
-	KeepBranch       bool   `json:"keepBranch,omitempty"`
-	ReportPublishing bool   `json:"reportPublishing,omitempty"`
+	Home               string `json:"home"`
+	Store              string `json:"store"`
+	GlabStore          string `json:"glabStore,omitempty"`
+	HostId             string `json:"hostId,omitempty"`
+	CommandId          string `json:"commandId,omitempty"`
+	ExecutionId        string `json:"executionId,omitempty"`
+	ProjectId          string `json:"projectId,omitempty"`
+	RepoId             string `json:"repoId,omitempty"`
+	Journal            string `json:"journal,omitempty"`
+	ReadOnly           bool   `json:"readOnly,omitempty"`
+	SkipWorktreeHead   bool   `json:"skipWorktreeHead,omitempty"`
+	KeepBranch         bool   `json:"keepBranch,omitempty"`
+	ReportPublishing   bool   `json:"reportPublishing,omitempty"`
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
 	checkpointRetirement func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error)
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	// pushSource: the exact commit publish_draft read and records; the push sends this object, not HEAD resolved again.
-	pushSource string
-	mergeProbeDeadline   time.Time
-	privateWorkdir       string
-	privateHead          string
+	pushSource         string
+	mergeProbeDeadline time.Time
+	privateWorkdir     string
+	privateHead        string
 	// prepare bounds the repository probe retry. An explicit readiness observation
 	// also owns cancellation during each read-only subprocess, including auth.
 	prepare     context.Context
@@ -185,7 +186,7 @@ func (ctx forgeContext) hasCredentialStore(provider string) bool {
 
 // forgeCommand reads only the explicitly connected host credential store; native HOME stays isolated.
 func forgeCommand(ctx forgeContext, name string, args ...string) *exec.Cmd {
-	c := exec.Command(name, args...)
+	c := obs.Command(name, args...).Cmd
 	c.Dir = ctx.Workdir
 	if c.Dir == "" {
 		c.Dir = os.TempDir()
@@ -249,7 +250,7 @@ func forgeCredential(ctx forgeContext, provider, host string) string {
 		}
 		// --host, not -h: glab 1.112 reads -h as --help and prints the usage on stdout with exit 0, which became a token
 		// that the GitLab API refused (2026-11-26: no host reported GitLab publishing, a DAM turn waited unplaced).
-		credential = exec.Command("glab", "config", "get", "token", "--host", host)
+		credential = obs.Command("glab", "config", "get", "token", "--host", host).Cmd
 		credential.Env = []string{
 			"PATH=" + os.Getenv("PATH"),
 			"HOME=" + ctx.CredentialHome,
@@ -258,7 +259,7 @@ func forgeCredential(ctx forgeContext, provider, host string) string {
 			"GLAB_NO_PROMPT=1",
 		}
 	} else {
-		credential = exec.Command("gh", "auth", "token", "--hostname", host)
+		credential = obs.Command("gh", "auth", "token", "--hostname", host).Cmd
 		credential.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + ctx.CredentialHome, "GH_CONFIG_DIR=" + ctx.Store, "GH_PROMPT_DISABLED=1"}
 	}
 	wait := ctx.forgeProbeWait()
@@ -2145,18 +2146,18 @@ func publishingCapabilitiesReply(ctx forgeContext, ref contract.RepoRef, adapter
 		}
 	}
 	return M{
-		"provider":    ref.Provider,
-		"host":        ref.Host,
-		"repo":        ref.Slug,
-		"kind":        adapter.kind(),
-		"branch":      ctx.Branch,
-		"baseBranch":  ctx.Base,
+		"provider":           ref.Provider,
+		"host":               ref.Host,
+		"repo":               ref.Slug,
+		"kind":               adapter.kind(),
+		"branch":             ctx.Branch,
+		"baseBranch":         ctx.Base,
 		"mergeMethod":        ctx.MergeMethod,
 		"autoMerge":          ctx.AutoMerge,
 		"staleBaseDays":      staleBaseDays(ctx),
 		"branchUpdateMethod": branchUpdateMethod(ctx),
 		"readOnly":           ctx.ReadOnly,
-		"actions":     actions,
+		"actions":            actions,
 	}
 }
 
@@ -2849,32 +2850,32 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		}
 	}
 	ctx := forgeContext{
-		Repositories:     os.Getenv("FLEET_FORGE_REPOSITORIES"),
-		CredentialHome:   os.Getenv("HOME"),
-		Provider:         p.Provider,
-		Host:             p.Host,
-		Repo:             p.Repo,
-		Remote:           str0(p.Remote),
-		Base:             p.BaseBranch,
-		Branch:           str0(p.Branch),
-		Prefix:           str0(p.Prefix),
-		Number:           num,
+		Repositories:       os.Getenv("FLEET_FORGE_REPOSITORIES"),
+		CredentialHome:     os.Getenv("HOME"),
+		Provider:           p.Provider,
+		Host:               p.Host,
+		Repo:               p.Repo,
+		Remote:             str0(p.Remote),
+		Base:               p.BaseBranch,
+		Branch:             str0(p.Branch),
+		Prefix:             str0(p.Prefix),
+		Number:             num,
 		AutoMerge:          p.AutoMerge,
 		MergeMethod:        p.MergeMethod,
 		StaleBaseDays:      p.StaleBaseDays,
 		BranchUpdateMethod: str0(p.BranchUpdateMethod),
 		Workdir:            workdir,
-		Home:             firstStr(os.Getenv("HOME"), os.TempDir()),
-		Store:            store,
-		GlabStore:        resolveGlabStore(store),
-		HostId:           e.host,
-		CommandId:        cid,
-		ExecutionId:      execution,
-		ProjectId:        p.ProjectId,
-		RepoId:           str0(p.RepoId),
-		Journal:          filepath.Join(e.root, "journal.sqlite"),
-		SkipWorktreeHead: skipHead,
-		KeepBranch:       p.KeepBranch != nil && *p.KeepBranch,
+		Home:               firstStr(os.Getenv("HOME"), os.TempDir()),
+		Store:              store,
+		GlabStore:          resolveGlabStore(store),
+		HostId:             e.host,
+		CommandId:          cid,
+		ExecutionId:        execution,
+		ProjectId:          p.ProjectId,
+		RepoId:             str0(p.RepoId),
+		Journal:            filepath.Join(e.root, "journal.sqlite"),
+		SkipWorktreeHead:   skipHead,
+		KeepBranch:         p.KeepBranch != nil && *p.KeepBranch,
 		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)

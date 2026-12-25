@@ -64,12 +64,18 @@ const enabled = typeof window !== 'undefined' && !!bugsink.web;
 const pathOnly = (u: string) => u.replace(/[?#].*$/, '');
 let release: () => string | null = () => null;
 
-/** What is not reported (an operation's own failure, an access change) and the Fleet version this tab runs. */
-export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null }) { ignored = o.ignore; release = o.release; }
+/** What is not reported (an operation's own failure, an access change), the Fleet version and the route this tab shows. */
+export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null; route: () => string }) { ignored = o.ignore; release = o.release; routeName = o.route; }
 
 if (enabled) {
   window.addEventListener('pagehide', event => { if (!event.persisted) departure.abort(departureReason); });
   window.addEventListener('beforeunload', () => { unloadAskedAt = performance.now(); });
+  // The page load, after the load event has ended. A tab loaded in the background waits for nobody.
+  window.addEventListener('load', () => setTimeout(() => {
+    const ms = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.loadEventEnd;
+    const hidden = performance.getEntriesByType('visibility-state').some(e => e.name === 'hidden' && e.startTime < (ms ?? 0));
+    if (ms && !hidden) reportWait({ kind: 'page', ms });
+  }), { once: true });
   const dedupe = dedupeIntegration();
   init({
     dsn: bugsink.web, tunnel: '/api/errors', environment: 'production',
@@ -85,17 +91,28 @@ if (enabled) {
         ...dedupe,
         // Bugsink groups request events and needs every occurrence, including consecutive identical failures.
         processEvent(event, hint, client) {
-          if (hint.data?.fleetRequestEdge) return event;
+          if (hint.data?.fleetRequestEdge || hint.data?.fleetWait) return event;
           return dedupe.processEvent ? dedupe.processEvent(event, hint, client) : event;
         },
       }, httpContextIntegration(),
     ],
     // Query strings can carry tokens or search text: only the origin and path of a URL leave the browser.
     beforeBreadcrumb(crumb) {
+      if (crumb.category === 'sentry.event' && crumb.message === WAIT) return null;
       if (crumb.data) for (const k of ['url', 'from', 'to']) if (typeof crumb.data[k] === 'string') crumb.data[k] = pathOnly(crumb.data[k]);
       return crumb;
     },
     beforeSend(event, hint) {
+      const wait: (Wait & { route: string }) | undefined = hint.data?.fleetWait;
+      if (wait) {
+        const v = release();
+        return {
+          type: event.type, event_id: event.event_id, timestamp: event.timestamp, environment: 'production', platform: 'javascript',
+          ...(v ? { release: v } : {}), level: 'info', message: event.message,
+          tags: { source: 'wait', wait_kind: wait.kind, route: wait.route, duration_ms: String(Math.round(wait.ms)),
+            ...(wait.kind === 'action' ? { ok: String(wait.ok) } : {}) },
+        };
+      }
       const edge: EdgeFailure | undefined = hint.data?.fleetRequestEdge;
       if (edge) {
         // SDK integrations can attach the current page, scope and breadcrumbs.
@@ -137,6 +154,17 @@ function captureEdge(edge: EdgeFailure) {
     message: (departed ? 'Fleet request interrupted by page departure: ' : 'Fleet request failed at the edge: ') + edge.target,
     fingerprint: [departed ? 'fleet-request-departure' : 'fleet-request-edge', edge.target, edge.kind],
   }, { data: { fleetRequestEdge: edge } });
+}
+
+/**
+ * A wait the person saw: the page's load, or an action until its reply. It goes through the tunnel, the coordinator
+ * records it as a span and Bugsink never gets it. The route name and milliseconds only.
+ */
+export type Wait = { kind: 'page' | 'action'; ms: number; ok?: boolean };
+const WAIT = 'Fleet wait';
+let routeName: () => string = () => 'other';
+export function reportWait(wait: Wait) {
+  if (enabled) captureEvent({ message: WAIT }, { data: { fleetWait: { ...wait, route: routeName() } } });
 }
 
 export function objectReply(data: unknown): data is Record<string, unknown> {
