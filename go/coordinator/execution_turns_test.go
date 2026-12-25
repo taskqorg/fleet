@@ -118,7 +118,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		// The start records as HAL0's host stored them on 24 December 2026, cut to the fields that are read: with the Fleet
 		// server failed (the runs from 15:39 UTC) and connected (a healthy run).
-		run := func(problem, fleet string, tools ...string) string {
+		run := func(problem, fleet string, status contract.ReceiptStatus, failure string, tools ...string) string {
 			t.Helper()
 			id, command := newID(), newID()
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,session_id,bot_id,host_id,directed_by,started_at,data)
@@ -128,12 +128,19 @@ func TestSQLRules(t *testing.T) {
 			event := func(seq int, kind string, data doc) contract.HostEvent {
 				return contract.HostEvent{Id: fmt.Sprintf("%s-%d", id, seq), Seq: int64(seq), Timestamp: nowMs(), Type: kind, Data: jsonBytes(data)}
 			}
-			post(contract.RouteEvents.Path, contract.HostEvents{HostId: host, ExecutionId: id, Events: []contract.HostEvent{
+			events := contract.HostEvents{HostId: host, ExecutionId: id, Events: []contract.HostEvent{
 				event(3, "harness", doc{"harness": "claude", "codeMode": "add", "fleetTools": true, "fleetMcpTools": []string{"code", "fleet"}}),
 				event(5, "system", doc{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": []doc{
 					{"name": "code", "source": "dynamic", "status": fleet}, {"name": "fleet", "source": "dynamic", "status": fleet}}}),
-			}})
-			post(contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: id, CommandId: command, Status: contract.ReceiptStatusCompleted})
+			}}
+			receipt := contract.Receipt{HostId: host, ExecutionId: id, CommandId: command, Status: status}
+			if failure != "" { // the harness's own error is stored before the receipt arrives
+				events.Events = append(events.Events, event(7, "result", doc{"type": "result", "is_error": true, "result": failure}))
+				lifecycleSQL(t, e, "UPDATE execution SET problem=$2 WHERE id=$1", id, failure)
+				receipt.Error = &failure
+			}
+			post(contract.RouteEvents.Path, events)
+			post(contract.RouteReceipts.Path, receipt)
 			return id
 		}
 		var wakes int
@@ -146,8 +153,20 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		item := raise()
+		const done, failed, stopped = contract.ReceiptStatusCompleted, contract.ReceiptStatusFailed, contract.ReceiptStatusStopped
+		deaf := func(problem string, status contract.ReceiptStatus, failure string) string {
+			return run(problem, "failed", status, failure, "Skill", "ToolSearch")
+		}
+		healthy := func(problem string, status contract.ReceiptStatus, failure string) string {
+			return run(problem, "connected", status, failure, "mcp__code__code", "mcp__fleet__problem_get")
+		}
 		for i, want := range []string{"interrupted", "interrupted-wait", "interrupted-wait"} {
-			read(run(item, "failed", "Skill", "ToolSearch"), item)
+			// Whatever the harness reports, the registered cause stands: the second run also reports an error of its own.
+			status, failure := done, ""
+			if i == 1 {
+				status, failure = failed, "harness result error: invented"
+			}
+			read(deaf(item, status, failure), item)
 			if state != "failed" || !strings.HasPrefix(cause, botNoOperations) || wakes != i+1 || wake != want || holder != "" {
 				t.Errorf("deaf run %d: %s %q, %d failed wakes, wake %q, held by %q", i+1, state, cause, wakes, wake, holder)
 			}
@@ -156,14 +175,21 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws('/',held_by,owner_bot_id) FROM problem WHERE cause='duty:deaf-bot:down' AND state='open'").Scan(&holder); err != nil || holder != "fleet" {
 			t.Errorf("the alarm after the third run: held by %q, %v", holder, err)
 		}
+		// A stopped one has the cause too.
+		lifecycleSQL(t, e, "UPDATE bot SET failed_wakes=0 WHERE id=$1", bot)
+		read(deaf(item, stopped, ""), item)
+		if state != "cancelled" || !strings.HasPrefix(cause, botNoOperations) || wakes != 1 {
+			t.Errorf("a stopped deaf run: %s %q, %d failed wakes", state, cause, wakes)
+		}
 		// The next wake goes to another host; with no other it stays and says so.
 		for _, hosts := range [][]string{{host, "other-host"}, {host}} {
 			var cs []*candidate
 			for _, h := range hosts {
-				cs = append(cs, &candidate{Host: h, Warnings: []string{}})
+				cs = append(cs, &candidate{Host: h, Warnings: []string{}, isHome: h == host})
 			}
 			write(func(q *Request) error { return preferOtherBotHost(q, bot, cs) })
-			if moved := len(hosts) > 1; (cs[0].Skipped != "") != moved || (len(cs[0].Warnings) > 0) == moved {
+			if moved := len(hosts) > 1; (cs[0].Skipped != "") != moved || (len(cs[0].Warnings) > 0) == moved || cs[0].isHome == moved ||
+				moved && (cs[1].move == nil || cs[1].move.Host != host) {
 				t.Errorf("hosts %v: skipped %q, warnings %v", hosts, cs[0].Skipped, cs[0].Warnings)
 			}
 		}
@@ -172,12 +198,26 @@ func TestSQLRules(t *testing.T) {
 		old, other := raise(), raise()
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',problem=NULL,data=data||jsonb_build_object('settledProblems',jsonb_build_object($2::text,'new')) WHERE bot_id=$1", bot, old)
 		lifecycleSQL(t, e, "UPDATE problem SET held_by='bot:deaf-bot',held_at=now(),held_need='Two runs left no outcome. The run ended without an outcome.',phase='stuck' WHERE id IN ($1,$2)", old, other)
-		read(run(item, "connected", "mcp__code__code", "mcp__fleet__problem_get"), old)
-		if state != "succeeded" || wakes != 0 || holder != "" || wake != "changed" {
-			t.Errorf("the run with its operations: %s, %d failed wakes, the old Problem held by %q, wake %q", state, wakes, holder, wake)
+		// The first run with its operations returns it, also one that then fails for a reason of its own.
+		read(healthy(item, failed, "harness result error: invented"), old)
+		if holder != "" || wake != "changed" {
+			t.Errorf("a failed run with its operations: the old Problem held by %q, wake %q", holder, wake)
+		}
+		read(healthy(item, done, ""), old)
+		if state != "succeeded" || wakes != 0 {
+			t.Errorf("the run with its operations: %s, %d failed wakes", state, wakes)
 		}
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(held_by,'') FROM problem WHERE id=$1", other).Scan(&holder); err != nil || holder != "bot:deaf-bot" {
 			t.Errorf("a Problem handed up for another reason: held by %q, %v", holder, err)
+		}
+		// Handed up again by two later refusals: the runs without operations count for that no more.
+		refusal := contentFailures[0] + ": invented"
+		healthy(old, failed, refusal)
+		read(healthy(old, failed, refusal), old)
+		healthy(item, done, "")
+		read(healthy(item, done, ""), old)
+		if holder != "bot:deaf-bot" {
+			t.Errorf("a Problem handed up for two refusals: held by %q", holder)
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id=$1 OR cause='duty:deaf-bot:down'", bot)
 	})

@@ -32,7 +32,11 @@ func runOperations(q *Request, executionID string) (string, error) {
 
 // giveBackBrokenRunHolds returns to the bot what the outcome rule handed up only because of runs without operations.
 func giveBackBrokenRunHolds(q *Request, bot, executionID string) error {
-	rows, err := q.db().ProblemsHeldByBrokenRuns(q.ctx(), bot)
+	content := make([]string, 0, len(contentFailures))
+	for _, f := range contentFailures {
+		content = append(content, f+"%")
+	}
+	rows, err := q.db().ProblemsHeldByBrokenRuns(q.ctx(), db.ProblemsHeldByBrokenRunsParams{Bot: bot, Content: content})
 	if err != nil {
 		return err
 	}
@@ -73,6 +77,12 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 		return err
 	}
 	bot, missing := e.BotContext.BotID, operations == "missing"
+	if missing { // the registered cause replaces whatever the harness reported
+		run.Problem = ptr(botNoOperations + ": the run on " + deref(run.HostID) + " started without its Fleet operations")
+		if err := q.db().RunProblemSet(q.ctx(), db.RunProblemSetParams{ID: e.ID, Problem: run.Problem}); err != nil {
+			return err
+		}
+	}
 	looked := !missing && runLookedAtProblems(e.State, deref(run.Problem))
 	// A run that was no wake (given is nil) counts only for what its start records show.
 	if missing || given != nil && (looked || e.State == "failed") || looked && operations == "present" {
@@ -127,7 +137,7 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 			return err
 		}
 	}
-	if looked && operations == "present" {
+	if operations == "present" {
 		return giveBackBrokenRunHolds(q, bot, e.ID)
 	}
 	return nil

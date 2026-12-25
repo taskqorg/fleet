@@ -634,7 +634,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 		if operations == "missing" {
-			e.State, reason = "failed", botNoOperations+": the run on "+c.HostID+" started without its Fleet operations"
+			e.State = "failed" // settleRunProblems records the cause
 		}
 	}
 	// A control acknowledgement is not execution evidence; an unknown stop cannot clear uncertainty.

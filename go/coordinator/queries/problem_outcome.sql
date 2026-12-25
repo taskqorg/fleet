@@ -13,6 +13,9 @@ WHERE id = @execution_id::text;
 -- 'present' or 'missing' by the run's start records (run_had_operations); '' when they do not say.
 SELECT CASE run_had_operations(@execution_id::text) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations;
 
+-- name: RunProblemSet :exec
+UPDATE execution SET problem = @problem WHERE id = @id;
+
 -- name: RunProblemsSettle :one
 -- Takes the run's Problems once: a second settlement of the same run finds none. A run that was given none is settled once
 -- too when its start records say whether it had its operations; it answers null, a wake with questions alone {}.
@@ -93,11 +96,14 @@ UPDATE bot SET failed_wakes = CASE WHEN @failed::bool THEN failed_wakes + 1 ELSE
 
 -- name: ProblemsHeldByBrokenRuns :many
 -- The Problems that the outcome rule handed to the coordinator although one of the two runs it counted had no Fleet
--- operations. Runs recorded so before Fleet failed them ended as succeeded.
+-- operations. Runs recorded so before Fleet failed them ended as succeeded. Counted are the runs that looked at it
+-- (runLookedAtProblems): content holds the failures that count. The newest two are the ones the hold counted, as a held
+-- Problem is given to no run.
 SELECT p.id, p.seq, p.project_id FROM problem p
 WHERE p.owner_bot_id = @bot::text AND p.state = 'open' AND p.held_by = 'bot:' || @bot::text AND p.held_need LIKE 'Two runs left no outcome.%'
- AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run' AND e.state = 'succeeded'
-   AND e.ended_at <= p.held_at AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
+ AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run'
+   AND (e.state = 'succeeded' OR e.state = 'failed' AND e.problem LIKE ANY(@content::text[]))
+   AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
   WHERE NOT run_had_operations(counted.id))
 ORDER BY p.seq FOR UPDATE OF p;
 

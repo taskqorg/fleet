@@ -211,11 +211,17 @@ func (q *Queries) ProblemsDossier(ctx context.Context, ids []string) ([]Problems
 const problemsHeldByBrokenRuns = `-- name: ProblemsHeldByBrokenRuns :many
 SELECT p.id, p.seq, p.project_id FROM problem p
 WHERE p.owner_bot_id = $1::text AND p.state = 'open' AND p.held_by = 'bot:' || $1::text AND p.held_need LIKE 'Two runs left no outcome.%'
- AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = $1::text AND e.kind = 'agent_run' AND e.state = 'succeeded'
-   AND e.ended_at <= p.held_at AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
+ AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = $1::text AND e.kind = 'agent_run'
+   AND (e.state = 'succeeded' OR e.state = 'failed' AND e.problem LIKE ANY($2::text[]))
+   AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
   WHERE NOT run_had_operations(counted.id))
 ORDER BY p.seq FOR UPDATE OF p
 `
+
+type ProblemsHeldByBrokenRunsParams struct {
+	Bot     string
+	Content []string
+}
 
 type ProblemsHeldByBrokenRunsRow struct {
 	ID        string
@@ -224,9 +230,11 @@ type ProblemsHeldByBrokenRunsRow struct {
 }
 
 // The Problems that the outcome rule handed to the coordinator although one of the two runs it counted had no Fleet
-// operations. Runs recorded so before Fleet failed them ended as succeeded.
-func (q *Queries) ProblemsHeldByBrokenRuns(ctx context.Context, bot string) ([]ProblemsHeldByBrokenRunsRow, error) {
-	rows, err := q.db.Query(ctx, problemsHeldByBrokenRuns, bot)
+// operations. Runs recorded so before Fleet failed them ended as succeeded. Counted are the runs that looked at it
+// (runLookedAtProblems): content holds the failures that count. The newest two are the ones the hold counted, as a held
+// Problem is given to no run.
+func (q *Queries) ProblemsHeldByBrokenRuns(ctx context.Context, arg ProblemsHeldByBrokenRunsParams) ([]ProblemsHeldByBrokenRunsRow, error) {
+	rows, err := q.db.Query(ctx, problemsHeldByBrokenRuns, arg.Bot, arg.Content)
 	if err != nil {
 		return nil, err
 	}
@@ -380,6 +388,20 @@ func (q *Queries) RunOperations(ctx context.Context, executionID string) (string
 	var operations string
 	err := row.Scan(&operations)
 	return operations, err
+}
+
+const runProblemSet = `-- name: RunProblemSet :exec
+UPDATE execution SET problem = $1 WHERE id = $2
+`
+
+type RunProblemSetParams struct {
+	Problem *string
+	ID      string
+}
+
+func (q *Queries) RunProblemSet(ctx context.Context, arg RunProblemSetParams) error {
+	_, err := q.db.Exec(ctx, runProblemSet, arg.Problem, arg.ID)
+	return err
 }
 
 const runProblemsGiven = `-- name: RunProblemsGiven :exec
