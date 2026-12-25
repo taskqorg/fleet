@@ -40,8 +40,12 @@ func dailyTestDue(subject string, last, now int64) bool {
 }
 
 // markProjectCheck: the project's host checks and tests from before the moment are due. A check asked for passes
-// now less sharedTestAge; the writer of a settings or grant change passes now.
+// now less sharedTestAge; the writer of a settings or grant change passes now. The mark only moves forward, so a
+// check asked for right after a change does not undo it.
 func markProjectCheck(q *Request, pid string, before int64) error {
+	if marked, err := askedProjectCheck(q, pid); err != nil || marked >= before {
+		return err
+	}
 	_, err := unscoped(q, func() (struct{}, error) {
 		return struct{}{}, q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: projectCheckAskedKey + pid,
 			Value: jsonBytes(before), UpdatedBy: "system:readiness"})
@@ -153,12 +157,16 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 					hosts = append(hosts, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
 					continue
 				}
+				askedAt, err := askedProjectCheck(q, pid)
+				if err != nil {
+					return none, err
+				}
 				h := contract.ProjectReadinessHost{HostId: hid}
 				online := slices.ContainsFunc(in.online, func(o projectSetupHost) bool { return o.id == hid })
 				row, checked := latest[hid]
 				switch {
 				case checked && !readinessCheckStale(readinessCommandProject(row), project) &&
-					(row.CreatedAtMs > now-sharedTestAge.Milliseconds() || readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs):
+					(row.CreatedAtMs >= askedAt || readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs):
 					h.ExecutionId = row.ExecutionID
 					checking = checking || online && readinessActive(row)
 				case online && slices.ContainsFunc(due.busy, func(b string) bool { return b == hid }):
@@ -206,10 +214,8 @@ func testProjectAccess(q *Request, in *readinessInputs, pid string, raw rawObjec
 		return false, err
 	}
 	due := func(subject string, last int64) bool {
-		if asked {
-			return in.now-last >= sharedTestAge.Milliseconds()
-		}
-		return last < askedAt || dailyTestDue(subject, last, in.now)
+		// A check asked for has just marked: askedAt is now less sharedTestAge, or a later change.
+		return last < askedAt || !asked && dailyTestDue(subject, last, in.now)
 	}
 	for _, g := range in.grants[pid] {
 		if !readinessGrantItem(in, g) {

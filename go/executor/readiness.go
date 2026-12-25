@@ -491,7 +491,10 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 			if ok && projectpublisher.Required(ref) && host == projectpublisher.Executor && forgeRepoGrantedRef(ref) {
 				checks = append(checks, answerShared(ctx, "app-push", func() []contract.ReadinessCheck {
-					v := projectpublisher.ProbePush(ctx)
+					// The synchronous path has no deadline of its own: a stalled GitHub must not hold the host's commands.
+					bounded, cancel := context.WithTimeout(ctx, mergeProbeWait)
+					defer cancel()
+					v := projectpublisher.ProbePush(bounded)
 					out := contract.ReadinessCheck{Check: "push", Target: contract.ForgeMergeTarget(str0(repo.Remote), firstStr(str0(repo.DefaultBranch), "main")), Status: contract.CheckStatusOk}
 					switch {
 					case v.PushAccepted == nil: // the publisher is away or older: nothing was tested

@@ -14,6 +14,9 @@ import (
 
 const browserReadinessWait = 2*probeWait + 5*time.Second
 
+// readinessReportMargin: what a job keeps of its deadline to hand in its result.
+const readinessReportMargin = 5 * time.Second
+
 // pendingReadiness is owned by the command loop. The existing journal payload
 // and its deadline survive restart. The read-only checks are process-local.
 type pendingReadiness struct {
@@ -150,14 +153,17 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	}
 	deadline := time.UnixMilli(pending.deadline)
 	hostCtx := e.baseCtx()
-	// The job makes the project's site sign-ins itself, so its end is their end. needsBrowserReadiness: web targets.
+	// The job makes the project's site sign-ins itself, so its end is their end: they are given up shortly before the
+	// job's deadline, which is browserReadinessWait after acceptance. needsBrowserReadiness: web targets.
+	sitesCtx, stopSites := context.WithDeadline(hostCtx, deadline.Add(-readinessReportMargin))
 	sites := make(chan struct{})
 	targets, projectID := project.AgentSiteAccess.Targets, browserProject(payload)
 	errtrack.Go("readiness.sites", func() {
 		defer close(sites)
+		defer stopSites()
 		for _, target := range targets {
-			if hostCtx.Err() == nil {
-				e.probeSiteTarget(contract.BrowserTargetRef{ProjectId: projectID, TargetId: target.Id})
+			if sitesCtx.Err() == nil {
+				e.probeSiteTarget(sitesCtx, contract.BrowserTargetRef{ProjectId: projectID, TargetId: target.Id})
 			}
 		}
 	})
@@ -182,11 +188,10 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 				}
 			}
 		}
-		// A site that answers too slowly reports after the job; the job's own results are not lost to it.
+		// A sign-in that ignores its deadline does not cost the job its other results.
 		select {
 		case <-sites:
-		case <-ctx.Done():
-		case <-time.After(time.Until(deadline.Add(-browserReadinessWait))):
+		case <-sitesCtx.Done():
 		}
 		done <- result
 	})

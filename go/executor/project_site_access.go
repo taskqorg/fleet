@@ -107,9 +107,10 @@ func (e *executor) recordSiteCall(execution, target, path string) {
 	}
 }
 
-func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
+// probeSiteTarget: ctx bounds the request for the access and the wait for the browser.
+func (e *executor) probeSiteTarget(ctx context.Context, ref contract.BrowserTargetRef) {
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: ref.ProjectId, TargetId: &ref.TargetId}
-	reply, status := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)
+	reply, status := requestBrowserAccess(ctx, e.url, e.token, request)
 	if status != http.StatusOK || reply.TargetId == nil || *reply.TargetId != ref.TargetId {
 		return
 	}
@@ -118,9 +119,9 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	if reply.ReasonCode != nil {
 		// The coordinator signed in and keeps the credential; this host adds that its browser starts.
 		// The browser's start is the host's one, shared between targets and projects.
-		ctx, cancel := context.WithTimeout(e.baseCtx(), browserReadinessWait)
+		wait, cancel := context.WithTimeout(ctx, browserReadinessWait)
 		defer cancel()
-		if reason = *reply.ReasonCode; reason == "verified" && waitReadinessBrowser(ctx, e.baseCtx(), &e.browserLaunch, time.Now().Add(-sharedAnswerTTL)) != "" {
+		if reason = *reply.ReasonCode; reason == "verified" && waitReadinessBrowser(wait, e.baseCtx(), &e.browserLaunch, time.Now().Add(-sharedAnswerTTL)) != "" {
 			reason = "runtime_unavailable"
 		}
 		if e.baseCtx().Err() == nil {
@@ -187,7 +188,7 @@ func (e *executor) projectSiteStatus(active []string) []contract.BrowserTargetOb
 				}
 				if !seen[ref] {
 					seen[ref] = true
-					e.probeSiteTarget(ref)
+					e.probeSiteTarget(e.baseCtx(), ref)
 				}
 			}
 		})
