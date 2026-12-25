@@ -679,8 +679,9 @@ func recent(p string, st os.FileInfo, depth int) (time.Time, bool) {
 // trimUserGoCache gives the user's default Go build cache the age rule of Fleet's own (trimGoBuild).
 func trimUserGoCache(maxAge time.Duration, now time.Time) cleanupLedger {
 	var c cleanupLedger
-	out, err := boundedOutput(cleanCmd("go", "env", "GOCACHE").Cmd, probeWait)
-	if dir := strings.TrimSpace(string(out)); err == nil && maxAge > 0 && filepath.IsAbs(dir) && exists(filepath.Join(dir, "README")) {
+	// Go's default place only: a configured GOCACHE may be a folder that holds other files.
+	base, err := os.UserCacheDir()
+	if dir := filepath.Join(base, "go-build"); err == nil && maxAge > 0 && exists(filepath.Join(dir, "README")) {
 		c.trimGoBuild(dir, "user-go-build", maxAge, now)
 	}
 	return c

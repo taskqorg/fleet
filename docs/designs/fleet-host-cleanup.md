@@ -145,7 +145,7 @@ On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so t
 * **Releases.** `fleet-update` keeps `current` and `previous`, with the harness versions they use. See [self-update](fleet-self-update.md).
 * **Session directories.** Release the working area when the session is settled and its work is closed. The teardown command removes the owned worktree and session directory once no other workspace needs that directory. Keep unresolved runs’ local evidence, and remove local output only when verified transfer receipts match its bytes. The hourly inventory retries missed or blocked teardown. Its local sweep also handles legacy directories that hold no worktree and have no live or unresolved journal entry.
 * **Local safeguards.** Both the effective sessions root and legacy root are covered. A worktree or set-aside copy stays until teardown verifies ownership and recovery. The journal protects open commands, launches and personal script staging. A socket protects its directory. Quarantine renames an eligible directory to `.sweep-<session>` before removal so a later command prepares into a fresh directory. Legacy output receipts without byte digests leave local output in place.
-* **Run files.** The executor uses a private cache root per host and project, `<data dir>/go-cache/<sha256(project)>`, for writable turns of every harness (Codex, Claude, antigravity). It sets `GOCACHE`, `GOMODCACHE`, `GOPATH`, `XDG_CACHE_HOME`, `npm_config_cache`, the pnpm store (`PNPM_STORE_DIR`, `npm_config_store_dir`, `pnpm_config_store_dir`) and `PLAYWRIGHT_BROWSERS_PATH` to folders in it, passes them to MCP children and Code Mode, and makes the root writable (Codex sandbox and Code Mode sh, Claude `--add-dir`). `HOME` stays the account home, which holds the logins. The hourly and disk-pressure sweeps also remove files older than 24 hours (`FLEET_GO_CACHE_TRIM_AGE_HOURS`) from the Go build cache of each project and from the user's default one (`go env GOCACHE`). A confirmed run end discards the raw `native.jsonl` and `protocol-out.jsonl` logs and retains the final 1 MB of stderr until release.
+* **Run files.** The executor uses a private cache root per host and project, `<data dir>/go-cache/<sha256(project)>`, for writable turns of every harness (Codex, Claude, antigravity). It sets `GOCACHE`, `GOMODCACHE`, `GOPATH`, `XDG_CACHE_HOME`, `npm_config_cache`, the pnpm store (`PNPM_STORE_DIR`, `npm_config_store_dir`, `pnpm_config_store_dir`) and `PLAYWRIGHT_BROWSERS_PATH` to folders in it, passes them to MCP children and Code Mode, and makes the root writable (Codex sandbox and Code Mode sh, Claude `--add-dir`). `HOME` stays the account home, which holds the logins. The hourly and disk-pressure sweeps also remove files older than 24 hours (`FLEET_GO_CACHE_TRIM_AGE_HOURS`) from the Go build cache of each project and from the user's default one (Go's default place, `<user cache dir>/go-build`; a configured `GOCACHE` elsewhere is left alone). A confirmed run end discards the raw `native.jsonl` and `protocol-out.jsonl` logs and retains the final 1 MB of stderr until release.
 * **Retained records.** Keep results, telemetry and work history, including messages, questions, events and the transcript. Keep native transcripts outside the working area. Diagnostic artifact retention follows [artifact roles](fleet-data-foundation.md#3-artifact-store).
 
 ### 10. Worktree lifecycle for every run kind
@@ -201,14 +201,14 @@ The executor's local sweep also releases prunable Git registrations for missing 
 
 #### Worktrees made outside Fleet
 
-The hourly pass removes a registered worktree of a repository Fleet knows once its code is in the default branch (`go/executor/foreign_worktrees.go`). Its `HEAD` is an ancestor of `origin/HEAD`, or the whole change since the merge base, as one commit, has its patch there (a squash merge). No fetch and no forge call. Removal is `git worktree remove` without force, after a second decision; the local branch goes only when its tip is that commit and it is not the default branch. The first reason that applies keeps the worktree:
+The hourly pass removes a registered worktree of a repository Fleet knows once its code is in the default branch (`go/executor/foreign_worktrees.go`). Its `HEAD` is an ancestor of `origin/HEAD`, or the whole change since the merge base is one commit there with the same patch, whitespace included (`git patch-id --verbatim`, a squash merge). No fetch and no forge call. Removal is `git worktree remove` without force, after a second decision; the local branch goes only when its tip is still that commit, it is not checked out elsewhere and it is not the default branch. The first reason that applies keeps the worktree:
 
 | Reason | Kept when |
 |---|---|
 | `claude-session` | it is under `.claude/worktrees` |
 | `locked` | Git has it locked |
 | `recent` | `HEAD`, `index`, `logs/HEAD` or `gitdir` was touched in the last two days (also covers a new branch and a rebase in progress) |
-| `in-use` | a process of this user has its working directory there |
+| `in-use` | a process of this user has its working directory there (an unreadable one of this user reads `unknown`) |
 | `changed` | a file is modified or untracked, or marked assume-unchanged or skip-worktree |
 | `ignored-files` | an ignored entry is neither on the rebuildable list nor a plain file identical in the main checkout |
 | `unmerged` | the code is not in the default branch |
@@ -217,7 +217,7 @@ The hourly pass removes a registered worktree of a repository Fleet knows once i
 
 Folders under a Fleet data or session folder belong to teardown, and a missing directory belongs to `git worktree prune`; neither is counted. The span `host.cleanup` carries `fleet.cleanup.worktrees_removed` and `fleet.cleanup.worktrees_kept.<reason>`.
 
-Not covered: a program that holds files open there without its working directory inside, another user's process, commits reachable only from the worktree's reflog, and a change that was merged and later reverted, or that differs from the merged one only in whitespace.
+Not covered: a program that holds files open there without its working directory inside, another user's process, commits reachable only from the worktree's reflog, a commit made on a detached `HEAD` between the last decision and the removal, a change that was merged and later reverted, and a mode-only difference from the merged change.
 
 #### Personal output attribution
 

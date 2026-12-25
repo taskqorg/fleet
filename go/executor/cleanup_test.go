@@ -73,7 +73,8 @@ func volumeTrimStartsNoBoundCall(t *testing.T) {
 	}
 }
 
-// A worktree goes when its code is in the default branch, also by a squash; an edit or an own ignored file keeps it.
+// A worktree goes when its code is in the default branch, also by a squash; an edit, an own ignored file or a
+// change that differs in whitespace keeps it.
 func foreignWorktreesGoWhenMerged(t *testing.T) {
 	root := t.TempDir()
 	main := filepath.Join(root, "main")
@@ -90,7 +91,7 @@ func foreignWorktreesGoWhenMerged(t *testing.T) {
 	write(filepath.Join(main, ".gitignore"), "own\n")
 	git(main, "add", ".")
 	git(main, "commit", "-m", "base")
-	for _, name := range []string{"merged", "squashed", "changed", "ignored"} {
+	for _, name := range []string{"merged", "squashed", "spaced", "changed", "ignored"} {
 		w := filepath.Join(root, name)
 		git(main, "worktree", "add", "-b", name, w)
 		if name == "squashed" {
@@ -101,9 +102,18 @@ func foreignWorktreesGoWhenMerged(t *testing.T) {
 			git(w, "add", ".")
 			git(w, "commit", "-m", "two")
 		}
+		if name == "spaced" {
+			write(filepath.Join(w, "s"), "'a b'\n")
+			git(w, "add", ".")
+			git(w, "commit", "-m", "spaced")
+		}
 	}
 	git(main, "merge", "--squash", "squashed")
 	git(main, "commit", "-m", "squash")
+	write(filepath.Join(main, "s"), "'ab'\n") // the same line but for a space
+	git(main, "add", "s")
+	git(main, "commit", "-m", "other")
+	write(filepath.Join(main, "own"), "mine") // the ignored copy differs by the last newline
 	git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
 	git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	write(filepath.Join(root, "changed", "a"), "edit\n")
@@ -114,7 +124,7 @@ func foreignWorktreesGoWhenMerged(t *testing.T) {
 	_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES('c',json_object('payload',json_object('workingDirectory',?)),1)`, main)
 	noErr(t, err)
 	c := e.sweepForeignWorktrees(t.Context(), nil)
-	for name, kept := range map[string]bool{"merged": false, "squashed": false, "changed": true, "ignored": true} {
+	for name, kept := range map[string]bool{"merged": false, "squashed": false, "spaced": true, "changed": true, "ignored": true} {
 		if exists(filepath.Join(root, name)) != kept {
 			t.Errorf("%s kept = %t %v", name, !kept, c.worktreesKept)
 		}

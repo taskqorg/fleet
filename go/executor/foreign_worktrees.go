@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,11 +44,11 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 				continue
 			}
 			reason := keepReason(ctx, main, path)
+			head, _ := teardownGit(path, "rev-parse", "HEAD")
+			branch, _ := teardownGit(path, "symbolic-ref", "-q", "HEAD") // empty when detached
 			if reason == "" {
 				reason = keepReason(ctx, main, path) // again, right before the removal
 			}
-			head, _ := teardownGit(path, "rev-parse", "HEAD")
-			branch, _ := teardownGit(path, "symbolic-ref", "-q", "HEAD") // empty when detached
 			if reason == "" && hardenedGit("-C", main, "worktree", "remove", "--", path).Run() != nil {
 				reason = "remove-failed"
 			}
@@ -55,11 +57,11 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 				continue
 			}
 			c.worktreesRemoved++
-			// The local branch goes only while its tip is the removed commit; git refuses one checked out elsewhere.
-			name, local := strings.CutPrefix(branch, "refs/heads/")
+			// update-ref deletes only a tip that is still head. A branch checked out elsewhere stays.
 			defaultRef, _ := teardownGit(main, "symbolic-ref", "refs/remotes/origin/HEAD")
-			if tip, err := teardownGit(main, "rev-parse", "--verify", branch); local && err == nil && tip == head && "refs/remotes/origin/"+name != defaultRef {
-				_ = hardenedGit("-C", main, "branch", "-D", "--", name).Run()
+			used, err := teardownGit(main, "for-each-ref", "--format=%(worktreepath)", branch)
+			if name, local := strings.CutPrefix(branch, "refs/heads/"); local && head != "" && err == nil && used == "" && "refs/remotes/origin/"+name != defaultRef {
+				_ = hardenedGit("-C", main, "update-ref", "-d", branch, head).Run()
 			}
 		}
 	}
@@ -105,10 +107,11 @@ func keepReason(ctx context.Context, main, path string) string {
 		if entry == "" || slices.Contains(rebuildable, filepath.Base(entry)) {
 			continue
 		}
-		// A folder or a link fails readRegular, so only a plain file identical in the main checkout passes.
-		own, ownErr := readRegular(filepath.Join(path, entry))
-		kept, keptErr := readRegular(filepath.Join(main, entry))
-		if ownErr != nil || keptErr != nil || own != kept {
+		// Only a plain file with the same bytes in the main checkout passes.
+		st, statErr := os.Lstat(filepath.Join(path, entry))
+		own, ownErr := os.ReadFile(filepath.Join(path, entry))
+		kept, keptErr := os.ReadFile(filepath.Join(main, entry))
+		if statErr != nil || !st.Mode().IsRegular() || ownErr != nil || keptErr != nil || !bytes.Equal(own, kept) {
 			return "ignored-files"
 		}
 	}
@@ -116,15 +119,24 @@ func keepReason(ctx context.Context, main, path string) string {
 	if hardenedGit("-C", path, "merge-base", "--is-ancestor", "HEAD", def).Run() == nil {
 		return ""
 	}
-	// Squash-merged: the whole change since the merge base, as one commit, has its patch in the default branch.
+	// Squash-merged: the whole change since the merge base is one commit of the default branch, whitespace included.
 	base, _ := teardownGit(path, "merge-base", "HEAD", def) // none fails the next command
-	squash, err := teardownGit(path, "-c", "user.name=Fleet", "-c", "user.email=fleet@localhost", "commit-tree", "HEAD^{tree}", "-p", base, "-m", "squash probe")
-	if err != nil {
+	patchIDs := func(args ...string) (string, error) {
+		diff, err := hardenedGit(append([]string{"-C", path}, args...)...).Output()
+		if err != nil {
+			return "", err
+		}
+		cmd := hardenedGit("-C", path, "patch-id", "--verbatim")
+		cmd.Stdin = bytes.NewReader(diff)
+		out, err := cmd.Output()
+		return "\n" + string(out), err
+	}
+	mine, mineErr := patchIDs("diff-tree", "-p", "--full-index", base, "HEAD")
+	theirs, err := patchIDs("log", "-p", "--full-index", "--no-renames", "--no-textconv", "--no-merges", "--format=commit %H", base+".."+def)
+	if mineErr != nil || err != nil {
 		return "unknown"
 	}
-	if cherry, err := teardownGit(path, "cherry", def, squash); err != nil {
-		return "unknown"
-	} else if !strings.HasPrefix(cherry, "-") {
+	if id, _, ok := strings.Cut(mine, " "); !ok || !strings.Contains(theirs, id+" ") {
 		return "unmerged"
 	}
 	return ""
@@ -134,11 +146,21 @@ func keepReason(ctx context.Context, main, path string) string {
 func programInside(ctx context.Context, work string) (bool, error) {
 	inside := func(cwd string) bool { return under(cwd, work) }
 	if runtime.GOOS == "linux" {
-		links, err := filepath.Glob("/proc/[0-9]*/cwd")
-		return slices.ContainsFunc(links, func(link string) bool {
-			cwd, err := os.Readlink(link)
-			return err == nil && inside(cwd)
-		}), err
+		procs, _ := filepath.Glob("/proc/[0-9]*")
+		for _, proc := range procs {
+			cwd, err := os.Readlink(proc + "/cwd")
+			if err == nil && inside(cwd) {
+				return true, nil
+			}
+			// An ended process and another user's one say nothing; an own one that cannot be read does.
+			if st, gone := os.Stat(proc); err != nil && !errors.Is(err, fs.ErrNotExist) && gone == nil && owner(st) == os.Geteuid() {
+				return false, err
+			}
+		}
+		if len(procs) == 0 {
+			return false, fs.ErrNotExist
+		}
+		return false, nil
 	}
 	out, err := boundedOutputContext(ctx, cleanCmd("/usr/sbin/lsof", "-w", "-d", "cwd", "-Fn").Cmd, probeWait)
 	return slices.ContainsFunc(bytes.Split(out, []byte("\n")), func(line []byte) bool {
