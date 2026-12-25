@@ -4,7 +4,7 @@ Bot memory and session boundaries, wake admission, automation scheduling, and ex
 
 ## What a bot does
 
-One row per function and per signal that can reach a bot. A harness column names a fixed limit of that harness and its source; `—` means none known. Results are not kept here: they stay with the check. The quick check ("check the bots", [FLT-120](https://youtrack.ufobe.com/issue/FLT-120)) is not built yet; its column names the step that is to cover the row.
+One row per function and per signal that can reach a bot. A harness column names a fixed limit of that harness and its source; `—` means none known. Results are not kept here: they stay with the check. The quick check ("check the bots", [FLT-120](https://youtrack.ufobe.com/issue/FLT-120)) is the [check-bots skill](../../config/skills/check-bots/SKILL.md); its column names the step that covers the row.
 
 A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design rule S13](../../go/coordinator/DESIGN_RULES.md)).
 
