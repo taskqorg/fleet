@@ -292,8 +292,8 @@ func (q *Queries) KeptTeardownWorkspaces(ctx context.Context, ids []string) ([]K
 
 const sessionTeardownOutputs = `-- name: SessionTeardownOutputs :many
 SELECT DISTINCT a.name, a.size, a.content_hash FROM artifact a
-JOIN execution e ON e.id = a.execution_id
-WHERE e.session_id = $1 AND a.tombstoned_at IS NULL AND a.state = 'stored'
+WHERE a.execution_id = ANY (ARRAY(SELECT e.id FROM execution e WHERE e.session_id = $1))
+  AND a.tombstoned_at IS NULL AND a.state = 'stored'
   AND EXISTS (
     SELECT 1 FROM artifact_copy c JOIN store g ON g.id = c.store_id
     WHERE c.artifact_id = a.id AND c.state = 'verified' AND g.state IN ('reachable', 'full')
@@ -308,6 +308,9 @@ type SessionTeardownOutputsRow struct {
 	ContentHash string
 }
 
+// The session's runs are read first, so artifacts are read by their ids. Joined to execution, the planner could start
+// from every verified copy of the store (with one store it expects the purge_pending anti join to leave one row), and a
+// session with many runs took over a second.
 func (q *Queries) SessionTeardownOutputs(ctx context.Context, sessionID *string) ([]SessionTeardownOutputsRow, error) {
 	rows, err := q.db.Query(ctx, sessionTeardownOutputs, sessionID)
 	if err != nil {
