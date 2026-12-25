@@ -187,21 +187,26 @@ func checkDispatchWakeBurstDuringTerminalReceipt(t *testing.T, e *testCoordEnv) 
 		t.Fatalf("terminal receipt: %d %s", resp.Code, resp.Body)
 	}
 
-	// A command the host never answers goes out at once a few times, in case a reply was lost, then ends no held poll.
+	// A teardown the host never answers goes out at once a few times, in case a reply was lost, then ends no held poll.
+	// A stop and a start always do: a draining executor drops them without a receipt.
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,session_id)
 		VALUES ('finishing-run:attempt:one','agent_run','failed','receipts-burst','finishing-session');
 		INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
 		VALUES ('unanswered','finishing-run:attempt:one','finishing-session','receipts-burst','teardown','pending','{"payload":{}}')`)
-	for i := range pollPromptSends + 1 {
-		wait := time.Minute
-		if i == pollPromptSends {
-			wait = 300 * time.Millisecond
-		}
-		start, poll := time.Now(), httptest.NewRecorder()
-		serve.ServeHTTP(poll, request("/api/hosts/poll?wait="+wait.String(), doc{"hostId": host}))
-		took := time.Since(start)
-		if poll.Code != http.StatusOK || !strings.Contains(poll.Body.String(), `"unanswered"`) || (took >= wait) != (i == pollPromptSends) {
-			t.Fatalf("poll %d with an unanswered command: %d after %s of %s: %s", i, poll.Code, took, wait, poll.Body)
+	for _, kind := range []string{"teardown", "stop", "start"} {
+		lifecycleSQL(t, e, `UPDATE command SET kind=$1 WHERE id='unanswered'`, kind)
+		for i := range pollPromptSends + 1 {
+			held := kind == "teardown" && i == pollPromptSends
+			wait := time.Minute
+			if held {
+				wait = 300 * time.Millisecond
+			}
+			start, poll := time.Now(), httptest.NewRecorder()
+			serve.ServeHTTP(poll, request("/api/hosts/poll?wait="+wait.String(), doc{"hostId": host}))
+			took := time.Since(start)
+			if poll.Code != http.StatusOK || !strings.Contains(poll.Body.String(), `"unanswered"`) || (took >= wait) != held {
+				t.Fatalf("poll %d with an unanswered %s: %d after %s of %s: %s", i, kind, poll.Code, took, wait, poll.Body)
+			}
 		}
 	}
 }

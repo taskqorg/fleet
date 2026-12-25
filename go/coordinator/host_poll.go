@@ -974,15 +974,18 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 	p.m[host] = preparedHost{now, entries}
 }
 
-// pollPromptSends: how often a poll answers at once with the same pending command, in case a reply was lost. After that
-// the host has it and sends no receipt, so it ends no held poll: it goes along with new work, or when the hold is over.
+// pollPromptSends: how often a poll answers at once with the same pending teardown, in case a reply was lost. After that
+// it ends no held poll: it goes along with other work, or when the hold is over. Only a teardown can wait like this: a
+// draining executor drops a start or a stop without a receipt, and must get it at once after its restart.
 const pollPromptSends = 3
 
 // prompt: whether out has a command that a held poll answers at once.
 func (p *preparedCommands) prompt(host string, out []contract.Command) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.ContainsFunc(out, func(c contract.Command) bool { return p.m[host].entries[c.Id()].sent < pollPromptSends })
+	return slices.ContainsFunc(out, func(c contract.Command) bool {
+		return c.Kind() != string(contract.CommandKindTeardown) || p.m[host].entries[c.Id()].sent < pollPromptSends
+	})
 }
 
 // sent counts the commands of a poll's reply.
