@@ -162,7 +162,7 @@ func claimReservation(ctx context.Context, a *App, id string, fresh bool, expect
 				return err
 			}
 			if !status.Overdue {
-				return fail(503, "Reservation initiation is already in progress")
+				return reserveBusy(ctx, "in_progress", "Reservation initiation is already in progress")
 			}
 			if err := problemRaise(q, "artifact-reservation", Problem{Cause: "problem:artifact-reservation:" + id, ProjectID: status.ProjectID, Text: "Artifact reservation outcome is unknown after 30 minutes. Inspect the original store request and retained upload evidence before reconciliation. Do not start another upload without proof.", Data: map[string]string{"artifactId": id, "executionId": status.ExecutionID}}); err != nil {
 				return err
@@ -175,7 +175,7 @@ func claimReservation(ctx context.Context, a *App, id string, fresh bool, expect
 		if fresh {
 			_, err := q.db().ArtReservation(q.ctx(), id)
 			if err == nil {
-				return fail(503, "Reservation appeared; retry the existing reservation")
+				return reserveBusy(ctx, "changed", "Reservation appeared; retry the existing reservation")
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
@@ -186,7 +186,7 @@ func claimReservation(ctx context.Context, a *App, id string, fresh bool, expect
 				return err
 			}
 			if !expected.sameReservation(current) {
-				return fail(503, "Reservation changed; retry the existing reservation")
+				return reserveBusy(ctx, "changed", "Reservation changed; retry the existing reservation")
 			}
 		}
 		return nil

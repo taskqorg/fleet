@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -669,11 +670,11 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			case "stored", "failed", "verifying":
 				return &contract.ArtifactReserveReply{ArtifactId: id, StoreId: &s.ID, State: state}, nil
 			}
-			return nil, fail(503, "Artifact reservation changed")
+			return nil, reserveBusy(ctx, "changed", "Artifact reservation changed")
 		case "missing":
 			// The vanished multipart session has neither object. Start a fresh one below.
 		default:
-			return nil, fail(503, "Awaiting artifact verification")
+			return nil, reserveBusy(ctx, "awaiting_verification", "Awaiting artifact verification")
 		}
 	}
 	if c != nil && c.awaitingVerification(x) {
@@ -690,7 +691,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			return &contract.ArtifactReserveReply{ArtifactId: id, StoreId: &s.ID, State: state}, nil
 		case "missing":
 		default:
-			return nil, fail(503, "Awaiting artifact verification")
+			return nil, reserveBusy(ctx, "awaiting_verification", "Awaiting artifact verification")
 		}
 	}
 	e, err := execGet(ctx, a, executionID)
@@ -720,12 +721,16 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 		return nil, err
 	}
 	if intentProtected {
+		request, ctx = keepAfterLeave(request)
 		if err := claimReservationInitiation(ctx, a, id, false, c); err != nil {
 			return nil, err
 		}
 	}
 	upload, err := t.CreateMultipartUpload(target.Bucket, staging, x.MediaType)
 	if err != nil {
+		if intentProtected && storeRefused(err) {
+			releaseInitiation(ctx, a, id)
+		}
 		return nil, err
 	}
 	if err := txCtx(ctx, a, func(tx pgx.Tx) error {
@@ -739,7 +744,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			return err
 		}
 		if fresh.State != "pending" || !c.sameReservation(current) {
-			return fail(503, "Artifact reservation changed")
+			return reserveBusy(tctx, "changed", "Artifact reservation changed")
 		}
 		if c != nil && c.awaitingVerification(x) {
 			s, err := storeGet(tctx, a, c.StoreID)
@@ -751,7 +756,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 				return err
 			}
 			if open {
-				return fail(503, "Awaiting artifact verification")
+				return reserveBusy(tctx, "awaiting_verification", "Awaiting artifact verification")
 			}
 		}
 		if err := objectLock(tctx, tx, target.ID, keyOf(x)); err != nil {
@@ -797,9 +802,9 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 		}
 		return nil
 	}); err != nil {
-		// A protected commit result can be unknown; do not destroy a session
-		// whose metadata may already have committed. Its claim stays held.
-		if !intentProtected {
+		// A protected commit result can be unknown; only a released claim proves the
+		// session's metadata did not commit. Without that proof the session stays.
+		if !intentProtected || releaseInitiation(ctx, a, id) {
 			_ = t.AbortMultipartUpload(target.Bucket, staging, upload)
 		}
 		return nil, err
@@ -811,6 +816,42 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 var artifactIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-]{8,80}$`)
 
 const reserveRefusalAttr = "fleet.reserve_refusal"
+
+// keepAfterLeave: the request and its context without the caller's cancel. From the initiation claim on, a caller that
+// leaves must not stop the work, or the claim stays with an outcome nobody learns.
+func keepAfterLeave(q *Request) (*Request, context.Context) {
+	kept := *q
+	if q.r != nil {
+		kept.r = q.r.WithContext(context.WithoutCancel(q.r.Context()))
+	}
+	return &kept, kept.ctx()
+}
+
+// releaseInitiation gives back the claim of an initiation that failed. It answers false when the claim was not held any
+// more (the write committed) or when the release itself failed.
+func releaseInitiation(ctx context.Context, a *App, id string) bool {
+	var n int64
+	if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
+		n, err = q.db().RequiredReservationIntentRelease(q.ctx(), id)
+		return err
+	}); err != nil {
+		log.Printf("artifact %s: reservation claim not released: %v", id, err)
+		return false
+	}
+	return n == 1
+}
+
+// storeRefused: the store answered that it did nothing. A 5xx or a lost reply leaves the outcome unknown.
+func storeRefused(err error) bool {
+	var se *S3Error
+	return errors.As(err, &se) && se.Status >= 400 && se.Status < 500
+}
+
+// reserveBusy: a 503 of the reserve route, retried by the host, with its fixed reason on the span (fleet-telemetry.md).
+func reserveBusy(ctx context.Context, reason, msg string) error {
+	obs.From(ctx).Set(reserveRefusalAttr, reason)
+	return fail(503, msg)
+}
 
 // reserveRefused: a 409 of the reserve route, with its fixed reason on the span (fleet-telemetry.md).
 func reserveRefused(ctx context.Context, reason, msg string) error {
@@ -978,6 +1019,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return nil, fail(400, "Empty file with a non-empty hash")
 	}
 	intentProtected := e.ProjectID != nil
+	if intentProtected {
+		q, ctx = keepAfterLeave(q)
+	}
 	if intentProtected && q.tx != nil {
 		return nil, fmt.Errorf("reservation intent needs a committed transaction before store I/O")
 	}
@@ -1035,6 +1079,8 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	} else if preflightErr != nil {
 		return nil, preflightErr
 	}
+	// drop: the claim is given back when the initiation failed and left nothing, so that a retry starts over.
+	drop := func() bool { return intentProtected && releaseInitiation(ctx, a, id) }
 	// Both inserts run without the GLOBAL lock when this is the request's own transaction: the object lock (writeObject,
 	// objectLock; a first upload also purgeLock) serializes the rows with a purge of the content and the execution row
 	// lock (insert) with a declaration.
@@ -1106,6 +1152,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			return nil
 		})
 		if err != nil {
+			drop()
 			return nil, err
 		}
 		if !gone {
@@ -1121,11 +1168,15 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if client == nil {
 		client, err = tunnel(target)
 		if err != nil {
+			drop()
 			return nil, err
 		}
 	}
 	upload, err := client.CreateMultipartUpload(target.Bucket, staging, media)
 	if err != nil {
+		if storeRefused(err) {
+			drop()
+		}
 		return nil, err
 	}
 	write := tx
@@ -1167,8 +1218,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return nil
 	})
 	if err != nil {
+		// A released claim proves the write did not commit, so no host was given this session: it holds no bytes.
 		var refusal *codedError
-		if diagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_reservation_rejected" {
+		if drop() || !intentProtected && diagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_reservation_rejected" {
 			_ = client.AbortMultipartUpload(target.Bucket, staging, upload)
 		}
 		return nil, err
