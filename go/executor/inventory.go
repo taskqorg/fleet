@@ -314,7 +314,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 			req.PersonalOutputKeys = nil
 		}
 	}
-	transcripts := scanTranscripts(transcriptAccounts())
+	transcripts := scanTranscripts(transcriptAccounts(), e.sessions, filepath.Join(e.root, "sessions"))
 	old, ask := transcriptCandidates(transcripts, time.Now())
 	req.Transcripts = ask
 	if len(enc(req)) > maxRequestBytes {

@@ -1,12 +1,14 @@
-// Transcripts of Fleet's own Claude and Codex accounts go 14 days after their last use (T-FLT-1378). The hourly
+// Transcripts of Fleet's own Claude, Codex and Antigravity accounts go 14 days after their last use (T-FLT-1378). The hourly
 // inventory sends the ids of the old ones, and the ids in the folders they were run in (a session folder is named after
-// its conversation); the coordinator answers those no open or bot conversation holds; the host deletes them. A conversation that comes back to a deleted one starts afresh with a hand-over (host_events.go,
-// resumeRefused). Antigravity keeps its own for now. Any doubt keeps.
+// its conversation); the coordinator answers those no open or bot conversation holds; the host deletes them. A
+// conversation that comes back to a deleted one starts afresh with a hand-over (host_events.go, resumeRefused). Any
+// doubt keeps.
 package main
 
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -34,7 +36,9 @@ var (
 	// codexParents: what the first line of a rollout names as the thread it was forked or spawned from.
 	codexParents  = regexp.MustCompile(`"(?:forked_from_id|parent_thread_id|thread_id)":"(` + transcriptIDForm + `)"`)
 	codexSubagent = regexp.MustCompile(`"source":\{"subagent"|"thread_source":"subagent"`)
+	antigravityDB = regexp.MustCompile(`^(` + transcriptIDForm + `)\.db$`)
 	folderIDs     = regexp.MustCompile(transcriptIDForm)
+	sessionFolder = regexp.MustCompile(`^` + transcriptIDForm + `$`)
 )
 
 // transcript: one native session, with every copy Fleet's accounts hold of it (a Claude fork copies its source).
@@ -52,7 +56,7 @@ type transcript struct {
 	bytes    int64
 }
 
-// transcriptAccounts: Fleet's own Claude and Codex account folders, never the harness folders of the person the
+// transcriptAccounts: Fleet's own account folders, never the harness folders of the person the
 // executor runs as.
 func transcriptAccounts() []registryEntry {
 	reg, err := readRegistry()
@@ -64,7 +68,7 @@ func transcriptAccounts() []registryEntry {
 		accounts = append(accounts, reg[name])
 	}
 	return slices.DeleteFunc(accounts, func(a registryEntry) bool {
-		return a.Harness != "claude" && a.Harness != "codex" || !filepath.IsAbs(a.NativeHome) || personalHarnessDir(a.NativeHome)
+		return !slices.Contains([]string{"claude", "codex", "antigravity"}, a.Harness) || !filepath.IsAbs(a.NativeHome) || personalHarnessDir(a.NativeHome)
 	})
 }
 
@@ -90,7 +94,8 @@ func personalHarnessDir(dir string) bool {
 	return false
 }
 
-func scanTranscripts(accounts []registryEntry) map[string]*transcript {
+// scanTranscripts: sessionRoots are where this host makes session folders.
+func scanTranscripts(accounts []registryEntry, sessionRoots ...string) map[string]*transcript {
 	all := map[string]*transcript{}
 	add := func(a registryEntry, id, path string) *transcript {
 		t := all[id]
@@ -132,6 +137,32 @@ func scanTranscripts(accounts []registryEntry) map[string]*transcript {
 			}
 			continue
 		}
+		if a.Harness == "antigravity" {
+			// antigravity-cli/conversations/<id>.db with its -wal and -shm, and brain/<id>/.
+			root := filepath.Join(a.NativeHome, "antigravity-cli")
+			dir := filepath.Join(root, "conversations")
+			if !realDirectory(root) || !realDirectory(dir) {
+				continue
+			}
+			listed := antigravityFolders(filepath.Join(root, "conversation_summaries.db"))
+			files, _ := os.ReadDir(dir)
+			for _, f := range files {
+				m := antigravityDB.FindStringSubmatch(f.Name())
+				if m == nil || !f.Type().IsRegular() {
+					continue
+				}
+				db := filepath.Join(dir, f.Name())
+				t := add(a, m[1], db)
+				for _, side := range []string{db + "-wal", db + "-shm", filepath.Join(root, "brain", m[1])} {
+					// A linked brain folder could lead into the person's own history.
+					if _, err := os.Lstat(side); err == nil && realDirectory(filepath.Dir(side)) {
+						add(a, m[1], side)
+					}
+				}
+				judgeAntigravity(t, listed[m[1]], a.Home, sessionRoots)
+			}
+			continue
+		}
 		for _, root := range []string{"sessions", "archived_sessions"} {
 			_ = filepath.WalkDir(filepath.Join(a.NativeHome, root), func(path string, d fs.DirEntry, err error) error {
 				if err != nil || !d.Type().IsRegular() {
@@ -145,6 +176,60 @@ func scanTranscripts(accounts []registryEntry) map[string]*transcript {
 		}
 	}
 	return all
+}
+
+// antigravityFolders: the folders each conversation ran in, from agy's index, read without writing to it. What cannot
+// be read names no folder, so it stays.
+func antigravityFolders(path string) map[string][]string {
+	all := map[string][]string{}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(1000)")
+	if err != nil {
+		return all
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT conversation_id, workspace_uris FROM conversation_summaries`)
+	if err != nil {
+		return all
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, raw string
+		var uris []string
+		if rows.Scan(&id, &raw) == nil && json.Unmarshal([]byte(raw), &uris) == nil {
+			all[id] = uris
+		}
+	}
+	return all
+}
+
+// judgeAntigravity: a conversation goes only when every folder it ran in is a Fleet session folder, or every one is a
+// place of Fleet's account probes: the account's home, or the worktree of a sandbox probe. Every copy of the id is
+// judged by its own folders, and one that does not qualify keeps them all.
+func judgeAntigravity(t *transcript, uris []string, home string, sessionRoots []string) {
+	probes, sessions := 0, 0
+	for _, uri := range uris {
+		dir, ok := strings.CutPrefix(uri, "file://")
+		if !ok || filepath.Clean(dir) != dir {
+			continue
+		}
+		if dir == home {
+			probes++
+		}
+		for _, root := range sessionRoots {
+			rel, inside := strings.CutPrefix(dir, root+"/")
+			name, rest, _ := strings.Cut(rel, "/")
+			if inside && sessionFolder.MatchString(name) {
+				t.folders = append(t.folders, name)
+				sessions++
+			} else if inside && strings.HasPrefix(name, ".antigravity-probe-session-") && rest == "worktree" {
+				probes++
+			} else {
+				continue
+			}
+			break
+		}
+	}
+	t.keep = t.keep || len(uris) == 0 || probes != len(uris) && sessions != len(uris)
 }
 
 // transcriptUse: the newest change and the size of a transcript file or folder.
@@ -251,7 +336,8 @@ func transcriptPlan(all map[string]*transcript, old, drop []string) []string {
 	return ids
 }
 
-// deleteTranscripts: Claude has no command for one session, so its files go; Codex deletes its own, which also keeps
+// deleteTranscripts: Claude has no command for one session, and `agy conversations clean` cannot be pointed at an
+// account folder, so their files go; Codex deletes its own, which also keeps
 // its databases right. marks holds Fleet's note of the instructions a Codex thread got: it goes with the thread.
 func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []string, marks string) (c cleanupLedger) {
 	failed := 0
@@ -267,7 +353,7 @@ func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []st
 		var err error
 		done := map[string]bool{}
 		for i, path := range t.paths {
-			if t.harness == "claude" {
+			if t.harness != "codex" {
 				err = os.RemoveAll(path)
 			} else if a := t.homes[i]; !done[a.NativeHome] {
 				done[a.NativeHome] = true
