@@ -42,24 +42,6 @@ func requirementAccount(q *Request, taskID, upTo string) (map[string]requirement
 	return out, nil
 }
 
-// accountedTask is t as an acceptance of run upTo will find it, for the checks that precede one: a row a report speaks
-// of needs no other proof there, it settles on its evidence or moves to a carrying task.
-func accountedTask(q *Request, t db.Task, upTo string) (db.Task, error) {
-	account, err := requirementAccount(q, t.ID, upTo)
-	if err != nil {
-		return t, err
-	}
-	rows := obligations(t)
-	for i := range rows {
-		if s := account[rows[i].Id]; rows[i].Disposition == reqOpen && (s.evidence != "" || s.missing != "") {
-			rows[i].Disposition = reqSatisfied
-			rows[i].Evidence = append(rows[i].Evidence, contract.TaskRequirementEvidence{Ref: firstString(s.evidence, "named missing: "+s.missing)})
-		}
-	}
-	t.RequirementRows = jsonBytes(rows)
-	return t, nil
-}
-
 // stated: one report entry; an entry that names something missing is never proof.
 func stated(executionID string, e contract.WorkerRequirement) requirementStated {
 	s := requirementStated{missing: strings.TrimSpace(deref(e.Missing)), taskID: strings.TrimSpace(deref(e.TaskId))}
@@ -296,14 +278,8 @@ func remainderFollowUp(q *Request, t db.Task, rows []contract.TaskRequirement, r
 	if impact := designImpactOf(t.CompletionRequirements); impact != "" {
 		requirements["visualImpact"] = jsonBytes(impact)
 	}
-	// Nothing here may refuse the closure: a repository since removed gives way to the primary one, and a project that
-	// cannot run the task now still keeps it, held.
-	repository := t.RepositoryID
-	if _, err := validTaskRepository(q, t.ProjectID, deref(repository)); err != nil {
-		repository = nil
-	}
 	id, err := insertTask(q, newTask{ProjectID: t.ProjectID, Title: truncateRunes("Remainder of "+name+": "+t.Title, 500), ExpectedOutcome: &outcome,
-		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: repository,
+		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: t.RepositoryID,
 		CreatedBy: "fleet", DirectedBy: deref(t.DirectedBy), Held: held, Carries: true})
 	if err != nil {
 		return db.Task{}, err

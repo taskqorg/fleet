@@ -65,7 +65,7 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 		}
 		// Headings, limits and background are no requirements, also in rows an earlier split recorded.
 		const planned = "Owner decision of 2 May, item 7.\n\nFACTS\nIt was closed.\n\nRESULT\n1. Name it.\n\nLimits:\n- No second mechanism."
-		for outcome, want := range map[string]string{planned: "Name it.", "Deploy it.\n\nLIMITS\nNo schema change.": "Deploy it."} {
+		for outcome, want := range map[string]string{planned: "Name it.", "Deploy it.\n\nLIMITS\nNo schema change.": "Deploy it.", "Deploy it.\n\nTime box:\n- 15 minutes.": "Deploy it."} {
 			if got := requirementTexts(outcome); !slices.Equal(got, []string{want}) {
 				t.Errorf("split of %q: %q", outcome, got)
 			}

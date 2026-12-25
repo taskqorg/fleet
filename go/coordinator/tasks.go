@@ -2713,7 +2713,8 @@ type newTask struct {
 	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
 	// Carries: Fleet's own follow-up of a closing task (task_remainder.go). What the project can run is no reason to
-	// refuse it: the closure would fail with it.
+	// refuse it: the closure would fail with it. It keeps the closed task's repository, also one since removed, so a
+	// start is refused (task_repository.go) instead of running against another one.
 	Carries bool
 }
 
@@ -2864,9 +2865,12 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
-	repositoryID, err := validTaskRepository(q, v.ProjectID, deref(v.RepositoryID))
-	if err != nil {
-		return "", err
+	repositoryID := v.RepositoryID
+	if !v.Carries {
+		var err error
+		if repositoryID, err = validTaskRepository(q, v.ProjectID, deref(v.RepositoryID)); err != nil {
+			return "", err
+		}
 	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,

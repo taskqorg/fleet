@@ -57,7 +57,7 @@ func requirementTexts(outcome string) []string {
 	var cur []string
 	item := false                            // inside a list item
 	background := false                      // inside a background section
-	intro := false                           // the list under a line such as "Limits:" is background too
+	intro := false                           // the list under a line such as "Limits:" or "Time box:" is skipped with it
 	list, skip, blank := false, false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	flush := func() {
 		s := strings.TrimSpace(strings.Join(cur, " "))
@@ -89,7 +89,7 @@ func requirementTexts(outcome string) []string {
 		case reqControlLine.MatchString(bare):
 			flush()
 			skip = true
-			intro = strings.HasSuffix(bare, ":") && reqBackground.MatchString(bare)
+			intro = strings.HasSuffix(bare, ":")
 		case list && intro:
 			flush()
 			skip = true
