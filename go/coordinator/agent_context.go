@@ -1055,16 +1055,25 @@ func sessionHandoffs(q *Request, sid string, text bool) ([]map[string]json.RawMe
 func roleProfile(q *Request, v string) rawObject { p, _ := readTrustedProfile(q, v); return p }
 
 func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract.ProjectReadinessReply, error) {
+	return memoStill(q, memoFacts, func(q *Request) (contract.ProjectReadinessReply, error) { return projectReadinessRead(q, r) })
+}
+
+func projectReadinessRead(q *Request, r *contract.ProjectReadinessRequest) (contract.ProjectReadinessReply, error) {
 	var none contract.ProjectReadinessReply
 	// Admitted for a viewer (viewerMay) for its status mode alone: a check queues host work.
 	if isViewer(q.person) && valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
 		return none, fail(403, "A viewer may only read")
 	}
 	pid := deref(r.ProjectId)
+	status := valueOr(r.Mode) == contract.ProjectReadinessModeStatus
 	if pid == "" {
 		all := contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}}
-		if valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
+		if !status {
 			ids, err := projectIDs(q)
+			if err != nil {
+				return none, err
+			}
+			in, err := readReadinessInputs(q, nowMs())
 			if err != nil {
 				return none, err
 			}
@@ -1072,11 +1081,15 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 				if !mayAccessProjectID(q.person, id) {
 					continue
 				}
-				one, err := projectReadiness(q, &contract.ProjectReadinessRequest{ProjectId: &id, Mode: r.Mode, CallerSessionId: r.CallerSessionId})
+				project := projectSettingsOf(q, id)
+				if project == nil {
+					return none, fail(404, "Unknown project")
+				}
+				hosts, err := queueProjectChecks(q, in, id, deref(r.CallerSessionId), project)
 				if err != nil {
 					return none, err
 				}
-				all.Hosts = append(all.Hosts, one.Hosts...)
+				all.Hosts = append(all.Hosts, hosts...)
 			}
 		}
 		var err error
@@ -1087,16 +1100,30 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	if project == nil {
 		return none, fail(404, "Unknown project")
 	}
-	setup, access, err := readProjectSetup(q, pid, project)
+	in, err := readReadinessInputs(q, nowMs())
+	if err != nil {
+		return none, err
+	}
+	setup, access, err := projectSetupOf(q, in, pid, project)
 	if err != nil {
 		return none, err
 	}
 	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}, Setup: &setup, SiteAccess: &access}
-	if valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
+	if status {
 		return out, nil
 	}
-	if err := checkAccess(q, pid, project, true); err != nil {
+	out.Hosts, err = queueProjectChecks(q, in, pid, deref(r.CallerSessionId), project)
+	if err != nil {
 		return none, err
+	}
+	return out, nil
+}
+
+// queueProjectChecks: check mode of one project: its accesses' tests and a readiness check of each of its hosts.
+func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession string, project rawObject) ([]contract.ProjectReadinessHost, error) {
+	out := []contract.ProjectReadinessHost{}
+	if err := checkAccess(q, in, pid, project, true); err != nil {
+		return nil, err
 	}
 	settings := agentView[struct {
 		Environments []struct {
@@ -1114,6 +1141,11 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	}) {
 		hosts = append(hosts, projectpublisher.Executor)
 	}
+	// Read once for all hosts: a queued check of one host changes no other host's wait.
+	waits, err := projectReadinessPlacementWaits(q, pid, project)
+	if err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
 	for _, hid := range hosts {
 		if seen[hid] {
@@ -1121,16 +1153,16 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 		}
 		seen[hid] = true
 		if ok, err := knownHost(q, hid); err != nil {
-			return none, err
+			return nil, err
 		} else if !ok {
-			out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
+			out = append(out, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
 			continue
 		}
-		id, err := queueProjectReadiness(q, pid, hid, deref(r.CallerSessionId), project, "", false)
+		id, err := queueReadinessJob(q, pid, hid, callerSession, project, "", waits[hid])
 		if err != nil {
-			return none, err
+			return nil, err
 		}
-		out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
+		out = append(out, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
 	}
 	return out, nil
 }
@@ -1138,11 +1170,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 // checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
 // right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and the
 // connection's access_check. A check that spends money runs only when asked, not daily.
-func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
-	in, err := readReadinessInputs(q, nowMs())
-	if err != nil {
-		return err
-	}
+func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject, asked bool) error {
 	for _, g := range in.grants[pid] {
 		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "server"}, g.Kind) {
 			if err := accessQueue(q, g.ID, "", "probe"); err != nil {
@@ -1177,6 +1205,11 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 		}
 		verifyBeforePlacement = waits[hostID]
 	}
+	return queueReadinessJob(q, projectID, hostID, sessionID, project, checkoutDirector, verifyBeforePlacement, marks...)
+}
+
+// queueReadinessJob is queueProjectReadiness for a caller that already read the placement waits.
+func queueReadinessJob(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string, verifyBeforePlacement bool, marks ...rawObject) (string, error) {
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,

@@ -304,6 +304,16 @@ func afterRollback(q *Request, fn func()) {
 	})
 }
 
+// moveEndHooks hands what was registered for the end of wrapper to tx, the transaction it wraps: hooks are keyed by the
+// transaction value, and only the real one ends.
+func moveEndHooks(wrapper, tx pgx.Tx) {
+	if hooks, ok := endHooks.LoadAndDelete(wrapper); ok {
+		for _, done := range *hooks.(*[]func(bool)) {
+			onEnd(tx, done)
+		}
+	}
+}
+
 // withSavepoint keeps a refused admission from leaking session, message or
 // execution writes. Locks and commit effects belong to the outer transaction
 // only after the savepoint succeeds.

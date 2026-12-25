@@ -275,7 +275,12 @@ func readProjectSetup(q *Request, pid string, settings rawObject) (contract.Proj
 	if err != nil {
 		return contract.ProjectSetup{}, contract.ProjectSiteAccess{}, err
 	}
-	r, err := projectReadinessOf(q, in, pid, settings)
+	return projectSetupOf(q, in, pid, settings)
+}
+
+// projectSetupOf: the judgement of one project. It writes nothing, so each repeated read in it is answered once.
+func projectSetupOf(q *Request, in *readinessInputs, pid string, settings rawObject) (contract.ProjectSetup, contract.ProjectSiteAccess, error) {
+	r, err := memoStill(q, memoStatements, func(q *Request) (readinessReport, error) { return projectReadinessOf(q, in, pid, settings) })
 	return r.setup, r.access, err
 }
 

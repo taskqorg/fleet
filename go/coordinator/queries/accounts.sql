@@ -175,10 +175,14 @@ SELECT * FROM managed_account ORDER BY seq;
 -- When each host was last seen, by its observation.
 SELECT id, last_seen_at FROM host_observation ORDER BY seq;
 
--- name: AccountHostHarnessAllowed :one
--- Whether a host that is not removed allows a harness (host setting harnesses.<harness>.allowed; only false refuses).
-SELECT coalesce(payload->'harnesses'->(sqlc.arg(harness)::text)->'allowed', 'true'::jsonb) <> 'false'::jsonb AS allowed
- FROM host WHERE host_id= @host_id::text AND state<>'removed' ORDER BY seq LIMIT 1;
+-- name: AccountHostHarnessRefused :many
+-- The host and harness pairs a host that is not removed refuses (host setting harnesses.<harness>.allowed; only false
+-- refuses), each host by its first record.
+SELECT h.host_id::text AS host_id, w.harness::text AS harness
+ FROM (SELECT DISTINCT ON (host_id) host_id, payload FROM host
+   WHERE host_id=ANY(@host_ids::text[]) AND state<>'removed' ORDER BY host_id, seq) h
+ CROSS JOIN unnest(@harnesses::text[]) AS w(harness)
+ WHERE h.payload->'harnesses'->w.harness->'allowed' = 'false'::jsonb;
 
 -- name: AccountRowOf :one
 SELECT * FROM managed_account WHERE id=$1;

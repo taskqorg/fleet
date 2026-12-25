@@ -44,6 +44,7 @@ type readinessInputs struct {
 	conns    []apiConnection
 	calls    map[string]db.AccessLastCallsRow // by connection
 	accounts []accountRec
+	refused  map[db.AccountHostHarnessRefusedRow]bool // harnesses a live host refuses
 	owner    *Person
 }
 
@@ -98,6 +99,19 @@ func readReadinessInputs(q *Request, now int64) (*readinessInputs, error) {
 		}
 		return none, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Under the caller's own row scope, not unscoped: a host row the caller cannot see refuses nothing.
+	ids := make([]string, len(in.live))
+	for n, h := range in.live {
+		ids[n] = h.ID
+	}
+	var harnesses []string
+	for _, h := range contract.Vocabulary.Harnesses {
+		harnesses = append(harnesses, h.ID)
+	}
+	in.refused, err = harnessesRefused(q, ids, harnesses)
 	return in, err
 }
 
@@ -312,13 +326,10 @@ func readinessRoles(q *Request, settings rawObject) map[string][]string {
 }
 
 // readinessAccount: whether an account that may serve the project is signed in for harness on host.
-func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string, roles []string) (readinessItem, error) {
+func readinessAccount(in *readinessInputs, pid, host, harness string, roles []string) readinessItem {
 	i := readinessNew(contract.ProjectReadinessItemKindAccount,
 		fmt.Sprintf("%s account for %s", readinessHarnessLabel(harness), strings.Join(roles, ", ")), host)
-	allowed, err := harnessAllowed(q, host, harness)
-	if err != nil {
-		return i, err
-	}
+	allowed := !in.refused[db.AccountHostHarnessRefusedRow{HostID: host, Harness: harness}]
 	var found []accountBinding
 	for _, a := range in.accounts {
 		if !allowed || a.Harness != harness || a.Intake == "paused" || deref(a.ProjectID) != "" && *a.ProjectID != pid ||
@@ -333,7 +344,7 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 	for _, b := range found {
 		if at, ok := jsonAs[int64](b.ObservedAt); ok && at > 0 && deref(b.Readiness) == "ready" && deref(b.Binding) != "" {
 			readinessProve(&i, "account sign-in check", at)
-			return i, nil
+			return i
 		}
 	}
 	for _, b := range found {
@@ -341,7 +352,7 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 		switch {
 		case bindingSignInExpired(b, in.now):
 			readinessFail(&i, itemExpired, "account sign-in check", at, "Subscription holder", "Start a new sign-in")
-			return i, nil
+			return i
 		case at > 0 && deref(b.Readiness) != "ready":
 			readinessFail(&i, itemRefused, "account sign-in check", at, "Subscription holder", "Sign in to the account on the host")
 		}
@@ -349,12 +360,12 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 	if len(found) == 0 {
 		readinessMissing(&i, "Fleet owner", "Add a "+readinessHarnessLabel(harness)+" account on this host")
 	}
-	return i, nil
+	return i
 }
 
 // readinessHostItems: what one host must have for the project.
-func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSettings, prep preparationSettings,
-	host string, jobs *readinessJobs, roles map[string][]string, site siteAccessProject, report *readinessReport) ([]readinessItem, error) {
+func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep preparationSettings,
+	host string, jobs *readinessJobs, roles map[string][]string, site siteAccessProject, report *readinessReport) []readinessItem {
 	var data contract.Readiness
 	var at int64
 	if jobs != nil && jobs.done != nil {
@@ -495,10 +506,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 		items = append(items, i)
 	}
 	for _, harness := range slices.Sorted(maps.Keys(roles)) {
-		account, err := readinessAccount(q, in, pid, host, harness, roles[harness])
-		if err != nil {
-			return nil, err
-		}
+		account := readinessAccount(in, pid, host, harness, roles[harness])
 		if account.State != itemProven && slices.ContainsFunc(in.observed[host], func(e contract.HostReadinessEntry) bool {
 			return harness == "claude" && e.Check == readinessCheckClaudeLogin && e.State == contract.ReadinessProbeStateFailed
 		}) {
@@ -520,7 +528,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 		}
 		report.causes[readinessItemKey(*i)] = cause
 	}
-	return items, nil
+	return items
 }
 
 // safeStep drops a step that would repeat a reason that is not a registered code.
@@ -912,10 +920,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if !h.executes() || !hostHolderAllowsProject(q, h.holder(), pid) || !bound && jobs[h.ID] == nil {
 			continue
 		}
-		got, err := readinessHostItems(q, in, pid, cfg, prep, h.ID, jobs[h.ID], roles, site, &report)
-		if err != nil {
-			return report, err
-		}
+		got := readinessHostItems(in, pid, cfg, prep, h.ID, jobs[h.ID], roles, site, &report)
 		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID})
 		got = append(got, readinessSites(q, in, pid, site, h.ID, &report)...)
 		for n := range got {
@@ -1062,7 +1067,7 @@ func readinessSummary(pid string, setup contract.ProjectSetup) contract.ProjectR
 
 // visibleReadiness: the answer of every project the caller may see.
 func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
-	return memoReads(q, func(q *Request) ([]contract.ProjectReadinessSummary, error) {
+	return memoStill(q, memoStatements, func(q *Request) ([]contract.ProjectReadinessSummary, error) {
 		out := []contract.ProjectReadinessSummary{}
 		heads, err := headTexts(q, "project")
 		if err != nil {
