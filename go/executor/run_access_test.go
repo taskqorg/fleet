@@ -424,8 +424,16 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
 	scripts := os.Environ()
+	other, started := filepath.Join(t.TempDir(), "bwrap"), filepath.Join(work, "other-bwrap-started")
 	if runtime.GOOS == "linux" {
-		t.Setenv("PATH", t.TempDir()) // the guard starts in a worker: only the pinned host tools, no system folder
+		// Every guard uses one fixed path for the sandbox program: another bwrap, first in PATH, is never started.
+		noErr(t, os.WriteFile(other, []byte("#!/bin/sh\n: > '"+started+"'\necho 'bwrap: no user namespace' >&2\nexit 1\n"), 0o700))
+		t.Setenv("PATH", filepath.Dir(other)+":"+os.Getenv("PATH"))
+		scripts = os.Environ()
+		if _, sandbox, err := probeCodeHost(); err != nil || sandbox == other {
+			t.Errorf("Code Mode's sandbox program is %q: %v", sandbox, err)
+		}
+		t.Setenv("PATH", filepath.Dir(other)) // the guard starts in a worker: only the pinned host tools, no system folder
 		command = func(script string) *exec.Cmd {
 			cmd := exec.Command("/bin/sh", "-c", script)
 			cmd.Env = scripts
@@ -451,9 +459,24 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		codeModePrefixInWorker(t, home, env, scripts)
 	}
-	if runtime.GOOS == "linux" { // a bwrap that does not start refuses the launch and says why
-		noErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "bwrap"), []byte("#!/bin/sh\necho 'bwrap: no user namespace' >&2\nexit 1\n"), 0o700))
-		if err := guardHarnessCommand(exec.Command("/bin/true")); err == nil || !strings.Contains(err.Error(), "guarded: bwrap: no user namespace") {
+	if runtime.GOOS == "linux" {
+		sh, err := shellArgv(&codeShell{}, "", work, "", "echo ok", nil) // Claude's sh in Code Mode
+		noErr(t, err)
+		if out, err := exec.Command(sh[0], sh[1:]...).CombinedOutput(); err != nil {
+			t.Errorf("Code Mode's sh did not run: %v %s", err, out)
+		}
+		places := bwrapPlaces
+		defer func() { bwrapPlaces = places }()
+		for _, only := range []string{other, filepath.Join(work, "absent")} { // one this user can write, and none
+			bwrapPlaces = []string{only}
+			if err := guardHarnessCommand(exec.Command("/bin/true")); err == nil || bwrapReady() {
+				t.Errorf("a guard started with %s: %v", only, err)
+			}
+		}
+		if _, err := os.Stat(started); err == nil {
+			t.Error("a guard started the bwrap found through PATH")
+		}
+		if err := bwrapStarts(other); err == nil || !strings.Contains(err.Error(), "bwrap: no user namespace") {
 			t.Errorf("the refusal does not say why bwrap failed: %v", err)
 		}
 	}
@@ -477,9 +500,11 @@ func codeModePrefixInWorker(t *testing.T, home, env string, claudeEnv []string) 
 	if b, err := os.ReadFile(wrapper); err != nil || strings.Contains(string(b), " mcp code ") {
 		t.Errorf("a launch leaves the Linux guard: %v %s", err, b)
 	}
+	bwrap, err := bwrapPath()
+	noErr(t, err)
 	for script, starts := range map[string]bool{
 		"echo ok": true,
-		"bwrap --unshare-net --dev-bind / / /bin/true":          true, // Code Mode's own sandbox starts inside the guard
+		bwrap + " --unshare-net --dev-bind / / /bin/true":       true, // Code Mode's own sandbox starts inside the guard
 		"echo evil >> '" + env + "'":                            false,
 		"chmod 600 '" + spec + "'; echo evil >> '" + spec + "'": false,
 		"mv '" + runs + "' '" + runs + ".old'":                  false,

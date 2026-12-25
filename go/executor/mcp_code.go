@@ -1175,7 +1175,12 @@ func probeCodeHost() (node, sandbox string, err error) {
 	if tool == "" {
 		return "", "", errors.New("code-mode-unready: no network sandbox on " + runtime.GOOS)
 	}
-	if sandbox, err = exec.LookPath(tool); err != nil {
+	if runtime.GOOS == "linux" {
+		sandbox, err = bwrapPath()
+	} else {
+		sandbox, err = exec.LookPath(tool)
+	}
+	if err != nil {
 		return "", "", errors.New("code-mode-unready: " + tool + " is not installed")
 	}
 	// The sandbox must start here: a host without network namespaces (Linux user-namespace limits) fails the launch.
