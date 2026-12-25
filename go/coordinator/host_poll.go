@@ -92,7 +92,7 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 	}
 }
 
-// hostOverloadReason reports measured CPU, memory or disk pressure. Placement
+// hostOverloadReason reports measured memory or disk pressure; CPU load only ranks a host (busy). Placement
 // separately checks reservations and observation gaps. Swap alone does not refuse placement: macOS keeps swap long after pressure passes, so a host with
 // free memory would stay refused; swap above ruleSwapUsedShare is named in the reason; host-saturation judges it with swapOccupancyPressure
 // (docs/designs/fleet-host-cleanup.md#6-host-saturation). The reason names the top three memory consumers.
@@ -110,8 +110,6 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 	}
 	switch {
 	case why != "":
-	case load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > float64(*load.Cpus):
-		why = fmt.Sprintf("load %.2f on %d cores", *load.Load1, *load.Cpus)
 	default:
 		if assigned+candidate > 0 && load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0 {
 			why = hostMemoryReservation(load, assigned, candidate)

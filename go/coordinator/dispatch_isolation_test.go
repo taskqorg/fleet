@@ -310,7 +310,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			caps = append(caps, contract.ToolCapability(tool))
 		}
 		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
-			Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)}, Readiness: readiness, Capabilities: caps}, headers); code != 200 {
+			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps}, headers); code != 200 {
 			t.Fatalf("poll: %d %v", code, reply)
 		}
 	}
