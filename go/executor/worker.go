@@ -1834,7 +1834,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		return false, err
 	}
 	dir := e.commandDir(sid, workspaceKey(l.command))
-	closed.McpListed = mcpListedAtClose(dir, execution)
+	closed.McpListed = mcpListedAtClose(dir, execution, ex.Status == "completed")
 	output := []string{"output"}
 	if st, err := os.Lstat(filepath.Join(dir, "worktree", "output")); err == nil && st.IsDir() {
 		output = []string{"worktree", "output"}
@@ -1873,7 +1873,7 @@ func (e *executor) workerDiagnostics(dir, execution string, c contract.Command, 
 	}
 }
 
-func mcpListedAtClose(dir, execution string) map[string]bool {
+func mcpListedAtClose(dir, execution string, completed bool) map[string]bool {
 	folder := execution + ".mcp"
 	entries, err := os.ReadDir(filepath.Join(dir, folder))
 	if err != nil {
@@ -1892,7 +1892,7 @@ func mcpListedAtClose(dir, execution string) map[string]bool {
 		if status := readMCPListing(dir, folder, entry); status == nil {
 			unknown[server] = true
 			delete(listed, server)
-		} else if *status || !unknown[server] {
+		} else if *status || completed && !unknown[server] {
 			listed[server] = *status
 		}
 	}
