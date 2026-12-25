@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -100,7 +101,11 @@ func spansSurviveAnOutage(t *testing.T) {
 	var got []contract.SpanBatchRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b contract.SpanBatchRequest
-		json.NewDecoder(r.Body).Decode(&b)
+		in := io.Reader(r.Body)
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			in, _ = gzip.NewReader(r.Body)
+		}
+		json.NewDecoder(in).Decode(&b)
 		got = append(got, b)
 		if b.BatchId == stuck {
 			w.WriteHeader(500)

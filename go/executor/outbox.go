@@ -380,12 +380,19 @@ func postJSONCtx(ctx context.Context, c *http.Client, url, token string, v any) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBufferString(enc(v)))
+	return postBody(ctx, c, url, token, "", bytes.NewBufferString(enc(v)))
+}
+
+func postBody(ctx context.Context, c *http.Client, url, token, encoding string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", url, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
 	if parent := obs.Traceparent(ctx); parent != "" {
 		req.Header.Set("traceparent", parent)
 	}
@@ -396,6 +403,10 @@ func postJSONCtx(ctx context.Context, c *http.Client, url, token string, v any) 
 // request this executor cancelled says nothing about the name.
 func postHost(ctx context.Context, c *http.Client, url, token string, v any) answer {
 	r, err := postJSONCtx(ctx, c, url, token, v)
+	return hostAnswer(ctx, r, err)
+}
+
+func hostAnswer(ctx context.Context, r *http.Response, err error) answer {
 	if err != nil && (ctx == nil || ctx.Err() == nil) {
 		coordinatorName.failed(err)
 	}
@@ -414,7 +425,7 @@ func hostDelivery(ctx context.Context, c *http.Client, url, token, reqRoute stri
 	if reqRoute == spansRoute {
 		ctx = obs.Unrecorded(ctx) // sending spans records none, or it would never end
 		started := time.Now()
-		a := postHost(ctx, c, url+reqRoute, token, v)
+		a := postSpans(ctx, c, url+reqRoute, token, v)
 		recordSpanUpload(time.Since(started), a.kind == answerOK)
 		return a
 	}

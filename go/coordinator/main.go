@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -679,6 +680,13 @@ func (a *App) readBody(q *Request) error {
 		var done func()
 		body, done = timeSpanBody(q, body)
 		defer done() // a refused or stalled upload says its time too
+		if q.r.Header.Get("Content-Encoding") == "gzip" {
+			zr, err := gzip.NewReader(body)
+			if err != nil {
+				return fail(504, "Body not received") // the header stalled or is cut: the host sends the batch again
+			}
+			body = http.MaxBytesReader(nil, zr, 1<<20) // the same cap on what it unpacks to
+		}
 	}
 	dec := json.NewDecoder(body)
 	var raw json.RawMessage
