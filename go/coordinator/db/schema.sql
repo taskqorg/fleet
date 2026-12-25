@@ -1479,7 +1479,8 @@ CREATE TABLE required_reservation_intent (
   "state" text NOT NULL,
   "initiating" boolean NOT NULL,
   "created_at" timestamp with time zone NOT NULL,
-  "initiation_started_at" timestamp with time zone
+  "initiation_started_at" timestamp with time zone,
+  "initiation_store_id" text
 );
 CREATE TABLE resource_build (
   "project_id" text NOT NULL,

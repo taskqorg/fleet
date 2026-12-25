@@ -1972,6 +1972,7 @@ type RequiredReservationIntent struct {
 	Initiating          bool
 	CreatedAt           time.Time
 	InitiationStartedAt *time.Time
+	InitiationStoreID   *string
 }
 
 type ResourceBuild struct {

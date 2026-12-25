@@ -722,7 +722,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 	}
 	if intentProtected {
 		request, ctx = keepAfterLeave(request)
-		if err := claimReservationInitiation(ctx, a, id, false, c); err != nil {
+		if err := claimReservationInitiation(ctx, a, id, target.ID, false, c); err != nil {
 			return nil, err
 		}
 	}
@@ -824,19 +824,18 @@ func keepAfterLeave(q *Request) (*Request, context.Context) {
 	return &kept, kept.ctx()
 }
 
-// settleInitiation gives back a claim that outlived its request, on the store's proof: every upload session an attempt of
-// this artifact created, on any store the project lists, is aborted and no longer listed. The session of the artifact's
-// working copy is left alone. A store that does not answer proves nothing, and the claim stays.
-func settleInitiation(ctx context.Context, a *App, id, executionID string) error {
+// clearAttempt proves that an earlier attempt on the store left no upload session: it aborts those of this artifact and
+// lists none after. A store that does not answer proves nothing.
+func clearAttempt(ctx context.Context, a *App, id, executionID, storeID string) error {
 	e, err := execGet(ctx, a, executionID)
 	if err != nil {
 		return err
 	}
-	working, err := copyOf(ctx, a, id, "")
+	s, err := storeGet(ctx, a, storeID)
 	if err != nil {
 		return err
 	}
-	stores, err := storeListAll(ctx, a)
+	client, err := tunnel(s)
 	if err != nil {
 		return err
 	}
@@ -844,48 +843,19 @@ func settleInitiation(ctx context.Context, a *App, id, executionID string) error
 	if e.Experiment != nil {
 		scope = "lab"
 	}
-	prefix := projectKey(e.ProjectID) + "/" + scope + "/.pending/" + id + "."
-	locations := artifactLocations(a, e.ProjectID)
-	asked := 0
-	for i := range stores {
-		if !contains(locations, stores[i].HostID) {
-			continue
-		}
-		client, err := tunnel(&stores[i])
-		if err != nil {
+	prefix := projectKey(e.ProjectID) + "/" + scope + "/.pending/" + id + "." + storeID + "."
+	for range 4 {
+		sessions, err := client.listUploads(ctx, s.Bucket, prefix)
+		if err != nil || len(sessions) == 0 {
 			return err
 		}
-		asked++
-		for pass := 0; ; pass++ {
-			sessions, err := client.listUploads(ctx, stores[i].Bucket, prefix)
-			if err != nil {
+		for _, u := range sessions {
+			if err := client.AbortMultipartUpload(s.Bucket, u.Key, u.UploadID); err != nil && !isMissingUpload(err) {
 				return err
-			}
-			left := 0
-			for _, u := range sessions {
-				if working != nil && u.Key == deref(working.StagingKey) {
-					continue
-				}
-				left++
-				if err := client.AbortMultipartUpload(stores[i].Bucket, u.Key, u.UploadID); err != nil && !isMissingUpload(err) {
-					return err
-				}
-			}
-			if left == 0 {
-				break
-			}
-			if pass == 3 {
-				return errors.New("upload sessions are still listed after their abort")
 			}
 		}
 	}
-	if asked == 0 {
-		return errors.New("no store of the project could be asked")
-	}
-	return a.store.Write(ctx, nil, nil, func(q *Request) error {
-		_, err := q.db().RequiredReservationIntentRelease(q.ctx(), id)
-		return err
-	})
+	return errors.New("upload sessions are still listed after their abort")
 }
 
 // noteReserveFailure: a 500 of the reserve route names its step on the span, and its error in the log with the artifact,
@@ -919,6 +889,9 @@ func reserveNoStore(ctx context.Context) error {
 
 func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, failed error) {
 	a, ctx := q.app, q.ctx()
+	// Every 500 of the route is noted, the ones before the execution is read included.
+	id, step := deref(b.ArtifactId), "prepare"
+	defer func() { noteReserveFailure(ctx, step, id, b.ExecutionId, failed) }()
 	role := deref(b.Role)
 	diagnostic := role == contract.BlockedDiagnosticRole
 	if diagnostic {
@@ -936,12 +909,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, fai
 	if span := obs.From(ctx); span != nil && span.Kind == obs.KindServer {
 		span.ExecutionID, span.ProjectID = &owned.ID, owned.ProjectID
 	}
-	id := deref(b.ArtifactId)
 	if !artifactIDPattern.MatchString(id) {
 		id = newID()
 	}
-	step := "prepare"
-	defer func() { noteReserveFailure(ctx, step, id, b.ExecutionId, failed) }()
 	d := connDB(ctx, a)
 	if old, err := d.ArtReservation(ctx, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -1129,7 +1099,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, fai
 		intent := requiredReservationIntent{ArtifactID: id, ExecutionID: e.ID, ProjectID: *e.ProjectID,
 			Name: file, Hash: hash, Size: size, MediaType: media, Scope: scope, Role: role, Required: required,
 			DerivedFrom: deref(b.DerivedFrom), PreviousArtifactID: deref(b.PreviousArtifactId)}
-		if err := admitArtifactReservation(ctx, a, intent, preflightErr); err != nil {
+		if err := admitArtifactReservation(ctx, a, intent, target.ID, preflightErr); err != nil {
 			return nil, err
 		}
 	} else if preflightErr != nil {
