@@ -159,15 +159,28 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 	// Probes: as root for the grant's level, then a login as the OS user over the agents' path.
 	switch g.Kind {
 	case "mysql":
-		if err := run(password+"\n", "probe-mysql", p.DBUser, deref(g.Scope.Database), g.Scope.Tables[0], g.Level); err != nil {
-			return failed(err)
+		for _, table := range g.Scope.Tables {
+			if err := run(password+"\n", "probe-mysql", p.DBUser, deref(g.Scope.Database), table, g.Level); err != nil {
+				return failed(err)
+			}
 		}
 	case "postgres":
-		if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
-			return failed(err)
+		// The recipe reads one table per run; a list is asked table by table, a deny list ("*") as a whole.
+		lists := g.Scope.Tables
+		if tables := accessPGTables(g.Scope); strings.HasPrefix(tables, "*") {
+			lists = []string{tables}
+		}
+		for _, tables := range lists {
+			if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), tables, g.Level); err != nil {
+				return failed(err)
+			}
 		}
 	case "files":
 		for _, item := range accessPathItems(g.Level, g.Scope) {
+			// A probe only reads: the recipe's write test (ro) creates and deletes a file, which provisioning alone does.
+			if p.Op == "probe" {
+				item = "rw" + strings.TrimPrefix(strings.TrimPrefix(item, "ro"), "rw")
+			}
 			if err := run("", "probe-files", p.OSUser, item); err != nil {
 				return failed(err)
 			}

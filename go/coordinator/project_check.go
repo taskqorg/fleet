@@ -39,6 +39,15 @@ func dailyTestDue(subject string, last, now int64) bool {
 	return last < now-(now-offset)%projectReadinessDailyMs
 }
 
+// markProjectCheck: the project's tests older than sharedTestAge are due.
+func markProjectCheck(q *Request, pid string, now int64) error {
+	_, err := unscoped(q, func() (struct{}, error) {
+		return struct{}{}, q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: projectCheckAskedKey + pid,
+			Value: jsonBytes(now - sharedTestAge.Milliseconds()), UpdatedBy: "system:readiness"})
+	})
+	return err
+}
+
 func askedProjectCheck(q *Request, pid string) (int64, error) {
 	raw, err := unscoped(q, func() (json.RawMessage, error) {
 		v, err := q.db().SystemSettingGet(q.ctx(), projectCheckAskedKey+pid)
@@ -111,8 +120,7 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 	_, err = unscoped(q, func() (struct{}, error) {
 		var none struct{}
 		for _, pid := range pids {
-			if err := q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: projectCheckAskedKey + pid,
-				Value: jsonBytes(now - sharedTestAge.Milliseconds()), UpdatedBy: "system:readiness"}); err != nil {
+			if err := markProjectCheck(q, pid, now); err != nil {
 				return none, err
 			}
 			pending, err := testProjectAccess(q, in, pid, projectSettingsOf(q, pid), true)
@@ -124,7 +132,7 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 		// All projects at once would put more checks on a host than it finishes in their deadlines.
 		var due readinessQueue
 		if len(pids) > 1 {
-			if due, err = queueDueReadiness(q, now, callerSession); err != nil {
+			if due, err = queueDueReadiness(q, now, callerSession, pids); err != nil {
 				return none, err
 			}
 		}
@@ -147,10 +155,11 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 				h := contract.ProjectReadinessHost{HostId: hid}
 				online := slices.ContainsFunc(in.online, func(o projectSetupHost) bool { return o.id == hid })
 				row, checked := latest[hid]
+				since := now
 				switch {
 				case checked && !readinessCheckStale(readinessCommandProject(row), project) &&
 					(row.CreatedAtMs > now-sharedTestAge.Milliseconds() || readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs):
-					h.ExecutionId = row.ExecutionID
+					h.ExecutionId, since = row.ExecutionID, row.CreatedAtMs
 					checking = checking || online && readinessActive(row)
 				case online && slices.ContainsFunc(due.busy, func(b string) bool { return b == hid }):
 					h.Problem = ptr("the host runs another check; this one starts after it")
@@ -163,6 +172,11 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 					h.ExecutionId = &id
 					checking = checking || online
 				}
+				// A host's site probes run beside its check and report later.
+				checking = checking || online && slices.ContainsFunc(readinessSites(q, in, pid, agentView[siteAccessProject](withResolvedRoles(q, project)), hid,
+					&readinessReport{causes: map[string]string{}}), func(i readinessItem) bool {
+					return i.State == itemNotTested && i.TestedAt == nil || i.TestedAt != nil && *i.TestedAt < since
+				})
 				hosts = append(hosts, h)
 			}
 			out[pid] = hosts
@@ -192,11 +206,15 @@ func readinessGrantItem(in *readinessInputs, g accessGrant) bool {
 // testProjectAccess starts the tests the coordinator makes itself: the probe of each access grant, which changes no
 // right, and the check of each outside service. asked: on request, else the daily pass. pending: one is running.
 func testProjectAccess(q *Request, in *readinessInputs, pid string, raw rawObject, asked bool) (pending bool, err error) {
+	askedAt, err := askedProjectCheck(q, pid)
+	if err != nil {
+		return false, err
+	}
 	due := func(subject string, last int64) bool {
 		if asked {
 			return in.now-last >= sharedTestAge.Milliseconds()
 		}
-		return dailyTestDue(subject, last, in.now)
+		return last < askedAt || dailyTestDue(subject, last, in.now)
 	}
 	for _, g := range in.grants[pid] {
 		if !readinessGrantItem(in, g) {
@@ -249,7 +267,14 @@ var serviceTests = struct {
 	waiting map[string]string // connection -> project of its token
 	running map[string]bool
 	started map[string]int64
-}{waiting: map[string]string{}, running: map[string]bool{}, started: map[string]int64{}}
+	failed  map[string]int64 // when the last check could not call the service at all
+}{waiting: map[string]string{}, running: map[string]bool{}, started: map[string]int64{}, failed: map[string]int64{}}
+
+func serviceTestFailed(name string) int64 {
+	serviceTests.Lock()
+	defer serviceTests.Unlock()
+	return serviceTests.failed[name]
+}
 
 func queueServiceTest(q *Request, c apiConnection, project string, due func(string, int64) bool, lastCall int64) bool {
 	serviceTests.Lock()
@@ -290,6 +315,10 @@ var runServiceTests = coalesced("project.service-tests", func(ctx context.Contex
 		}
 		serviceTests.Lock()
 		delete(serviceTests.running, name)
+		delete(serviceTests.failed, name)
+		if err != nil {
+			serviceTests.failed[name] = nowMs()
+		}
 		serviceTests.Unlock()
 	}
 	return errors.Join(failed...)

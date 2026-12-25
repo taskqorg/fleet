@@ -155,7 +155,7 @@ func safeReason(reason string) string {
 func noAnswerText(text string) bool {
 	text = strings.ToLower(text)
 	return slices.ContainsFunc([]string{"timeout", "timed out", "deadline exceeded", "unreachable", "connection refused",
-		"connection reset", "no route", "no such host", "could not resolve", "could not connect", "can't connect", "no answer:"},
+		"connection reset", ": eof", "unexpected eof", "broken pipe", "closed the connection", "no route", "no such host", "could not resolve", "could not connect", "can't connect", "no answer:"},
 		func(sign string) bool { return strings.Contains(text, sign) })
 }
 
@@ -369,22 +369,18 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			slug, app = ref.Slug, projectpublisher.Required(ref)
 		}
 		code := readinessNew(contract.ProjectReadinessItemKindCode, "Repository read "+slug, host)
-		read := "git ls-remote"
-		if slices.ContainsFunc(data.Checks, func(c contract.ReadinessCheck) bool {
-			return c.Check == "remote" && c.Target == repo.ID && deref(c.Reason) == contract.CheckFetched
-		}) {
-			read = "git fetch"
-		}
 		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
 			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
-		}), read, at, "Host administrator", func(c contract.ReadinessCheck) string {
+		}), "git fetch", at, "Host administrator", func(c contract.ReadinessCheck) string {
 			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
 			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
 			owed(step, actionable)
 			return step
 		})
-		// instruction-sources alone is no proof that the repository was read
-		if code.State == itemProven && len(checks(func(c contract.ReadinessCheck) bool { return c.Check == "remote" && c.Target == repo.ID })) == 0 {
+		// only a fetch proves the repository is read; instruction-sources alone does not
+		if code.State == itemProven && len(checks(func(c contract.ReadinessCheck) bool {
+			return c.Check == "remote" && c.Target == repo.ID && deref(c.Reason) == contract.CheckFetched
+		})) == 0 {
 			code = readinessNew(code.Kind, code.Label, host)
 		}
 		items = append(items, code)
@@ -494,20 +490,22 @@ func mergeTarget(r projectRepo) string {
 	return contract.ForgeMergeTarget(r.Remote, firstString(r.DefaultBranch, "main"))
 }
 
-// readinessPublishing: publishing to one repository is proven only by a host's merge check of that repository: allowed,
+// readinessPublishing: publishing to one repository is proven only by a dry-run push and a host's merge check of that repository: allowed,
 // or with branch rules it could not read but the repository visible to the publishing API (noted, refuses nothing). The
 // forge login and the granted-repository list can refuse it, never prove it.
 func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
 	var proof *contract.ReadinessCheck
-	test := "forge access check"
+	// The GitHub App's write right is read by its merge check (contents: write of the token); the publisher has no dry
+	// run. Every other repository also needs the dry-run push.
+	test, written := "forge access check", projectpublisher.Required(ref)
 	for _, c := range all {
 		switch {
 		case c.Check == "push" && c.Target == target:
 			if c.Status != contract.CheckStatusOk {
 				got = append(got, c)
 			} else {
-				test = "push dry run and write right"
+				test, written = "push dry run and write right", true
 			}
 		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
 			if c.Status != contract.CheckStatusOk {
@@ -529,7 +527,7 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 			}
 		}
 	}
-	if proof != nil {
+	if proof != nil && written {
 		got = append(got, *proof)
 	}
 	readinessCheckItem(i, got, test, at, "Fleet owner", func(c contract.ReadinessCheck) string {
@@ -869,6 +867,9 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			i.Actor, i.Next = "Fleet owner", "Add the check tool "+probe+" under the connection's Tools"
 		}
 		readinessCall(&i, in.calls[c.Name], "connection call")
+		if at := serviceTestFailed(c.Name); at > in.calls[c.Name].HealthStartedAt {
+			readinessFail(&i, itemNoAnswer, "connection check", at, "Fleet owner", "Fleet could not call the service: check the connection")
+		}
 		global(i, "connection:"+c.Name)
 	}
 	if best >= 0 {
@@ -901,11 +902,26 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		from = ptr(s.Since)
 	}
 	report.setup = contract.ProjectSetup{State: state, Since: from, Items: items, Hosts: hosts}
+	if state == contract.ProjectSetupStateReady && len(hosts) > 1 && len(slices.DeleteFunc(slices.Clone(hosts),
+		func(h contract.ProjectSetupHost) bool { return h.State != contract.ProjectSetupStateReady })) == 1 {
+		report.setup.ReadyOnlyOn = ptr(hosts[best].HostId)
+	}
 	return report, nil
 }
 
-func readinessSummary(pid string, setup contract.ProjectSetup) contract.ProjectReadinessSummary {
-	out := contract.ProjectReadinessSummary{ProjectId: pid, State: setup.State, Since: setup.Since, Missing: []readinessItem{}}
+// readinessSummary: what a project lacks; withItems (a check) also every item tested, on every host.
+func readinessSummary(pid string, setup contract.ProjectSetup, withItems bool) contract.ProjectReadinessSummary {
+	out := contract.ProjectReadinessSummary{ProjectId: pid, State: setup.State, Since: setup.Since, ReadyOnlyOn: setup.ReadyOnlyOn,
+		Missing: []readinessItem{}}
+	if withItems {
+		items := slices.Clone(setup.Items)
+		for _, h := range setup.Hosts {
+			if !h.Judged {
+				items = append(items, h.Items...)
+			}
+		}
+		out.Items = items
+	}
 	for _, i := range setup.Items {
 		if i.State != itemProven || !i.SetUp {
 			out.Missing = append(out.Missing, i)
@@ -915,8 +931,8 @@ func readinessSummary(pid string, setup contract.ProjectSetup) contract.ProjectR
 }
 
 // visibleReadiness: the answer of every project the caller may see.
-func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
-	return memoReads(q, func(q *Request) ([]contract.ProjectReadinessSummary, error) {
+func visibleReadiness(q *Request, withItems bool) ([]contract.ProjectReadinessSummary, error) {
+	read := func(q *Request) ([]contract.ProjectReadinessSummary, error) {
 		out := []contract.ProjectReadinessSummary{}
 		heads, err := headTexts(q, "project")
 		if err != nil {
@@ -934,10 +950,14 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, readinessSummary(head.id, r.setup))
+			out = append(out, readinessSummary(head.id, r.setup, withItems))
 		}
 		return out, nil
-	})
+	}
+	if withItems {
+		return read(q) // read after the check queued its tests
+	}
+	return memoReads(q, read)
 }
 
 // projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one
@@ -973,48 +993,27 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
 			return nil, err
 		}
-		judged := ""
-		for _, h := range r.setup.Hosts {
-			if h.Judged {
-				judged = h.HostId
+		// The project is judged on one host, so another host's gap is not the project's Problem; an item not tested yet
+		// is Fleet's own work and is tested, not reported.
+		for _, i := range r.setup.Items {
+			// An expired sign-in already has the account's own Problem on its host.
+			if i.Kind == contract.ProjectReadinessItemKindAccount && i.State == itemExpired {
+				continue
 			}
-		}
-		add := func(i readinessItem, elsewhere bool) {
 			key := head.id + "|" + readinessItemKey(i)
 			line := i.Label + ": " + readinessText(i)
 			if i.HostId != nil {
 				line += " on " + *i.HostId
 			}
-			if elsewhere && judged != "" {
-				line += " (the project is judged on its other hosts)"
-			}
 			if i.Next != "" {
 				line += ". " + i.Actor + ": " + i.Next
 			}
 			if i.Kind == contract.ProjectReadinessItemKindSite && siteProblemNames(r.access, i) ||
-				!readinessBad(i) && (i.State == itemProven || !listed[key]) {
-				return
+				!readinessBad(i) && (i.State == itemProven || i.State == itemNotTested || !listed[key]) {
+				continue
 			}
 			cause := r.causes[readinessItemKey(i)]
 			byCause[cause] = append(byCause[cause], hostGap{Key: key, Kind: string(i.Kind), Project: head.id, Line: line})
-		}
-		for _, i := range r.setup.Items {
-			// An expired sign-in already has the account's own Problem on its host.
-			if i.Kind != contract.ProjectReadinessItemKindAccount || i.State != itemExpired {
-				add(i, false)
-			}
-		}
-		// Another bound host's failed real test is still somebody's work, though the project runs elsewhere.
-		only := balanceOnly(projectSettingsOf(q, head.id))
-		for _, h := range r.setup.Hosts {
-			if h.Judged || !placementHostAllowed(only, h.HostId) {
-				continue
-			}
-			for _, i := range h.Items {
-				if i.Kind != contract.ProjectReadinessItemKindAccount && i.SetUp {
-					add(i, true)
-				}
-			}
 		}
 	}
 

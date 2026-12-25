@@ -117,7 +117,10 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	reason := "runtime_unavailable"
 	if reply.ReasonCode != nil {
 		// The coordinator signed in and keeps the credential; this host adds that its browser starts.
-		if reason = *reply.ReasonCode; reason == "verified" && probeLocalBrowser(e.baseCtx(), configuredLocalBrowser()) != nil {
+		// The browser's start is the host's one, shared between targets and projects.
+		ctx, cancel := context.WithTimeout(e.baseCtx(), browserReadinessWait)
+		defer cancel()
+		if reason = *reply.ReasonCode; reason == "verified" && waitReadinessBrowser(ctx, e.baseCtx(), &e.browserLaunch, time.Now().Add(-sharedAnswerTTL)) != "" {
 			reason = "runtime_unavailable"
 		}
 		if e.baseCtx().Err() == nil {

@@ -1056,6 +1056,10 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	pid := deref(r.ProjectId)
 	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}}
 	check := valueOr(r.Mode) != contract.ProjectReadinessModeStatus
+	// Admitted for a viewer (viewerMay) for its status mode alone: a check queues host work and calls providers.
+	if check && isViewer(q.person) {
+		return none, fail(403, "A viewer may only read")
+	}
 	if pid == "" {
 		if check {
 			ids, err := projectIDs(q)
@@ -1072,7 +1076,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 			out.Checking = &checking
 		}
 		var err error
-		if out.Projects, err = visibleReadiness(q); r.ProjectIds != nil {
+		if out.Projects, err = visibleReadiness(q, check); r.ProjectIds != nil {
 			out.Projects = slices.DeleteFunc(out.Projects, func(p contract.ProjectReadinessSummary) bool { return !slices.Contains(r.ProjectIds, p.ProjectId) })
 		}
 		return out, err

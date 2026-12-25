@@ -139,6 +139,7 @@ const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 type dueReadiness struct {
 	project, host string
 	asked         bool // someone asked for the check and waits for it
+	changed       bool // the project's settings differ from those of the last check
 }
 
 type readinessQueue struct {
@@ -148,8 +149,9 @@ type readinessQueue struct {
 
 // dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, asked for,
 // its time of day passed, from before the host came back (the status drops it) or of other settings. One per host at a
-// time, asked ones first and then the oldest, so a host never gets all its projects at once.
-func dueProjectReadiness(q *Request, now int64) (out readinessQueue, err error) {
+// time, asked ones first and then the oldest, so a host never gets all its projects at once. only: when not nil, the
+// projects a check may queue for.
+func dueProjectReadiness(q *Request, now int64, only []string) (out readinessQueue, err error) {
 	online, err := projectSetupHosts(q, now)
 	if err != nil {
 		return out, err
@@ -197,22 +199,23 @@ func dueProjectReadiness(q *Request, now int64) (out readinessQueue, err error) 
 		}
 		for _, host := range bound {
 			row, checked := latest[host]
-			due, at, asked := true, int64(0), askedAt > 0
+			due, at, asked, changed := true, int64(0), askedAt > 0, false
 			if checked {
 				if readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs {
 					busy[host] = true
 					continue
 				}
 				asked = row.CreatedAtMs < askedAt
+				changed = readinessCheckStale(readinessCommandProject(row), settings)
 				due = asked || dailyTestDue(pid+"|"+host, row.CreatedAtMs, now) || row.ObservedAtMs < since[host] ||
-					readinessCheckStale(readinessCommandProject(row), settings)
+					changed
 				at = row.CreatedAtMs
 			}
 			if asked {
 				at -= now // before every check nobody waits for
 			}
-			if _, have := next[host]; due && (!have || at < age[host]) {
-				next[host], age[host] = dueReadiness{project: pid, host: host, asked: asked}, at
+			if _, have := next[host]; due && (only == nil || slices.Contains(only, pid)) && (!have || at < age[host]) {
+				next[host], age[host] = dueReadiness{project: pid, host: host, asked: asked, changed: changed}, at
 			}
 		}
 	}
@@ -226,12 +229,18 @@ func dueProjectReadiness(q *Request, now int64) (out readinessQueue, err error) 
 }
 
 // queueDueReadiness queues the due checks; busy then also holds the hosts it queued one on.
-func queueDueReadiness(q *Request, now int64, callerSession string) (readinessQueue, error) {
-	queue, err := dueProjectReadiness(q, now)
+func queueDueReadiness(q *Request, now int64, callerSession string, only []string) (readinessQueue, error) {
+	queue, err := dueProjectReadiness(q, now, only)
 	if err != nil {
 		return queue, err
 	}
 	for _, d := range queue.due {
+		if d.changed {
+			// Changed settings: the grant and service tests of the project are due too.
+			if err := markProjectCheck(q, d.project, now); err != nil {
+				return queue, err
+			}
+		}
 		session, marks := callerSession, []rawObject(nil)
 		if !d.asked {
 			session, marks = "", []rawObject{{"daily": jsonBytes(true)}} // nobody asked for it: it opens no owner question
@@ -249,13 +258,13 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 	var queue readinessQueue
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
-		queue, err = dueProjectReadiness(q, nowMs())
+		queue, err = dueProjectReadiness(q, nowMs(), nil)
 		return err
 	}); err != nil || len(queue.due) == 0 {
 		return err
 	}
 	return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-		_, err := queueDueReadiness(q, nowMs(), "")
+		_, err := queueDueReadiness(q, nowMs(), "", nil)
 		return err
 	})
 }

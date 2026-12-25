@@ -1776,14 +1776,21 @@ func (v *ProjectReadinessRequest) Validate() error {
 }
 
 type ProjectReadinessSummary struct {
-	Missing   []ProjectReadinessItem `json:"missing"`
-	ProjectId string                 `json:"projectId"`
-	Since     *int64                 `json:"since"`
-	State     ProjectSetupState      `json:"state"`
+	Items       []ProjectReadinessItem `json:"items,omitempty"`
+	Missing     []ProjectReadinessItem `json:"missing"`
+	ProjectId   string                 `json:"projectId"`
+	ReadyOnlyOn *string                `json:"readyOnlyOn,omitempty"`
+	Since       *int64                 `json:"since"`
+	State       ProjectSetupState      `json:"state"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectReadinessSummary) Validate() error {
+	for i := range v.Items {
+		if err := Check(&v.Items[i], "items"); err != nil {
+			return err
+		}
+	}
 	if v.Missing == nil {
 		return Missing("missing")
 	}
@@ -1882,10 +1889,11 @@ func (v ProjectRetentionState) Valid() bool {
 }
 
 type ProjectSetup struct {
-	Hosts []ProjectSetupHost     `json:"hosts"`
-	Items []ProjectReadinessItem `json:"items"`
-	Since *int64                 `json:"since"`
-	State ProjectSetupState      `json:"state"`
+	Hosts       []ProjectSetupHost     `json:"hosts"`
+	Items       []ProjectReadinessItem `json:"items"`
+	ReadyOnlyOn *string                `json:"readyOnlyOn,omitempty"`
+	Since       *int64                 `json:"since"`
+	State       ProjectSetupState      `json:"state"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

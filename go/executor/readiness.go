@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fleet/contract"
 	"fleet/projectpublisher"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -137,7 +139,21 @@ func anyIn(s string, xs ...string) bool {
 	return false
 }
 
-// gitReason classifies the stderr of a git call (verb: ls-remote, push) without passing it on.
+// credentialStamp changes when a credential is replaced, so an old answer is not shared for the new one. A folder
+// stands for the forge sign-in files inside it.
+func credentialStamp(paths ...string) string {
+	var out strings.Builder
+	for _, path := range paths {
+		for _, file := range []string{path, filepath.Join(path, "hosts.yml"), filepath.Join(resolveGlabStore(path), "config.yml")} {
+			if st, err := os.Stat(file); err == nil {
+				fmt.Fprintf(&out, "%d.", st.ModTime().UnixNano())
+			}
+		}
+	}
+	return out.String()
+}
+
+// gitReason classifies the stderr of a git call (verb: ls-remote for a read, push) without passing it on.
 func gitReason(verb string, code int, stderr string) string {
 	e := strings.ToLower(stderr)
 	kind := "unclassified"
@@ -215,49 +231,83 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	} else if project.ContextSources != nil {
 		checks = append(checks, check("instruction-sources", host, ""))
 	}
-	// A repository with a checkout here is fetched into it, as the work does; without one it can only be listed.
-	checkRemote := func(r *contract.ProjectRepo, checkout string) contract.ReadinessCheck {
+	// Every repository is fetched as the work does, into its checkout here or else into a throwaway one. With pushWanted
+	// the same repository asks for the write right with a dry-run push.
+	checkRemote := func(r *contract.ProjectRepo, checkout string, pushWanted bool) []contract.ReadinessCheck {
 		remote := str0(r.Remote)
-		args, ok := []string{"ls-remote", "--exit-code", "--", remote, "HEAD"}, ""
-		if checkout != "" {
-			args, ok = []string{"-C", checkout, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
-				"--recurse-submodules=no", "--", remote, "HEAD"}, contract.CheckFetched
-		}
+		ref, parsed := contract.ParseRepoRemote(remote, str0(r.Forge), str0(r.Host))
+		// No push check for a repository this host does not publish: no credential may be used for it.
+		pushWanted = pushWanted && parsed && !projectpublisher.Required(ref) && forgeRepoGrantedRef(ref) &&
+			project.Execution != nil && project.Execution.Forge != nil && *project.Execution.Forge
 		access, aerr := gitEnv(project, r, connectionsDir())
-		failed := ""
+		type gitAnswer struct{ read, push string }
+		var got gitAnswer
 		switch {
 		case !validRemote(remote):
-			failed = "invalid-remote"
+			got.read = "invalid-remote"
 		case aerr != nil:
-			failed = aerr.Error()
+			got.read = aerr.Error()
 		default:
-			failed = answerShared(ctx, strings.Join([]string{"read", remote, str0(r.Connection), connectionsDir(), ok}, "|"), func() string {
-				g := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"}, args...)...)
+			store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
+			key := strings.Join([]string{"git", remote, str0(r.Connection), connectionsDir(), store, strconv.FormatBool(pushWanted),
+				credentialStamp(filepath.Join(connectionsDir(), str0(r.Connection), "id_ed25519"), store)}, "|")
+			got = answerShared(ctx, key, func() (out gitAnswer) {
+				dir, temp := checkout, checkout == ""
+				args := []string{"--no-write-fetch-head"}
+				if temp {
+					tmp, err := os.MkdirTemp("", "fleet-readiness-git-")
+					if err != nil {
+						return gitAnswer{read: "git-unavailable"}
+					}
+					defer os.RemoveAll(tmp)
+					if boundedRunContext(ctx, cleanCmd("git", "init", "--quiet", "--bare", tmp), probeWait) != nil {
+						return gitAnswer{read: "git-unavailable"}
+					}
+					dir, args = tmp, []string{"--depth=1"}
+				}
+				g := cleanCmd("git", append(append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
+					"-C", dir, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", "--recurse-submodules=no"}, args...), "--", remote, "HEAD")...)
 				gitApply(g, access)
 				var stderr tailBuf
 				g.Stderr = &stderr
 				err := boundedRunContext(ctx, g, probeWait)
 				var exit *exec.ExitError
 				switch {
-				case err == nil:
-					return ""
 				case errors.As(err, &exit):
-					return gitReason("ls-remote", exit.ExitCode(), stderr.String())
+					return gitAnswer{read: gitReason("ls-remote", exit.ExitCode(), stderr.String())}
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-					return "ls-remote-deadline"
+					return gitAnswer{read: "ls-remote-deadline"}
+				case err != nil:
+					return gitAnswer{read: "git-unavailable"}
 				}
-				return "git-unavailable"
+				if pushWanted {
+					source := "" // the checkout's HEAD
+					if temp {
+						head, err := boundedOutput(cleanCmd("git", "-C", dir, "rev-parse", "FETCH_HEAD"), probeWait)
+						if err != nil {
+							return gitAnswer{push: "push-check-failed"}
+						}
+						source = strings.TrimSpace(string(head))
+					}
+					out.push = pushDryRun(ctx, *r, ref, dir, source)
+				}
+				return out
 			})
 		}
 		target := remote
 		if r.Id != nil {
 			target = *r.Id
 		}
-		result := check("remote", target, failed)
-		if failed == "" && ok != "" {
-			result.Reason = &ok
+		result := check("remote", target, got.read)
+		if got.read != "" {
+			return []contract.ReadinessCheck{result}
 		}
-		return result
+		result.Reason = new(contract.CheckFetched)
+		if !pushWanted {
+			return []contract.ReadinessCheck{result}
+		}
+		return []contract.ReadinessCheck{result,
+			check("push", contract.ForgeMergeTarget(remote, firstStr(str0(r.DefaultBranch), "main")), got.push)}
 	}
 	boundHere := false
 	checkedRepos := map[int]bool{}
@@ -288,13 +338,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			if f != "" {
 				checkout = ""
 			}
-			checks = append(checks, checkRemote(r, checkout))
-			ref, parsed := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
-			if checkout != "" && parsed && !projectpublisher.Required(ref) && project.Execution != nil && project.Execution.Forge != nil && *project.Execution.Forge {
-				key := strings.Join([]string{"push", str0(r.Remote), str0(r.Connection), os.Getenv("FLEET_FORGE_CONFIG_DIR")}, "|")
-				checks = append(checks, check("push", contract.ForgeMergeTarget(str0(r.Remote), firstStr(str0(r.DefaultBranch), "main")),
-					answerShared(ctx, key, func() string { return pushDryRun(ctx, *r, ref, checkout) })))
-			}
+			checks = append(checks, checkRemote(r, checkout, true)...)
 		}
 		if project.Scripts != nil && project.Scripts.Setup != nil {
 			first := ""
@@ -316,7 +360,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			return contract.Readiness{}
 		}
 		if !checkedRepos[i] {
-			checks = append(checks, checkRemote(&project.Repos[i], ""))
+			checks = append(checks, checkRemote(&project.Repos[i], "", boundHere)...)
 		}
 	}
 	for i := range project.Repos {
@@ -443,7 +487,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			if ctx.Err() != nil {
 				return contract.Readiness{}
 			}
-			key := strings.Join([]string{"merge", host, str0(repo.Remote), str0(repo.DefaultBranch), os.Getenv("FLEET_FORGE_CONFIG_DIR")}, "|")
+			store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
+			key := strings.Join([]string{"merge", host, str0(repo.Remote), str0(repo.DefaultBranch), store, credentialStamp(store)}, "|")
 			checks = append(checks, answerShared(ctx, key, func() []contract.ReadinessCheck { return forgeReadinessChecksContext(ctx, repo, host) })...)
 		}
 	}
@@ -461,19 +506,15 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			failed := ""
 			var err error
 			if tool == "browser" {
-				if project.AgentSiteAccess != nil {
+				// Without a callback the start is the host's shared one (requiresBrowserLaunch).
+				if project.AgentSiteAccess != nil || legacyBrowser == nil {
 					if !browserRuntime() {
 						failed = "coding-tool-unready: browser-runtime-unready"
 					}
 					checks = append(checks, check("tool:"+tool, name, failed))
 					continue
 				}
-				if legacyBrowser == nil {
-					err = errors.New("browser-runtime-unready")
-				} else {
-					_, _, err = legacyBrowser(payload, home)
-				}
-				if err != nil {
+				if _, _, err = legacyBrowser(payload, home); err != nil {
 					failed = "coding-tool-unready: " + err.Error()
 				}
 			} else if err = codingToolContext(ctx, tool, home); err != nil {

@@ -814,13 +814,14 @@ func (ctx forgeContext) runPush(c *exec.Cmd) ([]byte, error) {
 	return nil, errors.New("push-deadline")
 }
 
-// pushDryRun asks the forge for the write right the way publishing pushes, from the checkout, and changes nothing.
-func pushDryRun(parent context.Context, repo contract.ProjectRepo, ref contract.RepoRef, checkout string) string {
+// pushDryRun asks the forge for the write right the way publishing pushes, from the checkout (source: the commit,
+// else its HEAD), and changes nothing.
+func pushDryRun(parent context.Context, repo contract.ProjectRepo, ref contract.RepoRef, checkout, source string) string {
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 	ctx := forgeContext{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Remote: str0(repo.Remote),
 		Connection: str0(repo.Connection), ConnectionsDir: connectionsDir(), Store: store, GlabStore: resolveGlabStore(store),
 		CredentialHome: os.Getenv("HOME"), Home: os.TempDir(), Workdir: checkout, Branch: "fleet/readiness-check",
-		observation: parent, dryRun: true}
+		observation: parent, dryRun: true, pushSource: source}
 	if !ctx.hasCredentialStore(ref.Provider) {
 		return "forge-credential-store-missing"
 	}

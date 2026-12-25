@@ -203,7 +203,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   const check = () => {
     setErr(''); setBusy('check');
     const before = g().probe?.at ?? 0;
-    void op('access_grant_check', { grant: g().id }).then(() => {
+    void op('access_grant_check', { grant: g().id, provision: g().state === 'failed' }).then(() => {
       setAfter(before); props.onChanged();
       timer = window.setTimeout(settle, 60_000);
     }, e => { setBusy(''); setErr(String(e.message ?? e)); });

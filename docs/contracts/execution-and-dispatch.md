@@ -60,7 +60,7 @@ Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expire
 
 A project needs everything approved for its agents and not taken away:
 
-- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository, and a refused push dry run refuses it; the browser tool is proven only by a check that started the browser. A checkout is proven only by a check of the path it names, never by a finished preparation;
+- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by a push dry run and the merge check of that repository (the GitHub App's merge check alone, which reads its token's write right); the browser tool is proven only by a check that started the browser. A checkout is proven only by a check of the path it names, never by a finished preparation;
 - an AI account for each harness of its roles on that host;
 - each database, folder and server access grant that serves the runs the Fleet owner directs. An access that serves only other named people, a database write grant (outside agents only) and a paused connection are not items. An approved grant that never worked or expired is missing;
 - each declared site target, as the judged host verified it;
@@ -74,25 +74,25 @@ The project is judged on its best bound host that `placement.only.hosts` allows:
 
 #### Check the project
 
-`project_readiness` without a mode tests every item now and answers as above (`go/coordinator/project_check.go`); `projectId` names one project, without it every project the caller may see. Fleet agents and agents on the outside hub both have it, a viewer's too. While `checking` is true some test still runs: the same call a minute later answers with its result. One project's answer carries every item; the answer for all carries each project's items that are not proven.
+`project_readiness` without a mode tests every item now and answers as above (`go/coordinator/project_check.go`); `projectId` names one project, without it every project the caller may see. Fleet agents and agents on the outside hub both have it. While `checking` is true some test still runs: the same call a minute later answers with its result. It answers every item with its state, time, host, actor and next step, in the answer for all too (`projects[].items`). A project that is ready on one of several hosts only says so (`readyOnlyOn`). A viewer may only read the status.
 
 Each test is the call the work makes, and changes nothing:
 
 | Item | Test |
 |---|---|
-| Code | `git fetch` of the remote's `HEAD` into the checkout; `git ls-remote` for a repository with no checkout on the host |
-| Publishing | `git push --dry-run` from the checkout the way publishing pushes, and the merge right of the forge API. A repository that publishes through the GitHub App has no dry run: its publisher answers |
-| Database, folder | the grant's probe. It never gives a right: `access_grant_check {provision: true}` does that |
+| Code | `git fetch` of the remote's `HEAD` into the checkout, or into a throwaway repository when the host has none |
+| Publishing | `git push --dry-run` from the same repository the way publishing pushes, only for a repository the host's publishing grant names, and the merge right of the forge API. A repository that publishes through the GitHub App has no dry run: its publisher answers |
+| Database, folder | the grant's probe: each listed table is read (a `*` grant: one table and its deny list), a folder is listed and one file read. It never gives a right: `access_grant_check {provision: true}` does that |
 | Server commands | `version` and `server_state` |
 | Site | a real sign-in. Access is the item, not health: an accepted session with an error page behind it passes |
 | Browser tool | the browser is started on an empty page or the project's site, once per host |
 | Outside service | the provider's check tool, when the connection grants it. A check that spends money (Tavily, Hugging Face) runs on request only |
 
-Only a refusal counts as `refused` or takes an access off. A network error, a deadline, a busy or failing service (429, 5xx) or Fleet's own root login failing is `no_answer`: the grant stays as it is. The push dry run holds no run; it is read by this answer alone.
+Only a refusal counts as `refused` or takes an access off. A network error, a connection closed before the answer, a deadline, a busy or failing service (429, 5xx) or Fleet's own root login failing is `no_answer`: the grant stays as it is. The push dry run holds no run; it is read by this answer alone.
 
-The full check runs once a day: host checks as above, grant probes and service checks by a pass that gives each subject its own time of day. A changed setting makes the host check due, and a new grant is probed by its provisioning. The answer of one service, credential and host is shared for 5 minutes: a repeated call tests nothing again, and a host reuses a repository read, push dry run, merge check or browser start between projects.
+The full check runs once a day: host checks as above, grant probes and service checks by a pass that gives each subject its own time of day. A changed setting makes the host check and the project's grant and service tests due, a new grant is probed by its provisioning and a pasted key is checked at once. The answer of one service, credential and host is shared for 5 minutes (a replaced credential file starts a new one): a repeated call tests nothing again, and a host reuses a repository read, push dry run, merge check or browser start between projects.
 
-The minute pass writes the Problems from it: one per project (`problem:readiness:project:<id>`), and one for a cause several projects share, such as a server, that names them (`problem:readiness:common:<cause>`). A Problem lists known-missing items, including a failed real test on another bound host; a listed item stays until a real test clears it. A site gap that the site Problem names (it judges a target over all hosts) is left to it. A shared Problem shows each reader only the projects it may see. The pass also keeps since when each item's and project's state holds; a project's date is only ever that record, never derived from its items. A Recheck answer prepares again by its own rule (`preparationSettled`), not by item proof.
+The minute pass writes the Problems from it: one per project (`problem:readiness:project:<id>`), and one for a cause several projects share, such as a server, that names them (`problem:readiness:common:<cause>`). A Problem lists known-missing items of the judged host and of the project itself, so a project that is ready gets none for another host's refusal; an item not tested yet is never listed, and a listed item with no answer stays until a real test clears it. A site gap that the site Problem names (it judges a target over all hosts) is left to it. A shared Problem shows each reader only the projects it may see. The pass also keeps since when each item's and project's state holds; a project's date is only ever that record, never derived from its items. A Recheck answer prepares again by its own rule (`preparationSettled`), not by item proof.
 
 An unavailable ACP turn, an unconfirmed tool result, unreadable Git evidence, or a turn that leaves the scratch branch at its base provides no write assessment. Record the reason and retry under the existing measurement schedule. A timeout retains a matching in-memory proof and records the refresh timeout in the executor log. Other inconclusive results retire it and withhold the capability until a probe passes. An explicit probe command denial or a commit with confirmed missing or incorrect evidence still fails the probe.
 

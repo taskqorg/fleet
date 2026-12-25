@@ -1130,16 +1130,18 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 		return accessGrantView(g, via), err
 	}
 	switch g.State {
-	case "ready":
-		if isTrue(r.Provision) {
-			// The grant stays ready meanwhile, so its connection keeps serving; the outcome moves it to ready or failed.
-			err = accessQueue(q, g.ID, "", "provision")
+	case "ready", "failed":
+		// A check only probes; giving the rights again is asked for. A YouTrack grant has no probe until provisioned.
+		if isTrue(r.Provision) || g.State == "failed" && g.Kind == "youtrack" {
+			// A ready grant stays ready meanwhile, so its connection keeps serving; the outcome moves it.
+			to := ""
+			if g.State == "failed" {
+				to, g.State = "provisioning", "provisioning"
+			}
+			err = accessQueue(q, g.ID, to, "provision")
 			break
 		}
 		err = accessQueue(q, g.ID, "", "probe")
-	case "failed":
-		err = accessQueue(q, g.ID, "provisioning", "provision")
-		g.State = "provisioning"
 	case "provisioning":
 		if g.Kind != "youtrack" {
 			return accessGrantView(g, via), fail(409, "Grant "+g.ID+" is provisioning: only a ready or failed grant is checked")
