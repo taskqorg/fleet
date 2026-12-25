@@ -35,12 +35,15 @@ type accessOutcome struct {
 	Projects   []youtrackGrantProject // a YouTrack grant's named projects, resolved
 	Gone       bool                   // a cause a retry cannot fix (YouTrack): the grant fails instead of waiting
 	Given      *accessGivenTables     // a new record of the tables of a PostgreSQL grant on "*"
+	Route      []accessHop            // the way the run took; a result of another way than today's counts for nothing
 }
 
 func (p accessPlan) apply(ctx context.Context) any {
 	ctx, cancel := context.WithTimeout(ctx, accessCallBudget)
 	defer cancel()
-	return p.run(ctx)
+	out := p.run(ctx)
+	out.Route = p.Hops
+	return out
 }
 
 func (p accessPlan) run(ctx context.Context) (out accessOutcome) {

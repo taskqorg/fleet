@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,17 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		if out.Op == "" {
 			out.Op = w.Op
 		}
-		return accessWorkRecord(q, now, g, out.Op, out)
+		moved := false // while the run was on its way: it runs again
+		if out.Route != nil {
+			hops, _, err := accessHops(q, g.ServerID)
+			if err != nil {
+				return err
+			}
+			moved = !slices.Equal(hops, out.Route)
+		}
+		if !moved {
+			return accessWorkRecord(q, now, g, out.Op, out)
+		}
 	}
 	if g.Kind == "youtrack" {
 		if err := youtrackGrantGone(q, g); err != nil {
@@ -87,9 +98,12 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 
 // accessPlanOf: what accessApply needs: the way to the server and the paths the project's OS user keeps.
 func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
-	hops, _, err := accessHops(q, g.ServerID)
+	hops, s, err := accessHops(q, g.ServerID)
 	if err != nil {
 		return accessPlan{}, err
+	}
+	if g.Moved != "" && op != "revoke" && s.EnrolledAt == nil {
+		return accessPlan{}, fail(409, accessMovedWhy(s.ID))
 	}
 	others, err := q.db().AccessGrantLiveForUser(q.ctx(), db.AccessGrantLiveForUserParams{ProjectID: g.ProjectID, ServerID: new(g.ServerID), ID: g.ID})
 	if err != nil {
@@ -101,7 +115,9 @@ func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
 		if o.Kind == "files" {
 			var pl accessGrantPayload
 			lenientDecode(o.Payload, &pl)
-			p.Paths = append(p.Paths, accessPathItems(o.Level, pl.Scope)...)
+			if pl.Moved == "" { // a folder not yet given on the new server fails only its own grant
+				p.Paths = append(p.Paths, accessPathItems(o.Level, pl.Scope)...)
+			}
 		}
 	}
 	if op != "revoke" && g.Kind == "files" {

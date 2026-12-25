@@ -67,22 +67,31 @@ func accessMoveTo(q *Request, s *accessServer, to accessSpot) error {
 	if err := audit(q, "access-server:"+s.ID, "hostKey", accessKeyFingerprint(deref(s.HostKey)), accessKeyFingerprint(to.HostKey), auditExtra{Note: "moved from " + s.Address + " to " + to.Address}); err != nil {
 		return err
 	}
-	why := "Server " + s.ID + " has moved: waits for access_server_check of the new server"
+	why := accessMovedWhy(s.ID)
 	publish(q)
 	return accessServerGrants(q, s.ID, func(g accessGrant) error {
-		if g.State != "provisioning" && g.State != "ready" && g.State != "failed" {
+		note := map[string]any{"moved": s.Address}
+		switch g.State {
+		case "asked": // approved before the check, it waits for it like the others
+		case "provisioning", "ready", "failed":
+			if err := accessGrantTransition(q, g.ID, "failed"); err != nil {
+				return err
+			}
+			note["error"], note["probe"] = why, contract.AccessCheckResult{At: nowMs(), Error: &why}
+		default:
 			return nil
 		}
-		if err := accessGrantTransition(q, g.ID, "failed"); err != nil {
-			return err
-		}
-		for field, v := range map[string]any{"moved": s.Address, "error": why, "probe": contract.AccessCheckResult{At: nowMs(), Error: &why}} {
+		for field, v := range note {
 			if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: field, Value: jsonBytes(v)}); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func accessMovedWhy(server string) string {
+	return "Server " + server + " has moved: waits for access_server_check of the new server"
 }
 
 // accessRegive queues the recipe of every grant a move stopped: same scope, no new approval.

@@ -507,8 +507,8 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	}
 	var out contract.AccessServerView
 	err = q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
-		if cur, err := accessServerGet(q, r.Id); err != nil || cur == nil || cur.hop() != hops[len(hops)-1] {
-			return cmp.Or(err, fail(409, "Server "+r.Id+" moved while it was checked: check it again")) // never enroll on the old server's answer
+		if now, _, err := accessHops(q, r.Id); err != nil || !slices.Equal(now, hops) {
+			return cmp.Or(err, fail(409, "Server "+r.Id+" moved while it was checked: check it again")) // never enroll on another way's answer
 		}
 		if err := q.db().AccessServerChecked(q.ctx(), db.AccessServerCheckedParams{
 			ID: r.Id, Checked: jsonBytes(res), ObservedVersion: observedVersion, Ok: res.Ok,

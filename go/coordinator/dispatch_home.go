@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -368,11 +367,11 @@ func hostRefusalMap(cs []*candidate) map[string]string {
 // nothing, while a single refusal the reason does not already name (a summary such as a harness mismatch or the
 // checkout-origin wait) is listed. A held project's reason names no host, so its hosts follow it.
 func hostRefusalDetail(cs []*candidate, reason string) string {
-	byHost := map[string][]string{}
+	byText := map[string][]string{} // by refusal: the hosts it concerns
 	repeats := true
 	for _, c := range cs {
-		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
-			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
+		if c.Host != "" && c.Skipped != "" && !slices.Contains(byText[c.Skipped], c.Host) {
+			byText[c.Skipped] = append(byText[c.Skipped], c.Host)
 			repeats = repeats && reasonNames(reason, c.Skipped)
 		}
 	}
@@ -380,20 +379,18 @@ func hostRefusalDetail(cs []*candidate, reason string) string {
 	if repeats && !held {
 		return ""
 	}
-	byText := map[string][]string{}
-	for _, host := range slices.Sorted(maps.Keys(byHost)) {
-		slices.Sort(byHost[host])
-		text := strings.Join(byHost[host], ", ")
-		byText[text] = append(byText[text], host)
+	hosts := func(text string) string {
+		slices.Sort(byText[text])
+		return strings.Join(byText[text], ", ")
 	}
 	out := ""
 	if held && len(byText[reason]) > 0 {
-		out = " · " + strings.Join(byText[reason], ", ")
+		out = " · " + hosts(reason)
 		delete(byText, reason)
 	}
 	var reasons []string
-	for text, hosts := range byText {
-		reasons = append(reasons, strings.Join(hosts, ", ")+": "+text)
+	for text := range byText {
+		reasons = append(reasons, hosts(text)+": "+text)
 	}
 	if len(reasons) == 0 {
 		return out
