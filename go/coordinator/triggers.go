@@ -650,6 +650,9 @@ func triggerManaged(q *Request, id string) (db.Trigger, triggerTarget, error) {
 }
 
 func triggerDeleteOp(q *Request, r *contract.TriggerDeleteRequest) (contract.TriggerDeleteReply, error) {
+	if err := agentMayCall(q, "trigger_delete"); err != nil { // session_command calls this past the gate
+		return contract.TriggerDeleteReply{}, err
+	}
 	out := contract.TriggerDeleteReply{Id: r.Id}
 	t, target, err := triggerManaged(q, r.Id)
 	if err != nil {

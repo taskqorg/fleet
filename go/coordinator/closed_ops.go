@@ -26,7 +26,7 @@ var closedToAgents = func() map[string]string {
 			local_agent_disconnect people_access_sync people_set people_update person_group_change project_app_revoke
 			project_app_set project_initial_access_revoke project_person_groups_change service_grant_revoke telegram_person_set`,
 		"remove anything for good": `account_delete artifact_purge connections_delete definition_delete hosts_remove object_delete
-			project_archive publishing_close_pr system_purge`,
+			project_archive publishing_close_pr system_purge trigger_delete`,
 		"widen its own rights": `access_onboard access_server_add connections_create connections_set_access connections_set_intake
 			connections_set_limits connections_set_tools definition_add_skill definition_create definition_publish definition_save
 			definition_take_repository lab_personal_promote lab_promote transport_authorize youtrack_hooks_connect
@@ -47,9 +47,12 @@ const handUp = ". Hand it up: problem_escalate with kind coordinator and the rea
 
 func closed(what string) error { return fail(403, "Closed to every agent: it cannot "+what+handUp) }
 
+// byAgent: a run, or an outside agent on a person's hub connection, whose browser operations carry no q.agent.
+func byAgent(q *Request) bool { return q.agent != "" || q.hubFleet != nil }
+
 // agentMayCall is asked at the one gate of every operation (authorizeOp).
 func agentMayCall(q *Request, name string) error {
-	if what := closedToAgents[name]; what != "" && q.agent != "" {
+	if what := closedToAgents[name]; what != "" && byAgent(q) {
 		return closed(what)
 	}
 	return nil
@@ -60,7 +63,7 @@ func agentMayCall(q *Request, name string) error {
 var withheldAnswers = []string{"approval", "budgetAsk", "budget", "deliveryAuthority"}
 
 func agentMayAnswer(q *Request, data rawObject) error {
-	if q.agent == "" || !slices.ContainsFunc(withheldAnswers, func(k string) bool { return jsonGiven(data[k]) }) {
+	if !byAgent(q) || !slices.ContainsFunc(withheldAnswers, func(k string) bool { return jsonGiven(data[k]) }) {
 		return nil
 	}
 	return closed("give an approval, access or a higher limit; the question waits for a person")
@@ -87,10 +90,13 @@ func agentMayEditBot(q *Request, botID string) error {
 
 // agentMayStop: a run stops only itself, its conversation's runs and what they started.
 func agentMayStop(q *Request, executionID string) error {
-	if q.agent == "" {
+	if !byAgent(q) {
 		return nil
 	}
-	self := strings.TrimPrefix(q.agent, "execution:")
+	self, run := strings.CutPrefix(q.agent, "execution:")
+	if !run {
+		return closed("stop another agent's work")
+	}
 	caller, err := getExecution(q, self)
 	if err != nil {
 		return err

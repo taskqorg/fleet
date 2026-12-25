@@ -87,7 +87,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	}
 	var left []string
 	if create {
-		if left, err = botProjectStart(q, bundle); err != nil {
+		if left, err = agentProjectStart(q, bundle); err != nil {
 			return nil, err
 		}
 	}
@@ -339,7 +339,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	}
 	written := projectWriteResult{ProjectID: id, Revision: rev.Revision, ContentSha: rev.ContentSha, Configured: true}
 	if len(left) > 0 {
-		written.Note = "Not taken from a bot's run, a person sets them: " + strings.Join(left, ", ")
+		written.Note = "Not taken from an agent's run, a person sets them: " + strings.Join(left, ", ")
 	}
 	out := jsonBytes(written)
 	if err := q.db().DefWriteRequestInsert(q.ctx(), db.DefWriteRequestInsertParams{DirectingEmail: q.person.Email, Operation: op, RequestID: w.requestID,

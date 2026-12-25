@@ -384,6 +384,9 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 		next = append(next, setting{"autoUpdate", h.AutoUpdate, b.AutoUpdate})
 	}
 	if given(b.Harnesses) {
+		if byAgent(q) { // which harnesses a host admits is a right of the runs on it
+			return out, closed("widen its own rights")
+		}
 		add, ok := harnessPermissions(b.Harnesses)
 		if !ok {
 			return out, fail(400, "harnesses: {<name>: {allowed}}")

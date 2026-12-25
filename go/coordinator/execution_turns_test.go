@@ -1579,8 +1579,11 @@ func TestSQLRules(t *testing.T) {
 				})
 			}
 			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks scripts", `{"mode":"direct"}`, ""
+			if r.run != "" && r.who == agent { // no merge grant and no approvals of its own
+				keys, integration, note = "agentSiteAccess contextFiles data description id integration invented name outsideAgents risks scripts", `{"autoMerge":false}`, "Not taken from an agent's run, a person sets them: approvals, integration"
+			}
 			if r.who != agent {
-				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks, scripts"
+				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from an agent's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks, scripts"
 				if i%2 == 1 { // public is wider than the default
 					keys, note = strings.Replace(keys, "data ", "", 1), strings.Replace(note, "approvals, ", "approvals, data, ", 1)
 				}

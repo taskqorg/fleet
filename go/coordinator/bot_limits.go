@@ -291,25 +291,29 @@ func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
 	return nil
 }
 
-// botProjectStart: a project that a bot's run creates takes only botProjectSettings and what a new project needs to work.
-// Every other setting is dropped to its default and named in left, except auto-merge: its default is on, so it is
-// written off. A person sets the rest.
-func botProjectStart(q *Request, bundle rawObject) (left []string, err error) {
+// agentProjectStart: a project that an agent creates takes no merge grant and no approvals of its own; one that a bot's
+// run creates takes only botProjectSettings and what a new project needs to work. A dropped setting stays at its default
+// and is named in left, except auto-merge: its default is on, so it is written off. A person sets the rest.
+func agentProjectStart(q *Request, bundle rawObject) (left []string, err error) {
+	if !byAgent(q) {
+		return nil, nil
+	}
 	caller, err := callingBot(q)
-	if err != nil || caller.Bot == "" {
+	if err != nil {
 		return nil, err
 	}
 	settings := recOf(bundle["settings"])
 	for _, k := range slices.Sorted(maps.Keys(settings)) {
 		stricter := k == "data" && rawText(settings[k]) == "personal" // than the default, internal
-		if !stricter && !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement"}, k) {
+		kept := caller.Bot == "" && k != "integration" && k != "approvals"
+		if !kept && !stricter && !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement"}, k) {
 			delete(settings, k)
 			left = append(left, k)
 		}
 	}
 	if _, unknown, err := projectSettings(settings); err != nil {
 		return nil, err
-	} else if len(unknown) > 0 { // inside a setting
+	} else if caller.Bot != "" && len(unknown) > 0 { // inside a setting
 		return nil, fail(403, fmt.Sprintf(noProjectGrant, unknown[0]))
 	}
 	settings["integration"] = jsonBytes(rawObject{"autoMerge": jsonBytes(false)})
