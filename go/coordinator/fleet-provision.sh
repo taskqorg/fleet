@@ -477,7 +477,8 @@ r_jump_allow() {
 	want "$label" "$P_LABEL" label; want "$key" "$P_KEY" key; want "$target" "$P_TARGET" target
 	id -u fleet-jump >/dev/null 2>&1 || useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin fleet-jump
 	mkdir -p "$KEYS"; touch "$KEYS/fleet-jump"
-	local f="$KEYS/fleet-jump" open
+	local f="$KEYS/fleet-jump" open lock
+	exec {lock}<"$KEYS"; flock -x "$lock" # two allows at once would each drop the other's target
 	open=$({ grep -F " ssh-ed25519 $key " "$f" | grep -o 'permitopen="[^"]*"' || true; echo "permitopen=\"$target\""; } | awk '!seen[$0]++' | paste -sd, -)
 	{ grep -vF " ssh-ed25519 $key " "$f" | grep -v " fleet:$label\$" || true; echo "restrict,port-forwarding,$open ssh-ed25519 $key fleet:$label"; } > "$f.new"
 	chmod 0644 "$f.new"; mv "$f.new" "$f"
@@ -501,7 +502,11 @@ EOF
 r_jump_deny() {
 	local label=$1
 	want "$label" "$P_LABEL" label
-	[[ -f "$KEYS/fleet-jump" ]] && sed -i "/ fleet:$label\$/d" "$KEYS/fleet-jump"
+	if [[ -f "$KEYS/fleet-jump" ]]; then
+		local lock
+		exec {lock}<"$KEYS"; flock -x "$lock"
+		sed -i "/ fleet:$label\$/d" "$KEYS/fleet-jump"
+	fi
 	echo "ok jump-deny $label"
 }
 

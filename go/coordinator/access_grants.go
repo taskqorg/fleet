@@ -447,7 +447,11 @@ func accessLearnKey(ctx context.Context, id, address string, via *accessServer, 
 		run := func(args []string, stdin string) (string, error) { return accessRun(c, args, stdin) }
 		body, _ := accessPublic(signer)
 		// The script is brought up to date first: an older jump-allow replaces the address instead of adding it.
-		if _, err = accessCheckProvision(fleetProvisionScript, run); err == nil {
+		check, err := accessCheckProvision(fleetProvisionScript, run)
+		if n, _ := strconv.Atoi(check.observedVersion); err == nil && n < fleetProvisionFirstSelfUpdate {
+			err = errors.New("its fleet-provision cannot update itself: run its enroll command again")
+		}
+		if err == nil {
 			_, err = run([]string{"jump-allow", "provisioner@" + id, body, accessHostPort(address)}, "")
 		}
 		c.Close()
