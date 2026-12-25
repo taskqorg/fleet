@@ -237,7 +237,7 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 	if err != nil || !never {
 		return false, err
 	}
-	if err := k.memory.refreshAssigned(q); err != nil {
+	if err := k.memory.load(q); err != nil {
 		return false, err
 	}
 	reason, err := a.refusedBinding(q, &e, k)

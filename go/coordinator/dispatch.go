@@ -2005,7 +2005,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
-			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), prof.ID, k.running[id], slots, true); reason != "" {
+			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots, true); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
@@ -2058,6 +2058,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if weightHeadroom {
 			rankHostHeadroom(out)
 		}
+		rankBusyHostsLast(out, k.loads, limitNow)
 	}
 	live := []*candidate{}
 	for _, c := range out {
@@ -2639,7 +2640,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		// Refresh under DISPATCH to see assignments committed after the pass snapshot, including script jobs.
-		if err := k.memory.refreshAssigned(q); err != nil {
+		if err := k.memory.load(q); err != nil {
 			return err
 		}
 		cs, err := a.executionCandidates(q, &e, k)

@@ -320,7 +320,7 @@ func sandboxProbeWait(host string, p *contract.AntigravitySandboxProbe) string {
 // capacityRefusal: a candidate's skip that is not the host refusing work for a fault: capacity (capacityCode), an
 // intended setting (the host is not eligible for this run: platform, path, model, harness, authority), a grant
 // that only this run's project lacks, a readiness verification or a sandbox measurement in progress. An overloaded host
-// refuses only for low disk or unreported memory (hostOverloadWithMemory, placementMemory.wait): CPU load, the memory
+// refuses only for low disk or unreported memory (hostOverloadWithMemory, placementMemory.wait): the memory
 // reservation of its own runs and a stale reading at its limit are a busy host, never "refuses starts".
 func capacityRefusal(cause, skipped string) bool {
 	code, _ := ClassifyCauseString(cause)

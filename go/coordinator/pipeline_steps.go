@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,6 +98,7 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 	order := append([]string{q.app.hostID}, k.hostIDs...)
 	var memoryWait scriptPlacementWait
 	for _, spare := range []bool{false, true} {
+		busy := ""
 		for _, id := range order {
 			h, ok := k.hosts[id]
 			if !ok || !placementHostAllowed(only, id) || k.spare(id) != spare || deref(h.Intake) == "paused" ||
@@ -115,7 +117,7 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if !allowed {
 				continue
 			}
-			if reason := k.memory.wait(id, load, now, projectID, "", active, slots, false); reason != "" {
+			if reason := k.memory.wait(id, load, now, active, slots, false); reason != "" {
 				if memoryWait == "" {
 					memoryWait = scriptPlacementWait(reason)
 				}
@@ -124,7 +126,14 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if slots > 0 && active >= slots || hostOverloadReason(id, load, now) != "" {
 				continue
 			}
+			if load.busy(now) {
+				busy = cmp.Or(busy, id)
+				continue
+			}
 			return id, nil
+		}
+		if busy != "" {
+			return busy, nil
 		}
 	}
 	if len(only.Hosts) > 0 {
@@ -158,7 +167,7 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 	now := nowMs()
 	load := k.loads[hostID]
 	slots := hostConcurrencyLimit(k.hosts[hostID], load, now)
-	if reason := k.memory.wait(hostID, load, now, run.project(), "", k.running[hostID], slots, false); reason != "" {
+	if reason := k.memory.wait(hostID, load, now, k.running[hostID], slots, false); reason != "" {
 		return "", scriptPlacementWait(reason)
 	}
 	return hostID, nil

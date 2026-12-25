@@ -45,6 +45,16 @@ func rankHostRoutes(cs []*candidate, known func(*candidate) bool, compare func(*
 	}
 }
 
+func rankBusyHostsLast(cs []*candidate, loads map[string]*hostLoadObservation, now int64) {
+	busy := func(c *candidate) int {
+		if loads[c.Host].busy(now) {
+			return 1
+		}
+		return 0
+	}
+	rankHostRoutes(cs, func(*candidate) bool { return true }, func(a, b *candidate) int { return cmp.Compare(busy(a), busy(b)) })
+}
+
 type hostHeadroom struct {
 	ObservedAt int64   `json:"observedAt"`
 	IdleCPUs   float64 `json:"idleCpus"`
