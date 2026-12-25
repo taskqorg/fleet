@@ -589,9 +589,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 			// An interrupted sidecar leaves explicit unknown, never a fabricated exit.
 			json.NewEncoder(f).Encode(M{"phase": phase, "returnedError": nil, "status": status, "provenance": "runtime-sidecar-observation", "listed": false})
 			f.Sync()
-			markListed = func() {
-				json.NewEncoder(f).Encode(M{"listed": true})
-			}
+			markListed = func() { json.NewEncoder(f).Encode(M{"listed": true}) }
 			defer func() {
 				json.NewEncoder(f).Encode(M{"phase": phase, "returnedError": resultErr != nil, "status": safeMCPStatus(status), "provenance": "runtime-sidecar-observation"})
 				f.Sync()

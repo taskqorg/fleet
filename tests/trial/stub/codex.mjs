@@ -46,7 +46,8 @@ async function tool(server, name, args) {
   try {
     await rpc(1, 'initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'smoke', version: '1'}});
     p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
-    const {result, error} = await rpc(2, 'tools/call', {name, arguments: args});
+    await rpc(2, 'tools/list', {});
+    const {result, error} = await rpc(3, 'tools/call', {name, arguments: args});
     if (error || result.isError) throw Error(`${name}: ${JSON.stringify(error ?? result.content)}`);
     return JSON.parse(result.content[0].text);
   } finally { p.stdin.end(); }
