@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // installSet is the trusted install paths of this host: the one list every launch surface consumes. Paths are
@@ -189,15 +191,37 @@ func bwrapReady() bool {
 	return err == nil && bwrapStarts(bwrap) == nil
 }
 
-// bwrapPath finds bwrap in PATH, then in the standard folders: a worker's PATH holds only the pinned host tools.
+// bwrapPlaces are the only paths a Linux guard starts bwrap from; PATH is not read. A test replaces them.
+var bwrapPlaces = []string{"/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"}
+
+// bwrapPath is the one fixed path of bwrap for every Linux guard: the first of bwrapPlaces that is there and that
+// this process's user cannot write, nor any folder above it.
 func bwrapPath() (string, error) {
-	bwrap, err := exec.LookPath("bwrap")
-	for _, p := range []string{"/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"} {
+	for _, p := range bwrapPlaces {
+		real, err := filepath.EvalSymlinks(p)
 		if err != nil {
-			bwrap, err = exec.LookPath(p)
+			continue
+		}
+		st, err := os.Stat(real)
+		if err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0 && !userCanWrite(p) && !userCanWrite(real) {
+			return real, nil
 		}
 	}
-	return bwrap, err
+	return "", errors.New("bwrap is missing from the system folders")
+}
+
+// userCanWrite is whether this process's user owns or can write p or a folder above it. Ownership is compared with
+// this user, not with root: inside a bwrap, root's files show another owner.
+func userCanWrite(p string) bool {
+	for ; ; p = filepath.Dir(p) {
+		st, err := os.Stat(p)
+		if err != nil || owner(st) == os.Geteuid() || unix.Access(p, unix.W_OK) == nil {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
 }
 
 // verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made

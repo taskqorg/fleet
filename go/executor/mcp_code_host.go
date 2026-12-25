@@ -309,7 +309,11 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 			if err != nil {
 				return nil, err
 			}
-			return append(append([]string{"bwrap"}, guard...), run...), nil
+			bwrap, err := bwrapPath()
+			if err != nil {
+				return nil, err
+			}
+			return append(append([]string{bwrap}, guard...), run...), nil
 		}
 		return run, nil
 	}
