@@ -2597,6 +2597,12 @@ func botBreaker(q *Request, now time.Time) error {
 			if err := audit(q, "bot:"+b.ID, "paused", true, false, auditExtra{Reason: "burst problem closed"}); err != nil {
 				return err
 			}
+		case held != nil && !b.Paused && st.Probation == "":
+			// A person resumed it: probation from now. Before the trip, so the burst it paused for cannot pause it again.
+			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
+			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
+				return err
+			}
 		case tripped && !b.Paused:
 			cool := breakerCoolMinutes
 			if held != nil && st.Probation != "" {
@@ -2628,12 +2634,6 @@ func botBreaker(q *Request, now time.Time) error {
 			if err := audit(q, "bot:"+b.ID, "paused", true, false, auditExtra{Reason: "burst probation"}); err != nil {
 				return err
 			}
-			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
-			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
-				return err
-			}
-		case held != nil && !b.Paused && st.Probation == "":
-			// A person resumed it: probation from now.
 			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
 				return err
