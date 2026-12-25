@@ -2333,6 +2333,39 @@ func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiv
 	return err
 }
 
+const taskReportedRequirements = `-- name: TaskReportedRequirements :many
+SELECT id, (data->'report'->'requirements')::jsonb AS requirements FROM execution
+WHERE task_id = $1::text AND kind = 'agent_run' AND tombstoned_at IS NULL
+ AND jsonb_typeof(data->'report'->'requirements') = 'array'
+ORDER BY seq
+`
+
+type TaskReportedRequirementsRow struct {
+	ID           string
+	Requirements []byte
+}
+
+// The requirement accounts of the task's accepted work reports, failed ones included, oldest first: a later entry of a row replaces an earlier one.
+func (q *Queries) TaskReportedRequirements(ctx context.Context, taskID string) ([]TaskReportedRequirementsRow, error) {
+	rows, err := q.db.Query(ctx, taskReportedRequirements, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskReportedRequirementsRow
+	for rows.Next() {
+		var i TaskReportedRequirementsRow
+		if err := rows.Scan(&i.ID, &i.Requirements); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskResultReportSummary = `-- name: TaskResultReportSummary :one
 SELECT coalesce(data->'report'->>'summary', '')::text FROM execution
 WHERE id = $1 AND task_id = $2 AND tombstoned_at IS NULL

@@ -265,6 +265,13 @@ WHERE x.task_id = @task_id AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL 
  AND x.state = 'succeeded' AND x.observation = 'confirmed' AND x.data->'report'->>'outcome' = 'succeeded'
 ORDER BY x.seq DESC LIMIT 1;
 
+-- name: TaskReportedRequirements :many
+-- The requirement accounts of the task's accepted work reports, failed ones included, oldest first: a later entry of a row replaces an earlier one.
+SELECT id, (data->'report'->'requirements')::jsonb AS requirements FROM execution
+WHERE task_id = @task_id::text AND kind = 'agent_run' AND tombstoned_at IS NULL
+ AND jsonb_typeof(data->'report'->'requirements') = 'array'
+ORDER BY seq;
+
 -- name: TaskResultReportSummary :one
 SELECT coalesce(data->'report'->>'summary', '')::text FROM execution
 WHERE id = @execution_id AND task_id = @task_id AND tombstoned_at IS NULL;

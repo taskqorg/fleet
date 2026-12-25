@@ -496,6 +496,11 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 				return "", err
 			}
 		}
+		if trigger == "delivered_with_gap" {
+			if err := carryRemainder(q, id); err != nil {
+				return "", err
+			}
+		}
 		// A closed task has no continuation left to unblock.
 		if rule.to == "completed" || rule.to == "cancelled" {
 			if err := closeTerminalTaskLinks(q, t, rule.to); err != nil {
@@ -2524,6 +2529,9 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 		return err
 	}
 	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
+		return err
+	}
+	if err := carryRemainder(q, id); err != nil {
 		return err
 	}
 	evidence := basis.record(q, by)

@@ -129,11 +129,11 @@ Each slice is its own PR, in this order.
 1.  Lost-run signal: PR #2137 rebased onto the model's `run-lost` input; its tests kept. No separate rule is approved.
 2.  Model (built): `route_health` table, `routeObserve`, transitions, T-FLT-994 preparation failure as an input, `route_health_list`. Run outcomes feed it from `ingestRunOutcome`; nothing reads the state yet, so placement is unchanged until slice 3.
 3.  Placement share and `down` skips (built); the per-task `host_preparation` skip removed. The share is a stateless hash of the work and the route against the share percent. A `down` route whose check is due takes the one run placement chooses for it: the choice claims the check (next check ten minutes on, the run named), and only that run's outcome settles the route until slice 4: a success leaves `down`, any other outcome keeps it down. The share fallback lifts the first-ranked share skip across all candidate groups when nothing else can run; a continuation is exempt on its home only. The lost-run skip `host_lost` stays until the `run-lost` input is wired.
-4.  Probe run and `recovering` steps.
-5.  Work does not stop: requeue with handoff, all-down wait, 30-minute Problem.
-6.  Diagnosis and the safe-fix list; owner Problem for keys, money and access.
-7.  Fleet home line per route ([design first](../design-system/README.md#design-first) for the line).
-8.  Drill as an experiment task.
+4.  Probe run and `recovering` steps (not built; T-FLT-1320 replaces it).
+5.  Work does not stop: requeue with handoff, all-down wait, 30-minute Problem (the Problem: T-FLT-1320).
+6.  Diagnosis and the safe-fix list; owner Problem for keys, money and access (not built; T-FLT-1320).
+7.  Fleet home line per route ([design first](../design-system/README.md#design-first) for the line; T-FLT-1039).
+8.  Drill as an experiment task (not built; no task carries it).
 
 ## Drill (acceptance 8)
 

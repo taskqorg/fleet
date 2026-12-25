@@ -39,30 +39,41 @@ type requirementClosure struct {
 
 var (
 	reqListLine    = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
-	reqControlLine = regexp.MustCompile(`(?i)^(landing|stop condition|time box)\b\s*[:—-]`)
+	reqControlLine = regexp.MustCompile(`(?i)^(landing|stop condition|time box|limits|background|context|facts)\b\s*[:—-]`)
+	reqBackground  = regexp.MustCompile(`(?i)^(facts|background|context|limits|observed|problem|evidence)\b`)
 )
 
 func requirementID(text string) string {
 	return sha256hex([]byte(strings.ToLower(strings.Join(strings.Fields(text), " "))))[:12]
 }
 
-// requirementTexts: one item per list line, else per paragraph; delivery controls are not requirements.
+// requirementTexts: one item per list line, else per paragraph. Headings, delivery controls, limits and background are
+// not requirements: a line that names one of those, a section under such a capital or # heading, and in a text with
+// such a section the preamble before its first heading.
 func requirementTexts(outcome string) []string {
-	var items []string
+	var items, preamble []string
 	var cur []string
-	item := false // inside a list item
+	item := false       // inside a list item
+	background := false // inside a background section
+	headed, sectioned := false, false
+	list, skip, blank := false, false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	flush := func() {
-		item = false
-		if s := strings.TrimSpace(strings.Join(cur, " ")); s != "" {
-			items = append(items, s)
+		s := strings.TrimSpace(strings.Join(cur, " "))
+		// A paragraph that ends with a colon introduces what follows; it asks for nothing itself.
+		if s != "" && !background && (item || !strings.HasSuffix(s, ":")) {
+			if headed {
+				items = append(items, s)
+			} else {
+				preamble = append(preamble, s)
+			}
 		}
-		cur = nil
+		item, cur = false, nil
 	}
-	skip, blank := false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	for _, line := range strings.Split(outcome, "\n") {
 		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
-		list := reqListLine.MatchString(line)
-		if strings.TrimSpace(line) == "" {
+		list = reqListLine.MatchString(line)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
 			blank = true
 			continue
 		}
@@ -72,6 +83,11 @@ func requirementTexts(outcome string) []string {
 		}
 		blank = false
 		switch {
+		case !list && reqHeading(trimmed):
+			flush()
+			headed, skip = true, false
+			background = reqBackground.MatchString(strings.TrimLeft(trimmed, "# "))
+			sectioned = sectioned || background
 		case reqControlLine.MatchString(strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))):
 			flush()
 			skip = true
@@ -81,11 +97,37 @@ func requirementTexts(outcome string) []string {
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
 		case skip:
 		default:
-			cur = append(cur, strings.TrimSpace(line))
+			cur = append(cur, trimmed)
 		}
 	}
 	flush()
-	return items
+	if sectioned {
+		return items
+	}
+	return append(preamble, items...)
+}
+
+// reqHeading: a # line, or a short line in capitals such as FACTS or RESULT.
+func reqHeading(s string) bool {
+	return strings.HasPrefix(s, "#") ||
+		len(strings.Fields(s)) <= 4 && strings.ToUpper(s) == s && strings.ToLower(s) != s && !strings.HasSuffix(s, ".")
+}
+
+// obligations: the task's rows without those an earlier split made of a heading, a limit or background of the present
+// text. A row of an edited or replanned text stays: an edit never removes a requirement. Fleet's own reader-watch
+// tasks carry a generated list of Problems, not an agreed plan.
+func obligations(t db.Task) []contract.TaskRequirement {
+	if deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
+		return nil
+	}
+	outcome := strings.Join(strings.Fields(deref(t.ExpectedOutcome)), " ")
+	current := map[string]bool{}
+	for _, text := range requirementTexts(deref(t.ExpectedOutcome)) {
+		current[requirementID(text)] = true
+	}
+	return slices.DeleteFunc(taskRequirementRowsOf(t), func(r contract.TaskRequirement) bool {
+		return !current[r.Id] && strings.Contains(outcome, strings.Join(strings.Fields(r.Text), " "))
+	})
 }
 
 func taskRequirementRowsOf(t db.Task) []contract.TaskRequirement {

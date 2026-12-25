@@ -399,19 +399,30 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 		c.Gap = firstString(basis.gapDetail, basis.policy)
 	case !met:
 		c.Gap = liveCheckUnproven + check
-	case rec.AutomaticBy != nil || len(basis.named) == 0:
-		c.Gap = "acceptance proved the result, not a named requirement"
 	default:
-		// Only the rows that the acceptance names settle, on that acceptance and the facts it rests on.
+		// A row settles on proof that names it: the run's own statement, and a person's naming of it here.
+		c.Gap = "acceptance proved the result, not a named requirement"
+		stated, _, err := requirementAccount(q, id)
+		if err != nil {
+			return err
+		}
+		c.Settle = map[string][]contract.TaskRequirementEvidence{}
+		for row, s := range stated {
+			if s.evidence != "" {
+				c.Settle[row] = []contract.TaskRequirementEvidence{{Ref: s.evidence}}
+			}
+		}
+		if rec.AutomaticBy != nil {
+			break
+		}
 		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
 		for _, f := range rec.Checked {
 			if f != "nothing" {
 				ev = append(ev, contract.TaskRequirementEvidence{Ref: f})
 			}
 		}
-		c.Settle = map[string][]contract.TaskRequirementEvidence{}
-		for _, id := range basis.named {
-			c.Settle[id] = ev
+		for _, row := range basis.named {
+			c.Settle[row] = ev
 		}
 	}
 	_, err = reconcileTaskRequirements(q, t, c)

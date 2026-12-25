@@ -1,7 +1,9 @@
 package main
 
 import (
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -26,6 +28,49 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 			if got := requirementTexts(text); !slices.Equal(got, want) {
 				t.Errorf("%q: %q, want %q", text, got, want)
 			}
+		}
+	})
+
+	// The replay: T-FLT-1029 was closed on 14 December with four accepted parts unbuilt and unnamed.
+	t.Run("a closing task names what was not built", func(t *testing.T) {
+		text, err := os.ReadFile("testdata/t-flt-1029-outcome.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := db.Task{ID: "t", ExpectedOutcome: ptr(string(text))}
+		rows, _, _, err := applyRequirementClosure(task, requirementClosure{Trigger: "record"}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.RequirementRows = jsonBytes(rows)
+		unbuilt := []string{"Fleet checks a down route", "Work does not stop", "Fleet diagnoses a down route", "Verify with a drill"}
+		account := map[string]requirementStated{}
+		for _, r := range rows {
+			if !slices.ContainsFunc(unbuilt, func(p string) bool { return strings.HasPrefix(r.Text, p) }) {
+				account[r.Id] = stated("run", contract.WorkerRequirement{Id: r.Id, Evidence: ptr("built")})
+			}
+		}
+		rest := remainderRows(task, account)
+		if len(rest) != len(unbuilt) {
+			t.Fatalf("remainder %+v", rest)
+		}
+		for i, r := range rest {
+			if !strings.HasPrefix(r.Text, unbuilt[i]) {
+				t.Errorf("part %d is %q, want %q", i, r.Text, unbuilt[i])
+			}
+		}
+		if s := stated("run", contract.WorkerRequirement{Evidence: ptr("half"), Missing: ptr("the rest")}); s.evidence != "" {
+			t.Errorf("a part named missing counted as built: %+v", s)
+		}
+		// Headings, limits and background are no requirements, also in rows an earlier split recorded.
+		const planned = "Owner decision of 25 December.\n\nFACTS\nIt was closed.\n\nRESULT\n1. Name it.\n\nLimits: no second mechanism."
+		if got := requirementTexts(planned); !slices.Equal(got, []string{"Name it."}) {
+			t.Errorf("split: %q", got)
+		}
+		old := db.Task{ExpectedOutcome: ptr(planned), RequirementRows: jsonBytes([]contract.TaskRequirement{
+			{Id: requirementID("RESULT"), Text: "RESULT"}, {Id: requirementID("Name it."), Text: "Name it."}, {Id: "edited", Text: "Since removed."}})}
+		if got := obligations(old); len(got) != 2 || got[0].Text != "Name it." || got[1].Id != "edited" {
+			t.Errorf("obligations: %+v", got)
 		}
 	})
 

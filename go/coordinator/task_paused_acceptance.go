@@ -365,7 +365,7 @@ func checkPausedRequirements(t db.Task, named []string, human bool) error {
 			return fail(400, "Unknown requirement row "+id)
 		}
 	}
-	for _, row := range rows {
+	for _, row := range obligations(t) {
 		if row.Disposition != reqSatisfied && row.Disposition != reqWaived &&
 			(row.Disposition != reqOpen || !slices.Contains(named, row.Id)) {
 			return fail(409, "The task has an unsettled requirement "+row.Id)

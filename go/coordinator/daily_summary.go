@@ -273,10 +273,23 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 		return out, err
 	}
 	replanTasks := make(map[string]bool)
+	var unstated []string // held follow-ups of closures where no run said what was built
 	for _, row := range replans {
 		project := deref(row.ProjectID)
 		if slices.Contains(excludedProjects, project) || scoped && !slices.Contains(projects, project) ||
 			project == "" && excludeOutside {
+			continue
+		}
+		if row.Field == remainderField { // told once, not asked
+			var told taskRemainder
+			if json.Unmarshal(row.Value, &told) != nil || told.Task == "" {
+				continue
+			}
+			if told.Unstated {
+				unstated = append(unstated, told.Carriers...)
+			} else {
+				stopped = append(stopped, contract.DailySummaryStopped{Title: dailySummaryCleanLine(told.Task), Reason: dailySummaryCleanLine(told.line())})
+			}
 			continue
 		}
 		var replan reviewReplanAudit
@@ -298,6 +311,12 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 			Title: dailySummaryCleanLine(replan.Task),
 			Reason: dailySummaryCleanLine("Review replan · " + firstString(replan.Theme, "repeated Fail rounds") +
 				" · " + replan.Level + " · " + replan.Change),
+		})
+	}
+	if len(unstated) > 0 {
+		stopped = append(stopped, contract.DailySummaryStopped{
+			Title:  fmt.Sprintf("%d task(s) closed without a statement of what was built", len(unstated)),
+			Reason: dailySummaryCleanLine("Their agreed parts wait in held tasks: " + strings.Join(unstated, ", ")),
 		})
 	}
 	out.LostOrStopped = stopped
