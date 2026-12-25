@@ -2399,9 +2399,14 @@ BEGIN
     OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
     OR p.source = 'task-recovery' AND q.task_id = p.data->>'taskId')
   UNION ALL
-  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM entity_code c JOIN task t ON t.id = c.entity_id
-   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m)) AND c.type = 'T' AND t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL AND t.id IS DISTINCT FROM p.data->>'taskId'
-    AND t.state <> 'paused'
+  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM entity_code c
+   -- OFFSET 0 keeps one lookup by task ID per named code.
+   CROSS JOIN LATERAL (
+    SELECT pause_reason, state FROM task WHERE id = c.entity_id AND tombstoned_at IS NULL
+     AND state NOT IN ('completed', 'failed', 'cancelled', 'paused') OFFSET 0
+   ) t
+   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))
+    AND c.type = 'T' AND c.entity_id IS DISTINCT FROM p.data->>'taskId'
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
   UNION ALL
