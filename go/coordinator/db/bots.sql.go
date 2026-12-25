@@ -73,6 +73,25 @@ func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLast
 	return i, err
 }
 
+const botAnsweredModel = `-- name: BotAnsweredModel :one
+SELECT coalesce(e.model, '')::text AS requested, t.model::text AS answered FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.bot_id= $1::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND t.model<>''
+ORDER BY e.started_at DESC NULLS LAST LIMIT 1
+`
+
+type BotAnsweredModelRow struct {
+	Requested string
+	Answered  string
+}
+
+// The bot's last run that reported the model that answered it, with the model it asked for.
+func (q *Queries) BotAnsweredModel(ctx context.Context, botID string) (BotAnsweredModelRow, error) {
+	row := q.db.QueryRow(ctx, botAnsweredModel, botID)
+	var i BotAnsweredModelRow
+	err := row.Scan(&i.Requested, &i.Answered)
+	return i, err
+}
+
 const botAuthorityInputs = `-- name: BotAuthorityInputs :one
 SELECT b.director, b.project_id, s.profile_id, b.paused
 FROM bot b

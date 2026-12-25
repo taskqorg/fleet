@@ -7,6 +7,7 @@ package main
 // codexResult: the result of initialize (userAgent), thread/start|resume|fork (thread.id) and turn/start (turn.id).
 type codexResult struct {
 	UserAgent *string `json:"userAgent"`
+	Model     string  `json:"model"` // thread/start: the model the server applied
 	Thread    struct {
 		ID *string `json:"id"`
 	} `json:"thread"`

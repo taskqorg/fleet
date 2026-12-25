@@ -216,6 +216,23 @@ func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]Q
 	return items, nil
 }
 
+const questionByRequest = `-- name: QuestionByRequest :one
+SELECT id, state, answer FROM question WHERE request_id= $1::text AND tombstoned_at IS NULL LIMIT 1
+`
+
+type QuestionByRequestRow struct {
+	ID     string
+	State  QuestionState
+	Answer *string
+}
+
+func (q *Queries) QuestionByRequest(ctx context.Context, requestID string) (QuestionByRequestRow, error) {
+	row := q.db.QueryRow(ctx, questionByRequest, requestID)
+	var i QuestionByRequestRow
+	err := row.Scan(&i.ID, &i.State, &i.Answer)
+	return i, err
+}
+
 const questionExists = `-- name: QuestionExists :one
 SELECT EXISTS (SELECT 1 FROM question WHERE id=$1)
 `

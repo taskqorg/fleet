@@ -495,7 +495,11 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		default:
 			s.markInstructions(thread, instructions)
 		}
-		return next, M{"type": "thread.started", "thread_id": thread, "harnessVersion": s.version, "native": v}, false, nil
+		started := M{"type": "thread.started", "thread_id": thread, "harnessVersion": s.version, "native": v}
+		if held == "" && r.Model != "" { // a resumed thread answers with the model it was opened with
+			started["model"] = r.Model
+		}
+		return next, started, false, nil
 	case f.isID(4) && s.stage == 4:
 		s.stage = 2
 		s.markInstructions(s.thread, instructions)

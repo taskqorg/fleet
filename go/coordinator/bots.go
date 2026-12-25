@@ -177,6 +177,9 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 	bot, err := readBot(q, r.BotId)
 	canEdit := botDirects(q, bot) == nil && botMayCall(q, "bot_settings_save") == nil
 	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
+	if err == nil {
+		out.Model, err = botModel(q, bot)
+	}
 	if err != nil || !bot.Paused {
 		return out, err
 	}

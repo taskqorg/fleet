@@ -1632,6 +1632,11 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	case previous != nil:
 		binding.Models, binding.ModelsObservedAt, binding.RejectedModels = previous.Models, previous.ModelsObservedAt, previous.RejectedModels
 	}
+	if b.Models != nil && previous != nil && previous.Models != nil {
+		modelOffersChanged(q, contract.ProfileHarness(a.Harness), previous.Models, binding.Models)
+	} else if b.Models != nil {
+		modelOffersChanged(q, contract.ProfileHarness(a.Harness), binding.Models, binding.Models)
+	}
 	check := accountCheckRec{ID: checkID, AccountID: a.ID, HostID: host, Binding: b.Binding,
 		accountCheckPayload: accountCheckPayload{Readiness: b.Readiness, Roots: roots, Reason: jsonBytes(reason), NativeLoginObserved: b.NativeLoginObserved,
 			Quota: "unknown", ObservedAt: jsonBytes(observedAt)}}

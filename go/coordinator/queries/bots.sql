@@ -500,3 +500,9 @@ SELECT coalesce(t.code, '')::text AS code, t.title, t.state
 FROM task t
 WHERE t.project_id = $1 AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
 ORDER BY t.seq;
+
+-- name: BotAnsweredModel :one
+-- The bot's last run that reported the model that answered it, with the model it asked for.
+SELECT coalesce(e.model, '')::text AS requested, t.model::text AS answered FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.bot_id= @bot_id::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND t.model<>''
+ORDER BY e.started_at DESC NULLS LAST LIMIT 1;

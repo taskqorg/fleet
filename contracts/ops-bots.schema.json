@@ -549,9 +549,23 @@
       "properties": {
         "canEdit": { "type": "boolean" },
         "waiting": { "$ref": "#/$defs/PausedBotRequests" },
+        "model": { "$ref": "#/$defs/BotModel", "$comment": "only for a profile that names a model line" },
         "bot": {
           "$ref": "#/$defs/BotRecord"
         }
+      }
+    },
+    "BotModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "model", "unchecked"],
+      "properties": {
+        "line": { "type": "string", "$comment": "the line in words, such as Codex Sol" },
+        "model": { "type": "string" },
+        "previousModel": { "type": "string" },
+        "unchecked": { "type": "boolean" },
+        "answered": { "type": "string", "$comment": "the model that answered the last run that reported one; absent: unknown" },
+        "mismatch": { "type": "string", "$comment": "set when that run was answered by another model than it asked for" }
       }
     },
     "BotSettingsSaveRequest": {

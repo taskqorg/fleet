@@ -51,7 +51,32 @@ func ParseProfile(raw []byte) (Profile, error) {
 	} else if _, ok := top["model"]; ok || top["effort"] != nil {
 		return p, errors.New("model and effort belong to the model class")
 	}
+	if p.ModelLine != nil {
+		line, ok := ModelLines[*p.ModelLine]
+		if !ok || p.Model == nil || p.Harness == nil && line.Harness != ProfileHarnessCodex || p.Harness != nil && *p.Harness != line.Harness {
+			return p, errors.New("invalid profile: modelLine names a model and its line's harness")
+		}
+	}
 	return p, p.check()
+}
+
+// ProfileLineKeys are the profile keys only the coordinator reads; a start payload leaves them out, so a host on an
+// earlier release still accepts the profile.
+var ProfileLineKeys = []string{"modelLine", "previousModel", "modelUnchecked"}
+
+// ModelLineInfo: a model line a profile can follow. Match holds the version numbers as its groups; a line without
+// numbers cannot order its models.
+type ModelLineInfo struct {
+	Name    string
+	Harness ProfileHarness
+	Match   *regexp.Regexp
+}
+
+// ModelLines: the lines Fleet follows.
+var ModelLines = map[ModelLine]ModelLineInfo{
+	ModelLineClaudeOpus:         {"Claude Opus", ProfileHarnessClaude, regexp.MustCompile(`^claude-opus-(\d{1,2})(?:-(\d{1,2}))?$`)},
+	ModelLineCodexSol:           {"Codex Sol", ProfileHarnessCodex, regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?-sol$`)},
+	ModelLineGeminiOrchestrator: {"Gemini Orchestrator", ProfileHarnessAntigravity, regexp.MustCompile(`^gemini-pro-orchestrator(?:-[a-z]+)?$`)},
 }
 
 // MarshalJSON preserves an explicit empty native tool grant across typed API round trips.

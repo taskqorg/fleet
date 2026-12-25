@@ -66,6 +66,7 @@ export function BotCreateForm(props: {
 export function BotDetail(props: {
   bot: Bot;
   waiting?: Ops['bot_get']['reply']['waiting'];
+  model?: Ops['bot_get']['reply']['model'];
   canEdit?: boolean;
   botReadStale: boolean;
   projectNames: Map<string, string>;
@@ -256,7 +257,7 @@ export function BotDetail(props: {
           <Switch>
             <Match when={tab() === 'activity'}>
               <BotOverviewTab
-                bot={props.bot} waiting={props.waiting}
+                bot={props.bot} waiting={props.waiting} model={props.model}
                 projectNames={props.projectNames}
                 tasks={tasks()}
                 runs={runsOp.data?.runs ?? []}
@@ -330,6 +331,7 @@ export function BotDetail(props: {
 function BotOverviewTab(props: {
   bot: Bot;
   waiting?: Ops['bot_get']['reply']['waiting'];
+  model?: Ops['bot_get']['reply']['model'];
   projectNames: Map<string, string>;
   tasks: BotTask[];
   runs: BotRun[];
@@ -362,6 +364,12 @@ function BotOverviewTab(props: {
       }</Show>
       <DetailSection title="Status">
         <KvRow icon="bot" label="Purpose" value={<span>{props.bot.settings.purpose || 'No purpose set'}</span>} />
+        <Show when={props.model} keyed>{m => <>
+          <KvRow icon="layers-2" label="Model" meta={m.unchecked ? <span>new model, not checked</span> : undefined}
+            value={<span>{m.line}, now {m.model}</span>} />
+          <Show when={m.previousModel} keyed>{previous => <KvRow icon="history" label="Previous model" value={<span>{previous}</span>} />}</Show>
+          <Show when={m.mismatch} keyed>{text => <KvRow icon="triangle-alert" label="Model mismatch" value={<span>{text}</span>} />}</Show>
+        </>}</Show>
         <KvRow
           icon="messages-square"
           label="Conversation"
