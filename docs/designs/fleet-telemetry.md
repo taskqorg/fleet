@@ -237,14 +237,14 @@ For the [supported browser requests](fleet-error-tracking.md#2-browser-tunnel), 
 
 ### Inside a run
 
-The run's worker derives spans from the normalized events of every harness ([`go/executor/run_spans.go`](../../go/executor/run_spans.go)) and hangs them under the run's `execution` span, as it does the worker's and the Fleet subcommands' own spans (`FLEET_RUN_TRACE`). All are kind `check`, so a failed tool call raises no error-spike problem. They hold names, states and times, never input or output.
+The run's worker derives spans from the normalized events of every harness ([`go/executor/run_spans.go`](../../go/executor/run_spans.go)) and hangs them under the run's `execution` span, as it does the worker's and the Fleet subcommands' own spans (`FLEET_RUN_TRACE`). The worker records no `exec.ps`: it samples its processes many times a second. All are kind `check`, so a failed tool call raises no error-spike problem. They hold names, states and times, never input or output.
 
 | Span | Meaning |
 | --- | --- |
 | `tool` | one tool call. `fleet.tool` is the harness's own tool name (`Bash`), or `server/tool` for a server's. Antigravity and ACP calls carry no name: theirs is free text |
-| `wait` | harness startup, and the time after a turn ended until the run went on |
+| `wait` | from the start until the harness's session is set up, and the time after a turn ended until the run went on |
 | `model` | run time that no call or wait covers; written when the run ends |
-| `tool_servers` | written at the first call: `fleet.mcp.<server>` = reported state. Antigravity reports none: `not_reported` |
+| `tool_servers` | written at the first call: `fleet.mcp.<server>` = reported state. Antigravity reports none: `listed` or `not_listed`, from the server's MCP receipt |
 
 Codex reports a call only when it ends: its start comes from `durationMs`, and a call cut off by a stopped run counts as `model`.
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +23,15 @@ const runTraceEnv = "FLEET_RUN_TRACE"
 // runSpanID is the id of a run's `execution` span, known to the worker before the executor writes that span.
 func runSpanID(command string) string { return obs.StoreKey(command)[:16] }
 
+// runTrace is the runTraceEnv value of a run, "" when its command carries no trace.
+func runTrace(spec *workerSpec) string {
+	trace, _, ok := obs.ParseTraceparent(spec.Traceparent)
+	if !ok {
+		return ""
+	}
+	return "00-" + trace + "-" + runSpanID(spec.CommandId) + "-01 " + spec.Execution
+}
+
 // underRun hangs this process's spans under the run that value (a runTraceEnv value) names.
 func underRun(value string) {
 	tp, execution, _ := strings.Cut(value, " ")
@@ -30,7 +40,9 @@ func underRun(value string) {
 
 type runSpans struct {
 	servers         map[string]string // name -> reported state
-	start, waitFrom int64             // ms; waitFrom is set while the run waits: for its harness, or between turns
+	start, waitFrom int64             // ms; waitFrom is set between turns
+	ready           int64             // ms; the harness's session was set up: until then the run waited
+	dir, receipts   string            // the MCP sidecars' receipts, a folder in dir
 	reported        bool
 	unnamed         bool // this harness's tool names are free text
 	busy            [][2]int64
@@ -41,18 +53,24 @@ var toolIdentifier = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,80}$`)
 // startRunSpans hangs the process under the run and returns its recorder: nil, which records nothing, for a command
 // that carries no trace and for a script, which calls no model.
 func startRunSpans(spec *workerSpec, start int64) *runSpans {
-	trace, _, ok := obs.ParseTraceparent(spec.Traceparent)
-	if !ok {
+	value := runTrace(spec)
+	if value == "" {
 		return nil
 	}
-	value := "00-" + trace + "-" + runSpanID(spec.CommandId) + "-01 " + spec.Execution
+	if joinSpool(spec.DataDir) { // the worker starts with an empty environment: without this its spans are dropped
+		obs.SetSink(func(s *obs.Span) {
+			if s.Name != "exec.ps" { // the worker samples its processes many times a second
+				appendSpan(s)
+			}
+		})
+	}
 	underRun(value)
 	os.Setenv(runTraceEnv, value)
 	spec.CmdEnv = append(spec.CmdEnv, runTraceEnv+"="+value)
 	if spec.Harness == "" {
 		return nil
 	}
-	r := &runSpans{servers: map[string]string{}, start: start, waitFrom: start}
+	r := &runSpans{servers: map[string]string{}, start: start, dir: spec.Dir, receipts: spec.Execution + ".mcp"}
 	for name := range spec.Servers {
 		r.servers[name] = "not_reported"
 	}
@@ -82,12 +100,15 @@ func (r *runSpans) tool(name, state string, from, to int64) {
 	s.EndReading()
 }
 
-// observe takes one normalized event and its projection, in order. toolNameFreeText, toolServer, toolMs and
-// mcp_servers are what a harness's normalization puts on its events.
+// observe takes one normalized event and its projection, in order. sessionSetup, toolNameFreeText, toolServer, toolMs
+// and mcp_servers are what a harness's normalization puts on its events.
 func (r *runSpans) observe(event, projection M, at int64) {
 	kind, _ := event["type"].(string)
 	if r == nil || kind == string(contract.FleetEventTypeProtocolWrite) {
 		return
+	}
+	if r.ready == 0 || event["sessionSetup"] == true && len(r.busy) == 0 {
+		r.ready = at
 	}
 	r.wait(at)
 	r.unnamed = r.unnamed || event["toolNameFreeText"] == true
@@ -131,9 +152,18 @@ func (r *runSpans) reportServers(at int64) {
 		return
 	}
 	r.reported = true
+	entries, _ := os.ReadDir(filepath.Join(r.dir, r.receipts))
 	s := runSpan("tool_servers", r.start, at)
 	for _, name := range slices.Sorted(maps.Keys(r.servers)) {
-		s.Set("fleet.mcp."+name, r.servers[name])
+		state := r.servers[name]
+		for _, e := range entries { // a harness that reports nothing: did the server list its tools to it
+			if (state == "not_reported" || state == "not_listed") && strings.HasPrefix(e.Name(), "mcp-lifecycle-"+sha([]byte(name))+"-") {
+				if listed := readMCPListing(r.dir, r.receipts, e); listed != nil {
+					state = map[bool]string{true: "listed", false: "not_listed"}[*listed]
+				}
+			}
+		}
+		s.Set("fleet.mcp."+name, state)
 	}
 	s.EndReading()
 }
@@ -149,6 +179,8 @@ func (r *runSpans) finish(b Blocks, at int64) {
 		}
 	}
 	r.wait(at)
+	r.waitFrom = r.start
+	r.wait(cmp.Or(r.ready, at))
 	r.reportServers(at)
 	slices.SortFunc(r.busy, func(a, b [2]int64) int { return cmp.Compare(a[0], b[0]) })
 	mark := r.start

@@ -58,6 +58,10 @@ func (h harness) Normalize(event map[string]any) map[string]any {
 	if h.name == "claude" {
 		return claudeResumeMissing(event)
 	}
+	switch event["type"] {
+	case "capabilities", "session.started", "configuration.applied", "turn.started":
+		event["sessionSetup"] = true
+	}
 	if isACP(h.name) {
 		event["toolNameFreeText"] = true // an ACP tool's name is its title, which can hold a command
 	}

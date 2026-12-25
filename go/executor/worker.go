@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 var releaseVerRe = regexp.MustCompile(`^[1-9][0-9]*\.[0-9]{6}\.(0|[1-9][0-9]*)$`)
@@ -1401,7 +1403,9 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		cmd.ExtraFiles = append(cmd.ExtraFiles, lock)
 		scopeWorkerCommand(cmd, wdir)
 	}
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, SameGroup: true})
+	run := obs.Run{ExecutionID: spec.Execution}
+	tp, _, _ := strings.Cut(runTrace(&spec), " ")
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, SameGroup: true, Context: obs.WithRun(obs.WithRemote(context.Background(), tp), run)})
 	if err != nil {
 		pw.Close()
 		return nil, err

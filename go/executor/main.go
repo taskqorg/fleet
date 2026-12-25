@@ -185,13 +185,19 @@ func childSpans(subcommand string) {
 	if subcommand == "project-publisher" {
 		return // its own service user: it keeps its spans in memory until the executor takes them
 	}
-	dir := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "spans")
+	joinSpool(envOr("FLEET_DATA_DIR", defaultDataDir()))
+}
+
+// joinSpool sends this process's spans to the staged file of the executor whose data folder is data.
+func joinSpool(data string) bool {
+	dir := filepath.Join(data, "spans")
 	host, err := os.ReadFile(filepath.Join(dir, spanHostFile))
 	if err != nil {
-		return
+		return false
 	}
 	spanDir, obs.HostID = dir, strings.TrimSpace(string(host))
 	obs.SetSink(appendSpan)
+	return true
 }
 
 func main() {

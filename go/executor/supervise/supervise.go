@@ -3,6 +3,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"os/exec"
 	"sync"
@@ -16,6 +17,8 @@ import (
 // Spec: one child. Cmd is configured by the caller (path, args, env, files, pipes) and started by Spawn.
 type Spec struct {
 	Cmd *exec.Cmd
+	// Context places the child's span; nil is its own trace.
+	Context context.Context
 	// SameGroup keeps the child in the caller's process group (a guardian whose own group is the unit); kills then
 	// reach only the child itself.
 	SameGroup bool
@@ -50,7 +53,7 @@ func Spawn(s Spec) (*Proc, error) {
 		}
 		c.SysProcAttr.Setpgid = true
 	}
-	ran := obs.Child(context.Background(), c.Path)
+	ran := obs.Child(cmp.Or(s.Context, context.Background()), c.Path)
 	if err := c.Start(); err != nil {
 		ran(err)
 		return nil, err
