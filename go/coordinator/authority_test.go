@@ -100,6 +100,7 @@ func TestAuthority(t *testing.T) {
 
 	two, one := `{"environments":[{"hostId":"h","checkoutPath":"/a"},{"hostId":"h","checkoutPath":"/b"}]}`, `{"environments":[{"hostId":"h","checkoutPath":"/b"}]}`
 	check("a removed checkout path is kept", dropsNeeded(recOf(json.RawMessage(two)), recOf(json.RawMessage(one))), true)
+	check("two checkouts that read alike are one", dropsNeeded(recOf(json.RawMessage(`{"environments":[{"hostId":"h","repo":"a b","checkoutPath":"/c"},{"hostId":"h","repo":"a","checkoutPath":"b /c"}]}`)), recOf(json.RawMessage(`{"environments":[{"hostId":"h","repo":"a","checkoutPath":"b /c"}]}`))), true)
 	_, refusedWrite := projectWrite(&Request{person: operator, hubFleet: &hubFleetCall{}}, true, projectWriteArgs{id: "x", requestID: "r"})
 	check("an operator's outside agent writes a project", refusedWrite == nil || !strings.Contains(refusedWrite.Error(), "outside hub"), false)
 

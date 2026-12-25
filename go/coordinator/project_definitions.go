@@ -93,7 +93,7 @@ func dropsNeeded(previous, next rawObject) bool {
 			needed = append(needed, "repo "+r.Remote)
 		}
 		for _, e := range s.Environments {
-			needed = append(needed, "checkout "+e.HostID+" "+e.Repo+" "+e.CheckoutPath) // readiness checks each path
+			needed = append(needed, "checkout "+js([]string{e.HostID, e.Repo, e.CheckoutPath})) // a tuple: readiness checks each path
 		}
 		if s.Execution.Forge {
 			needed = append(needed, "publishing")
