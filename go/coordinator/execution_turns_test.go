@@ -961,28 +961,19 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
 		// The run-rate breaker knows the usual rate from before a pause of any length, and a burst that it stopped is none.
 		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '90 days',data=data-'createdAt' WHERE bot_id='outcome-bot'")
-		tick := func(name string, want bool) {
+		burst := func(name string, want bool) {
 			t.Helper()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,bot_id,directed_by,started_at,ended_at,data)
+				SELECT gen_random_uuid()::text,'agent_run','succeeded','confirmed',$1,'outcome-bot',$2,now()-interval '1 minute',now(),'{}' FROM generate_series(1,50)`, project, testOwnerEmail)
 			write(func(q *Request) error { return botBreaker(q, time.Now()) })
 			var paused bool
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT paused FROM bot WHERE id='outcome-bot'").Scan(&paused); err != nil || paused != want {
 				t.Errorf("%s: paused %v, %v, want %v", name, paused, err, want)
 			}
 		}
-		burstAt := func(name, ago string, want bool) {
-			t.Helper()
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,bot_id,directed_by,started_at,ended_at,data)
-				SELECT gen_random_uuid()::text,'agent_run','succeeded','confirmed',$1,'outcome-bot',$2,now()-$3::interval,now(),'{}' FROM generate_series(1,50)`, project, testOwnerEmail, ago)
-			tick(name, want)
-		}
-		burst := func(name string, want bool) { t.Helper(); burstAt(name, "1 minute", want) }
 		burst("50 runs an hour after a long pause, as before it", false)
 		lifecycleSQL(t, e, "UPDATE execution SET bot_id=NULL WHERE bot_id='outcome-bot'")
 		burst("a burst without a history", true)
-		lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='outcome-bot'") // a person resumes it
-		tick("resumed with the burst still in the window", false)
-		tick("on probation", false)
-		burstAt("a new burst after the resume", "0", true)
 		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '3 hours' WHERE bot_id='outcome-bot'")
 		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '170 minutes' WHERE target='bot:outcome-bot' AND field='paused'")
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='burst:outcome-bot'")

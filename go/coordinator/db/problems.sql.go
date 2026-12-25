@@ -95,7 +95,7 @@ WITH runs AS (
 ), rates AS MATERIALIZED (
  SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => $2::int) GROUP BY 1
 )
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(b.unpaused_at, now())::timestamptz AS unpaused_at, coalesce(r.recent, 0)::int AS recent,
  coalesce(CASE WHEN r.recent >= $1::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
   SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => $2::int)
    AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
@@ -111,13 +111,14 @@ type BotRunRatesParams struct {
 }
 
 type BotRunRatesRow struct {
-	ID       string
-	Name     string
-	Paused   bool
-	PausedBy string
-	PausedAt *time.Time
-	Recent   int32
-	Median   float64
+	ID         string
+	Name       string
+	Paused     bool
+	PausedBy   string
+	PausedAt   *time.Time
+	UnpausedAt pgtype.Timestamptz
+	Recent     int32
+	Median     float64
 }
 
 // Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
@@ -139,6 +140,7 @@ func (q *Queries) BotRunRates(ctx context.Context, arg BotRunRatesParams) ([]Bot
 			&i.Paused,
 			&i.PausedBy,
 			&i.PausedAt,
+			&i.UnpausedAt,
 			&i.Recent,
 			&i.Median,
 		); err != nil {

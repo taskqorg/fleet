@@ -2598,8 +2598,8 @@ func botBreaker(q *Request, now time.Time) error {
 				return err
 			}
 		case held != nil && !b.Paused && st.Probation == "":
-			// A person resumed it: probation from now. Before the trip, so the burst it paused for cannot pause it again.
-			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
+			// A person resumed it: probation from the resume. Before the trip, so the burst it paused for cannot pause it again.
+			st.PausedAt, st.Probation = "", b.UnpausedAt.Time.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
 				return err
 			}
