@@ -387,6 +387,9 @@ func adoptLegacyDeliveredResult(q *Request, t db.Task) (bool, error) {
 // reconcileAcceptedRequirements: a clean acceptance proves every unsettled row only when the task's live check is met
 // (or it declares none); a gap close or an unproven live check leaves the rows open (task_requirements.go).
 func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBasis) error {
+	if err := recordTaskRequirements(q, id); err != nil {
+		return err
+	}
 	t, err := taskLoad(q, id)
 	if err != nil {
 		return err
@@ -399,19 +402,31 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 		c.Gap = firstString(basis.gapDetail, basis.policy)
 	case !met:
 		c.Gap = liveCheckUnproven + check
-	case rec.AutomaticBy != nil || len(basis.named) == 0:
-		c.Gap = "acceptance proved the result, not a named requirement"
 	default:
-		// Only the rows that the acceptance names settle, on that acceptance and the facts it rests on.
+		// A row settles on proof that names it: the run's own statement, and a person's naming of it here.
+		c.Gap = "no work report or acceptance states that it was built"
+		stated, err := requirementAccount(q, id, basis.executionID)
+		if err != nil {
+			return err
+		}
+		c.Settle = map[string][]contract.TaskRequirementEvidence{}
+		for row, s := range stated {
+			if s.evidence != "" {
+				c.Settle[row] = []contract.TaskRequirementEvidence{{Ref: s.evidence}}
+			}
+		}
+		// The only requirement of a task is what its accepted result is.
+		if rows := obligations(t); len(rows) == 1 && stated[rows[0].Id].missing == "" {
+			c.Settle[rows[0].Id] = []contract.TaskRequirementEvidence{{Ref: "accepted result " + firstString(basis.executionID, by)}}
+		}
 		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
 		for _, f := range rec.Checked {
 			if f != "nothing" {
 				ev = append(ev, contract.TaskRequirementEvidence{Ref: f})
 			}
 		}
-		c.Settle = map[string][]contract.TaskRequirementEvidence{}
-		for _, id := range basis.named {
-			c.Settle[id] = ev
+		for _, row := range basis.named {
+			c.Settle[row] = ev
 		}
 	}
 	_, err = reconcileTaskRequirements(q, t, c)

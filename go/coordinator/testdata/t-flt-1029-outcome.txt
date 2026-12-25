@@ -1,0 +1,26 @@
+Owner decision 2026-12-14 (fplan round 2 "self-healing instead of marks", all 8 proposals accepted, then "implement"). Brainstorm doc: https://claude.ai/artifact/N3BoDYBkupfVvyWebsHDYS
+
+Problem: Fleet reacts to host trouble with separate one-off marks (T-FLT-994 preparation mark; draft PR taskqorg/fleet#2137 lost-run mark). One fluctuation can stop work on a host until a person intervenes. The owner rejected adding more marks and wants one self-healing mechanism.
+
+Route = (host, agent kind, account, project), the combination run outcomes are already classified by (owner decision 2026-12-09, docs/contracts/execution-and-dispatch.md).
+
+Do this as design first: write docs/designs/fleet-route-health.md, get the owner's approval of the design (and of the contract change in docs/contracts/execution-and-dispatch.md that replaces the "Planned (not yet wired)" paragraph and the host-fault mark), then implement in slices. Each slice is its own PR.
+
+Acceptance items (from the accepted round; the reviewer checks the result against each):
+1. One route-health model replaces separate marks. Each route has one of four states: healthy, suspect, down, recovering. The state is derived from run outcomes and readiness checks. The T-FLT-994 preparation failure and the lost-run signal of PR #2137 become inputs of this model, not separate rules.
+2. One failure is not a verdict. A suspect route gets half its normal share of work, not zero. A route is down only after two failures with the same cause in a row with no success between.
+3. Fleet checks a down route itself: a small probe run (clone, write, commit, push, delete on a scratch branch) about every 10 minutes. Success moves the route to recovering, and its share returns in steps to normal. No person action is needed.
+4. Work does not stop: a lost run continues on a healthy route with the retained handoff; the task does not fail and does not wait for a manual fail. If every route is down, the task waits with a clear cause, and a Problem opens only after 30 minutes without recovery.
+5. Fleet diagnoses a down route itself (runs host diagnosis and attaches the result) and fixes known safe causes itself (restart a stopped executor, rerun a readiness check, update a stale branch). Keys, money and new access are never touched: for them one Problem says exactly what the owner must do.
+6. Route health is visible as one line per route on the Fleet home: state, last cause, time to next check.
+7. PR taskqorg/fleet#2137 becomes the first slice (the lost-run signal) instead of being approved as a separate rule; keep its tests.
+8. Verify with a drill: stop the executor on windows for 15 minutes. Success rule, fixed in advance: no task fails, work moves to other routes, windows returns by itself within 20 minutes after its executor starts again, nobody presses anything. Run it as an experiment task with a verdict.
+
+Thresholds (half share, 10 and 30 minutes, return steps) are starting values: the design sets them from the last week of run data and shows the numbers to the owner.
+
+
+Amended 2026-12-14 by the coordinator, owner instruction in chat ("давай сделаем ... Правило в PR #2137: потерянный запуск помечает хост, следующий запуск идёт на другой хост"): slice 1 is approved to start as soon as the design lands (T-FLT-1033 / PR #2144). Slice 1 = the lost-run signal from draft PR taskqorg/fleet#2137, rebased onto current main and expressed as an input of the route-health model (a lost run makes the route suspect; the next run of that work goes to another healthy route). Keep #2137's tests. This replaces approving #2137 as a separate rule.
+
+Amended 2026-12-14 by the coordinator, owner decision ("1 первый" on Q-FLT-1727): this task is nonvisual. Item 6 (route-health line on the Fleet home) moves to T-FLT-1039. Missing tool: task_update cannot change completionRequirements.visualImpact (400 Unknown field).
+
+2026-12-14: slice 1 is T-FLT-1051 / PR #2167; skip it. Next: slice 2 from main.

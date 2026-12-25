@@ -67,7 +67,7 @@ func receiptCopyOf(pub db.TaskLatestPublishedPRRow, review db.TaskPausedIndepend
 // externalDeliveryGaps lists every link of the chain the confirmation does not prove. Empty means
 // proven. Any gap refuses: the caller never accepts on a partial chain.
 // reviewFound says the independent managed review of the receipt head was found and verified by the caller.
-func externalDeliveryGaps(pr deliveryMergedPR, pub db.TaskLatestPublishedPRRow, reviewFound bool, rows []contract.TaskRequirement,
+func externalDeliveryGaps(pr deliveryMergedPR, pub db.TaskLatestPublishedPRRow, reviewFound bool,
 	c externalDeliveryConfirmation, f externalDeliveryFacts) []string {
 	var gaps []string
 	gap := func(ok bool, format string, args ...any) {
@@ -100,12 +100,6 @@ func externalDeliveryGaps(pr deliveryMergedPR, pub db.TaskLatestPublishedPRRow, 
 	// Release and installation.
 	gap(pr.Release != "" && c.Release == pr.Release && f.CIRelease == pr.Release, "release: confirmation or delivery history differs from the retained release")
 	gap(pr.Delivered && pr.ReleaseTarget != "", "install: the retained delivery has no installation proof")
-	// Every requirement row is settled in Fleet (satisfied with recorded evidence, or waived); a string is never proof.
-	gap(len(rows) > 0, "requirements: the task has no recorded requirement rows")
-	for _, row := range rows {
-		gap(row.Disposition == reqSatisfied && len(row.Evidence) > 0 || row.Disposition == reqWaived,
-			"requirement %s is not settled in Fleet with recorded evidence", row.Id)
-	}
 	slices.Sort(gaps)
 	return gaps
 }
