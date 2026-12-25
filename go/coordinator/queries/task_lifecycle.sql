@@ -225,11 +225,17 @@ ORDER BY qq.answered_at,qq.id LIMIT $1;
 
 -- name: TaskInactiveInProgress :many
 -- Repair the stored state even when a Problem already owns recovery.
+-- The live executions are read in seq order (walkingIndex), so execution_active_seq serves them: the statistics of state
+-- often hold no live value, and the planner then read every execution.
+WITH live AS MATERIALIZED (
+ SELECT e.task_id,e.session_id FROM execution e
+ WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
+ AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
+ ORDER BY e.seq
+)
 SELECT t.id FROM task t
 WHERE t.state='in_progress' AND t.tombstoned_at IS NULL
- AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
-  AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
-  AND (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
+ AND NOT EXISTS (SELECT 1 FROM live e WHERE (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
    SELECT 1 FROM session s WHERE s.id=e.session_id AND s.task_id=t.id))))
  AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
   WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))

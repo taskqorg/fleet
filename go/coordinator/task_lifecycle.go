@@ -233,7 +233,7 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		if err != nil {
 			return err
 		}
-		inactive, err = q.db().TaskInactiveInProgress(q.ctx(), taskWakeCohort)
+		inactive, err = walkingIndex(q, func() ([]string, error) { return q.db().TaskInactiveInProgress(q.ctx(), taskWakeCohort) })
 		return err
 	}); err != nil {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
