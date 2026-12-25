@@ -2891,7 +2891,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
 		// was queued is read by then. A Lab trial keeps its own rule and wording.
-		pinned := deref(e.ExperimentID) == "" && (deref(e.WaitDetail) == reason || strings.HasPrefix(deref(e.WaitDetail), reason+hostRefusalSeparator)) &&
+		pinned := deref(e.ExperimentID) == "" && (deref(e.WaitDetail) == reason || strings.HasPrefix(deref(e.WaitDetail), reason+" · ")) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && pinnedHostLacks(&e, cs)
 		// A run that only static host refusals keep from starting (a missing path, root, platform, tool or capability
 		// version) ends after 30 minutes with those reasons instead of waiting forever (T-FLT-1142).

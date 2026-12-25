@@ -15,7 +15,8 @@ Columns: **Auth** is the contract's caller rule (`owner`, `architect`, `person`,
 | `access_grant_check` | person | tool | Re-probes a grant | `audit()` on the grant |
 | `access_grant_revoke` | owner | tool | Removes a grant on server and PDS18 | `audit()` on the grant |
 | `access_grant_people` | owner | tool | Grant audience | `audit()` (`people`, `groups`) |
-| `access_server_add` | owner | tool | Records a server, pins its host key | `audit()` (`access-server`) |
+| `access_server_add` | owner | tool | Records a server, pins its host key; `moved` takes a new address or key and stops its grants until the check | `audit()` (`access-server`, `access-grant`) |
+| `access_server_move_ask` | person | tool | Asks the owner to move a server; nothing moves before Approve | question and `audit()` of the move |
 | `access_onboard` | person | tool | Starts key or login onboarding | Opens a key request card |
 | `connections_key_request` | architect | tool | Asks for a key value | Question kind `secret`; answer is `{connection, fingerprint, state}` only |
 | `connections_key_add` | owner | no | Stores a key value | `audit()` key row with fingerprint |

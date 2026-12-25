@@ -5,7 +5,7 @@
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
 umask 022
-FLEET_PROVISION_VERSION=6
+FLEET_PROVISION_VERSION=7
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -470,14 +470,18 @@ r_probe_files() {
 	echo "ok probe-files $user"
 }
 
-# jump-allow <label> <key> <host:port>: on a jump server, the key may only forward to host:port as fleet-jump.
+# jump-allow <label> <key> <host:port>: on a jump server, the key may also forward to host:port as fleet-jump, and only
+# to the targets allowed it. One line per key: sshd reads only the first line that matches.
 r_jump_allow() {
 	local label=$1 key=$2 target=$3
 	want "$label" "$P_LABEL" label; want "$key" "$P_KEY" key; want "$target" "$P_TARGET" target
 	id -u fleet-jump >/dev/null 2>&1 || useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin fleet-jump
-	mkdir -p "$KEYS"; touch "$KEYS/fleet-jump"; chmod 0644 "$KEYS/fleet-jump"
-	sed -i "/ fleet:$label\$/d" "$KEYS/fleet-jump"
-	echo "restrict,port-forwarding,permitopen=\"$target\" ssh-ed25519 $key fleet:$label" >> "$KEYS/fleet-jump"
+	mkdir -p "$KEYS"; touch "$KEYS/fleet-jump"
+	local f="$KEYS/fleet-jump" open lock
+	exec {lock}<"$KEYS"; flock -x "$lock" # two allows at once would each drop the other's target
+	open=$({ grep -F " ssh-ed25519 $key " "$f" | grep -o 'permitopen="[^"]*"' || true; echo "permitopen=\"$target\""; } | awk '!seen[$0]++' | paste -sd, -)
+	{ grep -vF " ssh-ed25519 $key " "$f" | grep -v " fleet:$label\$" || true; echo "restrict,port-forwarding,$open ssh-ed25519 $key fleet:$label"; } > "$f.new"
+	chmod 0644 "$f.new"; mv "$f.new" "$f"
 	if [[ ! -f /etc/ssh/sshd_config.d/fleet-jump.conf ]]; then
 		cat > /etc/ssh/sshd_config.d/fleet-jump.conf <<EOF
 # fleet-provision $FLEET_PROVISION_VERSION: forwarding only, for the servers behind this one
@@ -498,7 +502,11 @@ EOF
 r_jump_deny() {
 	local label=$1
 	want "$label" "$P_LABEL" label
-	[[ -f "$KEYS/fleet-jump" ]] && sed -i "/ fleet:$label\$/d" "$KEYS/fleet-jump"
+	if [[ -f "$KEYS/fleet-jump" ]]; then
+		local lock
+		exec {lock}<"$KEYS"; flock -x "$lock"
+		sed -i "/ fleet:$label\$/d" "$KEYS/fleet-jump"
+	fi
 	echo "ok jump-deny $label"
 }
 

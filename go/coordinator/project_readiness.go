@@ -990,6 +990,9 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			}
 			readinessUntestable(&i)
 		}
+		if g.Moved != "" { // a proof of the old server counts for nothing: the start gate forgets it
+			readinessMissing(&i, "Host administrator", "The server has moved: run its enroll command, then access_server_check; the grant's error says what is still missing")
+		}
 		global(i, "server:"+g.ServerID)
 	}
 

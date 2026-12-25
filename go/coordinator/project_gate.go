@@ -46,7 +46,7 @@ func (g readinessGate) holds(host string) string {
 	if reason, ok := g.Hosts[host]; ok {
 		return reason
 	}
-	return firstString(g.Other, readinessNotReady+"no checkout on "+host+" (Fleet owner)")
+	return firstString(g.Other, readinessNotReady+"no checkout of the project (Fleet owner)")
 }
 
 func storedReadinessGate(q *Request, pid string) (readinessGate, error) {
@@ -106,11 +106,8 @@ func gateOf(g readinessGate, r readinessReport, global []readinessItem, now int6
 		if n < 0 {
 			return ""
 		}
-		i, where := items[n], ""
-		if i.HostId != nil {
-			where = " on " + *i.HostId
-		}
-		return readinessNotReady + i.Label + where + " " + readinessText(i) + " (" + i.Actor + ")"
+		i := items[n] // the wait names the hosts (hostRefusalDetail), so one reason reads the same on each
+		return readinessNotReady + i.Label + " " + readinessText(i) + " (" + i.Actor + ")"
 	}
 	g.Hosts, g.Other, g.Recheck = map[string]string{}, first(global), false
 	for _, h := range r.setup.Hosts {

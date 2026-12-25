@@ -644,6 +644,36 @@ func (q *Queries) AccessGrantsNamingConnection(ctx context.Context, connection s
 	return items, nil
 }
 
+const accessMoveCard = `-- name: AccessMoveCard :many
+SELECT id, data FROM question WHERE state = 'open' AND data @> jsonb_build_object('serverMove', jsonb_build_object('server', $1::text))
+`
+
+type AccessMoveCardRow struct {
+	ID   string
+	Data []byte
+}
+
+// The open card asking to move a server.
+func (q *Queries) AccessMoveCard(ctx context.Context, server string) ([]AccessMoveCardRow, error) {
+	rows, err := q.db.Query(ctx, accessMoveCard, server)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccessMoveCardRow
+	for rows.Next() {
+		var i AccessMoveCardRow
+		if err := rows.Scan(&i.ID, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accessServerChecked = `-- name: AccessServerChecked :exec
 UPDATE access_server SET payload = jsonb_set(payload, '{checked}', $1::jsonb)
  || jsonb_strip_nulls(jsonb_build_object('lastObservedVersion',
@@ -759,6 +789,31 @@ func (q *Queries) AccessServerList(ctx context.Context) ([]AccessServerListRow, 
 		return nil, err
 	}
 	return items, nil
+}
+
+const accessServerMove = `-- name: AccessServerMove :exec
+UPDATE access_server SET address = $1, via = $2, host_key = $3, enrolled_at = NULL, payload = $4,
+ updated_at = clock_timestamp() WHERE id = $5
+`
+
+type AccessServerMoveParams struct {
+	Address string
+	Via     *string
+	HostKey *string
+	Payload []byte
+	ID      string
+}
+
+// A moved server is not enrolled and has no check: the payload is replaced.
+func (q *Queries) AccessServerMove(ctx context.Context, arg AccessServerMoveParams) error {
+	_, err := q.db.Exec(ctx, accessServerMove,
+		arg.Address,
+		arg.Via,
+		arg.HostKey,
+		arg.Payload,
+		arg.ID,
+	)
+	return err
 }
 
 const accessWorkDelete = `-- name: AccessWorkDelete :exec
