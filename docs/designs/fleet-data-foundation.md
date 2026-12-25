@@ -701,6 +701,7 @@ Throughput is not the constraint. A write transaction takes a few milliseconds (
 |---|---|---|
 | Artifact routes (`reserve`, `parts`, `commit`, `verified`) | One artifact row per reservation; a verified object is never overwritten; promotion happens once. | Execution scope for short transactions around store calls; the store calls themselves run outside any transaction. A first reservation writes its rows without GLOBAL, under the object lock and the execution row lock; a multipart one also shares a content lock with forced purge, so the purge lists it. A blocked diagnostic keeps GLOBAL. |
 | Lease renewal (`artifacts/renew`, `artifacts/parts`) | A renewal never shortens a lease, and expiry never fails a lease renewed before its decision. | One write of the copy row without GLOBAL; expiry locks the row and reads the lease again. A renewal that restarts a verification decides that part under GLOBAL. |
+| Usage reconciliation of a key, daily paid check | A key's reading and window change under its row lock, as at gateway ingest; a Problem is set from one writer at a time. | One write per key without GLOBAL. The paid check reads its gaps in a read transaction and writes only its Problems under GLOBAL. |
 | `POST /api/hosts/stores` and store fields of poll | Only the store's own host registers or updates it. | GLOBAL write |
 | Placement worker, lease expiry, purge reconciliation | Copy, delete and purge decisions see current rows; never delete a last copy. | GLOBAL write per decision; store calls between transactions |
 
