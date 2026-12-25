@@ -58,6 +58,9 @@ func (h harness) Normalize(event map[string]any) map[string]any {
 	if h.name == "claude" {
 		return claudeResumeMissing(event)
 	}
+	if isACP(h.name) {
+		event["toolNameFreeText"] = true // an ACP tool's name is its title, which can hold a command
+	}
 	return event
 }
 
@@ -580,7 +583,7 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 				children = append(children, M{"threadId": c, "parentThreadId": s.thread, "tool": it.Tool.V, "binding": M{"model": model, "account": "parent"}, "state": it.AgentsStates[thread]})
 			}
 		}
-		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v}, false, nil
+		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v, "toolServer": item["server"], "toolMs": item["durationMs"]}, false, nil
 	case method == "model/rerouted" && p.ToModel != "": // the server gave the turn to another model
 		return nil, M{"type": "model.rerouted", "model": p.ToModel, "native": v}, false, nil
 	case method == "thread/tokenUsage/updated":
