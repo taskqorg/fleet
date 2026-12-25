@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -186,7 +187,8 @@ func nameHTTPSpan(ctx context.Context, name string) {
 	}
 }
 
-// setHTTPSpanAttr tags the request's server span; values are fixed words, never request data.
+// setHTTPSpanAttr tags the request's server span; values are fixed words, or ids and numbers the coordinator takes
+// itself, never request text.
 func setHTTPSpanAttr(ctx context.Context, key, value string) {
 	if s := obs.From(ctx); s != nil && s.Kind == obs.KindServer {
 		s.Set(key, value)
@@ -269,7 +271,42 @@ func spanName(r *http.Request) string {
 	return r.Pattern
 }
 
+// The server span of POST /api/hosts/spans says where its time went (fleet-telemetry.md, host route delivery): the wait
+// for the body, the decoding after it and the handling, with the sending host and the batch's size. The span's own host_id
+// is the coordinator's.
+type timedReader struct {
+	r    io.Reader
+	n    int
+	wait time.Duration
+}
+
+func (t *timedReader) Read(p []byte) (int, error) {
+	start := time.Now()
+	n, err := t.r.Read(p)
+	t.wait += time.Since(start)
+	t.n += n
+	return n, err
+}
+
+func timeSpanBody(q *Request, r io.Reader) (io.Reader, func()) {
+	t := &timedReader{r: r}
+	return t, func() {
+		q.bodyReadAt = time.Now()
+		setHTTPSpanAttr(q.ctx(), "fleet.sender_host", q.host.HostID)
+		setHTTPSpanAttr(q.ctx(), "fleet.body_read_ms", durationMs(t.wait))
+		setHTTPSpanAttr(q.ctx(), "fleet.body_bytes", strconv.Itoa(t.n))
+	}
+}
+
+func durationMs(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
+
 func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
+	start := time.Now()
+	if !q.bodyReadAt.IsZero() {
+		setHTTPSpanAttr(q.ctx(), "fleet.decode_ms", durationMs(start.Sub(q.bodyReadAt)))
+	}
+	setHTTPSpanAttr(q.ctx(), "fleet.spans", strconv.Itoa(len(b.Spans)))
+	defer func() { setHTTPSpanAttr(q.ctx(), "fleet.handle_ms", durationMs(time.Since(start))) }()
 	// The host drops a batch only for a refusal that says batchId (executor/spans.go: spanBatchRefused).
 	if b.BatchId == "" || len(b.Spans) > 5000 {
 		return nil, fail(400, "Expected batchId and at most 5000 spans")
@@ -343,7 +380,10 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			spanWriter.Discard(accepted) // telemetry off: dropped and counted, the host does not retry
 		}
 	} else if accepted > 0 {
-		if err := spanWriter.AddBatch(host+":"+b.BatchId, accepted, buf.Bytes()); err != nil {
+		stored := time.Now()
+		err := spanWriter.AddBatch(host+":"+b.BatchId, accepted, buf.Bytes())
+		setHTTPSpanAttr(q.ctx(), "fleet.store_ms", durationMs(time.Since(stored))) // the disk store, part of handle_ms
+		if err != nil {
 			log.Printf("telemetry: host spans: %v", err)
 			return nil, fail(503, "Span store unavailable") // the host keeps the batch
 		}

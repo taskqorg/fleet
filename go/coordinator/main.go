@@ -587,6 +587,7 @@ type Request struct {
 	// unknownEmail: the email Access signed in for a person Fleet does not know, set only for boot (bootUnknownAllowed).
 	unknownEmail string
 	body         json.RawMessage
+	bodyReadAt   time.Time            // a host span batch: its body is here (timeSpanBody)
 	accessSplit  bool                 // live gateway confirmation sampled before the Access read transaction
 	taskYoutrack *taskYoutrackLink    // verified before the task_create write transaction
 	reviewLive   *reviewLiveHead      // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
@@ -673,7 +674,13 @@ func (a *App) readBody(q *Request) error {
 	if q.r.Method == "GET" || q.r.Body == nil {
 		return nil
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(nil, q.r.Body, 1<<20))
+	var body io.Reader = http.MaxBytesReader(nil, q.r.Body, 1<<20)
+	if q.host != nil && q.r.URL.Path == contract.RouteSpans.Path {
+		var done func()
+		body, done = timeSpanBody(q, body)
+		defer done() // a refused or stalled upload says its time too
+	}
+	dec := json.NewDecoder(body)
 	var raw json.RawMessage
 	if err := dec.Decode(&raw); err != nil {
 		if err.Error() == "EOF" {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -19,6 +21,10 @@ import (
 	"fleet/contract"
 	"fleet/obs"
 )
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // Requirement N5 (the request struct is the contract). Risk: encoding/json matches keys without regard to case and
 // reads a missing number as 0, so a body acts on another host or run than the one checked, or a stop budget of 0
@@ -97,6 +103,24 @@ func TestRequestDecoding(t *testing.T) {
 			if err := (&App{}).readBody(&Request{r: httptest.NewRequest("POST", contract.RouteSpans.Path, body)}); !errors.As(err, &he) || he.Code != want {
 				t.Errorf("a broken body: %v, want %d", err, want)
 			}
+		}
+		// The request's span says who sent the batch and where the time went (T-FLT-1423): the host's span_id is its own.
+		ctx2, server := obs.Start(t.Context(), "", obs.KindServer)
+		sent := jsonBytes(batch)
+		slow := &Request{host: &authHost{HostID: "a"}, r: httptest.NewRequestWithContext(ctx2, "POST", contract.RouteSpans.Path,
+			io.MultiReader(readerFunc(func([]byte) (int, error) { time.Sleep(20 * time.Millisecond); return 0, io.EOF }), bytes.NewReader(sent)))}
+		var got contract.SpanBatchRequest
+		if err := errors.Join((&App{}).readBody(slow), decode(slow.body, &got)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hostSpans(slow, &got); err != nil {
+			t.Fatal(err)
+		}
+		attrs := server.Attrs
+		if ms, _ := strconv.Atoi(attrs["fleet.body_read_ms"]); ms < 20 || attrs["fleet.body_bytes"] != strconv.Itoa(len(sent)) ||
+			attrs["fleet.sender_host"] != "a" || attrs["fleet.spans"] != "1" ||
+			attrs["fleet.decode_ms"] == "" || attrs["fleet.handle_ms"] == "" || attrs["fleet.store_ms"] == "" {
+			t.Errorf("the request's span: %v", attrs)
 		}
 		// A host that only reports telemetry tells of its lost spans too.
 		_, gap := obs.Start(t.Context(), "telemetry.gap", obs.KindCheck)
