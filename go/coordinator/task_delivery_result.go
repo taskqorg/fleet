@@ -2305,10 +2305,6 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			return recover("The delivery check had no access or no tool. Missing: " + truncateRunes(strings.TrimRight(strings.TrimSpace(*e.Report.Summary), "."), 500) +
 				". Repair it, then a task operator retries to run the check again")
 		}
-		// A retried check is no admission of its own; its report is the latest word of the same check.
-		if !slices.ContainsFunc(attempts, func(a db.TaskDeliveryVerification) bool { return a.ExecutionID == e.ID }) {
-			attempts = append(attempts, db.TaskDeliveryVerification{ExecutionID: e.ID})
-		}
 		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
 		if err != nil || completed {
 			return "delivered, not observed", time.Time{}, err

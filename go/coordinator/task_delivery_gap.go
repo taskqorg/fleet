@@ -841,6 +841,16 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	}
 
 	plan := deliveredGap{delivery: pr, check: check, key: key, autoAccept: autoAccept}
+	// The check's reports: its admitted turns and every gap report. Any other failed turn is a failure and blocks.
+	reported, err := q.db().TaskDeliveryGapReports(q.ctx(), db.TaskDeliveryGapReportsParams{TaskID: t.ID, Key: key})
+	if err != nil {
+		return none, err
+	}
+	for _, id := range reported {
+		if !slices.ContainsFunc(attempts, func(a db.TaskDeliveryVerification) bool { return a.ExecutionID == id }) {
+			attempts = append(attempts, db.TaskDeliveryVerification{ExecutionID: id})
+		}
+	}
 	runID, gap, detail, ids, err := evaluateDeliveryGapAttempts(q, t, key, attempts)
 	if err != nil {
 		return none, err
@@ -889,12 +899,10 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: plan.result.id, AttemptIds: ids,
-		// An earlier check turn that failed before this gap report is not newer work; a latest failure was refused above.
-		AllowFailedChecks: gap != "", Repo: pr.Repo, Host: urlHost(pr.URL), Head: pr.HeadSHA,
 		AllowDiagnostics: deliverySuppliesResult(t, pr) && !minorUITask(t) && !needsDesignSelection(t) &&
 			len(jsonStrings(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
-		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch,
+		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
 		InstalledAt: tsOf(&landed), MergedAt: tsOf(&merged),
 	})
 	if err != nil {

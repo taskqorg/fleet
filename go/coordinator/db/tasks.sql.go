@@ -662,6 +662,38 @@ func (q *Queries) TaskDeliveryForgeRefs(ctx context.Context, taskIds []string) (
 	return items, nil
 }
 
+const taskDeliveryGapReports = `-- name: TaskDeliveryGapReports :many
+SELECT id FROM execution WHERE task_id = $1::text AND tombstoned_at IS NULL
+ AND data->'report'->>'liveCheck' = $2::text AND data->'report'->>'liveCheckGap' IS NOT NULL
+ORDER BY seq
+`
+
+type TaskDeliveryGapReportsParams struct {
+	TaskID string
+	Key    string
+}
+
+// Every turn that reported a gap of this delivery check, a retried check's too.
+func (q *Queries) TaskDeliveryGapReports(ctx context.Context, arg TaskDeliveryGapReportsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryGapReports, arg.TaskID, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskDeliveryRejections = `-- name: TaskDeliveryRejections :many
 SELECT coalesce(execution_id,'')::text AS execution_id,data,answered_at
 FROM question

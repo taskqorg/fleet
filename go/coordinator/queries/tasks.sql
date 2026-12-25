@@ -895,3 +895,9 @@ SELECT EXISTS(SELECT 1 FROM question WHERE task_id = @task_id::text AND request_
 -- name: TaskRemainderTold :one
 -- What the task closed without and who carries it (carryRemainder).
 SELECT value FROM audit_log WHERE target = @target::text AND field = 'task_remainder' ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskDeliveryGapReports :many
+-- Every turn that reported a gap of this delivery check, a retried check's too.
+SELECT id FROM execution WHERE task_id = @task_id::text AND tombstoned_at IS NULL
+ AND data->'report'->>'liveCheck' = @key::text AND data->'report'->>'liveCheckGap' IS NOT NULL
+ORDER BY seq;
