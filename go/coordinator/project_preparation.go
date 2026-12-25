@@ -299,7 +299,8 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 }
 
 // preparationSettled: the hosts a Recheck does not prepare again. This is when to retry, not whether the project is
-// ready (projectReadinessOf), and its conditions are the ones Recheck has always had: nothing in flight, the repository
+// ready (projectReadinessOf), and it reads and asks what Recheck always has: the latest preparation and readiness check
+// of a host, finished or not (a cancelled one says nothing and retries), nothing in flight, the repository
 // read, the checkout seen or prepared, the forge of a parsable repository seen or routed, and nothing failed that the
 // current settings ask for (project policy aside).
 func preparationSettled(q *Request, pid string, settings rawObject) (map[string]bool, error) {
@@ -309,7 +310,9 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 		return nil, err
 	}
 	cfg := agentView[preparationSettings](settings)
-	jobs, _, err := readinessHostJobs(q, &readinessInputs{now: now, online: online}, pid, cfg)
+	latest, err := unscoped(q, func() ([]db.ProjectHostPreparationLatestRow, error) {
+		return q.db().ProjectHostPreparationLatest(q.ctx(), pid)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -324,12 +327,31 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 	})
 	out := map[string]bool{}
 	for _, h := range online {
-		j := jobs[h.id]
-		if j == nil || j.active || j.done == nil || j.prep != nil && j.prep.ExecutionState == db.ExecutionStateFailed {
+		var prep, ready *db.ProjectHostPreparationLatestRow
+		active := false
+		for i := range latest {
+			row := &latest[i]
+			if deref(row.HostID) != h.id || !commandMatchesProject(row.Kind, row.CommandPayload, cfg, h.id) {
+				continue
+			}
+			running := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
+			// A result from before the host came back does not count.
+			if !running && h.onlineSince > 0 && row.ObservedAtMs < h.onlineSince {
+				continue
+			}
+			active = active || running
+			switch row.Kind {
+			case string(contract.CommandKindPrepareCheckout):
+				prep = row
+			case "readiness":
+				ready = row
+			}
+		}
+		if active || ready == nil || prep != nil && prep.ExecutionState == db.ExecutionStateFailed {
 			continue
 		}
 		var data contract.Readiness
-		if json.Unmarshal(j.done.ReadinessData, &data) != nil {
+		if json.Unmarshal(ready.ReadinessData, &data) != nil {
 			continue
 		}
 		var checkout, remote, forge, bad bool
@@ -352,7 +374,7 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 				bad = bad || failed && !c.ProjectPolicy()
 			}
 		}
-		checkout = checkout || j.prep != nil && j.prep.ExecutionState == db.ExecutionStateSucceeded && cfg.primaryBinding(h.id) != nil
+		checkout = checkout || prep != nil && prep.ExecutionState == db.ExecutionStateSucceeded && cfg.primaryBinding(h.id) != nil
 		forge = forge || hasRef && publishingHostHasRoute(h.capabilities, ref, h.id, appReady)
 		out[h.id] = !bad && checkout && remote && (forge || !hasForgeRepo)
 	}
