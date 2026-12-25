@@ -107,19 +107,26 @@ SELECT (
 -- name: TaskActiveLinkedExecutionCount :one
 -- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
 -- Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
-WITH roots AS (
+-- The live executions are read in seq order (walkingIndex), so execution_active_seq serves them: the statistics of state
+-- often hold no live value, and the planner then read every execution.
+WITH live AS MATERIALIZED (
+ SELECT e.id,e.task_id,e.parent_execution_id,e.delegation IS NOT NULL AS delegated,e.data->>'pipelineRunId' AS pipeline_run_id
+ FROM execution e
+ WHERE e.state IN ('preparing','running','waiting')
+ AND NOT (e.data ? 'receiptHistoryOnly')
+ AND e.kind IN ('pipeline_run','agent_run','host_job')
+ ORDER BY e.seq
+), roots AS (
  SELECT r.id,r.kind FROM execution r WHERE r.task_id= @task_id
  UNION ALL
  SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
  WHERE s.task_id= @task_id AND r.task_id IS NULL
 )
-SELECT count(*) FROM execution e
-WHERE e.state IN ('preparing','running','waiting')
-AND NOT (e.data ? 'receiptHistoryOnly')
-AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
- (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
- e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
-))) AND e.kind IN ('pipeline_run','agent_run','host_job');
+SELECT count(*) FROM live e
+WHERE e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
+ (e.delegated AND e.parent_execution_id IN (SELECT id FROM roots)) OR
+ e.pipeline_run_id IN (SELECT id FROM roots WHERE kind='pipeline_run')
+));
 
 -- name: TaskPausedRunStopCounts :one
 WITH targets AS (

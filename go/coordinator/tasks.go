@@ -3396,7 +3396,7 @@ func taskPausedRunFacts(q *Request, t db.Task, d *contract.TaskDetail) error {
 	switch t.State {
 	case db.TaskStatePaused:
 		count, err := unscoped(q, func() (int64, error) {
-			return q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID)
+			return walkingIndex(q, func() (int64, error) { return q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID) })
 		})
 		d.PausedActiveRuns = &count
 		return err
