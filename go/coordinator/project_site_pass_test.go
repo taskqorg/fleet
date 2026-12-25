@@ -121,14 +121,18 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		return reply.Pass.Cookie
 	}
 
-	// A trace of the call tells its database work from each outside sign-in request.
+	// A trace of the call tells its database work from each outside sign-in request, all under the route's server span,
+	// which obs.Handler installs as in main.go.
+	plain := e.server
+	e.server = httptest.NewServer(obs.Handler(plain.Config.Handler, spanName))
+	defer func() { e.server.Close(); e.server = plain }()
 	var mu sync.Mutex
-	var spans []string
+	var spans []obs.Span
 	obs.SetSink(func(s *obs.Span) {
-		if part, ok := strings.CutPrefix(s.Name, "site_access."); ok {
+		if strings.HasPrefix(s.Name, "site_access.") || s.Name == "POST "+contract.RouteBrowserAccess.Path {
 			mu.Lock()
 			defer mu.Unlock()
-			spans = append(spans, part)
+			spans = append(spans, *s)
 		}
 	})
 	defer obs.SetSink(nil)
@@ -136,8 +140,17 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		t.Helper()
 		mu.Lock()
 		defer mu.Unlock()
-		if !slices.Equal(spans, want) {
-			t.Errorf("spans of %s: %v, want %v", call, spans, want)
+		var parts []string
+		if n := len(spans); n > 0 {
+			route := spans[n-1] // it ends last
+			for _, s := range spans[:n-1] {
+				if s.TraceID == route.TraceID && s.ParentSpanID == route.SpanID {
+					parts = append(parts, strings.TrimPrefix(s.Name, "site_access."))
+				}
+			}
+		}
+		if !slices.Equal(parts, want) {
+			t.Errorf("child spans of %s: %v, want %v", call, parts, want)
 		}
 		spans = nil
 	}
