@@ -4,7 +4,7 @@ What a change must pass is [checks per change](../docs/designs/fleet-delivery-pi
 
 * `trial/run.ts`: the smoke. `node tests/trial/run.ts` runs the real coordinator, executor and gateway (build them into `go/bin` first, and the app with `pnpm run app:bundle`) on a fresh database of the machine's test PostgreSQL (`harness.ts`). The harness and the forge are stubs (`trial/stub/`): the smoke itself plays each turn, and GitHub is a local bare repository. `trial/world.ts` starts and stops all of it, `trial/reads.ts` builds one request per read operation of the contracts, `trial/grant.ts` runs the gateway. The `go` job of CI runs it on every change. The steps run in this order, share their data, and wait only for events:
   * S1 start: health answers while the startup work waits on a lock, a stop takes at most 10 s, and the coordinator starts again on the same database.
-  * S4 main chain: Fleet starts a queued task by itself, the executor runs it, the run returns a file, the task is accepted, and the live stream reports it.
+  * S4 main chain: Fleet starts a queued task by itself, the executor runs it, the run returns a file, the task is accepted, and the live stream reports it; then a pipeline's script step runs on the host.
   * S5 repeat: the same start, event batch, receipt and answer sent again, also at once, and a finished command handed out again, leave one run and one copy.
   * S7 publish: the first receipt is lost; there is one push, one pull request and one receipt, whose head is the remote head.
   * S2 read sweep: every read operation of the contracts is called on the data of the run, and none answers 500. A new operation needs no change here.
