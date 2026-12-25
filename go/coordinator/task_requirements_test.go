@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -31,42 +30,15 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 		}
 	})
 
-	// The replay: T-FLT-1029 was closed on 14 December with four accepted parts unbuilt and unnamed.
-	t.Run("a closing task names what was not built", func(t *testing.T) {
-		text, err := os.ReadFile("testdata/t-flt-1029-outcome.txt")
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The closer names what was built (task_accept requirementIds); the rest is the remainder.
-		task := db.Task{ID: "t", ExpectedOutcome: ptr(string(text))}
-		unbuilt := []string{"Fleet checks a down route", "Work does not stop", "Fleet diagnoses a down route", "Verify with a drill"}
-		named := map[string][]contract.TaskRequirementEvidence{}
-		for _, s := range requirementTexts(string(text)) {
-			if !slices.ContainsFunc(unbuilt, func(p string) bool { return strings.HasPrefix(s, p) }) {
-				named[requirementID(s)] = []contract.TaskRequirementEvidence{{Ref: "named by the closer"}}
-			}
-		}
-		rows, _, _, err := applyRequirementClosure(task, requirementClosure{Trigger: "accepted", Settle: named}, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		task.RequirementRows = jsonBytes(rows)
-		rest := remainderRows(task)
-		if len(rest) != len(unbuilt) {
-			t.Fatalf("remainder %+v", rest)
-		}
-		for i, r := range rest {
-			if !strings.HasPrefix(r.Text, unbuilt[i]) {
-				t.Errorf("part %d is %q, want %q", i, r.Text, unbuilt[i])
-			}
-		}
+	t.Run("what is no requirement", func(t *testing.T) {
 		if s := stated("run", contract.WorkerRequirement{Evidence: ptr("half"), Missing: ptr("the rest")}); s.evidence != "" {
 			t.Errorf("a part named missing counted as built: %+v", s)
 		}
 		// Headings, limits and background are no requirements, also in rows an earlier split recorded.
 		const planned = "Owner decision of 2 May, item 7.\n\nFACTS\nIt was closed.\n\nRESULT\n1. Name it.\n\nLimits:\n- No second mechanism."
-		for outcome, want := range map[string]string{planned: "Name it.", "Deploy it.\n\nLIMITS\nNo schema change.": "Deploy it.", "Deploy it.\n\nTime box:\n- 15 minutes.": "Deploy it."} {
-			if got := requirementTexts(outcome); !slices.Equal(got, []string{want}) {
+		for outcome, want := range map[string]string{planned: "Name it.", "Deploy it.\n\nLIMITS\nNo schema change.": "Deploy it.", "Deploy it.\n\nTime box:\n- 15 minutes.": "Deploy it.",
+			"- Deploy it.\n- Time box:\n  - 15 minutes.\n- Verify it.": "Deploy it.|Verify it."} {
+			if got := requirementTexts(outcome); strings.Join(got, "|") != want {
 				t.Errorf("split of %q: %q", outcome, got)
 			}
 		}

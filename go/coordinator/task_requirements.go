@@ -57,7 +57,7 @@ func requirementTexts(outcome string) []string {
 	var cur []string
 	item := false                            // inside a list item
 	background := false                      // inside a background section
-	intro := false                           // the list under a line such as "Limits:" or "Time box:" is skipped with it
+	under := -1                              // a skipped line ending in a colon, such as "Limits:", covers list items indented this far
 	list, skip, blank := false, false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	flush := func() {
 		s := strings.TrimSpace(strings.Join(cur, " "))
@@ -68,7 +68,8 @@ func requirementTexts(outcome string) []string {
 		item, cur = false, nil
 	}
 	for _, line := range strings.Split(outcome, "\n") {
-		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		indented := indent > 0
 		list = reqListLine.MatchString(line)
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -84,22 +85,27 @@ func requirementTexts(outcome string) []string {
 		switch {
 		case !list && reqHeading(trimmed):
 			flush()
-			skip, intro = false, false
+			skip, under = false, -1
 			background = reqBackground.MatchString(strings.TrimLeft(trimmed, "# "))
+		case list && under >= 0 && indent >= under:
+			flush()
+			skip = true
 		case reqControlLine.MatchString(bare):
 			flush()
-			skip = true
-			intro = strings.HasSuffix(bare, ":")
-		case list && intro:
-			flush()
-			skip = true
+			skip, under = true, -1
+			if strings.HasSuffix(bare, ":") {
+				under = indent
+				if list { // an item covers what is nested in it, not its siblings
+					under++
+				}
+			}
 		case list:
 			flush()
-			skip, item = false, true
+			skip, item, under = false, true, -1
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
 		case skip:
 		default:
-			intro = false
+			under = -1
 			cur = append(cur, trimmed)
 		}
 	}
