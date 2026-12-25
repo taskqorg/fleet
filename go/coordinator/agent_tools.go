@@ -567,6 +567,14 @@ func init() {
 		}
 		// prepareTable: bind agent-table arguments to the caller's own session inside the proof read transaction.
 		prepareTable := func(q *Request, name string, raw json.RawMessage) (json.RawMessage, *toolReceipt, error) {
+			// The designer's own executionId is dropped below, not refused.
+			var also []string
+			if name == "design_offer" {
+				also = []string{"executionId"}
+			}
+			if err := refuseUnknownFields(name, raw, also...); err != nil {
+				return nil, nil, err
+			}
 			var args map[string]json.RawMessage
 			json.Unmarshal(raw, &args)
 			var err error
@@ -584,6 +592,9 @@ func init() {
 			}
 			if !agentMay(q.person, name) {
 				return nil, fail(400, "Unknown agent tool")
+			}
+			if err := refuseUnknownFields(name, raw); err != nil {
+				return nil, err
 			}
 			var a map[string]json.RawMessage
 			json.Unmarshal(raw, &a)

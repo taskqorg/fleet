@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,11 +87,76 @@ func op[Req, Rep any](name string, h func(q *Request, r *Req) (Rep, error)) {
 		panic("op " + name + ": registered twice")
 	}
 	t := typedOp(h)
+	requestTypes[name] = reflect.TypeFor[Req]()
 	if c.Long {
 		longOperations[name] = t
 		t = func(*Request) (any, error) { return nil, fail(500, "long operation "+name+" ran inside a transaction") }
 	}
 	operations[name] = registeredOp{read: c.Read && !c.Long, h: t}
+}
+
+// requestTypes: the request struct of each operation, for refuseUnknownFields.
+var requestTypes = map[string]reflect.Type{}
+
+// refuseUnknownFields refuses a field a caller sent that the operation's schema forbids (additionalProperties false), and
+// names the allowed ones. Every entry that takes a caller's arguments calls it on them as they came, before Fleet binds
+// its own (the focus project, the caller's session): those are not the caller's. An open schema takes any field. also: fields
+// the entry adds to every tool. The telemetry reads check nested objects too: a misspelled filter must not widen an answer.
+func refuseUnknownFields(name string, body json.RawMessage, also ...string) error {
+	c, ok := contract.Operations[name]
+	if !ok {
+		return nil
+	}
+	if t := requestTypes[name]; t != nil && t.Kind() == reflect.Struct {
+		for i := 0; i < t.NumField(); i++ {
+			tag, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+			also = append(also, tag)
+		}
+	}
+	return unknownField(name, c.InputSchema, body, "", also, strings.HasPrefix(name, "telemetry_"))
+}
+
+func unknownField(name string, schema, body json.RawMessage, path string, also []string, deep bool) error {
+	var s struct {
+		AdditionalProperties json.RawMessage            `json:"additionalProperties"`
+		Properties           map[string]json.RawMessage `json:"properties"`
+		Items                json.RawMessage            `json:"items"`
+	}
+	if json.Unmarshal(schema, &s) != nil {
+		return nil
+	}
+	var list []json.RawMessage
+	if s.Items != nil && json.Unmarshal(body, &list) == nil {
+		for _, x := range list {
+			if err := unknownField(name, s.Items, x, path, nil, deep); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return nil // not an object: decode reports it
+	}
+	allowed := map[string]bool{}
+	for k := range s.Properties {
+		allowed[k] = true
+	}
+	for _, k := range also {
+		allowed[k] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		// Another spelling of a named field is exactKeys' own refusal.
+		if string(s.AdditionalProperties) == "false" && !allowed[k] && !namedFold(allowed, k) {
+			return fail(400, "Unknown field "+path+k+"; "+name+" takes "+strings.Join(slices.Sorted(maps.Keys(allowed)), ", "))
+		}
+		if p := s.Properties[k]; p != nil && deep {
+			if err := unknownField(name, p, m[k], path+k+".", nil, deep); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // typedOp: an operation on its generated request and reply types (contracts/ops*.schema.json). The body decodes into Req:
@@ -316,16 +383,26 @@ func (a *App) registered() *http.ServeMux {
 				hr = hr.WithContext(ctx)
 			}
 			w, hr = withPhases(w, hr) // Server-Timing: the operation's marked phases (server_timing.go)
-			a.serve(w, hr, txNone, func(q *Request) (any, error) { return a.runOp(q, name, q.body, nil) })
+			a.serve(w, hr, txNone, a.callerOp(name))
 		})
 		// A project app's operations (fleet-project-apps.md): the same dispatcher behind the app key (authorizeApp).
 		register("POST /api/apps/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
 			w, hr = withPhases(w, hr)
-			a.serve(w, hr, txNone, func(q *Request) (any, error) { return a.runOp(q, name, q.body, nil) })
+			a.serve(w, hr, txNone, a.callerOp(name))
 		})
 	}
 	return mux
+}
+
+// callerOp runs an operation on a body as its caller sent it.
+func (a *App) callerOp(name string) handler {
+	return func(q *Request) (any, error) {
+		if err := refuseUnknownFields(name, q.body); err != nil {
+			return nil, err
+		}
+		return a.runOp(q, name, q.body, nil)
+	}
 }
 
 // routes is the server handler: the registered mux; GET /api/stream after the credential check; any other unmatched
