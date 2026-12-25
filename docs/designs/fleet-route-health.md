@@ -25,6 +25,15 @@ A route with no row is `healthy`. An observation that proves nothing changes not
 
 Every state change writes an audit entry.
 
+## No start without origin
+
+A run that is to begin from origin and cannot fetch does not start (FLT-118: no answer from the forge means no start). The executor tries a failed fetch once more after 5 s, then ends the start before the agent with `readiness-check-failed: remote fetch-failed: <git's reason>`, cause `host-remote`: the task waits, another host is tried and the route is tested. This holds for the default branch, an `origin/<branch>` base, a review head that is not in the checkout, the base a review is compared with and Fleet `main` of a recovery review. Code: `go/executor/worktree.go`.
+
+*   A conversation with read access, or a run without a checkout, takes the local copy of a new worktree's base instead. Its instructions and its conversation page name the commit and its age. A review's freshness and comparison base have no local substitute.
+*   A worktree the conversation already has, and the branch it already has, are used as they are.
+*   A review head that the checkout already holds starts: it is the exact code that was asked for.
+*   A checkout with no `origin` remote, in a project that names no repository remote, starts from `HEAD`.
+
 ## The test
 
 The coordinator pass `route-test` (a named pass, so its absence is reported like any other) tests each route that is not healthy: at once, then about every 10 minutes. The test is the project's readiness host job on the route's host, for the route's agent kind, with two more checks on the executor:

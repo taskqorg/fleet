@@ -336,10 +336,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		jAt(antigravityConfig, "settings", "mode") == "accept-edits" && jIsTrue(antigravityConfig, "settings", "sandbox")
 	checkoutTop := ""
 	gitCheckout := ""
+	// A conversation that only reads may go on with the local copy when origin does not answer; it is told which.
+	var localCopy *string
+	staleNotice := ""
+	if agentConfig, _ := json.Marshal(sp.AgentConfig); (sp.ReadOnly != nil && *sp.ReadOnly) || contract.RunsWithoutCheckout(name, agentConfig) {
+		localCopy = &staleNotice
+	}
 	var w, top string
 	var created, hasW bool
 	if sp.ReviewBundle == nil {
-		w, top, created, hasW, err = worktreeWithCheckoutOrigin(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit, wantOrigin)
+		w, top, created, hasW, err = worktreeWithCheckoutOrigin(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit, wantOrigin, localCopy)
 		if err != nil {
 			return fail(1, err.Error())
 		}
@@ -441,6 +447,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
 	}
 	resolved.Runtime += sourceGap
+	if staleNotice != "" {
+		resolved.Runtime += "\n" + staleNotice
+	}
 	if (hasW || sp.ReviewBundle != nil) && exactHeadReview(sp, project) {
 		base := "main" // a recovery review compares with Fleet main, which its checkout fetched
 		if hasW {
@@ -450,7 +459,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if name == "claude" {
 			if hasW && projectStaleBaseDays(project) <= 0 { // otherwise the stale-base check has just fetched it
 				if err := fetchOriginBranch(top, project, base); err != nil {
-					return fail(1, "review-change-unavailable: "+err.Error())
+					return fail(1, fetchRefusal("review-change-unavailable", err))
 				}
 			}
 			change, err := stageReviewChange(work, inputDir, base, *project.Worktree.BaseRef)
@@ -464,6 +473,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	p, evidence = prepareInstructions(name, p, str0(sp.Instructions), resolved, evidence)
 	if bunDir != "" {
 		evidence["nativeTools"] = M{"bun": M{"version": harnessrelease.NativeBunVersion, "hostId": e.host}}
+	}
+	if staleNotice != "" { // the conversation page shows this block
+		evidence["fleetNormalized"] = M{"blocks": []any{contract.TranscriptText{Kind: "text", Role: "agent", Markdown: staleNotice}}}
 	}
 	if err := e.event(c, 0, contract.FleetEventTypePreparation, evidence); err != nil {
 		return err

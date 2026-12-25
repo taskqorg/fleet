@@ -341,7 +341,7 @@ func checkReviewHeadStaleBase(top string, project contract.ProjectContext, bound
 	}
 	def := reviewBaseBranch(project, boundRepo)
 	if err := fetchOriginBranch(top, project, def); err != nil {
-		return fmt.Errorf("stale-base: could not fetch origin/%s to verify review head %s freshness: %w", def, head, err)
+		return errors.New(fetchRefusal("stale-base: could not fetch origin/"+def+" to verify review head "+head+" freshness", err))
 	}
 	_, _, ageSec, err := staleBaseAgeSeconds(top, "refs/remotes/origin/"+def, head)
 	if err != nil {
