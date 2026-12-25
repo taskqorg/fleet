@@ -5,7 +5,7 @@
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
 umask 022
-FLEET_PROVISION_VERSION=7
+FLEET_PROVISION_VERSION=8
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -112,9 +112,37 @@ read_password() {
 	printf '%s' "$pw"
 }
 
+# reload_sshd: sshd takes the files on disk; a failure leaves the reason in SSHD_WHY. When the configuration is sound
+# and systemd cannot reload it, the listener gets one HUP and must write its pid file again.
 reload_sshd() {
-	sshd -t || return 1
-	systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload
+	sshd -t || { SSHD_WHY="sshd -t refuses the configuration; run sshd -t on the server and fix what it names"; return 1; }
+	local err file pid
+	err=$(systemctl reload ssh 2>&1 || systemctl reload sshd 2>&1 || service ssh reload 2>&1) && return
+	SSHD_WHY="systemd cannot reload ssh (${err//$'\n'/; }) and no running sshd listener was found; check 'systemctl status ssh' and reboot the server if systemd does not answer"
+	file=$(sshd -T 2>/dev/null | awk 'tolower($1)=="pidfile"{print $2}') || true
+	pid=$(cat "$file" 2>/dev/null) || true
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$(ps -o comm= -p "$pid")" == sshd ]] && kill -HUP "$pid" || return 1
+	sleep 2
+	if [[ "$(ps -o comm= -p "$pid")" == sshd && "$(cat "$file" 2>/dev/null)" == "$pid" ]]; then
+		echo "warning: systemd cannot reload ssh, sshd reloaded by HUP; check that systemd answers on this server" >&2
+		return 0
+	fi
+	SSHD_WHY="systemd cannot reload ssh and sshd did not come back after HUP; keep open sessions, then start ssh from the server console or reboot"
+	return 1
+}
+
+# sshd_apply <file> <what>: installs the sshd file from standard input. When sshd does not take it, the file that was
+# there before is put back (none for a new one).
+sshd_apply() {
+	local f=$1 old="$1.fleet-backup" # not *.conf: sshd does not read it
+	rm -f "$old"
+	[[ ! -f "$f" ]] || cp -p "$f" "$old"
+	cat > "$f"
+	if ! reload_sshd; then
+		if [[ -f "$old" ]]; then mv -f "$old" "$f"; else rm -f "$f"; fi
+		die "$2: $SSHD_WHY"
+	fi
+	rm -f "$old"
 }
 
 # --- recipes -------------------------------------------------------------------------------------------------------
@@ -167,7 +195,7 @@ r_os_user() {
 	done
 	local force="internal-sftp -R"
 	[[ $rw == 1 ]] && force="internal-sftp"
-	cat > "/etc/ssh/sshd_config.d/fleet-$user.conf" <<EOF
+	sshd_apply "/etc/ssh/sshd_config.d/fleet-$user.conf" "sshd configuration for $user not applied" <<EOF
 # fleet-provision $FLEET_PROVISION_VERSION: Fleet agent access for $user
 Match User $user
 	AuthorizedKeysFile $KEYS/%u
@@ -180,7 +208,6 @@ Match User $user
 	AllowAgentForwarding no
 	PasswordAuthentication no
 EOF
-	reload_sshd || { rm -f "/etc/ssh/sshd_config.d/fleet-$user.conf"; reload_sshd; die "sshd refused the configuration for $user"; }
 	echo "ok os-user $user"
 }
 
@@ -199,7 +226,7 @@ r_revoke_os_user() {
 		rmdir "$root"
 	fi
 	rm -f "/etc/ssh/sshd_config.d/fleet-$user.conf" "$KEYS/$user"
-	reload_sshd
+	reload_sshd || die "access files of $user removed, but sshd not reloaded: $SSHD_WHY"
 	id -u "$user" >/dev/null 2>&1 && userdel "$user"
 	echo "ok revoke-os-user $user"
 }
@@ -483,7 +510,7 @@ r_jump_allow() {
 	{ grep -vF " ssh-ed25519 $key " "$f" | grep -v " fleet:$label\$" || true; echo "restrict,port-forwarding,$open ssh-ed25519 $key fleet:$label"; } > "$f.new"
 	chmod 0644 "$f.new"; mv "$f.new" "$f"
 	if [[ ! -f /etc/ssh/sshd_config.d/fleet-jump.conf ]]; then
-		cat > /etc/ssh/sshd_config.d/fleet-jump.conf <<EOF
+		sshd_apply /etc/ssh/sshd_config.d/fleet-jump.conf "fleet-jump configuration not applied" <<EOF
 # fleet-provision $FLEET_PROVISION_VERSION: forwarding only, for the servers behind this one
 Match User fleet-jump
 	AuthorizedKeysFile $KEYS/%u
@@ -494,7 +521,6 @@ Match User fleet-jump
 	AllowAgentForwarding no
 	PasswordAuthentication no
 EOF
-		reload_sshd || { rm -f /etc/ssh/sshd_config.d/fleet-jump.conf; reload_sshd; die "sshd refused the fleet-jump configuration"; }
 	fi
 	echo "ok jump-allow $label"
 }

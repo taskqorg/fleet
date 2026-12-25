@@ -232,6 +232,8 @@ The provisioner key is installed as `restrict,command="/usr/local/sbin/fleet-pro
 | `revoke-mysql <user>`, `revoke-pg <user> <database>`, `revoke-os-user <user>` | Drop the database user (for PostgreSQL: end its sessions, `DROP OWNED` in the database, `DROP ROLE`, remove its `pg_hba.conf` lines); remove the OS user, its mounts, keys and sshd block. |
 | `jump-allow <name> <pubkey> <host:port>`, `jump-deny <name>` | On a jump server: one `fleet-jump` user line per key, `restrict,port-forwarding,permitopen="<host:port>",…`; `jump-allow` adds a target and keeps the others (sshd reads only the first line that matches a key). |
 
+An sshd file that sshd does not take is put back as it was (a new one is removed), and the error names the server fault. When `sshd -t` passes and `systemctl` cannot reload, the recipe sends one HUP to the sshd listener and checks that it wrote its pid file again (version 8; `revoke-os-user` keeps the file removed).
+
 For updates, the provisioner SSH key authorizes the sender. The coordinator alone holds that key and computes the digest from its embedded script. The server verifies transfer integrity against the supplied digest. It trusts the key holder to select the script bytes.
 
 ### Tables given
