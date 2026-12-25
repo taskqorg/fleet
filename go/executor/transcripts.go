@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/user"
@@ -38,6 +39,8 @@ var (
 	codexSubagent = regexp.MustCompile(`"source":\{"subagent"|"thread_source":"subagent"`)
 	antigravityDB = regexp.MustCompile(`^(` + transcriptIDForm + `)\.db$`)
 	folderIDs     = regexp.MustCompile(transcriptIDForm)
+	// sessionFolders: a Fleet session folder in a workspace URI, the only thing that names an Antigravity owner.
+	sessionFolders = regexp.MustCompile(`/sessions/(` + transcriptIDForm + `)/`)
 )
 
 // transcript: one native session, with every copy Fleet's accounts hold of it (a Claude fork copies its source).
@@ -160,7 +163,7 @@ func scanTranscripts(accounts []registryEntry) map[string]*transcript {
 				if side := filepath.Join(root, "brain", m[1]); realDirectory(filepath.Dir(side)) && realDirectory(side) {
 					add(a, m[1], side)
 				}
-				readSummary(t, listed, m[1])
+				readSummary(t, db, listed, m[1])
 			}
 			continue
 		}
@@ -212,10 +215,18 @@ func antigravitySummaries(path string) map[string]antigravitySummary {
 	return all
 }
 
-// readSummary is readRollout for Antigravity: a conversation the index does not place in a folder stays.
-func readSummary(t *transcript, listed map[string]antigravitySummary, own string) {
-	s, ok := listed[own]
-	if !ok || !strings.Contains(s.workspaces, "file:") {
+// readSummary is readRollout for Antigravity: a database that does not read as one, or a conversation the index does
+// not place in a Fleet session folder (an account probe among them), stays.
+func readSummary(t *transcript, path string, listed map[string]antigravitySummary, own string) {
+	head := make([]byte, 16)
+	f, err := os.Open(path)
+	if err == nil {
+		defer f.Close()
+		_, err = io.ReadFull(f, head)
+	}
+	s := listed[own]
+	folders := sessionFolders.FindAllStringSubmatch(s.workspaces, -1)
+	if err != nil || string(head) != "SQLite format 3\x00" || len(folders) == 0 {
 		t.keep = true
 		return
 	}
@@ -224,7 +235,9 @@ func readSummary(t *transcript, listed map[string]antigravitySummary, own string
 			t.parents = append(t.parents, p)
 		}
 	}
-	t.folders = append(t.folders, folderIDs.FindAllString(s.workspaces, -1)...)
+	for _, m := range folders {
+		t.folders = append(t.folders, m[1])
+	}
 	t.subagent = t.subagent || s.nonTop || len(t.parents) > 0
 }
 
