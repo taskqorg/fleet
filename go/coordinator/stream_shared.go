@@ -43,7 +43,11 @@ func (b *Broadcast) runFeed(ctx context.Context, s *Store) {
 			var batch streamBatch
 			err := s.Read(ctx, nil, func(q *Request) error {
 				if !initialized {
-					var err error
+					// The first statement of this read, so the copy is as old as its snapshot (stream.go, since).
+					err := q.db().StreamActivityCopy(ctx)
+					if err != nil {
+						return err
+					}
 					cursor, err = head(ctx, q.tx)
 					if err != nil {
 						return err

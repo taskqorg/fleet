@@ -159,7 +159,7 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 	err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		_, pending := obs.Start(sweepCtx, "dispatch.startup.pending-sessions", obs.KindCheck)
-		sessionIDs, err = q.db().DispPendingSessions(q.ctx())
+		sessionIDs, err = walkingIndex(q, func() ([]string, error) { return q.db().DispPendingSessions(q.ctx()) })
 		pending.End(err)
 		if err != nil {
 			return err
@@ -170,7 +170,9 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 			return nil
 		}
 		_, eligibility := obs.Start(sweepCtx, "dispatch.startup.sweep-eligibility", obs.KindCheck)
-		needsSweep, err = q.db().DispNeedsSweep(q.ctx(), dispatchStallCauses+"|^"+subscriptionStallPrefix)
+		needsSweep, err = walkingIndex(q, func() (bool, error) {
+			return q.db().DispNeedsSweep(q.ctx(), dispatchStallCauses+"|^"+subscriptionStallPrefix)
+		})
 		eligibility.End(err)
 		return err
 	})
@@ -264,9 +266,18 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 					return err
 				}
 				terminal = map[string]bool{}
+				var parentRead, parentEnded bool
+				parent := func(q *Request, sessionID string) (bool, error) {
+					if parentRead {
+						return parentEnded, nil
+					}
+					ended, err := boardSessionParentTerminal(q, sessionID)
+					parentRead, parentEnded = err == nil, ended
+					return ended, err
+				}
 				for _, m := range ms {
 					_, ts := obs.Start(q.ctx(), "promote.terminal-check", obs.KindInternal)
-					t, err := boardWakeTerminal(q, m)
+					t, err := boardWakeTerminal(q, m, parent)
 					ts.End(err)
 					if err != nil {
 						return err
