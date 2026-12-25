@@ -350,13 +350,18 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 	} else if env >= 0 {
 		binding = &cfg.Environments[env]
 	}
-	repos := cfg.Repos
-	if env >= 0 {
-		repos = readinessReposForEnv(cfg, cfg.Environments[env])
+	var paths []string // every checkout bound on this host
+	for _, e := range cfg.Environments {
+		if e.HostID == host {
+			paths = appendUnique(paths, e.CheckoutPath)
+		}
+	}
+	if binding != nil {
+		paths = appendUnique(paths, binding.CheckoutPath)
 	}
 	var items []readinessItem
 	forge := cfg.Execution != nil && cfg.Execution.Forge
-	for _, repo := range repos {
+	for _, repo := range cfg.Repos {
 		slug, app := repo.ID, false
 		ref, parsed := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
 		if parsed {
@@ -383,7 +388,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 		readinessPublishing(&publish, data.Checks, ref, mergeTarget(repo), at, owed)
 		items = append(items, publish)
 	}
-	if binding != nil && binding.CheckoutPath != "" || env >= 0 {
+	if bound := len(paths) > 0 || env >= 0; bound || len(checks(func(c contract.ReadinessCheck) bool { return c.Check == "checkout" })) > 0 {
 		checkout := readinessNew(contract.ProjectReadinessItemKindCheckout, "Checkout", host)
 		switch {
 		case jobs != nil && jobs.prep != nil && jobs.prep.ExecutionState == db.ExecutionStateFailed:
@@ -400,23 +405,9 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 		}
 		items = append(items, checkout)
-		write := readinessNew(contract.ProjectReadinessItemKindWrite, "Right to write", host)
-		for _, e := range in.observed[host] {
-			if e.Check != readinessCheckWorktreeWrite || deref(e.Project) != pid || binding == nil || deref(e.Target) != binding.CheckoutPath {
-				continue
-			}
-			if e.State == contract.ReadinessProbeStatePassed {
-				readinessProve(&write, "worktree write probe", valueOr(e.CheckedAt))
-				write.Since = nil
-				break
-			}
-			if e.State == contract.ReadinessProbeStateFailed {
-				readinessFail(&write, itemRefused, "worktree write probe", valueOr(e.CheckedAt), "Host administrator",
-					"Grant the executor write access to the checkout")
-				write.Since = e.Since
-			}
+		if bound {
+			items = append(items, readinessWrite(in.observed[host], pid, host, paths))
 		}
-		items = append(items, write)
 	}
 	if cfg.Execution != nil {
 		for _, tool := range cfg.Execution.Tools {
@@ -428,6 +419,11 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
+			// With site access the executor only looks for the browser's files (executor/readiness.go): no start, no proof.
+			if tool == "browser" && cfg.AgentSiteAccess != nil && i.State == itemProven {
+				i = readinessNew(i.Kind, i.Label, host)
+				i.Note = ptr("Installed, not started by a test")
+			}
 			items = append(items, i)
 		}
 	}
@@ -479,30 +475,44 @@ func mergeTarget(r projectRepo) string {
 	return contract.ForgeMergeTarget(r.Remote, firstString(r.DefaultBranch, "main"))
 }
 
-// readinessPublishing: the forge login, the repository and the right to merge as one host answered them. Branch rules
-// that cannot be read are noted and refuse nothing.
+// readinessPublishing: publishing to one repository is proven only by a host's merge check of that repository: allowed,
+// or with branch rules it could not read but the repository visible to the publishing API (noted, refuses nothing). The
+// forge login and the granted-repository list can refuse it, never prove it.
 func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
-	var repoRead bool
+	var proof *contract.ReadinessCheck
 	for _, c := range all {
 		switch {
 		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
-			got = append(got, c)
-			repoRead = repoRead || c.Check == "forge-repo"
+			if c.Status != contract.CheckStatusOk {
+				got = append(got, c)
+			}
 		// Exactly this repository: one slug can begin another (group/app, group/app-web).
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
 				i.Note = ptr("Branch rules cannot be read")
+				if !strings.HasSuffix(deref(c.Reason), ", repository visible to publishing API") {
+					continue
+				}
+				c.Status = contract.CheckStatusOk
+			}
+			if c.Status == contract.CheckStatusOk {
+				proof = &c
 			} else {
 				got = append(got, c)
 			}
 		}
 	}
-	if !repoRead {
-		return
+	if proof != nil {
+		got = append(got, *proof)
 	}
 	readinessCheckItem(i, got, "forge access check", at, "Fleet owner", func(c contract.ReadinessCheck) string {
-		step, actionable := missingForgeText(c.Check, safeReason(deref(c.Reason)), ref.Slug)
+		// The reason's code, never its free detail.
+		code, _, _ := strings.Cut(deref(c.Reason), ":")
+		if code != "" {
+			code = firstString(safeReason(code), "check-failed")
+		}
+		step, actionable := missingForgeText(c.Check, code, ref.Slug)
 		if step == "" {
 			return "Grant publishing access to " + ref.Slug
 		}
@@ -575,6 +585,52 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	return i
 }
 
+// readinessSites: each declared site as this one host verified it.
+func readinessSites(q *Request, in *readinessInputs, pid string, site siteAccessProject, host string, report *readinessReport) []readinessItem {
+	if site.Config == nil || site.Config.Mode != contract.AgentSiteAccessModeWeb || len(site.Config.Targets) == 0 {
+		return nil
+	}
+	at := slices.DeleteFunc(slices.Clone(in.online), func(h projectSetupHost) bool { return h.id != host })
+	var out []readinessItem
+	for _, t := range projectSiteSetup(q, pid, site, at, in.now).Targets {
+		i := readinessSite(t)
+		i.HostId = ptr(host)
+		if len(at) == 0 {
+			i.State, i.Actor, i.Next = itemNoAnswer, "Host administrator", "Start the host: it does not answer"
+		}
+		report.causes[readinessItemKey(i)] = "host:" + host
+		out = append(out, i)
+	}
+	return out
+}
+
+// readinessWrite: the write probe of every checkout bound on the host; one refusal refuses, all passing prove.
+func readinessWrite(observed []contract.HostReadinessEntry, pid, host string, paths []string) readinessItem {
+	i := readinessNew(contract.ProjectReadinessItemKindWrite, "Right to write", host)
+	passed, at := 0, int64(0)
+	for _, path := range paths {
+		for _, e := range observed {
+			if e.Check != readinessCheckWorktreeWrite || deref(e.Project) != pid || deref(e.Target) != path {
+				continue
+			}
+			if e.State == contract.ReadinessProbeStateFailed {
+				readinessFail(&i, itemRefused, "worktree write probe", valueOr(e.CheckedAt), "Host administrator",
+					"Grant the executor write access to the checkout")
+				i.Since = e.Since
+				return i
+			}
+			if e.State == contract.ReadinessProbeStatePassed {
+				passed, at = passed+1, valueOr(e.CheckedAt)
+				break
+			}
+		}
+	}
+	if len(paths) > 0 && passed == len(paths) {
+		readinessProve(&i, "worktree write probe", at)
+	}
+	return i
+}
+
 // readinessServices: the outside services approved for the project's agents: those opened to the project, and those its
 // role and worker profiles name that are open to every project. Project access grants and sites are items of their own.
 func readinessServices(q *Request, in *readinessInputs, pid string, settings rawObject, cfg runSettings) []apiConnection {
@@ -598,7 +654,7 @@ func readinessServices(q *Request, in *readinessInputs, pid string, settings raw
 	var out []apiConnection
 	for _, c := range in.conns {
 		own := slices.Contains(c.Access.Projects, pid)
-		if c.Intake == "paused" || isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider ||
+		if c.Intake == "paused" || isAccessProvider(c.Provider) || contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) ||
 			!own && !(named[c.Name] && slices.Contains(c.Access.Projects, "*")) {
 			continue
 		}
@@ -662,6 +718,7 @@ func rememberReadinessSince(q *Request, pid string, r readinessReport, now int64
 	for _, i := range all {
 		next[readinessItemKey(i)] = readinessSince{State: readinessStateKey(i), Since: cmp.Or(valueOr(i.Since), now)}
 	}
+	next[""] = readinessSince{State: string(r.setup.State), Since: cmp.Or(valueOr(r.setup.Since), now)}
 	if sameJSON(jsonBytes(stored), jsonBytes(next)) {
 		return nil
 	}
@@ -699,6 +756,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		}
 	}
 	only := balanceOnly(settings)
+	site := agentView[siteAccessProject](settings)
 	hosts := []contract.ProjectSetupHost{}
 	best, bestBad, bestUnsure := -1, 0, 0
 	live := slices.Clone(in.live)
@@ -713,6 +771,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			return report, err
 		}
 		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID, State: readinessStateOf(got), Items: got})
+		got = append(got, readinessSites(q, in, pid, site, h.ID, &report)...)
+		hosts[len(hosts)-1].State, hosts[len(hosts)-1].Items = readinessStateOf(got), got
 		bad, unsure := readinessCounts(got)
 		if bound && placementHostAllowed(only, h.ID) && (best < 0 || bad < bestBad || bad == bestBad && unsure < bestUnsure) {
 			best, bestBad, bestUnsure = len(hosts)-1, bad, unsure
@@ -759,17 +819,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		global(i, "server:"+g.ServerID)
 	}
 
-	project := agentView[siteAccessProject](settings)
-	report.access = projectSiteSetup(q, pid, project, in.online, in.now)
-	if project.Config != nil && project.Config.Mode == contract.AgentSiteAccessModeWeb {
-		if len(report.access.Targets) == 0 {
-			i := readinessNew(contract.ProjectReadinessItemKindSite, "Site", "")
-			readinessMissing(&i, "Fleet owner", "Declare the site target")
-			global(i, "")
-		}
-		for _, t := range report.access.Targets {
-			global(readinessSite(t), "")
-		}
+	report.access = projectSiteSetup(q, pid, site, in.online, in.now)
+	if site.Config != nil && site.Config.Mode == contract.AgentSiteAccessModeWeb && len(site.Config.Targets) == 0 {
+		i := readinessNew(contract.ProjectReadinessItemKindSite, "Site", "")
+		readinessMissing(&i, "Fleet owner", "Declare the site target")
+		global(i, "")
 	}
 	for _, c := range readinessServices(q, in, pid, settings, cfg) {
 		i := readinessNew(contract.ProjectReadinessItemKindService, "Service "+c.Name, "")
@@ -811,6 +865,10 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if from == nil || state == contract.ProjectSetupStateReady && *i.Since > *from || state != contract.ProjectSetupStateReady && *i.Since < *from {
 			from = i.Since
 		}
+	}
+	// An unchanged project state keeps its moment, whichever items carry it now.
+	if s, ok := stored[""]; ok && s.State == string(state) {
+		from = ptr(s.Since)
 	}
 	report.setup = contract.ProjectSetup{State: state, Since: from, Items: items, Hosts: hosts}
 	return report, nil
@@ -856,7 +914,7 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 // for a cause several projects share (a server, a host, a connection) that names them. They list what is known to be
 // missing; an item already listed stays until a real test clears it. It also keeps since when each state holds.
 func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
-	listed := map[string]hostGap{}
+	listed := map[string]bool{}
 	for _, row := range open {
 		if strings.HasPrefix(row.Cause, readinessProjectCausePrefix) || strings.HasPrefix(row.Cause, readinessCommonCausePrefix) {
 			var data readinessProblemData
@@ -864,7 +922,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 				return nil, err
 			}
 			for _, g := range data.Gaps {
-				listed[g.Key] = g
+				listed[g.Key] = true
 			}
 		}
 	}
@@ -903,12 +961,10 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 			if i.Next != "" {
 				line += ". " + i.Actor + ": " + i.Next
 			}
-			if !readinessBad(i) {
-				old, ok := listed[key]
-				if !ok || i.State == itemProven {
-					return
-				}
-				line = old.Line
+			// The site's own Problem (project_site_problems.go) names a site gap.
+			if i.Kind == contract.ProjectReadinessItemKindSite && i.HostId != nil ||
+				!readinessBad(i) && (i.State == itemProven || !listed[key]) {
+				return
 			}
 			cause := r.causes[readinessItemKey(i)]
 			byCause[cause] = append(byCause[cause], hostGap{Key: key, Kind: string(i.Kind), Project: head.id, Line: line})
@@ -935,24 +991,10 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 
 	shared := map[string][]hostGap{} // by project: what no other project shares
 	var out []Problem
-	problem := func(cause, rule, title, scope, project, href string, gaps []hostGap, lines []string) {
-		slices.Sort(lines)
-		remedy := strings.Join(lines, "; ")
-		actor := "Fleet owner"
-		out = append(out, Problem{Cause: cause, Rule: rule, ProjectID: project, Severity: contract.ProblemSeverityNormal,
-			RefreshText: true, RefreshData: true, Text: fmt.Sprintf("%s (%s). %s", title, scope, remedy),
-			Data: readinessProblemData{ProjectID: project, Check: rule, Gaps: gaps,
-				Readiness: readinessFinding{ID: cause, Title: title, Scope: scope, Remedy: remedy, Actor: actor, Href: href, Label: "Open " + scope}}})
-	}
 	for _, cause := range slices.Sorted(maps.Keys(byCause)) {
 		gaps := byCause[cause]
 		slices.SortFunc(gaps, func(a, b hostGap) int { return cmp.Compare(a.Key, b.Key) })
-		var projects, lines []string
-		for _, g := range gaps {
-			projects = appendUnique(projects, g.Project)
-			lines = appendUnique(lines, g.Project+": "+g.Line)
-		}
-		if cause == "" || len(projects) < 2 {
+		if cause == "" || len(gapProjects(gaps)) < 2 {
 			for _, g := range gaps {
 				shared[g.Project] = append(shared[g.Project], g)
 			}
@@ -964,18 +1006,70 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 			name, _, _ = strings.Cut(name, ":")
 			href = "/hosts/" + url.PathEscape(name)
 		}
-		problem(readinessCommonCausePrefix+cause, "readiness-common-cause", "Projects are not ready: "+strings.Join(projects, ", "),
-			name, "", href, gaps, lines)
+		text, finding := commonReadinessText(readinessCommonCausePrefix+cause, name, href, nil)
+		out = append(out, Problem{Cause: finding.ID, Rule: readinessCommonRule, Severity: contract.ProblemSeverityNormal,
+			RefreshText: true, RefreshData: true, Text: text,
+			Data: readinessProblemData{Check: readinessCommonRule, Target: name, Gaps: gaps, Readiness: finding}})
 	}
 	for _, project := range slices.Sorted(maps.Keys(shared)) {
 		var lines []string
 		for _, g := range shared[project] {
 			lines = appendUnique(lines, g.Line)
 		}
-		problem(readinessProjectCausePrefix+project, "readiness-project", "Project is not ready", project, project,
-			"/projects/"+url.PathEscape(project)+"?facet=setup", shared[project], lines)
+		slices.Sort(lines)
+		finding := readinessFinding{ID: readinessProjectCausePrefix + project, Title: "Project is not ready", Scope: project,
+			Remedy: strings.Join(lines, "; "), Actor: "Fleet owner", Href: "/projects/" + url.PathEscape(project) + "?facet=setup",
+			Label: "Open " + project}
+		out = append(out, Problem{Cause: finding.ID, Rule: "readiness-project", ProjectID: project, Severity: contract.ProblemSeverityNormal,
+			RefreshText: true, RefreshData: true, Text: fmt.Sprintf("%s (%s). %s", finding.Title, project, finding.Remedy),
+			Data: readinessProblemData{ProjectID: project, Check: "readiness-project", Gaps: shared[project], Readiness: finding}})
 	}
 	return out, nil
+}
+
+const readinessCommonRule = "readiness-common-cause"
+
+func gapProjects(gaps []hostGap) []string {
+	var out []string
+	for _, g := range gaps {
+		out = appendUnique(out, g.Project)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// commonReadinessText: a shared cause's Problem as it reads with these gaps; with none it names no project, which is how
+// it is stored.
+func commonReadinessText(cause, name, href string, gaps []hostGap) (string, readinessFinding) {
+	title, remedy := "Projects are not ready", "Open the Problem for the projects and their next steps"
+	if len(gaps) > 0 {
+		var lines []string
+		for _, g := range gaps {
+			lines = appendUnique(lines, g.Project+": "+g.Line)
+		}
+		slices.Sort(lines)
+		title, remedy = title+": "+strings.Join(gapProjects(gaps), ", "), strings.Join(lines, "; ")
+	}
+	return fmt.Sprintf("%s (%s). %s", title, name, remedy),
+		readinessFinding{ID: cause, Title: title, Scope: name, Remedy: remedy, Actor: "Fleet owner", Href: href, Label: "Open " + name}
+}
+
+// visibleCommonReadiness: a shared cause's Problem with the projects this reader may see (problemOutNamed).
+func visibleCommonReadiness(p *Person, raw []byte) (string, []byte) {
+	var data readinessProblemData
+	if json.Unmarshal(raw, &data) != nil {
+		return "Projects are not ready", nil
+	}
+	data.Gaps = slices.DeleteFunc(data.Gaps, func(g hostGap) bool { return !mayAccessProjectID(p, g.Project) })
+	f := data.Readiness
+	text, finding := commonReadinessText(f.ID, f.Scope, f.Href, data.Gaps)
+	data.Readiness = finding
+	out, err := openObject(raw) // keeps the Problem's own cause, source and rule
+	if err != nil {
+		return text, nil
+	}
+	out["gaps"], out["readiness"] = jsonBytes(data.Gaps), jsonBytes(data.Readiness)
+	return text, jsonBytes(out)
 }
 
 // readinessText: an item's state in the words every reader shows.

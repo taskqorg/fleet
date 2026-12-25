@@ -56,19 +56,19 @@ Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expire
 
 A project needs everything approved for its agents and not taken away:
 
-- repository read, per repository, and the checkout, right to write (worktree write probe), publishing and tools of a host;
+- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository; a browser the executor only found installed is not tested;
 - an AI account for each harness of its roles on that host;
 - each database, folder and server access grant that serves the runs the Fleet owner directs. An access that serves only other named people, a database write grant (outside agents only) and a paused connection are not items. An approved grant that never worked or expired is missing;
-- each declared site target;
+- each declared site target, as the judged host verified it;
 - each outside service connection opened to the project, or named by its role and worker profiles and open to every project.
 
 Publishing that is not turned on, a missing repository and a project with no bound host are items that are not set up. Project policy (a merge that needs no green pipeline) and branch rules that cannot be read are shown and do not make a project unready.
 
 The project is judged on its best bound host that `placement.only.hosts` allows: the fewest missing items, then the fewest unproven ones. Every known-missing item makes it `not_ready`; otherwise any unproven item makes it `not_proven`.
 
-`project_readiness {mode: "status", projectId}`, `project_context`, `project_detail`, `project_view`, the project page and list (`projects_view`) and the preparation question read this function. `project_readiness {mode: "status"}` without `projectId` answers for every project the caller may see; an agent run reads its own project.
+`project_readiness {mode: "status", projectId}`, `project_context`, `project_detail`, `project_view`, the project page and list (`projects_view`) and the preparation question read this function. `project_readiness {mode: "status"}` without `projectId` answers for every project the caller may see, a viewer too; an agent run reads its own project.
 
-The minute pass writes the Problems from it: one per project (`problem:readiness:project:<id>`), and one for a cause several projects share, such as a server, that names them (`problem:readiness:common:<cause>`). A Problem lists known-missing items, including a failed real test on another bound host; a listed item stays until a real test clears it. The pass also keeps since when each item's state holds.
+The minute pass writes the Problems from it: one per project (`problem:readiness:project:<id>`), and one for a cause several projects share, such as a server, that names them (`problem:readiness:common:<cause>`). A Problem lists known-missing items, including a failed real test on another bound host; a listed item stays until a real test clears it. A site gap keeps its own site Problem. A shared Problem shows each reader only the projects it may see. The pass also keeps since when each item's and project's state holds.
 
 An unavailable ACP turn, an unconfirmed tool result, unreadable Git evidence, or a turn that leaves the scratch branch at its base provides no write assessment. Record the reason and retry under the existing measurement schedule. A timeout retains a matching in-memory proof and records the refresh timeout in the executor log. Other inconclusive results retire it and withhold the capability until a probe passes. An explicit probe command denial or a commit with confirmed missing or incorrect evidence still fails the probe.
 

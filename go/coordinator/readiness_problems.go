@@ -17,6 +17,7 @@ import (
 
 const (
 	readinessProblemSource = "readiness"
+	projectReadinessTool   = "project_readiness"
 
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"

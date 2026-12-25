@@ -1054,6 +1054,10 @@ func roleProfile(q *Request, v string) rawObject { p, _ := readTrustedProfile(q,
 
 func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract.ProjectReadinessReply, error) {
 	var none contract.ProjectReadinessReply
+	// Admitted for a viewer (viewerMay) for its status mode alone: a check queues host work.
+	if isViewer(q.person) && valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
+		return none, fail(403, "A viewer may only read")
+	}
 	pid := deref(r.ProjectId)
 	if pid == "" && valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
 		projects, err := visibleReadiness(q)

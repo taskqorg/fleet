@@ -274,10 +274,11 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 			return err
 		}
 		for _, h := range report.setup.Hosts {
-			// A host whose checkout, repository and publishing are proven needs no new preparation.
+			// A host whose checkout, repository, publishing and tools are proven needs no new preparation.
 			readySet[h.HostId] = !slices.ContainsFunc(h.Items, func(i readinessItem) bool {
 				return i.State != itemProven && (i.Kind == contract.ProjectReadinessItemKindCode ||
-					i.Kind == contract.ProjectReadinessItemKindCheckout || i.Kind == contract.ProjectReadinessItemKindPublishing)
+					i.Kind == contract.ProjectReadinessItemKindCheckout || i.Kind == contract.ProjectReadinessItemKindPublishing ||
+					i.Kind == contract.ProjectReadinessItemKindTool)
 			})
 		}
 	}
