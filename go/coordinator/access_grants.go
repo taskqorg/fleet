@@ -77,8 +77,7 @@ type accessGivenTables struct {
 type accessServerPayload struct {
 	Checked             *contract.AccessCheckResult `json:"checked,omitempty"`
 	LastObservedVersion string                      `json:"lastObservedVersion,omitempty"`
-	FormerAddresses     []string                    `json:"formerAddresses,omitempty"`
-	Move                *accessMove                 `json:"move,omitempty"`
+	FormerAddress       string                      `json:"formerAddress,omitempty"`
 }
 
 // accessGrant: one grant row as the code reads it.
@@ -331,7 +330,7 @@ func (s *accessServer) hop() accessHop {
 }
 
 func (s *accessServer) view() contract.AccessServerView {
-	v := contract.AccessServerView{Id: s.ID, Address: s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked, FormerAddresses: s.FormerAddresses}
+	v := contract.AccessServerView{Id: s.ID, Address: s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked, FormerAddress: optStr(s.FormerAddress)}
 	if s.EnrolledAt != nil {
 		v.EnrolledAt = new(s.EnrolledAt.UnixMilli())
 	}
@@ -371,7 +370,7 @@ func accessHostPort(address string) string {
 // accessServerAdd: records a server and pins its host key; a server behind a jump server is allowed there first.
 func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.AccessServerAddReply, error) {
 	var no contract.AccessServerAddReply
-	if !accessServerID.MatchString(r.Id) || !accessAddress.MatchString(r.Address) || (r.Via != nil && (!accessServerID.MatchString(*r.Via) || *r.Via == r.Id)) {
+	if !accessServerID.MatchString(r.Id) || !accessAddress.MatchString(r.Address) || (r.Via != nil && !accessServerID.MatchString(*r.Via)) {
 		return no, fail(400, "Expected id (a lowercase name), address (host or host:port) and an optional via (a server id)")
 	}
 	var old, via *accessServer
@@ -386,9 +385,6 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 	if r.Via != nil && (via == nil || via.EnrolledAt == nil) {
 		return no, fail(409, "Jump server "+*r.Via+" is not enrolled: add it, run its enroll command, then access_server_check")
 	}
-	if old == nil && valueOr(r.Moved) {
-		return no, fail(404, "Unknown access server "+r.Id+": a moved server is one Fleet has")
-	}
 	if old != nil && !valueOr(r.Moved) && (old.Address != r.Address || deref(old.Via) != deref(r.Via)) {
 		return no, fail(409, "Server "+r.Id+" exists with address "+old.Address+": pass moved: true when it has moved")
 	}
@@ -399,7 +395,21 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 	body, _ := accessPublic(signer)
 	ctx, cancel := context.WithTimeout(q.ctx(), accessCallBudget)
 	defer cancel()
-	learned, err := accessLearnKey(ctx, r.Id, r.Address, via, signer)
+	target := accessHop{ID: r.Id, Address: r.Address}
+	hops := []accessHop{target}
+	if via != nil {
+		c, err := accessDial(ctx, []accessHop{via.hop()}, "root", signer, nil)
+		if err != nil {
+			return no, fail(409, err.Error())
+		}
+		_, err = accessRun(c, []string{"jump-allow", "provisioner@" + r.Id, body, accessHostPort(r.Address)}, "")
+		c.Close()
+		if err != nil {
+			return no, fail(409, "On "+via.ID+": "+err.Error())
+		}
+		hops = []accessHop{via.hop(), target}
+	}
+	learned, err := accessLearnKey(ctx, r.Id, hops, signer)
 	if err != nil {
 		return no, fail(409, err.Error())
 	}
@@ -411,21 +421,18 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 		}
 		to := accessSpot{Address: r.Address, Via: deref(r.Via), HostKey: learned}
 		switch {
+		case cur != nil && valueOr(r.Moved) && cur.spot() != to:
+			err = accessMoveTo(q, cur, to)
+		case cur != nil && deref(cur.HostKey) != learned:
+			return fail(409, fmt.Sprintf("Server %s presents host key %s, pinned %s: pass moved: true when it has moved", r.Id, accessKeyFingerprint(learned), accessKeyFingerprint(deref(cur.HostKey))))
 		case cur == nil:
 			if err := q.db().AccessServerInsert(q.ctx(), db.AccessServerInsertParams{ID: r.Id, Address: r.Address, Via: r.Via, HostKey: &learned}); err != nil {
 				return err
 			}
-			if err := audit(q, "access-server:"+r.Id, "hostKey", nil, accessKeyFingerprint(learned), auditExtra{Note: r.Address}); err != nil {
-				return err
-			}
-		case cur.spot() == to:
-		case valueOr(r.Moved):
-			if err := accessMoveTo(q, cur, to); err != nil {
-				return err
-			}
-		default:
-			return fail(409, fmt.Sprintf("Server %s presents host key %s at %s, pinned %s at %s: pass moved: true when it has moved",
-				r.Id, accessKeyFingerprint(learned), r.Address, accessKeyFingerprint(deref(cur.HostKey)), cur.Address))
+			err = audit(q, "access-server:"+r.Id, "hostKey", nil, accessKeyFingerprint(learned), auditExtra{Note: r.Address})
+		}
+		if err != nil {
+			return err
 		}
 		if cur, err = accessServerGet(q, r.Id); err != nil {
 			return err
@@ -439,15 +446,8 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 	return out, err
 }
 
-// accessLearnKey: the host key presented at address, through via when set (which is told to forward there first).
-func accessLearnKey(ctx context.Context, id, address string, via *accessServer, signer ssh.Signer) (string, error) {
-	hops := []accessHop{{ID: id, Address: address}}
-	if via != nil {
-		if err := accessJumpAllow(ctx, via, signer, id, address); err != nil {
-			return "", err
-		}
-		hops = []accessHop{via.hop(), hops[0]}
-	}
+// accessLearnKey: the host key presented on the last of hops.
+func accessLearnKey(ctx context.Context, id string, hops []accessHop, signer ssh.Signer) (string, error) {
 	var learned string
 	if _, err := accessDial(ctx, hops, "root", signer, &learned); !errors.Is(err, errHostKeyLearned) {
 		if err == nil {
@@ -462,13 +462,7 @@ func accessLearnKey(ctx context.Context, id, address string, via *accessServer, 
 func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contract.AccessServerCheckReply, error) {
 	var no contract.AccessServerCheckReply
 	var hops []accessHop
-	var server, jump *accessServer
-	if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
-		if hops, server, err = accessHops(q, r.Id); err == nil && server.Via != nil {
-			jump, err = accessServerGet(q, *server.Via)
-		}
-		return
-	}); err != nil {
+	if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) { hops, _, err = accessHops(q, r.Id); return }); err != nil {
 		return no, err
 	}
 	res := contract.AccessCheckResult{At: nowMs()}
@@ -479,11 +473,6 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	ctx, cancel := context.WithTimeout(q.ctx(), accessCallBudget)
 	defer cancel()
 	var observedVersion string
-	if jump != nil && server.EnrolledAt == nil { // a move approved on a card has not told the jump server yet
-		if err := accessJumpAllow(ctx, jump, signer, r.Id, server.Address); err != nil {
-			return no, fail(409, err.Error())
-		}
-	}
 	if c, err := accessDial(ctx, hops, "root", signer, nil); err != nil {
 		res.Error = new(err.Error())
 	} else {
