@@ -409,10 +409,6 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 			readinessCheckItem(&checkout, got, "checkout check", at,
 				"Host administrator", func(contract.ReadinessCheck) string { return "Prepare the checkout on the host" })
-			// A preparation prepares the primary checkout alone.
-			if checkout.State == itemNotTested && len(paths) == 1 && jobs != nil && jobs.prep != nil && jobs.prep.ExecutionState == db.ExecutionStateSucceeded {
-				readinessProve(&checkout, "checkout preparation", jobs.prep.ObservedAtMs)
-			}
 		}
 		items = append(items, checkout)
 		if bound {

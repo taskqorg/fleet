@@ -56,7 +56,7 @@ Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expire
 
 A project needs everything approved for its agents and not taken away:
 
-- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository; the browser tool is not tested, as its check does not record a start. A checkout check counts only for the path it names;
+- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository; the browser tool is not tested, as its check does not record a start. A checkout is proven only by a check of the path it names, never by a finished preparation;
 - an AI account for each harness of its roles on that host;
 - each database, folder and server access grant that serves the runs the Fleet owner directs. An access that serves only other named people, a database write grant (outside agents only) and a paused connection are not items. An approved grant that never worked or expired is missing;
 - each declared site target, as the judged host verified it;

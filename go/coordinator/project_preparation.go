@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 )
 
 const (
@@ -297,38 +298,63 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 	return nil
 }
 
-// preparationSettled: the hosts a Recheck does not prepare again: the preparation did not fail and the latest readiness
-// check read the repository, saw the checkout and, for a publishing project, the forge, with nothing failed but project
-// policy. This is when to retry, not whether the project is ready (projectReadinessOf).
+// preparationSettled: the hosts a Recheck does not prepare again. This is when to retry, not whether the project is
+// ready (projectReadinessOf), and its conditions are the ones Recheck has always had: nothing in flight, the repository
+// read, the checkout seen or prepared, the forge of a parsable repository seen or routed, and nothing failed that the
+// current settings ask for (project policy aside).
 func preparationSettled(q *Request, pid string, settings rawObject) (map[string]bool, error) {
 	now := nowMs()
 	online, err := projectSetupHosts(q, now)
 	if err != nil {
 		return nil, err
 	}
-	jobs, _, err := readinessHostJobs(q, &readinessInputs{now: now, online: online}, pid, agentView[preparationSettings](settings))
+	cfg := agentView[preparationSettings](settings)
+	jobs, _, err := readinessHostJobs(q, &readinessInputs{now: now, online: online}, pid, cfg)
 	if err != nil {
 		return nil, err
 	}
-	execution := agentView[runSettings](settings).Execution
+	primary := cfg.primaryRepo()
+	ref, hasRef := contract.ParseRepoRemote(deref(primary.Remote), deref(primary.Forge), deref(primary.Host))
+	hasForgeRepo := hasRef || slices.ContainsFunc(cfg.Repos, func(r contract.ProjectRepo) bool {
+		_, ok := contract.ParseRepoRemote(deref(r.Remote), deref(r.Forge), deref(r.Host))
+		return ok
+	})
+	appReady := pid == "fleet" && slices.ContainsFunc(online, func(h projectSetupHost) bool {
+		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, pid) && publishingAppExecutorReady(h.capabilities)
+	})
 	out := map[string]bool{}
-	for host, j := range jobs {
-		if j.done == nil || j.prep != nil && j.prep.ExecutionState == db.ExecutionStateFailed {
+	for _, h := range online {
+		j := jobs[h.id]
+		if j == nil || j.active || j.done == nil || j.prep != nil && j.prep.ExecutionState == db.ExecutionStateFailed {
 			continue
 		}
 		var data contract.Readiness
 		if json.Unmarshal(j.done.ReadinessData, &data) != nil {
 			continue
 		}
-		checkout := j.prep != nil && j.prep.ExecutionState == db.ExecutionStateSucceeded
-		remote, forge, failed := false, execution == nil || !execution.Forge, false
+		var checkout, remote, forge, bad bool
 		for _, c := range data.Checks {
-			failed = failed || c.Status == contract.CheckStatusFailed && !c.ProjectPolicy()
-			remote = remote || c.Check == "remote" && c.Status == contract.CheckStatusOk
-			checkout = checkout || c.Check == "checkout" && c.Status == contract.CheckStatusOk
-			forge = forge || c.Check == "forge" || c.Check == "forge-repo" || c.Check == "forge-merge"
+			failed := c.Status == contract.CheckStatusFailed
+			switch c.Check {
+			case "checkout":
+				checkout, bad = true, bad || failed
+			case "remote":
+				remote, bad = true, bad || failed
+			case "forge-repo":
+				if hasForgeRepo {
+					forge, bad = true, bad || failed
+				}
+			case "forge", "forge-merge":
+				if cfg.Execution.Forge {
+					forge, bad = true, bad || failed
+				}
+			default:
+				bad = bad || failed && !c.ProjectPolicy()
+			}
 		}
-		out[host] = remote && checkout && forge && !failed
+		checkout = checkout || j.prep != nil && j.prep.ExecutionState == db.ExecutionStateSucceeded && cfg.primaryBinding(h.id) != nil
+		forge = forge || hasRef && publishingHostHasRoute(h.capabilities, ref, h.id, appReady)
+		out[h.id] = !bad && checkout && remote && (forge || !hasForgeRepo)
 	}
 	return out, nil
 }
