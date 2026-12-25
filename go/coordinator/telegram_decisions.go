@@ -47,7 +47,11 @@ type telegramDecisionData struct {
 }
 
 func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
+	var access accessCardData
+	_ = json.Unmarshal(data.Access, &access)
 	switch {
+	case len(access.Grants) > 0: // its lines are shown only in Fleet
+		return "act"
 	case data.Approval != nil || data.DeliveryAuthority != nil || data.Escalation == "authority":
 		return "authority"
 	case telegramOnlyAct(row.Kind, row.Options, data):

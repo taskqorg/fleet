@@ -942,20 +942,18 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			}
 			return accessSendWith(q, r, g, via)
 		}
-		// A changed scope withdraws the old card and asks again, with its other lines: an approval covers exactly what it named.
-		lines, err := accessCardMates(q, *g.QuestionID)
+		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
+		card, err := q.db().TaskQuestion(q.ctx(), *g.QuestionID)
 		if err != nil {
 			return no, err
 		}
-		for i := range lines {
-			if lines[i].ID == g.ID {
-				lines[i] = g
-			}
+		if len(accessCardOf(card.Data).Grants) > 0 {
+			return no, fail(409, "Grant "+g.ID+" is on a card with other lines: revoke it, which withdraws that card, then ask the lines again with new requestIds")
 		}
 		if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
 			return no, err
 		}
-		qid, err := accessSendCard(q, lines)
+		qid, err := accessSendCard(q, []accessGrant{g})
 		if err != nil {
 			return no, err
 		}
@@ -1065,31 +1063,6 @@ func accessAnswerCheck(data []byte, answer string) error {
 		return fail(400, "Answer Approve, Not now, or Approve except <line numbers from 1 to "+strconv.Itoa(n)+">")
 	}
 	return nil
-}
-
-// accessCardMates: the grants of a card that still wait for its answer, in the card's order.
-func accessCardMates(q *Request, questionID string) ([]accessGrant, error) {
-	row, err := q.db().TaskQuestion(q.ctx(), questionID)
-	if err != nil {
-		return nil, err
-	}
-	ids := accessCardOf(row.Data).Grants
-	if len(ids) == 0 {
-		if ids, err = q.db().AccessGrantsByQuestion(q.ctx(), &questionID); err != nil {
-			return nil, err
-		}
-	}
-	var out []accessGrant
-	for _, id := range ids {
-		g, _, err := accessGrantGet(q, id)
-		if err != nil {
-			return nil, err
-		}
-		if g.State == "asked" && deref(g.QuestionID) == questionID {
-			out = append(out, g)
-		}
-	}
-	return out, nil
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
@@ -1348,7 +1321,7 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	return accessGrantView(g, via), err
 }
 
-// accessGrantRevoke: an asked grant is withdrawn with its card; a provisioned one is revoked on the server.
+// accessGrantRevoke: an asked grant is withdrawn with its card and the card's other lines; a provisioned one is revoked on the server.
 func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contract.AccessGrantRevokeReply, error) {
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
@@ -1368,7 +1341,7 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	switch g.State {
 	case "asked":
 		if g.QuestionID != nil {
-			err = accessWithdrawLine(q, g)
+			err = questionsWithdraw(q, []string{*g.QuestionID})
 		}
 		if err == nil {
 			err = accessGrantTransition(q, g.ID, "withdrawn")
@@ -1383,23 +1356,6 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 		err = fail(409, "Grant "+g.ID+" is "+g.State)
 	}
 	return accessGrantView(g, via), err
-}
-
-// accessWithdrawLine takes one asked line off its card: the other lines are asked again, a card of one line is withdrawn.
-func accessWithdrawLine(q *Request, g accessGrant) error {
-	lines, err := accessCardMates(q, *g.QuestionID)
-	if err != nil {
-		return err
-	}
-	lines = slices.DeleteFunc(lines, func(line accessGrant) bool { return line.ID == g.ID })
-	if len(lines) == 0 {
-		return questionsWithdraw(q, []string{*g.QuestionID})
-	}
-	if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
-		return err
-	}
-	_, err = accessSendCard(q, lines)
-	return err
 }
 
 // accessGrantPeople adds and removes people on a database grant (owner): only the listed people's outside agents see

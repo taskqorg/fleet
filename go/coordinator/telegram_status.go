@@ -447,6 +447,11 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			out.err = fail(403, "Open Fleet to complete this request")
 			return out
 		}
+		// Telegram does not show the lines of a several-line access card, so nothing from it answers one.
+		if len(accessCardOf(qr.Data).Grants) > 0 {
+			out.err = fail(403, "Open Fleet to complete this request")
+			return out
+		}
 		if at.replied && ownerActionOf(qr.Options) != nil {
 			out.err = fail(400, "Use the action buttons on the question")
 			return out
@@ -457,19 +462,13 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 		}
 		// An approval card takes Approve or Not now; free text maps onto them ("go live", "not now").
 		if isApprovalCard(qr.Options) && answer != approvalYes && answer != approvalNo {
-			// A card of several lines takes a strike answer as typed; other free text never approves all its lines.
-			several := len(accessCardOf(qr.Data).Grants) > 0
 			switch {
-			case several && accessStrike.MatchString(answer):
-			case isApprovalText(answer) && (!several || approvalShort.MatchString(approvalCore(answer))):
+			case isApprovalText(answer):
 				answer = approvalYes
 			case isDeclineText(answer):
 				answer = approvalNo
 			default:
 				out.err = fail(400, "tap Approve or Not now")
-				if several {
-					out.err = fail(400, "tap Approve or Not now, or reply: Approve except <line numbers>")
-				}
 				return out
 			}
 		}
@@ -1055,7 +1054,7 @@ func isApprovalCard(options []byte) bool {
 var (
 	approvalWords = regexp.MustCompile(`go live|live it|can live|i allow|approve|ship it|release it|deploy it|выкатыв|одобр|разреш`)
 	approvalShort = regexp.MustCompile(`^(yes|y|ok|okay|go|go ahead|да|ок|давай|можно|согласен|поехали)$`)
-	negation      = regexp.MustCompile(`\bnot\b|n't|\bdont\b|\bwait\b|(^|\s)(не|нельзя|рано)(\s|$)`)
+	negation      = regexp.MustCompile(`\bnot\b|\bexcept\b|n't|\bdont\b|\bwait\b|(^|\s)(не|нельзя|рано)(\s|$)`)
 	declineWords  = regexp.MustCompile(`^(no|not now|nope|stop|wait|cancel|нет|не сейчас|стоп|подожди|отмена)$`)
 )
 
@@ -1099,19 +1098,10 @@ func telegramApprovalText(q *Request, c *kitClaim, row *db.TelegramUpdate, room 
 		}
 		cards = append(cards, ids...)
 	}
-	// Words in a room never answer a card of several lines ("approve except 2" would read as all): it is shown instead.
-	several := false
-	if len(cards) == 1 {
-		qr, err := q.db().TelegramQuestionGet(q.ctx(), cards[0])
-		if err != nil {
-			return false, err
-		}
-		several = len(accessCardOf(qr.Data).Grants) > 0
-	}
-	switch {
-	case len(cards) == 0:
+	switch len(cards) {
+	case 0:
 		return false, nil
-	case len(cards) == 1 && !several:
+	case 1:
 		telegramAnswer(q, c, p, cards[0], approvalYes, tgAnswerAt{chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, roomID: room.ID, email: tp.Email})
 		return true, nil
 	}
