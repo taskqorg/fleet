@@ -22,6 +22,7 @@ import (
 func TestRunAccess(t *testing.T) {
 	t.Run("account", runUsesItsAccount)
 	t.Run("server binding", bindingOfOtherAccountRefused)
+	t.Run("server program", foreignOwnerOnlyForRunningProgram)
 	t.Run("Claude tools", claudeToolsFollowProfile)
 	t.Run("read-only", readOnlyRunCannotWrite)
 	t.Run("ACP permission", acpPermissions)
@@ -79,6 +80,24 @@ func bindingOfOtherAccountRefused(t *testing.T) {
 	}
 	if _, err := namedMCPBinding(registry("https"), "account", "first", t.TempDir()); err == nil {
 		t.Error("an unsupported transport was accepted")
+	}
+}
+
+// Another user's file is trusted only as the program running the check (a root-owned release inside the shell guard).
+func foreignOwnerOnlyForRunningProgram(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the shell guard's user namespace is Linux's")
+	}
+	raw, err := os.ReadFile(exe())
+	noErr(t, err)
+	other := filepath.Join(t.TempDir(), filepath.Base(exe()))
+	noErr(t, os.WriteFile(other, raw, 0o700))
+	for path, want := range map[string]bool{exe(): true, other: false} {
+		st, err := os.Stat(path)
+		noErr(t, err)
+		if got := trustedMCPOwner(path, st, os.Geteuid()+1); got != want {
+			t.Errorf("%s: trusted %v, want %v", path, got, want)
+		}
 	}
 }
 
