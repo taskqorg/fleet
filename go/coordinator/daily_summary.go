@@ -259,7 +259,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 
 	// 4. Lost or stopped
 	done = dailySummarySection(q, "stopped")
-	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside)
+	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds)
 	done()
 	if err != nil {
 		return out, err
@@ -781,7 +781,7 @@ func dailySummaryDelivered(
 }
 
 func dailySummaryLostOrStopped(
-	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool,
+	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool, bounds dailySummaryBounds,
 ) ([]contract.DailySummaryStopped, error) {
 	rows, err := q.db().DailySummaryLostOrStoppedTasks(q.ctx(), db.DailySummaryLostOrStoppedTasksParams{
 		Scoped:         scoped,
@@ -789,6 +789,7 @@ func dailySummaryLostOrStopped(
 		IncludeOutside: includeOutside,
 		Excluded:       excluded,
 		ExcludeOutside: excludeOutside,
+		WindowStart:    tstz(bounds.WindowStart), WindowEnd: tstz(bounds.WindowEnd),
 	})
 	if err != nil {
 		return nil, err

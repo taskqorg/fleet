@@ -2427,6 +2427,19 @@ func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
 	return true, takeBackStart(q, e, row, "earlier owner input")
 }
 
+// takenBackTurn: what a turn had beyond its message, kept with the message that starts it again.
+type takenBackTurn struct {
+	Host         string `json:"host,omitempty"` // the turn was bound to this host
+	FreshContext bool   `json:"freshReviewContext,omitempty"`
+	Reply        bool   `json:"reply,omitempty"` // admitted as the reply to a decision
+}
+
+func (b *takenBackTurn) fields() any {
+	return struct {
+		FreshContext bool `json:"freshReviewContext,omitempty"`
+	}{b.FreshContext}
+}
+
 // takeBackStart ends a start that no host has and returns its message to the queue.
 func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, reason string) error {
 	m, err := messageOf(row.Message)
@@ -2579,9 +2592,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		if blocked, err := q.db().TaskStartPauseBlocked(q.ctx(), id); err != nil || blocked {
-			return err
-		}
-		if held, err := dispatchTakenOver(q, &e); err != nil || held {
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {

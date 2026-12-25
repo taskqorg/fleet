@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -301,12 +302,8 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 	if err != nil {
 		return 0, 0, err
 	}
-	closedPacks, err := connDB(ctx, a).ClosedPublishingPacks(ctx, projectpublisher.PackMediaType)
-	if err != nil {
-		return 0, 0, err
-	}
-	closed := make(map[string]bool, len(closedDiagnostics)+len(closedPacks))
-	for _, id := range append(closedDiagnostics, closedPacks...) {
+	closed := make(map[string]bool, len(closedDiagnostics))
+	for _, id := range closedDiagnostics {
 		closed[id] = true
 	}
 	start = time.Now()
@@ -346,6 +343,26 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 			queued, deleted = queued+q, deleted+d
 		}
 	}
+	// One pack per verdict, deleted at once: a publishing command queued meanwhile stops the next one.
+	var packErr error
+	for range 5 { // ponytail: 5 packs a pass, one query each; raise it if a stock drains too slowly.
+		var ids []string
+		if ids, packErr = connDB(ctx, a).ClosedPublishingPacks(ctx, projectpublisher.PackMediaType); packErr != nil || len(ids) == 0 {
+			break
+		}
+		i := slices.IndexFunc(all, func(x Artifact) bool { return x.ID == ids[0] })
+		if i < 0 {
+			break // stored after this pass read the rows: the next pass takes it
+		}
+		if err := deleteArtifact(ctx, a, &all[i], "diagnostic"); err != nil {
+			failures++
+			problem(struct {
+				Kind       string `json:"kind"`
+				ArtifactID string `json:"artifactId"`
+				Error      string `json:"error"`
+			}{"artifact-placement-error", all[i].ID, err.Error()})
+		}
+	}
 	span.Set("fleet.placement.artifacts", strconv.Itoa(len(all)))
 	span.Set("fleet.placement.failed", strconv.Itoa(failures))
 	span.Set("fleet.placement.place_ms", strconv.FormatInt(time.Since(start).Milliseconds(), 10))
@@ -356,7 +373,7 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 	recordPlacementPhase(span, "expire_leases", start, leaseErr)
 	// Partial placement failures stay in the artifact problems and span counter.
 	// Propagate a copy-lookup or lease phase failure even when individual artifacts also failed.
-	return queued, deleted, errors.Join(copyErr, leaseErr)
+	return queued, deleted, errors.Join(copyErr, packErr, leaseErr)
 }
 
 func loadStoredArtifactCopies(ctx context.Context, a *App) (map[string][]db.DispStoredArtifactCopiesRow, error) {

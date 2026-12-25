@@ -2,7 +2,7 @@
 
 PilotQ uses one presentation contract for owner actions and owner decisions, including design choices, access and action approvals. It applies to the private inbox, room cards, and their in-place edits. Routing, delivery, evidence and answer authority follow the [Telegram channel specification](../designs/fleet-telegram.md#private-decision-inbox).
 
-The 2026-12-09 owner decision (“create all of them at once”, T-FLT-901) limits new owner cards to declared `owner_action` and `owner_decision` questions requiring that authority. Information appears on the task and in the daily summary. Technical blockers route to an eligible PM or duty bot or the existing task recovery path. Delivered results use [task acceptance](task-lifecycle.md#result-selection-and-acceptance) and generate no PilotQ decision or reminder.
+The 2026-12-09 owner decision (“create all of them at once”, T-FLT-901) limits new owner cards to declared `owner_action` and `owner_decision` questions requiring that authority. Fleet keeps informational alarms and unattended stalls on the Problem list without issuing a person's card. Agents can still ask their own questions. Technical blockers route to an eligible PM or duty bot or the existing task recovery path. Delivered results use [task acceptance](task-lifecycle.md#result-selection-and-acceptance) and generate no PilotQ decision or reminder.
 
 ## Message
 
@@ -30,7 +30,7 @@ Edit the original message in place. Keep its context, option numbering and avail
 
 ## Daily summary
 
-Send one daily summary to the Fleet owner’s private linked inbox at 09:00 in the owner’s configured time zone (2026-12-09 owner decision; visual choice Q-FLT-1397). Use the same coordinator read (`daily_summary_view`) and ordered fields as the [Home block](../design-system/pages/home.md#daily-summary). Read as the recipient, following current access, and use the existing Telegram scheduler, quiet hours, delivery accounting and duplicate-prevention policy. Derive the delivery window from the last acknowledged summary’s read boundary. Read the current source immediately before sending. Store the delivery evidence in the existing notification outbox (`daily-summary:<YYYY-MM-DD>`).
+Send one daily summary to the Fleet owner’s private linked inbox at 09:00 in the owner’s configured time zone (2026-12-09 owner decision; visual choice Q-FLT-1397). Use the same coordinator read (`daily_summary_view`) and ordered fields as the [Home block](../design-system/pages/home.md#daily-summary). Read as the recipient, following current access, and use the existing Telegram scheduler, quiet hours, delivery accounting and duplicate-prevention policy. Derive the delivery window from the last acknowledged summary’s read boundary. Include failed tasks only when they failed within that window. Read the current source immediately before sending. Store the delivery evidence in the existing notification outbox (`daily-summary:<YYYY-MM-DD>`).
 
 Each owner-action link opens the exact Fleet question. The overflow count links to the full owner-only queue. Telegram and Home share the same plain-language section content, order, count, links and verification marks. Omit empty sections. Keep “Nothing needs you.” as a single line when the owner-action read confirms zero, alongside any remaining sections. The fully clear message consists of that single line. Use the established HTML escaping boundary and private destination.
 

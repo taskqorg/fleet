@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,16 +14,19 @@ import (
 
 type deliveredTaskResult struct {
 	questionData
-	ResultID        string                        `json:"resultId"`
-	ExecutionID     string                        `json:"executionId"`
-	OfferedBy       string                        `json:"offeredBy"`
-	Summary         string                        `json:"summary"`
-	At              time.Time                     `json:"at"`
-	PausedProof     string                        `json:"pausedProof,omitempty"`
-	PausedSelection string                        `json:"pausedSelection,omitempty"`
-	PausedLiveProof string                        `json:"pausedLiveProof,omitempty"`
-	PausedSources   *pausedResultSources          `json:"pausedSources,omitempty"`
-	PausedExternal  *externalDeliveryConfirmation `json:"pausedExternal,omitempty"`
+	ResultID    string    `json:"resultId"`
+	ExecutionID string    `json:"executionId"`
+	OfferedBy   string    `json:"offeredBy"`
+	Summary     string    `json:"summary"`
+	At          time.Time `json:"at"`
+	PausedProof string    `json:"pausedProof,omitempty"` // marks a historical offer
+}
+
+var errResumeBeforeAcceptance = fail(409, "The task is paused. Resume first.")
+
+type storedTaskAcceptance struct {
+	contract.TaskAcceptanceEvidence
+	Gap string `json:"gap,omitempty"` // A linked YouTrack card stays open when acceptance has a gap.
 }
 
 type acceptanceBasis struct {
@@ -35,7 +37,6 @@ type acceptanceBasis struct {
 	resultID    string
 	gap         bool // the close records a verification gap
 	gapDetail   string
-	paused      *pausedAcceptanceRecord
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -52,35 +53,13 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 	if b.liveCheck != "" {
 		out.Checked = append(out.Checked, "live check "+b.liveCheck)
 	}
-	if b.paused != nil {
-		out.Checked = append(out.Checked, "published head "+b.delivery.HeadSHA, "merged commit "+b.delivery.MergeSHA, "release commit "+b.delivery.ReleaseTarget)
-		if b.paused.LiveProofID != "" {
-			out.Checked = append(out.Checked, "live-check evidence "+b.paused.LiveProofID)
-		}
-		if ext := b.paused.External; ext != nil && b.paused.Receipt != nil {
-			out.Checked = append(out.Checked, "external delivery head "+ext.DeliveredHead+" confirmed apart from unchanged Fleet receipt head "+b.paused.Receipt.HeadSHA)
-			if f := ext.Verified; f != nil {
-				out.Checked = append(out.Checked, "reviewed and delivered patch "+f.DeliveredPatch+" against base "+f.PatchBase,
-					"PR CI on "+f.CIHead+" finished "+f.CIDone, "merge queue run "+strconv.FormatInt(f.QueueRun, 10))
-			}
-		}
-		if src := b.paused.Sources; src != nil {
-			out.Checked = append(out.Checked, "publication execution "+src.PublisherID, "independent review artifact "+src.ReviewArtifactID)
-			if src.ConfirmedBy != "" {
-				out.Checked = append(out.Checked, "confirming execution "+src.ConfirmedBy)
-			}
-			if src.ProducerID != "" {
-				out.Checked = append(out.Checked, "original producer execution "+src.ProducerID)
-			}
-		}
-	}
 	if b.policy != "" {
 		out.Checked = append(out.Checked, "policy "+b.policy)
 	}
 	if len(out.Checked) == 0 {
 		out.Checked = append(out.Checked, "nothing")
 	}
-	if !decided && b.paused == nil { // nobody, person or agent, asked for this acceptance
+	if !decided { // nobody, person or agent, asked for this acceptance
 		out.AutomaticBy = strPtr(firstString(b.policy, by))
 	}
 	return out
@@ -144,16 +123,14 @@ func mayJudgeNoChange(q *Request, t db.Task) bool {
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
 	offer, ok := deliveredTaskResultOf(t)
-	if !ok || !(deref(t.WaitReason) == deliveredResult && offer.PausedProof == "" || ordinaryPausedTask(t) && offer.PausedProof != "") {
+	if !ok || (deref(t.WaitReason) != deliveredResult && (t.State != db.TaskStatePaused || offer.PausedProof == "")) {
 		return nil
 	}
 	canSettle := maySettleDeliveredResult(q, t, true)
 	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
 		canSettle = mayJudgeNoChange(q, t)
 	}
-	if offer.PausedProof != "" {
-		canSettle = mayOperatePausedResult(q, t) && maySettleDeliveredResult(q, t, false)
-	}
+	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == ""
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
 		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: canSettle,
@@ -217,7 +194,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	if t.State == db.TaskStatePaused {
-		return settlePausedTaskResult(q, t, r, reopen)
+		return empty, errResumeBeforeAcceptance
 	}
 	judged := false
 	if current, ok := deliveredTaskResultOf(t); ok && current.PausedProof == "" && deref(t.WaitReason) == deliveredResult {
@@ -230,15 +207,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		previous := taskAcceptanceEvidenceFor(t)
 		if previous != nil && deref(previous.ResultId) == r.ResultId &&
 			(r.ArtifactIds == nil || slices.Equal(r.ArtifactIds, t.AcceptedArtifactIds)) {
-			var stored storedTaskAcceptance
-			if err := json.Unmarshal(t.AcceptanceEvidence, &stored); err != nil {
-				return empty, err
-			}
-			if stored.Paused != nil {
-				if !mayOperatePausedResult(q, t) || !maySettleDeliveredResult(q, t, false) {
-					return empty, fail(403, "This actor cannot settle the delivered result")
-				}
-			}
 			return taskDetail(q, t.ID)
 		}
 	}

@@ -1,5 +1,3 @@
--- What a filter before the bot's wake would decide (problem_filter.go).
-
 -- name: ProblemTypicalClear :one
 -- How long this kind of signal (its rule, else its source) usually stays open: the median of its finished openings. One
 -- that somebody worked on or closed by hand counts as "never by itself" (infinity). The row of a Problem that never
@@ -24,20 +22,25 @@ SELECT (count(*) > 0)::bool AS known,
   coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY CASE WHEN by_itself THEN seconds ELSE 'infinity' END), 'infinity')::float8 AS seconds
 FROM finished;
 
+-- name: ProblemFilterWait :exec
+UPDATE problem SET wake_reason = 'filter-wait' WHERE id = $1 AND wake_reason = 'back';
+
 -- name: ProblemFilterPending :many
--- The openings of Problems seen since then whose decision waits for the usual clearing time of their kind.
-SELECT a.id, a.at, a.value, coalesce(nullif(p.rule, ''), p.source)::text AS kind
-FROM problem p CROSS JOIN LATERAL (SELECT l.id, l.at, l.value FROM audit_log l
-  WHERE l.target = 'problem:P-' || p.seq AND l.field = 'wake-filter' AND l.previous IS NULL AND l.value->>'would' = 'pending' OFFSET 0) a
-WHERE p.seen_at > @since::timestamptz ORDER BY a.at;
+SELECT id, phase_at, reopened, coalesce(nullif(rule, ''), source)::text AS kind
+FROM problem WHERE state = 'open' AND wake_reason = 'filter-wait';
 
--- name: ProblemFilterDecide :exec
--- Fills in a decision that waited. The row keeps its time and place, those of the opening.
-UPDATE audit_log SET value = @value::jsonb, payload = payload || jsonb_build_object('reason', @reason::text)
-WHERE id = @id AND value->>'would' = 'pending';
+-- name: ProblemFilterRelease :exec
+UPDATE problem SET wake_reason = 'back'
+WHERE id = $1 AND reopened = $2 AND state = 'open' AND wake_reason = 'filter-wait';
 
--- name: ProblemFilterLast :one
--- The latest decision about this Problem, when its opening was, and whether the Problem closed after it.
-SELECT value, at, EXISTS (SELECT 1 FROM audit_log d WHERE d.target = a.target AND d.field = 'wake-filter' AND d.previous IS NOT NULL AND d.seq > a.seq)::bool AS finished
-FROM audit_log a WHERE a.target = @target::text AND a.field = 'wake-filter' AND a.previous IS NULL
-ORDER BY a.seq DESC LIMIT 1;
+-- name: ProblemWakeFamilies :many
+-- Keep the individual Problem codes so duty can inspect and act on each reason.
+SELECT p.id, coalesce(p.data->>'taskId', '')::text AS task_id,
+ coalesce(E'\nOther open reasons:' || string_agg(E'\nP-' || s.seq || ': ' || to_json(left(s.text, 300)), '' ORDER BY s.seq), '')::text AS reasons
+FROM problem p LEFT JOIN problem s ON s.state = 'open' AND s.tombstoned_at IS NULL AND s.id <> p.id
+ AND nullif(p.data->>'taskId', '') = s.data->>'taskId'
+ AND s.project_id IS NOT DISTINCT FROM p.project_id
+WHERE p.id = ANY(@ids::text[]) AND p.state = 'open' AND p.tombstoned_at IS NULL
+ AND (p.severity = 'critical' OR p.wake_reason IS DISTINCT FROM 'filter-wait')
+GROUP BY p.id HAVING p.severity = 'critical'
+ OR NOT coalesce(bool_or(s.woken_at IS NOT NULL AND (p.woken_at IS NULL OR s.seq < p.seq)), false);

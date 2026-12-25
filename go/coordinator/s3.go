@@ -12,6 +12,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"html"
@@ -332,6 +333,33 @@ func ctype(t string) map[string]string {
 
 func (s *S3) Put(bucket, key string, body []byte, contentType string) error {
 	return drain(s.send("PUT", s.path(bucket, key), nil, ctype(contentType), body))
+}
+
+type s3Upload struct {
+	Key      string `xml:"Key"`
+	UploadID string `xml:"UploadId"`
+}
+
+// listUploads: the open multipart sessions under prefix, one page; a caller that aborts them lists again for the rest.
+func (s *S3) listUploads(ctx context.Context, bucket, prefix string) ([]s3Upload, error) {
+	res, err := s.sendContext(ctx, "GET", s.path(bucket, ""), map[string]string{"uploads": "", "prefix": prefix}, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var page struct {
+		XMLName xml.Name   `xml:"ListMultipartUploadsResult"`
+		Uploads []s3Upload `xml:"Upload"`
+	}
+	if err := xml.NewDecoder(res.Body).Decode(&page); err != nil {
+		return nil, errors.New("Garage upload list is incomplete")
+	}
+	for _, u := range page.Uploads {
+		if !strings.HasPrefix(u.Key, prefix) || u.UploadID == "" {
+			return nil, errors.New("Garage upload list item is invalid")
+		}
+	}
+	return page.Uploads, nil
 }
 
 func (s *S3) objectSize(ctx context.Context, bucket, key string, send func(context.Context, string, string, map[string]string, map[string]string, []byte) (*http.Response, error)) (int64, error) {

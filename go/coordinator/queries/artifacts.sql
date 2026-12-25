@@ -367,10 +367,10 @@ WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
                            AND pending.tombstoned_at IS NULL)));
 
 -- name: ClosedPublishingPacks :many
--- The next packs to delete of up to 5 completed tasks in which the newest pack of every writer's history (session and
+-- The next pack to delete of a completed task in which the newest pack of every writer's history (session and
 -- workspace) is a merged head. Only a pack no other one builds on is due, so a failed delete never strands a child.
--- Deleted packs still count, so later passes finish a task. Any unfinished publishing command stops all of it: a
--- close by PR number names no task. Random order: a stuck task must not block the rest.
+-- Deleted packs still count, so later calls finish a task. Any unfinished publishing command stops all of it: a
+-- close by PR number names no task. Random order: a stuck pack must not block the rest.
 WITH pack AS (
  SELECT a.id, a.state, a.seq, a.derived_from_artifact_id AS parent, substr(a.name, 12, 40) AS head,
    coalesce(a.task_id, e.task_id) AS task_id, e.session_id, e.data->'dispatch'->>'workspaceKey' AS workspace
@@ -386,10 +386,10 @@ WITH pack AS (
  SELECT h.task_id FROM history h JOIN task t ON t.id = h.task_id AND t.state = 'completed' AND t.tombstoned_at IS NULL
  WHERE NOT EXISTS (SELECT 1 FROM command c WHERE c.kind = 'publishing' AND c.status IN ('pending','accepted','started','unknown'))
  GROUP BY h.task_id HAVING bool_and(h.merged) AND bool_or(h.stored)
- ORDER BY random() LIMIT 5
 )
 SELECT p.id FROM pack p JOIN due USING (task_id) WHERE p.state = 'stored'
-  AND NOT EXISTS (SELECT 1 FROM pack child WHERE child.parent = p.id AND child.state IN ('pending','stored'));
+  AND NOT EXISTS (SELECT 1 FROM pack child WHERE child.parent = p.id AND child.state IN ('pending','stored'))
+ORDER BY random() LIMIT 1;
 
 -- name: ArtDesignCaptureBase :one
 -- The retained design capture base of a release: a stored Fleet original with the pinned digest and name.

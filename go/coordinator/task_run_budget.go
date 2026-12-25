@@ -200,7 +200,7 @@ func (s taskRunSignal) text() string {
 		text += fmt.Sprintf(" The last %d finished runs changed nothing: %s.", len(idle), strings.Join(idle, ", "))
 	}
 	return text + " Fleet goes on with the task. Read what each run changed, then close this Problem, or lead the task by hand: write to its conversation (message_send), " +
-		"hold it (task_hold), take it over (task_external_handoff) or cancel it (task_cancel)."
+		"hold it (task_hold) or cancel it (task_cancel)."
 }
 
 // newLook: the look is asked for the first time since the mark was reached, or for this series of failed reviews, known by

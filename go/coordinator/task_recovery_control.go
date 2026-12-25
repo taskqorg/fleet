@@ -610,21 +610,11 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			}
 		}
 	}
-	beside := false
-	if action == "retry" {
-		var err error
-		if beside, err = passesTakeover(q, t); err != nil {
-			return err
-		}
-	}
 	var pendingWork bool
-	if cache != nil && !lock && cache.pendingChecked && !beside {
+	if cache != nil && !lock && cache.pendingChecked {
 		pendingWork = cache.pendingWork
 	} else {
 		pending, err := unscoped(q, func() (bool, error) {
-			if beside {
-				return workBesideTakeover(q, t.ID)
-			}
 			finishPending := q.startQuestionListGenericStall(questionListGenericStallPendingBeforeLinked)
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
 			finishPending()
@@ -648,7 +638,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			return err
 		}
 		pendingWork = pending || reply
-		if cache != nil && !lock && !beside {
+		if cache != nil && !lock {
 			cache.pendingChecked, cache.pendingWork = true, pendingWork
 		}
 	}
@@ -665,11 +655,11 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if action == "retry" && !confirmedClosed {
 		if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 			return err
-		} else if wait.Reason != "" && !(wait.Takeover && (q.personDecision || personRequests(q))) {
+		} else if wait.Reason != "" {
 			return fail(409, wait.Reason)
 		}
 	}
-	if (kind == "stalled" || kind == "result") && !beside {
+	if kind == "stalled" || kind == "result" {
 		slot := 0
 		if action == "offer" {
 			slot = 1
@@ -972,12 +962,9 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	if blocked, err := waitReason(q, *id); err != nil || blocked != "" {
 		return err
 	}
-	if hold, err := taskTakeoverHold(q, t); err != nil || hold != nil {
-		return err // the task wake decides about the lost run when the task is given back
-	}
 
 	duty := func(reason string) error {
-		return takenOverTaskProblem(q, t, loss.ID, deref(latest.SessionID), "Host loss: "+reason, "abandoned", takenOverWork{State: takenOverRunLost})
+		return taskRecoveryProblem(q, t, loss.ID, deref(latest.SessionID), "Host loss: "+reason, "abandoned")
 	}
 	refused := func(reason string) error { // the refusal can need the owner
 		return taskRecoveryProblem(q, t, loss.ID, deref(latest.SessionID), "Host loss: "+reason, "abandoned")
@@ -1142,12 +1129,8 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 			}
 		}
 	}
-	yields, err := startYieldsToPerson(q, latest.ID)
-	if err != nil {
-		return nil, err
-	}
 	if latest.Kind != db.ExecutionKindAgentRun ||
-		(!abandonedRetry && !yields && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned")) {
+		(!abandonedRetry && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned")) {
 		return nil, fail(409, "The previous agent turn must have a confirmed terminal observation")
 	}
 	if dutyRetry && deref(t.WaitReason) == awaitingResult {

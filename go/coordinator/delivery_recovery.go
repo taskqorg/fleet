@@ -521,11 +521,6 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 	}
-	if landed || o.closed && readErr == nil {
-		if err := endSettledTakeover(q, t, target.ref.Slug, w.Number, "The forge shows "+target.key()+" merged or closed"); err != nil {
-			return err
-		}
-	}
 	if landed {
 		if readErr != nil {
 			return skip("retained-merge-proof")
@@ -645,11 +640,6 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		} else {
 			ignoreLegacyClosedQID = qid
 		}
-	}
-	if hold, err := taskTakeoverHold(q, t); err != nil {
-		return err
-	} else if hold != nil {
-		return skip("taken-over-outside-fleet") // an open Problem and its card stay as they are
 	}
 	readinessSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.readiness")
 	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed)

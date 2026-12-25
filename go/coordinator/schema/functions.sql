@@ -2303,8 +2303,7 @@ CREATE OR REPLACE FUNCTION public.problem_paused_task(p problem)
  SET plan_cache_mode TO 'force_generic_plan'
 AS $function$
 -- The paused task at which a Problem rests, by code, NULL for none: no bot continues it, so the coordinator does. It is
--- named in work or is the task that the Problem is about; nothing wakes the bot, nothing else is under way, and nobody
--- took the task over outside Fleet.
+-- named in work or is the task that the Problem is about; nothing wakes the bot and nothing else is under way.
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
  IF p.state <> 'open' OR p.wake_reason IS NOT NULL OR p.stall_stage IS NOT NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN NULL; END IF;
@@ -2312,7 +2311,7 @@ BEGIN
  SELECT string_agg(coalesce(t.code, t.id), ', ' ORDER BY t.code) INTO found FROM task t
   WHERE t.id = ANY (ARRAY(SELECT p.data->>'taskId' UNION ALL SELECT w.entity_id FROM entity_code w WHERE w.type = 'T'
     AND w.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))))
-   AND t.state = 'paused' AND t.tombstoned_at IS NULL AND NOT EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active);
+   AND t.state = 'paused' AND t.tombstoned_at IS NULL;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END
@@ -2347,10 +2346,8 @@ AS $function$
 -- keep failing, that no trigger wakes for Problems or that the Problem is about, a paused task at which it rests, a run in its
 -- work that is lost or does not start (problem_lost_run), or held_at: the coordinator holds it), no live run (run_alive) has it, no question about it is open and no live run is its subject. The answer is the time from which it waits, NULL when it does not.
 -- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
--- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
--- which the hand-off checks again every limit). A work stall of a taken-over task is left out also while it is held, unless
--- somebody handed it up for a named need; it is back when the takeover ends. Watching Problems and snoozed ones wait for
--- their time; a held one that is snoozed without an end is on the list.
+-- offers a restart or a branch, or whose question ended). Watching Problems and snoozed ones wait for their time.
+-- A held one that is snoozed without an end is on the list.
 -- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
@@ -2358,16 +2355,13 @@ BEGIN
   OR p.phase = 'snoozed' AND (p.held_at IS NULL OR p.snoozed_until IS NOT NULL)
   OR p.held_at IS NULL AND (p.source IN ('reader-watch', 'stuck-cluster')
    OR p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', ''))
-    AND p.data->>'escalated' IS DISTINCT FROM 'true'
-   OR p.owner_bot_id IS NULL AND p.stall_stage IS NULL AND p.data->>'ownerDeadlineRung' = 'takeover') THEN RETURN NULL; END IF;
+    AND p.data->>'escalated' IS DISTINCT FROM 'true') THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL OR problem_lost_run(p) IS NOT NULL
    OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
     AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
   -- A Problem that a run has is that run's, unless it is about that run (decided below).
   AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND run_alive(e)))
-  AND NOT (p.stall_stage IS NOT NULL AND (coalesce(p.held_need, '') = '' OR p.held_by = 'fleet')
-   AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id = p.project_id AND h.task_id = p.data->>'taskId' AND h.active))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
   -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
   AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
@@ -2405,9 +2399,14 @@ BEGIN
     OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
     OR p.source = 'task-recovery' AND q.task_id = p.data->>'taskId')
   UNION ALL
-  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM entity_code c JOIN task t ON t.id = c.entity_id
-   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m)) AND c.type = 'T' AND t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL AND t.id IS DISTINCT FROM p.data->>'taskId'
-    AND (t.state <> 'paused' OR EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active))
+  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM entity_code c
+   -- OFFSET 0 keeps one lookup by task ID per named code.
+   CROSS JOIN LATERAL (
+    SELECT pause_reason, state FROM task WHERE id = c.entity_id AND tombstoned_at IS NULL
+     AND state NOT IN ('completed', 'failed', 'cancelled', 'paused') OFFSET 0
+   ) t
+   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))
+    AND c.type = 'T' AND c.entity_id IS DISTINCT FROM p.data->>'taskId'
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
   UNION ALL

@@ -41,7 +41,6 @@ var gatewayUses = []gatewayUse{
 	{"github", ciConn, "Runners CI (go/coordinator/runners_ci.go)", []string{"runs_in_progress", "runs_queued", "runs_recent", "run_jobs", "run_attempt_jobs", "org_runners"}},
 	{"github", ciConn, "Pin qualification (go/coordinator/pins_qualify.go)", []string{"pull_files", "commit_status", "file_at"}},
 	{"github", "", "Review replan evidence (go/coordinator/review_replan_evidence.go)", []string{"pull_get", "delivery_required_branch", "compare_commits", "review_replan_document"}},
-	{"github", "", "External delivery confirmation (go/coordinator/task_external_delivery.go)", []string{"pull_get", "compare_commits", externalDiffTool}},
 	{"github", ciConn, "Pin proposals view (go/coordinator/pins_view.go)", []string{"file_at", "pull_get"}},
 	{"gitlab", "", "Delivery (go/coordinator/delivery.go)", []string{"mrs_open", "mrs_merged", "pipelines_running", "pipelines_pending", "pipelines_failed", "releases", "delivery_branch", "delivery_pipelines", "pipeline_jobs", "delivery_merge_base", "delivery_mr", "delivery_mr_versions", "delivery_mr_version"}},
 	{"gitlab", "", "Review replan evidence (go/coordinator/review_replan_evidence.go)", []string{"delivery_mr", "delivery_branch", "delivery_merge_base", "review_replan_compare", "review_replan_document"}},
