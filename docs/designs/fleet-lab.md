@@ -351,9 +351,9 @@ Use one row per requirement to compare the owner's ask with the result at closur
 
 For each loss, record the task code, requirement, missing behavior, cause and evidence, then link the remedy. Reuse existing work. Reopen where authorized or create a held follow-up. Record proof-only work separately from product repair and propose a prevention change for the earliest failure point.
 
-#### Proposed close-time check
+#### Close-time check
 
-Not built: reconcile requirement rows at automatic and manual acceptance against the original ask and authorized changes. Completion requires evidence for each in-scope row. Keep unfinished actions visible and assigned. Record an authorized withdrawal or transfer with its decision, and link transferred work before closing the source. Apply the same reconciliation to gap recovery and cancellation with a successor. An authorized decision to end work can record the remaining scope explicitly.
+Requirement rows are reconciled on every completion, and a part nobody states as built moves to a carrying task ([task lifecycle](../contracts/task-lifecycle.md#recovery-and-reconciliation), Requirement rows).
 
 In the person-groups case, an installed release would have covered only the code and installation rows. The intended agent caller still received HTTP 403, and the named groups, memberships and grant changes needed production readback. The check would have kept those rows open even when delivery recovery could no longer prove the live check.
 

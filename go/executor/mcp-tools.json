@@ -1005,6 +1005,20 @@
           "enum": ["missing_fixture", "expired_observation_window", "unavailable_evidence"],
           "description": "Use with outcome failed and the issued liveCheck key when missing evidence prevented verification. Explain the gap in summary."
         },
+        "requirements": {
+          "type": "array",
+          "description": "The task writer's account of its task's requirement rows (ids in the task brief): one entry per row, with evidence when built, else missing. A row nobody states as built moves to a follow-up task when the task closes.",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "evidence": { "type": "string", "description": "What shows it is built." },
+              "missing": { "type": "string", "description": "What is not built and why." },
+              "taskId": { "type": "string", "description": "An open task of the project that already carries the missing part." }
+            }
+          }
+        },
         "blockedConnection": {
           "type": "object",
           "description": "On the first failed attempt, name the connection or tool whose absence or grant refusal prevents task completion. Use the configured connection name. Report provider errors in the summary.",

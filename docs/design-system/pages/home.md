@@ -142,6 +142,6 @@ Show the owner’s Daily summary first in Home’s work area (2026-12-09 owner d
 - **Only you** shows up to three open owner-only actions, oldest first. Each row is one action and opens its question. The count of additional actions links to Questions filtered to the same owner-only class and scope (`/questions?class=only-you&sort=asked`).
 - **Degraded** shows each computer or account, the work it currently cannot take and when the current restriction began (or “Start time unknown” when onset is absent).
 - **Delivered since the last summary** shows the count and the three largest deliveries (ranked by recorded active execution time). Mark each delivery whose live check is unproven.
-- **Lost or stopped** names tasks closed without delivered change, paused tasks and work waiting on a stopped addressee. Show the reason beside the task.
+- **Lost or stopped** names tasks closed without delivered change, paused tasks and work waiting on a stopped addressee. Show the reason beside the task. It also tells, once and without asking, a review replan and a task that [closed without agreed parts](../../contracts/task-lifecycle.md#recovery-and-reconciliation), with the task that carries them.
 
 Omit confirmed empty sections. When the owner-action read confirms an empty list, show “Nothing needs you.” Keep any other populated sections. Home shows only that sentence in the block body when all four sections are empty. Failed reads use Home’s stale or unavailable treatment. Follow [Telegram delivery and shared content](../../contracts/telegram-cards.md#daily-summary).

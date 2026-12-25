@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -26,6 +27,25 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 			if got := requirementTexts(text); !slices.Equal(got, want) {
 				t.Errorf("%q: %q, want %q", text, got, want)
 			}
+		}
+	})
+
+	t.Run("what is no requirement", func(t *testing.T) {
+		if s := stated("run", contract.WorkerRequirement{Evidence: ptr("half"), Missing: ptr("the rest")}); s.evidence != "" {
+			t.Errorf("a part named missing counted as built: %+v", s)
+		}
+		// Headings, limits and background are no requirements, also in rows an earlier split recorded.
+		const planned = "Owner decision of 2 May, item 7.\n\nFACTS\nIt was closed.\n\nRESULT\n1. Name it.\n\nLimits:\n- No second mechanism."
+		for outcome, want := range map[string]string{planned: "Name it.", "Deploy it.\n\nLIMITS\nNo schema change.": "Deploy it.", "Deploy it.\n\nTime box:\n- 15 minutes.": "Deploy it.",
+			"- Deploy it.\n- Time box:\n  - 15 minutes.\n- Verify it.": "Deploy it.|Verify it."} {
+			if got := requirementTexts(outcome); strings.Join(got, "|") != want {
+				t.Errorf("split of %q: %q", outcome, got)
+			}
+		}
+		old := db.Task{ExpectedOutcome: ptr(planned), RequirementRows: jsonBytes([]contract.TaskRequirement{
+			{Id: requirementID("RESULT"), Text: "RESULT"}, {Id: requirementID("Name it."), Text: "Name it."}, {Id: "edited", Text: "Since removed."}})}
+		if got := obligations(old); len(got) != 2 || got[0].Text != "Name it." || got[1].Id != "edited" {
+			t.Errorf("obligations: %+v", got)
 		}
 	})
 

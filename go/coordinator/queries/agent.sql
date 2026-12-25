@@ -154,6 +154,12 @@ SELECT EXISTS (
   AND payload->>'action'='accepted' AND payload->'report'=sqlc.arg(report)::jsonb
 )::boolean;
 
+-- name: WorkerDoneRejectedAs :one
+SELECT EXISTS (
+ SELECT 1 FROM worker_done
+ WHERE execution_id=sqlc.arg(execution_id)::text AND payload->>'action'='rejected' AND payload->>'code'=sqlc.arg(code)::text
+)::boolean;
+
 -- name: ExecutionActivityRows :many
 -- Activity events of one execution over event_execution (reads event.at and lightweight block metadata, no archived payloads).
 SELECT

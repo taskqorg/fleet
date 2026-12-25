@@ -2357,7 +2357,8 @@ func taskStartText(q *Request, taskID, project string) (string, error) {
 	if deref(t.ProjectID) != project {
 		return "", fail(403, "Task brief project mismatch")
 	}
-	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), deref(t.ResultDestination), t.ID), nil
+	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), deref(t.ResultDestination), t.ID) +
+		requirementBrief(t), nil
 }
 
 // Clear recovery evidence that now belongs to an older run, while retaining open human escalations.

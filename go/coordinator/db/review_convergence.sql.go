@@ -564,10 +564,10 @@ func (q *Queries) TaskReviewReplanByClose(ctx context.Context, requestID string)
 }
 
 const taskReviewReplanChanges = `-- name: TaskReviewReplanChanges :many
-SELECT a.project_id, a.value, a.at, ''::text AS pending_task FROM audit_log a
-WHERE a.field IN ('review-replan', 'review-replan-owner-amendment') AND a.at >= $1 AND a.at < $2
+SELECT a.project_id, a.value, a.at, ''::text AS pending_task, a.field::text AS field FROM audit_log a
+WHERE a.field IN ('review-replan', 'review-replan-owner-amendment', 'task_remainder') AND a.at >= $1 AND a.at < $2
 UNION ALL
-SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text
+SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text, ''::text
 FROM problem p
 JOIN question q ON q.id=p.question_id
 JOIN task t ON t.id=q.task_id
@@ -587,8 +587,10 @@ type TaskReviewReplanChangesRow struct {
 	Value       []byte
 	At          time.Time
 	PendingTask string
+	Field       string
 }
 
+// What changed under an agreed task, told in the daily summary: replans, and parts a task closed without.
 func (q *Queries) TaskReviewReplanChanges(ctx context.Context, arg TaskReviewReplanChangesParams) ([]TaskReviewReplanChangesRow, error) {
 	rows, err := q.db.Query(ctx, taskReviewReplanChanges, arg.WindowStart, arg.WindowEnd)
 	if err != nil {
@@ -603,6 +605,7 @@ func (q *Queries) TaskReviewReplanChanges(ctx context.Context, arg TaskReviewRep
 			&i.Value,
 			&i.At,
 			&i.PendingTask,
+			&i.Field,
 		); err != nil {
 			return nil, err
 		}
