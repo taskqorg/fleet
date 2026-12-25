@@ -102,16 +102,11 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 
 ## Project setup
 
-An agent adds a project by the [`add-project` skill](../config/skills/add-project/SKILL.md). The settings it fills:
+Add a project by the [`add-project` skill](../config/skills/add-project/SKILL.md), inside Fleet or through the [outside agent hub](designs/fleet-people-access.md#agent-access-hub-outside-agents). Projects › New uses the same `project_create` operation.
 
-1. Create the project with `project_create` (Projects › New) and set its settings and rules with `project_update`: goal, context files, roles, repos, environments, identity, integration.
-2. Bind each repo to a connection; ask an architect for a missing one (missing access is a question).
-   A GitHub connection needs these read tools: for the Delivery page `pulls_open`, `pulls_closed`, `runs_in_progress`, `runs_queued`, `runs_completed_pr`, `runs_completed_mq` and `releases`; for delivery history (fleet repository) also `pulls_closed_page`, `releases_page`, `workflow_runs_day`, `workflow_runs_sha` and `run_jobs`; for CI runners `org_runners` and `runs_recent`. To find a repository, a GitHub connection has `repos_search` and a GitLab connection `projects_search`. A new connection gets every provider tool. An existing connection does not get a tool that a later release adds to the provider: grant it with `connections_set_tools`. For example, without `runs_completed_pr` Delivery never shows a failed pull request, and without `runs_completed_mq` never one removed from the merge queue.
-3. Creating a project with a repository (or adding a repository) starts checkout and readiness preparation on every eligible online executor automatically (see [Automatic preparation and per-host readiness](#automatic-preparation-and-per-host-readiness)); call `project_prepare_checkout` manually to re-run or target a specific host. Install any separately required toolchains and provision repository access through the existing host credential path.
-4. Bind harness accounts per role on the chosen hosts (`account_*` operations; a missing binding is a login handoff).
-5. Create the project's Bugsink projects (team `fleet`), put their DSNs in the project's runtime config, map them in `project.json` `errors.bugsink`, and grant the `bugsink` connection to the project ([error tracking](designs/fleet-error-tracking.md#7-onboarding-a-project)).
-6. Review [project readiness](contracts/execution-and-dispatch.md#project-readiness) in `project_context`, `project_detail`, `project_view`, or `project_readiness {projectId}` (`mode: "status"` for stored observations, omit to run fresh checks); read job details with `execution_status`.
-7. Run a smoke task: edit, commit with the project identity, push the branch, deliver.
+- A GitHub connection needs these read tools: for the Delivery page `pulls_open`, `pulls_closed`, `runs_in_progress`, `runs_queued`, `runs_completed_pr`, `runs_completed_mq` and `releases`; for delivery history (fleet repository) also `pulls_closed_page`, `releases_page`, `workflow_runs_day`, `workflow_runs_sha` and `run_jobs`; for CI runners `org_runners` and `runs_recent`. To find a repository, a GitHub connection has `repos_search` and a GitLab connection `projects_search`. A new connection gets every provider tool. An existing connection does not get a tool that a later release adds to the provider: grant it with `connections_set_tools`. For example, without `runs_completed_pr` Delivery never shows a failed pull request, and without `runs_completed_mq` never one removed from the merge queue.
+- Harness accounts are bound per role on the chosen hosts (`account_*` operations; a missing binding is a login handoff).
+- Bugsink: [error tracking setup](designs/fleet-error-tracking.md#7-onboarding-a-project).
 
 ### Prepare a project checkout
 
