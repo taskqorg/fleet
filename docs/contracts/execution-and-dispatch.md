@@ -10,8 +10,6 @@ A start that requires physical checkout origin verification carries `verifyCheck
 
 A task writer conversation freezes its repository when it opens, or at its first start when it opened another way: the session stores `startRepo` and `taskWriterRepo` (project, repository id, ref), and every turn's dispatch carries `taskWriterRepo`. Every task writer start of a project with repositories, bound or not, carries `verifyCheckoutOrigin: true` with that one repository and its environments; placement requires `checkout-origin-v1` and a configured checkout of that repository on the host (an environment of the project), so a host that only lists the project among its roots is refused at placement. A marked execution that returns to placement (a stale unhanded start, a failed pre-agent start) keeps its requirement; one whose project has no single repository to verify waits. The compatibility coordinator before activation holds bound writers and marked executions instead of starting them unverified, so a rollback below it is not supported once bindings exist.
 
-A host's not-ready Problem lists no gap of a project whose `placement.only.hosts` excludes that host: none is raised, and an open one is dropped. Gaps of no one project, such as a Claude login, stay.
-
 A run that needs a configured checkout, publishes with forge enabled or requests a project dev environment can use only a host in its frozen project settings. A missing environment names the host and project. An unpinned continuation can move to another eligible host. A pre-launch `project-forge-unready` failure on a host outside the failed run’s frozen environments does not spend a task recovery turn.
 
 Fleet writes that require the repository GitHub App wait and retry while its publishing host is offline or updating. The refusal names the publishing host and its temporary condition. A missing route while the publisher is online and available reports the App or executor capability that needs attention. The publisher counts as updating or starting until its reports have lacked the route for 5 minutes, because a starting executor reports no route before its first App check answers.
@@ -48,7 +46,29 @@ The executor also evaluates readiness per `(host, project, agent kind, account)`
 
 The coordinator queues the full `project_readiness` check of each bound project and online host when none is under 24 hours old, or the host came back or the project's repositories or checkouts changed since the last one; a host gets one such check at a time. A project may declare `scripts.check`, a short command the check runs with `sh -c` in the checkout (setup script environment); a non-zero exit is the gap `project-check`, and its output stays on the host.
 
-Every gap of a host is listed in one readiness Problem (`problem:readiness:host:<host>`): the failed observations above, expired sign-ins, and the failed checks of the latest full checks. A gap stays until a passing observation or finished check clears it, or its target is removed; an offline host or a check still running keeps it. An account with no quota reading has its own Problem.
+Account sign-ins that expired and Claude logins a host reports failed are listed in one Problem per host (`problem:readiness:host:<host>`). An account with no quota reading has its own Problem.
+
+### Project readiness
+
+Readiness is a property of the project (owner decision 2026-12-25). One function, `projectReadinessOf` (`go/coordinator/project_readiness.go`), answers it: `ready`, `not_ready` or `not_proven`, with items. It reads stored evidence only, starts nothing and holds nothing: placement and dispatch keep their own checks above, and gating starts on this answer is not built.
+
+Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expired`, `not_tested`), whether it is set up at all, the last real call and the test that made it, since when the state holds, who acts next and the next step. An item without a real test is `not_tested`; a configured key proves nothing.
+
+A project needs everything approved for its agents and not taken away:
+
+- repository read, per repository, and the checkout, right to write (worktree write probe), publishing and tools of a host;
+- an AI account for each harness of its roles on that host;
+- each database, folder and server access grant that serves the runs the Fleet owner directs. An access that serves only other named people, a database write grant (outside agents only) and a paused connection are not items. An approved grant that never worked or expired is missing;
+- each declared site target;
+- each outside service connection opened to the project, or named by its role and worker profiles and open to every project.
+
+Publishing that is not turned on, a missing repository and a project with no bound host are items that are not set up. Project policy (a merge that needs no green pipeline) and branch rules that cannot be read are shown and do not make a project unready.
+
+The project is judged on its best bound host that `placement.only.hosts` allows: the fewest missing items, then the fewest unproven ones. Every known-missing item makes it `not_ready`; otherwise any unproven item makes it `not_proven`.
+
+`project_readiness {mode: "status", projectId}`, `project_context`, `project_detail`, `project_view`, the project page and list (`projects_view`) and the preparation question read this function. `project_readiness {mode: "status"}` without `projectId` answers for every project the caller may see; an agent run reads its own project.
+
+The minute pass writes the Problems from it: one per project (`problem:readiness:project:<id>`), and one for a cause several projects share, such as a server, that names them (`problem:readiness:common:<cause>`). A Problem lists known-missing items, including a failed real test on another bound host; a listed item stays until a real test clears it. The pass also keeps since when each item's state holds.
 
 An unavailable ACP turn, an unconfirmed tool result, unreadable Git evidence, or a turn that leaves the scratch branch at its base provides no write assessment. Record the reason and retry under the existing measurement schedule. A timeout retains a matching in-memory proof and records the refresh timeout in the executor log. Other inconclusive results retire it and withhold the capability until a probe passes. An explicit probe command denial or a commit with confirmed missing or incorrect evidence still fails the probe.
 

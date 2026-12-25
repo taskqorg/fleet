@@ -1,0 +1,982 @@
+package main
+
+// Project readiness (docs/contracts/execution-and-dispatch.md#readiness-and-placement): the one judgement of whether a
+// project has what its work needs. The project page, the project list, project_readiness, the readiness Problems and
+// the project preparation question read it. It reads stored evidence only and starts nothing.
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/projectpublisher"
+)
+
+const (
+	itemProven    = contract.ProjectReadinessItemStateProven
+	itemRefused   = contract.ProjectReadinessItemStateRefused
+	itemNoAnswer  = contract.ProjectReadinessItemStateNoAnswer
+	itemExpired   = contract.ProjectReadinessItemStateExpired
+	itemNotTested = contract.ProjectReadinessItemStateNotTested
+
+	readinessSinceKey = "project_readiness_since:" // system_setting: per project, since when each item's state holds
+)
+
+type readinessItem = contract.ProjectReadinessItem
+
+// readinessInputs: what every project's answer reads, loaded once.
+type readinessInputs struct {
+	now      int64
+	online   []projectSetupHost
+	live     []hostRecord
+	observed map[string][]contract.HostReadinessEntry // by online host
+	grants   map[string][]accessGrant                 // by project
+	conns    []apiConnection
+	calls    map[string]db.AccessLastCallsRow // by connection
+	accounts []accountRec
+	owner    *Person
+}
+
+func readReadinessInputs(q *Request, now int64) (*readinessInputs, error) {
+	in := &readinessInputs{now: now, observed: map[string][]contract.HostReadinessEntry{}, grants: map[string][]accessGrant{},
+		calls: map[string]db.AccessLastCallsRow{}}
+	var err error
+	if in.online, err = projectSetupHosts(q, now); err != nil {
+		return nil, err
+	}
+	_, err = unscoped(q, func() (struct{}, error) {
+		var none struct{}
+		var err error
+		if in.live, err = hostsLive(q); err != nil {
+			return none, err
+		}
+		observations, err := hostObservations(q)
+		if err != nil {
+			return none, err
+		}
+		for _, o := range observations {
+			if slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == o.ID }) {
+				in.observed[o.ID] = o.Readiness
+			}
+		}
+		grants, err := q.db().AccessGrantList(q.ctx(), "")
+		if err != nil {
+			return none, err
+		}
+		for _, row := range grants {
+			in.grants[row.ProjectID] = append(in.grants[row.ProjectID], accessGrantOf(db.AccessGrantGetRow(row)))
+		}
+		if in.conns, err = apiConnectionAll(q); err != nil {
+			return none, err
+		}
+		names := make([]string, len(in.conns))
+		for i, c := range in.conns {
+			names[i] = c.Name
+		}
+		calls, err := connectionLastCalls(q, names, true)
+		if err != nil {
+			return none, err
+		}
+		for _, c := range calls {
+			in.calls[c.Connection] = c
+		}
+		if in.accounts, err = accountRecs(q); err != nil {
+			return none, err
+		}
+		if email := ownerEmail(q); email != "" {
+			in.owner, err = resolveAccessTx(q.ctx(), q.tx, email)
+		}
+		return none, err
+	})
+	return in, err
+}
+
+// readinessReport: one project's answer and what its readers need beside it.
+type readinessReport struct {
+	setup        contract.ProjectSetup
+	access       contract.ProjectSiteAccess
+	causes       map[string]string   // item key -> what several projects can share: a server, a host, a connection
+	ownerMissing map[string][]string // by host: steps only the owner can take (the preparation question)
+	wave         bool                // a preparation or check is in flight
+}
+
+func readinessItemKey(i readinessItem) string {
+	return string(i.Kind) + "|" + i.Label + "|" + deref(i.HostId)
+}
+func readinessStateKey(i readinessItem) string { return fmt.Sprintf("%s|%t", i.State, i.SetUp) }
+
+// readinessBad: known to be missing. readinessUnsure: no real test says either way.
+func readinessBad(i readinessItem) bool {
+	return !i.SetUp || i.State == itemRefused || i.State == itemExpired
+}
+func readinessUnsure(i readinessItem) bool { return !readinessBad(i) && i.State != itemProven }
+
+func readinessCounts(items []readinessItem) (bad, unsure int) {
+	for _, i := range items {
+		if readinessBad(i) {
+			bad++
+		} else if readinessUnsure(i) {
+			unsure++
+		}
+	}
+	return bad, unsure
+}
+
+func readinessStateOf(items []readinessItem) contract.ProjectSetupState {
+	switch bad, unsure := readinessCounts(items); {
+	case bad > 0:
+		return contract.ProjectSetupStateNotReady
+	case unsure > 0:
+		return contract.ProjectSetupStateNotProven
+	}
+	return contract.ProjectSetupStateReady
+}
+
+var readinessCode = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
+
+// safeReason: a registered reason code; free text can carry addresses and paths and is never repeated.
+func safeReason(reason string) string {
+	if readinessCode.MatchString(reason) {
+		return reason
+	}
+	return ""
+}
+
+func noAnswerText(text string) bool {
+	text = strings.ToLower(text)
+	return strings.Contains(text, "timeout") || strings.Contains(text, "timed out") || strings.Contains(text, "unreachable") ||
+		strings.Contains(text, "connection refused") || strings.Contains(text, "no route")
+}
+
+func readinessNew(kind contract.ProjectReadinessItemKind, label, host string) readinessItem {
+	return readinessItem{Kind: kind, Label: label, HostId: optStr(host), State: itemNotTested, SetUp: true,
+		Actor: "Fleet", Next: "Waits for the next real test"}
+}
+
+func readinessProve(i *readinessItem, test string, at int64) {
+	i.State, i.Test, i.Actor, i.Next = itemProven, test, "", ""
+	if at > 0 {
+		i.TestedAt = ptr(at)
+	}
+}
+
+func readinessFail(i *readinessItem, state contract.ProjectReadinessItemState, test string, at int64, actor, next string) {
+	i.State, i.Test, i.Actor, i.Next = state, test, actor, next
+	if at > 0 {
+		i.TestedAt = ptr(at)
+	}
+}
+
+func readinessMissing(i *readinessItem, actor, next string) {
+	i.SetUp, i.Actor, i.Next = false, actor, next
+}
+
+// readinessCheckItem folds the checks a host's readiness run made of one thing: any failure refuses it, else any answer
+// that is not ok is no answer, else proven. No check leaves it not tested.
+func readinessCheckItem(i *readinessItem, checks []contract.ReadinessCheck, test string, at int64, actor string, next func(contract.ReadinessCheck) string) {
+	for _, status := range []contract.CheckStatus{contract.CheckStatusFailed, contract.CheckStatusUnknown, contract.CheckStatusOk} {
+		for _, c := range checks {
+			if c.Status != status {
+				continue
+			}
+			switch status {
+			case contract.CheckStatusOk:
+				readinessProve(i, test, at)
+			case contract.CheckStatusFailed:
+				readinessFail(i, itemRefused, test, at, actor, next(c))
+				i.Note = optStr(safeReason(deref(c.Reason)))
+			default:
+				readinessFail(i, itemNoAnswer, test, at, "Fleet", "Repeats at the next readiness check")
+			}
+			return
+		}
+	}
+}
+
+type readinessJobs struct {
+	prep, done *db.ProjectHostPreparationLatestRow
+	active     bool
+}
+
+// readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories and
+// checkouts; a result from before the host came back does not count.
+func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
+	var latest, done []db.ProjectHostPreparationLatestRow
+	_, err := unscoped(q, func() (struct{}, error) {
+		var err error
+		if latest, err = q.db().ProjectHostPreparationLatest(q.ctx(), pid); err != nil {
+			return struct{}{}, err
+		}
+		rows, err := q.db().ProjectHostReadinessDone(q.ctx(), pid)
+		for _, row := range rows {
+			done = append(done, db.ProjectHostPreparationLatestRow(row))
+		}
+		return struct{}{}, err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	since := map[string]int64{}
+	for _, h := range in.online {
+		since[h.id] = h.onlineSince
+	}
+	out, wave := map[string]*readinessJobs{}, false
+	for _, row := range append(latest, done...) {
+		host := deref(row.HostID)
+		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) {
+			continue
+		}
+		up, online := since[host]
+		active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
+		if online && !active && up > 0 && row.ObservedAtMs < up {
+			continue
+		}
+		jobs := out[host]
+		if jobs == nil {
+			jobs = &readinessJobs{}
+			out[host] = jobs
+		}
+		switch {
+		case active:
+			jobs.active = true
+			if online || in.now-row.CreatedAtMs < projectPreparationWaveGraceMs {
+				wave = true
+			}
+		case row.Kind == "readiness":
+			jobs.done = &row
+		default:
+			jobs.prep = &row
+		}
+	}
+	return out, wave, nil
+}
+
+// readinessRoles: the harnesses the project's roles need, each with its roles.
+func readinessRoles(q *Request, settings rawObject) map[string][]string {
+	out := map[string][]string{}
+	for role, id := range presetSettingsOf(settings).Roles {
+		if id == "" {
+			continue
+		}
+		harness := "codex"
+		if profile, err := readTrustedProfile(q, id); err == nil {
+			harness = firstString(agentView[agentProfile](profile).Harness, harness)
+		}
+		out[harness] = append(out[harness], role)
+		slices.Sort(out[harness])
+	}
+	return out
+}
+
+// readinessAccount: whether an account that may serve the project is signed in for harness on host.
+func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string, roles []string) (readinessItem, error) {
+	i := readinessNew(contract.ProjectReadinessItemKindAccount,
+		fmt.Sprintf("%s account for %s", readinessHarnessLabel(harness), strings.Join(roles, ", ")), host)
+	allowed, err := harnessAllowed(q, host, harness)
+	if err != nil {
+		return i, err
+	}
+	var found []accountBinding
+	for _, a := range in.accounts {
+		if !allowed || a.Harness != harness || a.Intake == "paused" || deref(a.ProjectID) != "" && *a.ProjectID != pid ||
+			(in.owner == nil || a.Holder != in.owner.Email) && !slices.Contains(takeProjectsOf(a.Take), pid) {
+			continue
+		}
+		if b := a.binding(host, nil, false); b != nil {
+			found = append(found, *b)
+		}
+	}
+	for _, b := range found {
+		if at, ok := jsonAs[int64](b.ObservedAt); ok && at > 0 && deref(b.Readiness) == "ready" && deref(b.Binding) != "" {
+			readinessProve(&i, "account sign-in check", at)
+			return i, nil
+		}
+	}
+	for _, b := range found {
+		at, _ := jsonAs[int64](b.ObservedAt)
+		switch {
+		case bindingSignInExpired(b, in.now):
+			readinessFail(&i, itemExpired, "account sign-in check", at, "Subscription holder", "Start a new sign-in")
+			return i, nil
+		case at > 0 && deref(b.Readiness) != "ready":
+			readinessFail(&i, itemRefused, "account sign-in check", at, "Subscription holder", "Sign in to the account on the host")
+		}
+	}
+	if len(found) == 0 {
+		readinessMissing(&i, "Fleet owner", "Add a "+readinessHarnessLabel(harness)+" account on this host")
+	}
+	return i, nil
+}
+
+// readinessHostItems: what one host must have for the project.
+func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSettings, prep preparationSettings,
+	host string, jobs *readinessJobs, roles map[string][]string, report *readinessReport) ([]readinessItem, error) {
+	var data contract.Readiness
+	var at int64
+	if jobs != nil && jobs.done != nil {
+		at = jobs.done.ObservedAtMs
+		if len(jobs.done.ReadinessData) > 0 {
+			_ = json.Unmarshal(jobs.done.ReadinessData, &data)
+		}
+	}
+	checks := func(match func(contract.ReadinessCheck) bool) []contract.ReadinessCheck {
+		var out []contract.ReadinessCheck
+		for _, c := range data.Checks {
+			if match(c) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	owed := func(step string, actionable bool) {
+		if actionable {
+			report.ownerMissing[host] = appendUnique(report.ownerMissing[host], step)
+		}
+	}
+	env := slices.IndexFunc(cfg.Environments, func(e projectEnvironment) bool { return e.HostID == host })
+	var binding *projectEnvironment
+	if b := prep.primaryBinding(host); b != nil {
+		binding = b
+	} else if env >= 0 {
+		binding = &cfg.Environments[env]
+	}
+	repos := cfg.Repos
+	if env >= 0 {
+		repos = readinessReposForEnv(cfg, cfg.Environments[env])
+	}
+	var items []readinessItem
+	forge := cfg.Execution != nil && cfg.Execution.Forge
+	for _, repo := range repos {
+		slug, app := repo.ID, false
+		ref, parsed := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		if parsed {
+			slug, app = ref.Slug, projectpublisher.Required(ref)
+		}
+		code := readinessNew(contract.ProjectReadinessItemKindCode, "Repository read "+slug, host)
+		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
+			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
+		}), "git ls-remote", at, "Host administrator", func(c contract.ReadinessCheck) string {
+			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
+			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
+			owed(step, actionable)
+			return step
+		})
+		// instruction-sources alone is no proof that the repository was read
+		if code.State == itemProven && len(checks(func(c contract.ReadinessCheck) bool { return c.Check == "remote" && c.Target == repo.ID })) == 0 {
+			code = readinessNew(code.Kind, code.Label, host)
+		}
+		items = append(items, code)
+		if !forge || app {
+			continue
+		}
+		publish := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+slug, host)
+		readinessPublishing(&publish, data.Checks, ref, at, owed)
+		items = append(items, publish)
+	}
+	if binding != nil && binding.CheckoutPath != "" || env >= 0 {
+		checkout := readinessNew(contract.ProjectReadinessItemKindCheckout, "Checkout", host)
+		switch {
+		case jobs != nil && jobs.prep != nil && jobs.prep.ExecutionState == db.ExecutionStateFailed:
+			// A failed preparation is not cleared by a later check that only sees .git.
+			step, actionable := missingCheckoutText(jobs.prep.ExecutionError, repoDisplaySlug(prep.primaryRepo()), deref(prep.primaryRepo().Connection))
+			step = firstString(safeStep(step, jobs.prep.ExecutionError), "Prepare the checkout again")
+			owed(step, actionable)
+			readinessFail(&checkout, itemRefused, "checkout preparation", jobs.prep.ObservedAtMs, "Host administrator", step)
+		default:
+			readinessCheckItem(&checkout, checks(func(c contract.ReadinessCheck) bool { return c.Check == "checkout" }), "checkout check", at,
+				"Host administrator", func(contract.ReadinessCheck) string { return "Prepare the checkout on the host" })
+			if checkout.State == itemNotTested && jobs != nil && jobs.prep != nil && jobs.prep.ExecutionState == db.ExecutionStateSucceeded {
+				readinessProve(&checkout, "checkout preparation", jobs.prep.ObservedAtMs)
+			}
+		}
+		items = append(items, checkout)
+		write := readinessNew(contract.ProjectReadinessItemKindWrite, "Right to write", host)
+		for _, e := range in.observed[host] {
+			if e.Check != readinessCheckWorktreeWrite || deref(e.Project) != pid || binding == nil || deref(e.Target) != binding.CheckoutPath {
+				continue
+			}
+			if e.State == contract.ReadinessProbeStatePassed {
+				readinessProve(&write, "worktree write probe", valueOr(e.CheckedAt))
+				break
+			}
+			if e.State == contract.ReadinessProbeStateFailed {
+				readinessFail(&write, itemRefused, "worktree write probe", valueOr(e.CheckedAt), "Host administrator",
+					"Grant the executor write access to the checkout")
+				write.Since = e.Since
+			}
+		}
+		items = append(items, write)
+	}
+	if cfg.Execution != nil {
+		for _, tool := range cfg.Execution.Tools {
+			i := readinessNew(contract.ProjectReadinessItemKindTool, "Tool "+tool, host)
+			got := checks(func(c contract.ReadinessCheck) bool { return c.Check == "tool:"+tool })
+			// One account that runs the tool is enough.
+			if ok := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk }); ok >= 0 {
+				got = got[ok : ok+1]
+			}
+			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
+				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
+			items = append(items, i)
+		}
+	}
+	for _, c := range checks(func(c contract.ReadinessCheck) bool {
+		return (c.Check == "setup" || c.Check == "project-check") && c.Status == contract.CheckStatusFailed
+	}) {
+		label := map[string]string{"setup": "Setup command", "project-check": "Project check"}[c.Check]
+		i := readinessNew(contract.ProjectReadinessItemKindTool, label, host)
+		readinessFail(&i, itemRefused, "readiness check", at, "Host administrator", "Fix what the "+strings.ToLower(label)+" needs on the host")
+		items = append(items, i)
+	}
+	for _, harness := range slices.Sorted(maps.Keys(roles)) {
+		account, err := readinessAccount(q, in, pid, host, harness, roles[harness])
+		if err != nil {
+			return nil, err
+		}
+		if account.State != itemProven && slices.ContainsFunc(in.observed[host], func(e contract.HostReadinessEntry) bool {
+			return harness == "claude" && e.Check == readinessCheckClaudeLogin && e.State == contract.ReadinessProbeStateFailed
+		}) {
+			readinessFail(&account, itemRefused, "account sign-in check", 0, "Host administrator", "Sign in to Claude on the host")
+			account.SetUp = true
+		}
+		items = append(items, account)
+	}
+	offline := !slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
+	for n := range items {
+		i := &items[n]
+		if offline {
+			i.State, i.Actor, i.Next = itemNoAnswer, "Host administrator", "Start the host: it does not answer"
+		}
+		cause := "host:" + host
+		if i.Kind == contract.ProjectReadinessItemKindAccount {
+			cause += ":" + i.Label
+		}
+		report.causes[readinessItemKey(*i)] = cause
+	}
+	return items, nil
+}
+
+// safeStep drops a step that would repeat a reason that is not a registered code.
+func safeStep(step, reason string) string {
+	if reason != "" && safeReason(reason) == "" {
+		return ""
+	}
+	return step
+}
+
+// readinessPublishing: the forge login, the repository and the right to merge as one host answered them. Branch rules
+// that cannot be read are noted and refuse nothing.
+func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, at int64, owed func(string, bool)) {
+	var got []contract.ReadinessCheck
+	var repoRead bool
+	for _, c := range all {
+		switch {
+		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
+			got = append(got, c)
+			repoRead = repoRead || c.Check == "forge-repo"
+		case c.Check == "forge-merge" && strings.Contains(c.Target, ref.Slug):
+			if c.Status == contract.CheckStatusUnknown {
+				i.Note = ptr("Branch rules cannot be read")
+			} else {
+				got = append(got, c)
+			}
+		}
+	}
+	if !repoRead {
+		return
+	}
+	readinessCheckItem(i, got, "forge access check", at, "Fleet owner", func(c contract.ReadinessCheck) string {
+		step, actionable := missingForgeText(c.Check, safeReason(deref(c.Reason)), ref.Slug)
+		if step == "" {
+			return "Grant publishing access to " + ref.Slug
+		}
+		owed(step, actionable)
+		return step
+	})
+}
+
+// readinessCall: what the last real call through a connection said; false when it had none.
+func readinessCall(i *readinessItem, call db.AccessLastCallsRow, test string) bool {
+	if call.HealthStartedAt == 0 {
+		return false
+	}
+	switch {
+	case call.HealthState == "succeeded":
+		readinessProve(i, test, call.HealthStartedAt)
+	case noAnswerText(call.HealthCode):
+		readinessFail(i, itemNoAnswer, test, call.HealthStartedAt, "Fleet owner", "Check that the service answers")
+	case call.HealthState == "failed" || call.HealthState == "cancelled":
+		readinessFail(i, itemRefused, test, call.HealthStartedAt, "Fleet owner", "Fix the access, then call it again")
+		i.Note = optStr(safeReason(call.HealthCode))
+	default:
+		return false
+	}
+	return true
+}
+
+// readinessGrant: one access approved for the project's agents, by its newest real test.
+func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readinessItem {
+	var label string
+	switch g.Kind {
+	case "mysql":
+		label = "MySQL database " + deref(g.Scope.Database)
+	case "postgres":
+		label = "PostgreSQL database " + deref(g.Scope.Database)
+	case "files":
+		label = "Folders"
+	default:
+		label = "Server commands"
+	}
+	label += " on " + g.ServerID
+	if g.Level == "write" {
+		label += " (write)"
+	}
+	i := readinessNew(map[string]contract.ProjectReadinessItemKind{"mysql": contract.ProjectReadinessItemKindDatabase,
+		"postgres": contract.ProjectReadinessItemKindDatabase, "files": contract.ProjectReadinessItemKindFolder,
+		"server": contract.ProjectReadinessItemKindServer}[g.Kind], label, "")
+	i.Actor, i.Next = "Fleet owner", "Check the access grant"
+	if g.State == "provisioning" {
+		i.Actor, i.Next = "Fleet", "Provisioning is running"
+	}
+	var probeAt int64
+	if g.Probe != nil {
+		probeAt = g.Probe.At
+	}
+	// A call older than the newest probe says nothing about the access as it is now.
+	if call.HealthStartedAt > probeAt && (g.State != "failed" || call.HealthState == "succeeded") && readinessCall(&i, call, "agent call") {
+		// judged by the call
+	} else if g.Probe != nil && g.Probe.Ok && g.State != "failed" {
+		readinessProve(&i, "access probe", probeAt)
+	} else if g.Probe != nil && noAnswerText(deref(g.Probe.Error)) {
+		readinessFail(&i, itemNoAnswer, "access probe", probeAt, "Fleet owner", "Check that the server answers, then check the grant")
+	} else if g.Probe != nil || g.State == "failed" {
+		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
+	}
+	if g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= now {
+		readinessFail(&i, itemExpired, i.Test, valueOr(i.TestedAt), "Fleet owner", "Ask for the access again")
+		i.Since = g.expiryMs()
+	}
+	return i
+}
+
+// readinessServices: the outside services approved for the project's agents: those opened to the project, and those its
+// role and worker profiles name that are open to every project. Project access grants and sites are items of their own.
+func readinessServices(q *Request, in *readinessInputs, pid string, settings rawObject, cfg runSettings) []apiConnection {
+	named := map[string]bool{}
+	var profiles []string
+	for _, id := range presetSettingsOf(settings).Roles {
+		profiles = append(profiles, id)
+	}
+	if cfg.Execution != nil {
+		profiles = append(profiles, cfg.Execution.Profiles...)
+	}
+	for _, id := range profiles {
+		if profile, err := readTrustedProfile(q, id); err == nil {
+			for _, name := range agentView[struct {
+				Connections []string `json:"connections"`
+			}](profile).Connections {
+				named[name] = true
+			}
+		}
+	}
+	var out []apiConnection
+	for _, c := range in.conns {
+		own := slices.Contains(c.Access.Projects, pid)
+		if c.Intake == "paused" || isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider ||
+			!own && !(named[c.Name] && slices.Contains(c.Access.Projects, "*")) {
+			continue
+		}
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b apiConnection) int { return cmp.Compare(a.Name, b.Name) })
+	return out
+}
+
+func readinessSite(t contract.ProjectSiteAccessTarget) readinessItem {
+	i := readinessNew(contract.ProjectReadinessItemKindSite, "Site "+t.TargetId, "")
+	at, reason := valueOr(t.CheckedAt), t.ReasonCode
+	switch t.State {
+	case contract.ProjectSetupCheckStateReady:
+		readinessProve(&i, "site identity probe", at)
+	case contract.ProjectSetupCheckStateMissing:
+		readinessMissing(&i, "Fleet owner", "Set up the site access: "+safeReason(reason))
+	case contract.ProjectSetupCheckStateBlocked:
+		state := itemRefused
+		if reason == "credential_expired" {
+			state = itemExpired
+		} else if reason == "probe_failed" || reason == "runtime_unavailable" {
+			state = itemNoAnswer
+		}
+		readinessFail(&i, state, "site identity probe", at, "Fleet owner", "Repair the site access: "+safeReason(reason))
+	}
+	return i
+}
+
+type readinessSince struct {
+	State string `json:"state"`
+	Since int64  `json:"since"`
+}
+
+func storedReadinessSince(q *Request, pid string) (map[string]readinessSince, error) {
+	raw, err := unscoped(q, func() (json.RawMessage, error) {
+		v, err := q.db().SystemSettingGet(q.ctx(), readinessSinceKey+pid)
+		return json.RawMessage(v), err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]readinessSince{}
+	return out, json.Unmarshal(raw, &out)
+}
+
+// rememberReadinessSince keeps the moment each item entered its state; the minute pass is its one writer.
+func rememberReadinessSince(q *Request, pid string, r readinessReport, now int64) error {
+	stored, err := storedReadinessSince(q, pid)
+	if err != nil {
+		return err
+	}
+	next := map[string]readinessSince{}
+	all := slices.Clone(r.setup.Items)
+	for _, h := range r.setup.Hosts {
+		all = append(all, h.Items...)
+	}
+	for _, i := range all {
+		next[readinessItemKey(i)] = readinessSince{State: readinessStateKey(i), Since: cmp.Or(valueOr(i.Since), now)}
+	}
+	if sameJSON(jsonBytes(stored), jsonBytes(next)) {
+		return nil
+	}
+	return q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessSinceKey + pid, Value: jsonBytes(next), UpdatedBy: "system:readiness"})
+}
+
+// projectReadinessOf is the one judgement: project -> ready, not ready or not proven, with its items.
+func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObject) (readinessReport, error) {
+	settings := withResolvedRoles(q, raw) // grants and roles read the effective roles
+	report := readinessReport{causes: map[string]string{}, ownerMissing: map[string][]string{}}
+	cfg := agentView[runSettings](settings)
+	prep := agentView[preparationSettings](settings)
+	roles := readinessRoles(q, settings)
+	items := []readinessItem{}
+	global := func(i readinessItem, cause string) {
+		items = append(items, i)
+		report.causes[readinessItemKey(i)] = cause
+	}
+	if len(cfg.Repos) == 0 {
+		i := readinessNew(contract.ProjectReadinessItemKindCode, "Repository", "")
+		readinessMissing(&i, "Fleet owner", "Add the project's repository")
+		global(i, "")
+	}
+	if cfg.Execution == nil || !cfg.Execution.Forge {
+		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing", "")
+		readinessMissing(&i, "Fleet owner", "Turn on publishing in the project's execution settings")
+		global(i, "")
+	}
+
+	jobs := map[string]*readinessJobs{}
+	if prep.primaryRepo() != nil {
+		var err error
+		if jobs, report.wave, err = readinessHostJobs(q, in, pid, prep); err != nil {
+			return report, err
+		}
+	}
+	only := balanceOnly(settings)
+	hosts := []contract.ProjectSetupHost{}
+	best, bestBad, bestUnsure := -1, 0, 0
+	live := slices.Clone(in.live)
+	slices.SortFunc(live, func(a, b hostRecord) int { return cmp.Compare(a.ID, b.ID) })
+	for _, h := range live {
+		bound := slices.ContainsFunc(cfg.Environments, func(e projectEnvironment) bool { return e.HostID == h.ID })
+		if !h.executes() || !hostHolderAllowsProject(q, h.holder(), pid) || !bound && jobs[h.ID] == nil {
+			continue
+		}
+		got, err := readinessHostItems(q, in, pid, cfg, prep, h.ID, jobs[h.ID], roles, &report)
+		if err != nil {
+			return report, err
+		}
+		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID, State: readinessStateOf(got), Items: got})
+		bad, unsure := readinessCounts(got)
+		if bound && placementHostAllowed(only, h.ID) && (best < 0 || bad < bestBad || bad == bestBad && unsure < bestUnsure) {
+			best, bestBad, bestUnsure = len(hosts)-1, bad, unsure
+		}
+	}
+	if best < 0 {
+		i := readinessNew(contract.ProjectReadinessItemKindHost, "A host with a checkout", "")
+		readinessMissing(&i, "Fleet owner", "Bind a host and its checkout to the project")
+		global(i, "")
+	}
+
+	// A repository that publishes through the GitHub App is answered by the publisher host alone.
+	for _, repo := range cfg.Repos {
+		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		if !ok || !projectpublisher.Required(ref) || cfg.Execution == nil || !cfg.Execution.Forge {
+			continue
+		}
+		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+ref.Slug, "")
+		if j := jobs[projectpublisher.Executor]; j != nil && j.done != nil && len(j.done.ReadinessData) > 0 {
+			readinessPublishing(&i, agentView[contract.Readiness](json.RawMessage(j.done.ReadinessData)).Checks, ref, j.done.ObservedAtMs,
+				func(step string, actionable bool) {
+					if actionable {
+						report.ownerMissing[projectpublisher.Executor] = appendUnique(report.ownerMissing[projectpublisher.Executor], step)
+					}
+				})
+		}
+		global(i, "host:"+projectpublisher.Executor)
+	}
+
+	for _, g := range in.grants[pid] {
+		database := g.Kind == "mysql" || g.Kind == "postgres"
+		if g.State != "ready" && g.State != "failed" && g.State != "provisioning" || !database && g.Kind != "files" && g.Kind != "server" ||
+			database && g.Level == "write" || in.owner == nil || !grantAudienceAllows(g, in.owner) {
+			continue // not approved, taken away, or an access that serves only named people outside the project's runs
+		}
+		name := deref(g.connection())
+		if slices.ContainsFunc(in.conns, func(c apiConnection) bool { return c.Name == name && c.Intake == "paused" }) {
+			continue
+		}
+		i := readinessGrant(g, in.calls[name], in.now)
+		if i.Since == nil && i.TestedAt == nil {
+			i.Since = ptr(g.UpdatedAt.UnixMilli())
+		}
+		global(i, "server:"+g.ServerID)
+	}
+
+	project := agentView[siteAccessProject](settings)
+	report.access = projectSiteSetup(q, pid, project, in.online, in.now)
+	if project.Config != nil && project.Config.Mode == contract.AgentSiteAccessModeWeb {
+		if len(report.access.Targets) == 0 {
+			i := readinessNew(contract.ProjectReadinessItemKindSite, "Site", "")
+			readinessMissing(&i, "Fleet owner", "Declare the site target")
+			global(i, "")
+		}
+		for _, t := range report.access.Targets {
+			global(readinessSite(t), "")
+		}
+	}
+	for _, c := range readinessServices(q, in, pid, settings, cfg) {
+		i := readinessNew(contract.ProjectReadinessItemKindService, "Service "+c.Name, "")
+		i.Next = "Tested by the next call through it"
+		readinessCall(&i, in.calls[c.Name], "connection call")
+		global(i, "connection:"+c.Name)
+	}
+	if best >= 0 {
+		hosts[best].Judged = true
+		items = append(items, hosts[best].Items...)
+	}
+
+	stored, err := storedReadinessSince(q, pid)
+	if err != nil {
+		return report, err
+	}
+	since := func(list []readinessItem) {
+		for n := range list {
+			i := &list[n]
+			if s, ok := stored[readinessItemKey(*i)]; ok && s.State == readinessStateKey(*i) {
+				i.Since = ptr(s.Since)
+			} else if i.Since == nil {
+				i.Since = i.TestedAt
+			}
+		}
+	}
+	since(items)
+	for _, h := range hosts {
+		since(h.Items)
+	}
+	state := readinessStateOf(items)
+	// Not ready or not proven since its oldest such item; ready since its newest.
+	var from *int64
+	for _, i := range items {
+		if i.Since == nil || state == contract.ProjectSetupStateNotReady && !readinessBad(i) ||
+			state == contract.ProjectSetupStateNotProven && !readinessUnsure(i) {
+			continue
+		}
+		if from == nil || state == contract.ProjectSetupStateReady && *i.Since > *from || state != contract.ProjectSetupStateReady && *i.Since < *from {
+			from = i.Since
+		}
+	}
+	report.setup = contract.ProjectSetup{State: state, Since: from, Items: items, Hosts: hosts}
+	return report, nil
+}
+
+func readinessSummary(pid string, setup contract.ProjectSetup) contract.ProjectReadinessSummary {
+	out := contract.ProjectReadinessSummary{ProjectId: pid, State: setup.State, Since: setup.Since, Missing: []readinessItem{}}
+	for _, i := range setup.Items {
+		if i.State != itemProven || !i.SetUp {
+			out.Missing = append(out.Missing, i)
+		}
+	}
+	return out
+}
+
+// visibleReadiness: the answer of every project the caller may see.
+func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
+	return memoReads(q, func(q *Request) ([]contract.ProjectReadinessSummary, error) {
+		out := []contract.ProjectReadinessSummary{}
+		heads, err := headTexts(q, "project")
+		if err != nil {
+			return nil, err
+		}
+		in, err := readReadinessInputs(q, nowMs())
+		if err != nil {
+			return nil, err
+		}
+		for _, head := range heads {
+			if !mayAccessProjectID(q.person, head.id) {
+				continue
+			}
+			r, err := projectReadinessOf(q, in, head.id, projectHeadSettings(head.id, head.text))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, readinessSummary(head.id, r.setup))
+		}
+		return out, nil
+	})
+}
+
+// projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one
+// for a cause several projects share (a server, a host, a connection) that names them. They list what is known to be
+// missing; an item already listed stays until a real test clears it. It also keeps since when each state holds.
+func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
+	listed := map[string]hostGap{}
+	for _, row := range open {
+		if strings.HasPrefix(row.Cause, readinessProjectCausePrefix) || strings.HasPrefix(row.Cause, readinessCommonCausePrefix) {
+			var data readinessProblemData
+			if err := json.Unmarshal(row.Data, &data); err != nil {
+				return nil, err
+			}
+			for _, g := range data.Gaps {
+				listed[g.Key] = g
+			}
+		}
+	}
+	in, err := readReadinessInputs(q, now)
+	if err != nil {
+		return nil, err
+	}
+	heads, err := headTexts(q, "project")
+	if err != nil {
+		return nil, err
+	}
+	byCause := map[string][]hostGap{}
+	for _, head := range heads {
+		r, err := projectReadinessOf(q, in, head.id, projectHeadSettings(head.id, head.text))
+		if err != nil {
+			return nil, err
+		}
+		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
+			return nil, err
+		}
+		judged := ""
+		for _, h := range r.setup.Hosts {
+			if h.Judged {
+				judged = h.HostId
+			}
+		}
+		add := func(i readinessItem, elsewhere bool) {
+			key := head.id + "|" + readinessItemKey(i)
+			line := i.Label + ": " + readinessText(i)
+			if i.HostId != nil {
+				line += " on " + *i.HostId
+			}
+			if elsewhere && judged != "" {
+				line += " (the project is judged on its other hosts)"
+			}
+			if i.Next != "" {
+				line += ". " + i.Actor + ": " + i.Next
+			}
+			if !readinessBad(i) {
+				old, ok := listed[key]
+				if !ok || i.State == itemProven {
+					return
+				}
+				line = old.Line
+			}
+			cause := r.causes[readinessItemKey(i)]
+			byCause[cause] = append(byCause[cause], hostGap{Key: key, Kind: string(i.Kind), Project: head.id, Line: line})
+		}
+		for _, i := range r.setup.Items {
+			// An expired sign-in already has the account's own Problem on its host.
+			if i.Kind != contract.ProjectReadinessItemKindAccount || i.State != itemExpired {
+				add(i, false)
+			}
+		}
+		// Another bound host's failed real test is still somebody's work, though the project runs elsewhere.
+		only := balanceOnly(projectSettingsOf(q, head.id))
+		for _, h := range r.setup.Hosts {
+			if h.Judged || !placementHostAllowed(only, h.HostId) {
+				continue
+			}
+			for _, i := range h.Items {
+				if i.Kind != contract.ProjectReadinessItemKindAccount && i.SetUp {
+					add(i, true)
+				}
+			}
+		}
+	}
+
+	shared := map[string][]hostGap{} // by project: what no other project shares
+	var out []Problem
+	problem := func(cause, rule, title, scope, project, href string, gaps []hostGap, lines []string) {
+		slices.Sort(lines)
+		remedy := strings.Join(lines, "; ")
+		actor := "Fleet owner"
+		out = append(out, Problem{Cause: cause, Rule: rule, ProjectID: project, Severity: contract.ProblemSeverityNormal,
+			RefreshText: true, RefreshData: true, Text: fmt.Sprintf("%s (%s). %s", title, scope, remedy),
+			Data: readinessProblemData{ProjectID: project, Check: rule, Gaps: gaps,
+				Readiness: readinessFinding{ID: cause, Title: title, Scope: scope, Remedy: remedy, Actor: actor, Href: href, Label: "Open " + scope}}})
+	}
+	for _, cause := range slices.Sorted(maps.Keys(byCause)) {
+		gaps := byCause[cause]
+		slices.SortFunc(gaps, func(a, b hostGap) int { return cmp.Compare(a.Key, b.Key) })
+		var projects, lines []string
+		for _, g := range gaps {
+			projects = appendUnique(projects, g.Project)
+			lines = appendUnique(lines, g.Project+": "+g.Line)
+		}
+		if cause == "" || len(projects) < 2 {
+			for _, g := range gaps {
+				shared[g.Project] = append(shared[g.Project], g)
+			}
+			continue
+		}
+		kind, name, _ := strings.Cut(cause, ":")
+		href := "/projects"
+		if kind == "host" {
+			name, _, _ = strings.Cut(name, ":")
+			href = "/hosts/" + url.PathEscape(name)
+		}
+		problem(readinessCommonCausePrefix+cause, "readiness-common-cause", "Projects are not ready: "+strings.Join(projects, ", "),
+			name, "", href, gaps, lines)
+	}
+	for _, project := range slices.Sorted(maps.Keys(shared)) {
+		var lines []string
+		for _, g := range shared[project] {
+			lines = appendUnique(lines, g.Line)
+		}
+		problem(readinessProjectCausePrefix+project, "readiness-project", "Project is not ready", project, project,
+			"/projects/"+url.PathEscape(project)+"?facet=setup", shared[project], lines)
+	}
+	return out, nil
+}
+
+// readinessText: an item's state in the words every reader shows.
+func readinessText(i readinessItem) string {
+	if !i.SetUp {
+		return "not set up"
+	}
+	return map[contract.ProjectReadinessItemState]string{itemProven: "proven", itemRefused: "refused", itemNoAnswer: "no answer",
+		itemExpired: "expired", itemNotTested: "not tested yet"}[i.State]
+}

@@ -24,6 +24,8 @@ const (
 
 	readinessCauseCheckoutMissing = "checkout-missing"
 	readinessHostCausePrefix      = "problem:readiness:host:"
+	readinessProjectCausePrefix   = "problem:readiness:project:"
+	readinessCommonCausePrefix    = "problem:readiness:common:"
 	readinessPipelineCausePrefix  = "problem:readiness:forge-pipeline:"
 )
 
@@ -64,42 +66,18 @@ type readinessProblemData struct {
 	Readiness readinessFinding `json:"readiness"`
 }
 
-// hostGap is one thing a host is not ready for. All gaps of a host share its one Problem.
+// hostGap is one thing a Problem lists as missing. All gaps of a Problem stay until something confirms them cleared.
 type hostGap struct {
 	Key     string `json:"key"` // identifies the gap across syncs
 	Kind    string `json:"kind"`
 	Project string `json:"project,omitempty"`
-	Ref     string `json:"ref,omitempty"` // the configured target that keeps the gap alive: checkout key or forge
 	Line    string `json:"line"`
 }
 
 const (
-	hostGapSignin   = "signin"   // known from the account records on every sync
-	hostGapWorktree = "worktree" // the host's poll reports
-	hostGapForge    = "forge"
-	hostGapClaude   = "claude"
-	hostGapFull     = "full" // the latest full readiness check of a project on the host
+	hostGapSignin = "signin" // known from the account records on every sync
+	hostGapClaude = "claude"
 )
-
-// readinessCheckLine: the plain sentence of one failed check of a full readiness check.
-func readinessCheckLine(c contract.ReadinessCheck) string {
-	reason, target := deref(c.Reason), c.Target
-	text := ""
-	switch c.Check {
-	case "checkout":
-		if reason == readinessCauseCheckoutMissing {
-			text = "checkout directory is missing (" + target + ")"
-		}
-	case "remote":
-		text, _ = missingRemoteText(reason, target, "")
-	case "forge-repo", "forge-merge": // "forge" names the host, not a repository
-		text, _ = missingForgeText(c.Check, reason, target)
-	}
-	if text == "" {
-		text = missingOtherCheckText(c.Check, target, reason)
-	}
-	return text
-}
 
 func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.SandboxWriteProof {
 	if p == nil {
@@ -515,62 +493,27 @@ func syncReadinessProblems(q *Request, now int64) error {
 		}
 	}
 
-	// 2. Missing forge credentials & 4. Worktree root and checkout (from online hosts).
-	activeHostForge := map[string]bool{}
-	activeHostCheckout := map[string]bool{}
+	// 2. A Claude login a host reports as failed: the account's state on that host, of no one project.
 	bound := map[string]bool{} // host|project
 	boundProjects := map[string]bool{}
 	for h, ts := range targetsByHost {
 		for _, t := range ts {
-			if !placementHostAllowed(only[t.Project], h) {
-				continue // no work of the project goes there: no new gap, and an open one is not kept
+			if placementHostAllowed(only[t.Project], h) {
+				bound[h+"|"+t.Project] = true
+				boundProjects[t.Project] = true
 			}
-			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
-				prov, fh := strings.ToLower(*t.Forge), strings.ToLower(*t.ForgeHost)
-				activeHostForge[h+"|"+t.Project+"|"+prov+"|"+fh] = true
-			}
-			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
-			bound[h+"|"+t.Project] = true
-			boundProjects[t.Project] = true
 		}
 	}
-
 	passed := map[string]bool{} // host|gap key: confirmed cleared
 	for hostID, o := range onlineHosts {
 		for _, entry := range o.Readiness {
-			var gap hostGap
-			switch entry.Check {
-			case readinessCheckWorktreeWrite:
-				proj := deref(entry.Project)
-				checkoutKey := worktreeCheckoutKey(deref(entry.Target))
-				if proj != "" && !activeHostCheckout[hostID+"|"+proj+"|"+checkoutKey] {
-					continue // skip stale poll entry for a removed or replaced project/checkout target
-				}
-				harness, acctID := deref(entry.Harness), deref(entry.Account)
-				gap = hostGap{Key: strings.Join([]string{hostGapWorktree, proj, harness, acctID, checkoutKey}, "|"),
-					Kind: hostGapWorktree, Project: proj, Ref: checkoutKey}
-				if deref(entry.Cause) == readinessCauseCheckoutMissing {
-					gap.Line = "checkout directory is missing (" + deref(entry.Target) + ")"
-				} else {
-					aName := firstString(bindingAccountName[hostID+"|"+acctID], accountNameByID[acctID], acctID)
-					gap.Line = fmt.Sprintf("worktree root is read-only for %s: grant write access to the executor account", readinessScope(readinessHarnessLabel(harness), aName))
-				}
-			case readinessCheckClaudeLogin:
-				acctID := deref(entry.Account)
-				aName := firstString(bindingAccountName[hostID+"|"+acctID], accountNameByID[acctID], acctID)
-				gap = hostGap{Key: hostGapClaude + "|" + acctID, Kind: hostGapClaude,
-					Line: "Claude credentials missing (" + aName + "): sign in to Claude"}
-			case readinessCheckForgeLogin:
-				provider, fhost, _ := strings.Cut(strings.ToLower(deref(entry.Target)), ":")
-				proj, ref := deref(entry.Project), provider+"|"+fhost
-				if proj == "" || !activeHostForge[hostID+"|"+proj+"|"+ref] {
-					continue // only track forge targets configured on active project environments (matches Access)
-				}
-				gap = hostGap{Key: hostGapForge + "|" + proj + "|" + ref, Kind: hostGapForge, Project: proj, Ref: ref,
-					Line: fmt.Sprintf("%s credentials missing for %s: sign in", readinessProviderLabel(provider), fhost)}
-			default:
+			if entry.Check != readinessCheckClaudeLogin {
 				continue
 			}
+			acctID := deref(entry.Account)
+			aName := firstString(bindingAccountName[hostID+"|"+acctID], accountNameByID[acctID], acctID)
+			gap := hostGap{Key: hostGapClaude + "|" + acctID, Kind: hostGapClaude,
+				Line: "Claude credentials missing (" + aName + "): sign in to Claude"}
 			switch entry.State {
 			case contract.ReadinessProbeStateFailed:
 				gaps[hostID] = append(gaps[hostID], gap)
@@ -580,11 +523,9 @@ func syncReadinessProblems(q *Request, now int64) error {
 		}
 	}
 
-	// 5. The failed checks of the latest full readiness check of each bound project and host.
-	// A project policy check is one Problem of the project: open while a host reports it failed, cleared only when every
-	// bound host of the project answered and each target was read.
+	// 3. A project policy check is one Problem of the project: open while a host reports it failed, cleared only when
+	// every bound host of the project answered and each target was read.
 	evaluated := map[string]bool{}    // host|project: a finished check answered
-	unknown := map[string]bool{}      // host|gap key: that check could not tell
 	pipelineHeld := map[string]bool{} // cause of the project's Problem: nothing confirms it cleared
 	for _, p := range slices.Sorted(maps.Keys(boundProjects)) {
 		settings := projectSettingsOf(q, p)
@@ -610,15 +551,8 @@ func syncReadinessProblems(q *Request, now int64) error {
 					}
 					continue
 				}
-				gap := hostGap{Key: strings.Join([]string{hostGapFull, p, c.Check, c.Target}, "|"), Kind: hostGapFull, Project: p}
-				switch c.Status {
-				case contract.CheckStatusFailed:
-					gap.Line = readinessCheckLine(c)
-					gaps[hostID] = append(gaps[hostID], gap)
-					complete = complete && c.Check != "project-readiness" // the deadline: the other checks did not run
-				case contract.CheckStatusUnknown:
-					unknown[hostID+"|"+gap.Key] = true
-				}
+				// the deadline: the other checks did not run
+				complete = complete && !(c.Check == "project-readiness" && c.Status == contract.CheckStatusFailed)
 			}
 			if complete {
 				evaluated[hostID+"|"+p] = true
@@ -679,23 +613,20 @@ func syncReadinessProblems(q *Request, now int64) error {
 			return err
 		}
 		for _, gap := range data.Gaps {
-			key := hostID + "|" + gap.Key
-			held := false
-			switch gap.Kind {
-			case hostGapWorktree:
-				held = !passed[key] && (gap.Project == "" || activeHostCheckout[hostID+"|"+gap.Project+"|"+gap.Ref])
-			case hostGapForge:
-				held = !passed[key] && activeHostForge[hostID+"|"+gap.Project+"|"+gap.Ref]
-			case hostGapClaude:
-				held = !passed[key]
-			case hostGapFull:
-				held = bound[hostID+"|"+gap.Project] && (!evaluated[hostID+"|"+gap.Project] || unknown[key]) &&
-					!strings.HasPrefix(gap.Key, hostGapFull+"|"+gap.Project+"|forge-pipeline|") // a host gap stored before
-			}
-			if held && !slices.ContainsFunc(gaps[hostID], func(g hostGap) bool { return g.Key == gap.Key }) {
+			if gap.Kind == hostGapClaude && !passed[hostID+"|"+gap.Key] &&
+				!slices.ContainsFunc(gaps[hostID], func(g hostGap) bool { return g.Key == gap.Key }) {
 				gaps[hostID] = append(gaps[hostID], gap)
 			}
 		}
+	}
+
+	// 4. Projects that are not ready, as projectReadinessOf answers.
+	projectProblems, err := projectReadinessProblems(q, now, open)
+	if err != nil {
+		return err
+	}
+	for _, p := range projectProblems {
+		add(p)
 	}
 
 	for _, hostID := range slices.Sorted(maps.Keys(gaps)) {
@@ -711,7 +642,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 		}
 		slices.Sort(lines)
 		cause := readinessHostCausePrefix + hostID
-		title := "Host is not ready"
+		title := "Account sign-in needed"
 		remedy := strings.Join(lines, "; ")
 		actor := readinessHostAdmin(deref(obsByHost[hostID].Platform))
 		add(Problem{

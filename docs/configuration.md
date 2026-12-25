@@ -113,7 +113,7 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 3. Creating a project with a repository (or adding a repository) starts checkout and readiness preparation on every eligible online executor automatically (see [Automatic preparation and per-host readiness](#automatic-preparation-and-per-host-readiness)); call `project_prepare_checkout` manually to re-run or target a specific host. Install any separately required toolchains and provision repository access through the existing host credential path.
 4. Bind harness accounts per role on the chosen hosts (`account_*` operations; a missing binding is a login handoff).
 5. Create the project's Bugsink projects (team `fleet`), put their DSNs in the project's runtime config, map them in `project.json` `errors.bugsink`, and grant the `bugsink` connection to the project ([error tracking](designs/fleet-error-tracking.md#7-onboarding-a-project)).
-6. Review per-host readiness in `project_context`, `project_detail`, `project_view`, or `project_readiness {projectId}` (`mode: "status"` for stored observations, omit to run fresh checks); read job details with `execution_status`.
+6. Review [project readiness](contracts/execution-and-dispatch.md#project-readiness) in `project_context`, `project_detail`, `project_view`, or `project_readiness {projectId}` (`mode: "status"` for stored observations, omit to run fresh checks); read job details with `execution_status`.
 7. Run a smoke task: edit, commit with the project identity, push the branch, deliver.
 
 ### Prepare a project checkout
@@ -135,7 +135,7 @@ Fleet records who requested each job and appends the environment after the execu
    - The question names the project, repository, and each affected host with its exact missing items (no raw secrets, UUIDs, or commit SHAs).
    - A later wave updates the open question if the missing set changes, and withdraws it automatically once no owner-actionable gap remains.
    - Answering the question triggers a fresh preparation and readiness pass on the unready hosts.
-4. **Per-host readiness view.** `ProjectSetup` (returned by `project_context`, `project_detail`, `project_view`, and `project_readiness {mode: "status"}`) includes `hosts[]`, one row per eligible host: `hostId`, overall `state`, component states (`checkout`, `forgeRepo`, `access`), `missing[]`, `reasonCode`, `observedAt`, and latest `executionId`. Observations from an earlier repository remote read `unknown`, never `ready`. `Projects › Setup › Readiness` renders each host row using the existing `KvRow` layout so per-host readiness is visible before the project's first task runs.
+4. **Readiness view.** `ProjectSetup` carries the [project readiness](contracts/execution-and-dispatch.md#project-readiness) answer with its items and one row per host. `Projects › Setup › Readiness` shows it.
 
 ### Repository access
 

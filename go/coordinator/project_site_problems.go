@@ -301,9 +301,17 @@ func (a *App) reconcileProjectSiteProblems(ctx context.Context) error {
 					return err
 				}
 			}
-			check, access := projectSiteSetup(q, head.id, project, hosts, now)
+			access := projectSiteSetup(q, head.id, project, hosts, now)
 			if len(access.Targets) == 0 {
-				access.Targets = []contract.ProjectSiteAccessTarget{{TargetId: "-", State: check.State, ReasonCode: check.ReasonCode, NextAction: check.NextAction}}
+				none := contract.ProjectSiteAccessTarget{TargetId: "-", State: contract.ProjectSetupCheckStateUnknown, ReasonCode: "applicability_unknown"}
+				switch {
+				case project.Config == nil:
+				case project.Config.Mode == contract.AgentSiteAccessModeNotAWebApp:
+					none.State, none.ReasonCode = contract.ProjectSetupCheckStateNotApplicable, "not_a_web_app"
+				default:
+					none.State, none.ReasonCode, none.NextAction = contract.ProjectSetupCheckStateMissing, "target_missing", ptr("configure")
+				}
+				access.Targets = []contract.ProjectSiteAccessTarget{none}
 			}
 			for _, target := range access.Targets {
 				if target.State == contract.ProjectSetupCheckStateReady {

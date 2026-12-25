@@ -1055,6 +1055,10 @@ func roleProfile(q *Request, v string) rawObject { p, _ := readTrustedProfile(q,
 func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract.ProjectReadinessReply, error) {
 	var none contract.ProjectReadinessReply
 	pid := deref(r.ProjectId)
+	if pid == "" && valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
+		projects, err := visibleReadiness(q)
+		return contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}, Projects: projects}, err
+	}
 	if pid == "" {
 		return none, fail(400, "Expected projectId")
 	}
@@ -1062,7 +1066,10 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	if project == nil {
 		return none, fail(404, "Unknown project")
 	}
-	setup, access := readProjectSetup(q, pid, project)
+	setup, access, err := readProjectSetup(q, pid, project)
+	if err != nil {
+		return none, err
+	}
 	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}, Setup: &setup, SiteAccess: &access}
 	if valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
 		return out, nil

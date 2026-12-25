@@ -102,7 +102,6 @@
   .pw-run-sum { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
   .pw-run-sum > b { overflow-wrap: anywhere; }
   /* Setup (pages/projects.md, board Approved P-A3): settings read as plain lines; a long value wraps (OR-66). */
-  .pw-setup-alert { margin: 0; overflow-wrap: anywhere; }
   .pw-about > p { margin: 0; max-inline-size: 80ch; text-wrap: pretty; overflow-wrap: anywhere; }
   .pw-about > p + p { margin-block-start: var(--space-2); }
   .pw-k { flex: 0 0 8rem; min-inline-size: 0; color: var(--fg-muted); overflow-wrap: anywhere; }

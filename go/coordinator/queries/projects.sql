@@ -85,6 +85,36 @@ WHERE c.project_id = @project_id::text
   AND e.tombstoned_at IS NULL
 ORDER BY c.host_id, c.kind, c.seq DESC;
 
+-- name: ProjectHostReadinessDone :many
+-- The latest finished readiness check per host of a project: a check in flight does not hide what the last one found.
+SELECT DISTINCT ON (c.host_id, c.kind)
+  c.host_id,
+  c.kind,
+  c.execution_id,
+  c.status AS command_status,
+  c.payload AS command_payload,
+  e.state AS execution_state,
+  coalesce(e.problem, '') AS execution_error,
+  (extract(epoch FROM coalesce(e.ended_at, e.updated_at)) * 1000)::bigint AS observed_at_ms,
+  (extract(epoch FROM coalesce(e.started_at, e.updated_at)) * 1000)::bigint AS created_at_ms,
+  (
+    SELECT ev.payload->'data'
+    FROM event ev
+    WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    ORDER BY ev.event_seq DESC, ev.seq DESC
+    LIMIT 1
+  )::jsonb AS readiness_data
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+WHERE c.project_id = @project_id::text
+  AND c.kind = 'readiness'
+  AND e.state IN ('succeeded', 'failed')
+  AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+  AND c.host_id IS NOT NULL
+  AND c.tombstoned_at IS NULL
+  AND e.tombstoned_at IS NULL
+ORDER BY c.host_id, c.kind, c.seq DESC;
+
 -- name: ProjectsReadinessRetryCandidates :many
 -- Projects of @project_ids whose latest readiness check on some host is a finished placement check that failed: the
 -- only ones the unknown-forge retry reads in full. One query for all projects, none for a project with no such check.
