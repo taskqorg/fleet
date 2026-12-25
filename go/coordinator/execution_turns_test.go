@@ -739,6 +739,38 @@ func TestSQLRules(t *testing.T) {
 				return fmt.Errorf("trigger batch: %v, %w", rec, err)
 			}
 			placedBy(q, "a trigger batch", rec.Id, []string{"/Users/invented/instruction.md"}, "/home/invented/card.log", "/home/invented/digest.log")
+			// A named path places only a work run's first start; the refusal of a review names the first skip.
+			ex, err := executionMaybeAs[dispatchExecution](q, rec.Id)
+			if err != nil {
+				return err
+			}
+			k, err := loadDispatchContextWithQuota(q, q.ctx(), q.reviewQuota)
+			if err != nil {
+				return err
+			}
+			k.hosts, k.hostIDs = map[string]dispatchHost{"linux-host": {ID: "linux-host", Platform: "linux"}}, []string{"linux-host"}
+			var first []*candidate
+			for name, change := range map[string]func(*dispatchSpec){"first start": func(*dispatchSpec) {},
+				"review": func(d *dispatchSpec) { d.Reviewer = reviewCodex }, "later turn": func(d *dispatchSpec) { d.Last = ptr("invented") }} {
+				trial, spec := *ex, *ex.Dispatch
+				change(&spec)
+				trial.Dispatch = &spec
+				cs, err := q.app.rankCandidates(q, &trial, k)
+				if err != nil {
+					return err
+				}
+				lacks := slices.ContainsFunc(cs, func(c *candidate) bool { return strings.HasSuffix(c.Cause, ":path-missing") })
+				if lacks != (name == "first start") {
+					t.Errorf("%s: a host is ruled out for the named path: %v", name, lacks)
+				}
+				if name == "first start" {
+					first = cs
+				}
+			}
+			reason, err := reviewSessionRefusal(q, &dispatchExecution{Dispatch: &dispatchSpec{Reviewer: reviewCodex}}, "", k, first)
+			if err != nil || !strings.Contains(reason, "First ruled out") || !strings.Contains(reason, "/Users/invented/instruction.md") {
+				t.Errorf("the refusal of a review: %q, %v", reason, err)
+			}
 			return undo
 		}); !errors.Is(err, undo) {
 			t.Fatal(err)

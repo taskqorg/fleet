@@ -296,7 +296,12 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		return "", nil // compatible routes exist; they start when a share returns, whatever their hosts' load
 	}
 	if len(routes) == 0 {
-		message := "No compatible online host and subscription for " + reviewLabel(e.Dispatch.Reviewer) + "."
+		label := reviewLabel(e.Dispatch.Reviewer)
+		message := "No compatible online host and subscription for " + label + "."
+		if i := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped != "" }); i >= 0 {
+			reason := strings.TrimPrefix(cs[i].Skipped, "Waiting for "+label+". ")
+			message += " First ruled out, " + firstString(cs[i].Host, "no host") + ": " + strings.TrimSuffix(reason, ".") + "."
+		}
 		if e.Dispatch.Reviewer == reviewClaude {
 			message += " Try codex-reviewer (reviewer: codex with the reviewer role)."
 		}

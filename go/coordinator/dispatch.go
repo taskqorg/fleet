@@ -1552,8 +1552,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		subs = append(subs, nil)
 	}
 	dp := x.payload()
-	granted := grantedFolders(q, deref(x.ProjectID), deref(e.DirectedBy))
-	taskPaths := taskNamedPaths(taskPathText(q, e, deref(x.Input)), granted...)
+	// Named paths place only a work run's first start: a review and a later turn of a conversation only quote them.
+	var taskPaths []string
+	if x.Reviewer == "" && deref(x.Last) == "" && len(x.Homes) == 0 {
+		granted := grantedFolders(q, deref(x.ProjectID), deref(e.DirectedBy))
+		taskPaths = taskNamedPaths(taskPathText(q, e, deref(x.Input)), granted...)
+	}
 	var shipped []string
 	for _, a := range dp.Attachments {
 		m, _ := asT[messageAttachment](a)
