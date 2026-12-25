@@ -229,6 +229,22 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
 			return err
 		}
+		// A task that Fleet may accept by itself records that here, or the tasks after it never start. A change closed
+		// without a merge delivered nothing.
+		if plan.kind != gapChangeClosed && gapAutoAcceptance(q, t) {
+			missing, err := taskSiteProofMissing(q, t, "")
+			if err != nil {
+				return err
+			}
+			if !missing {
+				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap"}
+				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor),
+					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: basis.record(q, deliveryActor), Gap: plan.detail}),
+				}); err != nil {
+					return err
+				}
+			}
+		}
 		if err := queueYoutrackOutcome(q, t.ID, plan.detail); err != nil {
 			return err
 		}
