@@ -263,23 +263,10 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 	for _, o := range observations {
 		byHost[o.ID] = o
 	}
-	readySet := map[string]bool{}
+	settled := map[string]bool{}
 	if onlyUnready {
-		in, err := readReadinessInputs(q, nowMs())
-		if err != nil {
+		if settled, err = preparationSettled(q, projectID, settings); err != nil {
 			return err
-		}
-		report, err := projectReadinessOf(q, in, projectID, settings)
-		if err != nil {
-			return err
-		}
-		for _, h := range report.setup.Hosts {
-			// A host whose checkout, repository, publishing and tools are proven needs no new preparation.
-			readySet[h.HostId] = !slices.ContainsFunc(h.Items, func(i readinessItem) bool {
-				return i.State != itemProven && (i.Kind == contract.ProjectReadinessItemKindCode ||
-					i.Kind == contract.ProjectReadinessItemKindCheckout || i.Kind == contract.ProjectReadinessItemKindPublishing ||
-					i.Kind == contract.ProjectReadinessItemKindTool)
-			})
 		}
 	}
 	now := float64(nowMs())
@@ -300,7 +287,7 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 		if !online || !contract.HasCapability(o.Capabilities, string(contract.CapabilityPrepareCheckoutV1)) {
 			continue
 		}
-		if onlyUnready && readySet[host.ID] {
+		if settled[host.ID] {
 			continue
 		}
 		if _, err := queueProjectCheckout(q, projectID, host.ID, callerSession, checkoutCfg); err != nil {
@@ -308,6 +295,42 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 		}
 	}
 	return nil
+}
+
+// preparationSettled: the hosts a Recheck does not prepare again: the preparation did not fail and the latest readiness
+// check read the repository, saw the checkout and, for a publishing project, the forge, with nothing failed but project
+// policy. This is when to retry, not whether the project is ready (projectReadinessOf).
+func preparationSettled(q *Request, pid string, settings rawObject) (map[string]bool, error) {
+	now := nowMs()
+	online, err := projectSetupHosts(q, now)
+	if err != nil {
+		return nil, err
+	}
+	jobs, _, err := readinessHostJobs(q, &readinessInputs{now: now, online: online}, pid, agentView[preparationSettings](settings))
+	if err != nil {
+		return nil, err
+	}
+	execution := agentView[runSettings](settings).Execution
+	out := map[string]bool{}
+	for host, j := range jobs {
+		if j.done == nil || j.prep != nil && j.prep.ExecutionState == db.ExecutionStateFailed {
+			continue
+		}
+		var data contract.Readiness
+		if json.Unmarshal(j.done.ReadinessData, &data) != nil {
+			continue
+		}
+		checkout := j.prep != nil && j.prep.ExecutionState == db.ExecutionStateSucceeded
+		remote, forge, failed := false, execution == nil || !execution.Forge, false
+		for _, c := range data.Checks {
+			failed = failed || c.Status == contract.CheckStatusFailed && !c.ProjectPolicy()
+			remote = remote || c.Check == "remote" && c.Status == contract.CheckStatusOk
+			checkout = checkout || c.Check == "checkout" && c.Status == contract.CheckStatusOk
+			forge = forge || c.Check == "forge" || c.Check == "forge-repo" || c.Check == "forge-merge"
+		}
+		out[host] = remote && checkout && forge && !failed
+	}
+	return out, nil
 }
 
 // settleProjectCheckoutFailed queues a read-only readiness check on the host even when checkout failed,

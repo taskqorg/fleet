@@ -398,9 +398,19 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			owed(step, actionable)
 			readinessFail(&checkout, itemRefused, "checkout preparation", jobs.prep.ObservedAtMs, "Host administrator", step)
 		default:
-			readinessCheckItem(&checkout, checks(func(c contract.ReadinessCheck) bool { return c.Check == "checkout" }), "checkout check", at,
+			// A check counts for the path it names (the host's name when nothing is bound), and only all paths prove.
+			got := checks(func(c contract.ReadinessCheck) bool {
+				return c.Check == "checkout" && (len(paths) == 0 || slices.Contains(paths, c.Target))
+			})
+			if slices.ContainsFunc(paths, func(path string) bool {
+				return !slices.ContainsFunc(got, func(c contract.ReadinessCheck) bool { return c.Target == path && c.Status == contract.CheckStatusOk })
+			}) {
+				got = slices.DeleteFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk })
+			}
+			readinessCheckItem(&checkout, got, "checkout check", at,
 				"Host administrator", func(contract.ReadinessCheck) string { return "Prepare the checkout on the host" })
-			if checkout.State == itemNotTested && jobs != nil && jobs.prep != nil && jobs.prep.ExecutionState == db.ExecutionStateSucceeded {
+			// A preparation prepares the primary checkout alone.
+			if checkout.State == itemNotTested && len(paths) == 1 && jobs != nil && jobs.prep != nil && jobs.prep.ExecutionState == db.ExecutionStateSucceeded {
 				readinessProve(&checkout, "checkout preparation", jobs.prep.ObservedAtMs)
 			}
 		}
@@ -419,10 +429,10 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
-			// With site access the executor only looks for the browser's files (executor/readiness.go): no start, no proof.
-			if tool == "browser" && cfg.AgentSiteAccess != nil && i.State == itemProven {
+			// The check does not say whether the browser was started or its files only found (executor/readiness.go).
+			if tool == "browser" && i.State == itemProven {
 				i = readinessNew(i.Kind, i.Label, host)
-				i.Note = ptr("Installed, not started by a test")
+				i.Note = ptr("Installed; no recorded start")
 			}
 			items = append(items, i)
 		}
@@ -602,6 +612,15 @@ func readinessSites(q *Request, in *readinessInputs, pid string, site siteAccess
 		out = append(out, i)
 	}
 	return out
+}
+
+// siteProblemNames: the site Problem (project_site_problems.go) is open for this item's target: it judges a target over
+// all hosts and opens for a missing or blocked one, and for a web project with no target.
+func siteProblemNames(access contract.ProjectSiteAccess, i readinessItem) bool {
+	return len(access.Targets) == 0 || slices.ContainsFunc(access.Targets, func(t contract.ProjectSiteAccessTarget) bool {
+		return i.Label == "Site "+t.TargetId &&
+			(t.State == contract.ProjectSetupCheckStateMissing || t.State == contract.ProjectSetupCheckStateBlocked)
+	})
 }
 
 // readinessWrite: the write probe of every checkout bound on the host; one refusal refuses, all passing prove.
@@ -855,18 +874,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		since(h.Items)
 	}
 	state := readinessStateOf(items)
-	// Not ready or not proven since its oldest such item; ready since its newest.
+	// Since when is recorded by the minute pass, never derived from the items: none until it saw this state.
 	var from *int64
-	for _, i := range items {
-		if i.Since == nil || state == contract.ProjectSetupStateNotReady && !readinessBad(i) ||
-			state == contract.ProjectSetupStateNotProven && !readinessUnsure(i) {
-			continue
-		}
-		if from == nil || state == contract.ProjectSetupStateReady && *i.Since > *from || state != contract.ProjectSetupStateReady && *i.Since < *from {
-			from = i.Since
-		}
-	}
-	// An unchanged project state keeps its moment, whichever items carry it now.
 	if s, ok := stored[""]; ok && s.State == string(state) {
 		from = ptr(s.Since)
 	}
@@ -961,8 +970,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 			if i.Next != "" {
 				line += ". " + i.Actor + ": " + i.Next
 			}
-			// The site's own Problem (project_site_problems.go) names a site gap.
-			if i.Kind == contract.ProjectReadinessItemKindSite && i.HostId != nil ||
+			if i.Kind == contract.ProjectReadinessItemKindSite && siteProblemNames(r.access, i) ||
 				!readinessBad(i) && (i.State == itemProven || !listed[key]) {
 				return
 			}
