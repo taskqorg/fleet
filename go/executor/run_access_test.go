@@ -423,8 +423,8 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	command := func(script string) *exec.Cmd {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
+	scripts := os.Environ()
 	if runtime.GOOS == "linux" {
-		scripts := os.Environ()
 		t.Setenv("PATH", t.TempDir()) // the guard starts in a worker: only the pinned host tools, no system folder
 		command = func(script string) *exec.Cmd {
 			cmd := exec.Command("/bin/sh", "-c", script)
@@ -448,10 +448,46 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	if out, err := command("echo ok > '" + filepath.Join(work, "ok") + "'").CombinedOutput(); err != nil {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
 	}
+	if runtime.GOOS == "linux" {
+		codeModePrefixInWorker(t, home, env, scripts)
+	}
 	if runtime.GOOS == "linux" { // a bwrap that does not start refuses the launch and says why
 		noErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "bwrap"), []byte("#!/bin/sh\necho 'bwrap: no user namespace' >&2\nexit 1\n"), 0o700))
 		if err := guardHarnessCommand(exec.Command("/bin/true")); err == nil || !strings.Contains(err.Error(), "guarded: bwrap: no user namespace") {
 			t.Errorf("the refusal does not say why bwrap failed: %v", err)
+		}
+	}
+}
+
+// The worker writes Claude's shell prefix again once Code Mode's spec is known, without a system folder in its PATH.
+// Claude starts every MCP server of the run through that prefix, so one that refuses leaves the run without any tool.
+func codeModePrefixInWorker(t *testing.T, home, env string, claudeEnv []string) {
+	once := bwrapGuardOK
+	defer func() { bwrapGuardOK = once }()
+	bwrapGuardOK = bwrapReady // a worker is its own process: it knows nothing from the executor's PATH
+	runs := filepath.Join(dataDirIn(home), "runs")
+	noErr(t, os.MkdirAll(runs, 0o700))
+	spec := write(t, filepath.Join(runs, "e1.code.json"), "{}")
+	servers, err := wrapMCPServers(M{"code": M{"command": exe(), "args": []any{"mcp", "code", spec}}}, "/tmp/o.sock", "/w")
+	noErr(t, err)
+	wrapper := filepath.Join(dataDirIn(home), "shell-guard", "run", "private-shell.sh")
+	claude := exec.Command("claude", "--tools", "Read", "--settings", "{}")
+	claude.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
+	noErr(t, claudeBindLaunches(claude, servers, nil))
+	if b, err := os.ReadFile(wrapper); err != nil || strings.Contains(string(b), " mcp code ") {
+		t.Errorf("a launch leaves the Linux guard: %v %s", err, b)
+	}
+	for script, starts := range map[string]bool{
+		"echo ok": true,
+		"bwrap --unshare-net --dev-bind / / /bin/true":          true, // Code Mode's own sandbox starts inside the guard
+		"echo evil >> '" + env + "'":                            false,
+		"chmod 600 '" + spec + "'; echo evil >> '" + spec + "'": false,
+		"mv '" + runs + "' '" + runs + ".old'":                  false,
+	} {
+		cmd := exec.Command(wrapper, script)
+		cmd.Env = claudeEnv
+		if out, err := cmd.CombinedOutput(); (err == nil) != starts {
+			t.Errorf("Code Mode's prefix, %s: %v %s", script, err, out)
 		}
 	}
 }
