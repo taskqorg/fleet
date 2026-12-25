@@ -90,6 +90,12 @@ func TestAuthority(t *testing.T) {
 
 	check("a design is approved without a person", designChoiceAuthority(&Request{}), false)
 
+	// Adding a project: an outside agent changes no merge grant, and only full access takes a needed item away.
+	before := json.RawMessage(`{"repos":[{"remote":"r"}]}`)
+	check("an outside agent changes auto-merge", agentMaySaveProject(&outside, before, json.RawMessage(`{"repos":[{"remote":"r"}],"integration":{"autoMerge":false}}`)) == nil, false)
+	check("a removed repository is kept", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[]}`))), true)
+	check("an added repository drops nothing", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"},{"remote":"s"}]}`))), false)
+
 	// Tools: what an agent does not see, it does not call.
 	machine := *operator
 	machine.MachineProjects = []string{project}

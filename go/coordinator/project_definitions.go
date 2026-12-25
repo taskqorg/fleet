@@ -64,6 +64,52 @@ func mayWriteProject(p *Person) bool {
 	return p != nil && (fullAccess(p) || hasRole(p, "operator") || hasRole(p, "architect"))
 }
 
+// dropsNeeded: next takes away an item of project readiness that the settings name (a grant is taken away by
+// access_grant_revoke, which is the owner's).
+func dropsNeeded(previous, next rawObject) bool {
+	needed := func(set rawObject) []string {
+		var s struct {
+			Repos []struct {
+				Remote string `json:"remote"`
+			} `json:"repos"`
+			Execution struct {
+				Tools []string `json:"tools"`
+			} `json:"execution"`
+			AgentSiteAccess struct {
+				Targets []struct {
+					ID string `json:"id"`
+				} `json:"targets"`
+			} `json:"agentSiteAccess"`
+			Roles map[string]string `json:"roles"`
+		}
+		lenientDecode(jsonBytes(set), &s)
+		out := []string{}
+		for _, r := range s.Repos {
+			out = append(out, "repo "+r.Remote)
+		}
+		for _, t := range s.Execution.Tools {
+			out = append(out, "tool "+t)
+		}
+		for _, t := range s.AgentSiteAccess.Targets {
+			out = append(out, "site "+t.ID)
+		}
+		for role, profile := range s.Roles {
+			if profile != roleNone {
+				out = append(out, "role "+role)
+			}
+		}
+		return out
+	}
+	kept := needed(next)
+	blocked := recOf(next["roles"])
+	return slices.ContainsFunc(needed(previous), func(item string) bool {
+		if role, ok := strings.CutPrefix(item, "role "); ok { // an absent role takes its default; only "none" removes it
+			return rawText(blocked[role]) == roleNone
+		}
+		return !slices.Contains(kept, item)
+	})
+}
+
 // projectWrite: a project_create or project_update; its reply JSON (a retry replays the recorded one).
 func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	id := w.id
@@ -139,6 +185,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		if js(jsonValue(projectCIRerunSetting(previous))) != js(jsonValue(projectCIRerunSetting(next))) {
 			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
+		}
+		if dropsNeeded(recOf(previous), recOf(next)) {
+			return nil, fail(403, "Removing a repository, site target, tool or role the project needs requires Fleet administration access")
 		}
 	}
 	if !create && head != nil {

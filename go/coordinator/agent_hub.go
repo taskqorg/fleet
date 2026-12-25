@@ -34,7 +34,7 @@ import (
 
 const (
 	agentHubTokenPrefix        = "agent-conn:"
-	agentHubServerInstruction  = "quote only what the task needs; never move data between projects"
+	agentHubServerInstruction  = "quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide"
 	agentHubScope              = "fleet:read"
 	agentHubAuthCodeTTL        = 5 * time.Minute
 	agentHubAccessTokenTTL     = time.Hour

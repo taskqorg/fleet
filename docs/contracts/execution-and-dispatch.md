@@ -58,7 +58,7 @@ Readiness is a property of the project (owner decision 2026-12-25). One function
 
 Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expired`, `not_tested`), whether it is set up at all, the last real call and the test that made it, since when the state holds, who acts next and the next step. An item without a real test is `not_tested`, and its next step is the reason it was not checked, never that a later call is awaited; a configured key proves nothing.
 
-A project needs everything approved for its agents and not taken away:
+Only the owner or full access takes a needed item away: `access_grant_revoke` is the owner's, and `project_update` by anyone else may not remove a repository, site target or tool, or block a role. A project needs everything approved for its agents and not taken away:
 
 - repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository; the browser tool is proven only by a check that started it: a project declared without a web site has its files looked for and no start. A checkout is proven only by a check of the path it names, never by a finished preparation;
 - an AI account for each harness of its roles on that host;

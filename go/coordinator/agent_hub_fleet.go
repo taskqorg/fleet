@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -14,15 +16,19 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A project search and a new project name no granted project.
+var hubUnboundOps = []string{"project_list", "project_create"}
+
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
+	"project_update", "project_readiness", "access_grant_ask",
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_answer", "problem_recover",
 }
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
@@ -39,6 +45,15 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 					tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
 				}
 			}
+		}
+	}
+	for _, name := range hubUnboundOps {
+		if op, ok := hubFleetOperation(name); ok && (name != "project_create" || mayEditProject(&Request{person: person})) {
+			description := op.Description
+			if name == "project_list" {
+				description = "Search your Fleet projects and their repositories. To add a project, call this first and follow the reply's guide."
+			}
+			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: op.InputSchema})
 		}
 	}
 	if len(projects) == 0 {
@@ -88,6 +103,18 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, err
 	}
 	project := body.text("projectId")
+	if slices.Contains(hubUnboundOps, name) {
+		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
+		out, err := a.runOp(q, name, args, nil)
+		if err != nil {
+			return hubToolOutcome{}, err
+		}
+		if name == "project_create" {
+			return hubToolOutcome{projectID: optStr(body.text("id")), result: out}, nil
+		}
+		out, err = a.hubProjectList(ctx, call.auth.person, out)
+		return hubToolOutcome{result: out}, err
+	}
 	if slices.Contains(personGroupOperations, name) {
 		// Group operations check all affected projects and audiences inside the shared transaction.
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call,
@@ -110,12 +137,51 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
+	case "project_update", "project_readiness", "access_grant_ask": // their own input names the project
 	default:
 		delete(body, "projectId")
 	}
 	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call}
 	out, err := a.runOp(q, name, jsonBytes(body), nil)
+	if v, ok := out.(contract.AccessGrantView); ok { // connection details are never read by an outside agent
+		v.Recipe, v.Credential, v.User, v.Error = []string{}, nil, "", nil
+		out = v
+	}
 	return hubToolOutcome{projectID: &project, result: out}, err
+}
+
+// hubProjectList: project_list narrowed to the projects the hub serves, short enough for one reply, with the guide of
+// "add a project" (an outside agent has no skills).
+func (a *App) hubProjectList(ctx context.Context, p *Person, full any) (any, error) {
+	var in struct {
+		Projects []struct {
+			ID    string          `json:"id"`
+			Name  string          `json:"name"`
+			Repos json.RawMessage `json:"repos"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(jsonBytes(full), &in); err != nil {
+		return nil, err
+	}
+	var allowed []agentHubProject
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		allowed, err = agentHubAllowedProjects(q, p)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	in.Projects = slices.DeleteFunc(in.Projects, func(x struct {
+		ID    string          `json:"id"`
+		Name  string          `json:"name"`
+		Repos json.RawMessage `json:"repos"`
+	}) bool {
+		return !slices.ContainsFunc(allowed, func(y agentHubProject) bool { return y.ID == x.ID })
+	})
+	guide, err := os.ReadFile(filepath.Join(shippedSkillsDir(), "add-project", "SKILL.md"))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"guide": string(guide), "projects": in.Projects}, nil
 }
 
 func (c *hubFleetCall) authorizeWrite(q *Request) error {
@@ -141,6 +207,9 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		out.taskID = optStr(firstString(jsonPathString(jsonBytes(v), "taskId"), jsonPathString(jsonBytes(v), "task_id")))
 	case contract.ProblemRecoverReply:
 		out.taskID = optStr(jsonPathString(v.Problem.Data, "taskId"))
+	}
+	if name == "project_create" {
+		project = optStr(jsonPathString(q.body, "id"))
 	}
 	c := q.hubFleet
 	if project == nil {

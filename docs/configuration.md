@@ -102,6 +102,8 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 
 ## Project setup
 
+An agent adds a project by the [`add-project` skill](../config/skills/add-project/SKILL.md). The settings it fills:
+
 1. Create the project with `project_create` (Projects › New) and set its settings and rules with `project_update`: goal, context files, roles, repos, environments, identity, integration.
 2. Bind each repo to a connection; ask an architect for a missing one (missing access is a question).
    A GitHub connection needs these read tools: for the Delivery page `pulls_open`, `pulls_closed`, `runs_in_progress`, `runs_queued`, `runs_completed_pr`, `runs_completed_mq` and `releases`; for delivery history (fleet repository) also `pulls_closed_page`, `releases_page`, `workflow_runs_day`, `workflow_runs_sha` and `run_jobs`; for CI runners `org_runners` and `runs_recent`. To find a repository, a GitHub connection has `repos_search` and a GitLab connection `projects_search`. A new connection gets every provider tool. An existing connection does not get a tool that a later release adds to the provider: grant it with `connections_set_tools`. For example, without `runs_completed_pr` Delivery never shows a failed pull request, and without `runs_completed_mq` never one removed from the merge queue.
