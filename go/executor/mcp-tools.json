@@ -1003,16 +1003,16 @@
         "liveCheckGap": {
           "type": "string",
           "enum": ["missing_fixture", "expired_observation_window", "unavailable_evidence"],
-          "description": "Use with outcome failed and the issued liveCheck key when missing evidence prevented verification. Explain the gap in summary."
+          "description": "Use with outcome failed and the issued liveCheck key. unavailable_evidence: this run lacks an access or a tool; name it in summary. missing_fixture: a rare event that cannot be caused on purpose was not seen."
         },
         "requirements": {
           "type": "array",
-          "description": "The task writer's account of its task's requirement rows (ids in the task brief): one entry per row, with evidence when built, else missing. A row nobody states as built moves to a follow-up task when the task closes.",
+          "description": "Parts of the task that are not done: {id, missing}. Only a part named missing moves to a follow-up task when the task closes; send {id, evidence} if a later run built it. A part that is built but not yet observed is not missing.",
           "items": {
             "type": "object",
             "required": ["id"],
             "properties": {
-              "id": { "type": "string" },
+              "id": { "type": "string", "description": "Your short name of the part." },
               "evidence": { "type": "string", "description": "What shows it is built." },
               "missing": { "type": "string", "description": "What is not built and why." },
               "taskId": { "type": "string", "description": "An open task of the project that already carries the missing part." }

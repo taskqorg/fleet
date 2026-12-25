@@ -754,9 +754,6 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	if planning.Proposal != nil {
 		return fail(409, "The replan already recorded a proposal")
 	}
-	if r.LiveCheck != nil && registeredLiveCheck(t) != nil {
-		return fail(409, "The live check is bound to a registered installation.")
-	}
 	proposal := r.ReviewReplan
 	if strings.TrimSpace(proposal.Summary) == "" || strings.ContainsAny(proposal.Summary, "\r\n") ||
 		utf8.RuneCountInString(proposal.Summary) > 4000 ||
@@ -1193,16 +1190,8 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		// A field set to the value it already holds changes nothing and is no feed line.
 		textApplied := next.ExpectedOutcome != nil && *next.ExpectedOutcome != deref(t.ExpectedOutcome)
 		changesField := textApplied || next.LiveCheck != nil && liveCheckWriteChanges(t, strings.TrimSpace(*next.LiveCheck))
-		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
-			return fail(409, "The live check is bound to a registered installation.")
-		}
 		if next.LiveCheck != nil {
 			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
-		}
-		// A replan starts from the stored rows: they stay, and the rows of new text join, sourced to this replan.
-		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "replan",
-			NextText: deref(next.ExpectedOutcome), Source: "review replan " + p.ID}); err != nil {
-			return err
 		}
 		if err := q.db().TaskUpdateFields(q.ctx(), next); err != nil {
 			return err

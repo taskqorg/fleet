@@ -53,63 +53,6 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
-	// The replay: T-FLT-1029 was closed on 14 December on PR #2201 with four accepted parts unbuilt and unnamed. The
-	// account is what that day's record shows as built (the design's "(built)" slices and merged pull requests), given
-	// per row as a work report gives it; the closure runs for real.
-	t.Run("a closing task names what was not built", func(t *testing.T) {
-		text, err := os.ReadFile("testdata/t-flt-1029-outcome.txt")
-		if err != nil {
-			t.Fatal(err)
-		}
-		task, run, home := newID(), newID(), newID()
-		lifecycleSQL(t, e, "INSERT INTO task(id,title,state,directed_by) VALUES($1,'Home line per route','queued',$2)", home, testOwnerEmail)
-		unbuilt := []string{"3. Fleet checks a down route", "5. Fleet diagnoses a down route", "8. Verify with a drill", "4. Work does not stop"} // by text
-		built := map[string]string{"1. ": "PR #2201, design slice 2 (built)", "2. ": "PR #2201, design slice 3 (built)", "7. ": "PR #2167, slice 1"}
-		var account []contract.WorkerRequirement
-		for _, line := range strings.Split(string(text), "\n") {
-			// The stored text numbers its items; a row is the item without its number.
-			row := requirementTexts(line)
-			if len(row) != 1 {
-				continue
-			}
-			entry := contract.WorkerRequirement{Id: requirementID(row[0])}
-			switch {
-			case slices.ContainsFunc(unbuilt, func(p string) bool { return strings.HasPrefix(line, p) }):
-				entry.Missing = ptr("no slice of the design marks it built")
-			case strings.HasPrefix(line, "6. "):
-				entry.Missing, entry.TaskId = ptr("moved by the amendment of 14 December"), ptr(home)
-			default:
-				entry.Evidence = ptr(firstString(built[line[:min(3, len(line))]], "design and approval in PR #2201's record"))
-			}
-			account = append(account, entry)
-		}
-		lifecycleSQL(t, e, "INSERT INTO task(id,title,state,wait_reason,directed_by,expected_outcome) VALUES($1,$1,'waiting',$2,$3,$4)",
-			task, awaitingResult, testOwnerEmail, string(text))
-		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,directed_by,started_at,ended_at,data)
-			VALUES($1,'agent_run','succeeded','confirmed',$2,$3,now(),now(),$4::text::jsonb)`, run, task, testOwnerEmail,
-			string(jsonBytes(doc{"report": contract.WorkerReport{Outcome: "succeeded", Requirements: account}})))
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			return acceptTaskResult(q, task, testOwnerEmail, nil, acceptanceBasis{policy: "person", executionID: run})
-		}); err != nil {
-			t.Fatal(err)
-		}
-		var carried []string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT array_agg(r->>'text' ORDER BY r->>'text') FROM task s,
-			jsonb_array_elements(s.requirement_rows) r JOIN task f ON f.id=r->>'successor'
-			WHERE s.id=$1 AND s.state='completed' AND r->>'disposition'='transferred' AND f.created_by='fleet' AND f.state='queued'
-			AND f.requirement_rows @> jsonb_build_array(jsonb_build_object('id',r->>'id'))`, task).Scan(&carried); err != nil {
-			t.Fatal(err)
-		}
-		if len(carried) != len(unbuilt) {
-			t.Fatalf("the follow-up carries %q", carried)
-		}
-		for i, r := range carried {
-			if !strings.HasPrefix(r, unbuilt[i][3:]) {
-				t.Errorf("part %d is %q, want %q", i, r, unbuilt[i])
-			}
-		}
-	})
-
 	t.Run("reclaim", func(t *testing.T) {
 		for host, age := range map[string]string{"dead-host": "11 minutes", "live-host": "1 minute"} {
 			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-$2::text::interval,'{}')`, host, age)
@@ -3998,7 +3941,7 @@ func TestSQLRules(t *testing.T) {
 			key := deliveryCheckKey(task, "Open the page", pr)
 			report := doc{"outcome": "failed", "summary": "Invented", "liveCheck": key}
 			if !c.failed {
-				report["liveCheckGap"] = "unavailable_evidence"
+				report["liveCheckGap"] = "missing_fixture"
 			}
 			for _, run := range []struct {
 				id       string

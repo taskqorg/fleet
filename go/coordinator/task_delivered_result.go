@@ -33,10 +33,8 @@ type acceptanceBasis struct {
 	liveCheck   string
 	executionID string
 	resultID    string
-	gap         bool // the close records a verification gap: requirement rows stay open
+	gap         bool // the close records a verification gap
 	gapDetail   string
-	named       []string                           // requirement rows the acceptance names
-	observed    []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
 	paused      *pausedAcceptanceRecord
 }
 
@@ -240,9 +238,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 				if !mayOperatePausedResult(q, t) || !maySettleDeliveredResult(q, t, false) {
 					return empty, fail(403, "This actor cannot settle the delivered result")
 				}
-				if !slices.Equal(slices.Sorted(slices.Values(r.RequirementIds)), stored.Paused.RequirementIDs) {
-					return empty, fail(409, "The accepted requirements do not match this request")
-				}
 			}
 			return taskDetail(q, t.ID)
 		}
@@ -289,26 +284,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	basis.resultID = offer.ResultID
-	basis.failedCheck(q, offer.FailedCheckExecutionID, offer.Summary)
-	if len(r.RequirementIds) > 0 { // a task created before requirement rows gets them now, so its acceptance can name one
-		if err := recordTaskRequirements(q, t.ID); err != nil {
-			return empty, err
-		}
-		if t, err = taskLoad(q, t.ID); err != nil {
-			return empty, err
-		}
-	}
-	known := map[string]bool{}
-	for _, row := range taskRequirementRowsOf(t) {
-		known[row.Id] = true
-	}
-	for _, id := range r.RequirementIds {
-		if !known[id] {
-			return empty, fail(400, "Unknown requirement row "+id)
-		}
-	}
+	basis.failedCheck(offer.FailedCheckExecutionID, offer.Summary)
 	basis.executionID = selected.id
-	basis.named = r.RequirementIds
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
 	}
@@ -384,65 +361,11 @@ func adoptLegacyDeliveredResult(q *Request, t db.Task) (bool, error) {
 	return false, nil
 }
 
-// reconcileAcceptedRequirements: a clean acceptance proves every unsettled row only when the task's live check is met
-// (or it declares none); a gap close or an unproven live check leaves the rows open (task_requirements.go).
-func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBasis) error {
-	if err := recordTaskRequirements(q, id); err != nil {
-		return err
-	}
-	t, err := taskLoad(q, id)
-	if err != nil {
-		return err
-	}
-	rec := basis.record(q, by)
-	c := requirementClosure{Trigger: "accepted", Observed: basis.observed}
-	check, met := basis.liveCheckMet(t)
-	switch {
-	case basis.gap:
-		c.Gap = firstString(basis.gapDetail, basis.policy)
-	case !met:
-		c.Gap = liveCheckUnproven + check
-	default:
-		// A row settles on proof that names it: the run's own statement, and a person's naming of it here.
-		c.Gap = "no work report or acceptance states that it was built"
-		stated, err := requirementAccount(q, id, basis.executionID)
-		if err != nil {
-			return err
-		}
-		c.Settle = map[string][]contract.TaskRequirementEvidence{}
-		for row, s := range stated {
-			if s.evidence != "" {
-				c.Settle[row] = []contract.TaskRequirementEvidence{{Ref: s.evidence}}
-			}
-		}
-		// The only requirement of a task is what its accepted result is.
-		rows := obligations(t)
-		if len(rows) == 1 {
-			c.Settle[rows[0].Id] = []contract.TaskRequirementEvidence{{Ref: "accepted result " + firstString(basis.executionID, by)}}
-		}
-		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
-		for _, f := range rec.Checked {
-			if f != "nothing" {
-				ev = append(ev, contract.TaskRequirementEvidence{Ref: f})
-			}
-		}
-		for _, row := range basis.named {
-			c.Settle[row] = ev
-		}
-		// But not while the report says it is not built, whoever names it.
-		if len(rows) == 1 && stated[rows[0].Id].unbuilt() {
-			delete(c.Settle, rows[0].Id)
-		}
-	}
-	_, err = reconcileTaskRequirements(q, t, c)
-	return err
-}
-
 const liveCheckUnproven = "accepted with the live check unproven: "
 
 func (b acceptanceBasis) liveCheckMet(t db.Task) (string, bool) {
 	check, _ := taskLiveCheck(t)
-	return check, check == "" && registeredLiveCheck(t) == nil || b.liveCheck != ""
+	return check, check == "" || b.liveCheck != ""
 }
 
 // recordedGap: what this acceptance leaves unproven, "" when nothing is. A person who accepts a result has looked at it;
@@ -464,11 +387,10 @@ func (b acceptanceBasis) recordedGap(q *Request, id string, evidence contract.Ta
 	return "", nil
 }
 
-// failedCheck: an offer after a failed check closes with that check's gap on the rows (every acceptance route).
-func (b *acceptanceBasis) failedCheck(q *Request, executionID, summary string) {
+// failedCheck: an offer after a failed check closes with that check's gap (every acceptance route).
+func (b *acceptanceBasis) failedCheck(executionID, summary string) {
 	if executionID == "" {
 		return
 	}
 	b.gap, b.gapDetail = true, summary
-	b.observed = []contract.TaskRequirementEvidence{{Ref: "execution " + executionID + " live check: " + summary, CheckedAt: executionFinishedText(q, executionID)}}
 }

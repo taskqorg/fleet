@@ -141,11 +141,6 @@ func confirmedRolloutRollback(previous deliveryMergedPR, observed []taskDelivery
 	return false
 }
 
-func fixtureRecheckRolloutCurrent(q *Request, pr deliveryMergedPR) (bool, error) {
-	rollout, err := unscoped(q, func() (taskDeliveryRollout, error) { return observeFleetTaskRollout(q, uiServed()) })
-	return err == nil && !confirmedRolloutRollback(pr, rollout.observed()), err
-}
-
 func (r taskDeliveryRollout) observed() []taskDeliveryHostProof {
 	out := slices.Clone(r.hosts)
 	if r.coordinatorHealthy {

@@ -625,10 +625,6 @@ UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce
  repository_id=CASE WHEN sqlc.arg(set_repository)::boolean THEN sqlc.narg(repository_id)::text ELSE repository_id END,updated_at=now()
 WHERE id = @id;
 
--- name: TaskRegisterLiveCheck :exec
-UPDATE task SET completion_requirements=completion_requirements||sqlc.arg(registration)::jsonb,updated_at=now()
-WHERE id=sqlc.arg(task_id);
-
 -- name: TaskDeclareDesignImpact :exec
 UPDATE task SET completion_requirements=jsonb_set(
  CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
@@ -882,9 +878,6 @@ SELECT EXISTS (
     AND value->>'executionId' = @execution_id::text
 )::boolean;
 
--- name: TaskSetRequirementRows :exec
-UPDATE task SET requirement_rows = @rows::jsonb WHERE id = @id;
-
 -- name: TaskSetSiteTarget :exec
 UPDATE task SET completion_requirements=CASE
  WHEN sqlc.arg(site_target_id)::text='' THEN
@@ -898,3 +891,13 @@ WHERE id=sqlc.arg(task_id);
 
 -- name: QuestionRequestExists :one
 SELECT EXISTS(SELECT 1 FROM question WHERE task_id = @task_id::text AND request_id = @request_id::text);
+
+-- name: TaskRemainderTold :one
+-- What the task closed without and who carries it (carryRemainder).
+SELECT value FROM audit_log WHERE target = @target::text AND field = 'task_remainder' ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskDeliveryGapReports :many
+-- Every turn that reported a gap of this delivery check, a retried check's too.
+SELECT id FROM execution WHERE task_id = @task_id::text AND tombstoned_at IS NULL
+ AND data->'report'->>'liveCheck' = @key::text AND data->'report'->>'liveCheckGap' IS NOT NULL
+ORDER BY seq;

@@ -70,7 +70,7 @@ func cancelledBeforeHandout(q *Request, executionID string) (bool, error) {
 }
 
 func checkPausedExternalGap(q *Request, t db.Task, proof db.TaskDeliveryResult, key, release string, installed time.Time, verified taskProofObservation, tail []db.TaskTurnsAfterRow) error {
-	if key == "" || key != proof.VerificationKey || registeredLiveCheck(t) != nil || proof.StageSince.IsZero() {
+	if key == "" || key != proof.VerificationKey || proof.StageSince.IsZero() {
 		return errContradictingTurn
 	}
 	external, err := externalLiveChecks(q, t)

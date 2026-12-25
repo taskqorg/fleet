@@ -22,8 +22,7 @@ import (
 // of the untouched receipt. The receipt itself is never rewritten.
 //
 // The operator names only the change. Every proof is read by Fleet itself (externalDeliveryFacts): both
-// patches from the forge, the PR CI and merge-queue runs from the retained delivery history, and the
-// requirement rows from the task. Nothing the operator asserts counts as evidence.
+// patches from the forge, and the PR CI and merge-queue runs from the retained delivery history. Nothing the operator asserts counts as evidence.
 type externalDeliveryConfirmation struct {
 	Repo          string `json:"repo"`
 	Number        int64  `json:"number"`

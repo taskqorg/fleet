@@ -13,11 +13,10 @@ import (
 )
 
 type pausedAcceptanceRecord struct {
-	Proof          string               `json:"proof"`
-	Selection      string               `json:"selection"`
-	LiveProofID    string               `json:"liveProofId,omitempty"`
-	RequirementIDs []string             `json:"requirementIds,omitempty"`
-	Sources        *pausedResultSources `json:"sources,omitempty"`
+	Proof       string               `json:"proof"`
+	Selection   string               `json:"selection"`
+	LiveProofID string               `json:"liveProofId,omitempty"`
+	Sources     *pausedResultSources `json:"sources,omitempty"`
 	// External is the separate confirmation of a delivery whose head differs from the Fleet receipt; Receipt is the receipt, unchanged.
 	External *externalDeliveryConfirmation `json:"externalDelivery,omitempty"`
 	Receipt  *fleetReceiptCopy             `json:"fleetReceipt,omitempty"`
@@ -208,22 +207,13 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 		return result, basis, err
 	}
 	delivery := []any{pr.Repo, pr.Number, pr.URL, pr.Branch, pr.HeadSHA, pr.MergeSHA, pr.Stage, pr.Release, pr.ReleaseTarget, pr.DeliveredAt}
-	type requirementIdentity struct {
-		ID, Text, SourceDecision string
-		Origins                  []contract.TaskRequirementOrigin
-	}
-	var requirements []requirementIdentity
-	for _, row := range taskRequirementRowsOf(t) {
-		requirements = append(requirements, requirementIdentity{row.Id, row.Text, row.SourceDecision, row.Origins})
-	}
-	slices.SortFunc(requirements, func(a, b requirementIdentity) int { return strings.Compare(a.ID, b.ID) })
 	state := []any{t.StateAt, t.ProjectID, t.Title, t.ExpectedOutcome, t.ResultDestination, rawJSON(t.CompletionRequirements),
-		requirements, delivery, result.id, slices.Sorted(slices.Values(result.required)), proof.VerificationKey, sources}
+		delivery, result.id, slices.Sorted(slices.Values(result.required)), proof.VerificationKey, sources}
 	if external != nil { // an ordinary offer keeps its pre-existing hash
 		state = append(state, external, receipt)
 	}
 	selection := frameHash(state)
-	basis.paused = &pausedAcceptanceRecord{Proof: frameHash([]any{selection, rawJSON(t.RequirementRows), verified.id}), Selection: selection,
+	basis.paused = &pausedAcceptanceRecord{Proof: frameHash([]any{selection, verified.id}), Selection: selection,
 		LiveProofID: verified.id, Sources: sources, External: external, Receipt: receipt}
 	basis.executionID = result.id
 	return result, basis, nil
@@ -233,15 +223,6 @@ func offerPausedTaskResult(q *Request, t db.Task, r *contract.TaskRequestAccepta
 	var empty contract.TaskDetail
 	if !mayOperatePausedResult(q, t) {
 		return empty, fail(403, "This actor cannot offer a paused result")
-	}
-	if ordinaryPausedTask(t) {
-		if err := recordTaskRequirements(q, t.ID); err != nil {
-			return empty, err
-		}
-		var err error
-		if t, err = taskLoad(q, t.ID); err != nil {
-			return empty, err
-		}
 	}
 	result, basis, err := pausedTaskResult(q, t, r.ArtifactIds, externalDeliveryOf(r.Rest))
 	if err != nil {
@@ -339,39 +320,18 @@ func settlePausedTaskResult(q *Request, t db.Task, r *contract.TaskSettleResultR
 			return empty, fail(409, "Acceptance must select offered originals and retain required artifacts")
 		}
 	}
-	if err := checkPausedRequirements(t, r.RequirementIds, maySettleDeliveredResult(q, t, true)); err != nil {
-		return empty, err
-	}
-	basis.resultID, basis.named = offer.ResultID, r.RequirementIds
-	basis.paused.RequirementIDs = slices.Sorted(slices.Values(r.RequirementIds))
+	basis.resultID = offer.ResultID
 	by := actor(q, "operator")
 	if err := audit(q, "task:"+t.ID, "paused_result_accepted", offer, struct {
-		Evidence       contract.TaskAcceptanceEvidence `json:"evidence"`
-		ArtifactIDs    []string                        `json:"artifactIds"`
-		RequirementIDs []string                        `json:"requirementIds"`
-	}{basis.record(q, by), ids, basis.paused.RequirementIDs}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		Evidence    contract.TaskAcceptanceEvidence `json:"evidence"`
+		ArtifactIDs []string                        `json:"artifactIds"`
+	}{basis.record(q, by), ids}, auditExtra{ProjectID: t.ProjectID}); err != nil {
 		return empty, err
 	}
 	if err := acceptTaskResult(q, t.ID, by, ids, basis); err != nil {
 		return empty, err
 	}
 	return taskDetail(q, t.ID)
-}
-
-// checkPausedRequirements: a named row exists, and naming an open one proves it, which takes a person. A row nobody
-// names refuses nothing: the closure carries it on (task_remainder.go).
-func checkPausedRequirements(t db.Task, named []string, human bool) error {
-	rows := taskRequirementRowsOf(t)
-	for _, id := range named {
-		i := slices.IndexFunc(rows, func(row contract.TaskRequirement) bool { return row.Id == id })
-		if i < 0 {
-			return fail(400, "Unknown requirement row "+id)
-		}
-		if rows[i].Disposition == reqOpen && !human {
-			return fail(403, "An unproven requirement needs human acceptance")
-		}
-	}
-	return nil
 }
 
 func firstError(first, fallback error) error {
@@ -382,7 +342,7 @@ func firstError(first, fallback error) error {
 }
 
 // externalEarlyRefusal names every external-delivery gap Fleet can read when the delivery, live-check or installation
-// check refuses before the chain is checked, so one refusal lists the review, patch, CI, queue and requirement gaps
+// check refuses before the chain is checked, so one refusal lists the review, patch, CI and queue gaps
 // too. The refusal stands whatever the gaps are; an ordinary request, or one with no retained delivery of the task,
 // keeps its refusal unchanged.
 func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external *externalDeliveryConfirmation, refusal error) error {

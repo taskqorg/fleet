@@ -662,6 +662,38 @@ func (q *Queries) TaskDeliveryForgeRefs(ctx context.Context, taskIds []string) (
 	return items, nil
 }
 
+const taskDeliveryGapReports = `-- name: TaskDeliveryGapReports :many
+SELECT id FROM execution WHERE task_id = $1::text AND tombstoned_at IS NULL
+ AND data->'report'->>'liveCheck' = $2::text AND data->'report'->>'liveCheckGap' IS NOT NULL
+ORDER BY seq
+`
+
+type TaskDeliveryGapReportsParams struct {
+	TaskID string
+	Key    string
+}
+
+// Every turn that reported a gap of this delivery check, a retried check's too.
+func (q *Queries) TaskDeliveryGapReports(ctx context.Context, arg TaskDeliveryGapReportsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryGapReports, arg.TaskID, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskDeliveryRejections = `-- name: TaskDeliveryRejections :many
 SELECT coalesce(execution_id,'')::text AS execution_id,data,answered_at
 FROM question
@@ -2364,19 +2396,16 @@ func (q *Queries) TaskRecoveryOfferRetired(ctx context.Context, offerID string) 
 	return retired, err
 }
 
-const taskRegisterLiveCheck = `-- name: TaskRegisterLiveCheck :exec
-UPDATE task SET completion_requirements=completion_requirements||$1::jsonb,updated_at=now()
-WHERE id=$2
+const taskRemainderTold = `-- name: TaskRemainderTold :one
+SELECT value FROM audit_log WHERE target = $1::text AND field = 'task_remainder' ORDER BY seq DESC LIMIT 1
 `
 
-type TaskRegisterLiveCheckParams struct {
-	Registration []byte
-	TaskID       string
-}
-
-func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiveCheckParams) error {
-	_, err := q.db.Exec(ctx, taskRegisterLiveCheck, arg.Registration, arg.TaskID)
-	return err
+// What the task closed without and who carries it (carryRemainder).
+func (q *Queries) TaskRemainderTold(ctx context.Context, target string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, taskRemainderTold, target)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }
 
 const taskReportedRequirements = `-- name: TaskReportedRequirements :many
@@ -2579,20 +2608,6 @@ type TaskSetDirectorParams struct {
 
 func (q *Queries) TaskSetDirector(ctx context.Context, arg TaskSetDirectorParams) error {
 	_, err := q.db.Exec(ctx, taskSetDirector, arg.DirectedBy, arg.TakenFrom, arg.ID)
-	return err
-}
-
-const taskSetRequirementRows = `-- name: TaskSetRequirementRows :exec
-UPDATE task SET requirement_rows = $1::jsonb WHERE id = $2
-`
-
-type TaskSetRequirementRowsParams struct {
-	Rows []byte
-	ID   string
-}
-
-func (q *Queries) TaskSetRequirementRows(ctx context.Context, arg TaskSetRequirementRowsParams) error {
-	_, err := q.db.Exec(ctx, taskSetRequirementRows, arg.Rows, arg.ID)
 	return err
 }
 

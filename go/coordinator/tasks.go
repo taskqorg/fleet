@@ -489,13 +489,6 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			}
 		}
 	case "accepted", "accepted_while_paused", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
-		// Rows survive every closure: unproven ones stay open and tracked (task_requirements.go).
-		if trigger == "delivered_with_gap" || trigger == "cancel" {
-			kind := map[string]string{"delivered_with_gap": "gap", "cancel": "cancel"}[trigger]
-			if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: kind, Gap: reason}); err != nil {
-				return "", err
-			}
-		}
 		if trigger == "delivered_with_gap" {
 			if err := carryRemainder(q, id, ""); err != nil {
 				return "", err
@@ -2461,7 +2454,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 					return nil, err
 				}
 				basis.executionID = deref(cur.ExecutionID)
-				basis.failedCheck(q, data.FailedCheckExecutionID, cur.Text)
+				basis.failedCheck(data.FailedCheckExecutionID, cur.Text)
 				if err := acceptTaskResult(q, t, by, data.ArtifactIds, basis); err != nil {
 					return nil, err
 				}
@@ -2537,9 +2530,6 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 		trigger = "accepted_while_paused"
 	}
 	if _, err := taskTransition(q, id, trigger, ""); err != nil {
-		return err
-	}
-	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
 		return err
 	}
 	if err := carryRemainder(q, id, basis.executionID); err != nil {
@@ -2887,9 +2877,6 @@ func insertTask(q *Request, v newTask) (string, error) {
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
 		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason), NotBefore: pgTime(v.NotBefore), RepositoryID: repositoryID,
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
-		return "", err
-	}
-	if err := recordTaskRequirements(q, id); err != nil {
 		return "", err
 	}
 	for _, d := range v.DependsOn {
@@ -3492,8 +3479,13 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
-	if rows := taskRequirementRowsOf(t); len(rows) > 0 {
-		d.Requirements = rows
+	told, err := q.db().TaskRemainderTold(q.ctx(), "task:"+id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	var remainder taskRemainder
+	if json.Unmarshal(told, &remainder) == nil {
+		d.Remainder = remainder.Parts
 	}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
@@ -4035,23 +4027,10 @@ func init() {
 		}
 		if set.LiveCheck != nil {
 			*set.LiveCheck = strings.TrimSpace(*set.LiveCheck)
-			if registration := registeredLiveCheck(t); registration != nil && *set.LiveCheck != registration.Request.Criterion {
-				return none, fail(409, "The live check is bound to a registered installation.")
-			}
 		}
 		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil || set.SetNotBefore || set.SetRepository {
-			if set.ExpectedOutcome != nil {
-				if err := recordTaskRequirements(q, id); err != nil {
-					return none, err
-				}
-			}
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
-			}
-			if set.ExpectedOutcome != nil {
-				if err := recordTaskRequirements(q, id); err != nil {
-					return none, err
-				}
 			}
 			if err := taskEdited(q, t, "", set); err != nil {
 				return none, err
