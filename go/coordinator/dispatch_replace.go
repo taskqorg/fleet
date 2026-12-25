@@ -108,6 +108,13 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 		}
 		return false, nil
 	}
+	// The run fails for good, so only what is stored now decides it: a host report can be newer than the pass snapshot.
+	if k, err = loadDispatchContext(q, q.ctx()); err != nil {
+		return false, err
+	}
+	if cs, err = a.placementProbe(q, e, k, false); err != nil || !staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
+		return false, err
+	}
 	return a.blockUnhandedStart(q, e, "every eligible host refuses this work: "+staticRefusalReason(cs), true)
 }
 
@@ -286,6 +293,13 @@ func (a *App) replaceUnhandedStarts(q *Request, ids []string, k *dispatchContext
 		replaced, err := a.replaceUnhandedStart(q, id, k)
 		if err != nil {
 			return err
+		}
+		e, err := executionGetAs[dispatchExecution](q, id)
+		if err != nil {
+			return err
+		}
+		if replaced || e.HostID == nil || e.State != "preparing" {
+			a.balanceEpoch.Add(1) // the run left its slot: what this pass places next reads the host slots again
 		}
 		if replaced {
 			// Slot counts of the pass snapshot still hold this run on its old host.
