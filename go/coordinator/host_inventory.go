@@ -9,8 +9,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,7 +101,6 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		summary.Disk = *b.Disk
 	}
 	var at, saved int64
-	var windows bool
 	var scans []personalOutputScan
 	var outputKeys map[string]map[string]string
 	if json.Unmarshal(b.PersonalOutputKeys, &outputKeys) != nil {
@@ -119,12 +116,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		phaseStarted := time.Now()
 		if r, err := q.db().HostObservationOf(q.ctx(), host); err == nil {
 			var p struct {
-				Inventory inventorySummary  `json:"inventory"`
-				Platform  contract.Platform `json:"platform"`
+				Inventory inventorySummary `json:"inventory"`
 			}
 			json.Unmarshal(r.Payload, &p)
 			prev = p.Inventory
-			windows = p.Platform == contract.PlatformWin32
 		}
 		timing.previous.record(time.Since(phaseStarted))
 		at = max(nowMs(), int64(prev.At)+1)
@@ -284,9 +279,6 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			scan.record(host, at)
 		}
 		out.InventoryAt = &at
-		if windows {
-			out.RetainDiagnostic = ptr(true)
-		}
 	}
 	if b.RetentionTeardown == nil || !*b.RetentionTeardown {
 		// Old executors blindly discard output on orphan cleanup.
@@ -369,43 +361,6 @@ func (s personalOutputScan) record(host string, at int64) {
 	span.Set("fleet.inventory.at", strconv.FormatInt(at, 10))
 	span.Set("fleet.run.state", s.state)
 	span.End(nil)
-}
-
-var inventoryDiagnosticKey = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// Decode the optional projection independently so malformed evidence cannot hold up a host's commands.
-func recordInventoryDiagnostic(q *Request, host string, b *contract.PollRequest) *int64 {
-	if b.Platform != contract.PlatformWin32 || len(b.InventoryDiagnostic) == 0 {
-		return nil
-	}
-	sample, err := decodeValid[contract.InventoryDiagnostic](b.InventoryDiagnostic, true)
-	if err != nil || sample.InventoryAt <= 0 {
-		return nil
-	}
-	for _, d := range sample.Directories {
-		if d.Bytes < 0 || !inventoryDiagnosticKey.MatchString(d.Key) {
-			return nil
-		}
-	}
-	for _, r := range sample.Sweep {
-		if !inventoryDiagnosticKey.MatchString(r.Key) {
-			return nil
-		}
-	}
-	for _, r := range sample.Reconciled {
-		if !inventoryDiagnosticKey.MatchString(r.Key) {
-			return nil
-		}
-	}
-	if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + host}, func(q *Request) error {
-		return q.db().HostInventoryDiagnosticSet(q.ctx(), db.HostInventoryDiagnosticSetParams{
-			ID: host, InventoryAt: sample.InventoryAt, Snapshot: jsonBytes(sample),
-		})
-	}); err != nil {
-		log.Print("host inventory diagnostic storage failed")
-		return nil
-	}
-	return &sample.InventoryAt
 }
 
 // inventoryTeardownOf uses the most recent launch for each workspace the

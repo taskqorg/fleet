@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,8 +15,53 @@ import (
 	"fleet/obs"
 )
 
-// The trace ID is the workspace pseudonym. Keep the Windows directory
-// pseudonyms and personal output workspace pseudonyms in separate namespaces.
+const inventoryKeyFile = "inventory-diagnostic.key"
+
+// Publish the private key only after writing it. Concurrent scan and cleanup
+// callers must use the same key even when they first observe the workspace.
+func inventorySecret(root string) ([]byte, error) {
+	path := filepath.Join(root, inventoryKeyFile)
+	stored, err := hostSecret(path)
+	if err == nil {
+		key, err := hex.DecodeString(stored)
+		if err != nil || len(key) != sha256.Size {
+			return nil, errors.New("invalid inventory diagnostic key")
+		}
+		return key, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	key := make([]byte, sha256.Size)
+	rand.Read(key)
+	f, err := os.CreateTemp(root, ".inventory-key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(hex.EncodeToString(key))
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if err := os.Link(f.Name(), path); err != nil {
+		if os.IsExist(err) {
+			return inventorySecret(root)
+		}
+		return nil, err
+	}
+	return key, nil
+}
+
+func inventoryPathKey(secret []byte, namespace, path string) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(namespace + "\x00" + filepath.Clean(path)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// The trace ID is the workspace pseudonym.
 func personalOutputKey(secret []byte, host, worktree string) string {
 	return inventoryPathKey(secret, host+"\x00personal-output", worktree)[:32]
 }

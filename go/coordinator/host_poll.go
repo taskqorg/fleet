@@ -2000,14 +2000,13 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		return contract.PollReply{}, err
 	}
 	ctx := q.ctx()
-	inventoryDiagnosticAck := recordInventoryDiagnostic(q, host, b)
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
 	var loginCodes []contract.AccountLoginDelivery
 	if pollReportOnly(q.r) {
 		// The executor's heartbeat poll drops its reply: it reports the host and takes nothing (no hand-out, no login
 		// codes), so a command or code waits for the command loop's own poll (fleet-system-management.md#hosts).
-		reply := contract.PollReply{Commands: out, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+		reply := contract.PollReply{Commands: out, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host))}
 		if pollWantsDiagnosis(q, host) {
 			reply.Diagnose = ptr(true)
 		}
@@ -2104,7 +2103,7 @@ replyNow:
 		loginCodes = a.takeLoginCodes(host, loginPoll, b.ActiveAccountLogins)
 	}
 	readinessTargets, readinessSynced := a.cachedReadinessTargets(host)
-	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: readinessTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: readinessTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host))}
 	if readinessSynced {
 		reply.ReadinessTargetsSynced = ptr(true)
 	}

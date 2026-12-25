@@ -101,18 +101,6 @@ ORDER BY a.name, a.size, a.content_hash;
 -- The host's latest inventory summary (hosts_list disk); the poll's HostObservationPut keeps it.
 UPDATE host_observation SET payload = payload || jsonb_build_object('inventory', @inventory::jsonb) WHERE id = @id::text;
 
--- name: HostInventoryDiagnosticSet :exec
--- A replay, superseded sample or non-Windows host cannot advance the pair.
-UPDATE host_observation
-SET payload = jsonb_set(payload, '{inventoryDiagnostics}',
-  jsonb_build_array(@snapshot::jsonb) ||
-    CASE WHEN payload #> '{inventoryDiagnostics,0}' IS NULL THEN '[]'::jsonb
-         ELSE jsonb_build_array(payload #> '{inventoryDiagnostics,0}') END)
-WHERE id = @id::text AND payload->>'platform' = 'win32'
-  AND payload #> '{inventory,at}' = to_jsonb(@inventory_at::bigint)
-  AND (payload #> '{inventoryDiagnostics,0,inventoryAt}') IS DISTINCT FROM to_jsonb(@inventory_at::bigint);
-
-
 -- name: InventoryReleaseRetrySessions :many
 -- Branch or directory removal can fail after the worktree disappears from inventory.
 SELECT DISTINCT c.session_id::text AS id FROM command c
