@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -109,36 +110,43 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 	no := contract.AccessServerMoveAskReply{}
 	reason := strings.TrimSpace(r.Reason)
 	switch {
-	case r.Via != nil:
-		return no, fail(400, "A server whose new address is behind a jump server is moved by a person: access_server_add with moved: true")
-	case reason == "" || len([]rune(reason)) > 1000 || !accessAddress.MatchString(r.Address):
-		return no, fail(400, "Expected address (host or host:port) and a reason of at most 1000 characters")
+	case reason == "" || len([]rune(reason)) > 1000 || !accessAddress.MatchString(r.Address) || (r.Via != nil && !accessServerID.MatchString(*r.Via)):
+		return no, fail(400, "Expected address (host or host:port), an optional via (a server id) and a reason of at most 1000 characters")
 	case !fullAccess(q.person): // the card names addresses, which only full access reads
 		return no, fail(403, "A server is moved for a person with full access")
 	}
 	reply := func(state, question string) contract.AccessServerMoveAskReply {
 		return contract.AccessServerMoveAskReply{Id: r.Id, State: state, QuestionId: optStr(question)}
 	}
+	var through string // omitted via: behind the jump server it is behind now
+	var via *accessServer
 	if err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
-		_, err := projectContext(q, r.ProjectId)
-		if err != nil {
+		if _, err := projectContext(q, r.ProjectId); err != nil {
 			return err
 		}
 		s, err := accessServerGet(q, r.Id)
-		if err == nil && s == nil {
-			err = fail(404, "Unknown access server "+r.Id)
+		if err != nil || s == nil {
+			return cmp.Or(err, fail(404, "Unknown access server "+r.Id))
+		}
+		if through = cmp.Or(deref(r.Via), deref(s.Via)); through != "" {
+			if via, err = accessServerGet(q, through); err == nil && (via == nil || via.EnrolledAt == nil) {
+				err = fail(409, "Jump server "+through+" is not enrolled: add it, run its enroll command, then access_server_check")
+			}
 		}
 		return err
 	}); err != nil {
 		return no, err
 	}
-	signer, err := accessKey("provisioner")
+	signer, err := accessKey("mover/" + r.Id) // reads the key only: sshd takes the first jump rule of a key
 	if err != nil {
 		return no, err
 	}
 	ctx, cancel := context.WithTimeout(q.ctx(), accessCallBudget)
 	defer cancel()
-	key, err := accessLearnKey(ctx, r.Id, []accessHop{{ID: r.Id, Address: r.Address}}, signer)
+	key, err := accessLearnKey(ctx, r.Id, r.Address, via, "moving@"+r.Id, signer)
+	if via != nil { // a rule left behind lets only that key through, and the next ask replaces it
+		_ = accessOnJump(ctx, via.hop(), "jump-deny", "moving@"+r.Id)
+	}
 	if err != nil {
 		return no, fail(409, err.Error())
 	}
@@ -149,7 +157,7 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 			return err
 		}
 		if len(card) > 0 { // a repeated ask answers the open card
-			if m := accessMoveOf(card[0].Data); m == nil || m.To.Address != r.Address {
+			if m := accessMoveOf(card[0].Data); m == nil || m.To.Address != r.Address || m.To.Via != through {
 				return fail(409, "A card for another address of "+r.Id+" is open: answer or withdraw it first")
 			}
 			out = reply("asked", card[0].ID)
@@ -159,7 +167,7 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 		if err != nil || cur == nil {
 			return fail(409, "Server "+r.Id+" changed: ask again")
 		}
-		m := accessMoveCard{Server: r.Id, From: cur.spot(), To: accessSpot{Address: r.Address, HostKey: key}}
+		m := accessMoveCard{Server: r.Id, From: cur.spot(), To: accessSpot{Address: r.Address, Via: through, HostKey: key}}
 		if m.From == m.To {
 			out = reply("moved", "")
 			return nil
