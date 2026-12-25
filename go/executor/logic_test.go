@@ -147,6 +147,29 @@ func TestRunOutcome(t *testing.T) {
 	if _, _, done, err := acp.Receive(j(`{"id":5,"result":{"stopReason":"end_turn"}}`)); done || !errors.As(err, &quota) || quota.reset == nil {
 		t.Errorf("quota answer: done %t, %v", done, err)
 	}
+	// Antigravity's steer is a second prompt that ends the first: that answer is not the turn's end, and each prompt
+	// reports its own usage (1.6.3).
+	const answer = `,"result":{"stopReason":"end_turn","usage":{"inputTokens":2}}}`
+	update := j(`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update"}}}`)
+	steered := &acpSession{stage: 5, session: "s", profile: M{"harness": "antigravity"}}
+	steered.Steer("more", "c1")
+	_, first, early, err := steered.Receive(j(`{"id":5` + answer))
+	_, taken, _, _ := steered.Receive(update)
+	_, last, done, lastErr := steered.Receive(j(`{"id":100` + answer))
+	if err != nil || lastErr != nil || early || !done || first != nil || taken["steered"] != "c1" || enc(last["usage"]) != `{"inputTokens":4}` {
+		t.Errorf("steered turn: %v %t %v, %v %t, %v %v", first, early, taken, last, done, err, lastErr)
+	}
+	// A refused steer was never reported as taken, and leaves the turn to the first prompt, also one that had ended.
+	refused := &acpSession{stage: 5, session: "s", profile: M{"harness": "antigravity"}}
+	refused.Steer("more", "c2")
+	_, ended, early, _ := refused.Receive(j(`{"id":5` + answer))
+	_, no, done, err := refused.Receive(j(`{"id":100,"error":{"code":-32600}}`))
+	if ended != nil || early || no["refusedSteer"] != "c2" || no["type"] != "turn.completed" || !done || err != nil {
+		t.Errorf("refused steer: %v %t, %v %t %v", ended, early, no, done, err)
+	}
+	if (&acpSession{stage: 5, profile: M{"harness": "acp"}}).Steer("more", "c3") != nil {
+		t.Error("a generic ACP agent took a steer")
+	}
 	// One used-up model group held the sandbox probe of the other, and with it every start (2026-12-23).
 	for used, want := range map[string]bool{contract.AntigravityClaudeGPTGroup: true, contract.AntigravityGeminiGroup: false} {
 		stops, probed := antigravityQuotaStops{used: nowMs() + 60_000}, false
@@ -208,6 +231,8 @@ func TestRunOutcome(t *testing.T) {
 // A finished turn keeps its result although processes linger; it read as unknown and the work was abandoned
 // (2026-11-27, 2026-12-14). Only a real worker shows this: the pipes and signals decide.
 // Claude's leader stays; Codex exits and a detached child holds its stdout.
+// A steered Claude run: the steer reaches the open stdin, its receipt follows the CLI's "started", and the answer
+// streaming when it arrived does not end the run (the CLI's record order, 2.1.357); usage is the sum of both results.
 func TestFinishedTurnWithLingeringProcesses(t *testing.T) {
 	node, err := exec.LookPath("node") // the worker has no PATH
 	if err != nil {
@@ -218,6 +243,14 @@ func TestFinishedTurnWithLingeringProcesses(t *testing.T) {
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 sleep 60 &
 sleep 60
+`,
+		"claude-steer": `read -r line
+read -r line
+id=${line##*'"uuid":"'}
+id=${id%%'"'*}
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"first","usage":{"input_tokens":2}}'
+printf '%s\n' '{"type":"command_lifecycle","command_uuid":"'"$id"'","state":"started"}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"steered","usage":{"input_tokens":3}}'
 `,
 		"codex": `read -r line
 printf '%s\n' '{"id":1,"result":{}}'
@@ -244,18 +277,28 @@ exit 0
 			if err := os.WriteFile(harness, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			command := typedCommand(M{"id": "start", "executionId": "run", "sessionId": "session", "kind": "start", "payload": M{"harness": name}})
+			harnessName, _, steered := strings.Cut(name, "-")
+			command := typedCommand(M{"id": "start", "executionId": "run", "sessionId": "session", "kind": "start", "payload": M{"harness": harnessName}})
 			if err := e.launch("run", "start", "session"); err != nil {
 				t.Fatal(err)
 			}
 			l, err := e.spawnWorker(command, workerSpec{Kind: "harness", Execution: "run", CommandId: "start", Session: "session",
-				DataDir: root, Dir: dir, Work: dir, Root: dir, Harness: name, NativeInput: map[string]string{"claude": "task\n"}[name],
+				DataDir: root, Dir: dir, Work: dir, Root: dir, Harness: harnessName, NativeInput: map[string]string{"claude": "task\n"}[harnessName],
 				CmdPath: harness, CmdArgs: []string{harness}, CmdDir: dir, Profile: M{"readOnly": true}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.live["run"] = l
 			t.Cleanup(func() { _ = workerStop(l.worker.sock, "") })
+			if steered {
+				steer := enc(M{"id": "steer", "executionId": "run", "sessionId": "session", "kind": "steer"})
+				if _, err := e.db.Exec("INSERT INTO commands(id,body) VALUES('steer',?)", steer); err != nil {
+					t.Fatal(err)
+				}
+				if !workerSteer(l.worker.sock, "steer", "more") {
+					t.Fatal("the running Claude turn took no steer")
+				}
+			}
 			for end := time.Now().Add(30 * time.Second); e.live["run"] != nil; time.Sleep(25 * time.Millisecond) {
 				if err := e.tick(); err != nil {
 					t.Fatal(err)
@@ -266,6 +309,16 @@ exit 0
 			}
 			if got := lastReceipt(e, "start"); got != "completed" {
 				t.Fatalf("receipt = %q, want completed", got)
+			}
+			if !steered {
+				return
+			}
+			var usage int
+			if err := e.db.QueryRow(`SELECT count(*) FROM outbox WHERE body LIKE '%"input_tokens":5%'`).Scan(&usage); err != nil || usage == 0 {
+				t.Errorf("no event sums the usage of both results: %d, %v", usage, err)
+			}
+			if got := lastReceipt(e, "steer"); got != "completed" {
+				t.Errorf("steer receipt = %q, want completed", got)
 			}
 		})
 	}

@@ -499,6 +499,18 @@ func init() {
 				}
 				bindToolHTTPSpan(q, executionID, e.ProjectID, rpc.Params.Name)
 			}
+			q.botHome, q.botReads = "", false
+			if rpc.Method == "tools/call" && executionID != "" {
+				home, err := generalBotHome(q, executionID, e.ProjectID)
+				if err != nil {
+					return err
+				}
+				if home != "" {
+					if err := q.bindGeneralBot(home, rpc.Params.Name, rpc.Params.Arguments); err != nil {
+						return err
+					}
+				}
+			}
 			if sid := e.SessionID; sid != "" {
 				if s, err := sessionMaybe(q, sid); err != nil {
 					return err
@@ -550,6 +562,9 @@ func init() {
 			return &toolReceipt{key: b.AgentToolKey, execution: executionID, payload: payload}
 		}
 		focusBound := func() []string {
+			if q.botReads {
+				return nil
+			}
 			if focused && focus != nil {
 				return focus
 			}
@@ -1103,6 +1118,12 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 			return "", err
 		}
 		given, isText := jsonText(a["projectId"])
+		if q.botReads && given != "" {
+			if !mayAccessProjectID(q.person, given) {
+				return "", fail(404, "Unknown project")
+			}
+			return given, nil
+		}
 		if s.Focus != nil {
 			return focusProjectOf(q, s.Focus, given, !isResourceRead(name))
 		}
@@ -1180,7 +1201,7 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		if s == nil && sessionArg != "" {
 			return nil, fail(404, "Session not found. Use a conversation ID for sessionId. For a readiness host job started from this session, pass executionId instead.")
 		}
-		if s != nil && s.ProjectID != "" && s.ProjectID == e.ProjectID && mayAccessProjectID(q.person, s.ProjectID) {
+		if s != nil && s.ProjectID != "" && (s.ProjectID == e.ProjectID || q.botReads) && mayAccessProjectID(q.person, s.ProjectID) {
 			recoveryProject = s.ProjectID
 		} else if s == nil || s.ReadinessOfSessionID != own {
 			if err := mine(sessionArg); err != nil {

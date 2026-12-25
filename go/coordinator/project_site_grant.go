@@ -382,7 +382,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 	var out contract.BrowserAccessReply
 	var check *contract.BrowserProductionAccess
 	var kind contract.AgentSiteAuthKind
-	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+	read := func(q *Request) error {
 		if r.ProjectId == "" && r.TargetId == nil && r.ExecutionId == nil && r.Generation == nil {
 			out.Managed = ptr(true)
 			if !managedSiteHolder(q, q.host.Holder) {
@@ -453,7 +453,8 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return fail(503, "Site browser grant exceeds the private transport size")
 		}
 		return nil
-	})
+	}
+	err := siteDatabase(q.ctx(), func() error { return q.app.store.Read(q.ctx(), q, read) })
 	if err == nil && check != nil {
 		reason := checkSite(q.ctx(), siteSignInClient, kind, check)
 		out.ReasonCode = &reason

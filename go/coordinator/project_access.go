@@ -297,6 +297,12 @@ func projectAgentArguments(q *Request, args rawObject, executionID string, prepa
 	if err != nil {
 		return nil, err
 	}
+	if given, _ := args.val("projectId").(string); q.botReads && given != "" {
+		if !mayAccessProjectID(q.person, given) {
+			return nil, fail(404, "Unknown project")
+		}
+		return args, nil
+	}
 	if session.Focus != nil {
 		given, _ := args.val("projectId").(string)
 		project, err := focusProjectOf(q, session.Focus, given, !preparedRead)
