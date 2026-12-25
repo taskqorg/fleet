@@ -3520,6 +3520,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if err != nil {
 		return none, err
 	}
+	// The run's model, effort and profile come from one record: a standing conversation still holds the profile revision
+	// before a change, and the host refuses a model that differs from the profile's.
+	if jsonIsObject(e.AgentConfig) {
+		liveSession.AgentConfig = e.AgentConfig
+	}
 	task := firstString(e.DeliveryID, liveSession.DeliveryID, liveSession.TaskID)
 	var d dispatchSpec
 	if e.Dispatch != nil {
@@ -3868,11 +3873,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if st := liveSession.Starter; st != "" {
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\nThis conversation's preset. " + st))
 	}
-	if bot, err := runBot(q, e.ID); err != nil {
-		return none, err
-	} else if bot.Bot != "" && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
-		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + botLimitLine))
-	}
 	if line, err := zoneInstruction(q, deref(e.DirectedBy)); err != nil {
 		return none, err
 	} else if line != "" {
@@ -4119,6 +4119,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		if err := withoutCheckout(p, host); err != nil {
 			return none, err
 		}
+	}
+	if bot, err := runBot(q, e.ID); err != nil {
+		return none, err
+	} else if bot.Bot != "" && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
+		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + botPromptLine(p, profile.ID))) // after the payload's forge is final
 	}
 	command := dispatchStartCommand{
 		ID:          commandID,

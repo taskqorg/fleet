@@ -416,7 +416,8 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 			}
 		}
 		// The only requirement of a task is what its accepted result is.
-		if rows := obligations(t); len(rows) == 1 && stated[rows[0].Id].missing == "" {
+		rows := obligations(t)
+		if len(rows) == 1 {
 			c.Settle[rows[0].Id] = []contract.TaskRequirementEvidence{{Ref: "accepted result " + firstString(basis.executionID, by)}}
 		}
 		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
@@ -427,6 +428,10 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 		}
 		for _, row := range basis.named {
 			c.Settle[row] = ev
+		}
+		// But not while the report says it is not built, whoever names it.
+		if len(rows) == 1 && stated[rows[0].Id].unbuilt() {
+			delete(c.Settle, rows[0].Id)
 		}
 	}
 	_, err = reconcileTaskRequirements(q, t, c)
