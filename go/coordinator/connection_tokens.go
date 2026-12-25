@@ -269,9 +269,9 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 	if len(granted) == 0 {
 		return mintedSpecs{mintGrant: mintGrant{Refused: uniq, Connections: []connSpec{}}, projectWorker: projectWorker}, nil
 	}
-	refusedTools, err := botToolsRefused(q, deref(run.ExecutionID))
-	if err != nil {
-		return mintedSpecs{}, err
+	var refusedTools []string
+	if deref(run.ExecutionID) != "" {
+		refusedTools = agentRefusedTools
 	}
 	if slices.ContainsFunc(granted, func(c apiConnection) bool { return c.Provider == serverCommandsProvider }) {
 		reviewer := presetSettingsOf(projectSettingsOf(q, deref(run.ProjectID))).Roles["reviewer"]

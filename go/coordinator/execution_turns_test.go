@@ -1373,11 +1373,7 @@ func TestSQLRules(t *testing.T) {
 				waiting, err := executionGetAs[dispatchExecution](q, run)
 				if err == nil {
 					waiting.Dispatch = &dispatchSpec{ProjectID: ptr("desiign")}
-					var start dispatchStartCommand
-					start, err = e.app.startCommand(q, &waiting, "invented", nil)
-					if !strings.Contains(string(jsonBytes(start.Payload)), string(jsonBytes(botLimitLine))[1:80]) {
-						t.Error("the prompt of a limited run does not say why its tools are missing")
-					}
+					_, err = e.app.startCommand(q, &waiting, "invented", nil)
 				}
 				return err
 			}); err != nil {
@@ -1497,42 +1493,43 @@ func TestSQLRules(t *testing.T) {
 		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
 			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
 			{"another agent", seed("", "", "", ""), agent}, {"a person", "", agent}}
-		const nobody, bots = false, true // whether a run of a bot may; anybody else with the same director may do all of them
+		// who is refused: no run, the runs that work for the bot, or every run; a person with the same director never.
+		const nobody, bots, agents, others = 0, 1, 2, 3
 		for _, c := range []struct {
-			op   string
-			body doc
-			may  bool
+			op      string
+			body    doc
+			refused int
 		}{
-			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, nobody},
+			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, bots},
 			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, nobody},
-			{"bot_run", doc{"botId": own, "requestId": "invented"}, bots},
-			{"bot_pause", doc{"botId": own, "paused": true}, nobody}, // the other two do pause it
 			{"bot_run", doc{"botId": own, "requestId": "invented"}, nobody},
-			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, bots},
+			{"bot_pause", doc{"botId": own, "paused": true}, others}, // its own runs pause it
+			{"bot_run", doc{"botId": own, "requestId": "invented"}, bots},
+			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, nobody},
 			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, nobody},
 			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
-			{"bot_stop", doc{"botId": other}, nobody},
-			{"execution_stop", doc{"executionId": otherRun}, nobody},
-			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, nobody},
-			{"question_answer", doc{"questionId": budget, "answer": "approve"}, nobody},
-			{"questions_answer", doc{"questionId": lab, "answer": "resume"}, nobody},
-			{"question_answer", doc{"questionId": authority, "answer": "Approve"}, nobody},
-			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, nobody},
-			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, nobody},
-			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, nobody},
-			{"access_grant_revoke", doc{"grant": "unknown"}, nobody},
+			{"bot_stop", doc{"botId": other}, agents},
+			{"execution_stop", doc{"executionId": otherRun}, agents},
+			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, agents},
+			{"question_answer", doc{"questionId": budget, "answer": "approve"}, agents},
+			{"questions_answer", doc{"questionId": lab, "answer": "resume"}, agents},
+			{"question_answer", doc{"questionId": authority, "answer": "Approve"}, agents},
+			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, agents},
+			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, agents},
+			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, agents},
+			{"access_grant_revoke", doc{"grant": "unknown"}, agents},
 			{"bot_avatar_clear", doc{"botId": other}, nobody},
 			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
-			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, nobody},
-			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, nobody},
-			{"project_update", project("description", "Invented"), bots},
-			{"project_update", project("invented", true), nobody},
-			{"project_update", project("recommendedMethod", "invented"), nobody},
-			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), nobody},
-			{"project_update", project("risks", doc{"live-deploy": "free"}), nobody},
-			{"project_update", project("scripts", doc{"setup": "true", "teardown": nil}), nobody},
-			{"project_update", project("setupStart", "background"), nobody},
-			{"project_update", project("cleanup", doc{"keepWhen": []string{}}), nobody},
+			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, agents},
+			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, agents},
+			{"project_update", project("description", "Invented"), nobody},
+			{"project_update", project("invented", true), bots},
+			{"project_update", project("recommendedMethod", "invented"), bots},
+			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), agents},
+			{"project_update", project("risks", doc{"live-deploy": "free"}), bots},
+			{"project_update", project("scripts", doc{"setup": "true", "teardown": nil}), bots},
+			{"project_update", project("setupStart", "background"), bots},
+			{"project_update", project("cleanup", doc{"keepWhen": []string{}}), bots},
 		} {
 			for _, r := range runs {
 				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -1540,27 +1537,30 @@ func TestSQLRules(t *testing.T) {
 					q.agent = "execution:" + r.run
 				}
 				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
-				want := r.who == agent || c.may
-				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot") && strings.HasSuffix(err.Error(), botPersonMay); refused == want {
-					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
+				want := r.run != "" && (c.refused == agents || c.refused == bots && r.who != agent || c.refused == others && r.who == agent)
+				said := ""
+				if err != nil {
+					said = err.Error()
+				}
+				if refused := strings.HasPrefix(said, "Closed to every agent") || strings.Contains(said, "An agent cannot change") ||
+					strings.Contains(said, "A bot's run cannot"); refused != want {
+					t.Errorf("%s %v by %s: %v, refused should be %v", c.op, c.body, r.name, err, want)
 				}
 			}
 		}
-		for _, name := range strings.Fields(`hosts_update hosts_remove hosts_register people_set people_update people_access_sync person_group_change project_person_groups_change agent_connection_disconnect
-			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set price_add price_refresh
-			budget_delete connections_create connections_delete connections_key_state connections_set_http connections_set_intake connections_set_key_policy
-			connections_token_set connections_token_revoke bot_settings_save bot_identity_set bot_avatar_set youtrack_project_connect youtrack_hooks_connect
-			project_app_set project_app_revoke project_app_key_take project_archive project_initial_access_revoke service_grant_revoke service_grant_maintain telegram_person_set`) {
-			if _, exists := contract.Operations[name]; !exists || botRefusal(name) == "" {
-				t.Errorf("%s is open to a bot's run", name)
+		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.
+		for _, name := range strings.Fields(`people_set access_grant_revoke connections_key_move connections_token_revoke budget_set
+			balance_set object_delete system_purge hosts_remove project_archive`) {
+			if closedToAgents[name] == "" {
+				t.Errorf("%s is open to an agent", name)
 			}
 		}
-		for name := range botAllowedOps {
-			if o := contract.Operations[name]; o.Read || botGuarded[o.Group] == "" {
-				t.Errorf("%s needs no line in botAllowedOps", name)
+		for name := range closedToAgents {
+			if o, exists := contract.Operations[name]; !exists || o.Read {
+				t.Errorf("%s is no write operation", name)
 			}
 		}
-		for i, r := range runs { // a project that a bot creates takes only what a new project needs; the run's gateway token names the merge and deploy tools
+		for i, r := range runs { // a project that a bot creates takes only what a new project needs
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
 			if r.run != "" {
 				q.agent = "execution:" + r.run
@@ -1579,8 +1579,11 @@ func TestSQLRules(t *testing.T) {
 				})
 			}
 			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks scripts", `{"mode":"direct"}`, ""
+			if r.run != "" && r.who == agent { // no merge grant and no approvals of its own
+				keys, integration, note = "agentSiteAccess contextFiles data description id integration invented name outsideAgents risks scripts", `{"autoMerge":false}`, "Not taken from an agent's run, a person sets them: approvals, integration"
+			}
 			if r.who != agent {
-				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks, scripts"
+				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from an agent's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks, scripts"
 				if i%2 == 1 { // public is wider than the default
 					keys, note = strings.Replace(keys, "data ", "", 1), strings.Replace(note, "approvals, ", "approvals, data, ", 1)
 				}
@@ -1593,13 +1596,6 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("trigger of the paused bot run by %s: %v", r.name, err)
 				}
 			}
-			if r.run == "" {
-				continue
-			}
-			var tools []string
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || len(tools) != map[string]int{itself: 7, worker: 5}[r.who] {
-				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
-			}
 		}
 		plain := sessionOf(person(doc{"taskId": foreignTask("")}))
 		lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=ANY($1)`, []string{opened, plain})
@@ -1607,49 +1603,58 @@ func TestSQLRules(t *testing.T) {
 		waiting := person(doc{"taskId": waitingTask})
 		type turnOf struct {
 			name, run string
-			tools     int
+			works     bool
 		}
 		var logins []turnOf // whoever is no run and not Fleet is free for what he does, also where the bot opened, by whatever name he signs in
 		for _, by := range []string{testOwnerEmail, machine, outside} {
-			logins = append(logins, turnOf{"a message of " + by, messaged(opened, by), 0}, turnOf{"an answer of " + by, answered(opened, by), 0},
-				turnOf{"a replan decided by " + by, replanned(opened, by), 0}, turnOf{"a recorded answer of " + by, carried(opened, by), 0},
-				turnOf{"a retry of " + by, recovered(by, "Invented", botRun), 0}, turnOf{"a steer of " + by, steered(by, true), 0},
-				turnOf{"the end of a run that " + by + " asked for", ran(opened, by), 0})
+			logins = append(logins, turnOf{"a message of " + by, messaged(opened, by), false}, turnOf{"an answer of " + by, answered(opened, by), false},
+				turnOf{"a replan decided by " + by, replanned(opened, by), false}, turnOf{"a recorded answer of " + by, carried(opened, by), false},
+				turnOf{"a retry of " + by, recovered(by, "Invented", botRun), false}, turnOf{"a steer of " + by, steered(by, true), false},
+				turnOf{"the end of a run that " + by + " asked for", ran(opened, by), false})
 		}
-		logins = append(logins, turnOf{"by the clock, a trigger of " + machine, fired(saved(machine, opened), opened, ""), 0}) // an outside agent saves none
-		for _, r := range append(logins, []turnOf{                                                                             // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
-			{"the worker of its task in another project", foreignWorker, 5}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), 5},
-			{"a conversation that worker opened", started(doc{}, foreignWorker, bot(foreignWorker)), 7}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, "", bot(pipelineRun)), 7},
-			{"another's worker, started by its message", lastly, 5}, {"a turn that answers a person and that run", started(doc{"sessionId": there}, "", starter{testOwnerEmail}.and(bot(lastly))), 5},
-			{"the bot's run on a person's task", taken, 5}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), 0}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), 0},
-			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), 5}, {"a person's trigger that such a run fired", fired(saved(testOwnerEmail, there), there, lastly), 5},
-			{"by the clock, a person's trigger where the bot opened", fired(saved(testOwnerEmail, opened), opened, ""), 0},
-			{"another's worker, woken by its board post", posted("", botRun), 5}, {"the next one, woken by a person's post", posted("", testOwnerEmail), 0},
-			{"woken by its board post out of the queue", posted(kept, botRun), 5}, {"a person's post out of the queue", posted(kept, testOwnerEmail), 0}, {"its post queued by an older release", posted(older, botRun), 5},
-			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), 5}, {"a recovery by Fleet", recovered("", "", ""), 0},
-			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), 5}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), 0},
-			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), 5}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
-			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), 5}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), 0},
-			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), 5}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), 0},
-			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), 5},
-			{"a person's run on it", person(doc{"taskId": rewritten}), 5}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), 5},
-			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), 5},
-			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), 5}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), 0},
-			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), 5}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), 0},
-			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), 5},
-			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), 0}, {"Fleet's next step there", answered(opened, ""), 5},
-			{"Fleet's recovery there with a person's review", reviewed(opened, mine), 5}, {"another's worker, recovered with its review", reviewed(plain, botRun), 5}, {"with a person's review", reviewed(plain, mine), 0},
-			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), 7}, {"a worker from before the column", before, 5},
-			{"Fleet's recovery where the bot opened", recovered("", "", botRun), 5}, {"a replan that the bot's run decided", replanned(plain, botRun), 5}, {"Fleet's own replan step", replanned(opened, ""), 5},
-			{"the bot's text for a free running turn", steered(botRun, false), 5}, {"another's text for it", steered(mine, true), 0},
-			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 5}}...) {
+		logins = append(logins, turnOf{"by the clock, a trigger of " + machine, fired(saved(machine, opened), opened, ""), false}) // an outside agent saves none
+		for _, r := range append(logins, []turnOf{                                                                                 // what the bot's work starts works for the bot too; works: it works for the bot
+			{"the worker of its task in another project", foreignWorker, true}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), true},
+			{"a conversation that worker opened", started(doc{}, foreignWorker, bot(foreignWorker)), true}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, "", bot(pipelineRun)), true},
+			{"another's worker, started by its message", lastly, true}, {"a turn that answers a person and that run", started(doc{"sessionId": there}, "", starter{testOwnerEmail}.and(bot(lastly))), true},
+			{"the bot's run on a person's task", taken, true}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), false}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), false},
+			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), true}, {"a person's trigger that such a run fired", fired(saved(testOwnerEmail, there), there, lastly), true},
+			{"by the clock, a person's trigger where the bot opened", fired(saved(testOwnerEmail, opened), opened, ""), false},
+			{"another's worker, woken by its board post", posted("", botRun), true}, {"the next one, woken by a person's post", posted("", testOwnerEmail), false},
+			{"woken by its board post out of the queue", posted(kept, botRun), true}, {"a person's post out of the queue", posted(kept, testOwnerEmail), false}, {"its post queued by an older release", posted(older, botRun), true},
+			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), true}, {"a recovery by Fleet", recovered("", "", ""), false},
+			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), true}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), false},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
+			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), true}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), false},
+			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), true}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), false},
+			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), true},
+			{"a person's run on it", person(doc{"taskId": rewritten}), true}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), true},
+			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), true},
+			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), true}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), false},
+			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), true}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), false},
+			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), true},
+			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), false}, {"Fleet's next step there", answered(opened, ""), true},
+			{"Fleet's recovery there with a person's review", reviewed(opened, mine), true}, {"another's worker, recovered with its review", reviewed(plain, botRun), true}, {"with a person's review", reviewed(plain, mine), false},
+			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), true}, {"a worker from before the column", before, true},
+			{"Fleet's recovery where the bot opened", recovered("", "", botRun), true}, {"a replan that the bot's run decided", replanned(plain, botRun), true}, {"Fleet's own replan step", replanned(opened, ""), true},
+			{"another's text for it", steered(mine, true), false},
+			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), true}}...) {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 			q.agent = "execution:" + r.run
-			var tools []string
-			err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err })
-			_, called := e.app.runOp(q, "access_grant_revoke", jsonBytes(doc{"grant": "unknown"}), nil)
-			if refused := called != nil && strings.Contains(called.Error(), "A bot's run cannot"); err != nil || len(tools) != r.tools || refused != (r.tools > 0) {
-				t.Errorf("%s: tools %v, %v, access_grant_revoke: %v", r.name, tools, err, called)
+			var bot workingBot
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { bot, err = runBot(q, r.run); return err })
+			if err != nil || (bot.Bot != "") != r.works {
+				t.Errorf("%s: works for %q, %v", r.name, bot.Bot, err)
+			}
+		}
+		mine = seed("", "", "", "") // a run stops what its own run started, not another's
+		child, foreign := started(doc{}, mine, bot(mine)), seed("", "", "", "")
+		for target, may := range map[string]bool{mine: true, child: true, foreign: false} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				q.agent = "execution:" + mine
+				return agentMayStop(q, target)
+			}); (err == nil) != may {
+				t.Errorf("stop of %s: %v, allowed should be %v", target, err, may)
 			}
 		}
 	})

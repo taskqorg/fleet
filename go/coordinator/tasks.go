@@ -691,6 +691,9 @@ func cancelTaskWork(q *Request, id string, expectedPausedRuns *int64, projectID 
 	}
 	for _, e := range linked {
 		eid := e.ID
+		if err := agentMayStop(q, eid); err != nil {
+			return err
+		}
 		if expectedPausedRuns != nil {
 			stoppedIDs = append(stoppedIDs, eid)
 		}

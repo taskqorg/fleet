@@ -235,7 +235,7 @@ var opLocks = map[string]func(b json.RawMessage) string{
 // opGates: a check of an operation that runs after its auth and before its body is decoded (prepared reads off: 503).
 var opGates = map[string]func(q *Request) error{}
 
-// authorizeOp: the access refresh, the declared auth rule, what a bot's run may not call, then the operation's gate.
+// authorizeOp: the access refresh, the declared auth rule, what is closed to every agent, then the operation's gate.
 func authorizeOp(q *Request, name string) error {
 	if err := refreshRequestAccess(q); err != nil {
 		return err
@@ -249,7 +249,7 @@ func authorizeOp(q *Request, name string) error {
 	if err := reviewReplanOp(q, name); err != nil {
 		return err
 	}
-	if err := botMayCall(q, name); err != nil {
+	if err := agentMayCall(q, name); err != nil {
 		return err
 	}
 	if g := opGates[name]; g != nil {

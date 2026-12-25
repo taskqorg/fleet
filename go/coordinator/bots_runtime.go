@@ -928,6 +928,14 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
+	// Pausing stops another bot's work; resuming its own would lift the pause that holds against it.
+	check := botRunMayStart
+	if r.Paused {
+		check = func(q *Request, bot contract.BotRecord) error { return agentMayStopBot(q, bot.Id) }
+	}
+	if err := check(q, b.BotRecord); err != nil {
+		return out, err
+	}
 	prev := b.Paused
 	if prev != r.Paused {
 		var resumeSession agentSession
@@ -1009,7 +1017,7 @@ func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, e
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
-	if err := botRunOwnOnly(q, b.Id); err != nil {
+	if err := agentMayStopBot(q, b.Id); err != nil {
 		return out, err
 	}
 	execID, err := q.db().BotRunActive(q.ctx(), &b.Id)
@@ -1232,9 +1240,6 @@ func botTaskLinkOp(q *Request, r *contract.BotTaskLinkRequest) (contract.BotTask
 		if err := botAuthorityCheck(q, &b); err != nil {
 			return out, err
 		}
-	}
-	if err := botRunOwnOnly(q, b.Id); err != nil {
-		return out, err
 	}
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {

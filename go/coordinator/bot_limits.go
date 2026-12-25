@@ -1,6 +1,5 @@
-// What a bot's run may not do, whatever its director may (owner decision 2026-12-23,
-// docs/contracts/persistent-bots.md). A new operation of this kind gets a line in botRefusedOps. A merge request of its
-// own work is not one: the project's integration.autoMerge grants it, to a bot's run as to any other (botPromptLine).
+// Whom a run works for, who started it, and the few limits that are a bot's own (docs/contracts/persistent-bots.md).
+// What is closed to every agent: closed_ops.go.
 package main
 
 import (
@@ -17,97 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	// botPersonMay: what the run tells a person who asked for the act.
-	botPersonMay      = ". If a person asked for it: this run is limited because a bot started it or wrote its task's text. The person can do it himself, or start a new conversation or task of his own"
-	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report" + botPersonMay
-	botNoControl      = "A bot's run cannot change a bot: its settings, instructions, duty, pause or picture, its own included" + botHandUp
-	botNoAccess       = "A bot's run cannot change people, access, accounts, connections, budgets, hosts or a project's apps, or archive a project" + botHandUp
-	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository" + botPersonMay
-	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
-	botNoDelete       = "A bot's run cannot delete" + botHandUp
-	botNoProjectGrant = "A bot's run cannot change this project setting: %s. The settings for merge, acceptance, approvals, access, routing and the setup and teardown of a workspace are a person's: propose the value to him" + botHandUp
-)
-
-// botGuarded: the groups of operations (contracts/ops-<group>.schema.json) that hold access. A bot's run may write in
-// them only by an operation of botAllowedOps, so a new one is refused until it gets a line there.
-var botGuarded = map[string]string{"accounts": botNoAccess, "people": botNoAccess, "projects": botNoAccess, "telegram": botNoAccess, "hosts": botNoAccess, "bots": botNoControl}
-
-// botAllowedOps: the writes a bot's run may do in the guarded groups, each with its reason.
-var botAllowedOps = map[string]string{
-	"access_grant_ask":        "asks a person",
-	"budget_ask":              "asks a person",
-	"connections_key_request": "asks a person",
-	"project_app_ask":         "asks a person",
-	"service_grant_ask":       "asks a person",
-
-	"access_check":                "reads a provider's answer; without the check tool on the connection it is refused",
-	"account_discover":            "reads a host's model catalogue",
-	"subscription_limits_refresh": "reads the limits",
-
-	"focus_set":                "sets the focus of a conversation inside the director's projects",
-	"project_create":           "takes only the settings a new project needs (botProjectStart)",
-	"project_update":           "changes only botProjectSettings",
-	"project_prepare_checkout": "prepares a checkout with the host's own login",
-
-	"bot_memory_save":       "its own memory (botRunOwnOnly)",
-	"bot_run":               "itself, while not paused (botRunMayStart)",
-	"bot_stop":              "itself (botRunOwnOnly)",
-	"bot_task_link":         "its own tasks (botRunOwnOnly)",
-	"youtrack_comment_sync": "queues Fleet's fixed comment on a task's issue",
-}
-
-// botRefusedOps: refused operations of the other groups.
-var botRefusedOps = map[string]string{
-	"definition_save": botNoDefinitions, "definition_create": botNoDefinitions, "definition_publish": botNoDefinitions,
-	"definition_take_repository": botNoDefinitions, "definition_add_skill": botNoDefinitions,
-	"lab_promote": botNoDefinitions, "lab_personal_promote": botNoDefinitions,
-
-	"publishing_close_pr": botNoClose,
-
-	"object_delete": botNoDelete, "system_purge": botNoDelete, "artifact_purge": botNoDelete,
-	"definition_delete": botNoDelete,
-}
-
-// botRefusal: why a bot's run may not call the operation, "" when it may.
-func botRefusal(name string) string {
-	o := contract.Operations[name]
-	group := o.Group
-	if strings.HasPrefix(name, "hosts_") { // in ops-executions
-		group = "hosts"
-	}
-	if reason := botGuarded[group]; reason != "" && !o.Read && botAllowedOps[name] == "" {
-		return reason
-	}
-	return botRefusedOps[name]
-}
-
-// botRefusedTools: the connection tools that merge, deploy, run a pipeline again or change a server. The gateway refuses them on the
-// run's token, on every connection. botWorkerTools: those the worker of a bot's task keeps, because Fleet's own CI
-// rerun (publishing_rerun_failed) does not reach a GitLab project.
-var (
-	botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry", "server_restart", "server_release"}
-	botWorkerTools  = []string{"pipeline_retry", "job_retry"}
-)
-
-// botLimitLine: the line in the prompt of a run that works for a bot. The tools of botRefusedTools are missing from its
-// tool list, so no refusal explains them. botPromptLine ends it with the project's answer on merging.
-const (
-	botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to deploy, run a pipeline or restart a server's service, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
-	botMergeOwn  = " Merging is different: integration.autoMerge is on in this project, so this run merges its own work. After green checks and a passing independent review, request the merge yourself with publishing_request_merge (request_merge in the project-publishing tools) and do not ask anybody. The merge tools of a connection stay refused."
-	botMergeNone = " It does not merge either: that takes the project setting integration.autoMerge and a run that publishes the work."
-)
-
-// botPromptLine: botLimitLine, ended by what the run's own start payload says about merging. The executor makes the
-// publishing tools from that payload and the profile list (projectRequirements).
-func botPromptLine(p *contract.StartPayload, profile string) string {
-	var s publishingProjectSettings
-	err := lenientDecode(jsonBytes(p.Project), &s)
-	if e := s.Execution; err == nil && !isTrue(p.ReadOnly) && e != nil && e.Forge && (len(e.Profiles) == 0 || slices.Contains(e.Profiles, profile)) && s.autoMerge() {
-		return botLimitLine + botMergeOwn
-	}
-	return botLimitLine + botMergeNone
-}
+// noProjectGrant: agentMaySaveProject's refusal.
+const noProjectGrant = "An agent cannot change this project setting: %s. It is a person's: propose the value to him" + handUp
 
 // generalBotProfiles: the general bots (config/agents/bot-*.json). Their runs read every project that the director may
 // read and write only in their own (docs/contracts/persistent-bots.md#general-bots).
@@ -307,23 +217,10 @@ func triggerSaver(q *Request, id string) (starter, error) {
 	return actedBy(by, fleetSchedule), nil
 }
 
-// limitsSteer: the text works for a bot, and the running turn for nobody. Joined to that turn it would get around the
-// limits, so it waits for a turn of its own.
-func limitsSteer(q *Request, session, running string, from starter) (bool, error) {
-	run, err := runBot(q, running)
-	if err != nil || run.Bot != "" {
-		return false, err
-	}
-	bot, err := unscoped(q, func() (string, error) {
-		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{SessionID: &session, Starters: from})
-	})
-	return bot != "", err
-}
-
 func (s starter) and(other starter) starter { return slices.Concat(s, other) }
 
 // runBot: the bot a run works for ("" for none), as behalfBot answered. Worker: a run on a task outside the bot's
-// conversations; it may do no more than the bot, except botWorkerTools.
+// conversations.
 func runBot(q *Request, id string) (workingBot, error) {
 	if q.tx == nil { // the gate of a long operation
 		var bot workingBot
@@ -349,52 +246,14 @@ func callingBot(q *Request) (workingBot, error) {
 	return bot, err
 }
 
-// botWithheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question
-// of this kind gets its field here. A request for site access or a key is answered by a person outside a run only
-// (personalDecision, mayAnswerKeyRequest).
-var botWithheldAnswers = []string{"approval", "budgetAsk", "budget", "deliveryAuthority"}
-
-// botMayAnswer: such an answer never comes from a run that works for a bot, the worker of its task included.
-func botMayAnswer(q *Request, data rawObject) error {
-	if !slices.ContainsFunc(botWithheldAnswers, func(k string) bool { return jsonGiven(data[k]) }) {
+// agentMaySaveProject compares the settings with their defaults filled in, as Fleet applies them. No agent changes the
+// merge and acceptance grant or the approvals: that widens its own rights. A bot's run keeps to botProjectSettings.
+func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
+	if q.agent == "" {
 		return nil
 	}
-	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
-		return err
-	}
-	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person"+botPersonMay)
-}
-
-func botMayCall(q *Request, name string) error {
-	reason := botRefusal(name)
-	if reason == "" {
-		return nil
-	}
-	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
-		return err
-	}
-	return fail(403, reason)
-}
-
-// botToolsRefused: botRefusedTools for a token of a bot's run; none for a person's token or Fleet's own.
-func botToolsRefused(q *Request, executionID string) ([]string, error) {
-	bot, err := runBot(q, executionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil || bot.Bot == "" {
-		return nil, err
-	}
-	if bot.Worker {
-		return slices.DeleteFunc(slices.Clone(botRefusedTools), func(t string) bool { return slices.Contains(botWorkerTools, t) }), nil
-	}
-	return botRefusedTools, nil
-}
-
-// botMaySaveProject compares the settings with their defaults filled in, as Fleet applies them.
-func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 	caller, err := callingBot(q)
-	if err != nil || caller.Bot == "" {
+	if err != nil {
 		return err
 	}
 	was, wasUnknown, err := projectSettings(before)
@@ -405,9 +264,17 @@ func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if caller.Bot == "" {
+		for _, k := range []string{"integration", "approvals"} {
+			if !sameJSON(was[k], now[k]) {
+				return fail(403, fmt.Sprintf(noProjectGrant, k))
+			}
+		}
+		return nil
+	}
 	for _, k := range unknown { // inside a setting too, such as integration.<new>
 		if !slices.Contains(wasUnknown, k) {
-			return fail(403, fmt.Sprintf(botNoProjectGrant, k))
+			return fail(403, fmt.Sprintf(noProjectGrant, k))
 		}
 	}
 	// A setting without a default stands as it was written.
@@ -418,72 +285,49 @@ func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 			was[k], now[k] = rawWas[k], rawNow[k]
 		}
 		if !slices.Contains(botProjectSettings, k) && !sameJSON(was[k], now[k]) {
-			return fail(403, fmt.Sprintf(botNoProjectGrant, k))
+			return fail(403, fmt.Sprintf(noProjectGrant, k))
 		}
 	}
 	return nil
 }
 
-// botProjectStart: a project that a bot's run creates takes only botProjectSettings and what a new project needs to work.
-// Every other setting is dropped to its default and named in left, except auto-merge: its default is on, so it is
-// written off. A person sets the rest.
-func botProjectStart(q *Request, bundle rawObject) (left []string, err error) {
+// agentProjectStart: a project that an agent creates takes no merge grant and no approvals of its own; one that a bot's
+// run creates takes only botProjectSettings and what a new project needs to work. A dropped setting stays at its default
+// and is named in left, except auto-merge: its default is on, so it is written off. A person sets the rest.
+func agentProjectStart(q *Request, bundle rawObject) (left []string, err error) {
+	if !byAgent(q) {
+		return nil, nil
+	}
 	caller, err := callingBot(q)
-	if err != nil || caller.Bot == "" {
+	if err != nil {
 		return nil, err
 	}
 	settings := recOf(bundle["settings"])
 	for _, k := range slices.Sorted(maps.Keys(settings)) {
 		stricter := k == "data" && rawText(settings[k]) == "personal" // than the default, internal
-		if !stricter && !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement"}, k) {
+		kept := caller.Bot == "" && k != "integration" && k != "approvals"
+		if !kept && !stricter && !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement"}, k) {
 			delete(settings, k)
 			left = append(left, k)
 		}
 	}
 	if _, unknown, err := projectSettings(settings); err != nil {
 		return nil, err
-	} else if len(unknown) > 0 { // inside a setting
-		return nil, fail(403, fmt.Sprintf(botNoProjectGrant, unknown[0]))
+	} else if caller.Bot != "" && len(unknown) > 0 { // inside a setting
+		return nil, fail(403, fmt.Sprintf(noProjectGrant, unknown[0]))
 	}
 	settings["integration"] = jsonBytes(rawObject{"autoMerge": jsonBytes(false)})
 	bundle["settings"] = jsonBytes(settings)
 	return left, nil
 }
 
-// botRunOwnOnly: a bot's run starts and stops only its own bot, saves only that bot's memory and links only its tasks.
-func botRunOwnOnly(q *Request, botID string) error {
-	if caller, err := callingBot(q); err != nil || caller.Bot == "" || caller.Bot == botID {
-		return err
-	}
-	return fail(403, "A bot's run cannot start or stop another bot, save its memory or link its tasks"+botHandUp)
-}
-
-// botRunMayStart: botRunOwnOnly for a start, and a paused bot does not start itself.
+// botRunMayStart: the pause of a bot's own schedule holds against its own runs.
 func botRunMayStart(q *Request, bot contract.BotRecord) error {
-	if err := botRunOwnOnly(q, bot.Id); err != nil || !bot.Paused {
-		return err
-	}
-	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
-		return err
-	}
-	return fail(403, "A bot's run cannot start its bot while the bot is paused"+botHandUp)
-}
-
-// botRunMayStop: botRunOwnOnly for a stop by execution. A conversation decides whose run it is: a task worker carries
-// its bot's id too, and stopping one is ordinary work.
-func botRunMayStop(q *Request, executionID string) error {
-	if q.agent == "" {
+	if !bot.Paused {
 		return nil
 	}
-	e, err := q.db().ExecutionByID(q.ctx(), executionID)
-	if err == nil && e.SessionID != nil {
-		var bot string
-		if bot, err = q.db().SessionBotID(q.ctx(), *e.SessionID); err == nil && bot != "" {
-			return botRunOwnOnly(q, bot)
-		}
+	if caller, err := callingBot(q); err != nil || caller.Bot != bot.Id {
+		return err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // the stop itself answers for an unknown run
-	}
-	return err
+	return fail(403, "A bot's run cannot start or resume its own bot while the bot is paused"+handUp)
 }
