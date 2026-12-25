@@ -494,7 +494,7 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 	}
 	reason, refusal, hasRefusal := strings.Cut(" "+e.Reason, " Automatic retry refused: ")
 	if detail := strings.TrimSpace(reason); detail != "" &&
-		(e.Kind == handoffStall || e.Kind == deliveryProofStall && deref(t.WaitReason) == awaitingResult) {
+		(e.Kind == handoffStall || e.Kind == deliveryProofStall && (deref(t.WaitReason) == awaitingResult || deref(t.WaitReason) == awaitingRecovery)) {
 		text = stallTaskName(t) + " " + cause + "\n\n" + detail
 	} else {
 		text += " " + cause
