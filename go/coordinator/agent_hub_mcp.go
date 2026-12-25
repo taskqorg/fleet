@@ -1117,7 +1117,7 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
 	}
 	// projectIds has its own answer below.
-	if err := refuseUnknownFields(name, rawArgs, true, "projectId", "projectIds"); err != nil {
+	if err := refuseUnknownFields(name, rawArgs, "projectId", "projectIds"); err != nil {
 		return hubToolOutcome{}, err
 	}
 	pid := strings.TrimSpace(args.text("projectId"))
@@ -1170,7 +1170,7 @@ func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hu
 	if _, ok := args["executionId"]; ok && name == "telemetry_trace" {
 		return hubToolOutcome{}, fail(400, "Use traceId; telemetry_query with executionId returns it")
 	}
-	if err := refuseUnknownFields(name, rawArgs, true, "projectId"); err != nil {
+	if err := refuseUnknownFields(name, rawArgs, "projectId"); err != nil {
 		return hubToolOutcome{}, err
 	}
 	var projects []agentHubProject

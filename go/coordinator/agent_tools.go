@@ -572,7 +572,7 @@ func init() {
 			if name == "design_offer" {
 				also = []string{"executionId"}
 			}
-			if err := refuseUnknownFields(name, raw, true, also...); err != nil {
+			if err := refuseUnknownFields(name, raw, also...); err != nil {
 				return nil, nil, err
 			}
 			var args map[string]json.RawMessage
@@ -593,7 +593,7 @@ func init() {
 			if !agentMay(q.person, name) {
 				return nil, fail(400, "Unknown agent tool")
 			}
-			if err := refuseUnknownFields(name, raw, true); err != nil {
+			if err := refuseUnknownFields(name, raw); err != nil {
 				return nil, err
 			}
 			var a map[string]json.RawMessage

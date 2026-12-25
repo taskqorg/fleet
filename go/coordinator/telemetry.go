@@ -613,10 +613,10 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 	return out, nil
 }
 
-// droppedSpansIn is the spans lost in the window that the counters show, a lower bound: the growth of the loss counters that each host's heartbeat and the
-// coordinator's db.meter row carry, and what the coordinator (lost: its count now) lost since its last row. A counter that
-// fell began again with its process. A count of one executor process (processCounters) starts at zero, so it is told
-// apart by the process's start. The week before the window gives the value a silent host's growth starts from.
+// droppedSpansIn is the losses first reported in the window: the growth of the loss counters that each host's heartbeat and
+// the coordinator's db.meter row carry, and what the coordinator (lost: its count now) lost since its last row. A counter
+// that fell began again with its process. A value counts only from an earlier one: the sample before it, up to a week
+// before the window, or zero for an executor process that started in the window. Without either nothing is counted.
 func droppedSpansIn(ctx context.Context, seconds string, lost int64) (int64, error) {
 	var rows []struct {
 		Counter       string
@@ -626,7 +626,7 @@ func droppedSpansIn(ctx context.Context, seconds string, lost int64) (int64, err
 	toInt64(argMax(v, at)) AS Last FROM (
 	SELECT host_id, c, start AS at, toInt64OrZero(attrs[c]) AS v,
 	if(c IN ('fleet.span_outbox_dropped', 'fleet.span_staging_dropped'), attrs['fleet.process_started'], '') AS process,
-	lagInFrame(v, 1, if(process = '', v, 0)) OVER (PARTITION BY host_id, c, process ORDER BY start ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS before
+	lagInFrame(v, 1, if(toInt64OrZero(process) >= toUnixTimestamp64Milli(now64(3)) - {w:UInt32} * toInt64(1000), 0, v)) OVER (PARTITION BY host_id, c, process ORDER BY start ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS before
 	FROM span ARRAY JOIN ['`+meterDroppedAttr+`', 'fleet.span_outbox_dropped', 'fleet.span_staging_dropped', 'fleet.span_staging_cap_dropped'] AS c
 	WHERE name IN ('host.heartbeat', '`+statementMeterSpan+`') AND kind = 'check' AND mapContains(attrs, c)
 	AND start >= now64() - toIntervalSecond({w:UInt32}) - toIntervalDay(7)

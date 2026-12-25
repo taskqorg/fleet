@@ -100,9 +100,10 @@ var requestTypes = map[string]reflect.Type{}
 
 // refuseUnknownFields refuses a field a caller sent that the operation's schema forbids (additionalProperties false), and
 // names the allowed ones. Every entry that takes a caller's arguments calls it on them as they came, before Fleet binds
-// its own (the focus project, the caller's session): those are not the caller's. An open schema takes any field. deep checks
-// nested objects too: a misspelled filter must not widen an answer. also: fields the entry adds to every tool.
-func refuseUnknownFields(name string, body json.RawMessage, deep bool, also ...string) error {
+// its own (the focus project, the caller's session): those are not the caller's. An open schema takes any field. Nested
+// objects are checked as their schemas say: a misspelled filter must not widen an answer. also: fields the entry adds to
+// every tool.
+func refuseUnknownFields(name string, body json.RawMessage, also ...string) error {
 	c, ok := contract.Operations[name]
 	if !ok {
 		return nil
@@ -113,10 +114,10 @@ func refuseUnknownFields(name string, body json.RawMessage, deep bool, also ...s
 			also = append(also, tag)
 		}
 	}
-	return unknownField(name, c.InputSchema, body, "", also, deep)
+	return unknownField(name, c.InputSchema, body, "", also)
 }
 
-func unknownField(name string, schema, body json.RawMessage, path string, also []string, deep bool) error {
+func unknownField(name string, schema, body json.RawMessage, path string, also []string) error {
 	var s struct {
 		AdditionalProperties json.RawMessage            `json:"additionalProperties"`
 		Properties           map[string]json.RawMessage `json:"properties"`
@@ -128,7 +129,7 @@ func unknownField(name string, schema, body json.RawMessage, path string, also [
 	var list []json.RawMessage
 	if s.Items != nil && json.Unmarshal(body, &list) == nil {
 		for _, x := range list {
-			if err := unknownField(name, s.Items, x, path, nil, deep); err != nil {
+			if err := unknownField(name, s.Items, x, path, nil); err != nil {
 				return err
 			}
 		}
@@ -150,8 +151,8 @@ func unknownField(name string, schema, body json.RawMessage, path string, also [
 		if string(s.AdditionalProperties) == "false" && !allowed[k] && !namedFold(allowed, k) {
 			return fail(400, "Unknown field "+path+k+"; "+name+" takes "+strings.Join(slices.Sorted(maps.Keys(allowed)), ", "))
 		}
-		if p := s.Properties[k]; p != nil && deep {
-			if err := unknownField(name, p, m[k], path+k+".", nil, deep); err != nil {
+		if p := s.Properties[k]; p != nil {
+			if err := unknownField(name, p, m[k], path+k+".", nil); err != nil {
 				return err
 			}
 		}
@@ -398,9 +399,7 @@ func (a *App) registered() *http.ServeMux {
 // callerOp runs an operation on a body as its caller sent it.
 func (a *App) callerOp(name string) handler {
 	return func(q *Request) (any, error) {
-		// The web app sends nested fields that a schema forbids (a list's view filter in list_membership), so only the
-		// telemetry reads are checked below the top here.
-		if err := refuseUnknownFields(name, q.body, strings.HasPrefix(name, "telemetry_")); err != nil {
+		if err := refuseUnknownFields(name, q.body); err != nil {
 			return nil, err
 		}
 		return a.runOp(q, name, q.body, nil)
