@@ -15,7 +15,7 @@ func TestOperationsMatchContract(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("%s is registered but missing from contracts/ops-<domain>.schema.json", name)
-		case c.Long != long || c.Read != op.read:
+		case c.Long != long || (c.Read && !c.Long) != op.read: // a long read opens its own transactions
 			t.Errorf("%s: contract read=%v long=%v, registry read=%v long=%v", name, c.Read, c.Long, op.read, long)
 		}
 	}

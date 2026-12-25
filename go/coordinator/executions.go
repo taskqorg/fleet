@@ -898,6 +898,9 @@ type executionArtifactError struct {
 
 const stoppedBeforeDispatch = "stopped before dispatch"
 
+// stopWithoutHost: the detail of a stop whose run ended before any host had it.
+const stopWithoutHost = "the run ended without a host"
+
 // executionStop: one stop command; an execution no host can confirm is settled here.
 func executionStop(q *Request, id string) (contract.ExecutionStopReply, error) {
 	return requestExecutionStop(q, id, false)
@@ -1030,6 +1033,18 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 		e.State, e.StopDetail, e.FinishedAt = "cancelled", stoppedBeforeDispatch, jsonBytes(nowMs())
 		if !known && e.HostID != nil {
 			e.StopDetail = "host never registered"
+		}
+	}
+	if e.terminal() && e.HostID == nil && c.Status == "pending" {
+		// The run ended without a host, so no host will take this stop.
+		c, err = unscoped(q, func() (agentCommand, error) {
+			if err := commandTransition(q, c.ID, "stopped", ptr(stopWithoutHost)); err != nil {
+				return c, err
+			}
+			return commandGet(q, c.ID)
+		})
+		if err != nil {
+			return rep, err
 		}
 	}
 	// A host that stopped polling cannot acknowledge the stop: settle the run here. The stop command stays pending, so
@@ -1502,7 +1517,7 @@ func init() {
 			period = 0
 		}
 		everyWake(ctx, "lost", period, a.lostCh, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(reconcileLostExecutions(ctx, a), reconcileStrandedStartReceipts(ctx, a), requestStalledTurnShutdowns(ctx, a))
+			return errors.Join(reconcileLostExecutions(ctx, a), reconcileStrandedCommands(ctx, a), requestStalledTurnShutdowns(ctx, a))
 		})
 	})
 }
@@ -1899,26 +1914,32 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 		})
 }
 
-func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
-	return runPassItems(ctx, a, "stranded-start-receipts", &a.strandedReceiptCursor, 0, []string{GLOBAL},
-		func(q *Request, _ *passCursor) ([]string, error) {
-			return q.db().CommandsWithStrandedStartReceipt(q.ctx(), nil)
+// reconcileStrandedCommands settles the open commands of ended runs that no host will answer: a start whose process
+// closed without a receipt, and a stop of a run that never had a host.
+func reconcileStrandedCommands(ctx context.Context, a *App) error {
+	return runPassItems(ctx, a, "stranded-commands", &a.strandedCommandCursor, 0, []string{GLOBAL},
+		func(q *Request, _ *passCursor) ([]db.CommandsStrandedRow, error) {
+			return q.db().CommandsStranded(q.ctx(), nil)
 		},
-		func(id string) (int64, string) { return 0, id },
-		func(q *Request, id string) error {
+		func(c db.CommandsStrandedRow) (int64, string) { return 0, c.ID },
+		func(q *Request, c db.CommandsStrandedRow) error {
+			id := c.ID
 			// A late receipt may have arrived since discovery.
 			if _, err := commandStatus(q, id); err != nil {
 				return err
 			}
-			current, err := q.db().CommandsWithStrandedStartReceipt(q.ctx(), &id)
+			current, err := q.db().CommandsStranded(q.ctx(), &id)
 			if err != nil || len(current) == 0 {
 				return err
 			}
-			reason := "process closed without a terminal start receipt"
-			if err := commandTransition(q, id, "unknown", &reason); err != nil {
+			status, reason := "unknown", "process closed without a terminal start receipt"
+			if c.Kind == "stop" {
+				status, reason = "stopped", stopWithoutHost
+			}
+			if err := commandTransition(q, id, status, &reason); err != nil {
 				return err
 			}
-			return audit(q, "command:"+id, "status", nil, "unknown", auditExtra{Reason: reason})
+			return audit(q, "command:"+id, "status", nil, status, auditExtra{Reason: reason})
 		})
 }
 
