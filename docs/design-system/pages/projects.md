@@ -55,7 +55,7 @@ One read for the catalogue and the Summary: `projects_view` (a view operation, [
 
 ### States
 
-* **Not ready:** the project head shows the state and the first missing item of [project readiness](../../contracts/execution-and-dispatch.md#project-readiness) in the attention tone, with the next step named; the project still opens.
+* **Not ready:** the project head shows the state and the first missing item of [project readiness](../../contracts/execution-and-dispatch.md#project-readiness) in the attention tone, pointing at Setup, which names each next step; the project still opens.
 * **Phone (390 px):** project list; an opened project shows its facets as a scrollable tab bar inside the work area; a task opens full screen.
 
 ### Owner decision (target)
