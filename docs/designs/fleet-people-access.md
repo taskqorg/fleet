@@ -472,6 +472,8 @@ In Humans, add Simon with the owner-confirmed sign-in identity, Architect and al
 
 ## Agent access hub (outside agents)
 
+For [Add a project](../../config/skills/add-project/SKILL.md), use `my_access` and granted forge search, then `project_create` under the same operator authority and agent settings limits as a Fleet run. The new project is visible on the same connection as soon as the caller's project membership and its outside-agent policy admit it. `question_ask`, `access_grant_ask`, `access_grants` and `project_readiness` take one visible project ID. Readiness uses the stored state or queues the existing host checks without binding a Fleet conversation.
+
 A person on the Fleet roster can connect an outside AI agent (starting with Claude Code) once by Google sign-in and act in their granted projects without storing third-party keys on their machine.
 
 - **Flag:** enabled only when `FLEET_AGENT_HUB_ORIGIN` is set (for example `https://mcp.fleet.ufobe.com`); off by default (hub routes return 404).

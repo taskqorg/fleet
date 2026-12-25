@@ -16,6 +16,7 @@ import (
 
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
+	"project_create", "project_readiness", "question_ask", "access_grant_ask", "access_grants",
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_answer", "problem_recover",
 }
@@ -41,12 +42,18 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			}
 		}
 	}
-	if len(projects) == 0 {
-		return tools
-	}
 	for _, name := range hubFleetOps {
 		op, ok := hubFleetOperation(name)
 		if !ok || declaredAuth(&Request{person: person}, name) != nil {
+			continue
+		}
+		if name == "project_create" {
+			if mayEditProject(&Request{person: person}) {
+				tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+			}
+			continue
+		}
+		if len(projects) == 0 {
 			continue
 		}
 		schema := recOf(op.InputSchema)
@@ -55,6 +62,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		// The hub binds collection reads to one project, including for owners.
 		delete(props, "projectIds")
 		delete(props, "excludeProjectIds")
+		delete(props, "callerSessionId")
 		var required []string
 		_ = json.Unmarshal(schema["required"], &required)
 		if !slices.Contains(required, "projectId") {
@@ -88,6 +96,11 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, err
 	}
 	project := body.text("projectId")
+	if name == "project_create" {
+		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
+		out, err := a.runOp(q, name, args, nil)
+		return hubToolOutcome{projectID: optStr(jsonPathString(jsonBytes(out), "projectId")), result: out}, err
+	}
 	if slices.Contains(personGroupOperations, name) {
 		// Group operations check all affected projects and audiences inside the shared transaction.
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call,
@@ -104,6 +117,10 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Use the exact projectId from tools/list")
 	}
 	switch name {
+	case "project_readiness":
+		delete(body, "callerSessionId")
+	case "question_ask", "access_grant_ask", "access_grants":
+		// Keep the exact project verified above as the operation's selector.
 	case "questions_list":
 		body["projectIds"] = jsonBytes([]string{project})
 		delete(body, "excludeProjectIds")
@@ -130,6 +147,9 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 	project := optStr(q.hubProject)
 	if name == "project_person_groups_change" {
 		project = optStr(jsonPathString(q.body, "projectId"))
+	}
+	if name == "project_create" {
+		project = optStr(jsonPathString(jsonBytes(result), "projectId"))
 	}
 	out := hubToolOutcome{connection: "agent-hub", projectID: project, status: 200, outcome: contract.CallOutcomeOk}
 	switch v := result.(type) {

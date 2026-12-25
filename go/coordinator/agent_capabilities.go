@@ -148,7 +148,7 @@ func capabilityInstruction(dir *Person, ops []agentOperation, conns []connSpec, 
 		"- "+sandboxInstruction+" Check a repository with project_readiness (git ls-remote on each environment host with the repo's connection key; results in execution_status {executionId} of each host's check).",
 		"- Use execution_status {sessionId} only for a conversation in your agent's ownership scope. If it returns 403, use executions_list when available to inspect visible runs. Read sessionless readiness jobs by executionId from project_readiness.",
 		"- For service_grant_status, copy the exact name from the grant or service_grant_ask reply. For an unknown grant, check the name and approval project. The Fleet owner can look it up in System › Access.",
-		"- Ask a person only after your own tools: find (project_list remotes, search, connection tools, files), then check (project_readiness). The question names what you tried and what each returned, and asks only what no tool of yours can do: a decision, a secret, or a grant outside Fleet such as adding a deploy key to a GitLab project.")
+		"- For project onboarding, follow the Add a project skill at https://github.com/taskqorg/fleet/blob/main/config/skills/add-project/SKILL.md")
 	return strings.Join(lines, "\n")
 }
 

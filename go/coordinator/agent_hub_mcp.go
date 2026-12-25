@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -294,13 +296,17 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 				return q.db().AgentConnectionTouch(q.ctx(), auth.connID)
 			})
 		}
+		instruction := agentHubServerInstruction
+		if skill, err := os.ReadFile(filepath.Join(shippedSkillsDir(), "add-project", "SKILL.md")); err == nil {
+			instruction += "\n\n" + string(skill)
+		}
 		writeHubJSON(w, http.StatusOK, hubRPCReply{
 			JSONRPC: "2.0",
 			ID:      rpc.ID,
 			Result: hubInitResult{
 				ProtocolVersion: proto,
 				ServerInfo:      hubServerInfo{Name: "fleet", Version: "1"},
-				Instructions:    agentHubServerInstruction,
+				Instructions:    instruction,
 			},
 		})
 		return
