@@ -83,7 +83,7 @@ Example `project.json` (shortened):
 {"id":"example","name":"Example","contextFiles":["rules.md"],
  "repos":[{"id":"main","remote":"git@github.com:taskqorg/example.git","forge":"github","defaultBranch":"main","connection":"example"}],
  "environments":[{"hostId":"owner-mac","checkoutPath":"/Users/kirs/Projects/example"}],
- "roles":{"pm":"pm","worker":"claude-worker","reviewer":"website-reviewer"},
+ "roles":{"pm":"pm","worker":"claude-worker","reviewer":"claude-reviewer"},
  "worktree":{"branchPrefix":"fleet","linkPaths":[".env.local"],"sharedDirectories":["node_modules"]},
  "scripts":{"setup":"mkdir -p dist"},
  "integration":{"mode":"pr","mergeMethod":"squash","autoMerge":true},

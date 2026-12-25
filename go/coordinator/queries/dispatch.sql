@@ -107,9 +107,10 @@ UPDATE execution x SET problem=found.problem FROM found WHERE x.id=found.id
  AND (x.problem IS NULL OR x.problem LIKE 'unregistered host %' OR x.problem LIKE 'unregistered account %' OR x.problem LIKE 'no registered environment of project %')
  AND x.problem IS DISTINCT FROM found.problem;
 
--- name: DispOpenDelegations :many
-SELECT delegation::jsonb FROM execution WHERE delegation IS NOT NULL AND coalesce(delegation->>'continuationExecutionId','')=''
- AND coalesce(delegation->>'state','')<>'suppressed' ORDER BY seq;
+-- name: ReviewParentTaskCancelled :one
+-- Whether the task of a reviewer's parent execution (its own, else its session's) is cancelled.
+SELECT EXISTS(SELECT 1 FROM execution p LEFT JOIN session s ON s.id=p.session_id JOIN task t ON t.id=coalesce(p.task_id,s.task_id)
+ WHERE p.id=$1 AND t.state='cancelled')::boolean AS cancelled;
 
 -- name: DispLockExecutionTask :exec
 -- Execution writers lock the task before the execution. Review attribution of a native pipeline step
@@ -430,13 +431,12 @@ SELECT DISTINCT sid::text FROM (
 ) x WHERE coalesce(sid,'')<>'';
 
 -- name: DispNeedsSweep :one
--- Open delegations, open stall problems (causes matching the pattern), unfinished executions or a queued task nothing
+-- Open stall problems (causes matching the pattern), unfinished executions or a queued task nothing
 -- has started (one waiting for a worker role is rechecked on the next explicit pass). A task scheduled ahead
 -- (task_scheduled) needs no sweep until its time: the fallback pass sees it once it is due.
 -- unfinished: read in seq order (walkingIndex) from execution_active_seq; with none, every execution was read.
 WITH unfinished AS MATERIALIZED (SELECT seq FROM execution WHERE state IN ('preparing','running','waiting') ORDER BY seq LIMIT 1)
-SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce(delegation->>'continuationExecutionId','')='' AND coalesce(delegation->>'state','')<>'suppressed')
- OR EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text)
+SELECT (EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text)
  OR EXISTS(SELECT 1 FROM unfinished)
  OR EXISTS(SELECT 1 FROM task t WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
   AND coalesce(t.wait_reason,'') NOT IN ('no worker role','no designer role','worker start refused')

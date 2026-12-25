@@ -230,22 +230,6 @@ func detectProblems(q *Request, hosts []string, environments map[string][]string
 	return err
 }
 
-func openDelegations(q *Request) ([]delegationRec, error) {
-	bs, err := q.db().DispOpenDelegations(q.ctx())
-	if err != nil {
-		return nil, err
-	}
-	out := []delegationRec{}
-	for _, b := range bs {
-		var d delegationRec
-		if err := json.Unmarshal(b, &d); err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, nil
-}
-
 func strs(v any) []string {
 	xs, _ := v.([]any)
 	out := []string{}

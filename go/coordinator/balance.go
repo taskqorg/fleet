@@ -772,7 +772,7 @@ func balanceQueueAuthority(q *Request, e *dispatchExecution) (bool, error) {
 		}
 	}
 	if e.Dispatch.Reviewer != "" && e.ParentExecutionID != nil {
-		_, ready, err := delegationParentReady(q, *e.ParentExecutionID)
+		ready, err := reviewParentReady(q, *e.ParentExecutionID)
 		if !ready || err != nil {
 			return ready, err
 		}

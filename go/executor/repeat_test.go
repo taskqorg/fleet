@@ -72,8 +72,6 @@ func codeModeOutcomes(t *testing.T) {
 		result     M
 	}{
 		{"pending", "unknown", mcpText(M{"status": "pending", "requestKey": "k"}, &yes)},
-		{"request without an answer", "unknown", mcpText(M{"status": "pending-or-rejected", "response": nil}, &no)},
-		{"refused request", "error", mcpText(M{"status": "pending-or-rejected", "response": M{"error": "no such profile"}}, &yes)},
 		{"error", "error", mcpText(M{"error": "nope"}, &yes)},
 	} {
 		if _, fail := mcpValue(tc.result); fail == nil || string(fail.Outcome) != tc.want {

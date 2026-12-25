@@ -644,7 +644,6 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			}
 		}
 	}
-	profiles := anyStrings(profile.DelegationProfiles)
 	fleetMCP := []any{}
 	var codeFleetTools *codeFleet
 	if fleetTools {
@@ -652,7 +651,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if sp.ProjectId != nil {
 			projectID = *sp.ProjectId
 		}
-		context := M{"hostId": e.host, "commandId": cid, "executionId": execution, "profiles": profiles, "projectId": projectID, "workdir": work, "tempDir": runTempDir(e.root, execution), "captureDir": browserCaptureDir(e.root, execution), "inputDir": inputDir, "spool": filepath.Join(e.root, "spool"), "operations": p["fleetOperations"]}
+		context := M{"hostId": e.host, "commandId": cid, "executionId": execution, "projectId": projectID, "workdir": work, "tempDir": runTempDir(e.root, execution), "captureDir": browserCaptureDir(e.root, execution), "inputDir": inputDir, "spool": filepath.Join(e.root, "spool"), "operations": p["fleetOperations"]}
 		if fleetDesigner {
 			context["fleetDesigner"] = true
 		}

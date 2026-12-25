@@ -148,7 +148,7 @@ func profilePrepareParsed(profile contract.Profile, v any, account string, skill
 	o := func(k string) any { return fields[k].V }
 	if profile.Harness != nil && *profile.Harness != contract.ProfileHarnessCodex {
 		return M{"capabilityReadiness": capabilityEvidence, "requested": v, "profileSha256": profileHash(v), "applied": M{"harness": o("harness"), "model": o("model"), "instructionRole": o("instructionRole"),
-			"instructions": o("instructions"), "tools": o("tools"), "mcpServers": o("mcpServers"), "delegationProfiles": o("delegationProfiles"), "settings": o("settings"),
+			"instructions": o("instructions"), "tools": o("tools"), "mcpServers": o("mcpServers"), "settings": o("settings"),
 			"nativeReadiness": "unknown", "nativePermissions": "dontAsk for Claude; native for Antigravity; no sandbox parity"}}, selected, nil
 	}
 	applied := skillText(profile.Instructions, skills)
