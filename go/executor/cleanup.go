@@ -8,7 +8,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -145,6 +144,8 @@ type cleanupLedger struct {
 	processes, dirs                          int
 	bytes                                    int64
 	registrationsReleased, registrationsKept int
+	worktreesRemoved                         int              // worktrees made outside Fleet (foreign_worktrees.go)
+	worktreesKept                            map[string]int   // the same, kept, by reason
 	byCategory                               map[string]int64 // bytes freed per bounded directory (cache_sweep.go)
 	fstrim                                   string           // "", "ok", "missing", "refused" or "failed": WSL volume trim after freeing bytes
 	fstrimReason                             string           // why fstrim is not "ok"
@@ -161,7 +162,7 @@ func (c *cleanupLedger) freed(category string, n int64) {
 
 // record writes one host.cleanup span when the pass removed something.
 func (c cleanupLedger) record(trigger string) {
-	if c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 && c.fstrim == "" {
+	if c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 && c.worktreesRemoved == 0 && len(c.worktreesKept) == 0 && c.fstrim == "" {
 		return
 	}
 	_, s := obs.Start(context.Background(), "host.cleanup", obs.KindCheck)
@@ -181,6 +182,10 @@ func (c cleanupLedger) record(trigger string) {
 	if trigger == "sweep" {
 		s.Set("fleet.cleanup.registrations_released", strconv.Itoa(c.registrationsReleased))
 		s.Set("fleet.cleanup.registrations_kept", strconv.Itoa(c.registrationsKept))
+		s.Set("fleet.cleanup.worktrees_removed", strconv.Itoa(c.worktreesRemoved))
+		for reason, n := range c.worktreesKept {
+			s.Set("fleet.cleanup.worktrees_kept."+reason, strconv.Itoa(n))
+		}
 	}
 	s.End(nil)
 }
@@ -313,6 +318,7 @@ func (e *executor) startSweep() {
 			c := e.sweepLocal(roots, tmp, diagnostic, 0)
 			if ctx.Err() == nil {
 				c.add(e.inventoryPass(roots, tmp, diagnostic))
+				c.add(e.sweepForeignWorktrees(ctx, roots))
 			}
 			c.record("sweep")
 			turn.End(nil)
@@ -351,53 +357,15 @@ func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDia
 		}
 		return quarantineSweepDir(path, st, gone)
 	})
-	c.add(e.sweepLegacyGoCaches(roots))
-	c.add(e.sweepAccountGoCaches(accountHomes()))
-	c.add(trimSharedGoCaches(e.root, time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24))*time.Hour, now))
+	trimAge := time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24)) * time.Hour
+	c.add(trimSharedGoCaches(e.root, trimAge, now))
+	c.add(trimUserGoCache(trimAge, now))
 	c.add(e.evictForReserve(e.root, tier))
 	c.add(e.sweepWorktreeRegistrations(roots))
 	if tmp {
 		c.add(sweepTmp("/tmp", age, now))
 	}
 	c.trimVolume(e.root)
-	return c
-}
-
-// A legacy Go cache is disposable even when its worktree has to stay. The
-// journal guard also protects workers started before the shared-cache release.
-func (e *executor) sweepLegacyGoCaches(roots []string) cleanupLedger {
-	var c cleanupLedger
-	for _, root := range roots {
-		sessions, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, session := range sessions {
-			if !session.IsDir() || strings.HasPrefix(session.Name(), ".") {
-				continue
-			}
-			dirs, err := sessionWorkspaceDirs(filepath.Join(root, session.Name()))
-			if err != nil {
-				continue
-			}
-			for _, dir := range dirs {
-				cache := filepath.Join(dir, "go-cache")
-				if !realDirectory(cache) || !e.insideDirs(dir) {
-					continue
-				}
-				e.cleanupMu.Lock()
-				if !e.sessionBusy(session.Name()) {
-					if err := c.removeDir(cache); err != nil {
-						diagnostic := fmt.Errorf("legacy Go cache removal failed")
-						_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
-						span.Set("fleet.cleanup.trigger", "legacy-go-cache")
-						span.End(diagnostic)
-					}
-				}
-				e.cleanupMu.Unlock()
-			}
-		}
-	}
 	return c
 }
 
@@ -446,44 +414,10 @@ func accountGoCacheBytes(homes []accountHome) map[accountHome]float64 {
 	return out
 }
 
-// sweepAccountGoCaches removes the legacy ~/.cache/go-build of each account home: runs now use the per-project cache,
-// so it is disposable (a build still using it only rebuilds). The size found is kept per owner until the next
-// inventory reads it, so the reading shows the cache before the removal.
-func (e *executor) sweepAccountGoCaches(homes []accountHome) cleanupLedger {
-	var c cleanupLedger
-	e.cleanupMu.Lock()
-	defer e.cleanupMu.Unlock()
-	for _, h := range homes {
-		cache, ok := legacyAccountGoCache(h.home)
-		if !ok {
-			continue
-		}
-		if e.accountSeen == nil {
-			e.accountSeen = map[accountHome]float64{}
-		}
-		// Set, not add: a cache a failed sweep left is found again by the next one.
-		e.accountSeen[h] = max(e.accountSeen[h], float64(treeSize(cache)))
-		if err := c.removeDir(cache); err != nil {
-			_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
-			span.Set("fleet.cleanup.trigger", "account-go-cache")
-			span.End(fmt.Errorf("account Go cache removal failed"))
-		}
-	}
-	return c
-}
-
-// accountGoCacheReading: per owner, the sum over its launch homes of the larger of what remains in a home and what
-// the sweeps found there since the last reading (a leftover a failed sweep found again is counted once).
-func (e *executor) accountGoCacheReading(homes []accountHome) map[string]float64 {
-	now := accountGoCacheBytes(homes)
-	e.cleanupMu.Lock()
-	for h, v := range e.accountSeen {
-		now[h] = max(now[h], v)
-	}
-	e.accountSeen = nil
-	e.cleanupMu.Unlock()
+// accountGoCacheReading: per owner, the legacy Go cache its launch homes hold.
+func accountGoCacheReading(homes []accountHome) map[string]float64 {
 	out := map[string]float64{}
-	for h, v := range now {
+	for h, v := range accountGoCacheBytes(homes) {
 		out[h.owner] += v
 	}
 	return out
@@ -510,30 +444,38 @@ func trimSharedGoCaches(root string, maxAge time.Duration, now time.Time) cleanu
 		if !realDirectory(buildDir) {
 			continue
 		}
-		_ = filepath.WalkDir(buildDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.Type()&fs.ModeSymlink != 0 {
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
-			// Keep Go's top-level metadata files in build/ (README, trim.txt).
-			if filepath.Dir(path) == buildDir {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
-				return nil
-			}
-			if now.Sub(info.ModTime()) > maxAge {
-				if os.Remove(path) == nil {
-					c.freed("build", info.Size())
-				}
-			}
-			return nil
-		})
+		c.trimGoBuild(buildDir, "build", maxAge, now)
 	}
 	return c
+}
+
+// trimGoBuild removes the entries of one Go build cache that nothing used for maxAge.
+func (c *cleanupLedger) trimGoBuild(buildDir, category string, maxAge time.Duration, now time.Time) {
+	_ = filepath.WalkDir(buildDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			if path == filepath.Join(buildDir, "fuzz") {
+				return fs.SkipDir // the fuzz corpus is not a build cache; go clean -cache keeps it too
+			}
+			return nil
+		}
+		// Keep Go's top-level metadata files in build/ (README, trim.txt).
+		if filepath.Dir(path) == buildDir {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if now.Sub(info.ModTime()) > maxAge {
+			if os.Remove(path) == nil {
+				c.freed(category, info.Size())
+			}
+		}
+		return nil
+	})
 }
 
 // sessionBusy: the journal holds an open command of the session (accepted, so preparation may be writing into its
@@ -661,6 +603,10 @@ func (c *cleanupLedger) add(o cleanupLedger) {
 	c.bytes += o.bytes
 	c.registrationsReleased += o.registrationsReleased
 	c.registrationsKept += o.registrationsKept
+	c.worktreesRemoved += o.worktreesRemoved
+	if o.worktreesKept != nil {
+		c.worktreesKept = o.worktreesKept // one pass per sweep reports it
+	}
 	for category, n := range o.byCategory {
 		if c.byCategory == nil {
 			c.byCategory = map[string]int64{}
@@ -728,4 +674,14 @@ func recent(p string, st os.FileInfo, depth int) (time.Time, bool) {
 		}
 	}
 	return newest, false
+}
+
+// trimUserGoCache gives the user's default Go build cache the age rule of Fleet's own (trimGoBuild).
+func trimUserGoCache(maxAge time.Duration, now time.Time) cleanupLedger {
+	var c cleanupLedger
+	out, err := boundedOutput(cleanCmd("go", "env", "GOCACHE").Cmd, probeWait)
+	if dir := strings.TrimSpace(string(out)); err == nil && maxAge > 0 && filepath.IsAbs(dir) && exists(filepath.Join(dir, "README")) {
+		c.trimGoBuild(dir, "user-go-build", maxAge, now)
+	}
+	return c
 }

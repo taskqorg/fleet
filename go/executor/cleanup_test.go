@@ -19,6 +19,7 @@ import (
 // Own test O3: cleanup, teardown and a new start delete no work that is in use, not stored elsewhere, or the only copy.
 func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("session folders", sweepKeepsSessionsInUse)
+	t.Run("worktrees made outside Fleet", foreignWorktreesGoWhenMerged)
 	t.Run("busy session", preparingSessionIsBusy)
 	t.Run("results without proof", sweepKeepsUnstoredResults)
 	t.Run("temporary folders", sweepTmpKeepsFreshFiles)
@@ -29,7 +30,6 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("private checkout", privateCheckoutKeepsLocalWork)
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
-	t.Run("account cache", accountCacheSweepStaysInHome)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
 }
 
@@ -73,16 +73,51 @@ func volumeTrimStartsNoBoundCall(t *testing.T) {
 	}
 }
 
-// The account cache sweep must not follow a link out of the home and delete files that belong to something else.
-func accountCacheSweepStaysInHome(t *testing.T) {
-	outside, linked := t.TempDir(), t.TempDir()
-	noErr(t, os.MkdirAll(filepath.Join(outside, ".cache", "go-build"), 0o700))
-	noErr(t, os.Symlink(filepath.Join(outside, ".cache"), filepath.Join(linked, ".cache")))
-	home := filepath.Join(t.TempDir(), "home")
-	noErr(t, os.Symlink(outside, home))
-	(&executor{}).sweepAccountGoCaches([]accountHome{{"claude", linked}, {"claude", home}})
-	if !exists(filepath.Join(outside, ".cache", "go-build")) {
-		t.Fatal("the sweep followed a link out of the home")
+// A worktree goes when its code is in the default branch, also by a squash; an edit or an own ignored file keeps it.
+func foreignWorktreesGoWhenMerged(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "main")
+	git := func(dir string, args ...string) {
+		t.Helper()
+		c := hardenedGit(append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatal(args, string(out))
+		}
+	}
+	write := func(path, body string) { noErr(t, os.WriteFile(path, []byte(body), 0o600)) }
+	noErr(t, os.Mkdir(main, 0o700))
+	git(main, "init", "-b", "main")
+	write(filepath.Join(main, ".gitignore"), "own\n")
+	git(main, "add", ".")
+	git(main, "commit", "-m", "base")
+	for _, name := range []string{"merged", "squashed", "changed", "ignored"} {
+		w := filepath.Join(root, name)
+		git(main, "worktree", "add", "-b", name, w)
+		if name == "squashed" {
+			write(filepath.Join(w, "a"), "one\n")
+			git(w, "add", ".")
+			git(w, "commit", "-m", "one")
+			write(filepath.Join(w, "b"), "two\n")
+			git(w, "add", ".")
+			git(w, "commit", "-m", "two")
+		}
+	}
+	git(main, "merge", "--squash", "squashed")
+	git(main, "commit", "-m", "squash")
+	git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	write(filepath.Join(root, "changed", "a"), "edit\n")
+	write(filepath.Join(root, "ignored", "own"), "mine\n")
+	age(t, filepath.Join(main, ".git"), 72*time.Hour)
+	t.Setenv("FLEET_PROJECT_ROOTS", root)
+	e := &executor{db: journal(t), root: t.TempDir(), sessions: t.TempDir()}
+	_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES('c',json_object('payload',json_object('workingDirectory',?)),1)`, main)
+	noErr(t, err)
+	c := e.sweepForeignWorktrees(t.Context(), nil)
+	for name, kept := range map[string]bool{"merged": false, "squashed": false, "changed": true, "ignored": true} {
+		if exists(filepath.Join(root, name)) != kept {
+			t.Errorf("%s kept = %t %v", name, !kept, c.worktreesKept)
+		}
 	}
 }
 
@@ -145,6 +180,7 @@ func sweepKeepsUnstoredResults(t *testing.T) {
 	root := t.TempDir()
 	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), db: journal(t)}
 	t.Setenv("FLEET_TMP_SWEEP_AGE_HOURS", "")
+	t.Setenv("HOME", t.TempDir()) // the sweep trims the Go cache of the user
 	for _, session := range []string{"stored", "missing-proof"} {
 		mustWriteCleanup(t, filepath.Join(e.sessions, session, "output", "result.json"), "{}")
 	}

@@ -266,7 +266,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	startedAt := nowMs()
 	entries, disk := takeInventory(roots, diagnostic)
 	measureData(&disk, e.root, tmpOwned)
-	owners := e.accountGoCacheReading(accountHomes())
+	owners := accountGoCacheReading(accountHomes())
 	var accountTotal float64
 	for _, v := range owners {
 		accountTotal += v
