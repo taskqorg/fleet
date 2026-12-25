@@ -16,10 +16,10 @@ Name the next step. Do not do it.
 | Idea or new evidence | "is this worth building", no proposal page | [fpropose](../fpropose/SKILL.md) |
 | Market unclear | competitors, segment or value unknown | [fmarket](../fmarket/SKILL.md) |
 | Agreed change with several ways or a visible change | owner wants a decision before work | [fplan](../fplan/SKILL.md) |
-| Hypothesis to test | proposal has open hypotheses | experiment tasks: [rule](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/task-planning.md#experiment-tasks) |
-| Build | accepted acceptance items | [Agent workflow](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/agent-workflow.md#work-cycle) and [Testing](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/testing.md); for Fleet, [the test rule](../../../fleet.md#tests) |
+| Hypothesis to test | proposal has open hypotheses | experiment tasks: [rule](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/task-planning.md#experiment-tasks) |
+| Build | accepted acceptance items | [Agent workflow](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/agent-workflow.md#work-cycle) and [Testing](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/testing.md); for Fleet, [the test rule](../../../fleet.md#tests) |
 | First public launch | no release to real users yet | [flaunch](../flaunch/SKILL.md) |
-| Later release | product already live | [release contract](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/release-contract.md) |
+| Later release | product already live | [release contract](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/release-contract.md) |
 | Real users | usage data exists | rerun [fpropose](../fpropose/SKILL.md) with that data |
 | Bug or small fix | agreed and clear | normal task, no skill |
 

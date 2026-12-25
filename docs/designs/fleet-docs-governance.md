@@ -10,7 +10,7 @@ Measured on `main` at `3026f49`:
 - Each EGM feature run leaves a brief, a design and review reports in `docs/designs/`. Of 81 pull requests merged to `main` since 2026-10-01, 54 added no file under `docs/`; six added 11 to 57 files each.
 - 70 files outside `docs/` cite `docs/designs/` or `docs/handoffs/`, often by section (`§4`, `D4`, `Stage 1`): code comments, `schema.sql`, `ci.yml`, `contracts/lab-config.json`. 61 citation lines already point at 9 docs paths that no longer exist.
 - Both indexes say a document is "not shipped behaviour; check the code". Pairs such as `connections.md` and `designs/fleet-connections.md`, or `lab.md` and `designs/fleet-lab.md`, give a fresh agent two candidate rules for one topic.
-- specq budgets only the root contract ([size budgets](https://github.com/taskqorg/specq/blob/13772b779be68103d0581d61a5f8fe7af2b92dd1/engineering/contracts.md#size-budgets)). No shared rule covers designs, briefs, reviews, handoffs or evidence.
+- specq budgets only the root contract ([size budgets](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/contracts.md#size-budgets)). No shared rule covers designs, briefs, reviews, handoffs or evidence.
 - A rule that no check or delivery step carries is ignored: 325 of 325 test cases ignore the warning-only requirement-ID rule.
 
 ## Goals and non-goals
@@ -19,7 +19,7 @@ Goals: one current file per topic, found from one index; working papers never ac
 
 Non-goals: no merge-blocking docs check; no new size cap or threshold; no archive folder (git history and pull requests are the archive).
 
-Terms: *EGM* is the brainstorm, draft and review plugin agents use for designs. *Attempt index* is the list of project files injected at each agent attempt ([rule delivery](https://github.com/taskqorg/specq/blob/13772b779be68103d0581d61a5f8fe7af2b92dd1/engineering/rule-delivery.md#attempt-context)).
+Terms: *EGM* is the brainstorm, draft and review plugin agents use for designs. *Attempt index* is the list of project files injected at each agent attempt ([rule delivery](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/rule-delivery.md#attempt-context)).
 
 ## Document kinds
 
@@ -43,7 +43,7 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 
 - The root contract owns Fleet-wide invariants, architecture boundaries and the subsystem map. A domain contract under `docs/contracts/` is a specification that owns detailed subsystem rules. Link it from the root contract and list it in the [topic index](../README.md#topics). Routine changes edit the specification that owns the affected rule.
 - An accepted design is the specification of its topic. Where a topic has both an area page and a design, the rework merges them into one file.
-- A decision's reason goes next to its rule in one sentence. The discussion stays in the pull request ([rule homes](https://github.com/taskqorg/specq/blob/13772b779be68103d0581d61a5f8fe7af2b92dd1/engineering/principles.md#rule-homes)).
+- A decision's reason goes next to its rule in one sentence. The discussion stays in the pull request ([rule homes](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/principles.md#rule-homes)).
 - A conclusion goes into the specification. An evidence record stays only when a citation needs its exact numbers.
 
 ## What an agent may add
@@ -99,7 +99,7 @@ The docs report runs on request (`node scripts/docs-report.ts`); CI runs no docs
 
 ## Shared rule (specq)
 
-The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
+The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
 
 Fleet-specific rules remain the document paths and kinds above, the EGM artifact directory, and the report IDs. The accepted-reference-picture exception in the shared rule preserves pictures used by a specification or check; it does not turn review screenshots into permanent records merely because they exist.
 
