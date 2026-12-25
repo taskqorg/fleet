@@ -30,6 +30,11 @@ func publishingStatusRecords(q *Request, r *contract.PublishingStatusRequest, al
 			return nil, nil, nil, err
 		}
 	}
+	if q.tx != nil {
+		if err := settleMergedPublishingRecords(q, records); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	recs := make([]contract.PublishingRecord, 0, len(records))
 	observed := make(map[string]time.Time, len(records))
 	for _, rec := range records {
@@ -46,6 +51,44 @@ func publishingStatusRecords(q *Request, r *contract.PublishingStatusRequest, al
 		observed[publishingRecordKey(rec.ProjectId, rec.PublishingRecord)] = rec.observedAt
 	}
 	return recs, observed, retainedSources, nil
+}
+
+// settleMergedPublishingRecords marks as merged each record whose merge Delivery retained. A receipt says what
+// held when it was written, and the closed list that could correct it holds only the latest requests; a merged
+// request never opens again. Only a merge retained for the record's own project counts, and only the reply's copy
+// changes: the shared cache keeps what the receipts said.
+func settleMergedPublishingRecords(q *Request, records map[string]cachedPublishingRecord) error {
+	var p db.PublishingMergedChangesParams
+	for _, rec := range records {
+		if rec.Stage != string(contract.DeliveryStageMerged) && rec.Url != "" {
+			p.Numbers, p.Urls, p.ProjectIds = append(p.Numbers, rec.Number), append(p.Urls, rec.Url), append(p.ProjectIds, rec.ProjectId)
+		}
+	}
+	if len(p.Urls) == 0 {
+		return nil
+	}
+	rows, err := q.db().PublishingMergedChanges(q.ctx(), p)
+	if err != nil {
+		return err
+	}
+	merged := make(map[[2]string]db.PublishingMergedChangesRow, len(rows))
+	for _, row := range rows {
+		merged[[2]string{row.ProjectID, row.Url}] = row
+	}
+	for key, rec := range records {
+		row, ok := merged[[2]string{rec.ProjectId, rec.Url}]
+		if !ok || rec.Stage == string(contract.DeliveryStageMerged) {
+			continue
+		}
+		rec.Stage, rec.State = string(contract.DeliveryStageMerged), ptr("MERGED")
+		rec.Since, rec.Merged = row.MergedAt, ptr(row.MergedAt)
+		rec.IsDraft, rec.AutoMergeEnabled, rec.MergeMethod = nil, nil, nil
+		if validCommitSHA(row.HeadSha) {
+			rec.HeadSha = ptr(row.HeadSha)
+		}
+		records[key] = rec
+	}
+	return nil
 }
 
 func addRetainedTaskPublishingRecords(q *Request, task string, projects []string, last deliveryState, records map[string]cachedPublishingRecord, retainedSources map[string]string) error {
