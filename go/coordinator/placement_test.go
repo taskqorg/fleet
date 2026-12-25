@@ -230,4 +230,8 @@ func TestPlacement(t *testing.T) {
 	defer cancel()
 	check("a poll whose pass is done waits for later requests", waiting.waitDispatchCaughtUp(late, 1) != nil, false)
 	check("a poll whose pass is not done goes on", waiting.waitDispatchCaughtUp(late, 2) == nil, false)
+	// A pass slower than the executor's 5 s deadline for a no-wait poll must not hold that poll past it (T-FLT-1361).
+	client, done := context.WithTimeout(t.Context(), 5*time.Second)
+	defer done()
+	check("a poll answers before its client gives up on a slow pass", waiting.waitDispatchCaughtUp(client, 2) == nil, true)
 }

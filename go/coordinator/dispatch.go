@@ -78,6 +78,11 @@ func (a *App) triggerDispatch() uint64 {
 	return gen
 }
 
+// pollDispatchWait is the longest a no-wait poll waits for its dispatch pass. The executor gives such a poll 5 s
+// (outboxClient); a slower pass must not fail it. The poll then answers with the commands committed so far, and the
+// rest reach a later poll.
+const pollDispatchWait = 2 * time.Second
+
 func (a *App) waitDispatchCaughtUp(ctx context.Context, target uint64) error {
 	if a == nil {
 		return nil
@@ -86,6 +91,8 @@ func (a *App) waitDispatchCaughtUp(ctx context.Context, target uint64) error {
 	if !a.dispatchLoopStarted.Load() {
 		return a.dispatchPass(ctx, true)
 	}
+	limit := time.NewTimer(pollDispatchWait)
+	defer limit.Stop()
 	for {
 		a.dispatchMu.Lock()
 		done := a.dispatchDoneGen >= target
@@ -96,6 +103,8 @@ func (a *App) waitDispatchCaughtUp(ctx context.Context, target uint64) error {
 		}
 		select {
 		case <-ch:
+		case <-limit.C:
+			return nil
 		case <-a.stoppedCh():
 			return nil
 		case <-ctx.Done():
