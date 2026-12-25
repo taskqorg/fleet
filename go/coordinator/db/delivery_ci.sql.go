@@ -308,26 +308,6 @@ func (q *Queries) DeliveryClosedDecision(ctx context.Context, arg DeliveryClosed
 	return column_1, err
 }
 
-const deliveryClosedDecisionRecord = `-- name: DeliveryClosedDecisionRecord :one
-SELECT value FROM audit_log
-WHERE target = $1::text AND field = 'delivery-closed-decision'
- AND value->>'change' = $2::text
-ORDER BY seq DESC LIMIT 1
-`
-
-type DeliveryClosedDecisionRecordParams struct {
-	TaskTarget string
-	Change     string
-}
-
-// Latest full operator decision payload recorded for this closed change.
-func (q *Queries) DeliveryClosedDecisionRecord(ctx context.Context, arg DeliveryClosedDecisionRecordParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, deliveryClosedDecisionRecord, arg.TaskTarget, arg.Change)
-	var value []byte
-	err := row.Scan(&value)
-	return value, err
-}
-
 const deliveryClosedWithdrawn = `-- name: DeliveryClosedWithdrawn :one
 SELECT EXISTS (
  SELECT FROM question q

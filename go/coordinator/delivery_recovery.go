@@ -158,8 +158,6 @@ type deliveryRecoveryObservation struct {
 	queueLabelled         bool // the merge request carries the project's own merge-queue label
 	managedDraft          bool
 	closed, merged        bool
-	branchPresent         bool
-	branchErr             error
 	running, queued       bool
 	requiredCIComplete    bool
 	requiredCIObserved    bool
@@ -395,31 +393,13 @@ type ciRecoveryPullGetKey struct{}
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
 	id := deref(target.worker.TaskID)
 	var scopeRestart, pending bool
-	var pendingReopen *closedChangeRecord
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		scopeRestart, err = reviewConvergenceOwnsClosedChange(q, id, target.key())
 		if err != nil || scopeRestart {
 			return err
 		}
 		pending, err = q.db().TaskHasPendingWork(q.ctx(), &id)
-		if err != nil || pending {
-			return err
-		}
-		raw, rerr := q.db().DeliveryClosedDecisionRecord(q.ctx(), db.DeliveryClosedDecisionRecordParams{
-			TaskTarget: "task:" + id, Change: target.key(),
-		})
-		if rerr != nil {
-			if errors.Is(rerr, pgx.ErrNoRows) {
-				return nil
-			}
-			return rerr
-		}
-		var rec closedChangeRecord
-		if json.Unmarshal(raw, &rec) == nil && rec.Action == closedActionReopen &&
-			(rec.ReopenState == closedReopenPending || rec.ReopenState == closedReopenUnconfirmed) {
-			pendingReopen = &rec
-		}
-		return nil
+		return err
 	}); err != nil {
 		return err
 	}
@@ -450,15 +430,12 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	if pending && (err != nil || o.cancelledRun.ID == 0) {
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "pending-work-at-poll")
 	}
-	if isDeferredDeliveryReadError(err) && pendingReopen == nil {
+	if isDeferredDeliveryReadError(err) {
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
 	}
-	if isTransientForgeReadError(err) && pendingReopen == nil {
+	if isTransientForgeReadError(err) {
 		log.Printf("delivery recovery %s: transient forge read failure, deferring to next pass: %v", target.key(), err)
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-transient-failure")
-	}
-	if pendingReopen != nil {
-		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
 	}
 	if err == nil && o.missingCI == nil && o.work(true).code == deliveryCheckFailed {
 		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
@@ -644,7 +621,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	if o.closed && readErr == nil && deref(t.WaitReason) == awaitingReviewReplan {
-		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head, false)
+		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head)
 		if _, _, err := closedChangeReplan(q, t, decision.ClosedChange); errors.Is(err, errTaskWaitingReviewReplan) {
 			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
 				return err
@@ -1342,12 +1319,12 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		}
 		return nil // The open project Problem remains visible to operators.
 	}
-	options, decision := closedChangeQuestionSpec(open, target, o, head, deliveryCanReopen(q, target, o))
+	options, decision := closedChangeQuestionSpec(open, target, o, head)
 	recipient := *q
 	recipient.person = q.peopleSnapshot().person(owner)
 	cc := decision.ClosedChange
 	eligible, err := checkedRecoveryControls(cc.Actions, func(action string) error {
-		_, err := checkClosedChangeAction(&recipient, open, t.ID, cc, action, cc.SessionID, time.Time{})
+		_, err := checkClosedChangeAction(&recipient, open, t.ID, cc, action, time.Time{})
 		return err
 	})
 	if err != nil {
