@@ -914,6 +914,7 @@ func executionSpan(execution string, l *live) {
 	tp := str0(c.Traceparent())
 	ctx := obs.WithRun(obs.WithRemote(context.Background(), tp), commandSpanRun(c.Run(), execution))
 	_, s := obs.StartAt(ctx, "execution", obs.KindInternal, l.workerExit.StartedAt)
+	s.SpanID = runSpanID(c.Id()) // the worker hangs what the run does under this id
 	if _, _, ok := obs.ParseTraceparent(tp); !ok {
 		s.Set("missing.parent", "command trace context unavailable")
 	}

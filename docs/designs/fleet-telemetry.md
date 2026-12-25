@@ -243,6 +243,19 @@ For the [supported browser requests](fleet-error-tracking.md#2-browser-tunnel), 
 
 **Package `obs`** (stdlib only, in the Go module): `obs.Start(ctx, name, kind) (ctx, *Span)`, `(*Span).Set(key, value)`, `(*Span).End(err)`, `obs.Handler(http.Handler)`, `obs.Transport(http.RoundTripper)`, `obs.Pass(ctx, name, func(ctx) (items int, err error))`. Context carries trace and run identity (project, task, execution, actor). Trace data rides in the request context. `log/slog` replaces `log` in a stage 0 change, and every line carries `trace_id` from context.
 
+### Inside a run
+
+The run's worker derives spans from the normalized events of every harness ([`go/executor/run_spans.go`](../../go/executor/run_spans.go)) and hangs them under the run's `execution` span, as it does the worker's and the Fleet subcommands' own spans (`FLEET_RUN_TRACE`). The worker records no `exec.ps`: it samples its processes many times a second. All are kind `check`, so a failed tool call raises no error-spike problem. They hold names, states and times, never input or output.
+
+| Span | Meaning |
+| --- | --- |
+| `tool` | one tool call. `fleet.tool` is the harness's own tool name (`Bash`, `commandExecution`), or `server/tool` for a server's. An Antigravity or ACP built-in's name is free text, so its protocol kind stands in (`execute`, `read`, `edit`) |
+| `wait` | from the start until the harness's session is set up, and the time after a turn ended until the run went on |
+| `model` | run time that no call or wait covers; written when the run ends |
+| `tool_servers` | written at the first call: `fleet.mcp.<server>` = reported state. Antigravity reports none: `listed` or `not_listed`, from the server's MCP receipt |
+
+A Codex call's time is its `durationMs`, else the time since its `item/started`. A Codex call cut off by a stopped run counts as `model`.
+
 ### Coordinator passes
 
 `every` and `everyWake` run one invocation at a time and wrap named passes in `obs.Pass`. The unnamed execution-lock diagnostic reports on the observed payload-storage trace. The item runner isolates each item's transactional work and records the identity and reason for each failure in the pass error. Independent operations still run after a failure. Bounded scans pin the upper key for each sweep, advance past attempted items regardless of outcome, and wrap at the end so failed items can retry even when more items arrive. Scan errors leave the cursor in place.

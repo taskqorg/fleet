@@ -841,8 +841,12 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 	if spanStore == nil {
 		return out, nil
 	}
-	params := map[string]string{"t": traceID}
-	if err := readTraceSpans(q, &out, "trace_id = {t:String}", params, 10000); err != nil {
+	params, filter := map[string]string{"t": traceID}, "trace_id = {t:String}"
+	if e := deref(r.ExecutionId); e != "" { // runs that follow one another share a trace: one run's question returns that run
+		params["e"] = e
+		filter += " AND (execution_id = {e:String} OR execution_id IS NULL AND parent_span_id IN (SELECT span_id FROM span WHERE trace_id = {t:String} AND execution_id = {e:String}))"
+	}
+	if err := readTraceSpans(q, &out, filter, params, 10000); err != nil {
 		if r.Pass != nil {
 			return out, fail(503, "Span store unavailable")
 		}
