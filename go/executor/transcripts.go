@@ -203,9 +203,10 @@ func antigravityFolders(path string) map[string][]string {
 }
 
 // judgeAntigravity: a conversation goes only when every folder it ran in is a Fleet session folder, or every one is a
-// place of Fleet's account probes: the account's home, or the worktree of a sandbox probe.
+// place of Fleet's account probes: the account's home, or the worktree of a sandbox probe. Every copy of the id is
+// judged by its own folders, and one that does not qualify keeps them all.
 func judgeAntigravity(t *transcript, uris []string, home string, sessionRoots []string) {
-	probes := 0
+	probes, sessions := 0, 0
 	for _, uri := range uris {
 		dir, ok := strings.CutPrefix(uri, "file://")
 		if !ok || filepath.Clean(dir) != dir {
@@ -219,6 +220,7 @@ func judgeAntigravity(t *transcript, uris []string, home string, sessionRoots []
 			name, rest, _ := strings.Cut(rel, "/")
 			if inside && sessionFolder.MatchString(name) {
 				t.folders = append(t.folders, name)
+				sessions++
 			} else if inside && strings.HasPrefix(name, ".antigravity-probe-session-") && rest == "worktree" {
 				probes++
 			} else {
@@ -227,7 +229,7 @@ func judgeAntigravity(t *transcript, uris []string, home string, sessionRoots []
 			break
 		}
 	}
-	t.keep = len(uris) == 0 || probes != len(uris) && len(t.folders) != len(uris)
+	t.keep = t.keep || len(uris) == 0 || probes != len(uris) && sessions != len(uris)
 }
 
 // transcriptUse: the newest change and the size of a transcript file or folder.
