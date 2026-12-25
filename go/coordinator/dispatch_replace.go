@@ -287,6 +287,13 @@ func (a *App) replaceUnhandedStarts(q *Request, ids []string, k *dispatchContext
 		if err != nil {
 			return err
 		}
+		e, err := executionGetAs[dispatchExecution](q, id)
+		if err != nil {
+			return err
+		}
+		if replaced || e.HostID == nil || e.State != "preparing" {
+			a.balanceEpoch.Add(1) // the run left its slot: what this pass places next reads the host slots again
+		}
 		if replaced {
 			// Slot counts of the pass snapshot still hold this run on its old host.
 			if k, err = loadDispatchContext(q, q.ctx()); err != nil {

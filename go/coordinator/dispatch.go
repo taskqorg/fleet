@@ -2252,14 +2252,17 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 			return passErr
 		}
 		err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-			fresh, err := loadDispatchContext(q, q.ctx())
-			if err != nil {
-				return err
+			// The pass snapshot, as for queued runs below: a load per placed start would hold DISPATCH for each one.
+			if pending, current := a.balancePending.Load(), a.balanceEpoch.Load(); pending != 0 || current != balanceEpoch {
+				fresh, err := loadDispatchContext(q, q.ctx())
+				if err != nil {
+					return err
+				}
+				k, balanceEpoch = fresh, current
 			}
-			return a.replaceUnhandedStarts(q, []string{id}, fresh, polling, st)
+			return a.replaceUnhandedStarts(q, []string{id}, k, polling, st)
 		})
 		a.updateDrain.Leave()
-		a.balanceEpoch.Add(1) // the queued pass below reads host slots again after a replacement
 		if err != nil {
 			st.skipped = true
 			passErr = errors.Join(passErr, fmt.Errorf("replace start %s: %w", id, err))
