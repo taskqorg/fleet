@@ -222,7 +222,8 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 
 	// Failed runs that need a look (executions_list needsYou): operator-initiated product failures by plain cause and host,
 	// and the failures since the visit. Host jobs, bot-owned runs, and raw host/infra execution failures are hidden.
-	rp := db.TaskExecutionsPageParams{NeedsYou: true}
+	blockerCutoff := now.Add(-24 * time.Hour).Truncate(time.Millisecond)
+	rp := db.TaskExecutionsPageParams{NeedsYou: true, HomeSince: pgTime(&blockerCutoff)}
 	rp.Projects, rp.ProjectsNull = projectSplit(r.ProjectIds)
 	rp.Excluded, rp.ExcludeNull = projectSplit(r.ExcludeProjectIds)
 	runs, err := q.db().TaskExecutionsPage(q.ctx(), rp)
@@ -251,7 +252,6 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 			supersededExec[id] = true
 		}
 	}
-	blockerCutoff := now.Add(-24 * time.Hour).UnixMilli()
 	for _, e := range runs {
 		if botOwnedExec[deref(e.ID)] || supersededExec[deref(e.ID)] {
 			continue
@@ -266,9 +266,6 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 			seen = e.LastSeenAt
 		}
 		at := homeMs(seen)
-		if at > 0 && at < blockerCutoff {
-			continue
-		}
 		if e.State != nil && *e.State == db.ExecutionStateFailed && at >= since.UnixMilli() {
 			out.Counts.FailedSince++
 		}
