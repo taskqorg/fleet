@@ -175,7 +175,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if s := row("db.statement.unnamed", "invented"); s == nil || s.DurationNs == 0 {
+		if s := row("db.statement.sql.select", "invented"); s == nil || s.DurationNs == 0 {
 			t.Errorf("a statement that still runs: %+v", s)
 		}
 

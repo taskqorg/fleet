@@ -23,6 +23,10 @@ const statementMeterKeys = 5000
 
 const (
 	statementRest = "rest"
+	// commandStatement is the name prefix of a statement known by its command word only.
+	commandStatement = "sql."
+	// statementOperationAttr + operation: the time (us) of that operation in a row that more than one operation called.
+	statementOperationAttr = "db.statement.op."
 	// statementSpan is the name prefix of a statement's row; statementMeterSpan is the row each write-out adds for the
 	// time it covers, so a minute without a statement differs from a minute without a meter.
 	statementSpan      = "db.statement."
@@ -38,6 +42,7 @@ type statementUse struct {
 	calls, errors  uint64
 	total, longest time.Duration
 	hash           string
+	class          string // why a failed call failed: its SQLSTATE, else a class of obs.Classify
 }
 
 // runningStatement is a statement, or a batch, that has not ended. Its SQL text serves only the hash.
@@ -99,7 +104,18 @@ func (m *statementMeter) end(conn *pgx.Conn, r *runningStatement, err error) {
 	u.calls++
 	if err != nil {
 		u.errors++
+		u.class = statementErrorClass(err)
 	}
+}
+
+func statementErrorClass(err error) string {
+	if code := pgCode(err); code != "" {
+		return code
+	}
+	if errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	return obs.Classify(err)
 }
 
 // count adds the time of r that no write-out has yet; the caller holds mu.
@@ -112,7 +128,8 @@ func (m *statementMeter) count(r *runningStatement, now time.Time) *statementUse
 	}
 	if u == nil {
 		u = &statementUse{}
-		if key.statement != statementRest && key.statement != "unnamed" {
+		// One command word stands for many texts, so its hash would say nothing.
+		if key.statement != statementRest && key.statement != "unnamed" && !strings.HasPrefix(key.statement, commandStatement) {
 			u.hash = sha256hex([]byte(strings.Join(r.sql, "\n")))[:12]
 		}
 		m.uses[key] = u
@@ -163,14 +180,17 @@ func (m *statementMeter) writeOut() {
 		statementUse
 		top  statementKey
 		most time.Duration
+		ops  map[string]time.Duration
 	}
 	rows := map[string]*statementRow{}
 	for key, u := range uses {
 		r := rows[key.statement]
 		if r == nil {
-			r = &statementRow{top: key, most: -1}
+			r = &statementRow{top: key, most: -1, ops: map[string]time.Duration{}}
 			rows[key.statement] = r
 		}
+		r.ops[key.operation] += u.total
+		r.class = cmp.Or(r.class, u.class) // one of them, when calls failed for several reasons
 		r.calls, r.errors, r.total, r.longest = r.calls+u.calls, r.errors+u.errors, r.total+u.total, max(r.longest, u.longest)
 		if u.total > r.most {
 			r.top, r.most, r.hash = key, u.total, u.hash
@@ -182,7 +202,14 @@ func (m *statementMeter) writeOut() {
 		span.Set("fleet.operation", r.top.operation)
 		span.Set("db.statement.operation_us", strconv.FormatInt(r.most.Microseconds(), 10))
 		span.Set("db.statement.longest_us", strconv.FormatInt(r.longest.Microseconds(), 10))
+		if len(r.ops) > 1 {
+			for op, d := range r.ops {
+				span.Set(statementOperationAttr+op, strconv.FormatInt(d.Microseconds(), 10))
+			}
+		}
 		if r.errors > 0 {
+			// The outcome stays ok in the store; every reader takes the error from the attribute (statementFailed).
+			span.ErrorClass = r.class
 			span.Set("db.statement.errors", strconv.FormatUint(r.errors, 10))
 		}
 		if r.hash != "" {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // Read runs fn in a read-only repeatable-read snapshot as person q (its scope), or as the coordinator's background work
@@ -200,7 +201,9 @@ type backgroundTxKey struct{}
 
 func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string, retry bool, fn func(q *Request) error) error {
 	if q == nil {
-		return s.txLocks(context.WithValue(ctx, backgroundTxKey{}, true), nil, write, locks, retry, func(tx pgx.Tx) error { return fn(backgroundRequest(ctx, s.appOf(), tx)) })
+		return s.txLocks(context.WithValue(ctx, backgroundTxKey{}, true), nil, write, locks, retry, func(tx pgx.Tx) error {
+			return fn(backgroundRequest(deliveryTxContext(ctx, tx), s.appOf(), tx))
+		})
 	}
 	sc := requestDatabaseScope(q)
 	if write && q.r != nil && q.r.Pattern != "" && ctx.Value(writeOperationKey{}) == nil {
@@ -214,6 +217,19 @@ func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string,
 		}()
 		return fn(q)
 	})
+}
+
+// deliveryTxContext puts the callback's statements and spans under the transaction's delivery.db span, so that its
+// db.ms and slowest statement describe the whole transaction and not only BEGIN, locks and COMMIT.
+func deliveryTxContext(ctx context.Context, tx pgx.Tx) context.Context {
+	v, ok := txLockStates.Load(tx)
+	if !ok || v.(*txLockState).deliveryDB == nil {
+		return ctx
+	}
+	if op := writeOperation(ctx); op != "unknown" { // a pass span names the operation; keep it
+		ctx = withWriteOperation(ctx, op)
+	}
+	return obs.With(ctx, v.(*txLockState).deliveryDB)
 }
 
 func requestDatabaseScope(q *Request) *Scope {

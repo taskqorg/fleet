@@ -31,7 +31,8 @@ const (
 	Cancelled = "cancelled"
 )
 
-// ErrorClasses: the closed list of error_class values. A new class is a code change.
+// ErrorClasses: the closed list of error_class values, a failed database statement's row apart, which carries its
+// SQLSTATE. A new class is a code change.
 var ErrorClasses = []string{"timeout", "auth", "http_4xx", "http_5xx", "pg_conflict", "pg", "network", "decode", "panic", "internal"}
 
 // Span is one row of the ClickHouse span table; JSON names are its columns (JSONEachRow).
@@ -154,6 +155,9 @@ func WithRemote(ctx context.Context, tp string) context.Context {
 
 // From is the span in ctx, or nil.
 func From(ctx context.Context) *Span { s, _ := ctx.Value(spanKey).(*Span); return s }
+
+// With returns ctx whose span is s: what runs under it counts on s and becomes its child.
+func With(ctx context.Context, s *Span) context.Context { return context.WithValue(ctx, spanKey, s) }
 
 // Traceparent is the W3C header for the span in ctx, or "".
 func Traceparent(ctx context.Context) string {

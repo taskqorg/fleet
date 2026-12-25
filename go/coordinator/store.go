@@ -162,6 +162,7 @@ type txLockState struct {
 	mu              sync.Mutex
 	write           bool
 	held            map[string]bool
+	deliveryDB      *obs.Span // nil outside the delivery pass
 	hasMax          bool
 	maxRank         int
 	maxKey          string
@@ -792,7 +793,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 				s.lockObserver.active.Store(backend, active)
 			}
 		}
-		state := &txLockState{write: write, held: map[string]bool{}, globalWait: globalWait}
+		state := &txLockState{write: write, held: map[string]bool{}, globalWait: globalWait, deliveryDB: deliveryDB}
 		txLockStates.Store(tx, state)
 		q := db.New(tx)
 		// A read transaction holds the snapshot of its first statement. That statement also takes the transaction's copy
