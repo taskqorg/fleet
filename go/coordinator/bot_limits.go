@@ -249,7 +249,7 @@ func callingBot(q *Request) (workingBot, error) {
 // agentMaySaveProject compares the settings with their defaults filled in, as Fleet applies them. No agent changes the
 // merge and acceptance grant or the approvals: that widens its own rights. A bot's run keeps to botProjectSettings.
 func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
-	if q.agent == "" {
+	if !byAgent(q) {
 		return nil
 	}
 	caller, err := callingBot(q)

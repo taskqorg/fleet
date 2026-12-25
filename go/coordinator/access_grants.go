@@ -926,6 +926,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
+		if q.hubFleet != nil && g.AskedBy != actor(q, "operator") { // an outside agent reads and changes only its person's asks
+			return no, fail(409, "Request "+r.RequestId+" is taken: use a new requestId")
+		}
 		if g.ServerID == serverID && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, payload.Scope) && g.YoutrackBinding == payload.YoutrackBinding && g.YoutrackProjectID == payload.YoutrackProjectID && sameExpiry(g.ExpiresAt, r.ExpiresAt) {
 			return accessGrantView(g, via), nil
 		}
