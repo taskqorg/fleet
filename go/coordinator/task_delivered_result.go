@@ -416,7 +416,7 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 			}
 		}
 		// The only requirement of a task is what its accepted result is.
-		if rows := obligations(t); len(rows) == 1 && stated[rows[0].Id].missing == "" {
+		if rows := obligations(t); len(rows) == 1 && !stated[rows[0].Id].unbuilt() {
 			c.Settle[rows[0].Id] = []contract.TaskRequirementEvidence{{Ref: "accepted result " + firstString(basis.executionID, by)}}
 		}
 		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
