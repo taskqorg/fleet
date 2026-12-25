@@ -4,6 +4,19 @@ Bot memory and session boundaries, wake admission, automation scheduling, and ex
 
 A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
 
+## Home and spare host
+
+A bot's run in its own conversation goes to its home host: the bot setting `homeHost`, or without one the Fleet server (the executor on the coordinator's machine, as `pds18-state.json` records it). Where neither is known, nothing limits the host. The one other host that may take it is `spareHost`; no third host does, and neither a host the run names nor the host of its last turn changes this (`go/coordinator/bot_hosts.go`). Both are settings of `bot_settings_save`.
+
+- The spare takes the run at once when the home refuses: no login for the agent, offline, paused, or any other refusal that does not end by itself.
+- A home that is only busy (overloaded, at its limit of runs, updating) is waited for `spareAfterMinutes` (default 2), then the spare takes the run.
+- While the bot is not on its home, its page says why (`bot_get` `hostLine`). The line follows the last placement of a run; saving settings clears it.
+- When neither host takes it, the line says the cause of each, that the bot's work waits and who acts; the bot's page and Live show it (`hostBlocked`). Unless both reasons end by themselves, one Problem `bot-host:<bot>` goes to the coordinator's list, not to a bot. It closes when a run is placed.
+
+A subscription binding marked "bots only" ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)) serves these runs and no other. Task, pipeline, Lab and review runs of a bot are not among them.
+
+## What a bot's run may not do
+
 A bot's run controls no bot and needs the owner's grant to merge, deploy or delete (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do. `go/coordinator/bot_limits.go` holds the lists.
 
 In the groups of operations that hold access (`contracts/ops-<group>.schema.json` for `accounts`, `people`, `projects`, `bots` and `telegram`, and the operations `hosts_*`) every write is refused, a new operation too, unless `botAllowedOps` names it with a reason. Allowed are asking a person (`access_grant_ask`, `budget_ask`, `connections_key_request`, `project_app_ask`, `service_grant_ask`), reading from a provider or a host (`access_check`, `account_discover`, `subscription_limits_refresh`), `focus_set`, `project_create`, `project_update`, `project_prepare_checkout`, its own `bot_memory_save`, `bot_run`, `bot_stop` and `bot_task_link`, and `youtrack_comment_sync`. `access_check` does not add a check tool to a connection for a bot.

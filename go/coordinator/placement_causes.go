@@ -49,6 +49,7 @@ const (
 	RefusalHostPreparation                 RefusalCode = "host_preparation"
 	RefusalHostLost                        RefusalCode = "host_lost"
 	RefusalHostBotNoOperations             RefusalCode = "host_bot_no_operations"
+	RefusalBotSpareWait                    RefusalCode = "bot_spare_wait"
 	RefusalRouteDown                       RefusalCode = "route_down"
 	RefusalRouteShare                      RefusalCode = "route_share"
 	RefusalSubscriptionPaused              RefusalCode = "subscription_paused"
@@ -75,6 +76,8 @@ const (
 	RefusalPlacementRequestedSubscription RefusalCode = "placement_requested_subscription"
 	RefusalHostRequested                  RefusalCode = "host_requested"
 	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
+	RefusalHostNotBots                    RefusalCode = "host_bot_elsewhere"
+	RefusalSubscriptionBotsOnly           RefusalCode = "subscription_bots_only"
 
 	// Defect causes: something is missing or broken on a resource.
 	RefusalForgePermissionDenied       RefusalCode = "forge_permission_denied"
@@ -125,6 +128,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostLost, Class: ClassPassing},            // Fleet retries after a later run succeeds on the host
 	{Code: RefusalRouteDown, Class: ClassPassing},           // route health: the next check is due in at most one probe interval
 	{Code: RefusalHostBotNoOperations, Class: ClassPassing}, // a preference: the bot runs there when no other host can take it
+	{Code: RefusalBotSpareWait, Class: ClassPassing},        // a busy home: the spare takes the bot after its wait
 	{Code: RefusalRouteShare, Class: ClassPassing},          // route health: a suspect or recovering route takes part of the work
 	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
@@ -153,6 +157,8 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalPlacementRequestedSubscription, Class: ClassIntendedSetting},
 	{Code: RefusalHostRequested, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementReviewAuthority, Class: ClassIntendedSetting},
+	{Code: RefusalHostNotBots, Class: ClassIntendedSetting},
+	{Code: RefusalSubscriptionBotsOnly, Class: ClassIntendedSetting},
 
 	// Defects
 	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
@@ -446,6 +452,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			rest = parts[2]
 		}
 		switch {
+		case rest == "bots-only":
+			return RefusalSubscriptionBotsOnly, "subscription:" + subID
 		case rest == "not-taken":
 			return RefusalSubscriptionNotTaken, "subscription:" + subID
 		case rest == "paused":
@@ -498,6 +506,10 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostPreparation, res
 		case rest == "lost":
 			return RefusalHostLost, res
+		case rest == "not-bot-host":
+			return RefusalHostNotBots, res
+		case rest == "bot-spare-wait":
+			return RefusalBotSpareWait, res
 		case rest == "no-operations":
 			return RefusalHostBotNoOperations, res
 		case rest == "required-platform":
@@ -572,7 +584,7 @@ func connectionPlacementRefusal(code string) RefusalCode {
 // of the director is bound to the host. No pass clears it without a changed setting.
 func eligibilityRefusal(code RefusalCode) bool {
 	switch code {
-	case RefusalDirectorSubscription, RefusalSubscriptionNotTaken, RefusalHostHolder, RefusalHostSubscriptionHarness:
+	case RefusalDirectorSubscription, RefusalSubscriptionNotTaken, RefusalHostHolder, RefusalHostSubscriptionHarness, RefusalSubscriptionBotsOnly:
 		return true
 	}
 	return false

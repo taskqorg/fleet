@@ -105,6 +105,45 @@ func TestContinuationPlace(t *testing.T) {
 		}
 	})
 
+	// docs/designs/fleet-lab.md R3.8: the bot's home leads, its spare waits while the home is only busy and takes the bot
+	// at once when the home refuses; no other host takes it.
+	t.Run("a bot's home and spare", func(t *testing.T) {
+		b := &botPlacement{name: "Bot", home: "home", spare: "spare", after: botSpareAfter}
+		if b.refuses("home") || b.refuses("spare") || !b.refuses("other") || (&botPlacement{}).refuses("other") {
+			t.Error("the hosts that take the bot")
+		}
+		for _, c := range []struct {
+			cause  string
+			waited int64
+			want   string
+		}{
+			{"", 0, "home"},
+			{"host:home:overloaded", 0, ""},
+			{"host:home:overloaded", botSpareAfter.Milliseconds(), "spare"},
+			{"director:someone:claude", 0, "spare"},
+		} {
+			home := &candidate{Host: "home", Harness: "claude", Cause: c.cause}
+			if c.cause != "" {
+				home.Skipped = "not now"
+			}
+			routes, run := []*candidate{{Host: "spare"}, home}, &dispatchExecution{}
+			if c.waited != 0 {
+				run.BotHomeBusySince = ptr(now - c.waited)
+			}
+			b.rank(routes, run, now)
+			got := ""
+			if best, _, _ := dispatchChoice(routes); best != nil {
+				got = best.Host
+			}
+			if got != c.want {
+				t.Errorf("home %q after %d ms: %q takes it, want %q", c.cause, c.waited, got, c.want)
+			}
+		}
+		if why, login, _ := botHostState(nil, "home", "claude"); why != "has no Claude login" || !login {
+			t.Errorf("a home without a login reads %q", why)
+		}
+	})
+
 	t.Run("native session", func(t *testing.T) {
 		native := ptr("native-session")
 		if nativeFor(native, ptr(host), host) != native || nativeFor(native, nil, host) != native {

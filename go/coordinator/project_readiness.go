@@ -288,7 +288,7 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 	}
 	var found []accountBinding
 	for _, a := range in.accounts {
-		if !allowed || a.Harness != harness || a.Intake == "paused" || deref(a.ProjectID) != "" && *a.ProjectID != pid ||
+		if !allowed || a.Harness != harness || a.Intake == "paused" || deref(a.ProjectID) != "" && *a.ProjectID != pid || slices.Contains(a.BotsOnlyHosts, host) ||
 			(in.owner == nil || a.Holder != in.owner.Email) && !slices.Contains(takeProjectsOf(a.Take), pid) {
 			continue
 		}

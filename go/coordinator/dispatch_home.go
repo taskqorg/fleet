@@ -248,6 +248,7 @@ func routeExcluded(c *candidate) bool {
 	return code == RefusalPlacementOnlyHost || code == RefusalPlacementOnlySubscription || code == RefusalHostAvoided ||
 		code == RefusalPlacementHarness || code == RefusalHostHolder || code == RefusalHostTrust ||
 		code == RefusalSubscriptionNotTaken || code == RefusalDirectorSubscription ||
+		code == RefusalHostNotBots || code == RefusalSubscriptionBotsOnly ||
 		code == RefusalPlacementRequestedSubscription || code == RefusalHostRequested
 }
 

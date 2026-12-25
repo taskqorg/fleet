@@ -278,6 +278,19 @@
         },
         "duty": {
           "$ref": "#/$defs/BotDuty"
+        },
+        "homeHost": {
+          "type": "string",
+          "$comment": "the host the bot's runs go to; absent or empty is the Fleet server (the executor on the coordinator's machine)"
+        },
+        "spareHost": {
+          "type": "string",
+          "$comment": "the one other host that takes the bot when the home refuses or stays busy"
+        },
+        "spareAfterMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "$comment": "how long a busy home is waited for before the spare takes the bot; absent is 2"
         }
       }
     },
@@ -366,6 +379,14 @@
         "avatar": {
           "$ref": "#/$defs/BotAvatar",
           "$comment": "absent: the bot shows its letter"
+        },
+        "hostLine": {
+          "type": "string",
+          "$comment": "why the bot is not on its home host, as the last placement of its run found; absent on the home"
+        },
+        "hostBlocked": {
+          "type": "boolean",
+          "$comment": "neither the home nor the spare takes the bot"
         },
         "needsYou": {
           "type": "boolean",
@@ -477,6 +498,12 @@
         "avatar": {
           "$ref": "#/$defs/BotAvatar",
           "$comment": "absent: the bot shows its letter"
+        },
+        "hostLine": {
+          "type": "string"
+        },
+        "hostBlocked": {
+          "type": "boolean"
         },
         "needsYou": {
           "type": "boolean",
