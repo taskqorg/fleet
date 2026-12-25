@@ -270,10 +270,11 @@ SELECT * FROM problem WHERE cause = 'review-nonconvergent:' || sqlc.arg(task_id)
 ORDER BY seq DESC LIMIT 1;
 
 -- name: TaskReviewReplanChanges :many
-SELECT a.project_id, a.value, a.at, ''::text AS pending_task FROM audit_log a
-WHERE a.field IN ('review-replan', 'review-replan-owner-amendment') AND a.at >= sqlc.arg(window_start) AND a.at < sqlc.arg(window_end)
+-- What changed under an agreed task, told in the daily summary: replans, and parts a task closed without.
+SELECT a.project_id, a.value, a.at, ''::text AS pending_task, a.field::text AS field FROM audit_log a
+WHERE a.field IN ('review-replan', 'review-replan-owner-amendment', 'task_remainder') AND a.at >= sqlc.arg(window_start) AND a.at < sqlc.arg(window_end)
 UNION ALL
-SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text
+SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text, ''::text
 FROM problem p
 JOIN question q ON q.id=p.question_id
 JOIN task t ON t.id=q.task_id

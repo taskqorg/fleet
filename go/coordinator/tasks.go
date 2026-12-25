@@ -496,6 +496,11 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 				return "", err
 			}
 		}
+		if trigger == "delivered_with_gap" {
+			if err := carryRemainder(q, id, ""); err != nil {
+				return "", err
+			}
+		}
 		// A closed task has no continuation left to unblock.
 		if rule.to == "completed" || rule.to == "cancelled" {
 			if err := closeTerminalTaskLinks(q, t, rule.to); err != nil {
@@ -2534,6 +2539,9 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
 		return err
 	}
+	if err := carryRemainder(q, id, basis.executionID); err != nil {
+		return err
+	}
 	evidence := basis.record(q, by)
 	gap, err := basis.recordedGap(q, id, evidence)
 	if err != nil {
@@ -2712,6 +2720,10 @@ type newTask struct {
 	RepositoryID                                            *string    // project repository of the work; nil is the primary one
 	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
+	// Carries: Fleet's own follow-up of a closing task (task_remainder.go). What the project can run is no reason to
+	// refuse it: the closure would fail with it. It keeps the closed task's repository, also one since removed, so a
+	// start is refused (task_repository.go) instead of running against another one.
+	Carries bool
 }
 
 func createTask(q *Request, v newTask) (string, error) {
@@ -2806,7 +2818,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 			}
 		}
 	}
-	if pid := deref(v.ProjectID); pid != "" {
+	if pid := deref(v.ProjectID); pid != "" && !v.Carries {
 		if retired, err := projectRetired(q, pid); err != nil || retired {
 			if err == nil {
 				err = fail(404, "Unknown project")
@@ -2815,11 +2827,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		}
 	}
 	// A project that blocks the worker role (roles.worker "none") never runs a task: refuse it here, not in the queue.
-	if pid := deref(v.ProjectID); pid != "" && linkKind != string(contract.BotTaskLinkKindManaged) && roleBlocked(projectSettingsOf(q, pid), "worker") {
+	if pid := deref(v.ProjectID); pid != "" && !v.Carries && linkKind != string(contract.BotTaskLinkKindManaged) && roleBlocked(projectSettingsOf(q, pid), "worker") {
 		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
 	}
 	// Fleet's visual tasks also need the designer role (autostart waits on "no designer role" otherwise).
-	if pid := deref(v.ProjectID); pid == "fleet" && linkKind != string(contract.BotTaskLinkKindManaged) {
+	if pid := deref(v.ProjectID); pid == "fleet" && !v.Carries && linkKind != string(contract.BotTaskLinkKindManaged) {
 		var req struct {
 			VisualImpact string `json:"visualImpact"`
 		}
@@ -2848,6 +2860,9 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
+	if pid := deref(v.ProjectID); v.Carries && pid != "" && roleBlocked(projectSettingsOf(q, pid), "worker") {
+		v.Held = true
+	}
 	var heldBy, heldByName *string
 	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
 		return "", fail(400, "Expected held with holdReason fplan")
@@ -2858,9 +2873,12 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
-	repositoryID, err := validTaskRepository(q, v.ProjectID, deref(v.RepositoryID))
-	if err != nil {
-		return "", err
+	repositoryID := v.RepositoryID
+	if !v.Carries {
+		var err error
+		if repositoryID, err = validTaskRepository(q, v.ProjectID, deref(v.RepositoryID)); err != nil {
+			return "", err
+		}
 	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
