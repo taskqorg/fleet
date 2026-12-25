@@ -188,7 +188,8 @@ func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, 
 	checkout := ctx.Value(dbCheckoutKey{}).(dbCheckout)
 	defer checkout.cancel()
 	operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
-	if inboxReadTiming(operation) {
+	// problems_list has a tail that a wait for a connection could explain, so its trace shows the checkout too.
+	if inboxReadTiming(operation) || operation == "problems_list" {
 		recordPhase(ctx, "pool.checkout."+t.name, time.Since(checkout.started))
 		if obs.From(ctx) != nil {
 			_, span := obs.StartAt(ctx, "db.pool.checkout", obs.KindInternal, checkout.started)

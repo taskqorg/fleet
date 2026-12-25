@@ -66,6 +66,11 @@ var memoStatements = []string{
 	// The subscriptions with their quota links, per waiting run and per project.
 	"-- name: AccountRows ", "-- name: AccountRowOf ", "-- name: AccountQuotaAliases ", "-- name: AccountBindingQuotaIdentity ",
 	"-- name: BalanceLatestChange ", "-- name: AccountHostHarnessAllowed ", "-- name: HostRecords ",
+	// The recovery checks of the waiting Problems (problems_list): the caller's bot and the duties for each row, and
+	// the task's facts for each action of a row.
+	"-- name: BotDuties ", "-- name: ExecutionBotID ", "-- name: ExternalHandoffGet ",
+	"-- name: TaskHasOpenBlockingQuestion ", "-- name: TaskHasOpenDependency ", "-- name: TaskPublishingStatusReceipts ",
+	"-- name: RetainedPublishingDisplayHistory ", "-- name: TaskStallObservationSchedules ", "-- name: TaskOriginalArtifacts ",
 }
 
 type memoResult struct {

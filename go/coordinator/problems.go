@@ -958,9 +958,14 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	if r.MinSeverity != nil {
 		minSeverity = ptr(string(*r.MinSeverity))
 	}
-	rows, err := q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
-		ProjectID: r.ProjectId, Before: before, Lim: int32(lim + 1), IncludeSnoozed: r.IncludeSnoozed,
-		MinSeverity: minSeverity, Waiting: waiting})
+	// Each phase has its own span, which counts its statements, so a slow call shows where the time went.
+	var rows []db.ProblemsListRow
+	err := requestPhase(q, "problems_list.query", func(q *Request) (err error) {
+		rows, err = q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
+			ProjectID: r.ProjectId, Before: before, Lim: int32(lim + 1), IncludeSnoozed: r.IncludeSnoozed,
+			MinSeverity: minSeverity, Waiting: waiting})
+		return err
+	})
 	if err != nil {
 		return out, err
 	}
@@ -968,19 +973,35 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 		rows, out.HasMore = rows[:lim], true
 	}
 	owners := map[string]db.ProblemOwnerInfoRow{}
-	for _, listed := range rows {
-		row := problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false)
-		if waiting {
-			if row.Waiting, err = problemWaiting(q, listed, row, owners[deref(listed.Problem.OwnerBotID)]); err != nil {
-				return out, err
-			}
+	_ = requestPhase(q, "problems_list.rows", func(q *Request) error {
+		for _, listed := range rows {
+			out.Problems = append(out.Problems, problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false))
 		}
-		out.Problems = append(out.Problems, row)
+		return nil
+	})
+	if !waiting {
+		return out, nil
 	}
-	if waiting && r.Before == nil {
+	// The recovery checks of the rows read the same caller, duties, task and run again and again (memoStatements).
+	err = requestPhase(q, "problems_list.waiting", func(q *Request) error {
+		_, err := memoReads(q, func(q *Request) (none struct{}, err error) {
+			for i, listed := range rows {
+				row := &out.Problems[i]
+				if row.Waiting, err = problemWaiting(q, listed, *row, owners[deref(listed.Problem.OwnerBotID)]); err != nil {
+					return none, err
+				}
+			}
+			return none, nil
+		})
+		return err
+	})
+	if err != nil || r.Before != nil {
+		return out, err
+	}
+	err = requestPhase(q, "problems_list.questions", func(q *Request) error {
 		questions, err := q.db().QuestionsWaiting(q.ctx(), r.ProjectId)
 		if err != nil {
-			return out, err
+			return err
 		}
 		for _, row := range questions {
 			text, actions := row.Text, []string{"question_answer"}
@@ -992,8 +1013,9 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			}
 			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: text, Since: row.Since.Time.UTC().Format(time.RFC3339), Actions: actions})
 		}
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGetReply, error) {
