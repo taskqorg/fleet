@@ -337,6 +337,9 @@ func accessProbePostgres(c *accessConn, addr string) error {
 	return nil
 }
 
+// tablesRefused starts the error that names the given tables a grant can no longer read.
+const tablesRefused = "tables refused: "
+
 // accessEnrollCommand: what the owner runs as root on a server once: it writes fleet-provision and lets the
 // provisioner's key run only that command.
 func accessEnrollCommand(provisionerBody string) string {

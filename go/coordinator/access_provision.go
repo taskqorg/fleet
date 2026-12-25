@@ -5,8 +5,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
+
+	"fleet/projectdb"
 )
 
 // accessPlan: one grant's work and everything it needs from the database.
@@ -27,6 +33,7 @@ type accessOutcome struct {
 	Credential string
 	Projects   []youtrackGrantProject // a YouTrack grant's named projects, resolved
 	Gone       bool                   // a cause a retry cannot fix (YouTrack): the grant fails instead of waiting
+	Given      *accessGivenTables     // a new record of the tables of a PostgreSQL grant on "*"
 }
 
 func (p accessPlan) apply(ctx context.Context) any {
@@ -165,15 +172,12 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 			}
 		}
 	case "postgres":
-		// The recipe reads one table per run; a list is asked table by table, a deny list ("*") as a whole.
-		lists := g.Scope.Tables
-		if tables := accessPGTables(g.Scope); strings.HasPrefix(tables, "*") {
-			lists = []string{tables}
+		// Every table Fleet gave is read, before the recipe: it reads one only and names none when all are lost.
+		if err := p.pgTables(ctx, proj, password, &out); err != nil {
+			return failed(err)
 		}
-		for _, tables := range lists {
-			if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), tables, g.Level); err != nil {
-				return failed(err)
-			}
+		if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
+			return failed(err)
 		}
 	case "files":
 		for _, item := range accessPathItems(g.Level, g.Scope) {
@@ -210,4 +214,43 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 		out.Steps = append(out.Steps, p.OSUser+" login opens SFTP")
 	}
 	return out
+}
+
+// pgTables reads the tables of a PostgreSQL grant: its named list, or for "*" the list recorded when the rights were
+// given. Giving them records the list anew; a check of a grant without one records what is readable then, and says so.
+func (p accessPlan) pgTables(ctx context.Context, proj ssh.Signer, password string, out *accessOutcome) error {
+	g := p.Grant
+	given, record := g.Scope.Tables, false
+	if strings.HasPrefix(accessPGTables(g.Scope), "*") {
+		given, record = nil, p.Op == "provision" || g.GivenTables == nil
+		if !record {
+			given = append([]string{}, g.GivenTables.Tables...)
+		}
+	}
+	c, err := accessDial(ctx, p.Hops, p.OSUser, proj, nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	dial := func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return c.client.DialContext(ctx, "tcp", addr)
+	}
+	tables, refused, err := projectdb.Tables(ctx, dial, p.DBUser, password, deref(g.Scope.Database), given)
+	if err != nil {
+		return err
+	}
+	if len(refused) > 0 {
+		return errors.New(tablesRefused + strings.Join(refused, ", "))
+	}
+	switch {
+	case !record:
+		out.Steps = append(out.Steps, fmt.Sprintf("read %d given tables", len(tables)))
+	case p.Op == "provision":
+		out.Given = &accessGivenTables{Tables: tables}
+		out.Steps = append(out.Steps, fmt.Sprintf("recorded the %d tables given", len(tables)))
+	default:
+		out.Given = &accessGivenTables{Tables: tables, ByCheck: true}
+		out.Steps = append(out.Steps, fmt.Sprintf("no list of the tables given yet: recorded the %d tables readable now; an earlier loss is not known", len(tables)))
+	}
+	return nil
 }

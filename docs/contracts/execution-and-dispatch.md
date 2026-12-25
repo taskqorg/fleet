@@ -82,7 +82,7 @@ Each test is the call the work makes, and changes nothing:
 |---|---|
 | Code | `git fetch` of the remote's `HEAD` into the checkout, or into a throwaway repository when the host has none |
 | Publishing | `git push --dry-run` from the same repository the way publishing pushes, only for a repository the host's publishing grant names, and the merge right of the forge API. For a repository that publishes through the GitHub App, the publisher makes the dry run with the App's token |
-| Database, folder | the grant's probe: each listed table is read (a `*` grant: one table and its deny list), a folder is listed and one file read. It never gives a right: `access_grant_check {provision: true}` does that |
+| Database, folder | the grant's probe: every table Fleet gave is read and the refused ones are named (PostgreSQL: the [record of the tables](../designs/fleet-project-access.md#tables-given)), each listed MySQL table is read, a folder is listed and one file read. It never gives a right: `access_grant_check {provision: true}` does that |
 | Server commands | `version` and `server_state` |
 | Site | a real sign-in. Access is the item, not health: an accepted session with an error page behind it passes |
 | Browser tool | the browser is started on an empty page or the project's site, once per host |

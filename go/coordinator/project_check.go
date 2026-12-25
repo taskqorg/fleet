@@ -192,7 +192,8 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 // accessNoAnswer: the test did not reach the access, so it says nothing about it: the network, or Fleet's own root
 // login that runs the recipes. Only a refusal takes an access off.
 func accessNoAnswer(text string) bool {
-	return noAnswerText(text) || strings.Contains(text, " as root: ")
+	// A refusal that names tables is one, whatever the tables are called.
+	return !strings.HasPrefix(text, tablesRefused) && (noAnswerText(text) || strings.Contains(text, " as root: "))
 }
 
 // readinessGrantItem: an approved, not withdrawn access that serves the project's runs.
