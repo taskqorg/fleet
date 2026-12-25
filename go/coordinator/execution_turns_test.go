@@ -5185,17 +5185,25 @@ func TestSQLRules(t *testing.T) {
 			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:gradus/cyprusbz.git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
-		closed, _, _ := offer("closed by Fleet", installed, "")
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: closed})
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		var closure string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,accepted_by,task_result_ready(id),acceptance_evidence->>'gap') FROM task WHERE id=$1", closed).Scan(&closure); err != nil ||
-			!strings.HasPrefix(closure, "completed fleet:delivery t No eligible result") {
-			t.Errorf("closed by Fleet: %q, %v", closure, err)
+		for _, reopened := range []bool{false, true} { // a result that a person reopened stays rejected
+			closed, _, _ := offer("closed by Fleet", installed, "")
+			want := "completed fleet:delivery t No eligible result"
+			if reopened {
+				want = "completed nobody f"
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $2,'invented','task:'||task_id,'result_reopened',project_id,now(),
+					jsonb_build_object('delivery',proof) FROM task_delivery_result WHERE task_id=$1`, closed, newID())
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: closed})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var closure string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,coalesce(accepted_by,'nobody'),task_result_ready(id),acceptance_evidence->>'gap') FROM task WHERE id=$1", closed).Scan(&closure); err != nil ||
+				!strings.HasPrefix(closure, want) {
+				t.Errorf("closed by Fleet, reopened %v: %q, %v", reopened, closure, err)
+			}
 		}
 		_, _, foreign := offer("another task", merged, "")
 		for _, c := range []struct {
