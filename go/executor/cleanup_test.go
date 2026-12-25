@@ -30,6 +30,47 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("account cache", accountCacheSweepStaysInHome)
+	t.Run("volume trim", volumeTrimStartsNoBoundCall)
+}
+
+// fstrim runs where it is found and permitted; where it is missing or refused the ledger has the reason, and a call
+// that is bound to fail is not started.
+func volumeTrimStartsNoBoundCall(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	program := func(name, script string) string {
+		p := filepath.Join(dir, name)
+		noErr(t, os.WriteFile(p, []byte("#!/bin/sh\necho x >> '"+calls+"'\n"+script+"\n"), 0o700))
+		return p
+	}
+	works := program("works", "exit 0")
+	// The message of util-linux fstrim run without the capability on the WSL host; another locale words it differently.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	refuses := program("refuses", `[ "$LC_ALL" = C ] && echo "fstrim: $2: FITRIM ioctl failed: Operation not permitted"; exit 1`)
+	closed := mustWriteCleanup(t, filepath.Join(dir, "closed"), "") // installed, not executable
+	root := mustWriteCleanup(t, filepath.Join(dir, "root"), "CapEff:\t000001ffffffffff\n")
+	user := mustWriteCleanup(t, filepath.Join(dir, "user"), "CapEff:\t0000000000000000\n")
+	for _, tc := range []struct {
+		name, program, status, state, reason string
+		calls                                int // after two sweeps
+	}{
+		{"found", works, root, "ok", "", 2},
+		{"missing", filepath.Join(dir, "none"), root, "missing", "no fstrim program", 0},
+		{"not executable", closed, root, "refused", "permission denied", 0},
+		{"no capability", works, user, "refused", "CAP_SYS_ADMIN", 0},
+		{"refused by the kernel", refuses, root, "refused", "Operation not permitted", 1},
+	} {
+		noErr(t, os.RemoveAll(calls))
+		trim := &volumeTrim{places: []string{tc.program}, status: tc.status}
+		for range 2 {
+			if state, reason := trim.run(dir); state != tc.state || !strings.Contains(reason, tc.reason) {
+				t.Errorf("%s: %s (%s)", tc.name, state, reason)
+			}
+		}
+		if raw, _ := os.ReadFile(calls); strings.Count(string(raw), "x") != tc.calls {
+			t.Errorf("%s: %d calls, want %d", tc.name, strings.Count(string(raw), "x"), tc.calls)
+		}
+	}
 }
 
 // The account cache sweep must not follow a link out of the home and delete files that belong to something else.

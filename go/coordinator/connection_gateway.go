@@ -553,7 +553,9 @@ func connReconcile(ctx context.Context, a *App) error {
 	defer func() { cursor.unavailable = false }()
 	connections, waiting := map[string]apiConnection{}, map[string]bool{}
 	reported, changed := map[string]int{}, false
-	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, []string{GLOBAL},
+	// No GLOBAL: an item writes one key row under its row lock, as ingest does, and ConnRecorded reads the calls of a
+	// connection, which takes long.
+	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, nil,
 		func(q *Request, _ *passCursor) ([]usageReportKey, error) {
 			all, err := apiConnectionAll(q)
 			if err != nil {
