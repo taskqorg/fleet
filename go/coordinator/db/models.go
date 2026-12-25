@@ -1288,8 +1288,6 @@ type ExecutionTotal struct {
 	TokensReasoningBasis  string
 	ApiMs                 *int64
 	ApiMsBasis            string
-	MemoryNearPeakMs      *int64
-	MemorySampleAt        *time.Time
 	TokensLong            []byte
 }
 
