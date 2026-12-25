@@ -103,6 +103,6 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
 5. **Record and finish via `project-publishing`**
    - `record_code_review` with `requestId`, `expectedHeadSha` (40-char lowercase SHA), `artifactId` (the independent reviewer's stored artifact ID for that head), and single-line `description` (`<= 140` bytes, e.g. `"medium, 0 findings fixed"`).
    - `mark_ready` with `requestId` and `expectedHeadSha` to mark the PR/MR ready for review.
-   - `request_merge` with `requestId` and `expectedHeadSha` to enable auto-merge / merge-when-pipeline-succeeds / enter the merge queue (when `integration.autoMerge` is granted).
+   - `request_merge` with `requestId` and `expectedHeadSha` to enable auto-merge / merge-when-pipeline-succeeds / enter the merge queue (when `integration.autoMerge` is granted). A run that works for a bot asks nobody for this and calls it once `status` shows the required checks of that head green.
    - `status` to confirm `isDraft: false`, `code-review` success on `headSha`, and active auto-merge or merge queue state.
    - Use the granted provider connection for other repository facts and `ci_logs` for a failed job on the bound live head. If the managed run lacks a required operation or grant, report its scope and reason. Host CLI login, authenticated shell forge calls and shell pushes are outside this delivery path.

@@ -332,6 +332,11 @@ func hostHolderAllowsProject(q *Request, holder, projectID string) bool {
 	return fullAccess(p) || mayAccessProjectID(p, projectID)
 }
 
+// autoMerge: the project grants merge requests.
+func (s publishingProjectSettings) autoMerge() bool {
+	return s.Integration != nil && s.Integration.Mode == "pr" && s.Integration.AutoMerge
+}
+
 func loadPublishingSettings(q *Request, projectID string) (publishingProjectSettings, string, error) {
 	var s publishingProjectSettings
 	raw := projectSettingsOf(q, projectID)
@@ -354,7 +359,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 		return nil, err
 	}
 	forgeEnabled := s.Execution != nil && s.Execution.Forge
-	autoMerge := s.Integration != nil && s.Integration.Mode == "pr" && s.Integration.AutoMerge
+	autoMerge := s.autoMerge()
 	mergeMethod := "squash"
 	if s.Integration != nil && s.Integration.MergeMethod != "" {
 		mergeMethod = s.Integration.MergeMethod
@@ -1649,7 +1654,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	if settings.Execution == nil || !settings.Execution.Forge {
 		return "", "", "", fail(403, "Project does not grant forge execution")
 	}
-	autoMerge := settings.Integration != nil && settings.Integration.Mode == "pr" && settings.Integration.AutoMerge
+	autoMerge := settings.autoMerge()
 	if p.requireAutoMerge && !autoMerge {
 		return "", "", "", fail(403, "Project does not grant auto-merge")
 	}
