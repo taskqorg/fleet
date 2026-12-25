@@ -91,7 +91,6 @@ type App struct {
 	hostPollListener *hostPollListener
 	sitePasses       sitePasses
 
-	closedChangeReopen  func(context.Context, string, closedChangeDecision) error
 	fenceTaskPublishing func(context.Context, string) error
 
 	// Each cursor belongs to its single-flight pass.
