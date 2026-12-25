@@ -55,7 +55,8 @@ func publishingStatusRecords(q *Request, r *contract.PublishingStatusRequest, al
 
 // settleMergedPublishingRecords marks as merged each record whose merge Delivery retained. A receipt says what
 // held when it was written, and the closed list that could correct it holds only the latest requests; a merged
-// request never opens again, so a retained merge of the same URL settles the record for good.
+// request never opens again. Only a merge retained for the record's own project counts, and only the reply's copy
+// changes: the shared cache keeps what the receipts said.
 func settleMergedPublishingRecords(q *Request, records map[string]cachedPublishingRecord) error {
 	var p db.PublishingMergedChangesParams
 	for _, rec := range records {
@@ -70,12 +71,12 @@ func settleMergedPublishingRecords(q *Request, records map[string]cachedPublishi
 	if err != nil {
 		return err
 	}
-	merged := make(map[string]db.PublishingMergedChangesRow, len(rows))
+	merged := make(map[[2]string]db.PublishingMergedChangesRow, len(rows))
 	for _, row := range rows {
-		merged[row.Url] = row
+		merged[[2]string{row.ProjectID, row.Url}] = row
 	}
 	for key, rec := range records {
-		row, ok := merged[rec.Url]
+		row, ok := merged[[2]string{rec.ProjectId, rec.Url}]
 		if !ok || rec.Stage == string(contract.DeliveryStageMerged) {
 			continue
 		}
@@ -86,25 +87,6 @@ func settleMergedPublishingRecords(q *Request, records map[string]cachedPublishi
 			rec.HeadSha = ptr(row.HeadSha)
 		}
 		records[key] = rec
-	}
-	return nil
-}
-
-// settleCachedPublishingRecords is settleMergedPublishingRecords for the cache, which the tasks' delivery stage reads.
-func settleCachedPublishingRecords(q *Request) error {
-	pubMu.Lock()
-	records := maps.Clone(pubRecords)
-	pubMu.Unlock()
-	if err := settleMergedPublishingRecords(q, records); err != nil {
-		return err
-	}
-	pubMu.Lock()
-	defer pubMu.Unlock()
-	for key, rec := range records {
-		// A receipt that arrived during the read stands.
-		if now, ok := pubRecords[key]; ok && now.observedAt.Equal(rec.observedAt) && now.Stage != rec.Stage {
-			pubRecords[key] = rec
-		}
 	}
 	return nil
 }

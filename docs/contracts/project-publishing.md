@@ -20,7 +20,7 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
 
   A task-scoped read can recover its managed records after a coordinator restart from successful retained receipts that identify the task's source execution in the same authorized project. Apply the same provider observation ordering and respect durable closes and newer publications. A receipt fenced by a later replay can link a qualifying provider observation for display. This read creates no receipts, commands or publishing authority.
 
-  The provider's merged list is bounded, so it cannot correct an older record. A record whose request URL has a retained merge, in Delivery's history or in a task's delivery proof, reads as merged, both rebuilt from receipts and cached. A merge that left the list without either retained row, and a closure without merge that left it, are not corrected this way.
+  The provider's merged list is bounded, so it cannot correct an older record. `publishing_status` shows a record as merged when Delivery's history or a task's delivery proof retains a merge of the same URL for the record's project. This changes the reply only, never the cached record. A merge with neither retained row, and a closure without merge, are not corrected this way.
 
   Task Detail uses one `publishing_status` read for its resolved `projectId` and `taskId`. A taskless delivery change invalidates this read when its ID is exactly `delivery-state:<projectId>` and its touches include `publishing_status`. Changes with a task ID use the usual task scope.
 
