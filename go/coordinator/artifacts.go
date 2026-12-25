@@ -1713,6 +1713,12 @@ func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why stri
 	if err != nil || renewed {
 		return err
 	}
+	// An expired multipart upload is aborted only now: a renewal can commit until the row lock above, and keeps its parts.
+	if reservation != nil && reservation.expiredLease && reservation.UploadID != nil && s.Bucket != "" && s.State != "unreachable" {
+		if t, err := tunnel(s); err == nil {
+			_ = t.AbortMultipartUpload(s.Bucket, key, *reservation.UploadID)
+		}
+	}
 	deleteRejectedStaging(s, key)
 	return settleCopy(ctx, a, x)
 }
@@ -2392,14 +2398,8 @@ func expireLeases(ctx context.Context, a *App) error {
 			continue
 		}
 		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID, expiredLease: true}
-		if s.Bucket != "" {
-			if up := deref(c.UploadID); up != "" {
-				if s.State != "unreachable" {
-					if t, err := tunnel(s); err == nil {
-						_ = t.AbortMultipartUpload(s.Bucket, deref(c.StagingKey), up)
-					}
-				}
-			} else if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
+		if s.Bucket != "" && deref(c.UploadID) == "" {
+			if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
 				stored, waiting, err := settleReservation(ctx, a, x, s, c)
 				if err != nil {
 					return err
