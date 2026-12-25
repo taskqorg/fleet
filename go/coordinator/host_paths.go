@@ -186,14 +186,17 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string, pre
 	return "", false
 }
 
-// taskPathText is the text placement scans for named paths: the turn message without the parts Fleet wrote itself (a
-// duty bot's wake, botWakeProvenance.Generated), and the linked task's title and expected outcome, so a
-// worker launched with "run the linked task" is placed by the task's own paths.
+// taskPathText is the text placement scans for named paths: the turn message when it opens its conversation or a trigger
+// sent it (a later reply or session message only quotes), without the parts Fleet wrote itself (a duty bot's wake,
+// botWakeProvenance.Generated), and the linked task's title and expected outcome, so a worker launched with "run the
+// linked task" is placed by the task's own paths.
 func taskPathText(q *Request, e *dispatchExecution, input string) string {
 	text := input
-	if q != nil && e.ID != "" && e.BotContext != nil {
+	if q != nil && e.ID != "" {
 		if row, err := q.db().BotTurnMessage(q.ctx(), &e.ID); err == nil {
-			if m, err := messageOf(row.Message); err == nil && m.BotWake != nil {
+			if row.FollowUp && deref(row.Message.Source) != "trigger" {
+				text = ""
+			} else if m, err := messageOf(row.Message); err == nil && m.BotWake != nil {
 				for _, generated := range m.BotWake.Generated {
 					text = strings.Replace(text, generated, "", 1)
 				}

@@ -841,6 +841,37 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("the result for a person: state, fresh and the Problem's wake %s, %v", answer, err)
 		}
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE session_id=$1", list)
+		// A later reply only quotes a path, so a host that lacks it takes the run; the task's own path still refuses it.
+		_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+			text := questionReplyText("ask-duty", `Why is "/home/invented/asked.log" missing?`, `The line has "cwd":"/home/invented/quoted"`)
+			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &list, RequestId: ptr("reply:ask-duty"), Text: &text}, "wake", fleetFor(q, fleetDelivery))
+			if err != nil || sent.execution == nil {
+				t.Fatalf("the reply: %v, %+v", err, sent)
+			}
+			refused := func() string {
+				x, err := getExecution(q, sent.execution.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ex, err := executionMaybeAs[dispatchExecution](q, x.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, _ := hostPathSkip(taskNamedPaths(taskPathText(q, ex, x.Dispatch.Input)), nil, "linux", []string{"/home/other"})
+				return p
+			}
+			if p := refused(); p != "" {
+				t.Errorf("a reply that quotes %s refuses a host without it", p)
+			}
+			if err := errors.Join(exec(q, "UPDATE task SET expected_outcome='Fix /home/invented/needed' WHERE id=$1", openTask),
+				exec(q, "UPDATE session SET task_id=$2 WHERE id=$1", list, openTask)); err != nil {
+				t.Fatal(err)
+			}
+			if p := refused(); p != "/home/invented/needed" {
+				t.Errorf("the task's own path refuses the host: %q", p)
+			}
+			return errors.New("rolled back")
+		})
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='idle' WHERE id=$1", item)
 		write(func(q *Request) error { // a change replaces the end of a rest
 			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: item, Note: ptr("Changed"), WakeOwner: true})
