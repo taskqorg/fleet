@@ -1272,6 +1272,12 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 			return nil, err
 		}
+		// A start that may not go to its host is never handed out, also one that is not taken back (a pipeline run's).
+		if reason, err := botStartForbidden(wq, &run); err != nil {
+			return nil, err
+		} else if reason != "" {
+			return nil, setStartHandoutWait(wq, cv, handoffStall, reason)
+		}
 	}
 	if cv.Kind == "start" && !browserStartCapable(caps) {
 		required := isTrue(ev.BrowserRequired)

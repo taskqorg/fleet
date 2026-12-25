@@ -308,7 +308,7 @@ Host setting `FLEET_CLAUDE_PLACEMENT` (`mac | windows-wsl | linux-server`, [conf
 `linux-server` names one Linux server for Claude: `pds18-native`, the Fleet server. Claude serves bots only there:
 
 - Claude on a Linux server is for bots only. Placement decides it from the agent kind and the host's platform (`botsOnly`, `go/coordinator/bot_hosts.go`), so it holds before any login exists and for every login there: any subscription's, or the host's own. No task, pipeline, Lab or review run, and no person's own conversation, gets it; only a bot's run in its own conversation does ([persistent bots](../contracts/persistent-bots.md#home-and-spare-host)).
-- A subscription's binding on another host can be marked the same way (`account_update {accountId, botsOnlyHosts}`). The mark covers that subscription alone. A start already placed and not yet handed out is taken back; a prepared pipeline start stays, as after any other change to a subscription.
+- A subscription's binding on another host can be marked the same way (`account_update {accountId, botsOnlyHosts}`). The mark covers that subscription alone. A start already placed is not handed out: it is taken back and placed again, and a pipeline run's prepared start, which is not taken back, waits with that reason until the mark is removed or the run is stopped.
 - The executor's project readiness does not check or wait for Claude on that server, so a missing Claude login never holds other work there.
 
 Not protected: every agent that runs on that server as the executor's user can read the login file, as it can read the Codex logins there today. The rule limits what Fleet places, not what a process on the host can read.

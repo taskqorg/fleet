@@ -22,8 +22,8 @@ const botSpareAfter = 2 * time.Minute
 // fleetServerHost: the Fleet server's executor, when pds18-state.json does not name it.
 const fleetServerHost = "pds18-native"
 
-// botPlacement: what placement knows of the bot whose run it places. home "" limits nothing (no home named and no
-// Fleet server recorded).
+// botPlacement: what placement knows of the bot whose run it places. With no home named and no Fleet server recorded,
+// home is "": a named spare is then the only host, and with neither the bot is not limited.
 type botPlacement struct {
 	id, name, home, spare string
 	after                 time.Duration
@@ -111,18 +111,24 @@ func botHostRunEnded(q *Request, botID string) error {
 	return problemClose(q, "bot-host:"+botID)
 }
 
+// limited: whether the bot has hosts of its own to be kept to.
+func (b *botPlacement) limited() bool { return b != nil && (b.home != "" || b.spare != "") }
+
 // limit: the bot's hosts decide where its run goes, so neither a host the run names nor the host of its last turn does.
 func (b *botPlacement) limit(x *dispatchSpec) {
-	if b != nil && b.home != "" {
+	if b.limited() {
 		x.Host, x.Last, x.LastAccount, x.LastBinding = nil, nil, nil, nil
 	}
 }
 
 func (b *botPlacement) refuses(host string) bool {
-	return b != nil && b.home != "" && host != b.home && host != b.spare
+	return b.limited() && host != b.home && host != b.spare
 }
 
 func (b *botPlacement) refusal(host string) string {
+	if b.home == "" {
+		return host + " is not " + b.name + "'s spare " + b.spare
+	}
 	named := "home " + b.home
 	if b.spare != "" {
 		named += " nor its spare " + b.spare
