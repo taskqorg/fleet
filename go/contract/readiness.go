@@ -18,3 +18,16 @@ func (r Readiness) HostPasses() bool {
 		return c.Status != CheckStatusOk && !c.ProjectPolicy() && c.Check != "push"
 	})
 }
+
+// A route test (docs/designs/fleet-route-health.md) is a readiness host job whose payload holds RouteTestPayload: the
+// host also runs a real fetch and adds and removes a worktree, and reports them as these two checks.
+const (
+	RouteTestPayload   = "routeTest"
+	RouteCheckFetch    = "route-fetch"
+	RouteCheckWorktree = "route-worktree"
+)
+
+// RouteTest: Repair asks for the one safe repair (prune) before the test.
+type RouteTest struct {
+	Repair bool `json:"repair,omitempty"`
+}

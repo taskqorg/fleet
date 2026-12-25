@@ -510,6 +510,13 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 		out.Error = ptr("span store: " + err.Error())
 		return out, nil
 	}
+	if fullAccess(q.person) { // hosts are system data; others keep the coordinator's own sum
+		dropped, err := droppedSpansIn(q.ctx(), params["w"], out.DroppedSpans)
+		if err != nil {
+			return fail(err)
+		}
+		out.DroppedSpans = dropped
+	}
 	var ops []struct {
 		Service, Name                  string
 		Count, Errors, Refused, PC, PE int64
@@ -604,6 +611,36 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 		out.Runs = append(out.Runs, row)
 	}
 	return out, nil
+}
+
+// droppedSpansIn is the losses first reported in the window: the growth of the loss counters that each host's heartbeat and
+// the coordinator's db.meter row carry, and what the coordinator (lost: its count now) lost since its last row. A counter
+// that fell began again with its process. A value counts only from an earlier one: the sample before it, up to a week
+// before the window, or zero for an executor process that started in the window. Without either nothing is counted.
+func droppedSpansIn(ctx context.Context, seconds string, lost int64) (int64, error) {
+	var rows []struct {
+		Counter       string
+		Dropped, Last int64
+	}
+	if err := spanStore.Query(ctx, `SELECT c AS Counter, toInt64(sumIf(if(v >= before, v - before, v), at >= now64() - toIntervalSecond({w:UInt32}))) AS Dropped,
+	toInt64(argMax(v, at)) AS Last FROM (
+	SELECT host_id, c, start AS at, toInt64OrZero(attrs[c]) AS v,
+	if(c IN ('fleet.span_outbox_dropped', 'fleet.span_staging_dropped'), attrs['fleet.process_started'], '') AS process,
+	lagInFrame(v, 1, if(toInt64OrZero(process) >= toUnixTimestamp64Milli(now64(3)) - {w:UInt32} * toInt64(1000), 0, v)) OVER (PARTITION BY host_id, c, process ORDER BY start ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS before
+	FROM span ARRAY JOIN ['`+meterDroppedAttr+`', 'fleet.span_outbox_dropped', 'fleet.span_staging_dropped', 'fleet.span_staging_cap_dropped'] AS c
+	WHERE name IN ('host.heartbeat', '`+statementMeterSpan+`') AND kind = 'check' AND mapContains(attrs, c)
+	AND start >= now64() - toIntervalSecond({w:UInt32}) - toIntervalDay(7)
+	) GROUP BY host_id, c`, map[string]string{"w": seconds}, &rows); err != nil {
+		return 0, err
+	}
+	total := int64(0)
+	for _, r := range rows {
+		total += r.Dropped
+		if r.Counter == meterDroppedAttr {
+			total += max(lost-r.Last, 0)
+		}
+	}
+	return total, nil
 }
 
 func nanTo0(f float64) float64 {
@@ -768,7 +805,7 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 
 // spanColumns is one span as telemetry_trace and telemetry_query read it; %s is the attribute map they return.
 const spanColumns = `trace_id AS TraceID, span_id AS SpanID, parent_span_id AS Parent, service AS Service, host_id AS HostID, version AS Version,
-	name AS Name, toString(kind) AS Kind, toString(start) AS Start, toString(outcome) AS Outcome, error_class AS ErrorClass,
+	name AS Name, toString(kind) AS Kind, toString(start) AS Start, if(` + statementFailed + `, 'error', toString(outcome)) AS Outcome, error_class AS ErrorClass,
 	ifNull(project_id, '') AS ProjectID, ifNull(task_id, '') AS TaskID, ifNull(execution_id, '') AS ExecutionID, duration_ns AS DurationNs,
 	items AS Items, load1 AS Load1, mem_free AS MemFree, disk_free AS DiskFree, store_free AS StoreFree,
 	cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak, open_files AS Files, %s AS Attrs`
@@ -839,6 +876,9 @@ const (
 	// interval of work. readingAge is how long one stands for after its start. Every other span counts by its interval.
 	telemetryReadings = "(startsWith(name, '" + statementSpan + "') OR name IN ('" + statementMeterSpan + "', 'host.heartbeat', 'process.reading'))"
 	readingAge        = time.Minute
+	// statementFailed: a statement's row of a minute with failed calls (db_meter.go). Its outcome is error for every reader.
+	statementFailed = "mapContains(attrs, 'db.statement.errors')"
+	longestCall     = "toUInt64OrZero(attrs['db.statement.longest_us'])"
 
 	narrowQuestion = "Narrow the question: a shorter time range, or a name, namePrefix, service, host or minDurationMs filter."
 )
@@ -909,18 +949,27 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 	equal("error_class", "errorClass", r.ErrorClass)
 	equal("project_id", "project", r.ProjectId)
 	equal("execution_id", "execution", r.ExecutionId)
+	equal("task_id", "task", r.TaskId)
 	if r.Kind != nil {
 		equal("kind", "kind", ptr(string(*r.Kind)))
 	}
-	if r.Outcome != nil {
+	failures := r.Outcome != nil && *r.Outcome == "error"
+	if failures {
+		where = append(where, "(outcome = 'error' OR "+statementFailed+")")
+	} else if r.Outcome != nil {
 		equal("outcome", "outcome", ptr(string(*r.Outcome)))
+		where = append(where, "NOT "+statementFailed)
 	}
 	if r.NamePrefix != nil {
 		params["prefix"] = *r.NamePrefix
 		where = append(where, "startsWith(name, {prefix:String})")
 	}
 	if r.Kind == nil && r.Name == nil && r.NamePrefix == nil {
-		where = append(where, "NOT "+telemetryReadings) // readings are not work
+		if failures {
+			where = append(where, "(NOT "+telemetryReadings+" OR "+statementFailed+")") // a failed statement is a failure
+		} else {
+			where = append(where, "NOT "+telemetryReadings) // readings are not work
+		}
 	}
 	if r.MinDurationMs != nil {
 		params["minNs"] = strconv.FormatUint(uint64(max(*r.MinDurationMs, 0)*1e6), 10)
@@ -947,10 +996,12 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	if view == "" {
 		view = "spans"
 	}
-	orders := map[string]string{"longest": "duration_ns DESC, start, span_id", "start": "start, span_id"}
+	orders := map[string]string{"longest": "duration_ns DESC, start, span_id", "start": "start, span_id",
+		"newest": "start DESC, span_id", "call": longestCall + " DESC, duration_ns DESC, start, span_id"}
 	order := "longest"
 	if view == "groups" {
-		orders = map[string]string{"total": "sum(duration_ns) DESC", "p95": "quantileTDigest(0.95)(duration_ns) DESC", "max": "max(duration_ns) DESC", "count": "count() DESC"}
+		orders = map[string]string{"total": "sum(duration_ns) DESC", "p95": "quantileTDigest(0.95)(duration_ns) DESC", "max": "max(duration_ns) DESC", "count": "count() DESC",
+			"call": "max(" + longestCall + ") DESC", "newest": "max(start) DESC"}
 		order = "total"
 	} else if view != "spans" {
 		return out, fail(400, "view must be spans or groups")
@@ -959,7 +1010,7 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 		order = *r.Order
 	}
 	if orders[order] == "" {
-		return out, fail(400, "order of view=spans is longest or start; of view=groups total, p95, max or count")
+		return out, fail(400, "order of view=spans is longest, start, newest or call; of view=groups total, p95, max, call, count or newest")
 	}
 	limit := int64(50)
 	if r.Limit != nil {
@@ -968,7 +1019,18 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	if limit < 1 || limit > telemetryQueryRows {
 		return out, fail(400, "limit must be 1 to "+strconv.Itoa(telemetryQueryRows))
 	}
-	params := map[string]string{}
+	if r.StepSeconds != nil && (view != "groups" || *r.StepSeconds < 1 || *r.StepSeconds > 90*86400) {
+		return out, fail(400, "stepSeconds needs view=groups and is 1 to "+strconv.Itoa(90*86400))
+	}
+	offset := uint64(0)
+	if r.Cursor != nil {
+		n, err := strconv.ParseUint(*r.Cursor, 10, 32)
+		if err != nil {
+			return out, fail(400, "cursor must be the next of an earlier reply to the same question")
+		}
+		offset = n
+	}
+	params := map[string]string{"offset": strconv.FormatUint(offset, 10)}
 	where, err := telemetryWhere(q, r, &out, params)
 	if err != nil {
 		return out, err
@@ -985,7 +1047,17 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	}
 	params["limit"] = strconv.FormatInt(limit+1, 10)
 	if view == "groups" {
-		err = telemetryGroups(q, &out, r.Attributes, where, orders[order], params)
+		by, step := orders[order]+", service, name", ""
+		if r.StepSeconds != nil {
+			params["step"] = strconv.FormatInt(*r.StepSeconds, 10)
+			step = "toString(toStartOfInterval(start, toIntervalSecond({step:UInt32}), 'UTC'))"
+			if order == "newest" {
+				by = "stepStart DESC, sum(duration_ns) DESC, service, name"
+			} else {
+				by = "stepStart, " + by
+			}
+		}
+		err = telemetryGroups(q, &out, r.Attributes, where, step, by, params)
 	} else {
 		attrs := "attrs"
 		if r.Attributes != nil {
@@ -994,7 +1066,7 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 		}
 		var rows []spanRow
 		err = spanStore.QueryWith(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, attrs)+` FROM span WHERE `+where+
-			` ORDER BY `+orders[order]+` LIMIT {limit:UInt32}`, params, telemetryQueryLimits, &rows)
+			` ORDER BY `+orders[order]+`, trace_id LIMIT {limit:UInt32} OFFSET {offset:UInt32}`, params, telemetryQueryLimits, &rows)
 		for _, x := range rows {
 			out.Spans = append(out.Spans, x.span())
 		}
@@ -1006,22 +1078,31 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	} else if err != nil {
 		return out, fail(503, "Span store: "+err.Error())
 	}
-	cutTelemetryReply(&out, int(limit))
+	cutTelemetryReply(&out, int(limit), int(offset), view == "spans" && r.Attributes == nil, len(r.Attributes) > 0)
 	return out, nil
 }
 
-// cutTelemetryReply keeps whole rows within the row and byte limits and says what was left out.
-func cutTelemetryReply(out *contract.TelemetryQueryReply, limit int) {
+// cutTelemetryReply keeps whole rows within the row and byte limits, says what was left out and gives the cursor of the
+// rows after them. all: spans with every attribute; named: the question named attributes.
+func cutTelemetryReply(out *contract.TelemetryQueryReply, limit, offset int, all, named bool) {
 	var cut []string
+	found := len(out.Spans) + len(out.Groups)
+	more := found > limit
 	if len(out.Spans) > limit || len(out.Groups) > limit {
 		out.Spans, out.Groups = out.Spans[:min(limit, len(out.Spans))], out.Groups[:min(limit, len(out.Groups))]
-		cut = append(cut, fmt.Sprintf("More than %d rows match; these are the first in the asked order. Raise limit (at most %d) or filter. ", limit, telemetryQueryRows)+narrowQuestion)
+		cut = append(cut, fmt.Sprintf("More than %d rows follow in the asked order (limit is at most %d).", limit, telemetryQueryRows))
 	}
 	size := 0
 	fits := func(row any) bool {
 		b, _ := json.Marshal(row)
 		size += len(b) + 1
 		return size <= telemetryQueryBytes
+	}
+	advice := ""
+	if named {
+		advice = " Naming fewer attributes fits more rows."
+	} else if all {
+		advice = " Naming the attributes you need fits more rows."
 	}
 	stripped := false
 	for i := range out.Spans {
@@ -1031,20 +1112,25 @@ func cutTelemetryReply(out *contract.TelemetryQueryReply, limit int) {
 			}
 		}
 		if !fits(out.Spans[i]) {
-			cut = append(cut, fmt.Sprintf("The reply holds %d rows at its size limit. Name fewer attributes to fit more.", i))
+			cut = append(cut, fmt.Sprintf("The reply holds %d rows at its size limit.", i)+advice)
 			out.Spans = out.Spans[:i]
 			break
 		}
 	}
 	for i := range out.Groups {
 		if !fits(out.Groups[i]) {
-			cut = append(cut, fmt.Sprintf("The reply holds %d groups at its size limit. Name fewer attributes to fit more.", i))
+			cut = append(cut, fmt.Sprintf("The reply holds %d groups at its size limit.", i)+advice)
 			out.Groups = out.Groups[:i]
 			break
 		}
 	}
 	if stripped {
 		cut = append(cut, "The attributes of the first span do not fit a reply and are left out; name the ones you need.")
+	}
+	// Rows are left out only when some were kept or none fits: without a row there is no place to go on from.
+	if kept := len(out.Spans) + len(out.Groups); len(cut) > 0 && kept > 0 && (more || kept < found) {
+		out.Next = ptr(strconv.Itoa(offset + kept))
+		cut = append(cut, "Ask the same question with cursor "+*out.Next+" for the rows that follow. "+narrowQuestion)
 	}
 	if len(cut) > 0 {
 		out.Truncated, out.Narrow = true, ptr(strings.Join(cut, " "))
@@ -1053,8 +1139,11 @@ func cutTelemetryReply(out *contract.TelemetryQueryReply, limit int) {
 
 // telemetryGroups reads one row per service and name; each asked attribute adds its count and, where numeric, its sum,
 // median, p95 and maximum.
-func telemetryGroups(q *Request, out *contract.TelemetryQueryReply, keys []string, where, order string, params map[string]string) error {
-	columns := ""
+func telemetryGroups(q *Request, out *contract.TelemetryQueryReply, keys []string, where, step, order string, params map[string]string) error {
+	columns, by := "", "service, name"
+	if step != "" {
+		columns, by = ", "+step+" AS stepStart", "stepStart, service, name"
+	}
 	for i, key := range keys {
 		n := strconv.Itoa(i)
 		params["a"+n] = key
@@ -1063,12 +1152,15 @@ func telemetryGroups(q *Request, out *contract.TelemetryQueryReply, keys []strin
 			"ifNull(toFloat64(quantileTDigest(0.5)(" + v + ")), 0), ifNull(toFloat64(quantileTDigest(0.95)(" + v + ")), 0), ifNull(max(" + v + "), 0)] AS A" + n
 	}
 	var rows []map[string]json.RawMessage
-	if err := spanStore.QueryWith(q.ctx(), `SELECT service AS service, name AS name, count() AS count, countIf(outcome = 'error') AS errors,
+	// errors of a statement's rows are its failed calls, as items are its calls.
+	if err := spanStore.QueryWith(q.ctx(), `SELECT service AS service, name AS name, count() AS count,
+	countIf(outcome = 'error' AND NOT `+statementFailed+`) + sum(toUInt64OrZero(attrs['db.statement.errors'])) AS errors,
+	nullIf(max(`+longestCall+`), 0) / 1000 AS maxCallMs,
 	countIf(outcome = 'refused') AS refused, sum(ifNull(items, 0)) AS items, sum(duration_ns) / 1e6 AS sumMs,
 	quantileTDigest(0.5)(duration_ns / 1e6) AS p50Ms, quantileTDigest(0.95)(duration_ns / 1e6) AS p95Ms, max(duration_ns) / 1e6 AS maxMs,
 	argMax(trace_id, duration_ns) AS maxTraceId,
 	arrayDistinct(arrayMap(x -> x.2, groupArraySorted(5)((-toInt64(duration_ns), toString(trace_id))))) AS traceIds`+columns+`
-	FROM span WHERE `+where+` GROUP BY service, name ORDER BY `+order+`, service, name LIMIT {limit:UInt32}`, params, telemetryQueryLimits, &rows); err != nil {
+	FROM span WHERE `+where+` GROUP BY `+by+` ORDER BY `+order+` LIMIT {limit:UInt32} OFFSET {offset:UInt32}`, params, telemetryQueryLimits, &rows); err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -1076,6 +1168,9 @@ func telemetryGroups(q *Request, out *contract.TelemetryQueryReply, keys []strin
 		b, _ := json.Marshal(row) // the attribute columns are not fields of the group and are ignored
 		if err := json.Unmarshal(b, &g); err != nil {
 			return err
+		}
+		if g.StepStart != nil {
+			g.StepStart = ptr(chTime(*g.StepStart))
 		}
 		for i, key := range keys {
 			var v []float64

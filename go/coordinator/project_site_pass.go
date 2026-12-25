@@ -13,11 +13,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const (
@@ -93,6 +95,30 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 	return pass, ""
 }
 
+// siteDatabase runs one database part of a browser access request under its own span, so a trace tells it from the
+// outside sign-in (site_access.sign_in, site_access.sign_in_root). A refusal in Fleet's own words is no span error.
+func siteDatabase(ctx context.Context, work func() error) error {
+	_, span := obs.Start(ctx, "site_access.database", obs.KindInternal)
+	err := work()
+	if refusal := (*HTTPError)(nil); errors.As(err, &refusal) {
+		span.End(nil)
+	} else {
+		span.End(err)
+	}
+	return err
+}
+
+// siteRequest sends one sign-in request and records its answer on span.
+func siteRequest(client *http.Client, req *http.Request, span *obs.Span) (*http.Response, error) {
+	resp, err := client.Do(req)
+	if err != nil {
+		span.Fail(obs.Classify(err))
+		return nil, err
+	}
+	span.Set("http.response.status_code", strconv.Itoa(resp.StatusCode))
+	return resp, nil
+}
+
 // checkSite is the coordinator's own check of an authenticated target. An Access target is verified only with a session:
 // an open readiness page answers anyone, so it alone proves no sign-in.
 func checkSite(ctx context.Context, client *http.Client, kind contract.AgentSiteAuthKind, site *contract.BrowserProductionAccess) string {
@@ -130,6 +156,8 @@ func siteSession(ctx context.Context, client *http.Client, site *contract.Browse
 // siteSignIn makes the target's readiness request with its credential and checks the identity it answers. cookie is the
 // host-only Access session the site set, empty when it set none.
 func siteSignIn(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
+	ctx, span := obs.Start(ctx, "site_access.sign_in", obs.KindClient)
+	defer span.End(nil) // the answer's body is part of the sign-in
 	probe := site.ReadinessProbe
 	var body io.Reader
 	if probe.Method == http.MethodPost {
@@ -146,7 +174,7 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 	for _, h := range site.Headers {
 		req.Header.Set(h.Name, h.Value)
 	}
-	resp, err := client.Do(req)
+	resp, err := siteRequest(client, req, span)
 	if err != nil {
 		return "", "probe_failed"
 	}
@@ -174,6 +202,8 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 // lets such a page through and signs nobody in there. The answer's status counts only without a
 // session: a busy or failing root (429, 5xx) proves nothing about the credential.
 func siteRootSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
+	ctx, span := obs.Start(ctx, "site_access.sign_in_root", obs.KindClient)
+	defer span.End(nil)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.Origin+"/", nil)
 	if err != nil {
 		return "", "probe_failed"
@@ -181,7 +211,7 @@ func siteRootSession(ctx context.Context, client *http.Client, site *contract.Br
 	for _, h := range site.Headers {
 		req.Header.Set(h.Name, h.Value)
 	}
-	resp, err := client.Do(req)
+	resp, err := siteRequest(client, req, span)
 	if err != nil {
 		return "", "probe_failed"
 	}
@@ -239,9 +269,11 @@ func sitePass(q *Request, r *contract.BrowserAccessRequest) (contract.BrowserAcc
 		return fail(code, fmt.Sprintf("No pass for project %s, target %s: %s. Next: %s.", r.ProjectId, id, cause, next))
 	}
 	var grant siteGrantStatus
-	err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
-		grant, err = sitePassGrant(q, r.ProjectId, id, refuse)
-		return err
+	err := siteDatabase(q.ctx(), func() error {
+		return q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
+			grant, err = sitePassGrant(q, r.ProjectId, id, refuse)
+			return err
+		})
 	})
 	if err != nil {
 		return out, err
@@ -255,9 +287,11 @@ func sitePass(q *Request, r *contract.BrowserAccessRequest) (contract.BrowserAcc
 		return out, refuse(http.StatusConflict, cause, next)
 	}
 	out.TargetId, out.Generation, out.Pass = &id, &grant.generation, &pass
-	return out, q.app.store.Write(q.ctx(), q, nil, func(q *Request) error {
-		return audit(q, "site:"+key, "pass", nil, map[string]any{"hostId": q.hostID(), "origin": pass.Origin, "validUntil": pass.ValidUntil},
-			auditExtra{Until: &pass.ValidUntil, Holder: q.host.Holder, ProjectID: &r.ProjectId})
+	return out, siteDatabase(q.ctx(), func() error {
+		return q.app.store.Write(q.ctx(), q, nil, func(q *Request) error {
+			return audit(q, "site:"+key, "pass", nil, map[string]any{"hostId": q.hostID(), "origin": pass.Origin, "validUntil": pass.ValidUntil},
+				auditExtra{Until: &pass.ValidUntil, Holder: q.host.Holder, ProjectID: &r.ProjectId})
+		})
 	})
 }
 

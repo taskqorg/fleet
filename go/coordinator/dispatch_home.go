@@ -96,7 +96,7 @@ func temporaryHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, rout
 	}
 	// A share skip is no refusal: dispatchChoice lifts it when nothing else can run, so such an alternate counts.
 	if !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host == home && temporaryHomeRefusal(home, c.Cause) }) ||
-		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && (c.Skipped == "" || routeShareLiftable(c)) }) {
+		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && c.Skipped == "" }) {
 		return false, nil
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
@@ -180,8 +180,6 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = since > 0 && now-since >= continuationHostWait
 		case home.Cause == "host:"+host+":updating":
 			forced = e.HomeUpdateWaitSince != nil && now-*e.HomeUpdateWaitSince >= continuationHostWait
-		case home.Cause == hostLostPlacementCause(host):
-			forced = true // the home lost its last run: another host takes it
 		case home.Cause == "host:"+host+":no-operations":
 			forced = true // another host can take the bot (preferOtherBotHost)
 		case home.Cause == "route:"+host+":down":
@@ -210,11 +208,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		move.Cause, move.Reason = home.Cause, home.Skipped
 		cs = append([]*candidate{home}, cs...)
 	}
-	// The move is recorded on the route that will start: the first eligible one, else the share skip dispatchChoice lifts.
+	// The move is recorded on the route that will start: the first eligible one.
 	to := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped == "" })
-	if to < 0 {
-		to = slices.IndexFunc(cs, routeShareLiftable)
-	}
 	if to >= 0 {
 		c := cs[to]
 		if readOnly := deref(x.Access) == "read" && x.Branch != nil && !*x.Branch; c.Host != host && !readOnly {
@@ -291,12 +286,11 @@ func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
 const hostRefusalSeparator = " · Host refusals: "
 
 // capacityCode: a placement cause that is normal operation, not a fault: the host is full or at its configured limit,
-// the account's quota or budget is spent, a share or a recovering route takes the turn, an owner paused the host or
-// account, or the host drains for an update. Such a host works as intended (OR-56).
+// the account's quota or budget is spent, an owner paused the host or account, or the host drains for an update. Such a host works as intended (OR-56).
 func capacityCode(code RefusalCode) bool {
 	switch code {
 	case RefusalHostConcurrency, RefusalSubscriptionLimit, RefusalBudgetReached, RefusalPlacementBalanceShares,
-		RefusalRouteShare, RefusalHostPaused, RefusalSubscriptionPaused, RefusalHostUpdating:
+		RefusalHostPaused, RefusalSubscriptionPaused, RefusalHostUpdating:
 		return true
 	}
 	return false

@@ -217,6 +217,10 @@ func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string,
 }
 
 func requestDatabaseScope(q *Request) *Scope {
+	// Only the rows narrow: the person keeps the director's grants, which checks between conversations compare.
+	if q.botHome != "" && q.person != nil {
+		return &Scope{ProjectIDs: q.botHome, Person: q.person.Email}
+	}
 	if q.hubFleet != nil && q.hubProject != "" {
 		return &Scope{ProjectIDs: q.hubProject, Person: q.person.Email}
 	}

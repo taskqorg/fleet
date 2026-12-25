@@ -257,6 +257,14 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY (@acceptance::boolean AND execution_never_started(x)),seq DESC LIMIT 1;
 
+-- name: TaskConversationTurns :many
+-- The task's confirmed successful agent runs of one conversation that did not report failure, newest first.
+SELECT x.id FROM execution x
+WHERE x.task_id = @task_id AND x.session_id = @session_id AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL
+ AND task_primary_attempt(x) AND x.state = 'succeeded' AND x.observation = 'confirmed'
+ AND coalesce(x.data->'report'->>'outcome', '') <> 'failed'
+ORDER BY x.seq DESC;
+
 -- name: TaskLatestSucceededReportSummary :one
 -- The summary of the task's latest primary agent run with a confirmed succeeded work report, admitted verification
 -- runs included: the experiment verdict reads it (docs/contracts/task-lifecycle.md).

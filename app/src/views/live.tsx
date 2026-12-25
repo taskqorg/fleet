@@ -10,7 +10,7 @@ import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, zone,
   timeOf, billedText, notBilledText, spendOf, type SpendPair,
@@ -243,6 +243,15 @@ export function Live(props: { wall: boolean }) {
     return [...by.values()].toSorted((a, b) => b.n - a.n || b.latest - a.latest);
   });
 
+  // Route health (fleet-route-health.md): the lines of "Where agents can work"; a host with a route that is not healthy is not shown as good.
+  const routesOp = useOp('route_health_list', {}, { every: 60_000 });
+  // Account names only when a route needs its own line (account_list is about 1 MB): routes a run proved are one count line.
+  const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy' || r.provenBy === 'test') ? {} : null, { quiet: 5 * 60_000 });
+  const routeNames = createMemo(() => {
+    const names = new Map((accountsOp.data?.accounts ?? []).map(a => [a.id, a.name]));
+    return { account: (id: string) => names.get(id) || undefined, project: (id: string) => projectName().get(id) };
+  });
+  const routes = createMemo(() => routeLines(routesOp.data?.routes ?? [], now(), offset(), routeNames()));
   const fresh = (h: HostRow) => !!h.lastSeenAt && now() - h.lastSeenAt < (hostsOp.data?.staleAfterMs ?? 60_000);
   type Band = { id: string; host: HostRow; props: HostBandProps; busy: number; slots: number; trouble: string | null; refusesOnly: boolean };
   const bands = createMemo<Band[]>(() => {
@@ -300,17 +309,21 @@ export function Live(props: { wall: boolean }) {
       const day = mine.filter(r => (r.startedAt ?? 0) > t - DAY);
       const active = sum(day.map(r => r.wallMs ?? 0)) / 1000;
       const facts = h.platform ?? undefined;
-      const trouble = offline ? `${h.id} is offline` : hostProblem ? `${h.id}: ${hostProblem}` : f ? `${h.id}: ${f.text}${f.n > 1 ? ` ×${f.n}` : ''}` : refusal ? `${h.id} refuses starts` : null;
+      // A route a run or a test has not proven again keeps the tile from reading as good, also after its failures age out.
+      const badRoutes = (routesOp.data?.routes ?? []).filter(r => r.host === h.id && r.state !== 'healthy').toSorted((a, b) => Number(b.state === 'down') - Number(a.state === 'down'));
+      const routeLine = badRoutes.length ? `${routeTrouble(badRoutes[0], routeNames())}${badRoutes.length > 1 ? ` (+${badRoutes.length - 1} more)` : ''}` : null;
+      const trouble = offline ? `${h.id} is offline` : hostProblem ? `${h.id}: ${hostProblem}` : f ? `${h.id}: ${f.text}${f.n > 1 ? ` ×${f.n}` : ''}` : routeLine ? `${h.id}: ${routeLine}` : refusal ? `${h.id} refuses starts` : null;
       const still = busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} still working.` : 'The host is online with no runs now.';
       const at = (t: number) => clock(t - offset()).slice(0, 5);
       const problemLine = hostProblem ?? (f ? `${f.n > 1 ? `${f.n} failed starts since ${at(f.since)}` : `Failed start at ${at(f.since)}`}: ${f.text.replace(/\.?$/, '.')} ${still}`
-        : undefined);
+        : routeLine ?? undefined);
       // What fails (the refusal) and what still works (runs on the host, else its polls): shown with any other problem of the host.
       const refusalLine = refusal ? `Refuses starts${refusal.detail ? ` · ${refusal.detail}` : ''} · ${busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} continue` : h.pollError ? 'no run on it' : 'host still polls'}` : undefined;
       return {
-        id: h.id, host: h, busy, slots: limit, trouble, refusesOnly: !offline && !hostProblem && !f && !!refusal,
+        id: h.id, host: h, busy, slots: limit, trouble, refusesOnly: !offline && !hostProblem && !f && !routeLine && !!refusal,
         props: {
-          name: hostNames.get(h.id) ?? h.id, state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : 'normal') as HostBandProps['state'], facts,
+          name: hostNames.get(h.id) ?? h.id, // Unreadable route health proves nothing: such a host is not shown as good.
+          state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : routesOp.error ? 'unknown' : 'normal') as HostBandProps['state'], facts,
           day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
           problem: [problemLine, refusalLine].filter(Boolean).join(' · ') || undefined, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
           strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: failedWork(r) })) },
@@ -478,15 +491,6 @@ export function Live(props: { wall: boolean }) {
     });
     for (const r of d.runners ?? []) rows.push({key: 's:' + r.name, kind: 'Self-hosted', name: r.name, fact: r.status, activity: r.status === 'online' ? (r.busy ? 'Busy' : 'Idle') : undefined, trouble: r.status !== 'online'});
     return rows;
-  });
-  // Route health (T-FLT-1029, fleet-route-health.md): one line per route that is not healthy, then the healthy count.
-  const routesOp = useOp('route_health_list', {}, { every: 60_000 });
-  // Account names only when a route needs its line (account_list is about 1 MB): healthy routes are one count line.
-  const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy') ? {} : null, { quiet: 5 * 60_000 });
-  const routes = createMemo(() => {
-    const names = new Map((accountsOp.data?.accounts ?? []).map(a => [a.id, a.name]));
-    return routeLines(routesOp.data?.routes ?? [], now(),
-      { account: id => names.get(id) || undefined, project: id => projectName().get(id) });
   });
   const recent = useOp('history_view', () => { const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; });
   const events = createMemo(() => recent.data?.entries ?? []);
@@ -739,8 +743,8 @@ export function Live(props: { wall: boolean }) {
             </section>
           </Show>
           <Show when={routes().length || routesOp.error}>
-            <section aria-label="Routes">
-              <h2 class="live-h">Routes <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
+            <section aria-label="Where agents can work">
+              <h2 class="live-h">Where agents can work <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
               <Show when={!routesOp.error || routesOp.data} fallback={<ErrorBanner text="Route health could not be read." onRetry={props.wall ? undefined : () => routesOp.reload()} />}>
                 <ul class="live-list">
                   <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.key === 'healthy' ? '' : r.fact} trouble={r.trouble} stale={stale() || !!routesOp.error} />; }}</For>

@@ -286,11 +286,26 @@ func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.P
 	return ok
 }
 
+// startBranch: the branch a run starting from origin begins at; the route test asks the same.
+func startBranch(project contract.ProjectContext, boundRepo *contract.ProjectRepo) string {
+	if boundRepo != nil && boundRepo.DefaultBranch != nil {
+		return *boundRepo.DefaultBranch
+	} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
+		return *repos[0].DefaultBranch
+	}
+	return "main"
+}
+
 // gitFetchBase fetches origin and answers the ref to base a new branch on. A plain fetch fails whole when any local ref
 // has a missing object ("bad object", "did not send all necessary objects"): its negotiation and connectivity check
 // read every local ref. With def set, fetchIsolated then brings the default branch in through a scratch repository and
 // answers its commit hash. Nothing local is deleted, rewritten or force-updated.
 func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
+	return gitFetchBaseWith((*exec.Cmd).Run, top, project, boundRepo, explicit, def)
+}
+
+// gitFetchBaseWith: gitFetchBase with each of its git commands run by run (the route test bounds them).
+func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
 	fetchRepo := boundRepo
 	if fetchRepo == nil {
 		if explicit && len(project.Repos) > 0 {
@@ -306,13 +321,13 @@ func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contra
 	}
 	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-prune", "origin") // a failing fetch must never prune refs
 	gitApply(c, access)
-	if c.Run() == nil {
+	if run(c) == nil {
 		return "origin/" + def, true
 	}
 	if def == "" {
 		return "", false
 	}
-	return fetchIsolated(top, access, def)
+	return fetchIsolated(run, top, access, def)
 }
 
 func verifyCheckoutOrigin(top string, want contract.RepoRef) error {
@@ -353,7 +368,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 		}
 		// A local ref names a missing or corrupt object: bring the branch in through a scratch repository that reads
 		// neither, then set only its remote-tracking ref, as the plain fetch would have.
-		sha, ok := fetchIsolated(top, access, branch)
+		sha, ok := fetchIsolated((*exec.Cmd).Run, top, access, branch)
 		if ok {
 			u := hardenedGit("-C", top, "update-ref", "refs/remotes/origin/"+branch, sha)
 			if u.Run() == nil {
@@ -418,13 +433,15 @@ func fetchCommit(top string, project contract.ProjectContext, boundRepo *contrac
 
 // fetchIsolated: fetch <def> into a scratch bare repository that never reads top's refs, so a broken local branch cannot stop it. New objects are copied into top's pack directory
 // (additive), then the commit hash is answered.
-func fetchIsolated(top string, access []string, def string) (string, bool) {
+func fetchIsolated(run func(*exec.Cmd) error, top string, access []string, def string) (string, bool) {
 	git := func(dir string, args ...string) (string, bool) {
 		c := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=user"}, args...)...)
 		c.Dir = dir
 		gitApply(c, access)
-		o, err := c.Output()
-		return strings.TrimSuffix(string(o), "\n"), err == nil // verbatim: a url may carry spaces
+		var o bytes.Buffer
+		c.Stdout = &o
+		err := run(c)
+		return strings.TrimSuffix(o.String(), "\n"), err == nil // verbatim: a url may carry spaces
 	}
 	url, ok := git(top, "remote", "get-url", "origin")
 	if !ok || url == "" {
@@ -757,13 +774,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			}
 			base = baseRef
 		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin {
-			def := "main"
-			if boundRepo != nil && boundRepo.DefaultBranch != nil {
-				def = *boundRepo.DefaultBranch
-			} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
-				def = *repos[0].DefaultBranch
-			}
-			if b, ok := gitFetchBase(top, project, boundRepo, explicit, def); ok {
+			if b, ok := gitFetchBase(top, project, boundRepo, explicit, startBranch(project, boundRepo)); ok {
 				base = b
 			}
 		}
