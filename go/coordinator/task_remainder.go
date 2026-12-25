@@ -25,8 +25,8 @@ const (
 type requirementStated struct{ evidence, missing, taskID string }
 
 // requirementAccount: per row what the task's succeeded work reports last said, up to the accepted run upTo ("": all).
-// Within one report an entry that names something missing wins over another of the same row. A task with one requirement
-// has one place for a missing part: one named under an id the task does not have is said of that row.
+// The entries of one report about one row add up. A task with one requirement has one place for a missing part: one
+// named under an id the task does not have is said of that row.
 func requirementAccount(q *Request, taskID, upTo string) (map[string]requirementStated, error) {
 	reports, err := q.db().TaskReportedRequirements(q.ctx(), db.TaskReportedRequirementsParams{TaskID: taskID, UpTo: upTo})
 	if err != nil {
@@ -43,24 +43,30 @@ func requirementAccount(q *Request, taskID, upTo string) (map[string]requirement
 		if json.Unmarshal(report.Requirements, &entries) != nil {
 			continue
 		}
-		unbuilt := map[string]requirementStated{}
+		said := map[string]requirementStated{}
 		for _, e := range entries {
-			switch s := stated(report.ID, e); {
-			case !s.unbuilt():
-				out[e.Id] = s
-			case len(rows) == 1 && !slices.ContainsFunc(rows, func(r contract.TaskRequirement) bool { return r.Id == e.Id }):
-				unbuilt[rows[0].Id] = s
-			default:
-				unbuilt[e.Id] = s
+			s, row := stated(report.ID, e), e.Id
+			if len(rows) == 1 && s.unbuilt() {
+				row = rows[0].Id
 			}
+			said[row] = said[row].and(s)
 		}
-		maps.Copy(out, unbuilt)
+		maps.Copy(out, said)
 	}
 	return out, nil
 }
 
 // unbuilt: the entry names a missing part, or the open task that carries one.
 func (s requirementStated) unbuilt() bool { return s.missing != "" || s.taskID != "" }
+
+// and: what two entries say of one row. A missing part or a carrying task in either stands, and then nothing is proof.
+func (s requirementStated) and(o requirementStated) requirementStated {
+	out := requirementStated{evidence: firstString(s.evidence, o.evidence), missing: firstString(s.missing, o.missing), taskID: firstString(s.taskID, o.taskID)}
+	if out.unbuilt() {
+		out.evidence = ""
+	}
+	return out
+}
 
 // stated: one report entry; an entry that names something missing is never proof.
 func stated(executionID string, e contract.WorkerRequirement) requirementStated {
