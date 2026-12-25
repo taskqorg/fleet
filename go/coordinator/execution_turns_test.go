@@ -241,6 +241,13 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(held_by,'') FROM problem WHERE id=$1", other).Scan(&holder); err != nil || holder != "bot:deaf-bot" {
 			t.Errorf("a Problem handed up for another reason: held by %q, %v", holder, err)
 		}
+		// Such a run stands between two launches that failed for the same cause: they are not two in a row.
+		healthy(item, failed, "harness result error: invented")
+		deaf(item, failed, "harness result error: invented")
+		healthy(item, failed, "harness result error: invented")
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(string_agg(cause,' '),'') FROM problem WHERE cause='problem:bot-launch:deaf-bot'").Scan(&said); err != nil || said != "" {
+			t.Errorf("two launches apart: %q, %v", said, err)
+		}
 		// Handed up again by two later refusals: the runs without operations count for that no more.
 		refusal := contentFailures[0] + ": invented"
 		healthy(old, failed, refusal)
