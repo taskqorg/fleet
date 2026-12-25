@@ -19,7 +19,14 @@ func memoReads[T any](q *Request, fn func(*Request) (T, error)) (T, error) {
 	if txWrites(q.tx) {
 		return fn(q)
 	}
-	m := &memoTx{Tx: q.tx, hit: map[string]*memoResult{}, types: pgtype.NewMap()}
+	return memoStill(q, memoStatements, fn)
+}
+
+// memoStill is memoReads for any transaction, a write one too: the caller states that fn writes nothing of what
+// statements read.
+func memoStill[T any](q *Request, statements []string, fn func(*Request) (T, error)) (T, error) {
+	m := &memoTx{Tx: q.tx, statements: statements, hit: map[string]*memoResult{}, types: pgtype.NewMap()}
+	defer moveEndHooks(m, q.tx)
 	if st, ok := txLockStates.Load(q.tx); ok {
 		txLockStates.Store(m, st)
 		defer txLockStates.Delete(m)
@@ -65,15 +72,27 @@ var memoStatements = []string{
 	"-- name: ExecutionByID ", "-- name: ExecutionActiveOfSession ",
 	// The subscriptions with their quota links, per waiting run and per project.
 	"-- name: AccountRows ", "-- name: AccountRowOf ", "-- name: AccountQuotaAliases ", "-- name: AccountBindingQuotaIdentity ",
-	"-- name: BalanceLatestChange ", "-- name: AccountHostHarnessAllowed ", "-- name: HostRecords ",
+	"-- name: BalanceLatestChange ", "-- name: AccountHostHarnessRefused ", "-- name: HostRecords ",
 	// The recovery checks of the waiting Problems (problems_list): the caller's bot and the duties for each row, and
 	// the task's facts for each action of a row.
 	"-- name: BotDuties ", "-- name: ExecutionBotID ", "-- name: ExternalHandoffGet ",
 	"-- name: TaskHasOpenBlockingQuestion ", "-- name: TaskHasOpenDependency ", "-- name: TaskPublishingStatusReceipts ",
 	"-- name: RetainedPublishingDisplayHistory ", "-- name: TaskStallObservationSchedules ", "-- name: TaskOriginalArtifacts ",
+	// A project's readiness judgement: the connections and hosts its repositories, roles and hosts repeat.
+	"-- name: APIConnectionByID ", "-- name: APIConnections ", "-- name: ConnHasActiveKey ", "-- name: HostObservations ",
+	"-- name: AccessGrantOfSite ",
 	// The delivery, live check and acceptance facts that several actions of one Problem read (problem_get).
 	"-- name: TaskDeliveryVerifiedAt ", "-- name: TaskLiveCheckAttestations ", "-- name: TaskLatestPublishedPR ",
 	"-- name: TaskOpenAcceptances ", "-- name: TaskDeliveryRejections ", "-- name: ArtTaskArtifactRules ",
+}
+
+// memoFacts: what project_readiness reads again and never writes, so a repeat is answered once also while it queues
+// its host checks: definitions, people, connections and hosts.
+var memoFacts = []string{
+	"-- name: DefHeadTexts ", "-- name: DefPerson ", "-- name: DefMembershipVersion ", "-- name: DefGrants ",
+	"-- name: DefInitialMemberships ", "-- name: PersonGroupsForEmail ", "-- name: APIConnectionByID ",
+	"-- name: APIConnections ", "-- name: ConnHasActiveKey ", "-- name: HostRecords ", "-- name: HostObservations ",
+	"-- name: HostKnown ", "-- name: HostRemovedByHostID ",
 }
 
 type memoResult struct {
@@ -83,8 +102,9 @@ type memoResult struct {
 
 type memoTx struct {
 	pgx.Tx
-	mu  sync.Mutex
-	hit map[string]*memoResult
+	mu         sync.Mutex
+	statements []string
+	hit        map[string]*memoResult
 	// scope is the row scope this read set last, empty while it still has its first one: a statement answered under
 	// another scope is another read, and one asked again under the same scope is not.
 	scope string
@@ -107,7 +127,7 @@ func (t *memoTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comm
 
 func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	key := ""
-	for _, p := range memoStatements {
+	for _, p := range t.statements {
 		if strings.HasPrefix(sql, p) {
 			if b, err := json.Marshal(args); err == nil {
 				t.mu.Lock()

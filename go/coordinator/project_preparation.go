@@ -288,7 +288,11 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 			return err
 		}
 		for _, d := range due {
-			if err := checkAccess(q, d.project, projectSettingsOf(q, d.project), false); err != nil {
+			in, err := readReadinessInputs(q, nowMs()) // per check: the one before may have queued a probe
+			if err != nil {
+				return err
+			}
+			if err := checkAccess(q, in, d.project, projectSettingsOf(q, d.project), false); err != nil {
 				return err
 			}
 			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,

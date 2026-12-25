@@ -214,13 +214,20 @@ func accountsAll(q *Request) ([]account, error) {
 	return out, err
 }
 
-// harnessAllowed: whether host allows harness (a host that is not registered allows every one).
-func harnessAllowed(q *Request, host, harness string) (bool, error) {
-	ok, err := q.db().AccountHostHarnessAllowed(q.ctx(), db.AccountHostHarnessAllowedParams{HostID: host, Harness: harness})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
+// harnessesRefused: which of hosts refuse which of harnesses (a host that is not registered refuses none).
+func harnessesRefused(q *Request, hosts, harnesses []string) (map[db.AccountHostHarnessRefusedRow]bool, error) {
+	rows, err := q.db().AccountHostHarnessRefused(q.ctx(), db.AccountHostHarnessRefusedParams{HostIds: hosts, Harnesses: harnesses})
+	out := map[db.AccountHostHarnessRefusedRow]bool{}
+	for _, row := range rows {
+		out[row] = true
 	}
-	return ok, err
+	return out, err
+}
+
+// harnessAllowed: whether host allows harness.
+func harnessAllowed(q *Request, host, harness string) (bool, error) {
+	refused, err := harnessesRefused(q, []string{host}, []string{harness})
+	return len(refused) == 0, err
 }
 
 // accountJobExecution: the execution record of an inspection's host job, as executionStart writes it.

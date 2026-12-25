@@ -349,22 +349,44 @@ func (q *Queries) AccountDeleteRefs(ctx context.Context, id string) (AccountDele
 	return i, err
 }
 
-const accountHostHarnessAllowed = `-- name: AccountHostHarnessAllowed :one
-SELECT coalesce(payload->'harnesses'->($1::text)->'allowed', 'true'::jsonb) <> 'false'::jsonb AS allowed
- FROM host WHERE host_id= $2::text AND state<>'removed' ORDER BY seq LIMIT 1
+const accountHostHarnessRefused = `-- name: AccountHostHarnessRefused :many
+SELECT h.host_id::text AS host_id, w.harness::text AS harness
+ FROM (SELECT DISTINCT ON (host_id) host_id, payload FROM host
+   WHERE host_id=ANY($1::text[]) AND state<>'removed' ORDER BY host_id, seq) h
+ CROSS JOIN unnest($2::text[]) AS w(harness)
+ WHERE h.payload->'harnesses'->w.harness->'allowed' = 'false'::jsonb
 `
 
-type AccountHostHarnessAllowedParams struct {
-	Harness string
-	HostID  string
+type AccountHostHarnessRefusedParams struct {
+	HostIds   []string
+	Harnesses []string
 }
 
-// Whether a host that is not removed allows a harness (host setting harnesses.<harness>.allowed; only false refuses).
-func (q *Queries) AccountHostHarnessAllowed(ctx context.Context, arg AccountHostHarnessAllowedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, accountHostHarnessAllowed, arg.Harness, arg.HostID)
-	var allowed bool
-	err := row.Scan(&allowed)
-	return allowed, err
+type AccountHostHarnessRefusedRow struct {
+	HostID  string
+	Harness string
+}
+
+// The host and harness pairs a host that is not removed refuses (host setting harnesses.<harness>.allowed; only false
+// refuses), each host by its first record.
+func (q *Queries) AccountHostHarnessRefused(ctx context.Context, arg AccountHostHarnessRefusedParams) ([]AccountHostHarnessRefusedRow, error) {
+	rows, err := q.db.Query(ctx, accountHostHarnessRefused, arg.HostIds, arg.Harnesses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountHostHarnessRefusedRow
+	for rows.Next() {
+		var i AccountHostHarnessRefusedRow
+		if err := rows.Scan(&i.HostID, &i.Harness); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const accountHostSeen = `-- name: AccountHostSeen :many
