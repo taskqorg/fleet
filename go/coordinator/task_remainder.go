@@ -22,7 +22,10 @@ const (
 )
 
 // requirementStated: what a work report said of one row.
-type requirementStated struct{ evidence, missing, taskID string }
+type requirementStated struct {
+	evidence, missing string
+	tasks             []string // every task named as carrying it
+}
 
 // requirementAccount: per row what the task's succeeded work reports last said, up to the accepted run upTo ("": all).
 // The entries of one report about one row add up. A task with one requirement has one place for a missing part: one
@@ -57,11 +60,11 @@ func requirementAccount(q *Request, taskID, upTo string) (map[string]requirement
 }
 
 // unbuilt: the entry names a missing part, or the open task that carries one.
-func (s requirementStated) unbuilt() bool { return s.missing != "" || s.taskID != "" }
+func (s requirementStated) unbuilt() bool { return s.missing != "" || len(s.tasks) > 0 }
 
 // and: what two entries say of one row. A missing part or a carrying task in either stands, and then nothing is proof.
 func (s requirementStated) and(o requirementStated) requirementStated {
-	out := requirementStated{evidence: firstString(s.evidence, o.evidence), missing: firstString(s.missing, o.missing), taskID: firstString(s.taskID, o.taskID)}
+	out := requirementStated{evidence: firstString(s.evidence, o.evidence), missing: firstString(s.missing, o.missing), tasks: slices.Concat(s.tasks, o.tasks)}
 	if out.unbuilt() {
 		out.evidence = ""
 	}
@@ -70,7 +73,10 @@ func (s requirementStated) and(o requirementStated) requirementStated {
 
 // stated: one report entry; an entry that names something missing is never proof.
 func stated(executionID string, e contract.WorkerRequirement) requirementStated {
-	s := requirementStated{missing: strings.TrimSpace(deref(e.Missing)), taskID: strings.TrimSpace(deref(e.TaskId))}
+	s := requirementStated{missing: strings.TrimSpace(deref(e.Missing))}
+	if ref := strings.TrimSpace(deref(e.TaskId)); ref != "" {
+		s.tasks = []string{ref}
+	}
 	if evidence := strings.TrimSpace(deref(e.Evidence)); evidence != "" && !s.unbuilt() {
 		s.evidence = "execution " + executionID + " report: " + truncateRunes(evidence, 300)
 	}
@@ -196,17 +202,19 @@ func carryRemainder(q *Request, id, upTo string) error {
 	carriers := map[string]db.Task{} // row id -> the named open task that carries it
 	var unnamed []contract.TaskRequirement
 	for _, r := range rest {
-		if ref := account[r.Id].taskID; ref != "" {
+		for _, ref := range account[r.Id].tasks {
 			successor, err := remainderCarrier(q, t, ref)
 			if err != nil {
 				return err
 			}
 			if successor != nil {
 				carriers[r.Id] = *successor
-				continue
+				break
 			}
 		}
-		unnamed = append(unnamed, r)
+		if _, ok := carriers[r.Id]; !ok {
+			unnamed = append(unnamed, r)
+		}
 	}
 	if len(unnamed) > 0 {
 		missing := slices.ContainsFunc(unnamed, func(r contract.TaskRequirement) bool { return account[r.Id].missing != "" })
