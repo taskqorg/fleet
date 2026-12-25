@@ -26,7 +26,8 @@ type acpSession struct {
 	legacyModelMode         *acpConfigOption
 	profile                 M
 	servers                 M
-	loadParams              M // an Antigravity session/resume: what session/load takes if it fails
+	loadParams              M    // an Antigravity session/resume: what session/load takes if it fails
+	loading                 bool // that session/load was sent: its reply (8), not the resume's (2), is awaited
 	promptStartedAtMs       int64
 	// A steer is a second session/prompt: the agent ends the earlier one and takes the text into the running turn.
 	promptID     int              // the prompt whose response ends the turn: 5 (also 0), or the latest steer's
@@ -47,6 +48,14 @@ func newACPSession(root, resume string, profile, servers M) *acpSession {
 		s.mode = antigravitySandboxACPMode
 	}
 	return s
+}
+
+// openID: the id of the session request whose reply is awaited.
+func (s *acpSession) openID() float64 {
+	if s.loading {
+		return 8
+	}
+	return 2
 }
 
 // antigravitySandboxACPMode: the ACP mode Fleet asks for when a profile's accept-edits turn runs in Antigravity's
@@ -441,10 +450,11 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		}
 		// agy (1.6.4) answers session/resume of a missing and of an unreadable conversation alike (-32603); only
 		// session/load tells them apart, with -32002 for a missing one. Any other answer keeps the conversation.
-		if s.stage == 1 && f.isID(2) && f.errorCode() == "-32603" && s.loadParams != nil {
+		if s.stage == 1 && f.isID(2) && !s.loading && f.errorCode() == "-32603" && s.loadParams != nil {
+			s.loading = true
 			return []M{acpRequest(8, "session/load", s.loadParams)}, nil, false, nil
 		}
-		if message, _ := str(jAt(v, "error", "message")); pharness(s.profile) == "antigravity" && s.stage == 1 && s.resume != "" &&
+		if message, _ := str(jAt(v, "error", "message")); pharness(s.profile) == "antigravity" && s.stage == 1 && f.isID(s.openID()) && s.resume != "" &&
 			f.errorCode() == "-32002" && message == "Session not found: "+s.resume {
 			return nil, nil, false, codexResumeRejected{reason: "antigravity resume rejected: session not found", detail: nativeErrorDetail(f)}
 		}
@@ -486,7 +496,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		}
 		s.stage = 1
 		return []M{acpRequest(2, method, params)}, M{"type": "capabilities", "native": v}, false, nil
-	case (f.isID(2) || f.isID(8)) && s.stage == 1:
+	case f.isID(s.openID()) && s.stage == 1:
 		id := s.resume
 		if r.SessionID != nil {
 			id = *r.SessionID
