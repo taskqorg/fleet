@@ -28,7 +28,9 @@ func needsBrowserReadiness(cmd contract.Command) bool {
 	}
 	req := cmd.Readiness.Payload
 	project, err := projectContext(req.Project)
-	return err == nil && !(len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1) && project.Execution != nil && slices.Contains(project.Execution.Tools, "browser")
+	return err == nil && !(len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1) && project.AgentSiteAccess != nil &&
+		project.AgentSiteAccess.Mode == contract.AgentSiteAccessModeWeb &&
+		project.Execution != nil && slices.Contains(project.Execution.Tools, "browser")
 }
 
 func (e *executor) trackReadiness(id string, pending *pendingReadiness) {
