@@ -59,16 +59,6 @@ type accessGrantPayload struct {
 	// SiteKey marks the grant of a declared browser target: the hash of the settings the owner approved. It names no
 	// people and no operations, so site_call never serves it.
 	SiteKey string `json:"siteKey,omitempty"`
-	// GivenTables: the tables of a PostgreSQL grant on "*" as Fleet gave them; a named list is its own record.
-	GivenTables *accessGivenTables `json:"givenTables,omitempty"`
-}
-
-// accessGivenTables: recorded when the rights are given; ByCheck: by the first check of a grant that had no list, which
-// says nothing of what was lost before.
-type accessGivenTables struct {
-	At      int64    `json:"at"`
-	ByCheck bool     `json:"byCheck,omitempty"`
-	Tables  []string `json:"tables"`
 }
 
 // accessServerPayload: access_server.payload.
@@ -1119,8 +1109,7 @@ func accessGrantGet(q *Request, id string) (accessGrant, string, error) {
 	return g, deref(s.Via), nil
 }
 
-// accessGrantCheck: a ready grant is probed again, which gives no right; a failed one is provisioned again, and so is a
-// ready one the caller asks to provision (tables added to a postgres "*" grant since its approval).
+// accessGrantCheck: a ready grant is probed again; a failed one is provisioned again.
 func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract.AccessGrantCheckReply, error) {
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
@@ -1140,18 +1129,16 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 		return accessGrantView(g, via), err
 	}
 	switch g.State {
-	case "ready", "failed":
-		// A check only probes; giving the rights again is asked for. A YouTrack grant has no probe until provisioned.
-		if isTrue(r.Provision) || g.State == "failed" && g.Kind == "youtrack" {
-			// A ready grant stays ready meanwhile, so its connection keeps serving; the outcome moves it.
-			to := ""
-			if g.State == "failed" {
-				to, g.State = "provisioning", "provisioning"
-			}
-			err = accessQueue(q, g.ID, to, "provision")
-			break
+	case "ready":
+		// provision gives the rights again (tables added since); the grant stays ready and serves meanwhile.
+		op := "probe"
+		if valueOr(r.Provision) {
+			op = "provision"
 		}
-		err = accessQueue(q, g.ID, "", "probe")
+		err = accessQueue(q, g.ID, "", op)
+	case "failed":
+		err = accessQueue(q, g.ID, "provisioning", "provision")
+		g.State = "provisioning"
 	case "provisioning":
 		if g.Kind != "youtrack" {
 			return accessGrantView(g, via), fail(409, "Grant "+g.ID+" is provisioning: only a ready or failed grant is checked")
@@ -1252,11 +1239,6 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 			return view, err
 		}
 		publish(q)
-	}
-	if !slices.Equal(g.People, people) || !slices.Equal(g.Groups, groups) {
-		if err := markProjectCheck(q, g.ProjectID, nowMs()); err != nil {
-			return view, err
-		}
 	}
 	g.People, g.Groups = people, groups
 	return accessGrantAudience(q, g, via)

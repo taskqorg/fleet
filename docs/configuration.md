@@ -113,7 +113,7 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 3. Creating a project with a repository (or adding a repository) starts checkout and readiness preparation on every eligible online executor automatically (see [Automatic preparation and per-host readiness](#automatic-preparation-and-per-host-readiness)); call `project_prepare_checkout` manually to re-run or target a specific host. Install any separately required toolchains and provision repository access through the existing host credential path.
 4. Bind harness accounts per role on the chosen hosts (`account_*` operations; a missing binding is a login handoff).
 5. Create the project's Bugsink projects (team `fleet`), put their DSNs in the project's runtime config, map them in `project.json` `errors.bugsink`, and grant the `bugsink` connection to the project ([error tracking](designs/fleet-error-tracking.md#7-onboarding-a-project)).
-6. Review [project readiness](contracts/execution-and-dispatch.md#project-readiness) in `project_context`, `project_detail`, `project_view`, or `project_readiness {projectId}` (`mode: "status"` for stored observations, omit to [check the project](contracts/execution-and-dispatch.md#check-the-project)); read job details with `execution_status`.
+6. Review [project readiness](contracts/execution-and-dispatch.md#project-readiness) in `project_context`, `project_detail`, `project_view`, or `project_readiness {projectId}` (`mode: "status"` for stored observations, omit to run fresh checks); read job details with `execution_status`.
 7. Run a smoke task: edit, commit with the project identity, push the branch, deliver.
 
 ### Prepare a project checkout

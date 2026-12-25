@@ -128,7 +128,7 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		case anyIn(strings.ToLower(diagnostic.String()), "no space left on device", "disk quota exceeded", "not enough space"):
 			return "", "checkout-disk-full"
 		default:
-			return "", "checkout-clone-" + strings.TrimPrefix(gitReason("ls-remote", exit.ExitCode(), diagnostic.String()), "ls-remote-")
+			return "", "checkout-clone-" + strings.TrimPrefix(lsRemoteReason(exit.ExitCode(), diagnostic.String()), "ls-remote-")
 		}
 	}
 	if err := installCheckout(checkout, target); err != nil {

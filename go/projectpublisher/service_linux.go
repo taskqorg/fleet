@@ -186,10 +186,6 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				observed := (github{installation: p.installation, token: t}).mergePermission(r.Context(), "main")
 				v.MergePermission = &observed
 			}
-			if r.URL.Query().Get("push") == "dry-run" {
-				accepted := pushDryRun(r.Context(), t) == nil
-				v.PushAccepted = &accepted
-			}
 		}
 		_ = json.NewEncoder(w).Encode(v)
 	case r.Method == http.MethodPost && r.URL.Path == "/operation" && uid == p.coordinator:
@@ -550,28 +546,6 @@ func push(ctx context.Context, op Operation, pack io.Reader, g github) error {
 		return pushUnconfirmed
 	}
 	return nil
-}
-
-// pushDryRun asks GitHub to accept a push of an empty commit without making it (git push --dry-run).
-func pushDryRun(ctx context.Context, t token) error {
-	dir, err := os.MkdirTemp("", "fleet-publisher-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	if _, err := git(ctx, dir, nil, "", "init", "--bare", "--template=", "--object-format=sha1", "."); err != nil {
-		return err
-	}
-	tree, err := git(ctx, dir, nil, "", "mktree")
-	if err != nil {
-		return err
-	}
-	head, err := git(ctx, dir, nil, "", "-c", "user.name=fleet", "-c", "user.email=fleet@localhost", "commit-tree", strings.TrimSpace(string(tree)), "-m", "readiness")
-	if err != nil {
-		return err
-	}
-	_, err = git(ctx, dir, nil, t.value, "push", "--dry-run", "--", gitRemote, strings.TrimSpace(string(head))+":refs/heads/fleet/readiness-check")
-	return err
 }
 
 func deleteRemoteBranch(ctx context.Context, branch, head string, t token) error {

@@ -16,6 +16,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -1053,51 +1054,102 @@ func roleProfile(q *Request, v string) rawObject { p, _ := readTrustedProfile(q,
 
 func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract.ProjectReadinessReply, error) {
 	var none contract.ProjectReadinessReply
-	pid := deref(r.ProjectId)
-	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}}
-	check := valueOr(r.Mode) != contract.ProjectReadinessModeStatus
-	// Admitted for a viewer (viewerMay) for its status mode alone: a check queues host work and calls providers.
-	if check && isViewer(q.person) {
+	// Admitted for a viewer (viewerMay) for its status mode alone: a check queues host work.
+	if isViewer(q.person) && valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
 		return none, fail(403, "A viewer may only read")
 	}
+	pid := deref(r.ProjectId)
 	if pid == "" {
-		if check {
+		if valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
 			ids, err := projectIDs(q)
 			if err != nil {
 				return none, err
 			}
-			ids = slices.DeleteFunc(ids, func(id string) bool {
-				return !mayAccessProjectID(q.person, id) || r.ProjectIds != nil && !slices.Contains(r.ProjectIds, id)
-			})
-			_, checking, err := checkProjects(q, ids, deref(r.CallerSessionId))
-			if err != nil {
-				return none, err
+			for _, id := range ids {
+				if !mayAccessProjectID(q.person, id) {
+					continue
+				}
+				if _, err := projectReadiness(q, &contract.ProjectReadinessRequest{ProjectId: &id, Mode: r.Mode, CallerSessionId: r.CallerSessionId}); err != nil {
+					return none, err
+				}
 			}
-			out.Checking = &checking
 		}
-		var err error
-		if out.Projects, err = visibleReadiness(q, check); r.ProjectIds != nil {
-			out.Projects = slices.DeleteFunc(out.Projects, func(p contract.ProjectReadinessSummary) bool { return !slices.Contains(r.ProjectIds, p.ProjectId) })
-		}
-		return out, err
+		projects, err := visibleReadiness(q)
+		return contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}, Projects: projects}, err
 	}
 	project := projectSettingsOf(q, pid)
 	if project == nil {
 		return none, fail(404, "Unknown project")
 	}
-	if check {
-		if !mayAccessProjectID(q.person, pid) {
-			return none, fail(404, "Unknown project")
+	setup, access, err := readProjectSetup(q, pid, project)
+	if err != nil {
+		return none, err
+	}
+	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}, Setup: &setup, SiteAccess: &access}
+	if valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
+		return out, nil
+	}
+	if err := checkAccess(q, pid, project, true); err != nil {
+		return none, err
+	}
+	settings := agentView[struct {
+		Environments []struct {
+			HostID string `json:"hostId"`
+		} `json:"environments"`
+		Repos []projectRepo `json:"repos"`
+	}](project)
+	hosts := make([]string, 0, len(settings.Environments)+1)
+	for _, env := range settings.Environments {
+		hosts = append(hosts, env.HostID)
+	}
+	if pid == "fleet" && slices.ContainsFunc(settings.Repos, func(r projectRepo) bool {
+		ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
+		return ok && projectpublisher.Required(ref)
+	}) {
+		hosts = append(hosts, projectpublisher.Executor)
+	}
+	seen := map[string]bool{}
+	for _, hid := range hosts {
+		if seen[hid] {
+			continue
 		}
-		hosts, checking, err := checkProjects(q, []string{pid}, deref(r.CallerSessionId))
+		seen[hid] = true
+		if ok, err := knownHost(q, hid); err != nil {
+			return none, err
+		} else if !ok {
+			out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
+			continue
+		}
+		id, err := queueProjectReadiness(q, pid, hid, deref(r.CallerSessionId), project, "", false)
 		if err != nil {
 			return none, err
 		}
-		out.Hosts, out.Checking = hosts[pid], &checking
+		out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
 	}
-	setup, access, err := readProjectSetup(q, pid, project)
-	out.Setup, out.SiteAccess = &setup, &access
-	return out, err
+	return out, nil
+}
+
+// checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
+// right, and, when asked, the connection's access_check (some of those are paid calls, so not daily).
+func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
+	in, err := readReadinessInputs(q, nowMs())
+	if err != nil {
+		return err
+	}
+	for _, g := range in.grants[pid] {
+		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "files", "server"}, g.Kind) {
+			if err := accessQueue(q, g.ID, "", "probe"); err != nil {
+				return err
+			}
+		}
+	}
+	settings := withResolvedRoles(q, project)
+	for _, c := range readinessServices(q, in, pid, settings, agentView[runSettings](settings)) {
+		if asked && slices.Contains(c.Tools, accessGuides[c.Provider].probe) { // a check never grants the connection a tool
+			accessKeyAdded(q, c)
+		}
+	}
+	return nil
 }
 
 // A host job has no conversation. The caller's session can read its result.

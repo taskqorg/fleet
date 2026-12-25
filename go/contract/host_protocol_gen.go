@@ -4004,10 +4004,9 @@ func (*PublishingRetirementRequest) Closed() bool { return true }
 
 // Readiness: data of a readiness event
 type Readiness struct {
-	Checks          []ReadinessCheck `json:"checks"`
-	HostId          string           `json:"hostId"`
-	Ok              bool             `json:"ok"`
-	UnansweredSites []string         `json:"unansweredSites,omitempty"`
+	Checks []ReadinessCheck `json:"checks"`
+	HostId string           `json:"hostId"`
+	Ok     bool             `json:"ok"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

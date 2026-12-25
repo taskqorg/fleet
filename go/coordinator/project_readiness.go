@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -155,9 +154,8 @@ func safeReason(reason string) string {
 
 func noAnswerText(text string) bool {
 	text = strings.ToLower(text)
-	return slices.ContainsFunc([]string{"timeout", "timed out", "deadline exceeded", "unreachable", "connection refused",
-		"connection reset", ": eof", "unexpected eof", "broken pipe", "closed the connection", "no route", "no such host", "could not resolve", "could not connect", "can't connect", "no answer:"},
-		func(sign string) bool { return strings.Contains(text, sign) })
+	return strings.Contains(text, "timeout") || strings.Contains(text, "timed out") || strings.Contains(text, "unreachable") ||
+		strings.Contains(text, "connection refused") || strings.Contains(text, "no route")
 }
 
 func readinessNew(kind contract.ProjectReadinessItemKind, label, host string) readinessItem {
@@ -372,16 +370,14 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 		code := readinessNew(contract.ProjectReadinessItemKindCode, "Repository read "+slug, host)
 		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
 			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
-		}), "git fetch", at, "Host administrator", func(c contract.ReadinessCheck) string {
+		}), "git ls-remote", at, "Host administrator", func(c contract.ReadinessCheck) string {
 			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
 			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
 			owed(step, actionable)
 			return step
 		})
-		// only a fetch proves the repository is read; instruction-sources alone does not
-		if code.State == itemProven && len(checks(func(c contract.ReadinessCheck) bool {
-			return c.Check == "remote" && c.Target == repo.ID && deref(c.Reason) == contract.CheckFetched
-		})) == 0 {
+		// instruction-sources alone is no proof that the repository was read
+		if code.State == itemProven && len(checks(func(c contract.ReadinessCheck) bool { return c.Check == "remote" && c.Target == repo.ID })) == 0 {
 			code = readinessNew(code.Kind, code.Label, host)
 		}
 		items = append(items, code)
@@ -423,20 +419,16 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 		for _, tool := range cfg.Execution.Tools {
 			i := readinessNew(contract.ProjectReadinessItemKindTool, "Tool "+tool, host)
 			got := checks(func(c contract.ReadinessCheck) bool { return c.Check == "tool:"+tool })
-			// One account that runs the tool is enough; a started browser before files that were only found.
-			started := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool {
+			// One account that runs the tool is enough.
+			started := slices.ContainsFunc(got, func(c contract.ReadinessCheck) bool {
 				return c.Status == contract.CheckStatusOk && deref(c.Reason) == contract.CheckStarted
 			})
-			ok := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk })
-			if started >= 0 {
-				ok = started
-			}
-			if ok >= 0 {
+			if ok := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk }); ok >= 0 {
 				got = got[ok : ok+1]
 			}
 			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
-			if tool == "browser" && i.State == itemProven && started < 0 {
+			if tool == "browser" && i.State == itemProven && !started {
 				i = readinessNew(i.Kind, i.Label, host)
 				i.Note = ptr("Installed; no recorded start")
 			}
@@ -491,21 +483,14 @@ func mergeTarget(r projectRepo) string {
 	return contract.ForgeMergeTarget(r.Remote, firstString(r.DefaultBranch, "main"))
 }
 
-// readinessPublishing: publishing to one repository is proven only by a dry-run push and a host's merge check of that repository: allowed,
+// readinessPublishing: publishing to one repository is proven only by a host's merge check of that repository: allowed,
 // or with branch rules it could not read but the repository visible to the publishing API (noted, refuses nothing). The
 // forge login and the granted-repository list can refuse it, never prove it.
 func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
 	var proof *contract.ReadinessCheck
-	test, written := "forge access check", false
 	for _, c := range all {
 		switch {
-		case c.Check == "push" && c.Target == target:
-			if c.Status != contract.CheckStatusOk {
-				got = append(got, c)
-			} else {
-				test, written = "push dry run and write right", true
-			}
 		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
 			if c.Status != contract.CheckStatusOk {
 				got = append(got, c)
@@ -526,10 +511,10 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 			}
 		}
 	}
-	if proof != nil && written {
+	if proof != nil {
 		got = append(got, *proof)
 	}
-	readinessCheckItem(i, got, test, at, "Fleet owner", func(c contract.ReadinessCheck) string {
+	readinessCheckItem(i, got, "forge access check", at, "Fleet owner", func(c contract.ReadinessCheck) string {
 		// The reason's code, never its free detail.
 		code, _, _ := strings.Cut(deref(c.Reason), ":")
 		if code != "" {
@@ -544,13 +529,6 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 	})
 }
 
-// callNoAnswer: a failed call that says nothing about the access: the network, the service being down or busy, or Fleet
-// not sending it. Any other failure is a refusal.
-func callNoAnswer(code string) bool {
-	class := contract.CallErrorClass(code)
-	return noAnswerText(code) || class == contract.CallNotEvidence || class == contract.CallService && code != "no-usable-key"
-}
-
 // readinessCall: what the last real call through a connection said; false when it had none.
 func readinessCall(i *readinessItem, call db.AccessLastCallsRow, test string) bool {
 	if call.HealthStartedAt == 0 {
@@ -559,9 +537,9 @@ func readinessCall(i *readinessItem, call db.AccessLastCallsRow, test string) bo
 	switch {
 	case call.HealthState == "succeeded":
 		readinessProve(i, test, call.HealthStartedAt)
-	case call.HealthState == "cancelled" || call.HealthState == "failed" && callNoAnswer(call.HealthCode):
+	case noAnswerText(call.HealthCode):
 		readinessFail(i, itemNoAnswer, test, call.HealthStartedAt, "Fleet owner", "Check that the service answers")
-	case call.HealthState == "failed":
+	case call.HealthState == "failed" || call.HealthState == "cancelled":
 		readinessFail(i, itemRefused, test, call.HealthStartedAt, "Fleet owner", "Fix the access, then call it again")
 		i.Note = optStr(safeReason(call.HealthCode))
 	default:
@@ -603,16 +581,10 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 		// judged by the call
 	} else if g.Probe != nil && g.Probe.Ok && g.State != "failed" {
 		readinessProve(&i, "access probe", probeAt)
-	} else if g.Probe != nil && !g.Probe.Ok && accessNoAnswer(deref(g.Probe.Error)) {
+	} else if g.Probe != nil && noAnswerText(deref(g.Probe.Error)) {
 		readinessFail(&i, itemNoAnswer, "access probe", probeAt, "Fleet owner", "Check that the server answers, then check the grant")
 	} else if g.Probe != nil || g.State == "failed" {
 		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
-	}
-	switch {
-	case g.Probe != nil && strings.HasPrefix(deref(g.Probe.Error), tablesRefused):
-		i.Note = g.Probe.Error
-	case i.State == itemProven && g.GivenTables != nil && g.GivenTables.ByCheck:
-		i.Note = ptr("Tables recorded by a check on " + time.UnixMilli(g.GivenTables.At).UTC().Format(time.DateOnly) + " (UTC): an earlier loss is not known")
 	}
 	if g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= now {
 		readinessFail(&i, itemExpired, i.Test, valueOr(i.TestedAt), "Fleet owner", "Ask for the access again")
@@ -621,27 +593,16 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	return i
 }
 
-// readinessSites: each declared site as this one host verified it; a sign-in its latest check got no reply to is no
-// answer, unless the host verified the site after that check was queued.
-func readinessSites(q *Request, in *readinessInputs, pid string, site siteAccessProject, host string, jobs *readinessJobs,
-	report *readinessReport) []readinessItem {
+// readinessSites: each declared site as this one host verified it.
+func readinessSites(q *Request, in *readinessInputs, pid string, site siteAccessProject, host string, report *readinessReport) []readinessItem {
 	if site.Config == nil || site.Config.Mode != contract.AgentSiteAccessModeWeb || len(site.Config.Targets) == 0 {
 		return nil
 	}
 	at := slices.DeleteFunc(slices.Clone(in.online), func(h projectSetupHost) bool { return h.id != host })
-	var last contract.Readiness
-	var queued, ended int64
-	if jobs != nil && jobs.done != nil && len(jobs.done.ReadinessData) > 0 {
-		last, queued, ended = agentView[contract.Readiness](json.RawMessage(jobs.done.ReadinessData)), jobs.done.CreatedAtMs, jobs.done.ObservedAtMs
-	}
 	var out []readinessItem
 	for _, t := range projectSiteSetup(q, pid, site, at, in.now).Targets {
 		i := readinessSite(t)
 		i.HostId = ptr(host)
-		if slices.Contains(last.UnansweredSites, t.TargetId) && valueOr(i.TestedAt) < queued &&
-			(i.State == itemProven || i.State == itemNotTested) {
-			readinessFail(&i, itemNoAnswer, "site identity probe", ended, "Fleet", "Repeats at the next readiness check")
-		}
 		if len(at) == 0 {
 			i.State, i.Actor, i.Next = itemNoAnswer, "Host administrator", "Start the host: it does not answer"
 		}
@@ -732,7 +693,7 @@ func readinessSite(t contract.ProjectSiteAccessTarget) readinessItem {
 		state := itemRefused
 		if reason == "credential_expired" {
 			state = itemExpired
-		} else if reason == "probe_failed" || reason == "runtime_unavailable" || reason == "unexpected_status" {
+		} else if reason == "probe_failed" || reason == "runtime_unavailable" {
 			state = itemNoAnswer
 		}
 		readinessFail(&i, state, "site identity probe", at, "Fleet owner", "Repair the site access: "+safeReason(reason))
@@ -827,7 +788,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			return report, err
 		}
 		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID, State: readinessStateOf(got), Items: got})
-		got = append(got, readinessSites(q, in, pid, site, h.ID, jobs[h.ID], &report)...)
+		got = append(got, readinessSites(q, in, pid, site, h.ID, &report)...)
 		hosts[len(hosts)-1].State, hosts[len(hosts)-1].Items = readinessStateOf(got), got
 		bad, unsure := readinessCounts(got)
 		if bound && placementHostAllowed(only, h.ID) && (best < 0 || bad < bestBad || bad == bestBad && unsure < bestUnsure) {
@@ -859,10 +820,16 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	for _, g := range in.grants[pid] {
-		if !readinessGrantItem(in, g) {
-			continue // not approved, taken away, paused, or serving only named people outside the project's runs
+		database := g.Kind == "mysql" || g.Kind == "postgres"
+		if g.State != "ready" && g.State != "failed" && g.State != "provisioning" || !database && g.Kind != "files" && g.Kind != "server" ||
+			database && g.Level == "write" || in.owner == nil || !grantAudienceAllows(g, in.owner) {
+			continue // not approved, taken away, or an access that serves only named people outside the project's runs
 		}
-		i := readinessGrant(g, in.calls[deref(g.connection())], in.now)
+		name := deref(g.connection())
+		if slices.ContainsFunc(in.conns, func(c apiConnection) bool { return c.Name == name && c.Intake == "paused" }) {
+			continue
+		}
+		i := readinessGrant(g, in.calls[name], in.now)
 		if i.Since == nil && i.TestedAt == nil {
 			i.Since = ptr(g.UpdatedAt.UnixMilli())
 		}
@@ -877,15 +844,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 	for _, c := range readinessServices(q, in, pid, settings, cfg) {
 		i := readinessNew(contract.ProjectReadinessItemKindService, "Service "+c.Name, "")
-		if probe := accessGuides[c.Provider].probe; probe == "" {
-			i.Next = "Fleet has no read-only check for this provider: tested by the next call through it"
-		} else if !slices.Contains(c.Tools, probe) {
-			i.Actor, i.Next = "Fleet owner", "Add the check tool "+probe+" under the connection's Tools"
-		}
+		i.Next = "Tested by the next call through it"
 		readinessCall(&i, in.calls[c.Name], "connection call")
-		if at := serviceTestFailed(c.Name); at > in.calls[c.Name].HealthStartedAt {
-			readinessFail(&i, itemNoAnswer, "connection check", at, "Fleet owner", "Fleet could not call the service: check the connection")
-		}
 		global(i, "connection:"+c.Name)
 	}
 	if best >= 0 {
@@ -918,26 +878,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		from = ptr(s.Since)
 	}
 	report.setup = contract.ProjectSetup{State: state, Since: from, Items: items, Hosts: hosts}
-	if state == contract.ProjectSetupStateReady && len(hosts) > 1 && len(slices.DeleteFunc(slices.Clone(hosts),
-		func(h contract.ProjectSetupHost) bool { return h.State != contract.ProjectSetupStateReady })) == 1 {
-		report.setup.ReadyOnlyOn = ptr(hosts[best].HostId)
-	}
 	return report, nil
 }
 
-// readinessSummary: what a project lacks; withItems (a check) also every item tested, on every host.
-func readinessSummary(pid string, setup contract.ProjectSetup, withItems bool) contract.ProjectReadinessSummary {
-	out := contract.ProjectReadinessSummary{ProjectId: pid, State: setup.State, Since: setup.Since, ReadyOnlyOn: setup.ReadyOnlyOn,
-		Missing: []readinessItem{}}
-	if withItems {
-		items := slices.Clone(setup.Items)
-		for _, h := range setup.Hosts {
-			if !h.Judged {
-				items = append(items, h.Items...)
-			}
-		}
-		out.Items = items
-	}
+func readinessSummary(pid string, setup contract.ProjectSetup) contract.ProjectReadinessSummary {
+	out := contract.ProjectReadinessSummary{ProjectId: pid, State: setup.State, Since: setup.Since, Missing: []readinessItem{}}
 	for _, i := range setup.Items {
 		if i.State != itemProven || !i.SetUp {
 			out.Missing = append(out.Missing, i)
@@ -947,8 +892,8 @@ func readinessSummary(pid string, setup contract.ProjectSetup, withItems bool) c
 }
 
 // visibleReadiness: the answer of every project the caller may see.
-func visibleReadiness(q *Request, withItems bool) ([]contract.ProjectReadinessSummary, error) {
-	read := func(q *Request) ([]contract.ProjectReadinessSummary, error) {
+func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
+	return memoReads(q, func(q *Request) ([]contract.ProjectReadinessSummary, error) {
 		out := []contract.ProjectReadinessSummary{}
 		heads, err := headTexts(q, "project")
 		if err != nil {
@@ -966,20 +911,16 @@ func visibleReadiness(q *Request, withItems bool) ([]contract.ProjectReadinessSu
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, readinessSummary(head.id, r.setup, withItems))
+			out = append(out, readinessSummary(head.id, r.setup))
 		}
 		return out, nil
-	}
-	if withItems {
-		return read(q) // read after the check queued its tests
-	}
-	return memoReads(q, read)
+	})
 }
 
 // projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one
-// for a cause several projects share (a server, a host, a connection) that names them. They list what makes a project
-// not ready, as the answer says it. It also keeps since when each state holds.
-func projectReadinessProblems(q *Request, now int64, _ []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
+// for a cause several projects share (a server, a host, a connection) that names them. They list what is known to be
+// missing on the judged host and in the project itself. It also keeps since when each state holds.
+func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
 	in, err := readReadinessInputs(q, now)
 	if err != nil {
 		return nil, err
@@ -997,13 +938,7 @@ func projectReadinessProblems(q *Request, now int64, _ []db.ProblemsOpenOfSource
 		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
 			return nil, err
 		}
-		// The Problem says what the answer says: only what makes the project not ready. The project is judged on one host,
-		// so another host's gap is not its Problem, and an item not tested or without an answer is not either.
-		for _, i := range r.setup.Items {
-			// An expired sign-in already has the account's own Problem on its host.
-			if i.Kind == contract.ProjectReadinessItemKindAccount && i.State == itemExpired {
-				continue
-			}
+		add := func(i readinessItem) {
 			key := head.id + "|" + readinessItemKey(i)
 			line := i.Label + ": " + readinessText(i)
 			if i.HostId != nil {
@@ -1014,10 +949,16 @@ func projectReadinessProblems(q *Request, now int64, _ []db.ProblemsOpenOfSource
 			}
 			if i.Kind == contract.ProjectReadinessItemKindSite && siteProblemNames(r.access, i) ||
 				!readinessBad(i) {
-				continue
+				return
 			}
 			cause := r.causes[readinessItemKey(i)]
 			byCause[cause] = append(byCause[cause], hostGap{Key: key, Kind: string(i.Kind), Project: head.id, Line: line})
+		}
+		for _, i := range r.setup.Items {
+			// An expired sign-in already has the account's own Problem on its host.
+			if i.Kind != contract.ProjectReadinessItemKindAccount || i.State != itemExpired {
+				add(i)
+			}
 		}
 	}
 

@@ -138,26 +138,19 @@ const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 
 type dueReadiness struct {
 	project, host string
-	asked         bool // someone asked for the check and waits for it
 }
 
-type readinessQueue struct {
-	due  []dueReadiness
-	busy []string // hosts that run a check now
-}
-
-// dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, asked for,
-// its time of day passed, from before the host came back (the status drops it) or of other settings. One per host at a
-// time, asked ones first and then the oldest, so a host never gets all its projects at once. only: when not nil, the
-// projects a check may queue for.
-func dueProjectReadiness(q *Request, now int64, only []string) (out readinessQueue, err error) {
+// dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, older
+// than a day, from before the host came back (the status drops it) or of other repositories or checkouts. One per
+// host at a time, the oldest first, so a host never gets all its projects at once.
+func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 	online, err := projectSetupHosts(q, now)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	live, err := hostsLive(q)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	holders := map[string]string{}
 	for _, h := range live {
@@ -171,7 +164,7 @@ func dueProjectReadiness(q *Request, now int64, only []string) (out readinessQue
 	}
 	ids, err := projectIDs(q)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	busy := map[string]bool{}
 	next := map[string]dueReadiness{}
@@ -179,85 +172,78 @@ func dueProjectReadiness(q *Request, now int64, only []string) (out readinessQue
 	for _, pid := range ids {
 		settings := projectSettingsOf(q, pid)
 		var bound []string
-		for _, host := range readinessCheckHosts(pid, settings) {
-			holder, executes := holders[host]
-			if _, up := since[host]; up && executes && hostHolderAllowsProject(q, holder, pid) {
-				bound = appendUnique(bound, host)
+		for _, env := range agentView[preparationSettings](settings).Environments {
+			holder, executes := holders[env.HostID]
+			if _, up := since[env.HostID]; up && executes && hostHolderAllowsProject(q, holder, pid) {
+				bound = appendUnique(bound, env.HostID)
 			}
 		}
 		if len(bound) == 0 {
 			continue
 		}
-		latest, err := latestReadiness(q, pid)
+		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), pid)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
-		askedAt, err := askedProjectCheck(q, pid)
-		if err != nil {
-			return out, err
+		latest := map[string]db.ProjectHostPreparationLatestRow{}
+		for _, row := range rows {
+			if row.Kind == "readiness" {
+				latest[deref(row.HostID)] = row
+			}
 		}
 		for _, host := range bound {
 			row, checked := latest[host]
-			due, at, asked := true, int64(0), askedAt > 0
+			due, at := true, int64(0)
 			if checked {
-				if readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs {
+				active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
+				old := now-row.CreatedAtMs >= projectReadinessDailyMs
+				if active && !old {
 					busy[host] = true
 					continue
 				}
-				asked = row.CreatedAtMs < askedAt
-				due = asked || dailyTestDue(pid+"|"+host, row.CreatedAtMs, now) || row.ObservedAtMs < since[host] ||
-					readinessCheckStale(readinessCommandProject(row), settings)
+				project := recOf(readinessCommandProject(row))
+				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings)
 				at = row.CreatedAtMs
 			}
-			if asked {
-				at -= now // before every check nobody waits for
-			}
-			if _, have := next[host]; due && (only == nil || slices.Contains(only, pid)) && (!have || at < age[host]) {
-				next[host], age[host] = dueReadiness{project: pid, host: host, asked: asked}, at
+			if _, have := next[host]; due && (!have || at < age[host]) {
+				next[host], age[host] = dueReadiness{project: pid, host: host}, at
 			}
 		}
 	}
-	out.busy = slices.Sorted(maps.Keys(busy))
+	var out []dueReadiness
 	for _, host := range slices.Sorted(maps.Keys(next)) {
 		if !busy[host] {
-			out.due = append(out.due, next[host])
+			out = append(out, next[host])
 		}
 	}
 	return out, nil
 }
 
-// queueDueReadiness queues the due checks; busy then also holds the hosts it queued one on.
-func queueDueReadiness(q *Request, now int64, callerSession string, only []string) (readinessQueue, error) {
-	queue, err := dueProjectReadiness(q, now, only)
-	if err != nil {
-		return queue, err
-	}
-	for _, d := range queue.due {
-		session, marks := callerSession, []rawObject(nil)
-		if !d.asked {
-			session, marks = "", []rawObject{{"daily": jsonBytes(true)}} // nobody asked for it: it opens no owner question
-		}
-		if _, err := queueProjectReadiness(q, d.project, d.host, session, projectSettingsOf(q, d.project), "", false, marks...); err != nil {
-			return queue, err
-		}
-		queue.busy = append(queue.busy, d.host)
-	}
-	return queue, nil
-}
-
 // recheckDailyReadiness queues the due full readiness checks. It keeps its state in the stored checks alone.
 func (a *App) recheckDailyReadiness(ctx context.Context) error {
-	var queue readinessQueue
+	var due []dueReadiness
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
-		queue, err = dueProjectReadiness(q, nowMs(), nil)
+		due, err = dueProjectReadiness(q, nowMs())
 		return err
-	}); err != nil || len(queue.due) == 0 {
+	}); err != nil || len(due) == 0 {
 		return err
 	}
 	return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-		_, err := queueDueReadiness(q, nowMs(), "", nil)
-		return err
+		due, err := dueProjectReadiness(q, nowMs())
+		if err != nil {
+			return err
+		}
+		for _, d := range due {
+			if err := checkAccess(q, d.project, projectSettingsOf(q, d.project), false); err != nil {
+				return err
+			}
+			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,
+				rawObject{"daily": jsonBytes(true)}); err != nil { // nobody asked for it: it opens no owner question
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -377,17 +363,13 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 			switch c.Check {
 			case "checkout":
 				checkout, bad = true, bad || failed
-			case "remote": // a remote that gave no answer is read again
-				remote, bad = true, bad || c.Status != contract.CheckStatusOk
+			case "remote":
+				remote, bad = true, bad || failed
 			case "forge-repo":
 				if hasForgeRepo {
 					forge, bad = true, bad || failed
 				}
-			case "forge": // a forge that gave no answer is read again
-				if cfg.Execution.Forge {
-					forge, bad = true, bad || c.Status != contract.CheckStatusOk
-				}
-			case "forge-merge":
+			case "forge", "forge-merge":
 				if cfg.Execution.Forge {
 					forge, bad = true, bad || failed
 				}
@@ -736,7 +718,7 @@ func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
 	unknown := false
 	for _, c := range r.Checks {
 		switch {
-		case c.Status == contract.CheckStatusOk || c.HoldsNoWork():
+		case c.Status == contract.CheckStatusOk || c.ProjectPolicy():
 		case c.Status == contract.CheckStatusUnknown && strings.HasPrefix(c.Check, "forge"):
 			unknown = true
 		default:

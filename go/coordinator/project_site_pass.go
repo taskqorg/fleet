@@ -127,10 +127,6 @@ func checkSite(ctx context.Context, client *http.Client, kind contract.AgentSite
 		return reason
 	}
 	cookie, reason := siteSession(ctx, client, site)
-	// The item is access, not health: a session means the sign-in was accepted, whatever page stands behind it.
-	if cookie != "" && reason == "unexpected_status" {
-		return "verified"
-	}
 	if reason == "verified" && cookie == "" {
 		return "auth_rejected"
 	}
@@ -140,15 +136,8 @@ func checkSite(ctx context.Context, client *http.Client, kind contract.AgentSite
 // siteSession signs in to an Access site: with its readiness request, else at its root.
 func siteSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
 	cookie, reason = siteSignIn(ctx, client, site)
-	switch {
-	case cookie != "":
-	case reason == "verified":
+	if reason == "verified" && cookie == "" {
 		return siteRootSession(ctx, client, site)
-	case reason == "unexpected_status":
-		// The check answered wrong and set no session: only a session from the root, or a refusal there, says more.
-		if rooted, at := siteRootSession(ctx, client, site); rooted != "" || at == "auth_rejected" {
-			return rooted, at
-		}
 	}
 	return cookie, reason
 }
@@ -180,16 +169,10 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 	}
 	defer resp.Body.Close()
 	switch {
-	case toSignIn(resp):
-		return "", "auth_rejected"
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		// With a session the sign-in was accepted and the application behind it refused the page.
-		if session := sessionCookie(resp); session != "" {
-			return session, "unexpected_status"
-		}
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, toSignIn(resp):
 		return "", "auth_rejected"
 	case probe.Status != nil && resp.StatusCode != int(*probe.Status), probe.Status == nil && resp.StatusCode != http.StatusOK:
-		return sessionCookie(resp), "unexpected_status"
+		return "", "unexpected_status"
 	}
 	if probe.IdentityField != nil {
 		var answer map[string]any

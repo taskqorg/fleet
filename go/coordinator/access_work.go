@@ -129,12 +129,6 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 	if err := note("error", out.Error); err != nil {
 		return err
 	}
-	if res.Ok && out.Given != nil {
-		out.Given.At = res.At
-		if err := note("givenTables", out.Given); err != nil {
-			return err
-		}
-	}
 	if len(out.Projects) > 0 {
 		if err := note("youtrackProjects", out.Projects); err != nil {
 			return err
@@ -161,7 +155,7 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 			err = accessConnectionDown(q, g)
 		}
 	case op == "revoke":
-	case !res.Ok && g.Kind != "youtrack" && (op == "probe" || g.State == "ready") && accessNoAnswer(out.Error):
+	case !res.Ok && op == "probe" && noAnswerText(out.Error):
 		err = note("probe", res) // no answer: the grant stays as it is
 	case res.Ok:
 		if err = note("probe", res); err == nil {

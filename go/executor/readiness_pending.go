@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"sync"
 	"time"
 
 	"fleet/contract"
@@ -14,9 +13,6 @@ import (
 )
 
 const browserReadinessWait = 2*probeWait + 5*time.Second
-
-// readinessReportMargin: what a job keeps of its deadline to hand in its result.
-const readinessReportMargin = 5 * time.Second
 
 // pendingReadiness is owned by the command loop. The existing journal payload
 // and its deadline survive restart. The read-only checks are process-local.
@@ -32,9 +28,7 @@ func needsBrowserReadiness(cmd contract.Command) bool {
 	}
 	req := cmd.Readiness.Payload
 	project, err := projectContext(req.Project)
-	return err == nil && !(len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1) && project.AgentSiteAccess != nil &&
-		project.AgentSiteAccess.Mode == contract.AgentSiteAccessModeWeb &&
-		project.Execution != nil && slices.Contains(project.Execution.Tools, "browser")
+	return err == nil && !(len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1) && project.Execution != nil && slices.Contains(project.Execution.Tools, "browser")
 }
 
 func (e *executor) trackReadiness(id string, pending *pendingReadiness) {
@@ -152,31 +146,9 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	if err != nil {
 		return err
 	}
+	e.recheckProjectSites(payload, project.AgentSiteAccess)
 	deadline := time.UnixMilli(pending.deadline)
 	hostCtx := e.baseCtx()
-	// The job makes the project's site sign-ins itself, so its end is their end: they are given up shortly before the
-	// job's deadline, which is browserReadinessWait after acceptance. needsBrowserReadiness: web targets.
-	sitesCtx, stopSites := context.WithDeadline(hostCtx, deadline.Add(-readinessReportMargin))
-	targets, projectID := project.AgentSiteAccess.Targets, browserProject(payload)
-	if sitesCtx.Err() != nil {
-		targets = nil // no time left: no site is asked, so none is reported unanswered
-	}
-	// All sites are asked at once: a slow one does not use up the others' time.
-	replied := make(chan string, len(targets))
-	var asking sync.WaitGroup
-	for _, target := range targets {
-		asking.Add(1)
-		errtrack.Go("readiness.site", func() {
-			defer asking.Done()
-			if e.probeSiteTarget(sitesCtx, contract.BrowserTargetRef{ProjectId: projectID, TargetId: target.Id}) {
-				replied <- target.Id
-			}
-		})
-	}
-	errtrack.Go("readiness.sites", func() {
-		asking.Wait()
-		stopSites()
-	})
 	ctx, cancel := context.WithDeadline(hostCtx, deadline)
 	done := make(chan contract.Readiness, 1)
 	e.readinessWork = &readinessWork{id: id, cancel: cancel, done: done}
@@ -186,8 +158,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 		defer cancel()
 		result := collectReadiness(ctx, payload, host, registry, denied, nil)
 		if ctx.Err() == nil && slices.ContainsFunc(result.Checks, requiresBrowserLaunch) {
-			// One start answers every project of the host for sharedAnswerTTL.
-			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait-sharedAnswerTTL))
+			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait))
 			for i, before := range result.Checks {
 				switch {
 				case !requiresBrowserLaunch(before):
@@ -196,18 +167,6 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 				default:
 					result.Ok, result.Checks[i] = false, check(before.Check, before.Target, "coding-tool-unready: "+reason)
 				}
-			}
-		}
-		// A sign-in that ignores its deadline does not cost the job its other results.
-		<-sitesCtx.Done() // every site answered, or their time is over
-		// A sign-in that got no reply in time is part of the result: the answer is "no answer", not an older one.
-		answered := map[string]bool{}
-		for len(replied) > 0 {
-			answered[<-replied] = true
-		}
-		for _, target := range targets {
-			if !answered[target.Id] {
-				result.UnansweredSites = append(result.UnansweredSites, target.Id)
 			}
 		}
 		done <- result

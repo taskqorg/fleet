@@ -6,19 +6,12 @@ import "slices"
 // reported once per project and never makes a host unready.
 func (c ReadinessCheck) ProjectPolicy() bool { return c.Check == "forge-pipeline" }
 
-// HoldsNoWork: a project setting, or the push dry run, which the project's readiness alone reads.
-func (c ReadinessCheck) HoldsNoWork() bool { return c.ProjectPolicy() || c.Check == "push" }
+// CheckStarted: an ok browser tool check that started the browser, not only found its files.
+const CheckStarted = "started"
 
-const (
-	CheckFetched = "fetched" // an ok remote check: the repository was fetched into the checkout, not only listed
-	CheckStarted = "started" // an ok browser tool check: the browser was started, not only its files found
-)
-
-// HostPasses: every check of the host itself that can hold work is ok.
+// HostPasses: every check of the host itself is ok.
 func (r Readiness) HostPasses() bool {
-	return !slices.ContainsFunc(r.Checks, func(c ReadinessCheck) bool {
-		return c.Status != CheckStatusOk && !c.HoldsNoWork()
-	})
+	return !slices.ContainsFunc(r.Checks, func(c ReadinessCheck) bool { return c.Status != CheckStatusOk && !c.ProjectPolicy() })
 }
 
 // A route test (docs/designs/fleet-route-health.md) is a readiness host job whose payload holds RouteTestPayload: the

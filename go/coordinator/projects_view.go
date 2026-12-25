@@ -82,7 +82,7 @@ func projectsView(q *Request, r *contract.ProjectsViewRequest) (contract.Project
 	out.Catalogue = projectCounts(catalogue)
 	out.Lines = projectCounts(lines)
 	// Projects with no active work still have a readiness answer.
-	ready, err := visibleReadiness(q, false)
+	ready, err := visibleReadiness(q)
 	if err != nil {
 		return out, err
 	}
