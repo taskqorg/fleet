@@ -27,7 +27,7 @@ var serverServiceName = regexp.MustCompile(`^([a-z_][a-z0-9_-]{0,31}/)?[A-Za-z0-
 // gateway checks each grant's services.
 func serverCommandsKey(server string) string { return "server-commands/" + server }
 
-// serverChangeTools: the commands a write grant adds. A bot's run (botRefusedTools), a read-only run, a review and a
+// serverChangeTools: the commands a write grant adds. A read-only run, a review and a
 // pipeline step are refused them.
 var serverChangeTools = []string{"server_restart", "server_release"}
 

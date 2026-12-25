@@ -142,7 +142,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 	}
 	if !create && head != nil {
-		if err := botMaySaveProject(q, recOf(head.Content)["settings"], bundle["settings"]); err != nil {
+		if err := agentMaySaveProject(q, recOf(head.Content)["settings"], bundle["settings"]); err != nil {
 			return nil, err
 		}
 	}

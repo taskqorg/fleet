@@ -166,7 +166,7 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string, automatic 
 			continue
 		}
 		policy := publishingCIPolicy(settings, repo.ID, ref)
-		if policy == nil || !slices.Contains(policy.Profiles, profile.ID) ||
+		if policy == nil ||
 			(len(settings.Execution.Profiles) > 0 && !slices.Contains(settings.Execution.Profiles, profile.ID)) {
 			continue
 		}
