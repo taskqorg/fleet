@@ -155,8 +155,7 @@ func safeReason(reason string) string {
 func noAnswerText(text string) bool {
 	text = strings.ToLower(text)
 	return strings.Contains(text, "timeout") || strings.Contains(text, "timed out") || strings.Contains(text, "unreachable") ||
-		strings.Contains(text, "connection refused") || strings.Contains(text, "no route") ||
-		strings.HasSuffix(text, "eof") || strings.Contains(text, "no such host")
+		strings.Contains(text, "connection refused") || strings.Contains(text, "no route")
 }
 
 func readinessNew(kind contract.ProjectReadinessItemKind, label, host string) readinessItem {
@@ -582,7 +581,8 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 		// judged by the call
 	} else if g.Probe != nil && g.Probe.Ok && g.State != "failed" {
 		readinessProve(&i, "access probe", probeAt)
-	} else if g.Probe != nil && noAnswerText(deref(g.Probe.Error)) {
+	} else if g.Probe != nil && (g.State != "failed" || noAnswerText(deref(g.Probe.Error))) {
+		// A failed probe that left the access on is no refusal (accessWorkRecord decides that).
 		readinessFail(&i, itemNoAnswer, "access probe", probeAt, "Fleet owner", "Check that the server answers, then check the grant")
 	} else if g.Probe != nil || g.State == "failed" {
 		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
