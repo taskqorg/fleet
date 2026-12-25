@@ -897,7 +897,14 @@ func boardRead(q *Request, r *contract.BoardReadRequest) (contract.BoardReadRepl
 	if q.app != nil {
 		stopped = q.app.stoppedCh()
 	}
+	// The time blocked here is what the caller asked for, not slowness: the latency rule subtracts it from this request's
+	// span (obs/schema.sql latency_ns). The reads between two blocks stay counted.
+	var blocked time.Duration
+	defer func() {
+		setHTTPSpanAttr(q.ctx(), "fleet.requested_wait_ns", strconv.FormatInt(blocked.Nanoseconds(), 10))
+	}()
 	for len(out.Messages) == 0 {
+		from := time.Now()
 		select {
 		case <-q.ctx().Done():
 			return out, q.ctx().Err()
@@ -906,8 +913,10 @@ func boardRead(q *Request, r *contract.BoardReadRequest) (contract.BoardReadRepl
 		case <-streamDone:
 			return out, nil
 		case <-timer.C:
+			blocked += time.Since(from)
 			return readBoardBatch()
 		case _, ok := <-wake:
+			blocked += time.Since(from)
 			if !ok {
 				return readBoardBatch()
 			}
