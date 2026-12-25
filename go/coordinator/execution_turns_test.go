@@ -981,69 +981,93 @@ func TestSQLRules(t *testing.T) {
 		burst("the same burst again", true)
 		lifecycleSQL(t, e, "UPDATE bot SET paused=true,paused_at=now() WHERE id='outcome-bot'")
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='burst:outcome-bot'")
-		lifecycleSQL(t, e, "DELETE FROM person_visit WHERE page LIKE 'problems-waiting%'") // the reading case starts unread
 
-		// The wake filter only records: a latency signal as production had it on 23 December 2026 came back every few minutes
-		// with nothing new. Risk: a signal that needs the bot is recorded as one that may wait, or the record changes the wake.
+		// A normal repeat waits for its measured clearing time. New evidence and critical returns wake immediately.
 		for _, c := range []struct {
-			name     string
-			kind     string // the rule; another signal of the same kind has its own cause
-			severity contract.ProblemSeverity
-			run      string // evidence: the run that the signal names
-			close    string
-			want     string // the decision and what became of it
+			name, run string
+			severity  contract.ProblemSeverity
+			immediate bool
 		}{
-			{"no history", "latency", "", "", "cleared", "wake/no history of latency cleared/600"},
-			{"back", "latency", "", "", "cleared", "wait/latency usually clears by itself within 10m0s cleared/600"},
-			{"back again", "latency", "", "", "cleared", "repair-task/back twice in a row without new evidence cleared/600"},
-			{"new evidence", "latency", "", "another-run", "fixed", "wake/back with new evidence fixed/600"},
-			{"after a fix", "latency", "", "another-run", "cleared", "wake/back after a close as fixed cleared/600"},
-			{"critical", "latency", contract.ProblemSeverityCritical, "another-run", "cleared", "wake/critical cleared/600"},
-			{"first by hand", "hand", "", "", "fixed", "wake/no history of hand fixed/600"},
-			{"another by hand", "hand", "", "", "fixed", "wake/hand usually does not clear by itself fixed/600"},
+			{"first", "run-1", "", true},
+			{"same evidence", "run-1", "", false},
+			{"same evidence again", "run-1", "", false},
+			{"new evidence", "run-2", "", true},
+			{"critical", "run-2", contract.ProblemSeverityCritical, true},
 		} {
-			p := Problem{Cause: "problem:invented:" + c.kind, Rule: c.kind, ProjectID: project, Text: "Invented", Severity: c.severity, Data: doc{"value": 36.5, "executionId": c.run}}
-			if c.name == "another by hand" {
-				p.Cause += ":other"
-			}
-			var signalID string
+			p := Problem{Cause: "problem:invented:repeat-latency", Rule: "repeat-latency", ProjectID: project,
+				Text: "Latency", Severity: c.severity, Data: doc{"executionId": c.run}}
+			var id string
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
-				signalID, err = problemRaiseID(q, "rules", p)
+				id, err = problemRaiseID(q, "rules", p)
 				return err
 			}); err != nil {
 				t.Fatal(c.name, err)
 			}
-			var woken string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(wake_reason,'') FROM problem WHERE id=$1", signalID).Scan(&woken); err != nil || woken == "" {
-				t.Errorf("%s: the bot is not woken: %q, %v", c.name, woken, err)
-			}
-			if err := e.app.decidePendingFilters(e.ctx); err != nil {
-				t.Fatal(c.name, err)
-			}
-			// The signal stays open for ten minutes.
-			lifecycleSQL(t, e, "UPDATE problem SET opened_at=opened_at-interval '10 minutes' WHERE id=$1", signalID)
-			lifecycleSQL(t, e, `UPDATE audit_log a SET at=a.at-interval '10 minutes' FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq`, signalID)
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemsCloseIDs(q, []string{signalID}, c.close) }); err != nil {
-				t.Fatal(c.name, err)
-			}
-			var got string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(entry, ' ' ORDER BY seq) FROM (SELECT a.seq, CASE WHEN a.previous IS NULL
-				THEN concat_ws('/', a.value->>'would', a.payload->>'reason') ELSE concat_ws('/', a.value->>'closed', (a.value->>'openSeconds')::int/60*60) END AS entry
-				FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field='wake-filter' ORDER BY a.seq DESC LIMIT 2) last`, signalID).Scan(&got); err != nil || got != c.want {
-				t.Errorf("%s: filter %q, %v, want %q", c.name, got, err, c.want)
-			}
-			// Who closes the Problem writes the row, but tried nothing by it: the dossier leaves it out.
-			lifecycleSQL(t, e, `UPDATE audit_log a SET actor=$2 FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq AND a.field='wake-filter'`, signalID, testOwnerEmail)
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-				rows, err := q.db().ProblemsDossier(q.ctx(), []string{signalID})
-				if err == nil && (len(rows) != 1 || rows[0].Tried != "") {
-					t.Errorf("%s: the dossier names the record: %+v", c.name, rows)
+			check := func(want bool) {
+				t.Helper()
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					rows, err := q.db().ProblemWakeFamilies(q.ctx(), []string{id})
+					if (len(rows) != 0) != want {
+						t.Errorf("%s: eligible %t, want %t", c.name, len(rows) != 0, want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
 				}
-				return err
-			}); err != nil {
+			}
+			check(c.immediate)
+			if !c.immediate {
+				if err := e.app.decidePendingFilters(e.ctx); err != nil {
+					t.Fatal(c.name, err)
+				}
+				check(false)
+				lifecycleSQL(t, e, "UPDATE problem SET phase_at=phase_at-interval '11 minutes' WHERE id=$1", id)
+				if err := e.app.decidePendingFilters(e.ctx); err != nil {
+					t.Fatal(c.name, err)
+				}
+				check(true)
+			}
+			lifecycleSQL(t, e, "UPDATE problem SET opened_at=opened_at-interval '10 minutes' WHERE id=$1", id)
+			lifecycleSQL(t, e, "UPDATE audit_log a SET at=at-interval '10 minutes' FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq AND a.field='open' AND a.seq=(SELECT max(h.seq) FROM audit_log h WHERE h.target=a.target AND h.field='open')", id)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemsCloseIDs(q, []string{id}, "cleared") }); err != nil {
 				t.Fatal(c.name, err)
 			}
 		}
+
+		write(func(q *Request) error {
+			ids := []string{}
+			for _, kind := range []string{"delivery", "reply"} {
+				id, err := problemRaiseID(q, "task-recovery", Problem{Cause: taskRecoveryCause(openTask, kind),
+					ProjectID: project, Text: kind, Data: doc{"taskId": openTask}, Owner: "outcome-bot"})
+				if err != nil {
+					return err
+				}
+				ids = append(ids, id)
+			}
+			rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids[:1])
+			if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Reasons, `"reply"`) {
+				t.Fatalf("task wake omitted the other open reason: %+v, %v", rows, err)
+			}
+			if err := q.db().ProblemQuietWake(q.ctx(), ids[:1]); err != nil {
+				return err
+			}
+			if rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids[1:]); err != nil || len(rows) != 0 {
+				t.Fatalf("second wake while the first reason is open: %+v, %v", rows, err)
+			}
+			if err := q.db().ProblemQuietWake(q.ctx(), ids[1:]); err != nil {
+				return err
+			}
+			if rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids); err != nil || len(rows) != 1 || rows[0].ID != ids[0] {
+				t.Fatalf("multiple reasons already woken: %+v, %v", rows, err)
+			}
+			if err := problemsCloseIDs(q, ids[:1], "cleared"); err != nil {
+				return err
+			}
+			if rows, err := q.db().ProblemWakeFamilies(q.ctx(), ids[1:]); err != nil || len(rows) != 1 {
+				t.Fatalf("remaining reason after close: %+v, %v", rows, err)
+			}
+			return problemsCloseIDs(q, ids[1:], "cleared")
+		})
 
 		// The history of a Problem keeps its first opening and why a person or a bot closed it. A deleted project gets no
 		// Problem, and the pass that raised it goes on.
@@ -2152,23 +2176,6 @@ func TestSQLRules(t *testing.T) {
 		critical := func(w work, rule string) {
 			lifecycleSQL(t, e, "UPDATE problem SET severity='critical',rule=$2 WHERE id=$1", w.problem, rule)
 		}
-		// "Nobody is watching": one question while unread Problems wait.
-		warned := func(name string, want int) string {
-			t.Helper()
-			for range 2 {
-				if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, warnUnwatchedProblems); err != nil {
-					t.Fatal(name, err)
-				}
-			}
-			var id string
-			var n int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*),coalesce(max(id),'') FROM question WHERE cause=$1 AND state='open' AND class='owner_action' AND NOT holds_work AND addressed_to=$2",
-				unwatchedCause, testOwnerEmail).Scan(&n, &id); err != nil || n != want {
-				t.Errorf("%s: %d questions that nobody watches, %v, want %d", name, n, err, want)
-			}
-			return id
-		}
-
 		taken := add("task-recovery", "", deliveryRecoveryCause)
 		takeOver(taken)
 		others := map[string]work{
@@ -2248,13 +2255,6 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("full disk: the card does not say what to decide: %q, %v", words, err)
 		}
 
-		// Nobody has read the list, so the owner hears it once. A read ends the message; a later Problem brings it back, and
-		// his answer counts as a read. A run's read does not.
-		run := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + taken.run}
-		if _, err := e.app.runOp(run, "problems_list", jsonBytes(doc{"waiting": true, "limit": 200}), nil); err != nil {
-			t.Fatal(err)
-		}
-		question := warned("nobody watches", 1)
 		if list := waits("list", doc{}); list[taken.problem].Reason != "" || list[late.problem].Reason != "" || list[held.problem].Reason != "" ||
 			!strings.Contains(list[paused.problem].Reason, "paused") || !slices.Contains(list[paused.problem].Actions, "bot_pause paused=false") {
 			t.Errorf("waiting list %v", list)
@@ -2265,34 +2265,13 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
-		warned("the list was read", 0)
-		later := add("direct", "problem:invented:later", "")
-		warned("came before the read, seen after it", 0)
-		lifecycleSQL(t, e, "UPDATE person_visit SET visited_at=now()-interval '35 minutes' WHERE page LIKE 'problems-waiting%'")
-		lifecycleSQL(t, e, "UPDATE problem SET phase_at=now()-interval '32 minutes' WHERE id=$1", later.problem)
-		if again := warned("a new Problem", 1); again == question {
-			t.Error("the old question came back")
-		} else if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": again, "answer": "The pause is intended"}, e.ownerHeaders()); code != 200 {
-			t.Errorf("answer: %d %v", code, reply)
+		if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, withdrawUnwatchedCard); err != nil {
+			t.Fatal(err)
 		}
-		warned("answered", 0)
-		lifecycleSQL(t, e, "DELETE FROM question WHERE cause=$1", unwatchedCause)
-		warned("without the answer", 1)
-		waits("one project", doc{"projectId": project})
-		warned("one project read", 0)
-		// Turning stuck is nothing new, and a list of closed Problems is no read.
-		lifecycleSQL(t, e, "UPDATE person_visit SET visited_at=now()-interval '35 minutes' WHERE page LIKE 'problems-waiting%'")
-		lifecycleSQL(t, e, "UPDATE problem SET opened_at=now()-interval '3 days' WHERE state='open'")
-		lifecycleSQL(t, e, "UPDATE problem SET phase='stuck',phase_at=now()-interval '32 minutes' WHERE id=$1", paused.problem)
-		lifecycleSQL(t, e, "UPDATE problem SET phase_at=now()-interval '50 minutes' WHERE id=$1", later.problem)
-		warned("stuck", 0)
-		lifecycleSQL(t, e, "UPDATE problem SET phase='new',phase_at=now()-interval '32 minutes' WHERE id=$1", paused.problem)
-		waits("closed", doc{"state": "closed"})
-		warned("closed read", 1)
-		waits("last page only", doc{"before": later.problem})
-		warned("last page only", 1)
-		waits("read again", doc{})
-		warned("read again", 0)
+		var notices int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM question WHERE cause=$1 AND state='open'", unwatchedCause).Scan(&notices); err != nil || notices != 0 {
+			t.Errorf("unattended Problems wrote %d owner notices: %v", notices, err)
+		}
 
 		// A live run works on its Problem, unless that the run lives is the fault.
 		live := map[string]work{}
@@ -2319,6 +2298,8 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE problem SET state='closed' WHERE id=$1", w.problem)
 		}
 
+		later := add("direct", "problem:invented:later", "")
+		run := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + taken.run}
 		// Asking the owner needs the name of what only he can give.
 		escalate := doc{"id": later.problem, "kind": "product", "text": "Which of the two pages do you want?"}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_escalate", escalate, e.ownerHeaders()); code != 400 {

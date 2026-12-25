@@ -519,60 +519,7 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 	return out, nil
 }
 
-const (
-	waitingListPage = "problems-waiting" // person_visit.page; a project's part is "problems-waiting:<project>"
-	unwatchedCause  = "fleet:unwatched"
-)
-
-// recordWaitingListRead keeps that somebody who can act on Problems has read the waiting list to its end. A run inside
-// Fleet does not count: the list holds what no bot can do. A read in pages counts from its first page, because what came
-// after that page is not on a later one.
-func recordWaitingListRead(q *Request, projectID string, first, last bool) {
-	if !mayEditProject(q) || strings.HasPrefix(q.agent, "execution:") || projectID == "" && !fullAccess(q.person) ||
-		projectID != "" && !mayAccessProjectID(q.person, projectID) {
-		return
-	}
-	suffix := ""
-	if projectID != "" {
-		suffix = ":" + projectID
-	}
-	app, email, at := q.app, q.person.Email, time.Now()
-	afterCommit(q, func() {
-		err := app.store.Write(context.WithoutCancel(q.baseCtx()), nil, nil, func(q *Request) error {
-			started := waitingListPage + "-started" + suffix
-			if first {
-				if _, err := q.db().PersonVisitRecord(q.ctx(), db.PersonVisitRecordParams{Email: email, Page: started, At: tstz(at)}); err != nil {
-					return err
-				}
-			}
-			if !last {
-				return nil
-			}
-			begun, err := q.db().PersonVisitGet(q.ctx(), db.PersonVisitGetParams{Email: email, Page: started})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // a last page without a first one
-			}
-			if err != nil {
-				return err
-			}
-			_, err = q.db().PersonVisitRecord(q.ctx(), db.PersonVisitRecordParams{Email: email, Page: waitingListPage + suffix, At: tstz(begun)})
-			return err
-		})
-		if err != nil {
-			log.Printf("waiting list read: %v", err)
-		}
-	})
-}
-
-func init() {
-	for key, words := range map[string][2]string{
-		"unwatched": {"Nobody is watching Fleet. Problems and questions that wait for a person or the coordinator: %s. Nobody has read their list for more than 30 minutes, and no bot can work on them now. Start the coordinator's session, or answer that this pause is intended. Then Fleet writes again only when something new waits.",
-			"За Fleet никто не следит. Проблем и вопросов, которые ждут человека или координатора: %s. Их список никто не читал больше 30 минут, а боты сейчас заняться ими не могут. Запустите сессию координатора или ответьте, что эта пауза намеренная. Тогда Fleet напишет снова, только когда появится что-то новое."},
-		"unwatched_intended": {"The pause is intended", "Пауза намеренная"},
-	} {
-		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]
-	}
-}
+const unwatchedCause = "fleet:unwatched"
 
 // takeLimitBudget spends one deadline hand-off of this pass; false when the
 // pass cap is spent (the row waits for the next pass).

@@ -288,7 +288,7 @@ WHERE t.tombstoned_at IS NULL
   AND NOT coalesce(t.project_id = ANY($4::text[]), false)
   AND (NOT $5::boolean OR t.project_id IS NOT NULL)
   AND (
-    (t.state = 'failed' AND NOT EXISTS (
+    (t.state = 'failed' AND t.state_at > $6::timestamptz AND t.state_at <= $7::timestamptz AND NOT EXISTS (
       SELECT 1 FROM task_delivery_result dr
       WHERE dr.task_id = t.id AND dr.proof->>'delivered' = 'true'
     ))
@@ -307,6 +307,8 @@ type DailySummaryLostOrStoppedTasksParams struct {
 	IncludeOutside bool
 	Excluded       []string
 	ExcludeOutside bool
+	WindowStart    pgtype.Timestamptz
+	WindowEnd      pgtype.Timestamptz
 }
 
 type DailySummaryLostOrStoppedTasksRow struct {
@@ -326,6 +328,8 @@ func (q *Queries) DailySummaryLostOrStoppedTasks(ctx context.Context, arg DailyS
 		arg.IncludeOutside,
 		arg.Excluded,
 		arg.ExcludeOutside,
+		arg.WindowStart,
+		arg.WindowEnd,
 	)
 	if err != nil {
 		return nil, err

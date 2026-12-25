@@ -771,6 +771,15 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	text := req.Text
+	if req.FocusedProblem != "" {
+		rows, err := q.db().ProblemWakeFamilies(q.ctx(), []string{req.FocusedProblem})
+		if err != nil || len(rows) == 0 {
+			return nil, s.ID, false, err
+		}
+		if reasons := rows[0].Reasons; reasons != "" {
+			text += "\n" + quotedNote + reasons
+		}
+	}
 	if req.FleetText {
 		wake.Generated = []string{text}
 	}
