@@ -98,18 +98,15 @@ const (
 	botMergeNone = " It does not merge either: that takes the project setting integration.autoMerge and a run that publishes the work."
 )
 
-// botPromptLine: botLimitLine for a run of the project; writes: the run publishes work of its own.
-func botPromptLine(q *Request, project string, writes bool) (string, error) {
-	if writes && project != "" {
-		settings, _, err := loadPublishingSettings(q, project)
-		if err != nil {
-			return "", err
-		}
-		if settings.Execution != nil && settings.Execution.Forge && settings.autoMerge() {
-			return botLimitLine + botMergeOwn, nil
-		}
+// botPromptLine: botLimitLine, ended by what the run's own start payload says about merging. The executor makes the
+// publishing tools from that payload and the profile list (projectRequirements).
+func botPromptLine(p *contract.StartPayload, profile string) string {
+	var s publishingProjectSettings
+	err := lenientDecode(jsonBytes(p.Project), &s)
+	if e := s.Execution; err == nil && !isTrue(p.ReadOnly) && e != nil && e.Forge && (len(e.Profiles) == 0 || slices.Contains(e.Profiles, profile)) && s.autoMerge() {
+		return botLimitLine + botMergeOwn
 	}
-	return botLimitLine + botMergeNone, nil
+	return botLimitLine + botMergeNone
 }
 
 // generalBotProfiles: the general bots (config/agents/bot-*.json). Their runs read every project that the director may
