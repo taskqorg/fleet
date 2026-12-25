@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,19 @@ type transactionQueue struct {
 type transactionWaiter struct {
 	ready chan struct{}
 	queueEntry
+	holder string        // the operation that held the queue longest while this one waited
+	held   time.Duration // and for how much of the wait
+}
+
+// behind counts holder's hold up to now against w's wait. The queue's mutex is held.
+func (w *transactionWaiter) behind(holder *transactionWaiter, now time.Time) {
+	from := w.since
+	if holder.since.After(from) {
+		from = holder.since
+	}
+	if d := now.Sub(from); d > w.held {
+		w.holder, w.held = holder.operation, d
+	}
 }
 
 // queueEntry says who holds a transactionQueue or waits in it, readable while that lasts. Memory only: a restart ends
@@ -60,6 +74,12 @@ func (q *transactionQueue) enter(ctx context.Context, spanName string) (release 
 	release = func() {
 		q.mu.Lock()
 		front := entry == q.entries.Front()
+		if front {
+			now := time.Now()
+			for e := entry.Next(); e != nil; e = e.Next() {
+				e.Value.(*transactionWaiter).behind(w, now)
+			}
+		}
 		q.entries.Remove(entry)
 		if next := q.entries.Front(); front && next != nil {
 			w := next.Value.(*transactionWaiter)
@@ -79,6 +99,16 @@ func (q *transactionQueue) enter(ctx context.Context, spanName string) (release 
 	}
 	waited = time.Since(arrived)
 	err = ctx.Err()
+	q.mu.Lock()
+	if front := q.entries.Front(); front != entry { // gave up: the holder still runs
+		w.behind(front.Value.(*transactionWaiter), time.Now())
+	}
+	holder, held := w.holder, w.held
+	q.mu.Unlock()
+	if holder != "" {
+		span.Set("fleet.queue.holder", holder)
+		span.Set("fleet.queue.holder_ms", strconv.FormatInt(held.Milliseconds(), 10))
+	}
 	span.End(err)
 	if err != nil {
 		release()
