@@ -704,9 +704,9 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, erro
 				AND p95_ms > {floor:Float64}
 		)
 		SELECT r.name AS Name, r.p95_ms AS P95, r.baseline_ms AS Baseline,
-			groupUniqArrayIf(5)(s.trace_id, s.duration_ns / 1e6 > 2 * r.baseline_ms) AS Exemplars, toUInt8(1) AS Ready
+			groupUniqArrayIf(5)(s.trace_id, s.latency_ns / 1e6 > 2 * r.baseline_ms) AS Exemplars, toUInt8(1) AS Ready
 		FROM regressed AS r LEFT JOIN (
-			SELECT name, trace_id, duration_ns FROM span
+			SELECT name, trace_id, latency_ns FROM span
 			WHERE service = 'coordinator' AND kind = 'server' AND outcome IN ('ok', 'error')
 				AND start >= recent AND start < through
 		) AS s ON s.name = r.name
