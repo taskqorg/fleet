@@ -195,9 +195,12 @@ func (s *Store) appOf() *App {
 	return runningApp
 }
 
+// backgroundTxKey marks the context that opens the transaction of a background call (q is nil).
+type backgroundTxKey struct{}
+
 func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string, retry bool, fn func(q *Request) error) error {
 	if q == nil {
-		return s.txLocks(ctx, nil, write, locks, retry, func(tx pgx.Tx) error { return fn(backgroundRequest(ctx, s.appOf(), tx)) })
+		return s.txLocks(context.WithValue(ctx, backgroundTxKey{}, true), nil, write, locks, retry, func(tx pgx.Tx) error { return fn(backgroundRequest(ctx, s.appOf(), tx)) })
 	}
 	sc := requestDatabaseScope(q)
 	if write && q.r != nil && q.r.Pattern != "" && ctx.Value(writeOperationKey{}) == nil {

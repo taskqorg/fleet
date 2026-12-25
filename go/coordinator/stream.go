@@ -160,8 +160,9 @@ type change struct {
 // write here (a busy shared cluster, T-FLT-1241). So the copy comes first. since() takes it before the horizon
 // statement (StreamActivityCopy), unless an earlier statement already did; in a read committed transaction each
 // statement takes a new snapshot, so the copy is older. A repeatable read transaction (every Store read) holds the
-// snapshot of its first statement, and Store.once takes the copy in that statement (TxSetScopeFirstRead or
-// StreamActivityCopy), so only an xid that ended within that one statement still counts. A prepared transaction, or an
+// snapshot of its first statement, and the copy is taken in that statement: by Store.once for a person's read
+// (TxSetScopeFirstRead or StreamActivityCopy), by runFeed or since() itself for the shared feed. A background read that
+// calls since() must do so before any other statement, or take the copy first. So only an xid that ended within that one statement still counts. A prepared transaction, or an
 // xid that started after the copy, counts too (the next look passes it). The horizon is uncorrelated, so one InitPlan
 // per statement, an index bound on change_order. Visible rows are those of transactions older than the horizon; no
 // later commit can sort before them.

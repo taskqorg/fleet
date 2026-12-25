@@ -1205,7 +1205,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			continue
 		}
 		_, ts := obs.Start(q.ctx(), "promote.terminal-check", obs.KindInternal)
-		skip, err := boardWakeTerminal(q, m)
+		skip, err := boardWakeTerminal(q, m, boardSessionParentTerminal)
 		ts.End(err)
 		if err == nil && !skip && m.Source == "trigger" { // archived after queueing: no eligible recipient (P-2845)
 			if s, serr := sessionMaybe(q, sid); serr != nil || s == nil {

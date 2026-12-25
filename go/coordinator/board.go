@@ -529,7 +529,9 @@ func boardSessionParentTerminal(q *Request, sessionID string) (bool, error) {
 	})
 }
 
-func boardWakeTerminal(q *Request, m agentQueued) (bool, error) {
+// boardWakeTerminal: whether the board of a queued wake has ended. parent answers for the message's session (the same
+// for each of its messages, so a caller that checks several asks once).
+func boardWakeTerminal(q *Request, m agentQueued, parent func(q *Request, sessionID string) (bool, error)) (bool, error) {
 	if !strings.HasPrefix(m.RequestID, "board-wake:") && !strings.HasPrefix(m.RequestID, "wake:") {
 		return false, nil
 	}
@@ -539,7 +541,7 @@ func boardWakeTerminal(q *Request, m agentQueued) (bool, error) {
 		return q.wakeTerminal[m.ID], nil
 	}
 	return unscoped(q, func() (bool, error) {
-		terminal, err := q.db().BoardSessionParentTerminal(q.ctx(), m.SessionID)
+		terminal, err := parent(q, m.SessionID)
 		if err != nil || terminal {
 			return terminal, err
 		}
