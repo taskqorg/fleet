@@ -39,6 +39,7 @@ const (
 	agentHubAuthCodeTTL        = 5 * time.Minute
 	agentHubAccessTokenTTL     = time.Hour
 	agentHubRefreshTokenTTL    = 30 * 24 * time.Hour
+	agentHubRefreshOverlap     = 2 * time.Minute // a client that lost the answer of a renewal may ask again
 	agentHubRatePerMin         = 60
 	agentHubRateBurst          = 20
 	agentHubRegRatePerMin      = 20
@@ -1188,8 +1189,17 @@ func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refre
 			oauthErrCode, oauthErrDesc = "invalid_grant", "Client mismatch"
 			return nil
 		}
+		usable := row.ConnRevokedAt == nil && time.Now().Before(row.ExpiresAt) && a.peopleSnapshot().person(row.PersonEmail) != nil
+		reissued := false
+		if row.ReplacedBy != nil && usable {
+			n, err := q.db().OAuthTokenReissue(q.ctx(), db.OAuthTokenReissueParams{ID: row.ID, OverlapSeconds: agentHubRefreshOverlap.Seconds(), ReplacedBy: newRefreshID})
+			if err != nil {
+				return err
+			}
+			reissued = n > 0
+		}
 		// Refresh token reuse detection: if already rotated, revoke the entire connection family.
-		if row.ReplacedBy != nil {
+		if row.ReplacedBy != nil && !reissued {
 			if _, err := q.db().AgentConnectionRevoke(q.ctx(), row.AgentConnectionID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -1204,7 +1214,7 @@ func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refre
 			oauthErrCode, oauthErrDesc = "invalid_grant", "Refresh token reuse detected; connection revoked"
 			return nil
 		}
-		if row.RevokedAt != nil || row.ConnRevokedAt != nil || time.Now().After(row.ExpiresAt) {
+		if !reissued && (row.RevokedAt != nil || row.ConnRevokedAt != nil || time.Now().After(row.ExpiresAt)) {
 			oauthErrCode, oauthErrDesc = "invalid_grant", "Refresh token is expired or revoked"
 			return nil
 		}
@@ -1212,8 +1222,18 @@ func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refre
 			oauthErrCode, oauthErrDesc = "invalid_grant", "Person is no longer on the Fleet roster"
 			return nil
 		}
-		if err := q.db().OAuthTokenRotate(q.ctx(), db.OAuthTokenRotateParams{ID: row.ID, ReplacedBy: &newRefreshID}); err != nil {
-			return err
+		if !reissued {
+			if err := q.db().OAuthTokenRotate(q.ctx(), db.OAuthTokenRotateParams{ID: row.ID, ReplacedBy: &newRefreshID}); err != nil {
+				return err
+			}
+		} else {
+			// Both refresh tokens are replaced already: what is still live are the access tokens issued with them.
+			if err := q.db().OAuthTokensRevokeConnection(q.ctx(), row.AgentConnectionID); err != nil {
+				return err
+			}
+			if err := agentHubAuditReissue(q, a.peopleSnapshot().person(row.PersonEmail), row.AgentConnectionID, row.ClientID); err != nil {
+				return err
+			}
 		}
 		now := time.Now()
 		accessExp := now.Add(agentHubAccessTokenTTL)
@@ -1260,6 +1280,15 @@ func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refre
 		RefreshToken: newRefresh,
 		Scope:        agentHubScope,
 	})
+}
+
+// agentHubAuditReissue records one accepted repeat of a renewal: the connection, the client and, as the row's own time, when.
+func agentHubAuditReissue(q *Request, person *Person, connID, clientID string) error {
+	sub := *q
+	sub.person = person
+	return audit(&sub, "agent-connection:"+connID, "renewed-again", nil, struct {
+		ClientID string `json:"clientId"`
+	}{clientID}, auditExtra{})
 }
 
 func revokeRunTokenByID(q *Request, id string) error {

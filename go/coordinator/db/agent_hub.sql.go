@@ -533,6 +533,37 @@ func (q *Queries) OAuthTokenInsert(ctx context.Context, arg OAuthTokenInsertPara
 	return err
 }
 
+const oAuthTokenReissue = `-- name: OAuthTokenReissue :execrows
+WITH lost AS (
+  SELECT t.id, t.revoked_at, s.id AS unused
+  FROM oauth_token t
+  JOIN oauth_token s ON s.id = t.replaced_by
+  WHERE t.id = $2 AND t.revoked_at > now() - make_interval(secs => $3::float8)
+    AND s.revoked_at IS NULL AND s.replaced_by IS NULL
+)
+UPDATE oauth_token o
+SET revoked_at = lost.revoked_at, replaced_by = $1::text
+FROM lost
+WHERE o.id IN (lost.id, lost.unused)
+`
+
+type OAuthTokenReissueParams struct {
+	ReplacedBy     string
+	ID             string
+	OverlapSeconds float64
+}
+
+// A renewal whose answer was lost: the client presents the same refresh token again soon after its rotation, while the
+// token that replaced it was never used. Both are replaced by one new token, so a connection keeps one live refresh token
+// and a later use of either is a reuse. The rotation keeps its time, so repeats do not extend the overlap.
+func (q *Queries) OAuthTokenReissue(ctx context.Context, arg OAuthTokenReissueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, oAuthTokenReissue, arg.ReplacedBy, arg.ID, arg.OverlapSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const oAuthTokenRotate = `-- name: OAuthTokenRotate :exec
 UPDATE oauth_token
 SET revoked_at = now(), replaced_by = $1

@@ -5504,6 +5504,47 @@ func TestSQLRules(t *testing.T) {
 		write(func(q *Request) error {
 			return runTokenPut(q, runToken{ID: token, Sha256: "agent-spend", DirectedBy: ptr(testOwnerEmail), Personal: ptr(agentHubTokenPrefix + conn), CreatedAt: jsonBytes(nowMs())})
 		})
+		// The connection renews its own sign-in. A client that lost the answer asks again and goes on; any other second use
+		// of a refresh token ends the connection.
+		renew := func(refresh string) string {
+			t.Helper()
+			w := httptest.NewRecorder()
+			e.app.agentHubTokenRefresh(w, httptest.NewRequest("POST", "/oauth/token", nil), refresh, "spend-client")
+			var got oauthTokenReply
+			_ = json.Unmarshal(w.Body.Bytes(), &got)
+			return got.RefreshToken
+		}
+		signIn := func(name string) {
+			lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','spend-client','fixture','')`, name, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO oauth_token(id,sha256,kind,agent_connection_id,client_id,person_email,expires_at) VALUES ($1,$2,'refresh',$1,'spend-client',$3,now()+interval '1 day')`,
+				name, sha256hex([]byte(name)), testOwnerEmail)
+		}
+		signIn("renew-lost")
+		lost := renew("renew-lost")
+		again := renew("renew-lost")
+		if last := renew("renew-lost"); lost == "" || again == "" || last == "" || renew(last) == "" {
+			t.Error("a client that lost the answer of a renewal cannot renew again")
+		}
+		var live, repeats int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM oauth_token WHERE agent_connection_id='renew-lost' AND kind='access' AND revoked_at IS NULL),
+			(SELECT count(*) FROM audit_log WHERE target='agent-connection:renew-lost' AND field='renewed-again' AND value->>'clientId'='spend-client')`).Scan(&live, &repeats); err != nil || live != 2 || repeats != 2 {
+			t.Errorf("after two repeats and one renewal: %d live access tokens, %d audit rows (%v); want 2 and 2", live, repeats, err)
+		}
+		signIn("renew-used")
+		if next := renew("renew-used"); renew(renew(next)) == "" || renew("renew-used") != "" || renew(next) != "" {
+			t.Error("a refresh token was accepted after its replacement had been used")
+		}
+		signIn("renew-superseded")
+		lost = renew("renew-superseded")
+		if kept := renew("renew-superseded"); renew(kept) == "" || renew(lost) != "" || renew(kept) != "" {
+			t.Error("a refresh token replaced by a repeated renewal was accepted")
+		}
+		signIn("renew-late")
+		late := renew("renew-late")
+		lifecycleSQL(t, e, `UPDATE oauth_token SET revoked_at=now()-interval '3 minutes' WHERE id='renew-late'`)
+		if renew("renew-late") != "" || renew(late) != "" {
+			t.Error("a second use after the overlap did not end the connection")
+		}
 		// What the hub reads from a files grant becomes an artifact of the project, so the grant covers all its people.
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			for who, want := range map[string]bool{"": true, "member@trial.test": true, "outsider@trial.test": false} {
