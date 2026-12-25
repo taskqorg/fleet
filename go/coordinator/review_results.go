@@ -171,7 +171,7 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 	verdict := deref(work.Verdict)
 	if verdict == "" && work.ArtifactStored {
 		// A report the reviewer stored itself has no recorded verdict; its final reply can still state one.
-		final, err := reviewRoundText(q, db.TaskReviewRoundsRow{ExecutionID: e.ID, Completed: work.Status == "completed"}, false)
+		final, err := reviewRoundText(q, work, false)
 		if err != nil {
 			return err
 		}
@@ -251,7 +251,7 @@ func reviewSeriesText(fails []db.TaskReviewFailsRow) string {
 	return fmt.Sprintf(" This is failed review %d in a row. Read every report of the series: %s. Before you change code, decide whether the findings, "+
 		"earlier and new, are places of one mistake. If they are, name the broken rule and fix it where the rule is decided, not at each place. "+
 		"Say in the next review request which of the two it is and why. If the task text itself has to change, say so in your final reply: "+
-		"whoever looks at the task can ask for a replan.", len(fails), strings.Join(reports, ", "))
+		"the coordinator or HAL0 can amend the task with task_update.", len(fails), strings.Join(reports, ", "))
 }
 
 // reviewResultText: the result part of the requester's wake. Only a readable Fail adds the closing rule.
@@ -298,7 +298,7 @@ func reviewResultSuperseded(q *Request, s *agentSession, e *agentExecution) (boo
 	if err != nil || task == nil {
 		return false, err
 	}
-	_, replan, err := reviewReplanLoad(q, *task)
+	appliedAt, err := q.db().TaskLastAppliedReplan(q.ctx(), *task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -306,7 +306,7 @@ func reviewResultSuperseded(q *Request, s *agentSession, e *agentExecution) (boo
 	if requested == 0 {
 		requested = s.CreatedAt
 	}
-	return replan.AppliedAt != nil && requested < replan.AppliedAt.UnixMilli(), err
+	return appliedAt.Valid && requested < appliedAt.Time.UnixMilli(), err
 }
 
 func reviewResultTask(q *Request, s *agentSession, project string, reviewTask *string) (*string, error) {
@@ -434,4 +434,72 @@ func reviewReportText(final string) string {
 		return structured.Report
 	}
 	return final
+}
+
+type reviewChangeKey struct {
+	Provider, Host, Repo string
+	Number               int64
+}
+
+func reviewChangeKeyOf(c db.TaskReviewPublishedChangesRow) reviewChangeKey {
+	return reviewChangeKey{c.Provider, strings.ToLower(c.Host), strings.ToLower(c.Repo), c.Number}
+}
+
+func reviewRoundText(q *Request, row db.ReviewResultGetRow, useArtifact bool) (string, error) {
+	final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{
+		ExecutionID: &row.ExecutionID, Completed: row.Status == "completed",
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var structured struct{ Report string }
+	if strings.HasPrefix(strings.TrimSpace(final), "{") && json.Unmarshal([]byte(final), &structured) == nil && structured.Report != "" {
+		return structured.Report, nil
+	}
+	if final == "" && useArtifact && row.ArtifactStored {
+		if raw, err := artifactBytes(withTx(q), q.app, deref(row.ArtifactID), 1<<20); err == nil {
+			return string(raw), nil
+		}
+	}
+	return final, nil
+}
+
+// resolveSessionStartReviewTask resolves the task ID for a reviewer started via session_start.
+// fromWriter: the caller belongs to that target task as a non-reviewer session.
+func resolveSessionStartReviewTask(q *Request, explicitTaskID, subject, pid, callerExecID, callerSessionID string) (taskID string, fromWriter bool) {
+	taskID = explicitTaskID
+	if taskID == "" && subject != "" {
+		if tid, ok := strings.CutPrefix(subject, "task:"); ok && tid != "" {
+			if resolved, err := taskFor(q, tid, pid, false); err == nil && resolved != "" {
+				taskID = resolved
+			}
+		}
+	}
+	var callerTaskID string
+	var callerIsWriter bool
+	if callerSessionID != "" {
+		if caller, err := sessionMaybe(q, callerSessionID); err == nil && caller != nil {
+			if pid == "" || caller.ProjectID == pid {
+				callerTaskID = caller.TaskID
+				callerIsWriter = caller.Role != "reviewer" && caller.Preset != "review" && (caller.Branch == nil || *caller.Branch)
+			}
+		}
+	}
+	if callerTaskID == "" && callerExecID != "" {
+		if caller, err := q.db().ArtExecution(q.ctx(), callerExecID); err == nil && caller.TaskID != nil && *caller.TaskID != "" {
+			if pid == "" || deref(caller.ProjectID) == pid {
+				callerTaskID = *caller.TaskID
+			}
+		}
+	}
+	if taskID == "" {
+		taskID = callerTaskID
+	}
+	return taskID, taskID != "" && callerTaskID == taskID && callerIsWriter && callerExecID != ""
+}
+
+// independentReviewIdentity is shared with the publication review gate. A new
+// execution on a forbidden conversation is not independent work.
+func independentReviewIdentity(candidate agentExecution, executionID, sessionID string) bool {
+	return candidate.SessionID != "" && (executionID == "" || candidate.ID != executionID) && candidate.SessionID != sessionID
 }

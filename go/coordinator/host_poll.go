@@ -832,9 +832,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 				out = append(out, *fresh)
 			}
 		}
-		// A later command can take time to prepare. Fence every replan at the
-		// end of the batch before committing its first hand-out.
-		return batch.handOutReplans(wq, &out)
+		return nil
 	})
 	if pt != nil {
 		pt.commandsWriteDur += time.Since(writeStart)
@@ -887,41 +885,7 @@ type pollPreparedEntry struct {
 
 type pollCommandBatch struct {
 	prepared     map[string]pollPreparedEntry
-	replans      map[string]pollReplanStart
 	retryAccount bool
-}
-
-type pollReplanStart struct {
-	command   pollCommandView
-	deadline  time.Time
-	clearWait bool
-}
-
-func (b *pollCommandBatch) handOutReplans(q *Request, out *[]contract.Command) error {
-	if len(b.replans) == 0 {
-		return nil
-	}
-	reply := (*out)[:0]
-	for _, cmd := range *out {
-		start, ok := b.replans[cmd.Id()]
-		if ok {
-			delete(b.prepared, start.command.ID) // hand-out changes the stored revision
-			if !time.Now().Before(start.deadline) {
-				continue
-			}
-			if start.clearWait {
-				if err := setStartHandoutWait(q, start.command, "", ""); err != nil {
-					return err
-				}
-			}
-			if err := q.db().CommandHandOut(q.ctx(), start.command.ID); err != nil {
-				return err
-			}
-		}
-		reply = append(reply, cmd)
-	}
-	*out = reply
-	return nil
 }
 
 // pollPrepared: per host, the reply of each pending command the last committed poll handed out. A host gets a pending
@@ -1004,7 +968,6 @@ type pollExecutionView struct {
 	BrowserRequired     *bool           `json:"browserRequired"`
 	CheckoutPreparation bool            `json:"checkoutPreparation"`
 	AutomaticStop       string          `json:"automaticStop"`
-	ReviewReplan        bool            `json:"reviewReplan"`
 	State               string          `json:"state"`
 	StopRequested       *bool           `json:"stopRequested"`
 	TaskStopRequested   *bool           `json:"taskStopRequested"`
@@ -1265,19 +1228,6 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, setStartHandoutWait(wq, cv, handoffStall, "The task needs a host with browser and agent-site-access-v1.")
 		}
 	}
-	replan := cv.firstStart() && ev.ReviewReplan
-	var replanDeadline time.Time
-	if replan {
-		run := agentView[agentExecution](e)
-		_, plan, err := reviewReplanLoad(wq, run.TaskID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && (plan.ExecutionID != run.ID || plan.SessionID != run.SessionID || plan.Escalated || plan.Finished) {
-			return nil, setStartHandoutWait(wq, cv, handoffStall, "Waiting for a current review replan.")
-		}
-		if err != nil {
-			return nil, err
-		}
-		replanDeadline = plan.StartedAt.Add(recoveryWindow)
-	}
 	if isTrue(ev.StopRequested) && (fixedCapture || cv.Kind == "steer" && ev.AutomaticStop == nativeInactivity) {
 		return nil, nil
 	}
@@ -1416,7 +1366,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 	}
 	clearWait := cv.firstStart() && (deref(row.WaitReason) == handoffStall || rawText(e["waitDetail"]) == handoutPermissionWait)
-	if cv.HandedOut != nil && !*cv.HandedOut && !replan {
+	if cv.HandedOut != nil && !*cv.HandedOut {
 		if clearWait {
 			if err := setStartHandoutWait(wq, cv, "", ""); err != nil {
 				return nil, err
@@ -1446,12 +1396,6 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		if cmd, err = asT[contract.Command](out); err != nil {
 			return nil, fail(410, "command does not match the host protocol: "+err.Error()) // stopped with the reason
 		}
-	}
-	if replan {
-		if batch.replans == nil {
-			batch.replans = make(map[string]pollReplanStart)
-		}
-		batch.replans[cv.ID] = pollReplanStart{cv, replanDeadline, clearWait}
 	}
 	if batch.prepared != nil {
 		batch.prepared[cv.ID] = pollPreparedEntry{revision: revision, cmd: cmd}
@@ -1562,17 +1506,6 @@ func (a *App) refusePollCommand(wq *Request, c pollGateCommand, reason string) e
 		return err
 	}
 	cmd := agentView[agentCommand](c)
-	if cmd.Kind == string(contract.CommandKindPublishing) {
-		stored, err := commandGet(wq, cmd.ID)
-		if err != nil || isTrue(stored.HandedOut) {
-			return err
-		}
-		// A command that never reached the publisher cannot return a close receipt.
-		payload, ok := jsonAs[contract.PublishingCommandPayload](stored.Payload)
-		if ok && payload.Action == projectpublisher.ClosePR && strings.HasPrefix(payload.RequestId, reviewReplanClosePrefix) {
-			return reviewReplanRetirementResult(wq, payload.RequestId, "", reason)
-		}
-	}
 	if !pipelineDispatchKind(cmd.Kind) {
 		return nil
 	}

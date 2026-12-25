@@ -76,7 +76,7 @@ type workStallDecision struct {
 	Actions            []string                 `json:"stallActions,omitempty"`
 	CardEvidence       []string                 `json:"stallCardEvidence,omitempty"`
 	OwnerDeadline      bool                     `json:"ownerDeadline,omitempty"` // Fleet's own card about a critical Problem (askProblemOwnerDeadline)
-	ClosedChange       *closedChangeDecision    `json:"closedChange,omitempty"`
+	ClosedChange       *deliveryQuestionPremise `json:"closedChange,omitempty"`
 	DeliveryPremise    *deliveryQuestionPremise `json:"deliveryPremise,omitempty"`
 }
 
@@ -275,7 +275,7 @@ func workStallCause(kind, observation, hostID, waitKind string, placementRan, ho
 	switch kind {
 	case "waiting":
 		return "run_waiting"
-	case "host_offline", "blocked", "idle", "question", recoveryExhaustedStall, deliveryProofStall, "review_replan", handoffStall, silentStall, "system":
+	case "host_offline", "blocked", "idle", "question", recoveryExhaustedStall, deliveryProofStall, handoffStall, silentStall, "system":
 		return kind
 	}
 	return "other"
@@ -806,12 +806,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	var signals []db.TaskStallSignalsRow
 	var open []db.OpenWorkStallsRow
 	var system bool
-	var orphans []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		orphans, err = q.db().ReviewReplanOrphanTasks(q.ctx())
-		if err != nil {
-			return err
-		}
 		signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, nil))
 		if err != nil {
 			return err
@@ -832,19 +827,6 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	advanceCtx := withWorkStallBranch(ctx, workStallAdvanceBranch)
 	active := make(map[string]string, len(signals))
 	ageBudget := limitPassCap
-	for _, id := range orphans {
-		// Item 7 of T-FLT-1141: a withdrawn replan question ends its wait within one sweep.
-		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
-			t, err := taskLoad(q, id)
-			if err != nil {
-				return err
-			}
-			if _, _, err := reviewReplanWithdrawn(q, t); err != nil {
-				return err
-			}
-			return wakeTask(q, id)
-		}))
-	}
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue

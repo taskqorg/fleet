@@ -357,7 +357,7 @@ func humanStopReason(c forgeChange, stops []forgeStopEvent) string {
 // holdStoppedOnForge holds the task with who stopped the change and how. A task that cannot be held keeps its state.
 func holdStoppedOnForge(q *Request, t db.Task, c forgeChange, stops []forgeStopEvent) error {
 	last := stops[len(stops)-1]
-	if taskStopped(t) || deref(t.WaitReason) == awaitingReviewReplan || !slices.Contains(taskRules["hold_from_forge"].from, string(t.State)) {
+	if taskStopped(t) || !slices.Contains(taskRules["hold_from_forge"].from, string(t.State)) {
 		return nil
 	}
 	name := firstString(last.Actor, "An unnamed account") + " on " + map[string]string{"github": "GitHub", "gitlab": "GitLab"}[c.ref.Provider]

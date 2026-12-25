@@ -2109,12 +2109,6 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			return "delivery rolled back", time.Time{}, deliveredTaskDecision(q, t, e,
 				"The observed rollout no longer meets the verified release requirement for the linked pull request.")
 		}
-		if retired, err := replanRetiredDelivery(q, t, proof, pr); err != nil {
-			return "", time.Time{}, err
-		} else if retired {
-			// The restarted writer owns the next delivery; its own stall recovery continues it.
-			return "review replan owns the closed change", time.Time{}, problemClose(q, taskRecoveryCause(t.ID, "delivery"))
-		}
 		if deliveryHeadInFlight(contract.DeliveryStage(pr.Stage)) {
 			fresh, err := currentHeadObservationFresh(q, t, proof, pr, now)
 			if err != nil {

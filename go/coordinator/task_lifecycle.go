@@ -295,7 +295,7 @@ func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
 		if err != nil {
 			return err
 		}
-		if p.QuestionID != nil || jsonPathString(p.Data, "reason") != errTaskWaitingReviewReplan.Msg {
+		if p.QuestionID != nil || jsonPathString(p.Data, "reason") != "The task is waiting for its review replan" {
 			continue
 		}
 		blocked, err := q.db().TaskReplyRecoveryBlocked(q.ctx(), db.TaskReplyRecoveryBlockedParams{TaskID: id})
@@ -493,7 +493,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
-		q.reviewReplanWake = c
+		q.taskWakeEvidence = c
 		disposition, due, err = decideTaskAction(q, now, w)
 		if c.Call != nil {
 			return err
@@ -581,8 +581,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "question no longer answered", time.Time{}, nil
 	}
 	defer carriesPerson(q, deref(question.AnsweredBy))()
-	var data questionData
-	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
+	if question.Kind == db.QuestionKindOperatorDecision && jsonGiven(recOf(question.Data)["reviewConvergence"]) {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
 	}
 	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
@@ -879,18 +878,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		proof.TaskID = "" // no delivery to reconcile
 	}
 	if t.State == db.TaskStatePaused {
-		if deref(t.WaitReason) == awaitingReviewReplan {
-			// Read the task again: the automatic-turn reconcile above may have changed it.
-			cur, err := taskLoad(q, t.ID)
-			if err != nil {
-				return "", time.Time{}, err
-			}
-			if cur.State == db.TaskStatePaused {
-				if _, _, err := reviewReplanWithdrawn(q, cur); err != nil {
-					return "", time.Time{}, err
-				}
-			}
-		}
 		due, err := stopTaskMerges(q, t, now)
 		if err != nil {
 			return "", time.Time{}, err
@@ -902,14 +889,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
-	}
-	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
-		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
-			return "review replan publishing decision", time.Time{}, err
-		}
-	}
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		return reviewReplanStep(q, t, now)
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1049,8 +1028,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			if !found && q.reviewReplanWake != nil {
-				if _, ok := q.reviewReplanWake.Result.(recoveryHeadResult); ok {
+			if !found && q.taskWakeEvidence != nil {
+				if _, ok := q.taskWakeEvidence.Result.(recoveryHeadResult); ok {
 					// The newer observation changed during the read, for example to a failure of its own. The next wake
 					// decides from the current records.
 					return "delivery observation unconfirmed", now.Add(time.Minute), nil
@@ -1070,7 +1049,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				if deliveryLanded(candidate.Stage) {
 					return inProgress()
 				}
-				claim := q.reviewReplanWake
+				claim := q.taskWakeEvidence
 				if claim == nil {
 					return "delivery observation unconfirmed", now.Add(time.Minute), nil
 				}
@@ -2772,40 +2751,6 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	for _, e := range detail.Executions {
 		if e.Kind != "child_agent" && !executionEnds(string(e.State)) {
 			return makeAction(contract.TaskNextActionKindRun, "coordinator", e.Id, "The active execution is placed or its result is observed."), nil
-		}
-	}
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		blocked, err := waitReason(q, t.ID)
-		if err != nil {
-			return nil, err
-		}
-		if blocked == "" {
-			p, replan, err := reviewReplanLoad(q, t.ID)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return nil, err
-			}
-			if err == nil {
-				withdrawn, err := withdrawnReviewReplanQuestion(q, t, p, replan)
-				if err != nil {
-					return nil, err
-				}
-				if withdrawn.ID != "" {
-					return makeAction(contract.TaskNextActionKindReconcile, firstString(ownerEmail(q), "Fleet owner"), problemCode(p.Seq),
-						fmt.Sprintf("Review withdrawn decision %s in Questions and record the intended resolution on this Problem. The Fleet owner must decide how to proceed. Replan work remains blocked.", firstString(deref(withdrawn.Code), withdrawn.ID))), nil
-				}
-			}
-			if err == nil && replan.Change.CloseAdmissionError != "" {
-				change := replan.Change
-				return makeAction(contract.TaskNextActionKindReconcile, "coordinator", problemCode(p.Seq),
-					fmt.Sprintf("Fleet retries the retirement of %s#%d with the same request. The last admission failed: %s.",
-						change.PRRepo, change.PRNumber, change.CloseAdmissionError)), nil
-			}
-			if err == nil && replan.Change.CloseError != "" {
-				change := replan.Change
-				return makeAction(contract.TaskNextActionKindReconcile, director, problemCode(p.Seq),
-					fmt.Sprintf("Fenced retirement of %s#%d stopped. Publisher refusal was %s. Fleet Delivery must confirm that this exact change closed without merge before an authorized operator can use the closed-change decision.",
-						change.PRRepo, change.PRNumber, change.CloseError)), nil
-			}
 		}
 	}
 	if id, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {

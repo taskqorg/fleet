@@ -259,3 +259,9 @@ func giveTaskBack(q *Request, id string) (bool, error) {
 	_, err = settleIdleTask(q, id)
 	return true, err
 }
+
+const finishingOutsideFleet = "finishing outside Fleet"
+
+func finishingOutside(t db.Task) bool {
+	return strings.HasPrefix(deref(t.WaitReason), finishingOutsideFleet)
+}

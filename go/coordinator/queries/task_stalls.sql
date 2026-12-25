@@ -224,25 +224,15 @@ WHERE task_id=sqlc.arg(task_id)::text AND project_id=sqlc.arg(project_id)::text 
   AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
 ORDER BY seq DESC;
 
--- name: TaskStallLatestReviewRefusal :one
-SELECT value FROM audit_log
-WHERE target='task:'||sqlc.arg(task_id)::text AND field='review-not-converging'
-  AND project_id=sqlc.arg(project_id)::text
-ORDER BY seq DESC LIMIT 1;
-
 -- name: TaskStallHasPublicationPrerequisite :one
--- Keep this probe consistent with TaskStallExternalDecisions and TaskStallLatestReviewRefusal.
+-- Keep this probe consistent with TaskStallExternalDecisions.
 -- A hit needs the full prerequisite checks. Only a miss can skip the publication.
-SELECT (EXISTS (
+SELECT EXISTS (
  SELECT 1 FROM question
  WHERE task_id=sqlc.arg(task_id)::text AND project_id=sqlc.arg(project_id)::text AND tombstoned_at IS NULL
   AND kind='operator_decision' AND state IN ('open','answered')
   AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
-) OR EXISTS (
- SELECT 1 FROM audit_log
- WHERE target='task:'||sqlc.arg(task_id)::text AND field='review-not-converging'
-  AND project_id=sqlc.arg(project_id)::text
-))::boolean;
+)::boolean;
 
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
@@ -282,17 +272,6 @@ SELECT t.id, t.code, t.title, p.stall_since,
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now()) AND t.tombstoned_at IS NULL
-  AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
-  AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
-UNION ALL
--- An escalated replan whose decision question is no longer open can never be answered (T-FLT-1141).
-SELECT t.id, t.code, t.title, coalesce(p.seen_at,p.opened_at) AS stall_since,
-  'Review replan awaits an owner decision, but its question is not open'::text AS reason, 'review_replan'::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, false AS host_refused, false AS placement_defect, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 0 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
-FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
-WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
-  AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 UNION ALL
@@ -429,15 +408,6 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 ORDER BY p.stall_since,t.id;
-
--- name: ReviewReplanOrphanTasks :many
--- Escalated replans whose decision question was withdrawn: the sweep wakes them so the task step ends the wait.
-SELECT t.id FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
-WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
-  AND p.question_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
-  AND t.tombstoned_at IS NULL
-ORDER BY t.id;
 
 -- name: WorkStallPassFailed :exec
 -- The stage's pass failed before anybody looked at the stall: it is pending again, inside the same window.

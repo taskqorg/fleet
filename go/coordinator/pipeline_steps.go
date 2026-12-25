@@ -1242,9 +1242,6 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	outputMode, _ := jsonString(step.Output)
 	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {
 		convTaskID := firstString(run.DeliveryID, run.TaskID)
-		if err := reviewAllowed(q, convTaskID); err != nil {
-			return "", err
-		}
 		s.ReviewTaskID = convTaskID
 	}
 	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {

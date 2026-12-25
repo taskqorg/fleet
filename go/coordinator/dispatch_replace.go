@@ -13,7 +13,7 @@ import (
 // it again on the same execution. The old command stays as history, stopped with the cause. A handed-out start keeps its
 // receipt lifecycle and is never touched here.
 //
-// For a refused subscription, reviewer, review-replan, pipeline, Lab, model-class and explicitly pinned runs keep their
+// For a refused subscription, reviewer, pipeline, Lab, model-class and explicitly pinned runs keep their
 // own placement rules and are left alone: their start rewrote the route they were placed under (bindModelCandidate,
 // startCandidate). A changed project takes back every unhanded start but a pipeline run's or a trial's
 // (takeBackStaleStart, start_project.go).
@@ -21,7 +21,7 @@ var replaceableCauseSuffixes = []string{":paused", ":limit", ":signin-expired", 
 
 func replaceableStart(e *dispatchExecution) bool {
 	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) ||
-		e.PipelineRunID != nil || e.ExperimentID != nil && *e.ExperimentID != "" || e.ReviewReplan ||
+		e.PipelineRunID != nil || e.ExperimentID != nil && *e.ExperimentID != "" ||
 		e.Dispatch.Reviewer != "" || e.rest["reviewChoice"] != nil || deref(e.Dispatch.Host) != "" ||
 		e.HandoffID != "" { // a handoff moved into the stopped command's payload is not restored
 		return false

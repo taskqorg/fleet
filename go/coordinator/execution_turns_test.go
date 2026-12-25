@@ -1355,19 +1355,6 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}))
 		}
-		proposed := func(task, run string) string { // a person accepts the text that a replan run proposed
-			if err := e.app.store.Write(e.ctx, as(testOwnerEmail), []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				row, err := taskLoad(q, task)
-				if err != nil {
-					return err
-				}
-				next := newID()
-				return reviewReplanApply(q, row, db.Problem{ID: newID()}, &reviewReplan{TaskID: task, ExecutionID: run, OldText: deref(row.ExpectedOutcome), ProposedText: &next}, testOwnerEmail)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			return task
-		}
 		placed := func(run, task string) string { // a run that waits for its host while the bot's run changes the task
 			edited(task, botRun, doc{"expectedOutcome": newID()})
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -1381,28 +1368,6 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			return run
-		}
-		answered := func(session, by string) string { // the answer to a review convergence question, or Fleet's own next step
-			return turn(session, "", as(by), in(session, func(q *Request) error {
-				s, err := sessionByID(q, session)
-				if err != nil {
-					return err
-				}
-				row, err := taskLoad(q, s.TaskID)
-				if err != nil {
-					return err
-				}
-				return continueReviewConvergenceWriter(q, row, newID(), session, "Invented")
-			}))
-		}
-		// replanned: the writer's next turn, which Fleet starts after the replan that by decided; carried: the turn with by's recorded answer.
-		replanned := func(session, by string) string {
-			var r reviewReplan
-			return turn(session, "", as(""), in(session, func(q *Request) error {
-				r.PersonDecision, r.DecidedBy = decidesReplan(as(by))
-				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", r.decidedBy(q))
-				return err
-			}))
 		}
 		carried := func(session, by string) string {
 			return turn(session, "", as(""), in(session, func(q *Request) error {
@@ -1608,8 +1573,8 @@ func TestSQLRules(t *testing.T) {
 		}
 		var logins []turnOf // whoever is no run and not Fleet is free for what he does, also where the bot opened, by whatever name he signs in
 		for _, by := range []string{testOwnerEmail, machine, outside} {
-			logins = append(logins, turnOf{"a message of " + by, messaged(opened, by), false}, turnOf{"an answer of " + by, answered(opened, by), false},
-				turnOf{"a replan decided by " + by, replanned(opened, by), false}, turnOf{"a recorded answer of " + by, carried(opened, by), false},
+			logins = append(logins, turnOf{"a message of " + by, messaged(opened, by), false},
+				turnOf{"a recorded answer of " + by, carried(opened, by), false},
 				turnOf{"a retry of " + by, recovered(by, "Invented", botRun), false}, turnOf{"a steer of " + by, steered(by, true), false},
 				turnOf{"the end of a run that " + by + " asked for", ran(opened, by), false})
 		}
@@ -1632,12 +1597,10 @@ func TestSQLRules(t *testing.T) {
 			{"a person's run on it", person(doc{"taskId": rewritten}), true}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), true},
 			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), true},
 			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), true}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), false},
-			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), true}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), false},
 			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), true},
-			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), false}, {"Fleet's next step there", answered(opened, ""), true},
 			{"Fleet's recovery there with a person's review", reviewed(opened, mine), true}, {"another's worker, recovered with its review", reviewed(plain, botRun), true}, {"with a person's review", reviewed(plain, mine), false},
 			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), true}, {"a worker from before the column", before, true},
-			{"Fleet's recovery where the bot opened", recovered("", "", botRun), true}, {"a replan that the bot's run decided", replanned(plain, botRun), true}, {"Fleet's own replan step", replanned(opened, ""), true},
+			{"Fleet's recovery where the bot opened", recovered("", "", botRun), true},
 			{"another's text for it", steered(mine, true), false},
 			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), true}}...) {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -2080,64 +2043,10 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause=$1 AND state='open'", taskRunBudgetCause(task)).Scan(&problem); err != nil {
 			t.Fatal(err)
 		}
-		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": replanTask, "reason": "Invented"}, e.ownerHeaders()); code != 200 {
-			t.Fatalf("replan: %d %v", code, reply)
-		}
-		signal("the replan's Problem takes over", false)
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
-			if request, err := reviewReplanRequested(q, task); err != nil || !request.PersonDecision {
-				t.Errorf("the replan did not retain the person’s decision: %v", err)
+		for _, action := range []string{"replan", "restart_replan", "adopt_branch"} {
+			if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": action, "reason": "Invented"}, e.ownerHeaders()); code != 409 {
+				t.Errorf("retired action %s: %d %v", action, code, reply)
 			}
-			// The test keeps no artifacts, so the replan ends in a question. No review starts before or after that.
-			for _, want := range []string{awaitingReviewReplan, "question"} {
-				got, err := taskLoad(q, task)
-				if err != nil || deref(got.WaitReason) != want {
-					t.Errorf("after replan the task waits for %q, %v, want %q", deref(got.WaitReason), err, want)
-				}
-				if err := reviewAllowed(q, task); !errors.Is(err, errTaskWaitingReviewReplan) {
-					t.Errorf("a review while the task waits for %q: %v", want, err)
-				}
-				if _, _, err := reviewReplanStep(q, got, now); err != nil {
-					t.Error(err)
-				} else if _, err := taskTransition(q, task, "blocked", "question"); err != nil {
-					t.Error(err)
-				}
-			}
-			// The next replan reopens the same Problem, also after one that ended without an execution: its requests are its own.
-			keys := map[string]bool{}
-			for range 2 {
-				p, r, err := reviewReplanLoad(q, task)
-				if err != nil || r.ExecutionID != "" || r.RestartKey == "" || keys[r.RestartKey] {
-					t.Errorf("replan %q with key %q, earlier keys %v, %v", r.ExecutionID, r.RestartKey, keys, err)
-				}
-				keys[r.RestartKey], r.Finished, r.Escalated = true, true, false
-				got, err := taskLoad(q, task)
-				if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
-					return err
-				}
-				if _, _, err := reviewReplanBegin(q, got, now, nil); err != nil {
-					return err
-				}
-			}
-			// An automatic replan request records its origin.
-			p, r, err := reviewReplanLoad(q, task)
-			if err != nil {
-				return err
-			}
-			r.Finished = true
-			got, err := taskLoad(q, task)
-			if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
-				return err
-			}
-			if err := requestReviewReplan(q, got, "Invented"); err != nil {
-				return err
-			}
-			if request, err := reviewReplanRequested(q, task); err != nil || request.PersonDecision {
-				t.Errorf("the automatic replan recorded a person’s decision: %v", err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
 		}
 	})
 
@@ -2339,23 +2248,8 @@ func TestSQLRules(t *testing.T) {
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"waiting": true}, e.ownerHeaders()); code != 200 || !strings.Contains(string(jsonBytes(reply["questions"])), "to-bot") {
 			t.Errorf("question to a paused bot: %d %v", code, reply["questions"])
 		}
-		// A review replan is on the list when its reducer waits for somebody. What the bot hands up is there whatever its kind.
-		replan := func(state doc) work {
-			w := add("review-convergence", "review-nonconvergent:"+newID(), "")
-			lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',data=data || $2 WHERE id=$1", w.problem, jsonBytes(state))
-			return w
-		}
-		cluster, working, adopt := add("stuck-cluster", "problem:stuck-cluster:invented", ""), replan(doc{}), replan(doc{"adoptState": "available"})
+		cluster := add("stuck-cluster", "problem:stuck-cluster:invented", "")
 		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot' WHERE id=$1", cluster.problem)
-		list := waits("replans", doc{})
-		for name, w := range map[string]work{"restart": replan(doc{"restartState": "available"}), "adopt": adopt, "question ended": replan(doc{"escalated": true})} {
-			if waits(name, doc{})[w.problem].Reason == "" {
-				t.Errorf("replan, %s: not on the list", name)
-			}
-		}
-		if list[working.problem].Reason != "" || list[cluster.problem].Reason != "" {
-			t.Errorf("a working replan or a summary is on the list: %v", list)
-		}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": paused.problem, "note": "Looking"}, e.ownerHeaders()); code != 200 {
 			t.Errorf("take: %d %v", code, reply)
 		}
@@ -2365,7 +2259,7 @@ func TestSQLRules(t *testing.T) {
 		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
 			t.Errorf("hand up: %v", err)
 		}
-		for _, w := range []work{cluster, working} {
+		for _, w := range []work{cluster} {
 			if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": w.problem, "kind": "coordinator", "text": "Invented"}), nil); err != nil {
 				t.Errorf("hand up: %v", err)
 			}
@@ -2391,32 +2285,8 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=CASE WHEN held_at IS NULL THEN NULL ELSE 'changed' END WHERE owner_bot_id='paused-bot'")
 		woken("held", false)
-		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='changed' WHERE id=$1", adopt.problem)
-		woken("adopt", true)
-		lifecycleSQL(t, e, "UPDATE problem SET stall_stage='diagnosis',stall_since=now() WHERE id=$1", adopt.problem)
-		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": adopt.problem, "phase": "snoozed", "snoozedUntil": "2099-01-01T00:00:00Z"}), nil); !errors.As(err, &refused) || refused.Code != 409 {
-			t.Errorf("a bot snoozes a stall: %v", err)
-		}
-		lifecycleSQL(t, e, "UPDATE problem SET stall_stage=NULL,stall_since=NULL WHERE id=$1", adopt.problem)
-		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			p, err := q.db().ProblemGet(q.ctx(), adopt.problem)
-			if err != nil {
-				return err
-			}
-			tk, err := taskLoad(q, delivery.task)
-			if err != nil {
-				return err
-			}
-			tk.ProjectID = nil // the start is refused for good
-			return reviewReplanAdopt(q, tk, p, &reviewReplan{TaskID: tk.ID, AdoptState: replanAdoptPending})
-		}); err != nil {
-			t.Error("adopt refused", err)
-		}
-		woken("adopt refused", true)
-		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
-		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || list[working.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
+		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
 			t.Errorf("held Problems: %v", list)
 		}
@@ -2615,8 +2485,8 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}
 			for id, data := range map[string]any{
-				"ask-review": questionData{ReviewConvergence: &reviewConvergenceData{}}, "ask-stall": workStallDecision{StallEscalation: true, Escalation: "work-stall"},
-				"ask-lost": questionData{ReviewConvergence: &reviewConvergenceData{}, Need: "lost_result"}, "ask-access": workStallDecision{StallEscalation: true, Escalation: "work-stall", Need: "access"},
+				"ask-review": doc{"reviewConvergence": doc{}}, "ask-stall": workStallDecision{StallEscalation: true, Escalation: "work-stall"},
+				"ask-lost": doc{"reviewConvergence": doc{}, "need": "lost_result"}, "ask-access": workStallDecision{StallEscalation: true, Escalation: "work-stall", Need: "access"},
 			} {
 				if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: project, Text: "Invented", AskedBy: ptr("fleet"), Data: jsonBytes(data)}); err != nil {
 					return err
@@ -3486,7 +3356,7 @@ func TestSQLRules(t *testing.T) {
 				value         any
 			}{
 				{"publishing:" + repo, "publish_draft", 10, doc{"provider": "gitlab", "host": host, "repo": repo, "number": 7, "branch": branch, "headSha": refused, "url": url, "state": "OPEN", "sourceExecutionId": writer}},
-				{"task:" + task, "review-not-converging", 30, reviewConvergenceAudit{Action: "replan_pending", RequestedHead: refused, WriterExecutionID: writer, WriterSessionID: sid}},
+				{"task:" + task, "review-not-converging", 30, doc{"action": "replan_pending", "requestedHead": refused, "writerExecutionId": writer, "writerSessionId": sid}},
 				{"task:" + task, "review-replan-finish-outside", 40, doc{}},
 			} {
 				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,$3,$4,$5,$6::text::jsonb)",
@@ -3496,7 +3366,7 @@ func TestSQLRules(t *testing.T) {
 				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline) VALUES($1,$2,$3,$4,$5)", key, task, project, verifier, at(95))
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state,answer,answered_by,answered_at,data)
-				VALUES($1,'operator_decision',$2,$3,'Invented','fleet',$5,'answered',$6,$4,$5,'{"reviewConvergence":{}}')`, newID(), project, task, testOwnerEmail, at(40), reviewReplanFinishOutside)
+				VALUES($1,'operator_decision',$2,$3,'Invented','fleet',$5,'answered',$6,$4,$5,'{"reviewConvergence":{}}')`, newID(), project, task, testOwnerEmail, at(40), "Keep the full outcome; finish outside Fleet")
 			if c.change != "" {
 				lifecycleSQL(t, e, c.change, task)
 			}
@@ -4656,13 +4526,12 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled' WHERE id=$1", *turn)
-				// It is no run of the task: neither its last writer nor a run without a price.
+				// The cancelled replacement is not billable work of the task.
 				lifecycleSQL(t, e, "UPDATE execution SET project_id='specq' WHERE task_id=$1", task)
 				reads := db.New(e.ownerStore.pool)
-				last, err := reads.TaskLastWriterExecution(e.ctx, task)
 				runs, runsErr := reads.SpendConfigurationRuns(e.ctx, db.SpendConfigurationRunsParams{ProjectID: ptr("specq"), TaskIds: []string{task}, WinTo: time.Now().Add(time.Hour)})
-				if err != nil || runsErr != nil || last.ID != run || len(runs) != 1 || runs[0].ID != run {
-					t.Errorf("%s: last writer %s, %v; runs of the task %v, %v; want only %s", c.name, last.ID, err, runs, runsErr, run)
+				if runsErr != nil || len(runs) != 1 || runs[0].ID != run {
+					t.Errorf("%s: runs of the task %v, %v; want only %s", c.name, runs, runsErr, run)
 				}
 			}
 		}
@@ -4846,43 +4715,6 @@ func TestSQLRules(t *testing.T) {
 			if got += fmt.Sprintf("of %d tasks", tasks); err != nil || got != c.want {
 				t.Errorf("%s: %s, want %s (%v)", c.name, got, c.want, err)
 			}
-		}
-	})
-
-	t.Run("replan text", func(t *testing.T) {
-		task, problem := newID(), newID()
-		lifecycleTask(t, e, task, newID(), newID(), "succeeded")
-		lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data) VALUES($1,$1,$2,'Invented','{}')", problem, reviewReplanSource)
-		next := "Keep the receipt.\n\nAcceptance:\n- " + strings.Repeat("x", 5000)
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			current, err := taskLoad(q, task)
-			if err != nil {
-				return err
-			}
-			return reviewReplanUpdate(q, current, &contract.TaskUpdateRequest{TaskId: task, ExpectedOutcome: &next, ReviewReplan: &contract.TaskReviewReplanProposal{Summary: "Narrower"}},
-				db.Problem{ID: problem, Cause: problem}, reviewReplan{TaskID: task, OldText: "Keep the receipt."})
-		}); err != nil {
-			t.Error(err)
-		}
-		// The same text saved by hand while the replan waits for its decision.
-		lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2,expected_outcome='Keep the receipt.' WHERE id=$1", task, awaitingReviewReplan)
-		if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "expectedOutcome": next}, e.ownerHeaders()); code != 200 {
-			t.Errorf("a text narrowed by hand: %d %v", code, reply["message"])
-		}
-		// A replan that ended without a proposal offers the brief with design-first, which is longer than the old text.
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			current, err := taskLoad(q, task)
-			if err != nil {
-				return err
-			}
-			r := reviewReplan{TaskID: task, OldText: next}
-			err = reviewReplanEscalate(q, current, db.Problem{ID: problem, Cause: problem}, &r, "no proposal")
-			if deref(r.ProposedText) != designFirstReplanText(next) {
-				t.Errorf("draft %q", deref(r.ProposedText))
-			}
-			return err
-		}); err != nil {
-			t.Error(err)
 		}
 	})
 

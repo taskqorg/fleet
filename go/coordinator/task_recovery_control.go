@@ -57,21 +57,6 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
 	}
-	if action == restartReviewReplan && p.Source == "task-recovery" {
-		return restartReopenedReplanOp(q, p, reason)
-	}
-	if action == restartReviewReplan {
-		return restartReviewReplanOp(q, p, reason)
-	}
-	if action == replanTask {
-		if p.Source != taskRunBudgetSource {
-			return out, fail(409, "A replan starts from the Problem of a task with failed reviews in a row")
-		}
-		return replanTaskOp(q, p, reason)
-	}
-	if action == adoptReplanBranch {
-		return adoptReplanBranchOp(q, p, reason)
-	}
 	if p.Source != "task-recovery" {
 		return out, otherProblemRecoverRefusal(q, p)
 	}
@@ -130,14 +115,6 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
-	ignoreQuestionID := ""
-	if (action == "retry" || action == "complete_with_gap") && closedProblem {
-		var qerr error
-		ignoreQuestionID, qerr = closedChangeProblemQuestionID(q, p)
-		if qerr != nil {
-			return out, qerr
-		}
-	}
 	recordRefusal := func(err error) error {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
@@ -152,7 +129,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, recordRefusal(err)
 		}
 	}
-	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
+	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ""); err != nil {
 		return out, recordRefusal(err)
 	}
 	var authorityDecision, auditNote string
@@ -278,13 +255,6 @@ func otherProblemRecoverRefusal(q *Request, p db.Problem) error {
 	code := problemCode(p.Seq)
 	if p.State != "open" {
 		return fail(409, code+" is closed")
-	}
-	if isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") == replanRestartAvailable {
-		return fail(409, code+" requires the Restart replan control. Read eligibility with problem_get.")
-	}
-	if isReviewReplanProblem(p) {
-		// The owner deadline skips this cause (ProblemsOwnerDue), so the refusal must not promise it.
-		return fail(409, code+" is a review replan Problem: task recovery actions do not apply. Fleet offers the Restart replan control or an owner decision when the replan ends.")
 	}
 	next := "Fleet hands it to the Problems duty or the project's bot after " + problemOwnerLimit.String() + " without an actor. Until then, and without such a bot, it waits on the coordinator's list (problems_list waiting)."
 	if p.OwnerBotID != nil {
@@ -418,11 +388,6 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 		return t, latest, "", fail(409, "The Problem no longer matches an open, unpaused task")
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	if closedProblem {
-		if err := requireCurrentClosedChangeRecovery(q, t.ID, p); err != nil {
-			return t, latest, "", err
-		}
-	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return t, latest, "", err
@@ -651,7 +616,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if storedGap {
 		return nil
 	}
-	// Only confirmed closure advances through the typed closed-change checks.
+	// A confirmed closure releases the publication prerequisite for ordinary recovery.
 	if action == "retry" && !confirmedClosed {
 		if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 			return err
@@ -1144,10 +1109,10 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 		if rejected {
 			return nil, fail(409, "The latest result was rejected. Inspect the recorded decision before retrying.")
 		}
-		// A failed delivery stage is the retry's reason, not evidence still to reconcile.
+		// A failed or confirmed closed change is the reason for retrying.
 		if stage, serr := pendingRecoveryDeliveryStage(q, t); serr != nil {
 			return nil, serr
-		} else if !failedRecoveryDeliveryStage(stage) {
+		} else if !closedProblem && !failedRecoveryDeliveryStage(stage) {
 			if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
 				// Delivery that is in but has no work report cannot be reconciled without one: a retry gets the report.
 				silent, serr := installedWithoutReport(q, t)

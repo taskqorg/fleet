@@ -383,9 +383,6 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	if trigger == "release" && deref(t.PauseReason) != "held" {
 		return "", fail(409, "Paused by a person: resume it")
 	}
-	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
-		return "", fail(409, "Task waiting for its review replan cannot hold")
-	}
 	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && !mayDecideTask(q, t.ID) {
 		return "", fail(403, "Somebody else stopped this change on the forge: "+firstString(deref(t.HoldReason), forgeStopRelease))
 	}
@@ -410,7 +407,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	}
 	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
-		if reason == "" && (trigger == "resume" || trigger == "release") && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
+		if reason == "" && (trigger == "resume" || trigger == "release") && finishingOutside(t) {
 			reason = deref(t.WaitReason)
 		} else if reason == "" {
 			if reason, err = waitReason(q, id); err != nil {
@@ -424,7 +421,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	}
 	if trigger == "pause" || trigger == "hold" {
 		set.StateBeforePause = &t.State
-		if (trigger == "pause" || trigger == "hold" && finishingOutside(t)) && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
+		if finishingOutside(t) {
 			set.WaitReason = t.WaitReason
 		}
 	}
@@ -737,7 +734,7 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return "", err
 	}
 	state := string(t.State)
-	if !openTask[state] || state == "paused" || (target == "" && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t))) {
+	if !openTask[state] || state == "paused" || (target == "" && finishingOutside(t)) {
 		return state, nil
 	}
 	reason, err := waitReason(q, id)
@@ -831,9 +828,6 @@ func settleTask(q *Request, id, target string) (string, error) {
 
 func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	id := t.ID
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		return awaitingReviewReplan, nil
-	}
 
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending && !needsDesignSelection(t) {
@@ -1021,7 +1015,7 @@ var inertQuestionData = []string{"notice", "taskLaunch", "productChoice", "sameP
 // checkQuestionAnswerActs refuses a question whose answer would change no work. Acceptance, rating and secret
 // questions have their own handlers. A decision or agent question acts through its task (wakeTask, settleTask),
 // its asking session (wakeQuestionReply), an owner action in its options, or a typed action in its data (Problem,
-// stall, approval, delivery, design, triage, review convergence, budget, Lab and the other answer handlers).
+// stall, approval, delivery, design, triage, budget, Lab and the other answer handlers).
 func checkQuestionAnswerActs(a questionAsk) error {
 	if !slices.Contains(actingQuestionKinds, a.Kind) {
 		return fail(400, "A question kind needs an answer handler that acts: "+a.Kind)
@@ -1161,9 +1155,6 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if err != nil {
 		return false, err
-	}
-	if deref(task.WaitReason) == awaitingReviewReplan {
-		return false, nil
 	}
 
 	if err := withdrawUnsupportedAcceptanceOffers(q, id); err != nil {
@@ -1424,7 +1415,7 @@ func settleStartupTasks(ctx context.Context, a *App) (passErr error) {
 			stage = time.Now()
 			blockedErr := wakeBlockedContinuation(q, id)
 			blocked += time.Since(stage)
-			return errors.Join(retainedErr, blockedErr, wakeParkedReviewReplan(q, id))
+			return errors.Join(retainedErr, blockedErr)
 		})
 		total := time.Since(started)
 		timings := []slog.Attr{slog.Int64("total_ns", total.Nanoseconds())}
@@ -1882,22 +1873,21 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	TaskFailureTriage      *taskFailureTriage     `json:"taskFailureTriage,omitempty"`
-	ReviewConvergence      *reviewConvergenceData `json:"reviewConvergence,omitempty"`
-	BlockerBot             string                 `json:"blockerBot,omitempty"`
-	BlockerDelivery        map[string]string      `json:"blockerDelivery,omitempty"`
-	UnansweredExecution    string                 `json:"unansweredExecution,omitempty"`
-	Blocker                string                 `json:"blocker,omitempty"`
-	Need                   string                 `json:"need,omitempty"` // what only the owner can give (classify_question)
-	SiteAccessKeys         []string               `json:"siteAccessKeys,omitempty"`
-	EarlierResult          bool                   `json:"earlierResult"`
-	Idle                   bool                   `json:"idle"`
-	StallEscalation        bool                   `json:"stallEscalation,omitempty"`
-	TaskRecovery           string                 `json:"taskRecovery,omitempty"`
-	ArtifactIds            []string               `json:"artifactIds"`
-	Delivery               *deliveryMergedPR      `json:"delivery,omitempty"`
-	FailedCheckExecutionID string                 `json:"failedCheckExecutionId,omitempty"`
-	FailedCheckSummary     string                 `json:"failedCheckSummary,omitempty"`
+	TaskFailureTriage      *taskFailureTriage `json:"taskFailureTriage,omitempty"`
+	BlockerBot             string             `json:"blockerBot,omitempty"`
+	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
+	UnansweredExecution    string             `json:"unansweredExecution,omitempty"`
+	Blocker                string             `json:"blocker,omitempty"`
+	Need                   string             `json:"need,omitempty"` // what only the owner can give (classify_question)
+	SiteAccessKeys         []string           `json:"siteAccessKeys,omitempty"`
+	EarlierResult          bool               `json:"earlierResult"`
+	Idle                   bool               `json:"idle"`
+	StallEscalation        bool               `json:"stallEscalation,omitempty"`
+	TaskRecovery           string             `json:"taskRecovery,omitempty"`
+	ArtifactIds            []string           `json:"artifactIds"`
+	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
+	FailedCheckExecutionID string             `json:"failedCheckExecutionId,omitempty"`
+	FailedCheckSummary     string             `json:"failedCheckSummary,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
@@ -2013,9 +2003,6 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 				return "", err
 			}
 			actions := stall.Actions
-			if stall.ClosedChange != nil {
-				actions = stall.ClosedChange.Actions
-			}
 			if blocked != nil {
 				for i, answer := range options {
 					if i >= len(actions) || !slices.Contains(eligible, actions[i]) {
@@ -2227,8 +2214,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if data.TaskFailureTriage != nil {
 		return answerTaskFailure(q, cur, data, answer, by)
 	}
-	if data.ReviewConvergence != nil {
-		return answerReviewConvergence(q, cur, data, answer, by)
+	if jsonGiven(recOf(cur.Data)["reviewConvergence"]) {
+		return nil, fail(409, "This review decision is retired")
 	}
 	if len(data.SiteAccessKeys) > 0 && answer != approveSiteAccess && answer != declineOwnerAction {
 		return nil, fail(400, "Choose Approve site access or Decline")
@@ -2291,11 +2278,6 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if managedRecovery {
 		if err := kitLock(q, DISPATCH); err != nil {
-			return nil, err
-		}
-	}
-	if closedChange {
-		if _, err := closedChangeAction(cur, stall.ClosedChange, answer); err != nil {
 			return nil, err
 		}
 	}
@@ -2393,11 +2375,6 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if autoStall {
 		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
-			return nil, err
-		}
-	}
-	if closedChange {
-		if err := applyClosedChangeAnswer(q, cur, stall, answer); err != nil {
 			return nil, err
 		}
 	}
@@ -3881,16 +3858,6 @@ func init() {
 		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
 			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
 		}
-		if p, replan, err := reviewReplanExecution(q); err != nil {
-			return none, err
-		} else if p.ID != "" {
-			if err := reviewReplanUpdate(q, t, r, p, replan); err != nil {
-				return none, err
-			}
-			return taskDetail(q, id)
-		} else if r.ReviewReplan != nil {
-			return none, fail(403, "Only the admitted replan execution may record a proposal")
-		}
 
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
@@ -4000,8 +3967,8 @@ func init() {
 					return none, err
 				}
 			} else if err := taskTextLimit(f.name, v); err != nil &&
-				// A replan's text has no limit of its own: here it is narrowed by hand, or edited after the replan.
-				!(f.name == "expectedOutcome" && (deref(t.WaitReason) == awaitingReviewReplan || taskTextLimit(f.name, deref(t.ExpectedOutcome)) != nil)) {
+				// Allow editing a legacy brief that already exceeds the current length limit.
+				!(f.name == "expectedOutcome" && taskTextLimit(f.name, deref(t.ExpectedOutcome)) != nil) {
 				return none, err
 			}
 			*f.to = &v
@@ -4841,4 +4808,19 @@ func nestedSiteTargetGiven(body []byte) bool {
 		} `json:"completionRequirements"`
 	}
 	return json.Unmarshal(body, &m) == nil && m.C != nil && m.C.S != nil
+}
+
+// liveCheckWriteChanges: whether TaskUpdateFields with this live check alters the row: "" removes the
+// key (a change only when it exists), text sets it as a string (a boolean or other text differs).
+func liveCheckWriteChanges(t db.Task, written string) bool {
+	var policy struct {
+		LiveCheck json.RawMessage `json:"liveCheck"`
+	}
+	_ = json.Unmarshal(t.CompletionRequirements, &policy)
+	present := len(policy.LiveCheck) != 0
+	if written == "" {
+		return present
+	}
+	var v string
+	return !present || json.Unmarshal(policy.LiveCheck, &v) != nil || v != written
 }

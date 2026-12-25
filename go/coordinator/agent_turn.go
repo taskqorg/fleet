@@ -152,42 +152,19 @@ func logBlockedTrigger(q *Request, s agentSession, t *db.Trigger, requestID, cau
 	})
 }
 
-// agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
-// execution: a struct of the fields another area adds to the execution record (a pipeline step's); nil: none.
-func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance, from starter) (agentExecution, error) {
-	// The one owner of the Narrow reply: a Fleet-sent continuation that the stored linkage confirms as the answered,
-	// applied Narrow decision's reply is admitted as that reply (replan writer turn, ordinary budget admission) and
-	// fulfils the decision in the same transaction. Callers classify nothing.
-	if prov != nil && prov.SentBy == "Fleet" && s.TaskID != "" && replanNarrowReply(q, s.TaskID, requestID) {
-		sub := *q
-		sub.reviewReplanTask = s.TaskID
-		reply := *prov
-		reply.Reply = true
-		e, err := agentEnqueueTurn(&sub, s, input, requestID, payload, execution, host, &reply, from)
-		if err != nil {
-			return e, err
-		}
-		p, r, err := reviewReplanLoad(q, s.TaskID)
-		if err != nil {
-			return e, err
-		}
-		return e, reviewReplanFinish(q, p, &r)
-	}
-	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov, from)
-}
-
 // yieldsToOwnerInput: whether owner input that arrives before a host claims this turn may start first
 // (supersedePreparingWake). A yielding turn is its message and nothing else, so the queue can hold it. These keep their
-// place: a person's message, the reply to a decision, a replan's writer turn (its context and its decision are spent at
-// admission) and a direct start with its own record (pipeline step, delegation, child result, native resume).
-func yieldsToOwnerInput(prov *agentProvenance, replanTurn bool) bool {
-	return automaticTurn(prov) && prov.AutomationSource == "" && !replanTurn
+// place: a person's message, the reply to a decision and a direct start with its own record (pipeline step, delegation, child result, native resume).
+func yieldsToOwnerInput(prov *agentProvenance) bool {
+	return automaticTurn(prov) && prov.AutomationSource == ""
 }
 
 // The next coordinator stores the frozen writer scope under this key in the session and dispatch.
 const taskWriterRepositoryField = "taskWriterRepo"
 
-func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance, from starter) (agentExecution, error) {
+// agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
+// execution: a struct of the fields another area adds to the execution record (a pipeline step's); nil: none.
+func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance, from starter) (agentExecution, error) {
 	var none agentExecution
 	if s.BotID != "" {
 		if prov == nil {
@@ -253,7 +230,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		*s = fresh
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
-	automaticStart := q.reviewReplanParent == nil && automaticTaskStart(s, turnTaskID, prov)
+	automaticStart := automaticTaskStart(s, turnTaskID, prov)
 	if s.DirectedBy == "" {
 		d := ""
 		for _, id := range []string{s.CreatedByExecutionID, s.ParentExecutionID} {
@@ -315,8 +292,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		payloadRaw = jsonBytes(payload)
 	}
 	id := newID()
-	freshContext := q.reviewReplanTask == s.TaskID && q.reviewReplanTask != "" &&
-		strings.HasPrefix(requestID, "review-replan:continue:")
+	freshContext := false
 	if s.BotID != "" && prov != nil && !prov.Reply && (prov.Automatic == nil || *prov.Automatic) && strings.EqualFold(prov.SentBy, "fleet") {
 		// What Fleet sends by itself to a duty bot's list conversation starts without the earlier turns: the message is the
 		// dossier. The answer to a person, and the result of a run that a person asked for, keep the history.
@@ -324,14 +300,14 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err
 		}
-		freshContext = freshContext || list == s.ID
+		freshContext = list == s.ID
 	}
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
-		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshContext: freshContext,
-		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID), AutomaticStart: automaticStart}
+		FreshContext:       freshContext,
+		YieldsToOwnerInput: yieldsToOwnerInput(prov), AutomaticStart: automaticStart}
 	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
@@ -926,9 +902,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	// A person's message can pass automation requests held by Pause.
-	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
-		(strings.HasPrefix(requestID, "review-replan:continue:") || strings.HasPrefix(requestID, "review-replan:continue-branch:"))
-	waitingAhead := !resumingReplan && len(waiting) != 0
+	waitingAhead := len(waiting) != 0
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()
@@ -1243,11 +1217,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
 				earlier = true
 			}
-		}
-		// The confirmed continuation of a Narrow decision is that decision's reply: an earlier message waiting on the replan
-		// cannot hold it back.
-		if earlier && m.SentBy == "Fleet" && replanNarrowReply(q, m.TaskID, m.RequestID) {
-			earlier = false
 		}
 		if earlier {
 			continue

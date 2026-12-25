@@ -172,9 +172,8 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	}
 	var out []*candidate
 	var parentHarness string
-	// A delegated child runs on its parent's harness. A review replan only reads the
 	// stopped writer as evidence, so it places on any harness of its model class.
-	if e.ParentExecutionID != nil && !e.ReviewReplan {
+	if e.ParentExecutionID != nil {
 		parent, err := executionGetAs[dispatchExecution](q, *e.ParentExecutionID)
 		if err != nil {
 			return nil, err
@@ -306,7 +305,7 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 // fixed profiles, pins, reviewers, pipeline and Lab runs, continuations, children and handoffs keep their placement.
 // A start already bound to a model class stays eligible, so the replacement of an unhanded loan keeps its route.
 func (a *App) lendingAllowed(q *Request, e *dispatchExecution, k *dispatchContext, pinned bool) (bool, *modelClassBinding, error) {
-	if pinned || e.Dispatch == nil || e.SessionID == "" || e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.ReviewReplan {
+	if pinned || e.Dispatch == nil || e.SessionID == "" || e.PipelineRunID != nil || deref(e.ExperimentID) != "" {
 		return false, nil, nil
 	}
 	installation, err := k.directorSettings(q, installationBalanceKey)

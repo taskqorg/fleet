@@ -254,7 +254,6 @@ UPDATE problem p SET wake_reason = 'idle',
  snoozed_until = NULL
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.wake_reason IS NULL AND p.owner_bot_id IS NOT NULL AND p.stall_stage IS NULL
  AND p.source NOT IN ('reader-watch', 'stuck-cluster') AND (p.data->>'affectedBotId') IS DISTINCT FROM p.owner_bot_id
- AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
  AND (p.phase NOT IN ('snoozed', 'watching') OR p.phase = 'snoozed' AND coalesce((SELECT a.actor LIKE 'execution:%' FROM audit_log a
    WHERE a.target = 'problem:P-' || p.seq AND a.field IN ('phase', 'snoozedUntil') ORDER BY a.seq DESC LIMIT 1), false))
  AND problem_holder(p) IS DISTINCT FROM 'run' AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)

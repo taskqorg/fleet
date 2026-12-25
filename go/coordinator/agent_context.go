@@ -1744,9 +1744,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 				reviewTaskID, _ = taskFor(q, target, pid, false)
 			}
 		}
-		if err := reviewAllowed(q, convTaskID); err != nil {
-			return none, err
-		}
 	}
 	// A subject: one open conversation per agent (profile and role) and subject (fleet-conversations.md#entities).
 	subject := deref(r.Subject)
