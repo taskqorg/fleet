@@ -1461,6 +1461,32 @@ func (q *Queries) BotTurnPlaced(ctx context.Context, arg BotTurnPlacedParams) (b
 	return exists, err
 }
 
+const modelLineAnswered = `-- name: ModelLineAnswered :many
+SELECT DISTINCT t.model::text FROM experiment x JOIN execution e ON e.experiment_id=x.id JOIN execution_totals t ON t.execution_id=e.id
+WHERE x.lab_group= $1::text AND t.model<>''
+`
+
+// The models that answered the runs of a model line's trial.
+func (q *Queries) ModelLineAnswered(ctx context.Context, labGroup string) ([]string, error) {
+	rows, err := q.db.Query(ctx, modelLineAnswered, labGroup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var t_model string
+		if err := rows.Scan(&t_model); err != nil {
+			return nil, err
+		}
+		items = append(items, t_model)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pausedBotRequests = `-- name: PausedBotRequests :many
 WITH paused AS (
   SELECT b.id, b.code, r.name FROM bot b JOIN bot_revision r ON (r.bot_id, r.revision) = (b.id, b.revision)

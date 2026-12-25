@@ -506,3 +506,8 @@ ORDER BY t.seq;
 SELECT coalesce(e.model, '')::text AS requested, t.model::text AS answered FROM execution e JOIN execution_totals t ON t.execution_id=e.id
 WHERE e.bot_id= @bot_id::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND t.model<>''
 ORDER BY e.started_at DESC NULLS LAST LIMIT 1;
+
+-- name: ModelLineAnswered :many
+-- The models that answered the runs of a model line's trial.
+SELECT DISTINCT t.model::text FROM experiment x JOIN execution e ON e.experiment_id=x.id JOIN execution_totals t ON t.execution_id=e.id
+WHERE x.lab_group= @lab_group::text AND t.model<>'';

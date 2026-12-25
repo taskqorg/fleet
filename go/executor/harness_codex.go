@@ -558,6 +558,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 			}
 		}
 		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v}, false, nil
+	case method == "model/rerouted" && p.ToModel != "": // the server gave the turn to another model
+		return nil, M{"type": "model.rerouted", "model": p.ToModel, "native": v}, false, nil
 	case method == "thread/tokenUsage/updated":
 		return nil, M{"type": "usage.observation", "usage": p.TokenUsage, "native": v}, false, nil
 	case method == "turn/completed" && s.stage != 5 && s.turn != "" && p.Turn.ID == s.turn:

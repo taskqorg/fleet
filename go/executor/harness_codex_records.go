@@ -24,6 +24,7 @@ type codexParams struct {
 	Item       jsonValue `json:"item"`
 	TokenUsage any       `json:"tokenUsage"`
 	RateLimits any       `json:"rateLimits"`
+	ToModel    string    `json:"toModel"` // model/rerouted
 }
 
 type codexTurn struct {

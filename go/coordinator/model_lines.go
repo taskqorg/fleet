@@ -35,25 +35,20 @@ func modelOffersChanged(q *Request, harness contract.ProfileHarness, before, now
 	if app == nil {
 		return
 	}
-	var added, removed []string
-	for _, m := range now {
-		if !slices.Contains(before, m) {
-			added = append(added, m)
-		}
-	}
+	var removed []string
 	for _, m := range before {
 		if !slices.Contains(now, m) {
 			removed = append(removed, m)
 		}
 	}
 	afterCommit(q, func() {
-		if err := app.modelLines(context.Background(), harness, added, removed); err != nil {
+		if err := app.modelLines(context.Background(), harness, removed); err != nil {
 			log.Printf("model lines %s: %v", harness, err)
 		}
 	})
 }
 
-func (a *App) modelLines(ctx context.Context, harness contract.ProfileHarness, added, removed []string) error {
+func (a *App) modelLines(ctx context.Context, harness contract.ProfileHarness, removed []string) error {
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		profiles, err := listProfiles(q)
 		if err != nil {
@@ -73,7 +68,7 @@ func (a *App) modelLines(ctx context.Context, harness contract.ProfileHarness, a
 			return err
 		}
 		for _, p := range profiles {
-			if err := modelLineStep(q, p, harness, accounts, added, removed); err != nil {
+			if err := modelLineStep(q, p, harness, accounts, removed); err != nil {
 				return fmt.Errorf("%s: %w", p.text("id"), err)
 			}
 		}
@@ -93,31 +88,26 @@ func modelVersion(line contract.ModelLineInfo, model string) []int {
 	return out
 }
 
-// lineCandidate: the newer model of the line to move to from current, "" for none. A numbered line takes the highest
-// offered version above the current one; a line without numbers takes a model a login offers that it did not before.
-func lineCandidate(line contract.ModelLineInfo, current string, offered, added []string) string {
-	best := ""
-	if line.Match.NumSubexp() == 0 {
-		for _, m := range added {
-			if m != current && line.Match.MatchString(m) {
-				best = m
-			}
-		}
-		return best
-	}
+// lineCandidates: the offered models of the line the profile never had. A numbered line has at most one, the highest
+// above current. A line without numbers cannot order its models, so each is a candidate.
+func lineCandidates(line contract.ModelLineInfo, current string, offered []string, had map[string]bool) []string {
+	var out []string
 	top := modelVersion(line, current)
-	if top == nil {
-		return ""
-	}
 	for _, m := range offered {
-		if v := modelVersion(line, m); v != nil && slices.Compare(v, top) > 0 {
-			best, top = m, v
+		if m == current || had[m] || !line.Match.MatchString(m) || slices.Contains(out, m) {
+			continue
+		}
+		if line.Match.NumSubexp() == 0 {
+			out = append(out, m)
+		} else if v := modelVersion(line, m); top != nil && slices.Compare(v, top) > 0 {
+			out, top = []string{m}, v
 		}
 	}
-	return best
+	slices.Sort(out)
+	return out
 }
 
-func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, accounts []accountRec, added, removed []string) error {
+func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, accounts []accountRec, removed []string) error {
 	id, current := p.text("id"), p.text("model")
 	line := contract.ModelLines[contract.ModelLine(p.text("modelLine"))]
 	offered := []string{}
@@ -138,63 +128,68 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 			return err
 		}
 	}
-	candidate := lineCandidate(line, current, offered, added)
-	if candidate == "" && line.Match.NumSubexp() == 0 { // a trial started by an earlier report
-		var err error
-		if candidate, err = modelLineTried(q, id); err != nil || candidate == current {
-			return err
-		}
-	}
-	if candidate == "" || !slices.Contains(offered, candidate) { // a tried model can be gone again
-		return nil
-	}
 	// A model the profile once had is not taken again: a person stepped back from it.
 	past, err := q.db().DefHistory(q.ctx(), db.DefHistoryParams{Kind: "agent", ID: id, Before: 1 << 30, Lim: 500})
 	if err != nil {
 		return err
 	}
+	had := map[string]bool{}
 	for _, r := range past {
-		if old, err := openObject([]byte(r.Content)); err == nil && old.text("model") == candidate {
+		if old, err := openObject([]byte(r.Content)); err == nil {
+			had[old.text("model")] = true
+		}
+	}
+	// The next candidate waits until the one before failed or the owner declined it.
+	for _, candidate := range lineCandidates(line, current, offered, had) {
+		group := modelLineGroup + id + ":" + candidate
+		state, started, err := pinsExperimentProgress(q, group)
+		switch {
+		case err != nil:
+			return err
+		case !started:
+			return modelLineTrial(q, group, line, harness, candidate, accounts)
+		case !state.Done:
 			return nil
 		}
-	}
-	group := modelLineGroup + id + ":" + candidate
-	state, started, err := pinsExperimentProgress(q, group)
-	switch {
-	case err != nil:
-		return err
-	case !started:
-		return modelLineTrial(q, group, line, harness, candidate, accounts)
-	case !state.Done:
-		return nil
-	case !state.Passed:
-		return modelLineProblem(q, "problem:"+group, fmt.Sprintf("%s: %s did not pass its trial (%s). Profile %s stays on %s.", line.Name, candidate, state.text(), id, current))
-	}
-	why, err := modelCostsMore(q, current, candidate)
-	if err != nil {
-		return err
-	}
-	if why != "" {
-		if take, err := modelLineAsk(q, group, id, line, current, candidate, why); err != nil || !take {
+		failed := ""
+		if !state.Passed {
+			failed = state.text()
+		} else if failed, err = modelLineOtherAnswered(q, group, candidate); err != nil {
 			return err
 		}
+		if failed != "" {
+			if err := modelLineProblem(q, "problem:"+group, fmt.Sprintf("%s: %s did not pass its trial (%s). Profile %s stays on %s.", line.Name, candidate, failed, id, current)); err != nil {
+				return err
+			}
+			continue
+		}
+		why, err := modelCostsMore(q, current, candidate)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			answer, err := modelLineAsk(q, group, id, line, current, candidate, why)
+			if err != nil || answer == "" {
+				return err
+			}
+			if answer != modelLineTake {
+				continue
+			}
+		}
+		return modelLineMove(q, id, line, candidate)
 	}
-	return modelLineMove(q, id, line, candidate)
+	return nil
 }
 
-// modelLineTried: the model of the profile's newest trial.
-func modelLineTried(q *Request, profile string) (string, error) {
-	list, err := labExperimentsList(q, nil)
-	if err != nil {
-		return "", err
-	}
-	best, at := "", ""
-	for _, e := range list.Experiments {
-		if model, ok := strings.CutPrefix(deref(e.LabGroup), modelLineGroup+profile+":"); ok && fmt.Sprint(e.CreatedAt) > at {
-			best, at = model, fmt.Sprint(e.CreatedAt)
+// modelLineOtherAnswered: why a passed trial does not count: a run of it was answered by another model.
+func modelLineOtherAnswered(q *Request, group, model string) (string, error) {
+	answered, err := q.db().ModelLineAnswered(q.ctx(), group)
+	for _, a := range answered {
+		if !sameModel(model, a) {
+			return a + " answered instead", err
 		}
 	}
-	return best, nil
+	return "", err
 }
 
 // modelLineTrial starts the qualification of model: one trial on every live host whose ready login offers it. Without
@@ -303,19 +298,22 @@ func modelCostsMore(q *Request, current, next string) (string, error) {
 	return "", nil
 }
 
-// modelLineAsk asks the owner once and reports whether the answer takes the new model.
-func modelLineAsk(q *Request, request, profile string, line contract.ModelLineInfo, current, next, why string) (bool, error) {
+// modelLineAsk asks the owner once and returns the answer, "" while there is none.
+func modelLineAsk(q *Request, request, profile string, line contract.ModelLineInfo, current, next, why string) (string, error) {
 	asked, err := q.db().QuestionByRequest(q.ctx(), request)
 	if err == nil {
-		return string(asked.State) == "answered" && deref(asked.Answer) == modelLineTake, nil
+		if string(asked.State) != "answered" {
+			return "", nil
+		}
+		return deref(asked.Answer), nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return "", err
 	}
 	project := ciProject
 	bots, err := q.db().BotList(q.ctx(), db.BotListParams{})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, b := range bots {
 		if bot, err := readBot(q, b.ID); err == nil && bot.Settings.ProfileId == profile {
@@ -326,7 +324,25 @@ func modelLineAsk(q *Request, request, profile string, line contract.ModelLineIn
 	_, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, RequestID: &request, AskedBy: ptr("Fleet"), AddressedTo: ptr(ownerEmail(q)),
 		Text:    fmt.Sprintf("%s: %s passed its trial, but %s. Should the profile %s move from %s to %s? Without an answer it stays on %s.", line.Name, next, why, profile, current, next, current),
 		Options: jsonBytes([]string{modelLineTake, modelLineKeep}), Data: jsonBytes(map[string]string{"modelLine": profile})})
-	return false, err
+	return "", err
+}
+
+// lineSeeded: a saved profile that names a line and no model starts from the line's seed.
+func lineSeeded(text string) string {
+	p, err := openObject([]byte(text))
+	if err != nil {
+		return text
+	}
+	line, ok := contract.ModelLines[contract.ModelLine(p.text("modelLine"))]
+	if !ok || p.text("model") != "" {
+		return text
+	}
+	p["model"] = jsonBytes(line.Seed)
+	raw, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return text
+	}
+	return string(raw) + "\n"
 }
 
 // modelLineMove writes the profile's next revision with the new model; the one before stays as previousModel.

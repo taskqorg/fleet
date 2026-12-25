@@ -68,23 +68,23 @@ Other bots keep their focus and their director's rights.
 
 ## Model lines
 
-A profile can name a line in `modelLine` beside `model`; `model` then holds the line's current model, and Fleet changes it. The general bots follow one each. Code: `go/coordinator/model_lines.go`.
+A profile can name a line in `modelLine`; `model` then holds the line's current model, and Fleet changes it. A profile saved without `model` starts from the line's seed (`contract.ModelLines`); a shipped file names its model. The general bots follow one each. Code: `go/coordinator/model_lines.go`.
 
 | Line | `modelLine` | Models of the line | Newer means |
 |---|---|---|---|
 | Claude Opus | `claude-opus` | `claude-opus-<major>-<minor>` | a higher version |
 | Codex Sol | `codex-sol` | `gpt-<version>-sol` | a higher version |
-| Gemini Orchestrator | `gemini-orchestrator` | `gemini-pro-orchestrator[-<codename>]` | offered by a login that did not offer it before |
+| Gemini Orchestrator | `gemini-orchestrator` | `gemini-pro-orchestrator-<codename>` | no order: any codename the profile never had, one after another |
 
 Every step runs when a login reports the models it offers (`account-inspect`); there is no timer.
 
 1. A newer model of the line starts the host qualification of [host updates](../designs/fleet-host-updates.md) as a Lab experiment: one trial (`pins-qualify`) on each live host whose ready login offers it.
-2. A failed trial raises a Problem and the profile keeps its model.
+2. A failed trial, or one that another model answered, raises a Problem and the profile keeps its model.
 3. A passed trial moves the model when both models have input and output prices, the same token units (cache rates included) in the same currencies, and none is higher. Otherwise Fleet asks the owner once; only the owner, in person, can answer, and without "Take the new model" nothing changes.
 4. The move is a new revision of the profile, with `previousModel` and `modelUnchecked`; a person's unsaved draft stays. One step back is an edit of `model`; a model the profile once had is not taken again.
-5. A model that a login stops offering, and no other ready login offers, raises a Problem. A model that no login ever listed by name is not noticed this way.
+5. A model that a login stops offering, and no other ready login offers, raises a Problem. A model that no login ever listed by name is not noticed this way, and a login that answers an empty list reads as not probed.
 
-`bot_get` and the bot's page show the line and model, the previous model, "new model, not checked" while `modelUnchecked` is set, and the model that answered the last run that reported one. A different answering model is shown as a mismatch. A Codex run reports the model its thread was started, resumed or forked with. The bot check does not clear `modelUnchecked` yet.
+`bot_get` and the bot's page show the line and model, the previous model, "new model, not checked" while `modelUnchecked` is set, and the model that answered the last run that reported one. A different answering model is shown as a mismatch. A Codex run reports the model its thread was started, resumed or forked with, and a later reroute. The bot check does not clear `modelUnchecked` yet.
 
 The line keys stay in the coordinator: a start payload leaves them out.
 
