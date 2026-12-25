@@ -523,7 +523,10 @@ waiting_history AS MATERIALIZED (
   JOIN (VALUES (''), (':ru'), (':context'), (':context:ru'), (':recommendation:ru')) v(suffix)
     ON right(h.id, length(v.suffix)) = v.suffix
   WHERE h.state = 'sent' AND position(' · waiting: ' in h.text) > 0
-)
+),
+-- Every ended card with the id of the edit it needs. Materialized, so that id is worked out once for a card: inlined
+-- into the conditions below, its text searches and message lookups ran up to four times for each card.
+ended AS MATERIALIZED (
 SELECT q.id, q.kind::text AS kind, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.options, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
   edit.id::text AS edit_id
@@ -570,11 +573,14 @@ CROSS JOIN LATERAL (VALUES (CASE
     AND position('**Рекомендация:' in prior_history.text)=0 AND position('★' in prior_history.text)=0
   THEN 'qlog:' || substr(o.id, 4) || ':recommendation:ru'
   ELSE history.id END)) edit(id)
-LEFT JOIN history_outbox e ON e.id = edit.id
+)
+SELECT o.id, o.kind, o.state, o.answer, o.answered_by, o.text, o.options, o.answered_at, o.card_id, o.chat_id, o.telegram_message_id, o.edit_id
+FROM ended o
+LEFT JOIN history_outbox e ON e.id = o.edit_id
 WHERE e.id IS NULL
-  AND (NOT starts_with(o.id, 'qp:') OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context' OR edit.id LIKE '%:delivered'
-    OR (NOT (('qlog:' || substr(o.id, 4)) = ANY (SELECT id FROM history_outbox))
-        AND NOT (('qlog:' || substr(o.id, 4) || ':ru') = ANY (SELECT id FROM history_outbox))))
+  AND (NOT starts_with(o.card_id, 'qp:') OR o.edit_id LIKE '%:ru' OR o.edit_id LIKE '%:context' OR o.edit_id LIKE '%:delivered'
+    OR (NOT (('qlog:' || substr(o.card_id, 4)) = ANY (SELECT id FROM history_outbox))
+        AND NOT (('qlog:' || substr(o.card_id, 4) || ':ru') = ANY (SELECT id FROM history_outbox))))
 LIMIT 50;
 
 -- name: TelegramLegacyDecisionNotices :many

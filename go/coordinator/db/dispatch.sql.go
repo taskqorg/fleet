@@ -353,11 +353,11 @@ func (q *Queries) DispDesignPreviewReserved(ctx context.Context, arg DispDesignP
 }
 
 const dispDetectProblems = `-- name: DispDetectProblems :exec
-WITH found AS (SELECT e.id,CASE
+WITH found AS MATERIALIZED (SELECT e.id,CASE
     WHEN e.host_id IS NOT NULL AND NOT (e.host_id = ANY($1::text[]) OR EXISTS (SELECT 1 FROM host_observation h WHERE h.id=e.host_id)) THEN 'unregistered host '||e.host_id
     WHEN e.account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM managed_account a WHERE a.id=e.account_id) THEN 'unregistered account '||e.account_id
     WHEN e.project_id IS NOT NULL AND e.host_id IS NOT NULL AND jsonb_array_length(coalesce($2::jsonb->e.project_id,'[]'))>0 AND NOT ($2::jsonb->e.project_id) ? e.host_id THEN 'no registered environment of project '||e.project_id||' on host '||e.host_id
-   END AS problem FROM execution e WHERE e.state IN ('preparing','running','waiting') AND e.kind<>'child_agent')
+   END AS problem FROM execution e WHERE e.state IN ('preparing','running','waiting') AND e.kind<>'child_agent' ORDER BY e.seq)
 UPDATE execution x SET problem=found.problem FROM found WHERE x.id=found.id
  AND (x.problem IS NULL OR x.problem LIKE 'unregistered host %' OR x.problem LIKE 'unregistered account %' OR x.problem LIKE 'no registered environment of project %')
  AND x.problem IS DISTINCT FROM found.problem
@@ -369,7 +369,8 @@ type DispDetectProblemsParams struct {
 }
 
 // Registration problems of open executions (an unknown host or account, no environment of the project on the host);
-// a retained runtime cause stays.
+// a retained runtime cause stays. The open executions are read in seq order (walkingIndex), so execution_active_seq
+// serves them: under row security the planner read every execution instead.
 func (q *Queries) DispDetectProblems(ctx context.Context, arg DispDetectProblemsParams) error {
 	_, err := q.db.Exec(ctx, dispDetectProblems, arg.Hosts, arg.Environments)
 	return err
@@ -1003,9 +1004,10 @@ func (q *Queries) DispMemoryEstimates(ctx context.Context, arg DispMemoryEstimat
 }
 
 const dispNeedsSweep = `-- name: DispNeedsSweep :one
+WITH unfinished AS MATERIALIZED (SELECT seq FROM execution WHERE state IN ('preparing','running','waiting') ORDER BY seq LIMIT 1)
 SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce(delegation->>'continuationExecutionId','')='' AND coalesce(delegation->>'state','')<>'suppressed')
  OR EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ $1::text)
- OR EXISTS(SELECT 1 FROM execution WHERE state IN ('preparing','running','waiting'))
+ OR EXISTS(SELECT 1 FROM unfinished)
  OR EXISTS(SELECT 1 FROM task t WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
   AND coalesce(t.wait_reason,'') NOT IN ('no worker role','no designer role','worker start refused')
   AND NOT task_scheduled(t.state, t.not_before, now())
@@ -1018,6 +1020,7 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
 // Open delegations, open stall problems (causes matching the pattern), unfinished executions or a queued task nothing
 // has started (one waiting for a worker role is rechecked on the next explicit pass). A task scheduled ahead
 // (task_scheduled) needs no sweep until its time: the fallback pass sees it once it is due.
+// unfinished: read in seq order (walkingIndex) from execution_active_seq; with none, every execution was read.
 func (q *Queries) DispNeedsSweep(ctx context.Context, pattern string) (bool, error) {
 	row := q.db.QueryRow(ctx, dispNeedsSweep, pattern)
 	var column_1 bool
@@ -1099,6 +1102,9 @@ func (q *Queries) DispOrphanStep(ctx context.Context, id string) (bool, error) {
 
 const dispPendingSessions = `-- name: DispPendingSessions :many
 
+WITH unplaced AS MATERIALIZED (
+ SELECT session_id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL ORDER BY seq
+)
 SELECT DISTINCT sid::text FROM (
  SELECT m.session_id AS sid FROM queued_message m
  LEFT JOIN session s ON s.id=m.session_id
@@ -1106,12 +1112,13 @@ SELECT DISTINCT sid::text FROM (
  WHERE m.state='queued' AND (t.state IS DISTINCT FROM 'paused' AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
   OR m.sent_by IS NOT DISTINCT FROM 'Fleet' OR coalesce(m.source,'') NOT IN ('','agent','web','telegram'))
  UNION ALL
- SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL
+ SELECT session_id AS sid FROM unplaced
 ) x WHERE coalesce(sid,'')<>''
 `
 
 // Dispatch (dispatch.go).
-// The sessions with queued messages or unplaced agent runs.
+// The sessions with queued messages or unplaced agent runs. The runs are read in seq order (walkingIndex), so
+// execution_undispatched serves them: under row security the planner read every execution without a host instead.
 func (q *Queries) DispPendingSessions(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, dispPendingSessions)
 	if err != nil {

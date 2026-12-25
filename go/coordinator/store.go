@@ -798,6 +798,8 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		// A read transaction holds the snapshot of its first statement. That statement also takes the transaction's copy
 		// of pg_stat_activity, so the copy is as old as the snapshot and the stream horizon (stream.go, since) lists
 		// every xid of another database that was running then. A later copy missed one that ended in between.
+		// Background reads leave the copy out: of them only the shared feed (runFeed) reads the horizon, and there the
+		// copy is the first statement. Every other loop took it for nothing, thousands of times a minute.
 		scoped := false
 		if !write {
 			var err error
@@ -809,7 +811,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 				err = q.TxSetScopeFirstRead(ctx, db.TxSetScopeFirstReadParams{ProjectIds: sc.ProjectIDs, Person: sc.Person})
 				scope.End(err)
 				scoped = true
-			} else {
+			} else if ctx.Value(backgroundTxKey{}) == nil {
 				err = q.StreamActivityCopy(ctx)
 			}
 			if err != nil {

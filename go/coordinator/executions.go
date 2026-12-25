@@ -224,7 +224,10 @@ func executionEnded(q *Request, id any) (bool, error) {
 
 // detectProblems refreshes registration problems on open executions without replacing retained runtime causes.
 func detectProblems(q *Request, hosts []string, environments map[string][]string) error {
-	return q.db().DispDetectProblems(q.ctx(), db.DispDetectProblemsParams{Hosts: hosts, Environments: jsonBytes(environments)})
+	_, err := walkingIndex(q, func() (struct{}, error) {
+		return struct{}{}, q.db().DispDetectProblems(q.ctx(), db.DispDetectProblemsParams{Hosts: hosts, Environments: jsonBytes(environments)})
+	})
+	return err
 }
 
 func openDelegations(q *Request) ([]delegationRec, error) {

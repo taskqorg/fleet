@@ -242,12 +242,16 @@ func (q *Queries) RulesFlow(ctx context.Context, arg RulesFlowParams) (RulesFlow
 }
 
 const rulesFlowReceiptRates = `-- name: RulesFlowReceiptRates :many
-WITH settled AS (
- SELECT e.id, e.host_id, e.observation, e.problem, e.data,
-  coalesce((e.data->>'abandonedAt')::timestamptz, e.ended_at) AS settled_at
+WITH candidate AS MATERIALIZED (
+ SELECT e.id, e.host_id, e.observation, e.problem, e.data, e.ended_at
  FROM execution e
  WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
   AND ($3::text IS NULL OR e.project_id = $3::text)
+  AND (e.ended_at >= $1::timestamptz OR e.updated_at >= $1::timestamptz)
+), settled AS (
+ SELECT c.id, c.host_id, c.observation, c.problem, c.data,
+  coalesce((c.data->>'abandonedAt')::timestamptz, c.ended_at) AS settled_at
+ FROM candidate c
 )
 SELECT to_char(e.settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')::text AS day, e.host_id,
  count(*) AS ended,
@@ -282,6 +286,9 @@ type RulesFlowReceiptRatesRow struct {
 }
 
 // Measure the first settlement, retaining losses confirmed by a later receipt.
+// candidate bounds the runs by plain columns first, so data (about 25 kB a run) is read only for the window's runs, not
+// for every run ever. It leaves out no run that settled in the window: the settlement is ended_at, or the abandonedAt
+// that a later update of the row wrote, and updated_at is not before that update.
 func (q *Queries) RulesFlowReceiptRates(ctx context.Context, arg RulesFlowReceiptRatesParams) ([]RulesFlowReceiptRatesRow, error) {
 	rows, err := q.db.Query(ctx, rulesFlowReceiptRates, arg.WinFrom, arg.WinTo, arg.ProjectID)
 	if err != nil {
