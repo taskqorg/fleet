@@ -73,8 +73,9 @@ func dropsNeeded(previous, next rawObject) bool {
 				Remote string `json:"remote"`
 			} `json:"repos"`
 			Environments []struct {
-				HostID string `json:"hostId"`
-				Repo   string `json:"repo"`
+				HostID       string `json:"hostId"`
+				Repo         string `json:"repo"`
+				CheckoutPath string `json:"checkoutPath"`
 			} `json:"environments"`
 			Execution struct {
 				Forge bool     `json:"forge"`
@@ -92,7 +93,7 @@ func dropsNeeded(previous, next rawObject) bool {
 			needed = append(needed, "repo "+r.Remote)
 		}
 		for _, e := range s.Environments {
-			needed = append(needed, "checkout "+e.HostID+" "+e.Repo)
+			needed = append(needed, "checkout "+e.HostID+" "+e.Repo+" "+e.CheckoutPath) // readiness checks each path
 		}
 		if s.Execution.Forge {
 			needed = append(needed, "publishing")
@@ -125,6 +126,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	}
 	if !mayEditProject(q) {
 		return nil, fail(403, "Authenticated operator required")
+	}
+	// A project's settings name repositories that host keys read, past the hub's per-project grants. Decided here, on the
+	// person as this write's transaction reads them.
+	if q.hubFleet != nil && !fullAccess(q.person) {
+		return nil, fail(403, "Through the outside hub, creating or editing a project requires Fleet administration access")
 	}
 	if !idPattern.MatchString(id) || strings.TrimSpace(w.requestID) == "" {
 		return nil, fail(400, "Expected project identity and requestId")

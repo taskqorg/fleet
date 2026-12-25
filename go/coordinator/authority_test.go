@@ -98,6 +98,11 @@ func TestAuthority(t *testing.T) {
 
 	check("an inherited role is blocked", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"}],"roles":{"worker":"none"}}`))), true)
 
+	two, one := `{"environments":[{"hostId":"h","checkoutPath":"/a"},{"hostId":"h","checkoutPath":"/b"}]}`, `{"environments":[{"hostId":"h","checkoutPath":"/b"}]}`
+	check("a removed checkout path is kept", dropsNeeded(recOf(json.RawMessage(two)), recOf(json.RawMessage(one))), true)
+	_, refusedWrite := projectWrite(&Request{person: operator, hubFleet: &hubFleetCall{}}, true, projectWriteArgs{id: "x", requestID: "r"})
+	check("an operator's outside agent writes a project", refusedWrite == nil || !strings.Contains(refusedWrite.Error(), "outside hub"), false)
+
 	// Tools: what an agent does not see, it does not call.
 	machine := *operator
 	machine.MachineProjects = []string{project}

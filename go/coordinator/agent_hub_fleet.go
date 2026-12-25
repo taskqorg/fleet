@@ -16,8 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// hubProjectWrite: a project's settings name the repositories that the hosts' keys read, past the hub's per-project
-// grants, so only full access writes them through the hub.
+// hubProjectWrite: the project writes the hub lists only for full access (projectWrite refuses the others).
 func hubProjectWrite(name string) bool { return name == "project_create" || name == "project_update" }
 
 // A project search and a new project name no granted project.
@@ -107,9 +106,6 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, err
 	}
 	project := body.text("projectId")
-	if hubProjectWrite(name) && !fullAccess(call.auth.person) {
-		return hubToolOutcome{}, fail(403, "Through the outside hub, creating or editing a project requires Fleet administration access")
-	}
 	if slices.Contains(hubUnboundOps, name) {
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
 		out, err := a.runOp(q, name, args, nil)
