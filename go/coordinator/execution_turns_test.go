@@ -23,6 +23,7 @@ import (
 	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Requirement: the rules that reclaim a lost run, stop a silent one and release a dependent task are SQL functions and
@@ -3456,6 +3457,27 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(c.name, "the Problem is not on the list")
 				return nil
 			}
+			// One problem_get checks four actions against the same task, project, run and delivery: each is read once.
+			// It sent about 150 statements when every action read them again (T-FLT-1392).
+			if c.name == "no evidence" {
+				counted := &countedTx{}
+				var got contract.ProblemGetReply
+				if err := e.app.store.Read(e.ctx, scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), func(q *Request) (err error) {
+					st, _ := txLockStates.Load(q.tx)
+					counted.Tx = q.tx
+					txLockStates.Store(counted, st)
+					defer txLockStates.Delete(counted)
+					q.tx = counted
+					defer func() { q.tx = counted.Tx }()
+					got, err = problemGetOp(q, &contract.ProblemGetRequest{Id: &problem})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got.Recovery == nil || len(got.Recovery.Actions) != 4 || counted.statements > 70 {
+					t.Errorf("problem_get sent %d statements, want at most 70 for 4 actions: %s", counted.statements, jsonBytes(got.Recovery))
+				}
+			}
 			if got := options(); !slices.Equal(got, c.options) {
 				t.Errorf("%s: actions %q, want %q", c.name, got, c.options)
 				continue
@@ -5966,13 +5988,24 @@ func TestSQLRules(t *testing.T) {
 	})
 }
 
-// countedTx counts the reads of every subscription.
+// countedTx counts the statements, and among them the reads of every subscription.
 type countedTx struct {
 	pgx.Tx
-	accounts int
+	statements, accounts int
+}
+
+func (c *countedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	c.statements++
+	return c.Tx.Exec(ctx, sql, args...)
+}
+
+func (c *countedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.statements++
+	return c.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (c *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.statements++
 	if strings.HasPrefix(sql, "-- name: AccountRows ") {
 		c.accounts++
 	}

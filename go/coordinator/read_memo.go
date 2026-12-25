@@ -71,6 +71,9 @@ var memoStatements = []string{
 	"-- name: BotDuties ", "-- name: ExecutionBotID ", "-- name: ExternalHandoffGet ",
 	"-- name: TaskHasOpenBlockingQuestion ", "-- name: TaskHasOpenDependency ", "-- name: TaskPublishingStatusReceipts ",
 	"-- name: RetainedPublishingDisplayHistory ", "-- name: TaskStallObservationSchedules ", "-- name: TaskOriginalArtifacts ",
+	// The delivery, live check and acceptance facts that several actions of one Problem read (problem_get).
+	"-- name: TaskDeliveryVerifiedAt ", "-- name: TaskLiveCheckAttestations ", "-- name: TaskLatestPublishedPR ",
+	"-- name: TaskOpenAcceptances ", "-- name: TaskDeliveryRejections ", "-- name: ArtTaskArtifactRules ",
 }
 
 type memoResult struct {

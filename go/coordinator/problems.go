@@ -1024,7 +1024,10 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		return contract.ProblemGetReply{}, err
 	}
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
-	out.Recovery, err = problemRecovery(q, p, r)
+	// Every action of a recovery check reads the same task, project, run and delivery again (memoStatements).
+	out.Recovery, err = memoReads(q, func(q *Request) (*contract.ProblemRecoveryEligibility, error) {
+		return problemRecovery(q, p, r)
+	})
 	return out, err
 }
 
