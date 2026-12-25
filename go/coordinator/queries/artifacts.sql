@@ -367,29 +367,29 @@ WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
                            AND pending.tombstoned_at IS NULL)));
 
 -- name: ClosedPublishingPacks :many
--- Every stored pack of up to 5 completed tasks whose newest pack is a merged head. A deleted pack still counts as
--- the newest, so a later pass finishes a partly deleted task. Random order: a stuck task must not block the rest.
-WITH busy AS MATERIALIZED (
- SELECT used.task_id AS pack_task, source.task_id AS source_task, sn.task_id AS session_task FROM command c
- LEFT JOIN artifact used ON used.id = c.payload#>>'{payload,packArtifactId}'
- LEFT JOIN execution source ON source.id = c.payload#>>'{payload,sourceExecutionId}'
- LEFT JOIN session sn ON sn.id = source.session_id
- WHERE c.kind = 'publishing' AND c.status IN ('pending','accepted','started','unknown')
-), pack AS (
- SELECT a.id, a.state, a.seq, substr(a.name, 12, 40) AS head, coalesce(a.task_id, e.task_id) AS task_id
+-- The next packs to delete of up to 5 completed tasks in which the newest pack of every writer's history (session and
+-- workspace) is a merged head. Only a pack no other one builds on is due, so a failed delete never strands a child.
+-- Deleted packs still count, so later passes finish a task. Any unfinished publishing command stops all of it: a
+-- close by PR number names no task. Random order: a stuck task must not block the rest.
+WITH pack AS (
+ SELECT a.id, a.state, a.seq, a.derived_from_artifact_id AS parent, substr(a.name, 12, 40) AS head,
+   coalesce(a.task_id, e.task_id) AS task_id, e.session_id, e.data->'dispatch'->>'workspaceKey' AS workspace
  FROM artifact a LEFT JOIN execution e ON e.id = a.execution_id
  WHERE a.project_id = 'fleet' AND a.role = 'diagnostic' AND a.media_type = @pack_media_type::text
    AND a.name ~ '^publishing-[0-9a-f]{40}\.pack$' AND a.state <> 'failed' AND a.tombstoned_at IS NULL
+), history AS (
+ SELECT task_id, bool_or(state = 'stored') AS stored,
+   (array_agg(head ORDER BY seq DESC))[1] IN (SELECT d.payload->>'headSha' FROM delivery_pr d
+     WHERE d.project_id = 'fleet' AND d.payload->>'merged' <> '' AND d.tombstoned_at IS NULL) AS merged
+ FROM pack GROUP BY task_id, session_id, workspace
 ), due AS (
- SELECT p.task_id FROM pack p JOIN task t ON t.id = p.task_id AND t.state = 'completed' AND t.tombstoned_at IS NULL
- GROUP BY p.task_id
- HAVING bool_or(p.state = 'stored')
-   AND (array_agg(p.head ORDER BY p.seq DESC))[1] IN (SELECT d.payload->>'headSha' FROM delivery_pr d
-     WHERE d.project_id = 'fleet' AND d.payload->>'merged' <> '' AND d.tombstoned_at IS NULL)
-   AND NOT EXISTS (SELECT 1 FROM busy b WHERE p.task_id IN (b.pack_task, b.source_task, b.session_task))
+ SELECT h.task_id FROM history h JOIN task t ON t.id = h.task_id AND t.state = 'completed' AND t.tombstoned_at IS NULL
+ WHERE NOT EXISTS (SELECT 1 FROM command c WHERE c.kind = 'publishing' AND c.status IN ('pending','accepted','started','unknown'))
+ GROUP BY h.task_id HAVING bool_and(h.merged) AND bool_or(h.stored)
  ORDER BY random() LIMIT 5
 )
-SELECT pack.id FROM pack JOIN due USING (task_id) WHERE pack.state = 'stored';
+SELECT p.id FROM pack p JOIN due USING (task_id) WHERE p.state = 'stored'
+  AND NOT EXISTS (SELECT 1 FROM pack child WHERE child.parent = p.id AND child.state IN ('pending','stored'));
 
 -- name: ArtDesignCaptureBase :one
 -- The retained design capture base of a release: a stored Fleet original with the pinned digest and name.
