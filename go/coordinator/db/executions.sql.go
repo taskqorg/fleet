@@ -13,7 +13,7 @@ import (
 )
 
 const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
  AND CASE WHEN state IN ('preparing','running','waiting') THEN NOT (data ? 'receiptHistoryOnly') ELSE false END
  AND (state <> 'preparing' OR wait_reason IS DISTINCT FROM 'bot-paused')
@@ -69,6 +69,7 @@ func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *strin
 		&i.ReviewTaskID,
 		&i.SpendBotID,
 		&i.WorksForBotID,
+		&i.WaitSince,
 	)
 	return i, err
 }
@@ -171,7 +172,7 @@ func (q *Queries) ExecutionBotID(ctx context.Context, id string) (string, error)
 
 const executionByID = `-- name: ExecutionByID :one
 
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job')
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job')
 `
 
 // Execution record reads, updates and leaf totals (executions.go).
@@ -220,6 +221,7 @@ func (q *Queries) ExecutionByID(ctx context.Context, id string) (Execution, erro
 		&i.ReviewTaskID,
 		&i.SpendBotID,
 		&i.WorksForBotID,
+		&i.WaitSince,
 	)
 	return i, err
 }
@@ -866,7 +868,7 @@ func (q *Queries) ExecutionWorkspacesOfSession(ctx context.Context, arg Executio
 }
 
 const executions = `-- name: Executions :many
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution
 WHERE kind IN ('agent_run','host_job')
  AND ($1::text IS NULL OR session_id=$1::text)
 ORDER BY seq
@@ -923,6 +925,7 @@ func (q *Queries) Executions(ctx context.Context, sessionID *string) ([]Executio
 			&i.ReviewTaskID,
 			&i.SpendBotID,
 			&i.WorksForBotID,
+			&i.WaitSince,
 		); err != nil {
 			return nil, err
 		}
@@ -1074,7 +1077,7 @@ SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e
   -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
   (CASE WHEN e.review_task_id = $1::text OR EXISTS (SELECT 1 FROM review_result_work w WHERE w.execution_id = e.id) THEN 'review'
         WHEN e.task_id IS DISTINCT FROM $1::text THEN 'step' ELSE 'work' END)::text AS kind
-FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
   AND NOT e.data ?| ARRAY['hostFaultOf', 'resumeReplacedBy', 'nativeLaunchRejected']
 ORDER BY e.started_at, e.id

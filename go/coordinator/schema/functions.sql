@@ -615,6 +615,43 @@ BEGIN
   RETURN NULL;
 END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_execution_wait()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE task text := coalesce(NEW.review_task_id, NEW.task_id); was boolean; waits boolean; since timestamptz := OLD.wait_since; old_scope text;
+BEGIN
+ was := coalesce(OLD.state = 'preparing' AND OLD.wait_reason IS NOT NULL, false);
+ waits := coalesce(NEW.state = 'preparing' AND NEW.wait_reason IS NOT NULL, false);
+ -- A pass that writes the same reason again (a new detail, other free memory) goes on with the same wait.
+ IF was AND waits AND NEW.wait_reason = OLD.wait_reason THEN RETURN NEW; END IF;
+ NEW.wait_since := CASE WHEN waits THEN now() END;
+ -- A wait that began before wait_since was kept has no start, so it gets no span.
+ IF since IS NULL THEN RETURN NEW; END IF;
+ -- Its own insert and scope, as in fleet_task_span.
+ old_scope := current_setting('fleet.project_ids', true);
+ PERFORM set_config('fleet.project_ids', '*', true);
+ -- A pipeline step's agent run names no task: the primary pipeline run does, as in PipelinePrimaryTaskForRun.
+ IF task IS NULL THEN
+  SELECT p.task_id INTO task FROM execution p WHERE p.id = NEW.data->>'pipelineRunId' AND p.kind = 'pipeline_run'
+   AND p.parent_execution_id IS NULL AND p.experiment_id IS NULL AND p.tombstoned_at IS NULL;
+ END IF;
+ IF task IS NOT NULL THEN
+ INSERT INTO wake_outbox(channel, payload) VALUES ('fleet_task_span', jsonb_build_object('name', 'task.run_wait', 'task', task, 'project', NEW.project_id,
+  'execution', NEW.id, 'start', (extract(epoch FROM since) * 1000000)::bigint, 'end', (extract(epoch FROM now()) * 1000000)::bigint,
+  'attrs', jsonb_strip_nulls(jsonb_build_object('fleet.wait_reason', OLD.wait_reason, 'fleet.next_state', NEW.state,
+   'fleet.next_wait_reason', CASE WHEN waits THEN NEW.wait_reason END)))::text);
+ END IF;
+ PERFORM set_config('fleet.project_ids', coalesce(old_scope, ''), true);
+ RETURN NEW;
+EXCEPTION WHEN OTHERS THEN
+ -- Telemetry never stops a run write.
+ RAISE WARNING 'fleet_execution_wait: span lost: %', SQLERRM;
+ RETURN NEW;
+END $function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_execution_watch_signal(state execution_state, observation observation, problem text)
  RETURNS text
  LANGUAGE sql

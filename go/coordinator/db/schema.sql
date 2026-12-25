@@ -723,7 +723,8 @@ CREATE TABLE execution (
   "app_id" text,
   "review_task_id" text,
   "spend_bot_id" text,
-  "works_for_bot_id" text
+  "works_for_bot_id" text,
+  "wait_since" timestamp with time zone
 );
 CREATE TABLE execution_created (
   "execution_id" text NOT NULL,
