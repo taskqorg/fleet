@@ -144,7 +144,7 @@ func scanTranscripts(accounts []registryEntry, sessionRoots ...string) map[strin
 			if !realDirectory(root) || !realDirectory(dir) {
 				continue
 			}
-			listed := antigravitySummaries(filepath.Join(root, "conversation_summaries.db"))
+			listed := antigravityFolders(filepath.Join(root, "conversation_summaries.db"))
 			files, _ := os.ReadDir(dir)
 			for _, f := range files {
 				m := antigravityDB.FindStringSubmatch(f.Name())
@@ -153,16 +153,13 @@ func scanTranscripts(accounts []registryEntry, sessionRoots ...string) map[strin
 				}
 				db := filepath.Join(dir, f.Name())
 				t := add(a, m[1], db)
-				for _, side := range []string{db + "-wal", db + "-shm"} {
-					if isFile(side) {
+				for _, side := range []string{db + "-wal", db + "-shm", filepath.Join(root, "brain", m[1])} {
+					// A linked brain folder could lead into the person's own history.
+					if _, err := os.Lstat(side); err == nil && realDirectory(filepath.Dir(side)) {
 						add(a, m[1], side)
 					}
 				}
-				// A linked brain folder could lead into the person's own history.
-				if side := filepath.Join(root, "brain", m[1]); realDirectory(filepath.Dir(side)) && realDirectory(side) {
-					add(a, m[1], side)
-				}
-				readSummary(t, listed, m[1], a.Home, sessionRoots)
+				judgeAntigravity(t, listed[m[1]], a.Home, sessionRoots)
 			}
 			continue
 		}
@@ -181,62 +178,48 @@ func scanTranscripts(accounts []registryEntry, sessionRoots ...string) map[strin
 	return all
 }
 
-// antigravitySummary: what agy's summary index holds about a conversation: the folders it ran in and its parents.
-type antigravitySummary struct {
-	workspaces, parent, spawner string
-	nonTop                      bool
-}
-
-// antigravitySummaries reads the index without writing to it; nothing when it cannot be read whole.
-func antigravitySummaries(path string) map[string]antigravitySummary {
+// antigravityFolders: the folders each conversation ran in, from agy's index, read without writing to it. What cannot
+// be read names no folder, so it stays.
+func antigravityFolders(path string) map[string][]string {
+	all := map[string][]string{}
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(1000)")
 	if err != nil {
-		return nil
+		return all
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT conversation_id, workspace_uris, parent_conversation_id, spawner_conversation_id, non_top_level FROM conversation_summaries`)
+	rows, err := db.Query(`SELECT conversation_id, workspace_uris FROM conversation_summaries`)
 	if err != nil {
-		return nil
+		return all
 	}
 	defer rows.Close()
-	all := map[string]antigravitySummary{}
 	for rows.Next() {
-		var id string
-		var s antigravitySummary
-		if rows.Scan(&id, &s.workspaces, &s.parent, &s.spawner, &s.nonTop) != nil {
-			return nil
+		var id, raw string
+		var uris []string
+		if rows.Scan(&id, &raw) == nil && json.Unmarshal([]byte(raw), &uris) == nil {
+			all[id] = uris
 		}
-		all[id] = s
-	}
-	if rows.Err() != nil {
-		return nil
 	}
 	return all
 }
 
-// readSummary is readRollout for Antigravity. A conversation goes only when every folder it ran in is a Fleet session
-// folder, or every one is a place Fleet's own account probes run in: the account's home, or the worktree of a sandbox
-// probe. Anything else stays.
-func readSummary(t *transcript, listed map[string]antigravitySummary, own, home string, sessionRoots []string) {
-	s := listed[own]
-	var uris []string
-	_ = json.Unmarshal([]byte(s.workspaces), &uris)
+// judgeAntigravity: a conversation goes only when every folder it ran in is a Fleet session folder, or every one is a
+// place of Fleet's account probes: the account's home, or the worktree of a sandbox probe.
+func judgeAntigravity(t *transcript, uris []string, home string, sessionRoots []string) {
 	probes := 0
 	for _, uri := range uris {
 		dir, ok := strings.CutPrefix(uri, "file://")
-		if ok && dir == home {
-			probes++
+		if !ok || filepath.Clean(dir) != dir {
 			continue
+		}
+		if dir == home {
+			probes++
 		}
 		for _, root := range sessionRoots {
 			rel, inside := strings.CutPrefix(dir, root+"/")
 			name, rest, _ := strings.Cut(rel, "/")
-			if !ok || !inside || filepath.Clean(dir) != dir {
-				continue
-			}
-			if sessionFolder.MatchString(name) {
+			if inside && sessionFolder.MatchString(name) {
 				t.folders = append(t.folders, name)
-			} else if strings.HasPrefix(name, ".antigravity-probe-session-") && rest == "worktree" {
+			} else if inside && strings.HasPrefix(name, ".antigravity-probe-session-") && rest == "worktree" {
 				probes++
 			} else {
 				continue
@@ -244,16 +227,7 @@ func readSummary(t *transcript, listed map[string]antigravitySummary, own, home 
 			break
 		}
 	}
-	if len(uris) == 0 || probes != len(uris) && len(t.folders) != len(uris) {
-		t.keep = true
-		return
-	}
-	for _, p := range []string{s.parent, s.spawner} {
-		if p != "" && p != own {
-			t.parents = append(t.parents, p)
-		}
-	}
-	t.subagent = t.subagent || s.nonTop || len(t.parents) > 0
+	t.keep = len(uris) == 0 || probes != len(uris) && len(t.folders) != len(uris)
 }
 
 // transcriptUse: the newest change and the size of a transcript file or folder.
