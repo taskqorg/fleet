@@ -127,14 +127,51 @@ func projectReadinessPlacementWaits(q *Request, projectID string, settings rawOb
 
 // readinessCommandProject: the project settings the readiness check of row was queued with.
 func readinessCommandProject(row db.ProjectHostPreparationLatestRow) json.RawMessage {
+	return readinessCommandPayload(row)["project"]
+}
+
+func readinessCommandPayload(row db.ProjectHostPreparationLatestRow) rawObject {
 	payload := recOf(json.RawMessage(row.CommandPayload))
 	if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
 		payload = wrapped
 	}
-	return payload["project"]
+	return payload
+}
+
+// readinessAccessMarks: per project, the accesses it has: each approved grant with its audience and each service
+// connection it has. A readiness check keeps its project's mark; a different one makes the full check due.
+func readinessAccessMarks(q *Request) (func(pid string, settings rawObject) json.RawMessage, error) {
+	in := &readinessInputs{}
+	grants := map[string][]any{}
+	_, err := unscoped(q, func() (struct{}, error) {
+		rows, err := q.db().AccessGrantList(q.ctx(), "")
+		if err != nil {
+			return struct{}{}, err
+		}
+		for _, row := range rows {
+			g := accessGrantOf(db.AccessGrantGetRow(row))
+			// Probe results move a grant between ready and failed: the state itself is no change.
+			if !slices.Contains([]string{"asked", "declined", "withdrawn", "revoking", "revoked"}, string(g.State)) {
+				grants[g.ProjectID] = append(grants[g.ProjectID], []any{g.ID, g.People, g.Groups})
+			}
+		}
+		in.conns, err = apiConnectionAll(q)
+		return struct{}{}, err
+	})
+	return func(pid string, settings rawObject) json.RawMessage {
+		resolved := withResolvedRoles(q, settings)
+		var services []string
+		for _, c := range readinessServices(q, in, pid, resolved, agentView[runSettings](resolved)) {
+			services = append(services, c.Name)
+		}
+		slices.SortFunc(grants[pid], func(a, b any) int { return strings.Compare(js(a), js(b)) })
+		return jsonBytes(sha256hex(jsonBytes([]any{grants[pid], services})))
+	}, err
 }
 
 const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
+
+const readinessAccessKey = "access" // readiness command payload: readinessAccessMarks
 
 type dueReadiness struct {
 	project, host string
@@ -163,6 +200,10 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 		since[h.id] = h.onlineSince
 	}
 	ids, err := projectIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	accessMark, err := readinessAccessMarks(q)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +243,9 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 					continue
 				}
 				project := recOf(readinessCommandProject(row))
-				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings)
+				mark, marked := readinessCommandPayload(row)[readinessAccessKey]
+				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
+					marked && !sameJSON(mark, accessMark(pid, settings))
 				at = row.CreatedAtMs
 			}
 			if _, have := next[host]; due && (!have || at < age[host]) {
@@ -374,7 +417,7 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 					forge, bad = true, bad || failed
 				}
 			default:
-				bad = bad || failed && !c.ProjectPolicy()
+				bad = bad || failed && !c.ReportOnly()
 			}
 		}
 		checkout = checkout || prep != nil && prep.ExecutionState == db.ExecutionStateSucceeded && cfg.primaryBinding(h.id) != nil
@@ -718,7 +761,7 @@ func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
 	unknown := false
 	for _, c := range r.Checks {
 		switch {
-		case c.Status == contract.CheckStatusOk || c.ProjectPolicy():
+		case c.Status == contract.CheckStatusOk || c.ReportOnly():
 		case c.Status == contract.CheckStatusUnknown && strings.HasPrefix(c.Check, "forge"):
 			unknown = true
 		default:

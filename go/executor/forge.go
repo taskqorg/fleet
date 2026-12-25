@@ -79,6 +79,7 @@ type forgeContext struct {
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	// pushSource: the exact commit publish_draft read and records; the push sends this object, not HEAD resolved again.
 	pushSource         string
+	dryRun             bool // the readiness check: the push asks the forge and changes nothing
 	mergeProbeDeadline time.Time
 	privateWorkdir     string
 	privateHead        string
@@ -813,6 +814,58 @@ func forgePushArgs(branch, remote, leaseSHA, pinned string) []string {
 	return append(args, "--", remote, source+":"+ref)
 }
 
+// pushArgs: forgePushArgs as this context pushes.
+func (ctx forgeContext) pushArgs(remote, leaseSHA string) []string {
+	args := forgePushArgs(ctx.Branch, remote, leaseSHA, ctx.pushSource)
+	if ctx.dryRun {
+		args = slices.Insert(args, slices.Index(args, "push")+1, "--dry-run")
+	}
+	return args
+}
+
+// runPush runs a push command; a failed dry run answers why, as a reason code.
+func (ctx forgeContext) runPush(c *exec.Cmd) ([]byte, error) {
+	if !ctx.dryRun {
+		return boundedOutput(c, probeWait)
+	}
+	var stderr tailBuf
+	c.Stderr = &stderr
+	err := boundedRunContext(ctx.observationContext(), c, probeWait)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil, nil
+	case errors.As(err, &exit):
+		return nil, errors.New(gitReason("push", exit.ExitCode(), stderr.String()))
+	}
+	return nil, errors.New("push-deadline")
+}
+
+// pushDryRun asks the forge for the write right the way publishing pushes, from the checkout. No answer is unknown,
+// not a refusal.
+func pushDryRun(parent context.Context, repo contract.ProjectRepo, ref contract.RepoRef, checkout string) contract.ReadinessCheck {
+	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
+	ctx := forgeContext{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Remote: str0(repo.Remote),
+		Connection: str0(repo.Connection), ConnectionsDir: connectionsDir(), Store: store, GlabStore: resolveGlabStore(store),
+		CredentialHome: os.Getenv("HOME"), Home: os.TempDir(), Workdir: checkout, Branch: "fleet/readiness-check",
+		observation: parent, dryRun: true}
+	failed := "forge-credential-store-missing"
+	if ctx.hasCredentialStore(ref.Provider) {
+		failed = ""
+		if err := adapterFor(ref).pushBranch(ctx, ref, ""); err != nil {
+			failed = "push-check-failed"
+			if strings.HasPrefix(err.Error(), "push-") {
+				failed = err.Error()
+			}
+		}
+	}
+	out := check(contract.CheckPush, contract.ForgeMergeTarget(str0(repo.Remote), firstStr(str0(repo.DefaultBranch), "main")), failed)
+	if anyIn(failed, "network-unreachable", "-deadline") {
+		out.Status = contract.CheckStatusUnknown
+	}
+	return out
+}
+
 type publishingAdapter interface {
 	kind() string
 	verifyActorAndPush(ctx forgeContext) (string, error)
@@ -886,9 +939,12 @@ func (a githubAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 	if err := checkCleanTransportConfig(ctx); err != nil {
 		return err
 	}
-	args := forgePushArgs(ctx.Branch, "https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA, ctx.pushSource)
+	args := ctx.pushArgs("https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"}, args...)...)
-	if _, err := boundedOutput(c, probeWait); err != nil {
+	if _, err := ctx.runPush(c); err != nil {
+		if ctx.dryRun {
+			return err
+		}
 		return errors.New("project-push-failed; inspect remote branch before retry")
 	}
 	return nil
@@ -1341,17 +1397,23 @@ func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 		proj := contract.ProjectContext{}
 		repo := contract.ProjectRepo{Remote: &ctx.Remote, Connection: &ctx.Connection}
 		if vars, err := gitEnv(proj, &repo, ctx.ConnectionsDir); err == nil {
-			c := forgeCommand(ctx, "git", forgePushArgs(ctx.Branch, ctx.Remote, leaseSHA, ctx.pushSource)...)
+			c := forgeCommand(ctx, "git", ctx.pushArgs(ctx.Remote, leaseSHA)...)
 			gitApply(c, vars)
-			if out, err := boundedOutput(c, probeWait); err != nil {
+			if out, err := ctx.runPush(c); err != nil {
+				if ctx.dryRun {
+					return err
+				}
 				return gitlabPushError(out, err, leaseSHA)
 			}
 			return nil
 		}
 	}
-	args := forgePushArgs(ctx.Branch, "https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA, ctx.pushSource)
+	args := ctx.pushArgs("https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"}, args...)...)
-	if out, err := boundedOutput(c, probeWait); err != nil {
+	if out, err := ctx.runPush(c); err != nil {
+		if ctx.dryRun {
+			return err
+		}
 		return gitlabPushError(out, err, leaseSHA)
 	}
 	return nil

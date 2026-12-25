@@ -17,7 +17,7 @@ import (
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
-	"questions_list", "question_answer", "problem_recover",
+	"questions_list", "question_answer", "problem_recover", "project_readiness",
 }
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
@@ -55,6 +55,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		// The hub binds collection reads to one project, including for owners.
 		delete(props, "projectIds")
 		delete(props, "excludeProjectIds")
+		delete(props, "callerSessionId") // an outside agent has no Fleet conversation
 		var required []string
 		_ = json.Unmarshal(schema["required"], &required)
 		if !slices.Contains(required, "projectId") {
@@ -65,6 +66,9 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		description := op.Description
 		if name == "task_create" {
 			description += " Use task_release to start work."
+		}
+		if name == "project_readiness" {
+			description += " An outside agent reads a queued check's result with mode status."
 		}
 		tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: jsonBytes(schema)})
 	}
@@ -110,6 +114,8 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
+	case "project_readiness": // one granted project; a host job reports to no conversation of the caller's choosing
+		delete(body, "callerSessionId")
 	default:
 		delete(body, "projectId")
 	}

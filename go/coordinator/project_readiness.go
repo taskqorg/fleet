@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -383,9 +384,15 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			slug, app = ref.Slug, projectpublisher.Required(ref)
 		}
 		code := readinessNew(contract.ProjectReadinessItemKindCode, "Repository read "+slug, host)
+		read := "git ls-remote"
+		if slices.ContainsFunc(data.Checks, func(c contract.ReadinessCheck) bool {
+			return c.Check == "remote" && c.Target == repo.ID && deref(c.Reason) == contract.CheckFetched
+		}) {
+			read = "git fetch"
+		}
 		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
 			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
-		}), "git ls-remote", at, "Host administrator", func(c contract.ReadinessCheck) string {
+		}), read, at, "Host administrator", func(c contract.ReadinessCheck) string {
 			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
 			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
 			owed(step, actionable)
@@ -516,6 +523,11 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 			if c.Status != contract.CheckStatusOk {
 				got = append(got, c)
 			}
+		// A dry run can refuse; it does not prove the merge right.
+		case c.Check == contract.CheckPush && c.Target == target:
+			if c.Status != contract.CheckStatusOk {
+				got = append(got, c)
+			}
 		// Exactly this repository: one slug can begin another (group/app, group/app-web).
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
@@ -615,6 +627,12 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 		readinessFail(&i, itemNoAnswer, "access probe", probeAt, "Fleet owner", "Check that the server answers, then check the grant")
 	} else if g.Probe != nil || g.State == "failed" {
 		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
+	}
+	switch {
+	case g.Probe != nil && strings.HasPrefix(deref(g.Probe.Error), tablesRefused):
+		i.Note = g.Probe.Error
+	case i.State == itemProven && g.GivenTables != nil && g.GivenTables.ByCheck:
+		i.Note = ptr("Tables recorded by a check on " + time.UnixMilli(g.GivenTables.At).UTC().Format(time.DateOnly) + " (UTC): an earlier loss is not known")
 	}
 	if g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= now {
 		readinessFail(&i, itemExpired, i.Test, valueOr(i.TestedAt), "Fleet owner", "Ask for the access again")

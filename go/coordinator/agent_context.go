@@ -1134,7 +1134,8 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 }
 
 // checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
-// right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and, when asked, the connection's access_check (some of those are paid calls, so not daily).
+// right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and the
+// connection's access_check. A check that spends money runs only when asked, not daily.
 func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
 	in, err := readReadinessInputs(q, nowMs())
 	if err != nil {
@@ -1149,7 +1150,7 @@ func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
 	}
 	settings := withResolvedRoles(q, project)
 	for _, c := range readinessServices(q, in, pid, settings, agentView[runSettings](settings)) {
-		if asked && slices.Contains(c.Tools, accessGuides[c.Provider].probe) { // a check never grants the connection a tool
+		if g := accessGuides[c.Provider]; (asked || !g.paid) && slices.Contains(c.Tools, g.probe) { // a check never grants the connection a tool
 			accessKeyAdded(q, c)
 		}
 	}
@@ -1192,6 +1193,11 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	if verifyBeforePlacement {
 		payload["verifyBeforePlacement"] = jsonBytes(true)
 	}
+	accessMark, err := readinessAccessMarks(q)
+	if err != nil {
+		return "", err
+	}
+	payload[readinessAccessKey] = accessMark(projectID, project)
 	for _, m := range marks {
 		maps.Copy(payload, m)
 	}
