@@ -500,6 +500,33 @@ WITH signals AS (
       CASE WHEN age.kind <> '' THEN age.since END, CASE WHEN dp.kind <> '' THEN dp.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
+    -- A task waiting for delivery proof past the window names the proof it waits for and since when. When the
+    -- reducer could not start the proof's work (its open delivery recovery Problem, e.g. the run budget), the wait is
+    -- a stall at once and names that blocker (T-FLT-1121).
+    SELECT 'delivery_proof'::text AS kind,
+      CASE WHEN d.wait_reason IN ('awaiting result','awaiting recovery') THEN 'The delivered task cannot be closed'
+        WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'Waiting for live-check proof'
+        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
+        || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
+      d.state_at AS since,
+      d.wait_reason IN ('awaiting result','awaiting recovery') AS refused
+    FROM task d
+    LEFT JOIN LATERAL (
+      SELECT bp.data->>'reason' AS reason FROM problem bp
+      WHERE bp.cause='problem:task-recovery:'||d.id||':delivery' AND bp.state='open' AND bp.tombstoned_at IS NULL
+      ORDER BY bp.seq DESC LIMIT 1
+    ) blocker ON true
+    WHERE d.id=t.id AND d.state='waiting' AND (
+      d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
+        'awaiting live-check proof (authorized verification execution)')
+      AND (d.state_at <= $2::timestamptz - make_interval(secs => $3::float8)
+        OR blocker.reason IS NOT NULL)
+      -- A delivered task whose open delivery Problem keeps it from closing. Its refusal outranks the last run's report
+      -- and an acceptance offer that Fleet cannot take.
+      OR d.wait_reason IN ('awaiting result','awaiting recovery') AND blocker.reason IS NOT NULL
+      AND EXISTS (SELECT 1 FROM task_delivery_result p WHERE p.task_id=d.id AND p.proof->>'delivered'='true'))
+  ) dp ON true
+  LEFT JOIN LATERAL (
     SELECT ex.id, CASE WHEN ex.data->>'missingCapability' IS NOT NULL THEN 'blocked: missing capability '||(ex.data->>'missingCapability') WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
         CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
              WHEN ex.state='failed' THEN 'The last worker execution failed'
@@ -531,7 +558,7 @@ WITH signals AS (
             OR coalesce(s.payload->>'reviewChoice','')<>'')
       )
     ORDER BY ex.seq DESC LIMIT 1
-  ) e ON e.blocked
+  ) e ON e.blocked AND dp.refused IS NOT TRUE
   LEFT JOIN LATERAL (
     SELECT qq.id, qq.asked_at FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
@@ -541,6 +568,7 @@ WITH signals AS (
         OR qq.kind <> 'acceptance' AND qq.class <> 'coordinator' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
+      AND (qq.kind <> 'acceptance' OR dp.refused IS NOT TRUE)
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
       AND task_recovery_question_cause(qq.kind::text, qq.asked_by, qq.data) IS NULL
       AND qq.asked_at <= $2::timestamptz - make_interval(secs => $1::float8)
@@ -572,11 +600,11 @@ WITH signals AS (
     SELECT ax.id,
       CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
              AND ax.data->>'pausedBeforeHandoff' IS DISTINCT FROM 'true'
-             AND GREATEST(placed.at, $3::timestamptz) <= $2::timestamptz - make_interval(secs => $4::float8) THEN 'handoff'
+             AND GREATEST(placed.at, $4::timestamptz) <= $2::timestamptz - make_interval(secs => $5::float8) THEN 'handoff'
            WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
            WHEN ax.state='running'
-             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $3::timestamptz) <= $2::timestamptz - make_interval(secs => $5::float8) THEN 'silent'
+             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $4::timestamptz) <= $2::timestamptz - make_interval(secs => $6::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
            WHEN nullif(ax.data->>'waitDetail','') IS NOT NULL THEN ax.data->>'waitDetail'
@@ -593,7 +621,7 @@ WITH signals AS (
     LEFT JOIN LATERAL (SELECT coalesce(
       CASE WHEN ax.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
         THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000) END,
-      LEAST(c.updated_at, $3::timestamptz)) AS at, c.handed_out FROM command c
+      LEAST(c.updated_at, $4::timestamptz)) AS at, c.handed_out FROM command c
       WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq DESC LIMIT 1) placed ON true
     LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
       WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
@@ -607,26 +635,6 @@ WITH signals AS (
       )
     ORDER BY ax.seq DESC LIMIT 1
   ) age ON true
-  LEFT JOIN LATERAL (
-    -- A task waiting for delivery proof past the window names the proof it waits for and since when. When the
-    -- reducer could not start the proof's work (its open delivery recovery Problem, e.g. the run budget), the wait is
-    -- a stall at once and names that blocker (T-FLT-1121).
-    SELECT 'delivery_proof'::text AS kind,
-      'Waiting for ' || CASE WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'live-check proof'
-        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
-        || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
-      d.state_at AS since
-    FROM task d
-    LEFT JOIN LATERAL (
-      SELECT bp.data->>'reason' AS reason FROM problem bp
-      WHERE bp.cause='problem:task-recovery:'||d.id||':delivery' AND bp.state='open' AND bp.tombstoned_at IS NULL
-      ORDER BY bp.seq DESC LIMIT 1
-    ) blocker ON true
-    WHERE d.id=t.id AND d.state='waiting' AND d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
-        'awaiting live-check proof (authorized verification execution)')
-      AND (d.state_at <= $2::timestamptz - make_interval(secs => $6::float8)
-        OR blocker.reason IS NOT NULL)
-  ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
     AND NOT task_scheduled(t.state, t.not_before, $2::timestamptz)
@@ -638,10 +646,10 @@ SELECT task_id, project_id, code, title, execution_id, question_id, recovery_kin
 type TaskStallSignalsParams struct {
 	QuestionSecs      float64
 	NowAt             pgtype.Timestamptz
+	DeliveryProofSecs float64
 	Started           pgtype.Timestamptz
 	HandoffSecs       float64
 	SilentSecs        float64
-	DeliveryProofSecs float64
 	TaskID            *string
 }
 
@@ -663,10 +671,10 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 	rows, err := q.db.Query(ctx, taskStallSignals,
 		arg.QuestionSecs,
 		arg.NowAt,
+		arg.DeliveryProofSecs,
 		arg.Started,
 		arg.HandoffSecs,
 		arg.SilentSecs,
-		arg.DeliveryProofSecs,
 		arg.TaskID,
 	)
 	if err != nil {
