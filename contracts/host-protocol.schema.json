@@ -2146,6 +2146,7 @@
         },
         "worktreeObservation": {"$ref": "#/$defs/WorktreeObservation"},
         "turnCompleted": {"type": "boolean"},
+        "mcpListed": {"type": "object", "additionalProperties": {"type": "boolean"}, "description": "Tool listing observations from the Fleet MCP lifecycle receipts. Missing entries are unknown."},
         "receiptJournalEpoch": {"type": "string", "description": "Executor process that observed the journaled receipt before legacy close delivery."},
         "receiptJournalPosition": {"type": "integer", "description": "Zero until the executor records its post-journal observation before legacy close delivery."},
         "stdoutClosed": {

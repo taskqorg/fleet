@@ -343,7 +343,7 @@ func serverFilterHidesOtherTools(t *testing.T) {
 	}
 	var output, upstream strings.Builder
 	replies := strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"secret-sentinel"}}` + "\n" + `{"id":1,"result":{"tools":[]}}`)
-	noErr(t, filterMCP(strings.NewReader(`{"id":1,"method":"tools/list"}`), &output, &upstream, replies, root, []any{"initial_instructions"}, "", nil))
+	noErr(t, filterMCP(strings.NewReader(`{"id":1,"method":"tools/list"}`), &output, &upstream, replies, root, []any{"initial_instructions"}, "", nil, nil))
 	if strings.Contains(output.String(), "secret-sentinel") {
 		t.Errorf("a log frame reached the run: %s", output.String())
 	}

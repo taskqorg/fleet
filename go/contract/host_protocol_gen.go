@@ -3053,6 +3053,7 @@ func (v *ProcessCloseObservation) Validate() error {
 type ProcessClosed struct {
 	CleanupUnknown                  bool                      `json:"cleanupUnknown"`
 	ExitCode                        *int64                    `json:"exitCode"`
+	McpListed                       map[string]bool           `json:"mcpListed,omitempty"`
 	ObservedOwnedProcessesRemaining *bool                     `json:"observedOwnedProcessesRemaining,omitempty"`
 	ReceiptJournalEpoch             *string                   `json:"receiptJournalEpoch,omitempty"`
 	ReceiptJournalPosition          *int64                    `json:"receiptJournalPosition,omitempty"`

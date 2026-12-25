@@ -21,8 +21,7 @@ const (
 	wakeRunEnded     = "run-ended"        // the run that its work names has ended
 )
 
-// botNoOperations is the registered cause (contracts/vocabulary.json) of a run that started without the Fleet
-// operations its profile requires. For a bot it is a failed wake whatever its harness reports.
+// botNoOperations is the registered cause for missing Fleet operations.
 const botNoOperations = "bot-no-operations"
 
 // runOperations: 'present', 'missing' or ” (no start record says), from run_had_operations.
