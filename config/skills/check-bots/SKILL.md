@@ -15,7 +15,7 @@ Work on the three general bots (project `fleet-canary`, profiles `bot-claude`, `
 4. The bot did not try: repeat the case once. Then it is `not checked`.
 5. An operation refuses you or cannot carry the case: `cannot`, with the operation and its answer. Do not work around it. `message_send` into another bot's conversation answers 403 to an agent, so a case that needs it (a picture, a file, a message during a run) is `cannot`.
 6. HAL0 and Fleet PM: send them nothing. Only read whether their last run had its tools (`bot_runs`, `execution_events`).
-7. `bot_stop` cancels the bot's newest run in any conversation: call it, in the stop case or at the end, only when `bot_runs` shows that run is yours. Otherwise leave it and write `not checked`. At the end resume a bot you paused and cancel the tasks your cases made.
+7. Stop nothing: the standing conversation is shared, and a stop can cancel a person's run or queued message. The stop case is `cannot`: no operation stops only the check's own run. At the end resume a bot you paused and cancel the tasks your cases made.
 
 Answer with one table: a row per case, a column per bot, each cell `works`, `broken`, `cannot` or `not checked`. Under it: time and cost per bot, the slowest and the dearest case named, unknown cost said as unknown.
 
