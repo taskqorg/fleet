@@ -8,64 +8,22 @@ package db
 import (
 	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const problemFilterDecide = `-- name: ProblemFilterDecide :exec
-UPDATE audit_log SET value = $1::jsonb, payload = payload || jsonb_build_object('reason', $2::text)
-WHERE id = $3 AND value->>'would' = 'pending'
-`
-
-type ProblemFilterDecideParams struct {
-	Value  []byte
-	Reason string
-	ID     string
-}
-
-// Fills in a decision that waited. The row keeps its time and place, those of the opening.
-func (q *Queries) ProblemFilterDecide(ctx context.Context, arg ProblemFilterDecideParams) error {
-	_, err := q.db.Exec(ctx, problemFilterDecide, arg.Value, arg.Reason, arg.ID)
-	return err
-}
-
-const problemFilterLast = `-- name: ProblemFilterLast :one
-SELECT value, at, EXISTS (SELECT 1 FROM audit_log d WHERE d.target = a.target AND d.field = 'wake-filter' AND d.previous IS NOT NULL AND d.seq > a.seq)::bool AS finished
-FROM audit_log a WHERE a.target = $1::text AND a.field = 'wake-filter' AND a.previous IS NULL
-ORDER BY a.seq DESC LIMIT 1
-`
-
-type ProblemFilterLastRow struct {
-	Value    []byte
-	At       time.Time
-	Finished bool
-}
-
-// The latest decision about this Problem, when its opening was, and whether the Problem closed after it.
-func (q *Queries) ProblemFilterLast(ctx context.Context, target string) (ProblemFilterLastRow, error) {
-	row := q.db.QueryRow(ctx, problemFilterLast, target)
-	var i ProblemFilterLastRow
-	err := row.Scan(&i.Value, &i.At, &i.Finished)
-	return i, err
-}
-
 const problemFilterPending = `-- name: ProblemFilterPending :many
-SELECT a.id, a.at, a.value, coalesce(nullif(p.rule, ''), p.source)::text AS kind
-FROM problem p CROSS JOIN LATERAL (SELECT l.id, l.at, l.value FROM audit_log l
-  WHERE l.target = 'problem:P-' || p.seq AND l.field = 'wake-filter' AND l.previous IS NULL AND l.value->>'would' = 'pending' OFFSET 0) a
-WHERE p.seen_at > $1::timestamptz ORDER BY a.at
+SELECT id, phase_at, reopened, coalesce(nullif(rule, ''), source)::text AS kind
+FROM problem WHERE state = 'open' AND wake_reason = 'filter-wait'
 `
 
 type ProblemFilterPendingRow struct {
-	ID    string
-	At    time.Time
-	Value []byte
-	Kind  string
+	ID       string
+	PhaseAt  time.Time
+	Reopened int32
+	Kind     string
 }
 
-// The openings of Problems seen since then whose decision waits for the usual clearing time of their kind.
-func (q *Queries) ProblemFilterPending(ctx context.Context, since pgtype.Timestamptz) ([]ProblemFilterPendingRow, error) {
-	rows, err := q.db.Query(ctx, problemFilterPending, since)
+func (q *Queries) ProblemFilterPending(ctx context.Context) ([]ProblemFilterPendingRow, error) {
+	rows, err := q.db.Query(ctx, problemFilterPending)
 	if err != nil {
 		return nil, err
 	}
@@ -75,8 +33,8 @@ func (q *Queries) ProblemFilterPending(ctx context.Context, since pgtype.Timesta
 		var i ProblemFilterPendingRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.At,
-			&i.Value,
+			&i.PhaseAt,
+			&i.Reopened,
 			&i.Kind,
 		); err != nil {
 			return nil, err
@@ -89,8 +47,31 @@ func (q *Queries) ProblemFilterPending(ctx context.Context, since pgtype.Timesta
 	return items, nil
 }
 
-const problemTypicalClear = `-- name: ProblemTypicalClear :one
+const problemFilterRelease = `-- name: ProblemFilterRelease :exec
+UPDATE problem SET wake_reason = 'back'
+WHERE id = $1 AND reopened = $2 AND state = 'open' AND wake_reason = 'filter-wait'
+`
 
+type ProblemFilterReleaseParams struct {
+	ID       string
+	Reopened int32
+}
+
+func (q *Queries) ProblemFilterRelease(ctx context.Context, arg ProblemFilterReleaseParams) error {
+	_, err := q.db.Exec(ctx, problemFilterRelease, arg.ID, arg.Reopened)
+	return err
+}
+
+const problemFilterWait = `-- name: ProblemFilterWait :exec
+UPDATE problem SET wake_reason = 'filter-wait' WHERE id = $1 AND wake_reason = 'back'
+`
+
+func (q *Queries) ProblemFilterWait(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, problemFilterWait, id)
+	return err
+}
+
+const problemTypicalClear = `-- name: ProblemTypicalClear :one
 WITH signal AS (
   SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = $1::text
 ), finished AS (
@@ -116,7 +97,6 @@ type ProblemTypicalClearRow struct {
 	Seconds float64
 }
 
-// What a filter before the bot's wake would decide (problem_filter.go).
 // How long this kind of signal (its rule, else its source) usually stays open: the median of its finished openings. One
 // that somebody worked on or closed by hand counts as "never by itself" (infinity). The row of a Problem that never
 // returned holds its one opening; a return overwrites the row, so the others are read from the audit: one
@@ -126,4 +106,42 @@ func (q *Queries) ProblemTypicalClear(ctx context.Context, kind string) (Problem
 	var i ProblemTypicalClearRow
 	err := row.Scan(&i.Known, &i.Seconds)
 	return i, err
+}
+
+const problemWakeFamilies = `-- name: ProblemWakeFamilies :many
+SELECT p.id, coalesce(p.data->>'taskId', '')::text AS task_id,
+ coalesce(E'\nOther open reasons:' || string_agg(E'\nP-' || s.seq || ': ' || to_json(left(s.text, 300)), '' ORDER BY s.seq), '')::text AS reasons
+FROM problem p LEFT JOIN problem s ON s.state = 'open' AND s.tombstoned_at IS NULL AND s.id <> p.id
+ AND nullif(p.data->>'taskId', '') = s.data->>'taskId'
+ AND s.project_id IS NOT DISTINCT FROM p.project_id
+WHERE p.id = ANY($1::text[]) AND p.state = 'open' AND p.tombstoned_at IS NULL
+ AND (p.severity = 'critical' OR p.wake_reason IS DISTINCT FROM 'filter-wait')
+GROUP BY p.id HAVING p.severity = 'critical' OR NOT coalesce(bool_or(s.woken_at IS NOT NULL), false)
+`
+
+type ProblemWakeFamiliesRow struct {
+	ID      string
+	TaskID  string
+	Reasons string
+}
+
+// Keep the individual Problem codes so duty can inspect and act on each reason.
+func (q *Queries) ProblemWakeFamilies(ctx context.Context, ids []string) ([]ProblemWakeFamiliesRow, error) {
+	rows, err := q.db.Query(ctx, problemWakeFamilies, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemWakeFamiliesRow
+	for rows.Next() {
+		var i ProblemWakeFamiliesRow
+		if err := rows.Scan(&i.ID, &i.TaskID, &i.Reasons); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

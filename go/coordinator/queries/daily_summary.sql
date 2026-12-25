@@ -105,7 +105,7 @@ WHERE t.tombstoned_at IS NULL
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
   AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
   AND (
-    (t.state = 'failed' AND NOT EXISTS (
+    (t.state = 'failed' AND t.state_at > @window_start::timestamptz AND t.state_at <= @window_end::timestamptz AND NOT EXISTS (
       SELECT 1 FROM task_delivery_result dr
       WHERE dr.task_id = t.id AND dr.proof->>'delivered' = 'true'
     ))
