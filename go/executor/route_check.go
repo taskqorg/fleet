@@ -50,10 +50,7 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 		// A failed prune shows in the worktree check below.
 		_ = boundedRunContext(e.baseCtx(), hardenedGit("-C", top, "worktree", "prune"), routeFetchWait)
 	}
-	def := ""
-	if repo != nil {
-		def = str0(repo.DefaultBranch)
-	}
+	def := startBranch(project, repo)
 	ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
 	defer cancel()
 	run := func(c *exec.Cmd) error { return boundedRunContext(ctx, c, routeFetchWait) }
@@ -61,10 +58,16 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 	fetch, ref := "", "HEAD"
 	if base, ok := gitFetchBaseWith(run, top, project, repo, false, def); !ok {
 		fetch = "fetch-failed"
-	} else if def != "" {
+	} else {
 		ref = base
 	}
-	return routeReport(top, fetch, routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait))
+	tree := routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait)
+	out := routeReport(top, fetch, tree)
+	if tree == "worktree-root-readonly" {
+		// The folder for worktrees is the host's, not this checkout's: one fault for every route that meets it.
+		out[1].Target = e.host
+	}
+	return out
 }
 
 // routeWorktree adds a detached worktree of the checkout where runs get theirs and removes it; "" when both worked.

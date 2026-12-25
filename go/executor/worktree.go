@@ -286,6 +286,16 @@ func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.P
 	return ok
 }
 
+// startBranch: the branch a run starting from origin begins at; the route test asks the same.
+func startBranch(project contract.ProjectContext, boundRepo *contract.ProjectRepo) string {
+	if boundRepo != nil && boundRepo.DefaultBranch != nil {
+		return *boundRepo.DefaultBranch
+	} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
+		return *repos[0].DefaultBranch
+	}
+	return "main"
+}
+
 // gitFetchBase fetches origin and answers the ref to base a new branch on. A plain fetch fails whole when any local ref
 // has a missing object ("bad object", "did not send all necessary objects"): its negotiation and connectivity check
 // read every local ref. With def set, fetchIsolated then brings the default branch in through a scratch repository and
@@ -764,13 +774,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			}
 			base = baseRef
 		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin {
-			def := "main"
-			if boundRepo != nil && boundRepo.DefaultBranch != nil {
-				def = *boundRepo.DefaultBranch
-			} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
-				def = *repos[0].DefaultBranch
-			}
-			if b, ok := gitFetchBase(top, project, boundRepo, explicit, def); ok {
+			if b, ok := gitFetchBase(top, project, boundRepo, explicit, startBranch(project, boundRepo)); ok {
 				base = b
 			}
 		}

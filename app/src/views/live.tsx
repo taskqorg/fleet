@@ -323,7 +323,7 @@ export function Live(props: { wall: boolean }) {
         id: h.id, host: h, busy, slots: limit, trouble, refusesOnly: !offline && !hostProblem && !f && !routeLine && !!refusal,
         props: {
           name: hostNames.get(h.id) ?? h.id, // Unreadable route health proves nothing: such a host is not shown as good.
-          state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : routesOp.error && !routesOp.data ? 'unknown' : 'normal') as HostBandProps['state'], facts,
+          state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : routesOp.error ? 'unknown' : 'normal') as HostBandProps['state'], facts,
           day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
           problem: [problemLine, refusalLine].filter(Boolean).join(' · ') || undefined, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
           strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: failedWork(r) })) },
