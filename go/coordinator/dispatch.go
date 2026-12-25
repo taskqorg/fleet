@@ -3868,7 +3868,12 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if bot, err := runBot(q, e.ID); err != nil {
 		return none, err
 	} else if bot.Bot != "" && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
-		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + botLimitLine))
+		writes := !design && !e.ReviewReplan && publishes(e) && !isTrue(p.ReadOnly) && liveSession.ReviewHead == "" && deref(liveSession.Role) != "reviewer"
+		line, err := botPromptLine(q, briefProject, writes)
+		if err != nil {
+			return none, err
+		}
+		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + line))
 	}
 	if line, err := zoneInstruction(q, deref(e.DirectedBy)); err != nil {
 		return none, err

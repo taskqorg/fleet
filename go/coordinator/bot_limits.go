@@ -1,5 +1,6 @@
 // What a bot's run may not do, whatever its director may (owner decision 2026-12-23,
-// docs/contracts/persistent-bots.md). A new operation of this kind gets a line in botRefusedOps.
+// docs/contracts/persistent-bots.md). A new operation of this kind gets a line in botRefusedOps. A merge request of its
+// own work is not one: the project's integration.autoMerge grants it, to a bot's run as to any other (botPromptLine).
 package main
 
 import (
@@ -25,7 +26,7 @@ const (
 	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository" + botPersonMay
 	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
 	botNoDelete       = "A bot's run cannot delete" + botHandUp
-	botNoProjectGrant = "A bot's run cannot change this project setting: %s. Merge, acceptance, approvals, access, routing and the setup and teardown of a workspace are a person's: propose the value to him" + botHandUp
+	botNoProjectGrant = "A bot's run cannot change this project setting: %s. The settings for merge, acceptance, approvals, access, routing and the setup and teardown of a workspace are a person's: propose the value to him" + botHandUp
 )
 
 // botGuarded: the groups of operations (contracts/ops-<group>.schema.json) that hold access. A bot's run may write in
@@ -90,8 +91,26 @@ var (
 )
 
 // botLimitLine: the line in the prompt of a run that works for a bot. The tools of botRefusedTools are missing from its
-// tool list, so no refusal explains them.
-const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy, run a pipeline or restart a server's service, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
+// tool list, so no refusal explains them. botPromptLine ends it with the project's answer on merging.
+const (
+	botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to deploy, run a pipeline or restart a server's service, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
+	botMergeOwn  = " Merging is different: integration.autoMerge is on in this project, so this run merges its own work. After green checks and a passing independent review, request the merge yourself with publishing_request_merge (request_merge in the project-publishing tools) and do not ask anybody. The merge tools of a connection stay refused."
+	botMergeNone = " It does not merge either: that takes the project setting integration.autoMerge and a run that publishes the work."
+)
+
+// botPromptLine: botLimitLine for a run of the project; writes: the run publishes work of its own.
+func botPromptLine(q *Request, project string, writes bool) (string, error) {
+	if writes && project != "" {
+		settings, _, err := loadPublishingSettings(q, project)
+		if err != nil {
+			return "", err
+		}
+		if settings.Execution != nil && settings.Execution.Forge && settings.autoMerge() {
+			return botLimitLine + botMergeOwn, nil
+		}
+	}
+	return botLimitLine + botMergeNone, nil
+}
 
 // generalBotProfiles: the general bots (config/agents/bot-*.json). Their runs read every project that the director may
 // read and write only in their own (docs/contracts/persistent-bots.md#general-bots).

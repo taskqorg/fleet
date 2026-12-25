@@ -770,7 +770,7 @@ func admit(q *request) *answer {
 	case !contains(q.run.Connections, q.connection) && !q.scopedBugsink():
 		return refusal(403, "error", "not-granted", "this run is not granted the connection")
 	case contains(q.run.RefusedTools, q.tool):
-		return refusal(403, "error", "not-granted", "a bot's run cannot merge, deploy or rerun a pipeline; hand it up to the coordinator with the reason")
+		return refusal(403, "error", "not-granted", "a bot's run cannot merge, deploy or rerun a pipeline through a connection. Where the project's integration.autoMerge is on, request the merge of reviewed work with publishing_request_merge; hand the rest up to the coordinator with the reason")
 	case !q.offered:
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	case q.c.Intake != "all":
