@@ -27,7 +27,11 @@ type acpSession struct {
 	profile                 M
 	servers                 M
 	promptStartedAtMs       int64
-	quotaText               strings.Builder
+	// A steer is a second session/prompt: the agent ends the earlier one and takes the text into the running turn.
+	promptID     int              // the prompt whose response ends the turn: 5 (also 0), or the latest steer's
+	steers       map[int]acpSteer // by the id of the steer's prompt
+	steeredUsage any              // the usage of the prompts a steer ended
+	quotaText    strings.Builder
 	// readRoots: the run's staged inputs and, with a browser grant, staged captures. A read_file request for a path
 	// inside one is granted once, any other path is refused.
 	readRoots []string
@@ -67,7 +71,83 @@ func (s *acpSession) Initialize() map[string]any {
 	return M{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": M{"protocolVersion": 1, "clientCapabilities": M{}, "clientInfo": M{"name": "fleet", "version": "0.1.0"}}}
 }
 
-func (s *acpSession) Steer(string, string) map[string]any { return nil }
+// acpSteer: a steer's command, the prompt it ends and, once that answered, the answer (the turn's end if the steer's
+// own prompt is refused).
+type acpSteer struct {
+	command  string
+	previous int
+	ended    M
+}
+
+// Steer: Antigravity 1.6.3 takes a session/prompt while one runs (checked against the pinned CLI; its documentation
+// says one prompt per turn). The running tool finishes and the text enters the next model request.
+func (s *acpSession) Steer(text, command string) map[string]any {
+	if s.stage != 5 || !contract.HarnessSteers(pharness(s.profile)) {
+		return nil
+	}
+	if s.steers == nil {
+		s.steers = map[int]acpSteer{}
+	}
+	id := max(s.promptID, 99) + 1
+	s.steers[id] = acpSteer{command: command, previous: max(s.promptID, 5)}
+	s.promptID = id
+	return acpRequest(id, "session/prompt", M{"sessionId": s.session, "prompt": []any{M{"type": "text", "text": text}}})
+}
+
+// steerAnswer handles a response a steer changes: the refusal of a steer's prompt, and the end of a prompt a later one
+// replaced. handled false: this response ends the turn.
+func (s *acpSession) steerAnswer(f rpcFrame, v M) (ev M, done, handled bool, err error) {
+	id, ok := num(f.ID.V)
+	if !ok || s.stage != 5 {
+		return nil, false, false, nil
+	}
+	if steer, ok := s.steers[int(id)]; ok && f.Error.Set && acpQuotaRejection(f, v) == nil {
+		delete(s.steers, int(id))
+		ev = M{"type": "steer.result", "commandId": steer.command, "ok": false, "native": v}
+		if int(id) != s.promptID {
+			return ev, false, true, nil
+		}
+		s.promptID = steer.previous
+		if steer.ended == nil {
+			return ev, false, true, nil
+		}
+		// The earlier prompt had already ended: its answer ends the turn.
+		_, turn, done, err := s.Receive(steer.ended)
+		if turn != nil {
+			turn["refusedSteer"] = steer.command
+		}
+		return turn, done, true, err
+	}
+	for next, steer := range s.steers {
+		if steer.previous == int(id) && !f.Error.Set {
+			steer.ended = v
+			s.steers[next] = steer
+			s.steeredUsage = addCounts(s.steeredUsage, jAt(v, "result", "usage"))
+			return nil, false, true, nil
+		}
+	}
+	return nil, false, false, nil
+}
+
+// taken marks the event that shows the agent working on a steer: the first one after the prompt it replaced ended, or
+// the answer to the steer's own prompt. Only then is the text delivered: a refusal can still come before it.
+func (s *acpSession) taken(ev M, answered int) {
+	for id, steer := range s.steers {
+		if steer.ended != nil || id == answered {
+			ev["steered"] = steer.command
+			delete(s.steers, id)
+			return
+		}
+	}
+}
+
+// untaken: the commands of the steers the agent never took.
+func (s *acpSession) untaken() (commands []string) {
+	for _, steer := range s.steers {
+		commands = append(commands, steer.command)
+	}
+	return commands
+}
 
 func acpRequest(id int, method string, params M) M {
 	return M{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
@@ -80,6 +160,7 @@ func (s *acpSession) prompt() M {
 	if instructions := launchOf(s.config()).Instructions; instructions != "" {
 		text = fmt.Sprintf("Explicit Fleet instructions (user role):\n%s\n\nTask:\n%s", instructions, text)
 	}
+	s.promptID = 5
 	return acpRequest(5, "session/prompt", M{"sessionId": s.session, "prompt": []any{M{"type": "text", "text": text}}})
 }
 
@@ -341,6 +422,9 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		}
 		return []M{reply}, M{"type": "permission.refused", "native": v}, false, nil
 	}
+	if ev, done, handled, err := s.steerAnswer(f, v); handled {
+		return nil, ev, done, err
+	}
 	if f.Error.Set {
 		ev := acpQuotaRejection(f, v)
 		if ev != nil && pharness(s.profile) == "antigravity" {
@@ -464,7 +548,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 			return nil, nil, false, errors.New("ACP mode change did not retain the requested model")
 		}
 		return []M{s.prompt()}, M{"type": "configuration.applied", "native": v}, false, nil
-	case f.isID(5) && s.stage == 5:
+	case f.isID(float64(max(s.promptID, 5))) && s.stage == 5:
 		if reset := antigravityQuotaReset(s.quotaText.String(), nowMs()); reset != nil {
 			return s.rejectQuota(reset, v)
 		}
@@ -477,10 +561,13 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		if stop == "end_turn" {
 			t = "turn.completed"
 		}
-		ev := M{"type": t, "usage": r.Usage, "stopReason": stop, "native": v}
+		ev := M{"type": t, "usage": addCounts(s.steeredUsage, r.Usage), "stopReason": stop, "native": v}
 		if s.promptStartedAtMs > 0 {
 			ev["durationMs"] = max(nowMs()-s.promptStartedAtMs, int64(0))
 			s.promptStartedAtMs = 0
+		}
+		if id, ok := num(f.ID.V); ok {
+			s.taken(ev, int(id))
 		}
 		return nil, ev, true, nil
 	case f.method() == "session/update" && s.session != "":
@@ -491,7 +578,9 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 					s.quotaText.WriteString(textOf(update.Content.V))
 				}
 			}
-			return nil, M{"type": "acp.update", "update": p.Update.V, "native": v}, false, nil
+			ev := M{"type": "acp.update", "update": p.Update.V, "native": v}
+			s.taken(ev, 0)
+			return nil, ev, false, nil
 		}
 	}
 	return nil, nil, false, nil

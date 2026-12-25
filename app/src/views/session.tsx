@@ -166,6 +166,9 @@ function Session(props: SessionProps & { routeItem: string }) {
   const composer = () => view()?.composer;
   const active = createMemo(() => composer()?.activeExecutionId ?? undefined);
   const targetID = createMemo(() => composer()?.sessionId ?? undefined);
+  // What Enter does while a run works, from the harness's own statement (contracts/vocabulary.json steer).
+  const placeholder = () => !active() ? 'Message'
+    : harnesses[view()?.executions.rows.find(e => e.id === active())?.harness ?? s()?.agent.harness ?? 'codex']?.steer ? 'Steer' : 'Message · waits for the next turn';
   const composerReason = () => {
     if (off()) return 'offline';
     if (sDoc.error && !view()) return 'Session target unavailable';
@@ -624,7 +627,7 @@ function Session(props: SessionProps & { routeItem: string }) {
               <Composer
                 draftPersistence={draftPersistence()}
                 disabledReason={composerReason()}
-                placeholder={active() ? 'Steer' : 'Message'}
+                placeholder={placeholder()}
                 onAttach={files.add}
                 attachments={files.items}
                 onRemoveAttachment={files.remove}

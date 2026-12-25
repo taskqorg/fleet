@@ -456,7 +456,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			c.Args = append(c.Args, "--plugin-dir", plugin)
 		}
 		setEnv(c, "CLAUDE_CONFIG_DIR", nh)
-		c.Args = append(c.Args, "-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", "dontAsk",
+		c.Args = append(c.Args, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", "dontAsk",
 			"--strict-mcp-config", "--setting-sources", "")
 		// Native Read, Grep, Glob, Edit and Write: permission deny rules (the private folders, the trusted install paths).
 		// Native Bash is unsandboxed, so each command runs under one sandbox (sandbox-exec on macOS, bwrap on Linux)
@@ -535,7 +535,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			c.Args = append(c.Args, "--resume="+src, "--fork-session")
 		}
 		// Variadic native tool flags must never consume the user prompt: it goes to stdin.
-		return c, []byte(text + "\n"), nil
+		return c, claudeUserLine(text, ""), nil
 	}
 	if err := validateAntigravitySettings(p["settings"]); err != nil {
 		return nil, nil, err
