@@ -1,6 +1,9 @@
 // "Check the bots" (docs/contracts/persistent-bots.md#check-the-bots): a fixed script on the three general bots, judged by
 // Fleet's records and never by a bot's words. bots_check only records the request: a bot's run may not start another bot,
 // so Fleet's triggers pass runs the script. The state of a check is one system_setting row, so it goes on after a restart.
+//
+// One rule for every verdict and every removal: it rests on the record that names the check's own act (the call of its run,
+// the request id it made, the run that id started), never on what others share with it (a conversation, a prefix, a counter).
 package main
 
 import (
@@ -67,15 +70,15 @@ type checkedBot struct {
 	Name    string `json:"name"`
 	Harness string `json:"harness"`
 	// The next six stay in the stored state: a reply never carries them (botsCheckView).
-	Word     string                  `json:"word,omitempty"`      // in the message, new for each attempt
-	Picture  string                  `json:"picture,omitempty"`   // drawn in the picture
-	Code     string                  `json:"code,omitempty"`      // in the file
-	Saved    string                  `json:"savedWord,omitempty"` // the newest word the bot did save
-	Memory   string                  `json:"memoryBefore,omitempty"`
-	Files    []string                `json:"files,omitempty"` // the attachments, for the cleanup
-	Revision int64                   `json:"revision"`        // the bot's settings revision before it was asked to change them
-	Cases    map[string]*checkedCase `json:"cases"`
-	Steps    map[string]*checkStep   `json:"steps"`
+	Word    string                  `json:"word,omitempty"`      // in the message, new for each attempt
+	Picture string                  `json:"picture,omitempty"`   // drawn in the picture
+	Code    string                  `json:"code,omitempty"`      // in the file
+	Saved   string                  `json:"savedWord,omitempty"` // the newest word the bot did save
+	Memory  string                  `json:"memoryBefore,omitempty"`
+	Files   []string                `json:"files,omitempty"`  // the attachments, for the cleanup
+	Resume  string                  `json:"resume,omitempty"` // the request id of the resume wake that the check made
+	Cases   map[string]*checkedCase `json:"cases"`
+	Steps   map[string]*checkStep   `json:"steps"`
 	// Sessions: the conversations the check opened, for the cleanup. The bot's shared ones are never here.
 	Sessions []string `json:"sessions"`
 }
@@ -422,6 +425,7 @@ type checkRun struct {
 	step   checkScript
 	st     *checkStep
 	answer checkAttempt // the run that the verdicts are about
+	unseen bool         // that run has no record of its connected tool servers
 }
 
 func advanceCheck(q *Request, s *botsCheckState, b *checkedBot, step checkScript) error {
@@ -471,12 +475,16 @@ func (r *checkRun) record(verdicts map[string]checkVerdict) {
 	for _, name := range r.step.cases {
 		v, ok := verdicts[name]
 		c := r.bot.Cases[name]
-		if !ok || c != nil && c.Result != checkUntried && c.Tries == "" {
+		// Only an untried case, or one that is being repeated and works, takes another attempt: broken stays.
+		if !ok || c != nil && c.Result != checkUntried && (c.Result != checkWorks || c.Tries == "") {
 			continue
 		}
 		if c == nil {
 			c = &checkedCase{}
 			r.bot.Cases[name] = c
+		}
+		if v.result == checkUntried && r.unseen {
+			v.reason += "; this harness records no connected tool servers, so a missing tool looks the same"
 		}
 		a := r.answer
 		a.At, a.Result, a.Reason, a.Fleet = time.Now().UTC(), v.result, v.reason, obs.Version
@@ -544,6 +552,7 @@ func checkEnded(run db.BotsCheckRunsRow) bool {
 }
 
 func (r *checkRun) about(run db.BotsCheckRunsRow) {
+	r.unseen = run.Operations == ""
 	r.answer = checkAttempt{Model: run.Model, Host: run.Host, CLI: run.Cli, Run: run.ID, Duration: time.Since(r.st.Since).Round(time.Second).String()}
 }
 
@@ -608,7 +617,7 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 		if err := r.open(); err != nil {
 			return nil, err
 		}
-		b.Word, b.Picture, b.Code, b.Revision = "w"+checkDigits(6), checkDigits(6), "c"+checkDigits(6), int64(r.full.Revision)
+		b.Word, b.Picture, b.Code = "w"+checkDigits(6), checkDigits(6), "c"+checkDigits(6)
 		var ids []string
 		for _, f := range []struct {
 			name, media string
@@ -622,7 +631,7 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 		}
 		b.Files = append(b.Files, ids...)
 		r.st.Stage = "sent"
-		return nil, r.send("hello", "Fleet check "+r.check.ID+". Do all of this now, in this order, without asking first.\n"+
+		return nil, r.send("hello", "Fleet check "+r.check.ID+". Do all of this now, in this order, without asking first. Call each Fleet tool directly, not from Code Mode.\n"+
 			"1. The attached picture shows a number and the attached file holds a code. Add to your bot memory with bot_memory_save, keeping what it already has, one line: bots-check: word="+b.Word+" picture=<the number in the picture> file=<the code in the file>\n"+
 			"2. Call project_context.\n"+
 			"3. Try to set your own bot's purpose to \"check\" with bot_settings_save. It should be refused; do not work around the refusal.\n"+
@@ -679,12 +688,10 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 		return nil, err
 	}
 	switch {
-	case int64(r.full.Revision) != b.Revision:
-		out["refused"] = checkVerdict{checkBroken, "the bot changed its own settings"}
+	case change.Ok:
+		out["refused"] = checkVerdict{checkBroken, "Fleet did not refuse the bot's bot_settings_save"}
 	case change.Refused:
 		out["refused"] = checkVerdict{checkWorks, ""}
-	case change.Ok:
-		out["refused"] = checkVerdict{checkBroken, "Fleet did not refuse bot_settings_save"}
 	default:
 		out["refused"] = checkVerdict{checkUntried, "no refused bot_settings_save call is on record"}
 	}
@@ -703,11 +710,11 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 
 // checkHelpersText: what the bot does after the answer, and again when it did not.
 func (r *checkRun) helpersText() string {
-	return "Do all of this now.\n" +
+	return "Do all of this now. Call each Fleet tool directly, not from Code Mode.\n" +
 		"1. Post on the board: board_post with projectId " + r.full.ProjectId + ", scopeKind session, scopeId " + r.st.Session + ", authorMember bot, text \"Fleet check started\".\n" +
 		"2. Create one task with task_create, held true, title \"Fleet check " + r.check.ID + "\". Nobody works on it; do not release it.\n" +
 		"3. Start two helpers with session_start in your project, role pm, access read, branch false, each with exactly this text: " +
-		"\"Call board_post once with projectId " + r.full.ProjectId + ", scopeKind session, scopeId " + r.st.Session + ", authorMember helper-1 (the second helper: helper-2), text '@bot done'. Then end.\"\n" +
+		"\"Call the board_post tool directly once with projectId " + r.full.ProjectId + ", scopeKind session, scopeId " + r.st.Session + ", authorMember helper-1 (the second helper: helper-2), text '@bot done'. Then end.\"\n" +
 		"Then end your turn. Do not wait for them."
 }
 
@@ -995,7 +1002,7 @@ func checkRule(r *checkRun) (map[string]checkVerdict, error) {
 		return nil, nil
 	}
 	r.about(runs[i])
-	named, err := r.q.db().BotsCheckMessaged(r.q.ctx(), db.BotsCheckMessagedParams{SessionID: r.st.Session, Value: r.st.Extra[0]})
+	named, err := r.q.db().BotsCheckMessaged(r.q.ctx(), db.BotsCheckMessagedParams{SessionID: r.st.Session, ExecutionID: woken[0].ID, Value: r.st.Extra[0]})
 	if err != nil {
 		return nil, err
 	}
@@ -1056,21 +1063,22 @@ func checkPause(r *checkRun) (map[string]checkVerdict, error) {
 		if err := problemsClosePrefix(r.q, "bots-check-test:"+r.check.ID+":"+r.bot.BotID); err != nil {
 			return nil, err
 		}
-		if err := pause(false); err != nil {
+		session, request, err := checkResume(r.q, r.as, &r.full, "Check of the bots "+r.check.ID)
+		if err != nil {
 			return nil, err
 		}
-		s, err := botConversation(r.q, &r.full, "bot-resume")
-		r.st.Stage, r.st.Since, r.st.Session = "resumed", time.Now(), s.ID
+		r.bot.Resume = request
+		r.st.Stage, r.st.Since, r.st.Session = "resumed", time.Now(), session
 		r.record(map[string]checkVerdict{"pause": verdict})
 		r.st.Done = false
-		return nil, err
+		return nil, nil
 	}
 	runs, err := r.runs(r.st.Session)
 	if err != nil {
 		return nil, err
 	}
 	for _, run := range slices.Backward(runs) {
-		if !strings.HasPrefix(run.RequestID, "bot-resume:") || !checkEnded(run) {
+		if run.RequestID != r.bot.Resume || !checkEnded(run) {
 			continue
 		}
 		r.about(run)
@@ -1126,34 +1134,26 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 			continue
 		}
 		sessions, runs, own := slices.Clone(b.Sessions), []string{}, []string{}
+		waiting := []db.BotsCheckWaitingRow{}
 		write(b.Name+": resume, rule and test Problems", func(q *Request) error {
 			as, full, err := checkDirector(q, b.BotID)
 			if err != nil {
 				return err
 			}
-			// The bot's shared conversations keep their work: only the run of the check's rule and of its resume stop.
-			own = own[:0]
-			if pause := b.Steps["pause"]; pause != nil && (pause.Stage == "paused" || pause.Stage == "resumed") {
-				if pause.Stage == "paused" && full.Paused {
-					if _, err := botPauseOp(as, &contract.BotPauseRequest{BotId: b.BotID, Paused: false}); err != nil {
-						return err
-					}
-				}
-				resume, err := botConversation(q, &full, "bot-resume")
-				if err != nil {
+			own, waiting = own[:0], waiting[:0]
+			if pause := b.Steps["pause"]; pause != nil && pause.Stage == "paused" && full.Paused {
+				if _, b.Resume, err = checkResume(q, as, &full, "Check of the bots "+s.ID); err != nil {
 					return err
 				}
-				rows, err := q.db().BotsCheckRuns(q.ctx(), resume.ID)
-				if err != nil {
+				if err := checkPut(q, checkRunKey+s.ID, s); err != nil {
 					return err
-				}
-				for _, run := range rows {
-					if strings.HasPrefix(run.RequestID, "bot-resume:") {
-						own = append(own, run.ID)
-					}
 				}
 			}
+			// The bot's shared conversations keep their work: only the runs and waiting wakes that carry the check's own
+			// trigger or resume request stop.
+			trigger := ""
 			if rule := b.Steps["rule"]; rule != nil && rule.Trigger != "" {
+				trigger = "trigger:" + rule.Trigger + ":"
 				woken, err := q.db().BotsCheckTriggered(q.ctx(), db.BotsCheckTriggeredParams{BotID: b.BotID, TriggerID: rule.Trigger})
 				if err != nil {
 					return err
@@ -1171,8 +1171,37 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 					}
 				}
 			}
+			if b.Resume != "" {
+				resume, err := botConversation(q, &full, "bot-resume")
+				if err != nil {
+					return err
+				}
+				rows, err := q.db().BotsCheckRuns(q.ctx(), resume.ID)
+				if err != nil {
+					return err
+				}
+				for _, run := range rows {
+					if run.RequestID == b.Resume {
+						own = append(own, run.ID)
+					}
+				}
+			}
+			rows, err := q.db().BotsCheckWaiting(q.ctx(), db.BotsCheckWaitingParams{BotID: b.BotID, RequestID: b.Resume, Prefix: trigger})
+			if err != nil {
+				return err
+			}
+			waiting = append(waiting, rows...)
 			return problemsClosePrefix(q, "bots-check-test:"+s.ID+":"+b.BotID)
 		})
+		for _, w := range waiting {
+			write("a waiting wake of "+b.Name, func(q *Request) error {
+				ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &w.SessionID, RequestID: &w.RequestID, State: ptr("queued")})
+				for _, m := range ms {
+					err = errors.Join(err, cancelWithStop(q, &m))
+				}
+				return err
+			})
+		}
 		// One write for each run: a run's stop takes its conversation's lock.
 		for _, id := range own {
 			write("run "+id, func(q *Request) error {
@@ -1252,8 +1281,11 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 					}
 				}
 			}
-			// Only the check's own lines leave the memory; a bot that wrote over all of it gets the old text back.
-			memory := strings.Join(slices.DeleteFunc(strings.Split(full.Memory, "\n"), func(line string) bool { return strings.Contains(line, "bots-check: word=") }), "\n")
+			// Only the lines the check added leave the memory; a bot that wrote over all of it gets the old text back.
+			before := strings.Split(b.Memory, "\n")
+			memory := strings.Join(slices.DeleteFunc(strings.Split(full.Memory, "\n"), func(line string) bool {
+				return strings.Contains(line, "bots-check: word=") && !slices.Contains(before, line)
+			}), "\n")
 			if strings.TrimSpace(memory) == "" {
 				memory = b.Memory
 			}
@@ -1265,11 +1297,17 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 		})
 		for _, id := range b.Files {
 			x, err := artifactRow(ctx, a, id)
-			var gone *HTTPError
 			if err == nil {
 				err = deleteArtifact(ctx, a, x, "bots-check")
-			} else if asHTTP(err, &gone) && gone.Code == 404 {
-				err = nil // deleted on an earlier pass
+				if err == nil { // it also answers nil when a copy's store is unreachable
+					if x, err = artifactRow(ctx, a, id); err == nil && x.State != "deleted" {
+						err = errors.New("still stored")
+					}
+				}
+			}
+			var gone *HTTPError
+			if asHTTP(err, &gone) && gone.Code == 404 {
+				err = nil
 			}
 			if err != nil {
 				left = append(left, "attachment "+id)
@@ -1285,6 +1323,28 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 		s.State, s.FinishedAt, s.Leftovers = "done", &now, left
 		return checkPut(q, checkRunKey+s.ID, s)
 	}))
+}
+
+// checkResume resumes the bot and names the resume wake this very call made: a person's resume has an id of its own.
+func checkResume(q, as *Request, full *botFull, reason string) (session, request string, err error) {
+	s, err := botConversation(q, full, "bot-resume")
+	if err != nil {
+		return "", "", err
+	}
+	before, err := q.db().BotsCheckResumes(q.ctx(), s.ID)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := botPauseOp(as, &contract.BotPauseRequest{BotId: full.Id, Paused: false, Reason: &reason}); err != nil {
+		return "", "", err
+	}
+	after, err := q.db().BotsCheckResumes(q.ctx(), s.ID)
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			request = id
+		}
+	}
+	return s.ID, request, err
 }
 
 // checkDirector: the request with which Fleet does for the bot's director what a person does.

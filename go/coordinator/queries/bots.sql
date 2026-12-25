@@ -513,14 +513,14 @@ FROM execution e WHERE e.session_id = @session_id::text AND e.kind = 'agent_run'
 ORDER BY e.seq;
 
 -- name: BotsCheckToolCall :one
--- The calls of one Fleet tool in a run: a tool block whose name ends with @name (mcp__fleet__x, MCP Tool x, x) or a Code
--- Mode source that calls fleet.@name. ok: one completed. refused: one that Fleet answered with 403.
+-- The direct calls of one Fleet tool in a run: a tool block whose name ends with @name (mcp__fleet__x, MCP Tool x, x). A
+-- Code Mode job is not one: it can complete while the call inside it has not. ok: one completed. refused: one that Fleet
+-- answered with 403.
 SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' = 'completed'), false)::boolean AS ok,
   coalesce(bool_or(b->>'state' = 'failed' AND (b->>'output' ~ 'statusCode[^0-9]{0,6}403' OR strpos(b->>'output', 'run cannot change a bot') > 0)), false)::boolean AS refused
 FROM event ev CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
   THEN ev.payload->'data'->'fleetNormalized'->'blocks' ELSE '[]'::jsonb END) b
-WHERE ev.execution_id = @execution_id::text AND NOT ev.delta AND b->>'kind' = 'tool'
-  AND (right(b->>'name', length(@name::text)) = @name::text OR strpos(b->>'input', 'fleet.' || @name::text || '(') > 0);
+WHERE ev.execution_id = @execution_id::text AND NOT ev.delta AND b->>'kind' = 'tool' AND right(b->>'name', length(@name::text)) = @name::text;
 
 -- name: BotsCheckSaid :one
 SELECT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id = @execution_id::text AND strpos(ev.payload::text, @value::text) > 0)::boolean AS said;
@@ -534,14 +534,29 @@ SELECT
   ARRAY(SELECT s.id FROM session s WHERE s.created_by_execution_id = ANY(@runs::text[]) ORDER BY s.seq)::text[] AS sessions;
 
 -- name: BotsCheckMessaged :one
--- A message that a turn of the conversation took: its text names @value, or its request id starts with @prefix.
+-- A message that a turn of the conversation took, in a run that a host started (@execution_id: that run alone): its text
+-- names @value, or its request id starts with @prefix.
 SELECT EXISTS (
-  SELECT 1 FROM message m WHERE m.session_id = @session_id::text
+  SELECT 1 FROM message m JOIN execution e ON e.id = m.execution_id AND e.started_at IS NOT NULL
+  WHERE m.session_id = @session_id::text AND (@execution_id::text = '' OR e.id = @execution_id::text)
     AND (@value::text <> '' AND strpos(m.text, @value::text) > 0 OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text))
   UNION ALL
-  SELECT 1 FROM queued_message m WHERE m.session_id = @session_id::text AND m.state IN ('started', 'steered')
+  SELECT 1 FROM queued_message m JOIN execution e ON e.id = m.execution_id AND e.started_at IS NOT NULL
+  WHERE m.session_id = @session_id::text AND m.state IN ('started', 'steered') AND (@execution_id::text = '' OR e.id = @execution_id::text)
     AND (@value::text <> '' AND strpos(m.text, @value::text) > 0 OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text))
 )::boolean AS delivered;
+
+-- name: BotsCheckResumes :many
+-- The resume wakes of a conversation, started or waiting.
+SELECT coalesce(m.request_id, '')::text FROM message m WHERE m.session_id = @session_id::text AND starts_with(m.request_id, 'bot-resume:')
+UNION
+SELECT coalesce(m.request_id, '')::text FROM queued_message m WHERE m.session_id = @session_id::text AND starts_with(m.request_id, 'bot-resume:');
+
+-- name: BotsCheckWaiting :many
+-- The wakes the check made that still wait in a conversation of the bot: its resume request, or its trigger's prefix.
+SELECT m.session_id::text AS session_id, m.request_id::text AS request_id FROM queued_message m JOIN session s ON s.id = m.session_id
+WHERE s.bot_id = @bot_id::text AND m.state = 'queued'
+  AND (m.request_id = nullif(@request_id::text, '') OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text));
 
 -- name: BotsCheckTriggered :many
 SELECT e.id, coalesce(e.session_id, '')::text AS session_id FROM execution e

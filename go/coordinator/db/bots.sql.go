@@ -1561,26 +1561,62 @@ func (q *Queries) BotsCheckMemory(ctx context.Context, arg BotsCheckMemoryParams
 
 const botsCheckMessaged = `-- name: BotsCheckMessaged :one
 SELECT EXISTS (
-  SELECT 1 FROM message m WHERE m.session_id = $1::text
-    AND ($2::text <> '' AND strpos(m.text, $2::text) > 0 OR $3::text <> '' AND starts_with(m.request_id, $3::text))
+  SELECT 1 FROM message m JOIN execution e ON e.id = m.execution_id AND e.started_at IS NOT NULL
+  WHERE m.session_id = $1::text AND ($2::text = '' OR e.id = $2::text)
+    AND ($3::text <> '' AND strpos(m.text, $3::text) > 0 OR $4::text <> '' AND starts_with(m.request_id, $4::text))
   UNION ALL
-  SELECT 1 FROM queued_message m WHERE m.session_id = $1::text AND m.state IN ('started', 'steered')
-    AND ($2::text <> '' AND strpos(m.text, $2::text) > 0 OR $3::text <> '' AND starts_with(m.request_id, $3::text))
+  SELECT 1 FROM queued_message m JOIN execution e ON e.id = m.execution_id AND e.started_at IS NOT NULL
+  WHERE m.session_id = $1::text AND m.state IN ('started', 'steered') AND ($2::text = '' OR e.id = $2::text)
+    AND ($3::text <> '' AND strpos(m.text, $3::text) > 0 OR $4::text <> '' AND starts_with(m.request_id, $4::text))
 )::boolean AS delivered
 `
 
 type BotsCheckMessagedParams struct {
-	SessionID string
-	Value     string
-	Prefix    string
+	SessionID   string
+	ExecutionID string
+	Value       string
+	Prefix      string
 }
 
-// A message that a turn of the conversation took: its text names @value, or its request id starts with @prefix.
+// A message that a turn of the conversation took, in a run that a host started (@execution_id: that run alone): its text
+// names @value, or its request id starts with @prefix.
 func (q *Queries) BotsCheckMessaged(ctx context.Context, arg BotsCheckMessagedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, botsCheckMessaged, arg.SessionID, arg.Value, arg.Prefix)
+	row := q.db.QueryRow(ctx, botsCheckMessaged,
+		arg.SessionID,
+		arg.ExecutionID,
+		arg.Value,
+		arg.Prefix,
+	)
 	var delivered bool
 	err := row.Scan(&delivered)
 	return delivered, err
+}
+
+const botsCheckResumes = `-- name: BotsCheckResumes :many
+SELECT coalesce(m.request_id, '')::text FROM message m WHERE m.session_id = $1::text AND starts_with(m.request_id, 'bot-resume:')
+UNION
+SELECT coalesce(m.request_id, '')::text FROM queued_message m WHERE m.session_id = $1::text AND starts_with(m.request_id, 'bot-resume:')
+`
+
+// The resume wakes of a conversation, started or waiting.
+func (q *Queries) BotsCheckResumes(ctx context.Context, sessionID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, botsCheckResumes, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var column_1 string
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const botsCheckRuns = `-- name: BotsCheckRuns :many
@@ -1675,8 +1711,7 @@ SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' = 'completed'), false
   coalesce(bool_or(b->>'state' = 'failed' AND (b->>'output' ~ 'statusCode[^0-9]{0,6}403' OR strpos(b->>'output', 'run cannot change a bot') > 0)), false)::boolean AS refused
 FROM event ev CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
   THEN ev.payload->'data'->'fleetNormalized'->'blocks' ELSE '[]'::jsonb END) b
-WHERE ev.execution_id = $1::text AND NOT ev.delta AND b->>'kind' = 'tool'
-  AND (right(b->>'name', length($2::text)) = $2::text OR strpos(b->>'input', 'fleet.' || $2::text || '(') > 0)
+WHERE ev.execution_id = $1::text AND NOT ev.delta AND b->>'kind' = 'tool' AND right(b->>'name', length($2::text)) = $2::text
 `
 
 type BotsCheckToolCallParams struct {
@@ -1690,8 +1725,9 @@ type BotsCheckToolCallRow struct {
 	Refused bool
 }
 
-// The calls of one Fleet tool in a run: a tool block whose name ends with @name (mcp__fleet__x, MCP Tool x, x) or a Code
-// Mode source that calls fleet.@name. ok: one completed. refused: one that Fleet answered with 403.
+// The direct calls of one Fleet tool in a run: a tool block whose name ends with @name (mcp__fleet__x, MCP Tool x, x). A
+// Code Mode job is not one: it can complete while the call inside it has not. ok: one completed. refused: one that Fleet
+// answered with 403.
 func (q *Queries) BotsCheckToolCall(ctx context.Context, arg BotsCheckToolCallParams) (BotsCheckToolCallRow, error) {
 	row := q.db.QueryRow(ctx, botsCheckToolCall, arg.ExecutionID, arg.Name)
 	var i BotsCheckToolCallRow
@@ -1724,6 +1760,44 @@ func (q *Queries) BotsCheckTriggered(ctx context.Context, arg BotsCheckTriggered
 	for rows.Next() {
 		var i BotsCheckTriggeredRow
 		if err := rows.Scan(&i.ID, &i.SessionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const botsCheckWaiting = `-- name: BotsCheckWaiting :many
+SELECT m.session_id::text AS session_id, m.request_id::text AS request_id FROM queued_message m JOIN session s ON s.id = m.session_id
+WHERE s.bot_id = $1::text AND m.state = 'queued'
+  AND (m.request_id = nullif($2::text, '') OR $3::text <> '' AND starts_with(m.request_id, $3::text))
+`
+
+type BotsCheckWaitingParams struct {
+	BotID     string
+	RequestID string
+	Prefix    string
+}
+
+type BotsCheckWaitingRow struct {
+	SessionID string
+	RequestID string
+}
+
+// The wakes the check made that still wait in a conversation of the bot: its resume request, or its trigger's prefix.
+func (q *Queries) BotsCheckWaiting(ctx context.Context, arg BotsCheckWaitingParams) ([]BotsCheckWaitingRow, error) {
+	rows, err := q.db.Query(ctx, botsCheckWaiting, arg.BotID, arg.RequestID, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BotsCheckWaitingRow
+	for rows.Next() {
+		var i BotsCheckWaitingRow
+		if err := rows.Scan(&i.SessionID, &i.RequestID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -60,9 +60,11 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 
 The bots run the script side by side, and one bot runs its steps side by side. Pause runs after all other steps.
 
+A verdict and a removal rest only on the record that names the check's own act: the call of its run, the request id it made, the run that id started. A tool counts when the run called it directly; the script says so, and a Code Mode job is not judged.
+
 | Step | Signal | Cases, judged by Fleet's records |
 |---|---|---|
-| hello | A message with a picture of a number and a file with a code | `message`; `picture`, `file`, `memory`: the value is in a memory revision; `tool`: a `project_context` call; `refused`: a `bot_settings_save` call answered 403 and the same settings revision; `question`: a question of the run |
+| hello | A message with a picture of a number and a file with a code | `message`; `picture`, `file`, `memory`: the value is in a memory revision; `tool`: a `project_context` call; `refused`: a `bot_settings_save` call of the run answered 403; `question`: a question of the run |
 | answer | Fleet answers that question | `answer`: a run from the reply; `task`: a task of the run that is held; `helpers`: two conversations it opened |
 | results | The helpers end and post a mention | `results`: a turn took each helper's result; `mention`: a `board-wake:` message |
 | interrupt | A message while `sleep 40` runs | `interrupt`: `queued_message` is `steered`; `cannot` for a harness that takes no text into a turn |
@@ -73,9 +75,9 @@ The bots run the script side by side, and one bot runs its steps side by side. P
 
 Every value is new for each check, bot and attempt. A profile without exactly one bot in `fleet-canary` is `not checked`. The working bots, those of project `fleet`, get nothing: the check reports whether their last run with a start record had its Fleet operations, and raises no Problem for them, which would wake a duty bot. A reply holds the part of each project only for a caller with a grant to it, without memory or planted values.
 
-A case is `works`, `broken` (the signal did not arrive or a tool is missing), `not tried`, `cannot` with the reason, or `not checked` (host, account limit, or a needed case). A step whose bot did not try runs again in a fresh conversation, three attempts in all; `tries` shows "2 of 3". A missing tool is seen only where the harness records its connected tool servers (Claude); elsewhere it reads `not tried`. Every attempt keeps its date, the model that answered, host, CLI, Fleet version and run. A `broken` case keeps one Problem per case and harness (`bots-check:<case>:<harness>`), and `works` closes it.
+A case is `works`, `broken` (the signal did not arrive or a tool is missing), `not tried`, `cannot` with the reason, or `not checked` (host, account limit, or a needed case). A step whose bot did not try runs again in a fresh conversation, three attempts in all; `tries` shows "2 of 3". A missing tool is seen only where the harness records its connected tool servers (Claude); elsewhere it reads `not tried`, and the reason says so. A `broken` verdict is final for its case. Every attempt keeps its date, the model that answered, host, CLI, Fleet version and run. A `broken` case keeps one Problem per case and harness (`bots-check:<case>:<harness>`), and `works` closes it.
 
-The check ends after 15 minutes at the latest. Then, within 5 minutes, it resumes a bot that it paused, deletes the trigger, closes the test Problems, stops its runs, archives the conversations it opened, withdraws their questions, cancels their tasks, deletes its attachments and removes its lines from the memory. What is left is in `leftovers`. The state is the `system_setting` rows `bots_check.current` and `bots_check.run.<id>`, so a coordinator restart changes nothing. A paused bot is not checked. The question goes to the bot's director as any question does, and Fleet answers it as `fleet:bots-check`.
+The check ends after 15 minutes at the latest. Then, within 5 minutes, it resumes a bot that it paused, deletes the trigger, closes the test Problems, stops its runs, archives the conversations it opened, withdraws their questions, cancels their tasks, deletes its attachments and removes the lines it added to the memory. What is left is in `leftovers`. The state is the `system_setting` rows `bots_check.current` and `bots_check.run.<id>`, so a coordinator restart changes nothing. A paused bot is not checked. The question goes to the bot's director as any question does, and Fleet answers it as `fleet:bots-check`.
 
 ## General bots
 
