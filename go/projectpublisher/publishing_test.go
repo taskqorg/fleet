@@ -26,9 +26,9 @@ func readyNeedsReviewOfHead(t *testing.T) {
 	repository := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
 	now := time.Now()
 	statuses, writes := "null", []string{}
-	lag, drop := 0, false // reads that miss the written status; a write that never shows
+	lag, drop, broken := 0, false, false // reads that miss the written status; a write that never shows; reads that fail
 	status := func(state, kind, login string) string {
-		return fmt.Sprintf(`{"state":%q,"description":"Pass","targetUrl":null,"createdAt":"2026-12-25T11:10:17Z","creator":{"__typename":%q,"login":%q}}`, state, kind, login)
+		return fmt.Sprintf(`{"state":%q,"description":"Pass","targetUrl":"https://fleet.invalid/results/a","createdAt":"2026-12-25T11:10:17Z","creator":{"__typename":%q,"login":%q}}`, state, kind, login)
 	}
 	passed := status("SUCCESS", "Bot", Slug)
 	g := github{token: token{value: "invented", verified: now, expires: now.Add(time.Hour)}}
@@ -54,6 +54,9 @@ func readyNeedsReviewOfHead(t *testing.T) {
 				if lag > 0 {
 					lag, latest = lag-1, "null"
 				}
+				if broken {
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				}
 				body = fmt.Sprintf(`{"data":{"repository":{"object":{"oid":%q,"status":{"context":%s}}}}}`, head, latest)
 			}
 		default:
@@ -62,7 +65,7 @@ func readyNeedsReviewOfHead(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
 	ready := Operation{Action: "mark_ready", Branch: branch, Number: 42, Base: "main"}
-	review := Operation{Action: "record_code_review", Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Description: "Pass"}
+	review := Operation{Action: "record_code_review", Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Description: "Pass", TargetURL: "https://fleet.invalid/results/a"}
 	for name, reviews := range map[string]string{
 		"no review":               "null",
 		"failed review":           status("FAILURE", "Bot", Slug),
@@ -84,6 +87,16 @@ func readyNeedsReviewOfHead(t *testing.T) {
 	defer cancel()
 	if _, err := g.publication(short, review); err == nil || err.Error() != "publisher-code-review-readback-unconfirmed: status absent" {
 		t.Fatalf("a missing status was recorded: %v", err)
+	}
+	broken = true
+	if _, err := g.publication(t.Context(), review); err == nil || err.Error() != "publisher-code-review-readback-unconfirmed: publisher-provider-http-502" {
+		t.Fatalf("a failed read after the write lost its step: %v", err)
+	}
+	broken, writes = false, nil
+	unnamed := review
+	unnamed.TargetURL = ""
+	if _, err := g.publication(t.Context(), unnamed); err == nil || len(writes) != 0 {
+		t.Fatalf("a review without its artifact was written: %v, writes %v", err, writes)
 	}
 	// The same request again: the first read misses the status and a later one shows it.
 	drop, lag, writes = false, 1, nil

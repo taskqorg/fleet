@@ -503,10 +503,11 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 }
 
 func (g github) review(ctx context.Context, op Operation, out map[string]any) error {
-	base := map[string]any{"state": "success", "context": "code-review", "description": op.Description}
-	if op.TargetURL != "" {
-		base["target_url"] = op.TargetURL
+	// The target URL names the review artifact: without it the readback could not prove which review it is.
+	if op.TargetURL == "" {
+		return errors.New("publisher-code-review-artifact-url-missing")
 	}
+	base := map[string]any{"state": "success", "context": "code-review", "description": op.Description, "target_url": op.TargetURL}
 	if err := g.rest(ctx, http.MethodPost, repoPath+"/statuses/"+op.Head, base, nil); err != nil {
 		return err
 	}
@@ -533,7 +534,7 @@ func (g github) readbackCodeReview(ctx context.Context, op Operation) (githubCom
 		v, err := g.latestCodeReview(ctx, op.Head)
 		switch {
 		case err != nil && (ctx.Err() == nil || differs == ""):
-			return v, err
+			return v, fmt.Errorf("publisher-code-review-readback-unconfirmed: %w", err)
 		case err != nil: // the window closed during a read; keep what the previous one found
 		case v.State == "":
 			differs = "status absent"
