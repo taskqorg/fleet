@@ -473,7 +473,16 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 		}
 		for _, name := range hubSpanReads {
 			op := contract.Operations[name]
-			tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+			description, schema := op.Description, op.InputSchema
+			if name == "telemetry_trace" { // no executionId on the hub (dispatchHubSpanRead)
+				object := recOf(schema)
+				props := recOf(object["properties"])
+				delete(props, "executionId")
+				object["properties"] = jsonBytes(props)
+				schema = jsonBytes(object)
+				description += " Outside agents have no executionId selector."
+			}
+			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: schema})
 		}
 		tools = append(tools,
 			mcpserve.Tool{
@@ -1152,6 +1161,10 @@ func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hu
 	var args rawObject
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	// The execution lookup of telemetry_trace reads PostgreSQL under the person's scope, which does not know the hub's.
+	if _, ok := args["executionId"]; ok && name == "telemetry_trace" {
+		return hubToolOutcome{}, fail(400, "Use traceId; telemetry_query with executionId returns it")
 	}
 	var projects []agentHubProject
 	if err := a.store.Read(ctx, nil, func(q *Request) error {

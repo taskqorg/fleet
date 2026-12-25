@@ -403,22 +403,17 @@ func spanDeleteExecutions(ctx context.Context, ids []string) error {
 	return spanStore.Exec(ctx, "DELETE FROM span WHERE execution_id IN {ids:Array(String)}", map[string]string{"ids": clickhouseStrings(ids)})
 }
 
-// spanScope: the SQL filter and parameters of the caller's spans: none with full access, else only rows of granted
-// projects (system spans have no project and never match).
+// spanScope: the SQL filter and parameters of the caller's spans: none with full access, else only rows of the projects
+// databaseScopeOf gives the person (system spans have no project and never match).
 func spanScope(p *Person, params map[string]string) string {
 	if fullAccess(p) {
 		return "1"
 	}
-	if hasAllProjects(p) {
+	ids := databaseScopeOf(p).ProjectIDs
+	if ids == "*" {
 		return "project_id != ''"
 	}
-	ids := []string{}
-	for _, g := range p.Grants {
-		if g.Kind == "project" {
-			ids = append(ids, g.ID)
-		}
-	}
-	params["scope"] = clickhouseStrings(ids)
+	params["scope"] = clickhouseStrings(strings.Split(ids, ","))
 	return "project_id IN {scope:Array(String)}"
 }
 
@@ -840,8 +835,10 @@ var telemetryQuerySlots = make(chan struct{}, 2)
 const (
 	telemetryQueryRows  = 500
 	telemetryQueryBytes = 60 << 10 // under the hub's reply cap (agentHubMaxReplyBytes), so rows are left out whole
-	// readingAge is how long a reading (kind check) stands for after its start: hosts and the statement meter write one a minute.
-	readingAge = time.Minute
+	// telemetryReadings are the rows written once a minute, a total or an instant of that minute: their duration is no
+	// interval of work. readingAge is how long one stands for after its start. Every other span counts by its interval.
+	telemetryReadings = "(startsWith(name, '" + statementSpan + "') OR name IN ('" + statementMeterSpan + "', 'host.heartbeat', 'process.reading'))"
+	readingAge        = time.Minute
 
 	narrowQuestion = "Narrow the question: a shorter time range, or a name, namePrefix, service, host or minDurationMs filter."
 )
@@ -872,7 +869,7 @@ func telemetryMoment(r *contract.TelemetryQueryRequest, out *contract.TelemetryQ
 		out.At = ptr(at.Format(time.RFC3339Nano))
 		a, since := param("at", at), param("since", at.Add(-readingAge))
 		return []string{"start <= " + a, end + " >= " + since,
-			"if(kind = 'check', start > " + since + ", " + end + " >= " + a + ")"}, nil
+			"if(" + telemetryReadings + ", start > " + since + ", " + end + " >= " + a + ")"}, nil
 	}
 	if r.From == nil || r.To == nil {
 		return nil, fail(400, "Give either at, or from and to")
@@ -890,7 +887,7 @@ func telemetryMoment(r *contract.TelemetryQueryRequest, out *contract.TelemetryQ
 	}
 	out.From, out.To = ptr(from.Format(time.RFC3339Nano)), ptr(to.Format(time.RFC3339Nano))
 	f := param("from", from)
-	return []string{"start < " + param("to", to), end + " >= " + f, "(kind != 'check' OR start >= " + f + ")"}, nil
+	return []string{"start < " + param("to", to), end + " >= " + f, "(NOT " + telemetryReadings + " OR start >= " + f + ")"}, nil
 }
 
 // telemetryWhere is the whole predicate of a question: the caller's projects, the time and the filters.
@@ -923,7 +920,7 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 		where = append(where, "startsWith(name, {prefix:String})")
 	}
 	if r.Kind == nil && r.Name == nil && r.NamePrefix == nil {
-		where = append(where, "kind != 'check'") // readings are not work
+		where = append(where, "NOT "+telemetryReadings) // readings are not work
 	}
 	if r.MinDurationMs != nil {
 		params["minNs"] = strconv.FormatUint(uint64(max(*r.MinDurationMs, 0)*1e6), 10)
