@@ -345,6 +345,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 	}
 	changedReadiness := !create && projectReadinessInputsChanged(beforeSettings, afterSettings)
+	if changedReadiness { // the start gate must not answer for the old repositories or checkouts
+		if err := reconcileProjectPreparationQuestion(q, id); err != nil {
+			return nil, err
+		}
+	}
 	if changedReadiness || shouldAutoPrepareProject(create, beforeSettings, afterSettings) {
 		normalizedAfter, _, err := projectSettings(bundle["settings"])
 		if err != nil {

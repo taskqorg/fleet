@@ -210,6 +210,11 @@ func readinessMissing(i *readinessItem, actor, next string) {
 // readinessCheckItem folds the checks a host's readiness run made of one thing: any failure refuses it, else any answer
 // that is not ok is no answer, else proven. No check leaves it not tested.
 func readinessCheckItem(i *readinessItem, checks []contract.ReadinessCheck, test string, at int64, actor string, next func(contract.ReadinessCheck) string) {
+	for n, c := range checks {
+		if strings.HasSuffix(deref(c.Reason), "-deadline") { // the executor records its own timeout as a failure: no answer
+			checks[n].Status = contract.CheckStatusUnknown
+		}
+	}
 	for _, status := range []contract.CheckStatus{contract.CheckStatusFailed, contract.CheckStatusUnknown, contract.CheckStatusOk} {
 		for _, c := range checks {
 			if c.Status != status {
@@ -454,6 +459,9 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
+			if at > 0 && len(got) == 0 { // a finished check said nothing of it: no account there runs the roles' tools
+				readinessUntestable(&i)
+			}
 			if tool == "browser" && i.State == itemProven && !started {
 				i = readinessNew(i.Kind, i.Label, host)
 				i.Note, i.Next = ptr("Installed"), "Not checked: the browser start; the host check recorded none"
@@ -850,7 +858,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 	keep := func(i *readinessItem) {
 		key := readinessItemKey(*i)
-		if p := keepProof(i, stored.Items[key], in.now); p != (readinessProof{}) {
+		old, seen := stored.Items[key]
+		if !seen && (i.Label == "Setup command" || i.Label == "Project check") { // listed only when failed: two in a row too
+			old = readinessProof{Proven: true, Test: "readiness check"}
+		}
+		if p := keepProof(i, old, in.now); p != (readinessProof{}) {
 			report.gate.Items[key] = p
 		}
 	}

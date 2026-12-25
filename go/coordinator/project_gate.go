@@ -86,6 +86,9 @@ func keepProof(i *readinessItem, old readinessProof, now int64) readinessProof {
 			return old
 		}
 	case !valid:
+		if old.Refusals > 0 { // a refused tool stays refused when a later check says nothing of it
+			i.Actor = firstString(i.Actor, "Host administrator")
+		}
 		return old
 	}
 	readinessProve(i, old.Test, 0)
