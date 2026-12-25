@@ -173,7 +173,12 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 	}
 	defer resp.Body.Close()
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, toSignIn(resp):
+	case toSignIn(resp):
+		return "", "auth_rejected"
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
+		if session := sessionCookie(resp); session != "" {
+			return session, "unexpected_status" // signed in, and the application behind refused the page
+		}
 		return "", "auth_rejected"
 	case probe.Status != nil && resp.StatusCode != int(*probe.Status), probe.Status == nil && resp.StatusCode != http.StatusOK:
 		return sessionCookie(resp), "unexpected_status"

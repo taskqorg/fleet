@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -155,8 +156,10 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 			err = accessConnectionDown(q, g)
 		}
 	case op == "revoke":
-	case !res.Ok && op == "probe" && noAnswerText(out.Error):
-		err = note("probe", res) // no answer: the grant stays as it is
+	case !res.Ok && op == "probe" && !strings.Contains(out.Error, " may "):
+		// A recipe keeps its last line only, which cannot tell an outage from a lost right: only "may …", too many
+		// rights, switches the access off.
+		err = note("probe", res)
 	case res.Ok:
 		if err = note("probe", res); err == nil {
 			err = accessGrantTransition(q, g.ID, "ready")
