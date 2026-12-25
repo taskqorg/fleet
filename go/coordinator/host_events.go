@@ -416,8 +416,16 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 	if err := ingestRunHealth(q, execution, prepared); err != nil {
 		return none, err
 	}
-	if err := ingestRunOutcome(q, execution); err != nil {
-		return none, err
+	// A teardown or a lost outbox entry says nothing about the run: a late one of an ended attempt is no new outcome,
+	// and must not count against its route.
+	hasLiveEvent := slices.ContainsFunc(prepared, func(p preparedEvent) bool {
+		typ := p.value.text("type")
+		return typ != string(contract.FleetEventTypeTeardown) && typ != string(contract.FleetEventTypeOutboxFailed)
+	})
+	if hasLiveEvent {
+		if err := ingestRunOutcome(q, execution); err != nil {
+			return none, err
+		}
 	}
 	for _, p := range prepared {
 		if c := p.conflict; c != nil && c.State != "delivered" {
@@ -435,12 +443,9 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 	if err := cleanupClosedDeltas(q, xid); err != nil {
 		return none, err
 	}
-	hasLiveEvent, hasProcessClosed, hasConfirmedUsage, hasReceiptOutboxFailed, hasArtifactOutboxFailed := false, false, false, false, false
+	hasProcessClosed, hasConfirmedUsage, hasReceiptOutboxFailed, hasArtifactOutboxFailed := false, false, false, false
 	for _, p := range prepared {
 		typ := p.value.text("type")
-		if typ != string(contract.FleetEventTypeTeardown) && typ != string(contract.FleetEventTypeOutboxFailed) {
-			hasLiveEvent = true
-		}
 		if typ == string(contract.FleetEventTypeProcessClosed) {
 			hasProcessClosed = true
 		}

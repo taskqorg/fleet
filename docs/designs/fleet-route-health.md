@@ -37,7 +37,7 @@ A route with no observation is `healthy`. Unknown inputs (a collection error, a 
 
 ## Inputs
 
-All inputs reach one function, `routeObserve(route, outcome)`, which runs in the same transaction as the receipt that carries the outcome and is idempotent per execution ID, so a replayed receipt changes nothing.
+All inputs reach one function, `routeObserve(route, outcome)`, which runs in the same transaction as the receipt that carries the outcome and is idempotent per execution ID, so a replayed receipt changes nothing. A host event batch that holds only teardowns or lost outbox entries is no input: a late one of an ended attempt is not a new outcome.
 
 | Input | Outcome | Replaces |
 |---|---|---|
