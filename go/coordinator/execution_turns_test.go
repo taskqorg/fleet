@@ -55,6 +55,55 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
+	// A prepared resource summary is not served while an execution that left the project, or was deleted, is still in
+	// it. Executions are written as in production: the triggers queue the removal work and set tombstoned_at.
+	t.Run("prepared departure", func(t *testing.T) {
+		// Deleted rows are visible, as to the maintenance check and to the deletion that sets tombstoned_at.
+		showingDeleted := func(do func(pgx.Tx) error) {
+			if err := pgx.BeginFunc(e.ctx, e.ownerStore.pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(e.ctx, "SELECT set_config('fleet.project_ids','*',true), set_config('fleet.deleted','on',true)"); err != nil {
+					return err
+				}
+				return do(tx)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pending := func() (got bool) {
+			showingDeleted(func(tx pgx.Tx) (err error) {
+				got, err = db.New(tx).ResourcePreparedHasPendingDeparture(e.ctx, "departing")
+				return err
+			})
+			return got
+		}
+		drain := func() { lifecycleSQL(t, e, "DELETE FROM resource_work") }
+		for _, id := range []string{"departs", "deleted"} {
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,data) VALUES ($1,'agent_run','succeeded','departing','{}')", id)
+		}
+		check := func(step string, want bool) {
+			if got := pending(); got != want {
+				t.Errorf("%s: pending departure %t, want %t", step, got, want)
+			}
+		}
+		check("queued work of executions that stay", false)
+		drain()
+		lifecycleSQL(t, e, "UPDATE execution SET project_id='elsewhere' WHERE id='departs'")
+		check("moved away, removal queued", true)
+		drain()
+		check("moved away, removal done", false)
+		showingDeleted(func(tx pgx.Tx) error {
+			_, err := tx.Exec(e.ctx, "UPDATE execution SET tombstoned_at=now() WHERE id='deleted'")
+			return err
+		})
+		drain()
+		check("deleted, nothing retained", false)
+		lifecycleSQL(t, e, "INSERT INTO resource_contribution(execution_id,project_id,source_sha,included,facts,method,method_sha) VALUES ('deleted','departing','',true,'{}','{}','')")
+		check("deleted, contribution retained", true)
+		lifecycleSQL(t, e, "DELETE FROM resource_contribution WHERE execution_id='deleted'")
+		check("deleted, contribution removed", false)
+		drain()
+	})
+
 	t.Run("reclaim", func(t *testing.T) {
 		for host, age := range map[string]string{"dead-host": "11 minutes", "live-host": "1 minute"} {
 			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-$2::text::interval,'{}')`, host, age)
