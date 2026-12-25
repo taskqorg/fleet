@@ -76,7 +76,7 @@ A profile can name a line in `modelLine`; `model` then holds the line's current 
 | Codex Sol | `codex-sol` | `gpt-<version>-sol` | a higher version |
 | Gemini Orchestrator | `gemini-orchestrator` | `gemini-pro-orchestrator-<codename>` | no order: any codename the profile never had |
 
-Every step runs when a login reports the models it offers (`account-inspect`); there is no timer. A profile has one candidate at a time and at most one open question. A question stands only while Fleet can make its move (from the current model, to one still offered); otherwise Fleet withdraws it, and a withdrawn question keeps the current model.
+Every step runs when a login reports the models it offers (`account-inspect`); there is no timer. A profile has one candidate at a time and at most one open question. A question is about one move and stands only while Fleet can make it (from the current model, to a candidate); otherwise Fleet withdraws it, which decides nothing: the move is judged again if it returns. A person's answer or dismissal of a move from the current model holds, whatever the price later does.
 
 1. A newer model of the line starts the host qualification of [host updates](../designs/fleet-host-updates.md) as a Lab experiment: one trial (`pins-qualify`) on each live host whose ready login offers it.
 2. A failed trial, or one that another model answered, raises a Problem and the profile keeps its model.

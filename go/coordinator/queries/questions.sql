@@ -23,9 +23,6 @@ UPDATE question SET state='withdrawn' WHERE id=ANY(sqlc.arg(ids)::text[]) AND st
 -- The question's row as a record keyed by column name (questionRecord: the answer checks and the answer replies).
 SELECT to_jsonb(qu)::jsonb FROM question qu WHERE qu.id=$1;
 
--- name: QuestionByRequest :one
-SELECT id, state, answer FROM question WHERE request_id= @request_id::text AND tombstoned_at IS NULL LIMIT 1;
-
 -- name: QuestionExists :one
 SELECT EXISTS (SELECT 1 FROM question WHERE id=$1);
 
@@ -104,5 +101,6 @@ LEFT JOIN LATERAL (
  ORDER BY m.seq LIMIT 1
 ) qm ON true;
 
--- name: ModelLineOpenQuestions :many
-SELECT id, request_id FROM question WHERE state='open' AND tombstoned_at IS NULL AND starts_with(request_id, @prefix::text);
+-- name: ModelLineQuestions :many
+-- Fleet's cost cards of a profile: only Fleet writes the marker modelLine into a question's data.
+SELECT id, state, answer, data FROM question WHERE tombstoned_at IS NULL AND data->>'modelLine' = @profile::text ORDER BY seq;

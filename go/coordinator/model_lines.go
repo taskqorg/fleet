@@ -28,6 +28,7 @@ const (
 	modelLineGroup = "model-line:" // and <profile>:<model>: the Lab group of a trial, the request of its question
 	modelLineTake  = "Take the new model"
 	modelLineKeep  = "Keep the current model"
+	modelLineStale = "Fleet can no longer make this move" // the reason of Fleet's own withdrawal
 )
 
 // modelOffersChanged runs the line pass after a login's model report; before is what it offered until now.
@@ -141,12 +142,14 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 			had[old.text("model")] = true
 		}
 	}
-	if waits, err := modelLineCard(q, id, current, offered); err != nil || waits {
+	candidates := lineCandidates(line, current, offered, had)
+	waits, decided, err := modelLineCards(q, id, current, candidates)
+	if err != nil || waits {
 		return err
 	}
 	// One candidate at a time: a trial is finished before another starts.
 	next := ""
-	for _, candidate := range lineCandidates(line, current, offered, had) {
+	for _, candidate := range candidates {
 		group := modelLineGroup + id + ":" + candidate
 		state, started, err := pinsExperimentProgress(q, group)
 		switch {
@@ -172,17 +175,16 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 			}
 			continue
 		}
-		why, err := modelCostsMore(q, current, candidate)
-		if err != nil {
-			return err
-		}
-		if why != "" { // the answer is for this move only, from current to candidate
-			answer, err := modelLineAsk(q, group+" from "+current, id, line, current, candidate, why)
-			if err != nil || answer == "" {
+		switch answer, said := decided[candidate]; {
+		case said && answer != modelLineTake:
+			continue
+		case !said:
+			why, err := modelCostsMore(q, current, candidate)
+			if err != nil {
 				return err
 			}
-			if answer != modelLineTake {
-				continue
+			if why != "" {
+				return modelLineAsk(q, group+" from "+current, id, line, current, candidate, why)
 			}
 		}
 		return modelLineMove(q, id, line, candidate)
@@ -193,25 +195,41 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 	return modelLineTrial(q, modelLineGroup+id+":"+next, line, harness, next, accounts)
 }
 
-// modelLineCard: whether the profile waits for the owner. A profile has at most one open question, and it stands only
-// while Fleet can make its move: from the current model, to one still offered. Any other is withdrawn.
-func modelLineCard(q *Request, id, current string, offered []string) (bool, error) {
-	prefix := modelLineGroup + id + ":"
-	open, err := q.db().ModelLineOpenQuestions(q.ctx(), prefix)
+// modelLineCards: the one reading of a profile's cost cards, known by Fleet's marker in their data and never by a request
+// id. A card is about one move. An open one stands while Fleet can make that move (from the current model to a candidate)
+// and is otherwise withdrawn, which decides nothing. decided holds, per candidate from current, what a person said:
+// modelLineTake, or anything else to keep the model (a dismissed card too).
+func modelLineCards(q *Request, id, current string, candidates []string) (waits bool, decided map[string]string, err error) {
+	cards, err := q.db().ModelLineQuestions(q.ctx(), id)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	waits := false
+	decided = map[string]string{}
 	var stale []string
-	for _, c := range open {
-		next, from, _ := strings.Cut(strings.TrimPrefix(deref(c.RequestID), prefix), " from ")
-		if from == current && slices.Contains(offered, next) {
+	for _, c := range cards {
+		var card struct {
+			From       string `json:"from"`
+			To         string `json:"to"`
+			Withdrawal struct {
+				Reason string `json:"reason"`
+			} `json:"withdrawal"`
+		}
+		if err := lenientDecode(c.Data, &card); err != nil {
+			return false, nil, err
+		}
+		switch {
+		case string(c.State) == "open" && card.From == current && slices.Contains(candidates, card.To):
 			waits = true
-		} else {
+		case string(c.State) == "open":
 			stale = append(stale, c.ID)
+		case card.From != current:
+		case string(c.State) == "answered":
+			decided[card.To] = deref(c.Answer)
+		case card.Withdrawal.Reason != modelLineStale:
+			decided[card.To] = modelLineKeep
 		}
 	}
-	return waits, questionsWithdrawReason(q, stale, "Fleet can no longer make this move")
+	return waits, decided, questionsWithdrawReason(q, stale, modelLineStale)
 }
 
 // modelLineOtherAnswered: why a passed trial does not count: a run of it was answered by another model.
@@ -331,25 +349,12 @@ func modelCostsMore(q *Request, current, next string) (string, error) {
 	return "", nil
 }
 
-// modelLineAsk asks the owner once and returns the answer, "" while there is none; a withdrawn question keeps the model.
-func modelLineAsk(q *Request, request, profile string, line contract.ModelLineInfo, current, next, why string) (string, error) {
-	asked, err := q.db().QuestionByRequest(q.ctx(), request)
-	if err == nil {
-		switch string(asked.State) {
-		case "open":
-			return "", nil
-		case "withdrawn":
-			return modelLineKeep, nil
-		}
-		return deref(asked.Answer), nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
+// modelLineAsk asks the owner about one move.
+func modelLineAsk(q *Request, request, profile string, line contract.ModelLineInfo, current, next, why string) error {
 	project := ciProject
 	bots, err := q.db().BotList(q.ctx(), db.BotListParams{})
 	if err != nil {
-		return "", err
+		return err
 	}
 	for _, b := range bots {
 		if bot, err := readBot(q, b.ID); err == nil && bot.Settings.ProfileId == profile {
@@ -359,8 +364,8 @@ func modelLineAsk(q *Request, request, profile string, line contract.ModelLineIn
 	}
 	_, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, RequestID: &request, AskedBy: ptr("Fleet"), AddressedTo: ptr(ownerEmail(q)),
 		Text:    fmt.Sprintf("%s: %s passed its trial, but %s. Should the profile %s move from %s to %s? Without an answer it stays on %s.", line.Name, next, why, profile, current, next, current),
-		Options: jsonBytes([]string{modelLineTake, modelLineKeep}), Data: jsonBytes(map[string]string{"modelLine": profile})})
-	return "", err
+		Options: jsonBytes([]string{modelLineTake, modelLineKeep}), Data: jsonBytes(map[string]string{"modelLine": profile, "from": current, "to": next})})
+	return err
 }
 
 // lineSeeded: a saved profile that names a line and no model starts from the line's seed.

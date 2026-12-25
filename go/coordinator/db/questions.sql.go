@@ -116,25 +116,33 @@ func (q *Queries) AgentQuestions(ctx context.Context, arg AgentQuestionsParams) 
 	return items, nil
 }
 
-const modelLineOpenQuestions = `-- name: ModelLineOpenQuestions :many
-SELECT id, request_id FROM question WHERE state='open' AND tombstoned_at IS NULL AND starts_with(request_id, $1::text)
+const modelLineQuestions = `-- name: ModelLineQuestions :many
+SELECT id, state, answer, data FROM question WHERE tombstoned_at IS NULL AND data->>'modelLine' = $1::text ORDER BY seq
 `
 
-type ModelLineOpenQuestionsRow struct {
-	ID        string
-	RequestID *string
+type ModelLineQuestionsRow struct {
+	ID     string
+	State  QuestionState
+	Answer *string
+	Data   []byte
 }
 
-func (q *Queries) ModelLineOpenQuestions(ctx context.Context, prefix string) ([]ModelLineOpenQuestionsRow, error) {
-	rows, err := q.db.Query(ctx, modelLineOpenQuestions, prefix)
+// Fleet's cost cards of a profile: only Fleet writes the marker modelLine into a question's data.
+func (q *Queries) ModelLineQuestions(ctx context.Context, profile string) ([]ModelLineQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, modelLineQuestions, profile)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ModelLineOpenQuestionsRow
+	var items []ModelLineQuestionsRow
 	for rows.Next() {
-		var i ModelLineOpenQuestionsRow
-		if err := rows.Scan(&i.ID, &i.RequestID); err != nil {
+		var i ModelLineQuestionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.Answer,
+			&i.Data,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -243,23 +251,6 @@ func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]Q
 		return nil, err
 	}
 	return items, nil
-}
-
-const questionByRequest = `-- name: QuestionByRequest :one
-SELECT id, state, answer FROM question WHERE request_id= $1::text AND tombstoned_at IS NULL LIMIT 1
-`
-
-type QuestionByRequestRow struct {
-	ID     string
-	State  QuestionState
-	Answer *string
-}
-
-func (q *Queries) QuestionByRequest(ctx context.Context, requestID string) (QuestionByRequestRow, error) {
-	row := q.db.QueryRow(ctx, questionByRequest, requestID)
-	var i QuestionByRequestRow
-	err := row.Scan(&i.ID, &i.State, &i.Answer)
-	return i, err
 }
 
 const questionExists = `-- name: QuestionExists :one
