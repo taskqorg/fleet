@@ -260,7 +260,7 @@ WITH conversation AS (
 SELECT b.id, b.code, b.project_id, b.director, b.revision, b.memory_revision,
        cv.id AS conversation_id,
        b.paused, b.paused_at, b.paused_by, b.resumed_at,
-       s.name, s.purpose, s.profile_id, s.instructions, s.soul, s.duty,
+       s.name, s.purpose, s.profile_id, s.instructions, s.soul, s.duty, s.home_host, s.spare_host,
        s.created_at AS revision_created_at,
        coalesce(m.memory, '')::text AS memory,
        ar.id AS active_run_id,
@@ -298,6 +298,8 @@ type BotGetRow struct {
 	Instructions          string
 	Soul                  string
 	Duty                  []byte
+	HomeHost              string
+	SpareHost             string
 	RevisionCreatedAt     time.Time
 	Memory                string
 	ActiveRunID           *string
@@ -336,6 +338,8 @@ func (q *Queries) BotGet(ctx context.Context, id string) (BotGetRow, error) {
 		&i.Instructions,
 		&i.Soul,
 		&i.Duty,
+		&i.HomeHost,
+		&i.SpareHost,
 		&i.RevisionCreatedAt,
 		&i.Memory,
 		&i.ActiveRunID,
@@ -978,8 +982,8 @@ func (q *Queries) BotSettingsAdvance(ctx context.Context, arg BotSettingsAdvance
 }
 
 const botSettingsRevisionInsert = `-- name: BotSettingsRevisionInsert :exec
-INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
 `
 
 type BotSettingsRevisionInsertParams struct {
@@ -991,6 +995,8 @@ type BotSettingsRevisionInsertParams struct {
 	Instructions string
 	Soul         string
 	Duty         []byte
+	HomeHost     string
+	SpareHost    string
 }
 
 func (q *Queries) BotSettingsRevisionInsert(ctx context.Context, arg BotSettingsRevisionInsertParams) error {
@@ -1003,6 +1009,8 @@ func (q *Queries) BotSettingsRevisionInsert(ctx context.Context, arg BotSettings
 		arg.Instructions,
 		arg.Soul,
 		arg.Duty,
+		arg.HomeHost,
+		arg.SpareHost,
 	)
 	return err
 }

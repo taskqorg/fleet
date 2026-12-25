@@ -278,7 +278,9 @@
         },
         "duty": {
           "$ref": "#/$defs/BotDuty"
-        }
+        },
+        "homeHost": {"type": "string", "$comment": "the host the bot runs on; absent is the Fleet server"},
+        "spareHost": {"type": "string", "$comment": "the one other host, when the home cannot take the run"}
       }
     },
     "BotRecord": {

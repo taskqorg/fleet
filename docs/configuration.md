@@ -391,7 +391,8 @@ Claude runs only where the host allows it ([Lab](designs/fleet-lab.md)). The set
 |---|---|---|
 | `mac` | macOS | owner-mac |
 | `windows-wsl` | Linux under WSL, detected from `/proc/sys/kernel/osrelease` naming Microsoft | windows (WSL user `alexk`) |
-| unset | nowhere: Claude is refused | PDS18 |
+| `linux-server` | Linux outside WSL, for bots only. The owner's one action: sign in `claude-owner` there as the executor's user (`fleet-agent`); agents never read or copy the login. A host administrator first names the binding in the host's account registry | pds18-native ([drop-in](../deploy/infrastructure/fleet-executor-pds18.conf)) |
+| unset | nowhere: Claude is refused | |
 
 A value that does not match the platform is refused (`claude-placement-platform-mismatch`). A WSL host with `windows-wsl` reports platform `win32`, so Claude gates treat it as Windows. Readiness reports `claude-placement` for projects with a Claude role on a host that offers Claude.
 

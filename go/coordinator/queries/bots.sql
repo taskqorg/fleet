@@ -15,7 +15,7 @@ WITH conversation AS (
 SELECT b.id, b.code, b.project_id, b.director, b.revision, b.memory_revision,
        cv.id AS conversation_id,
        b.paused, b.paused_at, b.paused_by, b.resumed_at,
-       s.name, s.purpose, s.profile_id, s.instructions, s.soul, s.duty,
+       s.name, s.purpose, s.profile_id, s.instructions, s.soul, s.duty, s.home_host, s.spare_host,
        s.created_at AS revision_created_at,
        coalesce(m.memory, '')::text AS memory,
        ar.id AS active_run_id,
@@ -94,8 +94,8 @@ VALUES ($1, $2, $3, 1)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: BotSettingsRevisionInsert :exec
-INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
-VALUES ($1, $2, $3, $4, $5, $6, $7, @duty::jsonb);
+INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host)
+VALUES ($1, $2, $3, $4, $5, $6, $7, @duty::jsonb, @home_host, @spare_host);
 
 -- name: BotSettingsAdvance :execrows
 UPDATE bot SET revision = revision + 1 WHERE id = $1 AND revision = $2;

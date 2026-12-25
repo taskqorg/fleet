@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,6 +145,8 @@ func readBotFull(q *Request, id string) (botFull, error) {
 			Instructions: row.Instructions,
 			Soul:         row.Soul,
 			Duty:         botDutyOf(row.Duty),
+			HomeHost:     nonEmptyPtr(row.HomeHost),
+			SpareHost:    nonEmptyPtr(row.SpareHost),
 		},
 	}
 	return botFull{
@@ -220,8 +223,38 @@ func validateBotSettings(q *Request, settings contract.BotSettings) error {
 	if strings.TrimSpace(settings.Name) == "" {
 		return fail(400, "Enter a bot name")
 	}
-	_, err := readTrustedProfile(q, settings.ProfileId)
-	return err
+	if _, err := readTrustedProfile(q, settings.ProfileId); err != nil {
+		return err
+	}
+	hosts, err := executionHostIDs(q)
+	if err != nil {
+		return err
+	}
+	for _, id := range []string{deref(settings.HomeHost), deref(settings.SpareHost)} {
+		if id != "" && !slices.Contains(hosts, id) {
+			return fail(400, "No execution host "+id)
+		}
+	}
+	return nil
+}
+
+// botOwnRun: a turn of a bot's conversation, not a task or pipeline run it made. Only such a run may use Claude on a
+// Linux server (docs/designs/fleet-lab.md R3.8).
+func botOwnRun(e *dispatchExecution) bool {
+	return e.BotContext != nil && e.TaskID == nil && e.PipelineRunID == nil
+}
+
+// botHosts: the only two hosts a bot's own run may use; "" "" for any other run. Without a named home it is the Fleet server.
+func botHosts(q *Request, e *dispatchExecution) (home, spare string, err error) {
+	if !botOwnRun(e) {
+		return "", "", nil
+	}
+	b, err := readBotFull(q, e.BotContext.BotID)
+	if err != nil {
+		return "", "", err
+	}
+	spare = deref(b.Settings.SpareHost)
+	return firstString(deref(b.Settings.HomeHost), pds18Host(), spare), spare, nil
 }
 
 func validateBotSchedule(scheduleTime, scheduleZone string) error {
@@ -312,6 +345,7 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	err = q.db().BotSettingsRevisionInsert(q.ctx(), db.BotSettingsRevisionInsertParams{
 		BotID: r.BotId, Revision: int32(revision), Name: settings.Name, Purpose: settings.Purpose,
 		ProfileID: settings.ProfileId, Instructions: settings.Instructions, Soul: settings.Soul, Duty: botDutyJSON(settings.Duty),
+		HomeHost: deref(settings.HomeHost), SpareHost: deref(settings.SpareHost),
 	})
 	if err != nil {
 		return out, err
