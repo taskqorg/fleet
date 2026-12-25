@@ -703,8 +703,13 @@ func (m *runMetrics) observeACP(t string, e harnessEvent, atMs int64) {
 		if su == "tool_call" || su == "tool_call_update" {
 			id := toolID("acp", u.ToolCallID)
 			rawName, _ := firstRaw(u.Name, u.Title).(string)
+			server := ""
+			if tool, ok := str(jAt(u.RawInput, "ToolName")); rawName == "call_mcp_tool" && ok && tool != "" {
+				server, _ = str(jAt(u.RawInput, "ServerName"))
+				rawName = tool
+			}
 			if su == "tool_call" || rawName != "" || id != "" {
-				m.recordCall(id, "", rawName)
+				m.recordCall(id, server, rawName)
 			}
 			st, _ := u.Status.(string)
 			if st == "completed" || st == "failed" {

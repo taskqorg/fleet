@@ -110,6 +110,8 @@ For managed publishing, `project_readiness` checks repository visibility and mer
 
 ## Handoff and turn recovery
 
+An agent run whose required Fleet operations are observed missing ends as failed on a confirmed terminal receipt, using `run_had_operations`. An explicit stop keeps its cancelled state. The predicate currently reads Claude's init record. Codex and Antigravity have unknown connection status when their records do not establish it.
+
 First start hand-out checks the selected account's live grant under a shared row lock. If a writer holds the row, the coordinator records the account ID and the lock wait on the execution. A host's long poll retries promptly in a fresh transaction, so a blocked account does not hold up other commands or a stop. Execution status shows when an unhanded start is waiting or stalled, including taskless runs and detached reviewers. The preparing task row, the owner card and the review replan timeout carry the recorded blocker when available. If no blocker was observed, they distinguish a pending start from a start already handed out.
 
 Stop and first hand-out use the same execution lock. Stop settles a preparing execution locally when its start is confirmed never handed out, including a start the coordinator refused. When a poll has committed a hand-out, stop uses the host receipt path even if the response may have been lost. No host takes a stop of a run that ended without one: the request settles it as `stopped` at once, and the lost-run pass settles one that is still pending.
