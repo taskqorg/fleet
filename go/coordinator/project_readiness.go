@@ -565,6 +565,42 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 	})
 }
 
+// readinessRepoConnection: the delivery reader's own answer for a repository: the connection it picks has an active key,
+// and a read token for the project is granted it (mintReadToken).
+func readinessRepoConnection(q *Request, pid string, repo projectRepo) (i readinessItem, name string, err error) {
+	slug, keyed := repo.ID, false
+	name = repo.Connection
+	var names []string
+	_, err = unscoped(q, func() (_ struct{}, err error) {
+		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok {
+			owner, _, _ := strings.Cut(ref.Slug, "/")
+			slug = ref.Slug
+			var picked string
+			if ref.Provider == "github" {
+				picked, _, keyed, err = githubConnectionOf(q, owner)
+			} else {
+				picked, _, keyed, err = gitlabConnectionOf(q, ref.Host, owner, name)
+			}
+			if err != nil {
+				return struct{}{}, err
+			}
+			if keyed {
+				name = picked
+			}
+		}
+		m, err := mintSpecs(q, mintRun{ProjectID: &pid, Step: true, SystemActor: new("coordinator")}, []string{name})
+		names = m.names
+		return struct{}{}, err
+	})
+	i = readinessNew(contract.ProjectReadinessItemKindCode, "Connection for "+slug, "")
+	if keyed && len(names) > 0 {
+		readinessProve(&i, "connection grant", 0)
+	} else {
+		readinessMissing(&i, "Fleet owner", "Connection "+name+" is not granted to this project")
+	}
+	return i, name, err
+}
+
 // readinessCall: what the last real call through a connection said; false when it had none.
 func readinessCall(i *readinessItem, call db.AccessLastCallsRow, test string) bool {
 	if call.HealthStartedAt == 0 {
@@ -846,6 +882,17 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		i := readinessNew(contract.ProjectReadinessItemKindHost, "A host with a checkout", "")
 		readinessMissing(&i, "Fleet owner", "Bind a host and its checkout to the project")
 		global(i, "")
+	}
+
+	for _, repo := range cfg.Repos {
+		if repo.Connection == "" {
+			continue
+		}
+		i, name, err := readinessRepoConnection(q, pid, repo)
+		if err != nil {
+			return report, err
+		}
+		global(i, "connection:"+name)
 	}
 
 	// A repository that publishes through the GitHub App is answered by the publisher host alone.

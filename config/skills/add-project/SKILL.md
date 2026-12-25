@@ -46,6 +46,7 @@ Through the outside hub, `project_create` and `project_update` need full access.
 2. For each database and server line call `access_grant_ask {projectId, requestId, kind, level, server, scope, reason}`. The reason says why. The server id is the host name (`pds9`); `access_grants` of the similar project shows the ids in use. Never read the data another way while the card waits. A site grant is only for a `project-http` connection with a catalog: `kind: "site"`, `scope {target, operations}`, `people`, no `server`.
 3. Send the owner one message with every item that needs him:
    - each access line: server, database, tables, read or write, why. He strikes a line by declining its card;
+   - each repository's connection, by name, to grant to the project;
    - auto-merge for the project (Projects › Setup), which the trial task needs;
    - missing repository keys, site sign-in, money, new keys, new servers, connections to grant to the project, Bugsink projects;
    - each gap below that applies.

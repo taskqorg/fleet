@@ -63,6 +63,7 @@ Only the owner or full access takes a needed item away: `access_grant_revoke` is
 - repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository (a refused push dry run refuses it); the browser tool is proven only by a check that started it: a project declared without a web site has its files looked for and no start. A checkout is proven only by a check of the path it names, never by a finished preparation;
 - an AI account for each harness of its roles on that host;
 - each database, folder and server access grant that serves the runs the Fleet owner directs. An access that serves only other named people, a database write grant (outside agents only) and a paused connection are not items. An approved grant that never worked or expired is missing;
+- each repository that names a connection: the connection the delivery reader picks for it has an active key and is granted to the project;
 - each declared site target, as the judged host verified it;
 - each outside service connection opened to the project, or named by its role and worker profiles and open to every project.
 
