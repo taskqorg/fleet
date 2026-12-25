@@ -325,14 +325,14 @@ func checkInstalledOriginalUpload(q *Request, t db.Task, pr deliveryMergedPR) er
 	return nil
 }
 
-func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMergedPR) error {
+func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMergedPR, checkRuns ...string) error {
 	report, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
 		TaskID: &t.ID, ImplementationReport: true,
 	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if report.Outcome == "failed" && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
+	if report.Outcome == "failed" && !slices.Contains(checkRuns, report.ID) && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
 		return fail(409, "The worker reported incomplete work at or after merge")
 	}
 	return nil
@@ -364,9 +364,6 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 			return false, err
 		}
 		plan.autoAccept = !missing
-	}
-	if plan.gap == contract.LiveCheckGapUnavailableEvidence {
-		return false, nil // a fault of the run's equipment never closes a task by itself
 	}
 	if !plan.autoAccept {
 		// Retain the unavailable check while ordinary reconciliation can still
@@ -837,9 +834,6 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	if verified {
 		return none, fail(409, "The installed delivery already has an affirmative live check")
 	}
-	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
-		return none, err
-	}
 	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil {
 		return none, err
 	} else if len(offers) != 0 {
@@ -851,11 +845,16 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	if err != nil {
 		return none, err
 	}
+	if gap == contract.LiveCheckGapUnavailableEvidence {
+		return none, fail(409, "The check had no access or no tool. Repair it, then retry the check")
+	}
+	// The check's own reports say nothing about unbuilt work.
+	if err := checkDeliveredImplementationReport(q, t, pr, ids...); err != nil {
+		return none, err
+	}
 	if gap != "" {
 		plan.runID, plan.gap, plan.detail, plan.kind = runID, gap, detail, string(gap)
-		if gap != contract.LiveCheckGapUnavailableEvidence {
-			plan.detail = "Delivered, not observed: " + detail
-		}
+		plan.detail = "Delivered, not observed: " + detail
 	}
 	if plan.gap == "" && !(allowUnadmitted && len(attempts) == 0) {
 		return none, fail(409, "No eligible evidence gap was recorded for the installed delivery")
@@ -890,10 +889,12 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: plan.result.id, AttemptIds: ids,
+		// An earlier check turn that failed before this gap report is not newer work; a latest failure was refused above.
+		AllowFailedChecks: gap != "", Repo: pr.Repo, Host: urlHost(pr.URL), Head: pr.HeadSHA,
 		AllowDiagnostics: deliverySuppliesResult(t, pr) && !minorUITask(t) && !needsDesignSelection(t) &&
 			len(jsonStrings(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
-		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
+		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch,
 		InstalledAt: tsOf(&landed), MergedAt: tsOf(&merged),
 	})
 	if err != nil {

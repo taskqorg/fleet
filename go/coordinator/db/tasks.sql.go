@@ -2364,6 +2364,18 @@ func (q *Queries) TaskRecoveryOfferRetired(ctx context.Context, offerID string) 
 	return retired, err
 }
 
+const taskRemainderTold = `-- name: TaskRemainderTold :one
+SELECT value FROM audit_log WHERE target = $1::text AND field = 'task_remainder' ORDER BY seq DESC LIMIT 1
+`
+
+// What the task closed without and who carries it (carryRemainder).
+func (q *Queries) TaskRemainderTold(ctx context.Context, target string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, taskRemainderTold, target)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
 const taskReportedRequirements = `-- name: TaskReportedRequirements :many
 SELECT id, (data->'report'->'requirements')::jsonb AS requirements FROM execution
 WHERE task_id = $1::text AND kind = 'agent_run' AND tombstoned_at IS NULL AND data->'report'->>'outcome' = 'succeeded'

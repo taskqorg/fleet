@@ -3489,6 +3489,7 @@ type TaskDetail struct {
 	Progress                TaskProgress               `json:"progress"`
 	ProjectId               *string                    `json:"projectId"`
 	Questions               []QuestionRow              `json:"questions"`
+	Remainder               []TaskRemainderPart        `json:"remainder,omitempty"`
 	Repository              *TaskRepository            `json:"repository,omitempty"`
 	RequestedBy             *string                    `json:"requestedBy"`
 	Resources               *ScopedResourceRollup      `json:"resources,omitempty"`
@@ -3597,6 +3598,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	for i := range v.Questions {
 		if err := Check(&v.Questions[i], "questions"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Remainder {
+		if err := Check(&v.Remainder[i], "remainder"); err != nil {
 			return err
 		}
 	}
@@ -4075,6 +4081,16 @@ func (v *TaskReleaseRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskReleaseRequest) Validate() error {
+	return nil
+}
+
+type TaskRemainderPart struct {
+	Carrier string `json:"carrier"`
+	Text    string `json:"text"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskRemainderPart) Validate() error {
 	return nil
 }
 

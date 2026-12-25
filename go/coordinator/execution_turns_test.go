@@ -3936,7 +3936,7 @@ func TestSQLRules(t *testing.T) {
 			key := deliveryCheckKey(task, "Open the page", pr)
 			report := doc{"outcome": "failed", "summary": "Invented", "liveCheck": key}
 			if !c.failed {
-				report["liveCheckGap"] = "unavailable_evidence"
+				report["liveCheckGap"] = "missing_fixture"
 			}
 			for _, run := range []struct {
 				id       string

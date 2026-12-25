@@ -65,13 +65,8 @@ func mergeNamedParts(reports [][]contract.WorkerRequirement) []namedPart {
 
 // taskRemainder is what the owner is told: the closed task, the parts it closed without and who carries each.
 type taskRemainder struct {
-	Task  string          `json:"task"`
-	Parts []remainderPart `json:"parts"`
-}
-
-type remainderPart struct {
-	Text    string `json:"text"`
-	Carrier string `json:"carrier"`
+	Task  string                       `json:"task"`
+	Parts []contract.TaskRemainderPart `json:"parts"`
 }
 
 // lines: one daily summary line per part, so a long part never pushes another out.
@@ -111,7 +106,7 @@ func carryRemainder(q *Request, id, upTo string) error {
 			unnamed = append(unnamed, p.missing)
 			continue
 		}
-		told.Parts = append(told.Parts, remainderPart{Text: truncateRunes(p.missing, 80), Carrier: firstString(deref(carrier.Code), carrier.ID)})
+		told.Parts = append(told.Parts, contract.TaskRemainderPart{Text: truncateRunes(p.missing, 80), Carrier: firstString(deref(carrier.Code), carrier.ID)})
 	}
 	if len(unnamed) > 0 {
 		follow, err := remainderFollowUp(q, t, unnamed)
@@ -119,7 +114,7 @@ func carryRemainder(q *Request, id, upTo string) error {
 			return err
 		}
 		for _, text := range unnamed {
-			told.Parts = append(told.Parts, remainderPart{Text: truncateRunes(text, 80), Carrier: firstString(deref(follow.Code), follow.ID)})
+			told.Parts = append(told.Parts, contract.TaskRemainderPart{Text: truncateRunes(text, 80), Carrier: firstString(deref(follow.Code), follow.ID)})
 		}
 	}
 	return audit(q, "task:"+t.ID, remainderField, nil, told, auditExtra{ProjectID: t.ProjectID})

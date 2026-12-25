@@ -1897,7 +1897,7 @@ func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
 	if err != nil || !pr.Delivered || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return "", err
 	}
-	return deliveryCheckInput(t, pr, requirement, proof.VerificationKey, false), nil
+	return deliveryCheckInput(t, pr, requirement, proof.VerificationKey), nil
 }
 
 func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, turns int32, explicitRetry bool) (*agentExecution, error) {

@@ -2305,6 +2305,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			return recover("The delivery check had no access or no tool. Missing: " + truncateRunes(strings.TrimRight(strings.TrimSpace(*e.Report.Summary), "."), 500) +
 				". Repair it, then a task operator retries to run the check again")
 		}
+		// A retried check is no admission of its own; its report is the latest word of the same check.
+		if !slices.ContainsFunc(attempts, func(a db.TaskDeliveryVerification) bool { return a.ExecutionID == e.ID }) {
+			attempts = append(attempts, db.TaskDeliveryVerification{ExecutionID: e.ID})
+		}
 		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
 		if err != nil || completed {
 			return "delivered, not observed", time.Time{}, err
@@ -2356,7 +2360,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			deadline = attemptDeadline
 		}
 	}
-	input := deliveryCheckInput(t, pr, requirement, key, true)
+	input := deliveryCheckInput(t, pr, requirement, key)
 	requestID := "verify-delivery:" + key
 	if len(attempts) == 1 {
 		requestID += ":retry"
@@ -2387,12 +2391,9 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	return "", now.Add(5 * time.Second), err
 }
 
-func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string, admitGap bool) string {
+func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string) string {
 	input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed.",
 		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
-	if !admitGap {
-		return input + " Report any failure or unavailable evidence with outcome failed and an evidence summary, omitting liveCheck and liveCheckGap."
-	}
 	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap."
 }
 

@@ -3476,6 +3476,14 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
+	told, err := q.db().TaskRemainderTold(q.ctx(), "task:"+id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	var remainder taskRemainder
+	if json.Unmarshal(told, &remainder) == nil {
+		d.Remainder = remainder.Parts
+	}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
