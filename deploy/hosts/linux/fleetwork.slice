@@ -3,3 +3,7 @@ Description=Fleet execution scopes
 
 [Slice]
 MemoryAccounting=yes
+# Soft ceiling for all runs together (about 11 GiB on PDS18): above it the kernel reclaims and slows, it never kills.
+MemoryHigh=35%
+# Ranks runs below the poller beside them; ranking below Fleet's services is a host step (deploy/README.md).
+CPUWeight=50
