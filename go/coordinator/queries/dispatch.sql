@@ -632,3 +632,7 @@ SELECT execution_offline_reclaimable(e, @offline_secs::float8)::boolean AS recla
 
 -- name: HostOfflineFacts :one
 SELECT f.last_seen::timestamptz AS last_seen, f.name::text AS name FROM host_offline_facts(sqlc.arg(id)::text) f;
+
+-- name: DispTaskStarted :one
+-- Whether an agent already ran for the task: its later runs pass the project start gate.
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id = @task_id AND kind = 'agent_run' AND started_at IS NOT NULL);

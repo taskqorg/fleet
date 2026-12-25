@@ -1677,6 +1677,18 @@ func (q *Queries) DispTaskSetWaitReason(ctx context.Context, arg DispTaskSetWait
 	return err
 }
 
+const dispTaskStarted = `-- name: DispTaskStarted :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id = $1 AND kind = 'agent_run' AND started_at IS NOT NULL)
+`
+
+// Whether an agent already ran for the task: its later runs pass the project start gate.
+func (q *Queries) DispTaskStarted(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, dispTaskStarted, taskID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const dispTotalsWallUnknown = `-- name: DispTotalsWallUnknown :exec
 UPDATE execution_totals SET wall_ms=NULL,wall_ms_basis='unavailable' WHERE execution_id=$1
 `

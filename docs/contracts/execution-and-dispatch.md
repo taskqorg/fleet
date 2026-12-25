@@ -54,7 +54,16 @@ Account sign-ins that expired and Claude logins a host reports failed are listed
 
 ### Project readiness
 
-Readiness is a property of the project (owner decision 2026-12-25). One function, `projectReadinessOf` (`go/coordinator/project_readiness.go`), answers it: `ready`, `not_ready` or `not_proven`, with items. It reads stored evidence only, starts nothing and holds nothing: placement and dispatch keep their own checks above, and gating starts on this answer is not built.
+Readiness is a property of the project (owner decision 2026-12-25). One function, `projectReadinessOf` (`go/coordinator/project_readiness.go`), answers it: `ready`, `not_ready` or `not_proven`, with items. It reads stored evidence only and starts nothing. Dispatch holds new work by its stored answer (the start gate below); placement keeps its own checks above.
+
+**Start gate** (`go/coordinator/project_gate.go`, YouTrack FLT-118 step 4). The minute pass and each finished host check store, per project, which hosts may start new work and why the others may not. Dispatch reads that record and calls nothing.
+
+- The gate begins when the project is `ready` for the first time. Before that the project starts work as before, including the hold on a pending or failed check after its repositories or checkouts change. From then on the gate replaces that hold.
+- Held: the first run of a task or conversation that may write code, on a host where an item holds. It waits without a time limit and its wait reads `project not ready: <item> [on <host>] <state> (<who acts>)`.
+- Not held: reviews, later runs of a task or conversation that already ran, read-only runs, runs without file or shell tools, a bot's own runs, and host jobs (checks and checkout preparation).
+- A proof lives 30 hours and survives restarts and releases. A test that gives no answer keeps it. One refusal keeps it too; a second refusal in a row by a later test ends it. A refusal of an item with no valid proof holds at once, as do an expired access and an item that is not set up. A change of repositories or checkouts drops the kept proofs.
+- An item Fleet has no way to test is shown, has no actor and holds nothing unless a call refused it: a service with no test call, one the daily check may not call or would have to pay for, a folder grant, and the browser of a project without a web site.
+- A held host, or a refusal waiting for its second look, is checked again after 30 minutes instead of a day.
 
 Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expired`, `not_tested`), whether it is set up at all, the last real call and the test that made it, since when the state holds, who acts next and the next step. An item without a real test is `not_tested`, and its next step is the reason it was not checked, never that a later call is awaited; a configured key proves nothing.
 

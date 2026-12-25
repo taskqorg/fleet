@@ -232,6 +232,10 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 				latest[deref(row.HostID)] = row
 			}
 		}
+		gate, err := storedReadinessGate(q, pid)
+		if err != nil {
+			return nil, err
+		}
 		for _, host := range bound {
 			row, checked := latest[host]
 			due, at := true, int64(0)
@@ -250,7 +254,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return nil, err
 				}
-				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
+				due = old || (gate.Recheck || gate.holds(host) != "") && now-row.CreatedAtMs >= readinessRecheckMs || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
 					!sameJSON(checkedMark, accessMark(pid, settings))
 				at = row.CreatedAtMs
 			}
@@ -651,6 +655,9 @@ func reconcileProjectPreparationQuestion(q *Request, pid string) error {
 			return struct{}{}, err
 		}
 		report, err := projectReadinessOf(q, in, pid, settings)
+		if err == nil {
+			err = rememberReadinessGate(q, pid, report) // a finished check wakes waiting work at once
+		}
 		if err != nil || report.wave {
 			return struct{}{}, err
 		}

@@ -108,6 +108,7 @@ type readinessReport struct {
 	causes       map[string]string   // item key -> what several projects can share: a server, a host, a connection
 	ownerMissing map[string][]string // by host: steps only the owner can take (the preparation question)
 	wave         bool                // a preparation or check is in flight
+	gate         readinessGate
 }
 
 func readinessItemKey(i readinessItem) string {
@@ -119,7 +120,18 @@ func readinessStateKey(i readinessItem) string { return fmt.Sprintf("%s|%t", i.S
 func readinessBad(i readinessItem) bool {
 	return !i.SetUp || i.State == itemRefused || i.State == itemExpired
 }
-func readinessUnsure(i readinessItem) bool { return !readinessBad(i) && i.State != itemProven }
+
+// An item with no actor that is not proven is one Fleet has no way to test: it is shown and holds nothing.
+func readinessUnsure(i readinessItem) bool {
+	return !readinessBad(i) && i.State != itemProven && i.Actor != ""
+}
+
+// readinessUntestable marks such an item. A refusal it did get stands.
+func readinessUntestable(i *readinessItem) {
+	if i.State != itemProven && i.State != itemRefused {
+		i.Actor = ""
+	}
+}
 
 func readinessCounts(items []readinessItem) (bad, unsure int) {
 	for _, i := range items {
@@ -223,7 +235,7 @@ type readinessJobs struct {
 }
 
 // readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories and
-// checkouts; a result from before the host came back does not count.
+// checkouts. A restart voids none: keepProof ends a proof by its age.
 func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
 	var latest, done []db.ProjectHostPreparationLatestRow
 	_, err := unscoped(q, func() (struct{}, error) {
@@ -240,21 +252,14 @@ func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparat
 	if err != nil {
 		return nil, false, err
 	}
-	since := map[string]int64{}
-	for _, h := range in.online {
-		since[h.id] = h.onlineSince
-	}
 	out, wave := map[string]*readinessJobs{}, false
 	for _, row := range append(latest, done...) {
 		host := deref(row.HostID)
 		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) {
 			continue
 		}
-		up, online := since[host]
+		online := slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
 		active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
-		if online && !active && up > 0 && row.ObservedAtMs < up {
-			continue
-		}
 		jobs := out[host]
 		if jobs == nil {
 			jobs = &readinessJobs{}
@@ -455,6 +460,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 				// The executor only looks for the files then (executor/readiness.go).
 				if site.Config != nil && site.Config.Mode != contract.AgentSiteAccessModeWeb {
 					i.Next = "Not checked: the browser start; the project declares no web site"
+					readinessUntestable(&i)
 				}
 			}
 			items = append(items, i)
@@ -833,7 +839,23 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	prep := agentView[preparationSettings](settings)
 	roles := readinessRoles(q, settings)
 	items := []readinessItem{}
+	stored, err := storedReadinessGate(q, pid)
+	if err != nil {
+		return report, err
+	}
+	report.gate = readinessGate{ReadyAt: stored.ReadyAt, Items: map[string]readinessProof{},
+		Inputs: sha256hex(jsonBytes([]any{settings["repos"], settings["environments"]}))}
+	if stored.Inputs != report.gate.Inputs {
+		stored.Items = nil // proofs of other repositories or checkouts
+	}
+	keep := func(i *readinessItem) {
+		key := readinessItemKey(*i)
+		if p := keepProof(i, stored.Items[key], in.now); p != (readinessProof{}) {
+			report.gate.Items[key] = p
+		}
+	}
 	global := func(i readinessItem, cause string) {
+		keep(&i)
 		items = append(items, i)
 		report.causes[readinessItemKey(i)] = cause
 	}
@@ -870,8 +892,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if err != nil {
 			return report, err
 		}
-		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID, State: readinessStateOf(got), Items: got})
+		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID})
 		got = append(got, readinessSites(q, in, pid, site, h.ID, &report)...)
+		for n := range got {
+			keep(&got[n])
+		}
 		hosts[len(hosts)-1].State, hosts[len(hosts)-1].Items = readinessStateOf(got), got
 		bad, unsure := readinessCounts(got)
 		if bound && placementHostAllowed(only, h.ID) && (best < 0 || bad < bestBad || bad == bestBad && unsure < bestUnsure) {
@@ -930,6 +955,12 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if i.Since == nil && i.TestedAt == nil {
 			i.Since = ptr(g.UpdatedAt.UnixMilli())
 		}
+		if g.Kind == "files" { // no probe: it may remove its own marker file
+			if i.State == itemProven && in.now-valueOr(i.TestedAt) >= readinessProofMs {
+				i.State, i.Next = itemNotTested, readinessStaleProof
+			}
+			readinessUntestable(&i)
+		}
 		global(i, "server:"+g.ServerID)
 	}
 
@@ -950,21 +981,30 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			i.Next = "Not checked: no result of a call is stored; the daily check calls no service"
 		}
 		readinessCall(&i, in.calls[c.Name], "connection call")
+		// No test call, none the daily check may make, or only one that spends money.
+		if g := accessGuides[c.Provider]; g.probe == "" || g.paid || !slices.Contains(c.Tools, g.probe) {
+			if i.State == itemProven && in.now-valueOr(i.TestedAt) >= readinessProofMs {
+				i.State, i.Next = itemNotTested, readinessStaleProof
+			}
+			readinessUntestable(&i)
+		}
 		global(i, "connection:"+c.Name)
 	}
+	report.setup.Hosts = hosts
+	noHost := items
 	if best >= 0 {
 		hosts[best].Judged = true
 		items = append(items, hosts[best].Items...)
 	}
 
-	stored, err := storedReadinessSince(q, pid)
+	sinces, err := storedReadinessSince(q, pid)
 	if err != nil {
 		return report, err
 	}
 	since := func(list []readinessItem) {
 		for n := range list {
 			i := &list[n]
-			if s, ok := stored[readinessItemKey(*i)]; ok && s.State == readinessStateKey(*i) {
+			if s, ok := sinces[readinessItemKey(*i)]; ok && s.State == readinessStateKey(*i) {
 				i.Since = ptr(s.Since)
 			} else if i.Since == nil {
 				i.Since = i.TestedAt
@@ -978,10 +1018,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	state := readinessStateOf(items)
 	// Since when is recorded by the minute pass, never derived from the items: none until it saw this state.
 	var from *int64
-	if s, ok := stored[""]; ok && s.State == string(state) {
+	if s, ok := sinces[""]; ok && s.State == string(state) {
 		from = ptr(s.Since)
 	}
 	report.setup = contract.ProjectSetup{State: state, Since: from, Items: items, Hosts: hosts}
+	report.gate = gateOf(report.gate, report, noHost, in.now)
 	return report, nil
 }
 
@@ -1039,7 +1080,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 		if err != nil {
 			return nil, err
 		}
-		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
+		if err := errors.Join(rememberReadinessSince(q, head.id, r, now), rememberReadinessGate(q, head.id, r)); err != nil {
 			return nil, err
 		}
 		add := func(i readinessItem) {
