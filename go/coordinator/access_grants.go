@@ -943,12 +943,8 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return accessSendWith(q, r, g, via)
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
-		card, err := q.db().TaskQuestion(q.ctx(), *g.QuestionID)
-		if err != nil {
+		if err := accessOwnCard(q, g); err != nil {
 			return no, err
-		}
-		if len(accessCardOf(card.Data).Grants) > 0 {
-			return no, fail(409, "Grant "+g.ID+" is on a card with other lines: revoke it, which withdraws that card, then ask the lines again with new requestIds")
 		}
 		if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
 			return no, err
@@ -1071,6 +1067,19 @@ func questionsWithdrawKeep(q *Request, id string) error {
 		Reason string `json:"reason"`
 	}{"scope changed"})})
 	return err
+}
+
+// accessOwnCard refuses to change an asked line's card when other lines share it: an operation on one grant never ends
+// or reissues theirs. Only the card's own answer, or its withdrawal as a whole, does.
+func accessOwnCard(q *Request, g accessGrant) error {
+	card, err := q.db().TaskQuestion(q.ctx(), *g.QuestionID)
+	if err != nil {
+		return err
+	}
+	if len(accessCardOf(card.Data).Grants) > 0 {
+		return fail(409, "Grant "+g.ID+" waits on a card with other lines: answer that card and strike this line out. A changed line is asked with a new requestId")
+	}
+	return nil
 }
 
 // accessLine: what one grant gives and where.
@@ -1321,7 +1330,7 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	return accessGrantView(g, via), err
 }
 
-// accessGrantRevoke: an asked grant is withdrawn with its card and the card's other lines; a provisioned one is revoked on the server.
+// accessGrantRevoke: an asked grant is withdrawn with its card; a provisioned one is revoked on the server.
 func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contract.AccessGrantRevokeReply, error) {
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
@@ -1341,6 +1350,9 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	switch g.State {
 	case "asked":
 		if g.QuestionID != nil {
+			if err := accessOwnCard(q, g); err != nil {
+				return accessGrantView(g, via), err
+			}
 			err = questionsWithdraw(q, []string{*g.QuestionID})
 		}
 		if err == nil {
