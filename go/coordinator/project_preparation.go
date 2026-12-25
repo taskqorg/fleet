@@ -138,19 +138,25 @@ const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 
 type dueReadiness struct {
 	project, host string
+	asked         bool // someone asked for the check and waits for it
 }
 
-// dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, older
-// than a day, from before the host came back (the status drops it) or of other repositories or checkouts. One per
-// host at a time, the oldest first, so a host never gets all its projects at once.
-func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
+type readinessQueue struct {
+	due  []dueReadiness
+	busy []string // hosts that run a check now
+}
+
+// dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, asked for,
+// its time of day passed, from before the host came back (the status drops it) or of other settings. One per host at a
+// time, asked ones first and then the oldest, so a host never gets all its projects at once.
+func dueProjectReadiness(q *Request, now int64) (out readinessQueue, err error) {
 	online, err := projectSetupHosts(q, now)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	live, err := hostsLive(q)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	holders := map[string]string{}
 	for _, h := range live {
@@ -164,7 +170,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 	}
 	ids, err := projectIDs(q)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	busy := map[string]bool{}
 	next := map[string]dueReadiness{}
@@ -181,66 +187,76 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 		if len(bound) == 0 {
 			continue
 		}
-		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), pid)
+		latest, err := latestReadiness(q, pid)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
-		latest := map[string]db.ProjectHostPreparationLatestRow{}
-		for _, row := range rows {
-			if row.Kind == "readiness" {
-				latest[deref(row.HostID)] = row
-			}
+		askedAt, err := askedProjectCheck(q, pid)
+		if err != nil {
+			return out, err
 		}
 		for _, host := range bound {
 			row, checked := latest[host]
-			due, at := true, int64(0)
+			due, at, asked := true, int64(0), askedAt > 0
 			if checked {
-				active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
-				old := now-row.CreatedAtMs >= projectReadinessDailyMs
-				if active && !old {
+				if readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs {
 					busy[host] = true
 					continue
 				}
-				project := recOf(readinessCommandProject(row))
-				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings)
+				asked = row.CreatedAtMs < askedAt
+				due = asked || dailyTestDue(pid+"|"+host, row.CreatedAtMs, now) || row.ObservedAtMs < since[host] ||
+					readinessCheckStale(readinessCommandProject(row), settings)
 				at = row.CreatedAtMs
 			}
+			if asked {
+				at -= now // before every check nobody waits for
+			}
 			if _, have := next[host]; due && (!have || at < age[host]) {
-				next[host], age[host] = dueReadiness{project: pid, host: host}, at
+				next[host], age[host] = dueReadiness{project: pid, host: host, asked: asked}, at
 			}
 		}
 	}
-	var out []dueReadiness
+	out.busy = slices.Sorted(maps.Keys(busy))
 	for _, host := range slices.Sorted(maps.Keys(next)) {
 		if !busy[host] {
-			out = append(out, next[host])
+			out.due = append(out.due, next[host])
 		}
 	}
 	return out, nil
 }
 
+// queueDueReadiness queues the due checks; busy then also holds the hosts it queued one on.
+func queueDueReadiness(q *Request, now int64, callerSession string) (readinessQueue, error) {
+	queue, err := dueProjectReadiness(q, now)
+	if err != nil {
+		return queue, err
+	}
+	for _, d := range queue.due {
+		session, marks := callerSession, []rawObject(nil)
+		if !d.asked {
+			session, marks = "", []rawObject{{"daily": jsonBytes(true)}} // nobody asked for it: it opens no owner question
+		}
+		if _, err := queueProjectReadiness(q, d.project, d.host, session, projectSettingsOf(q, d.project), "", false, marks...); err != nil {
+			return queue, err
+		}
+		queue.busy = append(queue.busy, d.host)
+	}
+	return queue, nil
+}
+
 // recheckDailyReadiness queues the due full readiness checks. It keeps its state in the stored checks alone.
 func (a *App) recheckDailyReadiness(ctx context.Context) error {
-	var due []dueReadiness
+	var queue readinessQueue
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
-		due, err = dueProjectReadiness(q, nowMs())
+		queue, err = dueProjectReadiness(q, nowMs())
 		return err
-	}); err != nil || len(due) == 0 {
+	}); err != nil || len(queue.due) == 0 {
 		return err
 	}
 	return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-		due, err := dueProjectReadiness(q, nowMs())
-		if err != nil {
-			return err
-		}
-		for _, d := range due {
-			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,
-				rawObject{"daily": jsonBytes(true)}); err != nil { // nobody asked for it: it opens no owner question
-				return err
-			}
-		}
-		return nil
+		_, err := queueDueReadiness(q, nowMs(), "")
+		return err
 	})
 }
 
@@ -360,13 +376,17 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 			switch c.Check {
 			case "checkout":
 				checkout, bad = true, bad || failed
-			case "remote":
-				remote, bad = true, bad || failed
+			case "remote": // a remote that gave no answer is read again
+				remote, bad = true, bad || c.Status != contract.CheckStatusOk
 			case "forge-repo":
 				if hasForgeRepo {
 					forge, bad = true, bad || failed
 				}
-			case "forge", "forge-merge":
+			case "forge": // a forge that gave no answer is read again
+				if cfg.Execution.Forge {
+					forge, bad = true, bad || c.Status != contract.CheckStatusOk
+				}
+			case "forge-merge":
 				if cfg.Execution.Forge {
 					forge, bad = true, bad || failed
 				}

@@ -1109,7 +1109,8 @@ func accessGrantGet(q *Request, id string) (accessGrant, string, error) {
 	return g, deref(s.Via), nil
 }
 
-// accessGrantCheck: a ready grant is probed again; a failed one is provisioned again.
+// accessGrantCheck: a ready grant is probed again, which gives no right; a failed one is provisioned again, and so is a
+// ready one the caller asks to provision (tables added to a postgres "*" grant since its approval).
 func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract.AccessGrantCheckReply, error) {
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
@@ -1130,9 +1131,8 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	}
 	switch g.State {
 	case "ready":
-		if g.Kind == "postgres" && strings.HasPrefix(accessPGTables(g.Scope), "*") {
-			// Every table "that exists at provisioning": provisioning again reaches the tables added since. The grant
-			// stays ready meanwhile, so its connection keeps serving; the outcome moves it to ready or failed.
+		if isTrue(r.Provision) {
+			// The grant stays ready meanwhile, so its connection keeps serving; the outcome moves it to ready or failed.
 			err = accessQueue(q, g.ID, "", "provision")
 			break
 		}

@@ -486,6 +486,14 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 		}
 		tools = append(tools,
 			mcpserve.Tool{
+				Name:        projectReadinessTool,
+				Description: contract.Operations[projectReadinessTool].Description,
+				InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{
+					"projectId": hubProjectProp(allIDs),
+					"mode":      {Type: "string", Description: "Omit to check; status only reads", Enum: []string{"check", "status"}},
+				}}),
+			},
+			mcpserve.Tool{
 				Name:        "project_detail",
 				Description: "Read a granted project's settings, context files and repository metadata.",
 				InputSchema: jsonBytes(hubToolSchema{
@@ -857,6 +865,8 @@ func hubToolClass(tool string, fleet bool) string {
 		return "read"
 	case "artifact_get":
 		return "artifact"
+	case projectReadinessTool:
+		return "readiness"
 	case "sql_schema", "sql_query", "sql_execute":
 		return "database"
 	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
@@ -1073,6 +1083,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
 		return a.dispatchHubReadOp(ctx, r, auth, tool, rawArgs)
 
+	case projectReadinessTool:
+		return a.dispatchHubReadiness(ctx, r, auth, rawArgs)
+
 	case "artifact_get":
 		return a.dispatchHubArtifactGet(ctx, r, auth, rawArgs)
 
@@ -1214,6 +1227,41 @@ func boundedHubTrace(trace contract.TelemetryTraceReply) contract.TelemetryTrace
 	}
 	trace.Spans, trace.Truncated = spans, ptr(true)
 	return trace
+}
+
+// dispatchHubReadiness: "check the project" for an outside agent: one project it may see, or all of them.
+func (a *App) dispatchHubReadiness(ctx context.Context, r *http.Request, auth *hubAuthContext, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	var args contract.ProjectReadinessRequest
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	req := contract.ProjectReadinessRequest{Mode: args.Mode}
+	q := &Request{app: a, r: r.WithContext(ctx), person: auth.person}
+	var pid *string
+	if id := deref(args.ProjectId); id != "" {
+		proj, err := a.verifyHubProjectAccess(ctx, auth.person, id)
+		if err != nil {
+			return hubToolOutcome{}, err
+		}
+		pid, req.ProjectId = &proj.ID, &proj.ID
+		q.person, q.hubProject = scopedPerson(auth.person, proj.ID), proj.ID
+	} else {
+		var allowed []agentHubProject
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			allowed, err = agentHubAllowedProjects(q, auth.person)
+			return err
+		}); err != nil {
+			return hubToolOutcome{}, err
+		}
+		if len(allowed) == 0 { // an empty list would read as every project of the person
+			return hubToolOutcome{result: contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}}}, nil
+		}
+		for _, p := range allowed {
+			req.ProjectIds = append(req.ProjectIds, p.ID)
+		}
+	}
+	res, err := a.runOp(q, projectReadinessTool, jsonBytes(req), nil)
+	return hubToolOutcome{projectID: pid, result: res}, err
 }
 
 func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {

@@ -41,6 +41,7 @@ type accessGuide struct {
 	note       string
 	probe      string // the tool access_check calls; "" when the provider has none without arguments
 	probeArgs  json.RawMessage
+	paid       bool   // the check spends money: only on request, never daily
 	balance    string // dotted field of the probe reply that holds the credit balance
 }
 
@@ -55,14 +56,14 @@ var accessGuides = map[string]accessGuide{
 		billingURL: "https://aistudio.google.com/billing", docsURL: "https://ai.google.dev/gemini-api/docs/rate-limits", probe: "models_list", probeArgs: json.RawMessage(`{}`),
 		note: "Create the key in a project with billing (Google AI Ultra credits apply there); on the free tier image and video models get no quota."},
 	"tavily": {group: contract.AccessGroupService, label: "Tavily", keyURL: "https://app.tavily.com/home", probe: "web_search",
-		probeArgs: json.RawMessage(`{"query":"fleet access check","max_results":1}`), note: "A check spends one search credit."},
+		probeArgs: json.RawMessage(`{"query":"fleet access check","max_results":1}`), paid: true, note: "A check spends one search credit."},
 	"meshy": {group: contract.AccessGroupService, label: "Meshy", keyURL: "https://www.meshy.ai/settings/api", probe: "balance",
 		probeArgs: json.RawMessage(`{}`), balance: "balance"},
 	"tripo": {group: contract.AccessGroupService, label: "Tripo", keyURL: "https://platform.tripo3d.ai/api-keys", probe: "balance",
 		probeArgs: json.RawMessage(`{}`), balance: "data.balance"},
 	"typesafe": {group: contract.AccessGroupService, label: "TypeSafe", keyURL: "https://app.typesafe.ai", probe: "list_models", probeArgs: json.RawMessage(`{}`)},
 	"huggingface": {group: contract.AccessGroupService, label: "Hugging Face", keyURL: "https://huggingface.co/settings/tokens", probe: "inference",
-		probeArgs: json.RawMessage(`{"model":"distilbert/distilbert-base-uncased-finetuned-sst-2-english","inputs":"ok"}`)},
+		probeArgs: json.RawMessage(`{"model":"distilbert/distilbert-base-uncased-finetuned-sst-2-english","inputs":"ok"}`), paid: true},
 	"github": {group: contract.AccessGroupService, label: "GitHub", keyURL: "https://github.com/settings/personal-access-tokens",
 		note: "A fine-grained read-only token; the organization refuses tokens that live longer than 366 days."},
 	"github-pins": {group: contract.AccessGroupService, label: "GitHub pin proposals", keyURL: "https://github.com/settings/personal-access-tokens/new",

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 )
 
@@ -82,6 +83,9 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 	defer c.Close()
 	run := func(stdin string, args ...string) error {
 		text, err := accessRun(c, args, stdin)
+		if err != nil && noAnswerText(text) { // the recipe's own line comes last: the database client's error is above it
+			err = fmt.Errorf("no answer: %w", err)
+		}
 		if err == nil {
 			for _, line := range strings.Split(text, "\n") {
 				if line = strings.TrimSpace(line); line != "" {

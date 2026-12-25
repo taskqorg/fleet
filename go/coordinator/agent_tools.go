@@ -850,6 +850,12 @@ func focusIDsOf(f *agentFocus) []string {
 	return jsonStrings(f.ProjectIDs)
 }
 
+// focusesSeveral: the conversation's focus is not one project.
+func focusesSeveral(q *Request, sid string) bool {
+	s, err := sessionByID(q, sid)
+	return err == nil && s.Focus != nil && (string(s.Focus.ProjectIDs) == `"*"` || len(focusIDsOf(s.Focus)) > 1)
+}
+
 // focusProjectOf: the project of a call in a focused session: the given one (inside focus and the director's grants),
 // or the single focus project. settings: the project's settings must load too (the legacy focus resolution, which
 // keeps its configuration validation; prepared reads skip it so a configuration failure cannot take down the resource
@@ -1222,6 +1228,17 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		}
 	case name == "reconcile":
 		return nil, fail(403, "Not available to host agents")
+	case name == "project_readiness" && !jsonGiven(a["projectId"]) && focusesSeveral(q, own):
+		// "Check all": every project of the focus; "*" names none and reads every project the caller may see.
+		s, err := sessionByID(q, own)
+		if err != nil {
+			return nil, err
+		}
+		delete(a, "projectIds")
+		if ids := focusIDsOf(s.Focus); string(s.Focus.ProjectIDs) != `"*"` {
+			a["projectIds"] = jsonBytes(ids)
+		}
+		a["callerSessionId"] = jsonBytes(own)
 	case name == "project_readiness" || name == "project_context" || name == "project_update" || name == "project_prepare_checkout" || name == "session_presets" || name == "question_ask" || name == "service_grant_ask" || name == "service_grant_status" || isResourceRead(name):
 		// Bound to the caller's own project: another project's readiness is not the agent's to read.
 		p, err := ownProject()
@@ -1230,6 +1247,7 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		}
 		a["projectId"] = jsonBytes(p)
 		if name == "project_readiness" {
+			delete(a, "projectIds")
 			a["callerSessionId"] = jsonBytes(own)
 		}
 	case strings.HasPrefix(name, "publishing_"):

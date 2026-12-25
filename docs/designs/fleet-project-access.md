@@ -22,8 +22,8 @@ or a changed binding invalidates its older observations. A run must be eligible 
 are checked again when used.
 
 `project_context`, `project_detail`, `project_view` and `project_readiness` share the [project readiness](../contracts/execution-and-dispatch.md#project-readiness) answer.
-`project_readiness {mode: "status"}` reads stored evidence and starts no jobs. Its default mode still queues the
-environment checks. `projects_view` exposes a summary. Credential values, credential paths and raw probe responses
+`project_readiness {mode: "status"}` reads stored evidence and starts no jobs. Its default mode
+[checks the project](../contracts/execution-and-dispatch.md#check-the-project). `projects_view` exposes a summary. Credential values, credential paths and raw probe responses
 stay private. Declared site gaps use one passive Problem per target until the
 target recovers or ceases to apply. Project setup readiness does not substitute for live task verification.
 
@@ -76,7 +76,7 @@ Owner decision of 2026-12-24: Fleet signs in to a declared site, and a script or
 - **Other targets.** A `none` target needs no pass. A `verification_header` target has no session: the header itself is the key, so the command refuses and names project-browser and `site_call`.
 - **Change and revocation.** The coordinator keeps the last pass of a target in memory with its grant generation. A changed grant, credential or target signs in again; a missing or invalid grant gives no pass. A session already handed out lives until it ends; to end it at once, revoke the Access session in Cloudflare.
 - **Record.** Each issue is an audit row on `site:<project>/<target>` with the host, its holder, the origin and the end. A kept pass used again on the host is not a new issue.
-- **Host checks.** A host that checks a target without a run gets no credential either: the coordinator signs in and answers the reason code, and the host adds that its browser starts. A `cloudflare_access` target counts as verified only when that sign-in set the session cookie, so a dead credential shows here even when the readiness page is open; the launch check of a run reads the readiness page only, because its browser sends the credential itself. Only a run that holds the target receives the credential, in its executor.
+- **Host checks.** A host that checks a target without a run gets no credential either: the coordinator signs in and answers the reason code, and the host adds that its browser starts. A `cloudflare_access` target counts as verified only when that sign-in set the session cookie, so a dead credential shows here even when the readiness page is open; with the cookie, an error page behind the sign-in still counts, as the check is of access and not of health; the launch check of a run reads the readiness page only, because its browser sends the credential itself. Only a run that holds the target receives the credential, in its executor.
 - **Refusals** read `No pass for project <id>, target <id>: <cause>. Next: <step>.`
 - **Fleet's own site.** Project `fleet` declares no `agentSiteAccess`; its target `web` is built in from `project-browser/site-agents.json`. A declared target replaces it.
 
@@ -168,7 +168,7 @@ viewer binding through the trusted operator. Fleet pause only stops future refre
 | `asked` | `provisioning` (approved), `declined`, `withdrawn` |
 | `provisioning` | `ready` (probe passed), `failed` (recipe or probe failed), `revoking` |
 | `ready` | `provisioning` (re-provision, rotation), `failed` (a later probe failed), `revoking` |
-| `failed` | `provisioning` (retry), `revoking` |
+| `failed` | `ready` (a later probe of the project check passed), `provisioning` (retry), `revoking` |
 | `revoking` | `revoked` |
 | `declined`, `withdrawn`, `revoked` | none |
 
@@ -178,7 +178,7 @@ viewer binding through the trusted operator. Fleet pause only stops future refre
 - `access_server_check {id}` (person): runs `version`, `mysql-databases` and `pg-databases` over the provisioner key and records the result (the version, the database names of both engines, PostgreSQL ones as `postgres:<name>`); the first success sets `enrolled_at`. A reported version of 5 or later that is older than the embedded script triggers `self-update`. The check reads the version again over the pinned SSH connection and records the observed version and any update failure. If readback fails, the current version is unknown. A newer installation is left in place.
 - `access_grant_ask {projectId, requestId, server, kind, level, scope, reason, people?, groups?, expiresAt?}` (person or agent tool): creates the grant `asked` and an approval card (an `operator_decision` question, or the agent's own question in its conversation, with `data.approval` action `access`, owner-only like `keys`) that states the exact recipe: the OS user, the database user, the GRANT statement, the paths and the level. Idempotent by `requestId`; a changed scope withdraws the old card; a changed expiry needs a new `requestId`. Answering Approve moves the grant to `provisioning` and queues the work; Not now declines it.
 - `access_grants {projectId?}` (person or agent tool): the grants the caller may use and their servers, as [Who reads connection details](#who-reads-connection-details) sets it; never a credential value. The row policy on `access_grant` limits every read to the caller's projects first. A server awaiting first enrollment or last observed on a version below 5 carries `enroll` for a full-access person only. Legacy servers bootstrap once through that same command. Subsequent upgrades run through the check. Every write to `access_server` and `access_grant` is a change (kinds `access-server`, `access-grant`), so screens and agents reread at once.
-- `access_grant_check {grant}` (person or agent tool): queues a probe of a ready grant, or provisioning again of a failed one. A ready `postgres` grant on `["*"]` is provisioned again instead (it stays `ready` while that runs), so tables added since its approval become readable (the exclusions still apply).
+- `access_grant_check {grant, provision?}` (person or agent tool): queues a probe of a ready grant, which gives no right, or provisioning again of a failed one. `provision: true` provisions a ready grant again (it stays `ready` while that runs), so tables added since the approval of a `postgres` grant on `["*"]` become readable (the exclusions still apply). A probe that gets no answer (the network, or the provisioner's own root login) leaves the grant's state as it is.
 - `access_grant_revoke {grant}` (owner or full access): withdraws an asked grant with its card; otherwise runs the revoke recipes and moves the grant to `revoked` (a failed revoke stays `revoking` and runs again on the next call).
 - `access_grant_people {grant, add?, remove?, addGroups?, removeGroups?}` (owner or full access): adds or removes roster emails and group assignments on a resource grant. A person added must be on the roster with access to the grant's project. Each change is an `audit()` row on the grant (field `people` or `groups`, in the project's history) and republishes the gateway snapshot. A re-ask with the same `requestId` keeps the existing audience. In the app: the project's Setup facet, Access, open the grant and edit its audience.
 

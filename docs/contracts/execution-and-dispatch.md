@@ -48,19 +48,19 @@ The executor caches the result for the observed CLI executable, version, account
 
 The executor also evaluates readiness per `(host, project, agent kind, account)` when dependencies change and on a 10-minute timer, reporting observations on the capability poll: worktree-root write access for Codex and Claude, configured forge logins, and WSL Claude credentials. A bound checkout directory that does not exist fails `worktree-write` with cause `checkout-missing`, and placement refuses a writer there as `host_review_checkout`.
 
-The coordinator queues the full `project_readiness` check of each bound project and online host when none is under 24 hours old, or the host came back or the project's repositories or checkouts changed since the last one; a host gets one such check at a time. A project may declare `scripts.check`, a short command the check runs with `sh -c` in the checkout (setup script environment); a non-zero exit is the gap `project-check`, and its output stays on the host.
+The coordinator queues the full `project_readiness` check of each bound project and online host once a day, at a time of day of its own so the checks spread over the hours, and sooner when the host came back or the project's repositories, checkouts, roles, execution settings, scripts, context sources or site access changed since the last one; a host gets one such check at a time. A project may declare `scripts.check`, a short command the check runs with `sh -c` in the checkout (setup script environment); a non-zero exit is the gap `project-check`, and its output stays on the host.
 
 Account sign-ins that expired and Claude logins a host reports failed are listed in one Problem per host (`problem:readiness:host:<host>`). An account with no quota reading has its own Problem.
 
 ### Project readiness
 
-Readiness is a property of the project (owner decision 2026-12-25). One function, `projectReadinessOf` (`go/coordinator/project_readiness.go`), answers it: `ready`, `not_ready` or `not_proven`, with items. It reads stored evidence only, starts nothing and holds nothing: placement and dispatch keep their own checks above, and gating starts on this answer is not built.
+Readiness is a property of the project (owner decision 2026-12-25). One function, `projectReadinessOf` (`go/coordinator/project_readiness.go`), answers it: `ready`, `not_ready` or `not_proven`, with items. It reads stored evidence only, starts nothing ([Check the project](#check-the-project) starts the tests) and holds nothing: placement and dispatch keep their own checks above, and gating starts on this answer is not built.
 
 Each item names what it is, its state (`proven`, `refused`, `no_answer`, `expired`, `not_tested`), whether it is set up at all, the last real call and the test that made it, since when the state holds, who acts next and the next step. An item without a real test is `not_tested`; a configured key proves nothing.
 
 A project needs everything approved for its agents and not taken away:
 
-- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository; the browser tool is not tested, as its check does not record a start. A checkout is proven only by a check of the path it names, never by a finished preparation;
+- repository read and publishing of every repository, and a host's checkouts, right to write (write probe of every bound checkout) and tools. Publishing is proven only by the merge check of that repository, and a refused push dry run refuses it; the browser tool is proven only by a check that started the browser. A checkout is proven only by a check of the path it names, never by a finished preparation;
 - an AI account for each harness of its roles on that host;
 - each database, folder and server access grant that serves the runs the Fleet owner directs. An access that serves only other named people, a database write grant (outside agents only) and a paused connection are not items. An approved grant that never worked or expired is missing;
 - each declared site target, as the judged host verified it;
@@ -70,7 +70,27 @@ Publishing that is not turned on, a missing repository and a project with no bou
 
 The project is judged on its best bound host that `placement.only.hosts` allows: the fewest missing items, then the fewest unproven ones. Every known-missing item makes it `not_ready`; otherwise any unproven item makes it `not_proven`.
 
-`project_readiness {mode: "status", projectId}`, `project_context`, `project_detail`, `project_view`, the project page and list (`projects_view`) and the preparation question read this function. `project_readiness {mode: "status"}` without `projectId` answers for every project the caller may see, a viewer too; an agent run reads its own project.
+`project_readiness {mode: "status", projectId}`, `project_context`, `project_detail`, `project_view`, the project page and list (`projects_view`) and the preparation question read this function. `project_readiness {mode: "status"}` without `projectId` answers for every project the caller may see, a viewer too; an agent run reads the projects of its focus, else its own project.
+
+#### Check the project
+
+`project_readiness` without a mode tests every item now and answers as above (`go/coordinator/project_check.go`); `projectId` names one project, without it every project the caller may see. Fleet agents and agents on the outside hub both have it, a viewer's too. While `checking` is true some test still runs: the same call a minute later answers with its result. One project's answer carries every item; the answer for all carries each project's items that are not proven.
+
+Each test is the call the work makes, and changes nothing:
+
+| Item | Test |
+|---|---|
+| Code | `git fetch` of the remote's `HEAD` into the checkout; `git ls-remote` for a repository with no checkout on the host |
+| Publishing | `git push --dry-run` from the checkout the way publishing pushes, and the merge right of the forge API. A repository that publishes through the GitHub App has no dry run: its publisher answers |
+| Database, folder | the grant's probe. It never gives a right: `access_grant_check {provision: true}` does that |
+| Server commands | `version` and `server_state` |
+| Site | a real sign-in. Access is the item, not health: an accepted session with an error page behind it passes |
+| Browser tool | the browser is started on an empty page or the project's site, once per host |
+| Outside service | the provider's check tool, when the connection grants it. A check that spends money (Tavily, Hugging Face) runs on request only |
+
+Only a refusal counts as `refused` or takes an access off. A network error, a deadline, a busy or failing service (429, 5xx) or Fleet's own root login failing is `no_answer`: the grant stays as it is. The push dry run holds no run; it is read by this answer alone.
+
+The full check runs once a day: host checks as above, grant probes and service checks by a pass that gives each subject its own time of day. A changed setting makes the host check due, and a new grant is probed by its provisioning. The answer of one service, credential and host is shared for 5 minutes: a repeated call tests nothing again, and a host reuses a repository read, push dry run, merge check or browser start between projects.
 
 The minute pass writes the Problems from it: one per project (`problem:readiness:project:<id>`), and one for a cause several projects share, such as a server, that names them (`problem:readiness:common:<cause>`). A Problem lists known-missing items, including a failed real test on another bound host; a listed item stays until a real test clears it. A site gap that the site Problem names (it judges a target over all hosts) is left to it. A shared Problem shows each reader only the projects it may see. The pass also keeps since when each item's and project's state holds; a project's date is only ever that record, never derived from its items. A Recheck answer prepares again by its own rule (`preparationSettled`), not by item proof.
 

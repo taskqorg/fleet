@@ -7,19 +7,66 @@ import (
 	"context"
 	"errors"
 	"fleet/contract"
+	"fleet/projectpublisher"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 func check(name, target string, failed string) contract.ReadinessCheck {
-	if failed == "" {
+	switch {
+	case failed == "":
 		return contract.ReadinessCheck{Check: name, Target: target, Status: contract.CheckStatusOk}
+	case noAnswer(failed): // a test that got no answer refuses nothing
+		return contract.ReadinessCheck{Check: name, Target: target, Status: contract.CheckStatusUnknown, Reason: &failed}
 	}
 	return contract.ReadinessCheck{Check: name, Target: target, Status: contract.CheckStatusFailed, Reason: &failed}
+}
+
+func noAnswer(reason string) bool {
+	return anyIn(reason, "network-unreachable", "-deadline", "forge-unreachable")
+}
+
+// networkFailed: git, gh or glab says it did not get through; lowercase signs of their messages.
+func networkFailed(stderr string) bool {
+	return anyIn(strings.ToLower(stderr), "could not resolve host", "network is unreachable", "connection timed out", "connection refused",
+		"operation timed out", "temporary failure in name resolution", "failed to connect to", "error connecting to",
+		"dial tcp", "i/o timeout", "returned error: 5", "connection reset")
+}
+
+// sharedAnswerTTL: the answer of one service, credential and host is shared between projects this long.
+const sharedAnswerTTL = 5 * time.Minute
+
+type sharedAnswer struct {
+	at    time.Time
+	value any
+}
+
+var sharedAnswers = struct {
+	sync.Mutex
+	m map[string]sharedAnswer
+}{m: map[string]sharedAnswer{}}
+
+// answerShared runs test, or answers what it answered under key within sharedAnswerTTL.
+func answerShared[T any](ctx context.Context, key string, test func() T) T {
+	sharedAnswers.Lock()
+	a, ok := sharedAnswers.m[key]
+	sharedAnswers.Unlock()
+	if ok && time.Since(a.at) < sharedAnswerTTL {
+		return a.value.(T)
+	}
+	value := test()
+	if ctx.Err() == nil {
+		sharedAnswers.Lock()
+		sharedAnswers.m[key] = sharedAnswer{at: time.Now(), value: value}
+		sharedAnswers.Unlock()
+	}
+	return value
 }
 
 // notOffered: a role's harness this host does not offer on purpose (no account of it in the registry, or Claude with no
@@ -90,12 +137,12 @@ func anyIn(s string, xs ...string) bool {
 	return false
 }
 
-// lsRemoteReason classifies git stderr without passing it on.
-func lsRemoteReason(code int, stderr string) string {
+// gitReason classifies the stderr of a git call (verb: ls-remote, push) without passing it on.
+func gitReason(verb string, code int, stderr string) string {
 	e := strings.ToLower(stderr)
 	kind := "unclassified"
 	switch {
-	case anyIn(e, "could not resolve host", "network is unreachable", "connection timed out", "connection refused", "operation timed out", "temporary failure in name resolution"):
+	case networkFailed(e):
 		kind = "network-unreachable"
 	case anyIn(e, "could not be found or you don't have permission", "could not be found or you do not have permission"):
 		// GitLab's one answer for a missing project and for a key not added to it: the two cannot be told apart.
@@ -107,7 +154,7 @@ func lsRemoteReason(code int, stderr string) string {
 	case code == 2:
 		kind = "head-missing"
 	}
-	return "ls-remote-" + kind + "-exit-" + itoa(code)
+	return verb + "-" + kind + "-exit-" + itoa(code)
 }
 
 // claudePlacement: FLEET_CLAUDE_PLACEMENT is mac or windows-wsl and must match the platform (WSL from the kernel release).
@@ -168,8 +215,14 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	} else if project.ContextSources != nil {
 		checks = append(checks, check("instruction-sources", host, ""))
 	}
-	checkRemote := func(r *contract.ProjectRepo) contract.ReadinessCheck {
+	// A repository with a checkout here is fetched into it, as the work does; without one it can only be listed.
+	checkRemote := func(r *contract.ProjectRepo, checkout string) contract.ReadinessCheck {
 		remote := str0(r.Remote)
+		args, ok := []string{"ls-remote", "--exit-code", "--", remote, "HEAD"}, ""
+		if checkout != "" {
+			args, ok = []string{"-C", checkout, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
+				"--recurse-submodules=no", "--", remote, "HEAD"}, contract.CheckFetched
+		}
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
 		switch {
@@ -178,27 +231,33 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		case aerr != nil:
 			failed = aerr.Error()
 		default:
-			g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "ls-remote", "--exit-code", "--", remote, "HEAD")
-			gitApply(g, access)
-			var stderr tailBuf
-			g.Stderr = &stderr
-			if err := boundedRunContext(ctx, g, probeWait); err != nil {
+			failed = answerShared(ctx, strings.Join([]string{"read", remote, str0(r.Connection), connectionsDir(), ok}, "|"), func() string {
+				g := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"}, args...)...)
+				gitApply(g, access)
+				var stderr tailBuf
+				g.Stderr = &stderr
+				err := boundedRunContext(ctx, g, probeWait)
 				var exit *exec.ExitError
 				switch {
+				case err == nil:
+					return ""
 				case errors.As(err, &exit):
-					failed = lsRemoteReason(exit.ExitCode(), stderr.String())
+					return gitReason("ls-remote", exit.ExitCode(), stderr.String())
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-					failed = "ls-remote-deadline"
-				default:
-					failed = "git-unavailable"
+					return "ls-remote-deadline"
 				}
-			}
+				return "git-unavailable"
+			})
 		}
 		target := remote
 		if r.Id != nil {
 			target = *r.Id
 		}
-		return check("remote", target, failed)
+		result := check("remote", target, failed)
+		if failed == "" && ok != "" {
+			result.Reason = &ok
+		}
+		return result
 	}
 	boundHere := false
 	checkedRepos := map[int]bool{}
@@ -225,7 +284,17 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				continue
 			}
 			checkedRepos[i] = true
-			checks = append(checks, checkRemote(r))
+			checkout := path
+			if f != "" {
+				checkout = ""
+			}
+			checks = append(checks, checkRemote(r, checkout))
+			ref, parsed := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
+			if checkout != "" && parsed && !projectpublisher.Required(ref) && project.Execution != nil && project.Execution.Forge != nil && *project.Execution.Forge {
+				key := strings.Join([]string{"push", str0(r.Remote), str0(r.Connection), os.Getenv("FLEET_FORGE_CONFIG_DIR")}, "|")
+				checks = append(checks, check("push", contract.ForgeMergeTarget(str0(r.Remote), firstStr(str0(r.DefaultBranch), "main")),
+					answerShared(ctx, key, func() string { return pushDryRun(ctx, *r, ref, checkout) })))
+			}
 		}
 		if project.Scripts != nil && project.Scripts.Setup != nil {
 			first := ""
@@ -247,7 +316,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			return contract.Readiness{}
 		}
 		if !checkedRepos[i] {
-			checks = append(checks, checkRemote(&project.Repos[i]))
+			checks = append(checks, checkRemote(&project.Repos[i], ""))
 		}
 	}
 	for i := range project.Repos {
@@ -374,7 +443,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			if ctx.Err() != nil {
 				return contract.Readiness{}
 			}
-			checks = append(checks, forgeReadinessChecksContext(ctx, repo, host)...)
+			key := strings.Join([]string{"merge", host, str0(repo.Remote), str0(repo.DefaultBranch), os.Getenv("FLEET_FORGE_CONFIG_DIR")}, "|")
+			checks = append(checks, answerShared(ctx, key, func() []contract.ReadinessCheck { return forgeReadinessChecksContext(ctx, repo, host) })...)
 		}
 	}
 	for _, name := range sortedKeysOf(accounts) {
@@ -409,7 +479,11 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			} else if err = codingToolContext(ctx, tool, home); err != nil {
 				failed = "coding-tool-unready: " + err.Error()
 			}
-			checks = append(checks, check("tool:"+tool, name, failed))
+			result := check("tool:"+tool, name, failed)
+			if tool == "browser" && failed == "" {
+				result.Reason = new(contract.CheckStarted) // legacyBrowser's probe starts it
+			}
+			checks = append(checks, result)
 		}
 	}
 	result := contract.Readiness{HostId: host, Checks: checks}

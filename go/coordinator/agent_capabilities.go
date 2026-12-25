@@ -148,8 +148,8 @@ func capabilityInstruction(dir *Person, ops []agentOperation, conns []connSpec, 
 	}
 	lines = append(lines,
 		"- "+readerInstruction,
-		"- "+sandboxInstruction+" Check a repository with project_readiness (git ls-remote on each environment host with the repo's connection key; results in execution_status {executionId} of each host's check).",
-		"- Use execution_status {sessionId} only for a conversation in your agent's ownership scope. If it returns 403, use executions_list when available to inspect visible runs. Read sessionless readiness jobs by executionId from project_readiness.",
+		"- "+sandboxInstruction+" Check a project with project_readiness (every item it needs, by the call the work makes, such as git fetch with the repo's connection key on each environment host): it answers per item, and while checking is true call it again in a minute. Omit projectId for every project of your focus.",
+		"- Use execution_status {sessionId} only for a conversation in your agent's ownership scope. If it returns 403, use executions_list when available to inspect visible runs. Read a readiness job started from this session by the executionId in the project_readiness reply.",
 		"- For service_grant_status, copy the exact name from the grant or service_grant_ask reply. For an unknown grant, check the name and approval project. The Fleet owner can look it up in System › Access.",
 		"- Ask a person only after your own tools: find (project_list remotes, search, connection tools, files), then check (project_readiness). The question names what you tried and what each returned, and asks only what no tool of yours can do: a decision, a secret, or a grant outside Fleet such as adding a deploy key to a GitLab project.")
 	return strings.Join(lines, "\n")

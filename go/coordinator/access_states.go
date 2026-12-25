@@ -17,7 +17,7 @@ var accessGrantTransitions = map[string][]string{
 	"asked":        {"ready", "provisioning", "declined", "withdrawn"},
 	"provisioning": {"ready", "failed", "revoking"},
 	"ready":        {"provisioning", "failed", "revoking"},
-	"failed":       {"provisioning", "revoking"},
+	"failed":       {"ready", "provisioning", "revoking"}, // ready: a probe passed, the right was there all along
 	"revoking":     {"revoked"},
 	"declined":     nil,
 	"withdrawn":    nil,
