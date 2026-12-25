@@ -97,7 +97,7 @@ UPDATE bot SET failed_wakes = CASE WHEN @failed::bool THEN failed_wakes + 1 ELSE
 SELECT p.id, p.seq, p.project_id FROM problem p
 WHERE p.owner_bot_id = @bot::text AND p.state = 'open' AND p.held_by = 'bot:' || @bot::text AND p.held_need LIKE 'Two runs left no outcome.%'
  AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run' AND e.state = 'succeeded'
-   AND e.ended_at <= p.held_at AND e.data->'settledProblems' ? p.id ORDER BY e.ended_at DESC LIMIT 2) counted
+   AND e.ended_at <= p.held_at AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
   WHERE NOT run_had_operations(counted.id))
 ORDER BY p.seq FOR UPDATE OF p;
 
@@ -105,7 +105,7 @@ ORDER BY p.seq FOR UPDATE OF p;
 -- The host of the bot's last ended run, when that run had no Fleet operations; else ''.
 SELECT coalesce((SELECT CASE WHEN e.problem LIKE @cause::text || '%' THEN e.host_id END FROM execution e
  WHERE e.bot_id = @bot::text AND e.kind = 'agent_run' AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.host_id IS NOT NULL
- ORDER BY e.ended_at DESC NULLS LAST LIMIT 1), '')::text AS host;
+ ORDER BY e.seq DESC LIMIT 1), '')::text AS host;
 
 -- name: BotWakesFailing :one
 SELECT wakes_failing FROM bot WHERE id = @id::text;
