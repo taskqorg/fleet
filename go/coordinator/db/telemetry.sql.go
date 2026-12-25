@@ -22,7 +22,7 @@ func (q *Queries) TelemetryExecutionTraceparent(ctx context.Context, id string) 
 
 const telemetryHostExecutions = `-- name: TelemetryHostExecutions :many
 
-SELECT e.id, e.project_id, e.task_id, e.experiment_id, e.account_id, coalesce(nullif(s.payload->>'role',''), e.profile_id, '')::text AS role
+SELECT e.id, e.project_id, coalesce(e.review_task_id, e.task_id) AS task_id, e.experiment_id, e.account_id, coalesce(nullif(s.payload->>'role',''), e.profile_id, '')::text AS role
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id = ANY($1::text[]) AND e.host_id = $2::text
 `
 

@@ -2,7 +2,7 @@
 
 -- name: TelemetryHostExecutions :many
 -- The executions of ids that run on host_id; their work identity is what a span is attributed to.
-SELECT e.id, e.project_id, e.task_id, e.experiment_id, e.account_id, coalesce(nullif(s.payload->>'role',''), e.profile_id, '')::text AS role
+SELECT e.id, e.project_id, coalesce(e.review_task_id, e.task_id) AS task_id, e.experiment_id, e.account_id, coalesce(nullif(s.payload->>'role',''), e.profile_id, '')::text AS role
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id = ANY(@ids::text[]) AND e.host_id = @host_id::text;
 
 -- name: TelemetryExecutionTraceparent :one
