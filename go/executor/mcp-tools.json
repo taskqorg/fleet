@@ -1007,7 +1007,7 @@
         },
         "requirements": {
           "type": "array",
-          "description": "Parts of the task that are not done: {id, missing}. Only a part named missing moves to a follow-up task when the task closes; send {id, evidence} if a later run built it.",
+          "description": "Parts of the task that are not done: {id, missing}. Only a part named missing moves to a follow-up task when the task closes; send {id, evidence} if a later run built it. A part that is built but not yet observed is not missing.",
           "items": {
             "type": "object",
             "required": ["id"],
