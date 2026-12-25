@@ -235,6 +235,19 @@ For the [supported browser requests](fleet-error-tracking.md#2-browser-tunnel), 
 
 **Package `obs`** (stdlib only, in the Go module): `obs.Start(ctx, name, kind) (ctx, *Span)`, `(*Span).Set(key, value)`, `(*Span).End(err)`, `obs.Handler(http.Handler)`, `obs.Transport(http.RoundTripper)`, `obs.Pass(ctx, name, func(ctx) (items int, err error))`. Context carries trace and run identity (project, task, execution, actor). Trace data rides in the request context. `log/slog` replaces `log` in a stage 0 change, and every line carries `trace_id` from context.
 
+### Inside a run
+
+The run's worker derives spans from the normalized events of every harness ([`go/executor/run_spans.go`](../../go/executor/run_spans.go)) and hangs them under the run's `execution` span, as it does the worker's and the Fleet subcommands' own spans (`FLEET_RUN_TRACE`). All are kind `check`, so a failed tool call raises no error-spike problem. They hold names, states and times, never input or output.
+
+| Span | Meaning |
+| --- | --- |
+| `tool.shell`, `tool.file`, `tool.browser`, `tool.fleet`, `tool.other` | one tool call; `fleet.tool` names it, except an Antigravity built-in, whose name is free text. A test run is `tool.shell` |
+| `wait` | harness startup, and the time after a turn ended until the run went on |
+| `model` | run time that no call or wait covers; written when the run ends |
+| `tool_servers` | `fleet.mcp.<server>` = reported state, `fleet.mcp.failed`. Antigravity reports none: `not_reported` |
+
+Codex reports a call only when it ends: its start comes from `durationMs`, and a call cut off by a stopped run counts as `model`.
+
 ### Coordinator passes
 
 `every` and `everyWake` run one invocation at a time and wrap named passes in `obs.Pass`. The unnamed execution-lock diagnostic reports on the observed payload-storage trace. The item runner isolates each item's transactional work and records the identity and reason for each failure in the pass error. Independent operations still run after a failure. Bounded scans pin the upper key for each sweep, advance past attempted items regardless of outcome, and wrap at the end so failed items can retry even when more items arrive. Scan errors leave the cursor in place.

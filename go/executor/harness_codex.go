@@ -533,6 +533,10 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 	if method == "account/rateLimits/updated" {
 		return s.quotaRead(), codexLimitReading(p.RateLimits, v), false, nil
 	}
+	// Which tool servers the run has: the name and state only, never the server's error text.
+	if method == "mcpServer/startupStatus/updated" {
+		return nil, M{"type": "mcp.status", "mcp_servers": []any{M{"name": jAt(v, "params", "name"), "status": jAt(v, "params", "status")}}}, false, nil
+	}
 	if p.ThreadID == nil || s.thread == "" || *p.ThreadID != s.thread {
 		return nil, nil, false, nil
 	}

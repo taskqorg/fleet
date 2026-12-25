@@ -181,6 +181,7 @@ var subcommands = map[string]func(args []string) error{
 // childSpans: a subcommand is a child of the executor; its spans join the executor's staged file, which the executor
 // sends. Without that folder (a sandbox, another user) it records nothing. The publisher has its own sink.
 func childSpans(subcommand string) {
+	underRun(os.Getenv(runTraceEnv))
 	if subcommand == "project-publisher" {
 		return // its own service user: it keeps its spans in memory until the executor takes them
 	}

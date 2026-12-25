@@ -32,6 +32,7 @@ type workerSpec struct {
 	Kind         string          `json:"kind"` // "harness" or "script"
 	Execution    string          `json:"execution"`
 	CommandId    string          `json:"commandId"`
+	Traceparent  string          `json:"traceparent,omitempty"`
 	Session      string          `json:"session"`
 	DataDir      string          `json:"dataDir"`
 	Dir          string          `json:"dir"`
@@ -440,6 +441,8 @@ func runWorker(args []string) error {
 			return err
 		}
 	}
+	// Before anything the run starts, so their spans hang under the run.
+	run := startRunSpans(&spec, time.Now().UnixMilli())
 	if err := useManagedTools(); err != nil {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
@@ -952,6 +955,7 @@ func runWorker(args []string) error {
 		if l.blocks != nil {
 			projection = l.blocks.Project(spec.Harness, event, uint64(atMs))
 		}
+		run.observe(event, projection, atMs)
 		n, _ := projection["session"].(string)
 		if n != "" && (!l.nativeObserved || n != l.native) {
 			l.native, l.nativeObserved = n, true
@@ -1251,6 +1255,7 @@ func runWorker(args []string) error {
 	quotaStopped := quotaRejected
 	mu.Unlock()
 	l.seq++
+	run.finish(l.blocks, nowMs())
 	ex := workerExit{
 		CommandID:           spec.CommandId,
 		Status:              runStatus(cleanupUnknown, timedOut || quotaStopped, stopped, succeeded && completed),
@@ -1322,6 +1327,7 @@ func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *b
 
 func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, authority *browserAuthority, capture *captureUploadAuthority) (*live, error) {
 	spec.Scoped = e.scopeWorkers
+	spec.Traceparent = str0(c.Traceparent())
 	if spec.Kind == "harness" {
 		// The worker's environment carries no PATH: hand it the Git the executor finds.
 		if git, err := exec.LookPath("git"); err == nil {

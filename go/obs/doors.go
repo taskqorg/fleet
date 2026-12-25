@@ -40,6 +40,14 @@ func Root(name string) func(error) {
 	}
 }
 
+// Under makes this process part of the run whose span the traceparent names: every later span without a parent is that
+// span's child, and every span without a run of its own is the execution's. An invalid traceparent changes nothing.
+func Under(traceparent, executionID string) {
+	if trace, span, ok := ParseTraceparent(traceparent); ok {
+		root.Store(&Span{TraceID: trace, SpanID: span, ExecutionID: opt(executionID)})
+	}
+}
+
 type ctxLabels struct{}
 
 // WithLabels returns ctx whose spans carry the attribute, so work below a repository or a pull request says which.
