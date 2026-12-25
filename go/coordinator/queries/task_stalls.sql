@@ -132,8 +132,9 @@ WITH signals AS (
     -- reducer could not start the proof's work (its open delivery recovery Problem, e.g. the run budget), the wait is
     -- a stall at once and names that blocker (T-FLT-1121).
     SELECT 'delivery_proof'::text AS kind,
-      'Waiting for ' || CASE WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'live-check proof'
-        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
+      CASE WHEN d.wait_reason='awaiting result' THEN 'The delivered task cannot be closed'
+        WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'Waiting for live-check proof'
+        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
         || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
       d.state_at AS since
     FROM task d
@@ -142,10 +143,16 @@ WITH signals AS (
       WHERE bp.cause='problem:task-recovery:'||d.id||':delivery' AND bp.state='open' AND bp.tombstoned_at IS NULL
       ORDER BY bp.seq DESC LIMIT 1
     ) blocker ON true
-    WHERE d.id=t.id AND d.state='waiting' AND d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
+    WHERE d.id=t.id AND d.state='waiting' AND (
+      d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
         'awaiting live-check proof (authorized verification execution)')
       AND (d.state_at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(delivery_proof_secs)::float8)
         OR blocker.reason IS NOT NULL)
+      -- A delivered task whose open delivery Problem keeps it from closing, with no offer for a person to answer.
+      OR d.wait_reason='awaiting result' AND blocker.reason IS NOT NULL
+      AND EXISTS (SELECT 1 FROM task_delivery_result p WHERE p.task_id=d.id AND p.proof->>'delivered'='true')
+      AND NOT EXISTS (SELECT 1 FROM question qa WHERE qa.task_id=d.id AND qa.kind='acceptance'
+        AND qa.state='open' AND qa.tombstoned_at IS NULL))
   ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL

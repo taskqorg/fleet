@@ -2892,22 +2892,25 @@ func guardedAcceptanceResult(q *Request, taskID string, earlier, pending, requir
 	return result, guardInstalledSelection(q, taskID, result.id)
 }
 
-// An attempt of the installed check that reported failure is superseded by a
-// later verified admitted check (succeeded, confirmed, reporting the key within
-// its admission). A cancelled or failed execution claiming success, a same-key
-// claim without admission and a reportless admitted turn neither are exempt
-// nor supersede; any other contradicting turn blocks.
-// The verified check may run in any session of the task (a fixture recheck
-// does); only turns of the given session can contradict.
+// The one decision whether a later turn of the given session contradicts a
+// selected result. A turn that did not succeed stops contradicting once a later
+// succeeded turn of that session reports the current check as passed, admitted
+// or not: the same report proves the delivery (TaskDeliveryVerifiedAt). A
+// verified admitted check of any session of the task (a fixture recheck runs
+// in another) supersedes only the failed attempts of the check before it. A
+// failure after the last such proof always contradicts.
 func contradictedAfterCheck(tail []db.TaskTurnsAfterRow, session string) bool {
-	from := 0
+	verified, passed := 0, 0
 	for i, turn := range tail {
 		if turn.VerifiedCheck {
-			from = i + 1
+			verified = i + 1
+		}
+		if turn.PassedCheck && turn.SessionID == session {
+			passed = i + 1
 		}
 	}
-	for i, turn := range tail {
-		if turn.SessionID == session && contradictingTurn(turn) && (i >= from || !turn.Exemptible) {
+	for i, turn := range tail[passed:] {
+		if turn.SessionID == session && contradictingTurn(turn) && (passed+i >= verified || !turn.Exemptible) {
 			return true
 		}
 	}

@@ -3080,6 +3080,9 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
   AND (a.task_id IS NULL OR a.task_id=x.task_id) AND a.role='original' AND a.required AND a.name NOT LIKE 'mcp-lifecycle-%'
   AND (a.state='stored' OR a.state='deleted' OR a.deleted_at IS NOT NULL))::boolean AS owes_original,
  (($1::text<>'' AND x.state='succeeded' AND x.observation='confirmed'
+  AND x.data->'report'->>'outcome'='succeeded'
+  AND x.data->'report'->>'liveCheck'=$1::text) IS TRUE)::boolean AS passed_check,
+ (($1::text<>'' AND x.state='succeeded' AND x.observation='confirmed'
   AND x.data->'report'->>'outcome'='succeeded' AND x.data->'report'->>'liveCheck'=$1::text
   AND EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id AND v.task_id=x.task_id
    AND v.verification_key=$1::text AND x.ended_at BETWEEN x.started_at AND v.deadline)) IS TRUE)::boolean AS verified_check,
@@ -3107,13 +3110,14 @@ type TaskTurnsAfterRow struct {
 	Observation   string
 	Outcome       string
 	OwesOriginal  bool
+	PassedCheck   bool
 	VerifiedCheck bool
 	Exemptible    bool
 	NeverStarted  bool
 }
 
 // Primary turns after an execution, with whether each owes a required original (stored or purged),
-// is a verified admitted check of the current key, or is an attempt of any key of the same check
+// reports the current check as passed, is that and also admitted (verified), or is an attempt of any key of the same check
 // (ordinary, registered or fixture recheck) that reported failure.
 // An incomplete verification predicate is false, including for an admitted turn without a report.
 func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) ([]TaskTurnsAfterRow, error) {
@@ -3132,6 +3136,7 @@ func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) 
 			&i.Observation,
 			&i.Outcome,
 			&i.OwesOriginal,
+			&i.PassedCheck,
 			&i.VerifiedCheck,
 			&i.Exemptible,
 			&i.NeverStarted,
