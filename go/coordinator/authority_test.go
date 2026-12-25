@@ -90,6 +90,20 @@ func TestAuthority(t *testing.T) {
 
 	check("a design is approved without a person", designChoiceAuthority(&Request{}), false)
 
+	// Adding a project: an outside agent changes no merge grant, and only full access takes a needed item away.
+	before := json.RawMessage(`{"repos":[{"remote":"r"}]}`)
+	check("an outside agent changes auto-merge", agentMaySaveProject(&outside, before, json.RawMessage(`{"repos":[{"remote":"r"}],"integration":{"autoMerge":false}}`)) == nil, false)
+	check("a removed repository is kept", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[]}`))), true)
+	check("an added repository drops nothing", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"},{"remote":"s"}]}`))), false)
+
+	check("an inherited role is blocked", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"}],"roles":{"worker":"none"}}`))), true)
+
+	two, one := `{"environments":[{"hostId":"h","checkoutPath":"/a"},{"hostId":"h","checkoutPath":"/b"}]}`, `{"environments":[{"hostId":"h","checkoutPath":"/b"}]}`
+	check("a removed checkout path is kept", dropsNeeded(recOf(json.RawMessage(two)), recOf(json.RawMessage(one))), true)
+	check("two checkouts that read alike are one", dropsNeeded(recOf(json.RawMessage(`{"environments":[{"hostId":"h","repo":"a b","checkoutPath":"/c"},{"hostId":"h","repo":"a","checkoutPath":"b /c"}]}`)), recOf(json.RawMessage(`{"environments":[{"hostId":"h","repo":"a","checkoutPath":"b /c"}]}`))), true)
+	_, refusedWrite := projectWrite(&Request{person: operator, hubFleet: &hubFleetCall{}}, true, projectWriteArgs{id: "x", requestID: "r"})
+	check("an operator's outside agent writes a project", refusedWrite == nil || !strings.Contains(refusedWrite.Error(), "outside hub"), false)
+
 	// Tools: what an agent does not see, it does not call.
 	machine := *operator
 	machine.MachineProjects = []string{project}

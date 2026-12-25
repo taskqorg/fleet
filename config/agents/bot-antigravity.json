@@ -19,5 +19,5 @@
     "mode": "accept-edits",
     "sandbox": true
   },
-  "skills": []
+  "skills": ["add-project"]
 }

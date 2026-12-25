@@ -13,5 +13,5 @@
   "model": "gpt-6.2-sol",
   "modelLine": "codex-sol",
   "purpose": "General bot, one per harness, same text and rights (FLT-120).",
-  "skills": []
+  "skills": ["add-project"]
 }

@@ -12,6 +12,7 @@
   "mcpServers": [],
   "model": "sonnet",
   "skills": [
+    "add-project",
     "code-review",
     "fplan",
     "site-verify",

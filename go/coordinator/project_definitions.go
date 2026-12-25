@@ -64,6 +64,59 @@ func mayWriteProject(p *Person) bool {
 	return p != nil && (fullAccess(p) || hasRole(p, "operator") || hasRole(p, "architect"))
 }
 
+// dropsNeeded: next takes away an item of project readiness that the settings name (a grant is taken away by
+// access_grant_revoke, which is the owner's).
+func dropsNeeded(previous, next rawObject) bool {
+	items := func(set rawObject) (needed, blocked []string) {
+		var s struct {
+			Repos []struct {
+				Remote string `json:"remote"`
+			} `json:"repos"`
+			Environments []struct {
+				HostID       string `json:"hostId"`
+				Repo         string `json:"repo"`
+				CheckoutPath string `json:"checkoutPath"`
+			} `json:"environments"`
+			Execution struct {
+				Forge bool     `json:"forge"`
+				Tools []string `json:"tools"`
+			} `json:"execution"`
+			AgentSiteAccess struct {
+				Targets []struct {
+					ID string `json:"id"`
+				} `json:"targets"`
+			} `json:"agentSiteAccess"`
+			Roles map[string]string `json:"roles"`
+		}
+		lenientDecode(jsonBytes(set), &s)
+		for _, r := range s.Repos {
+			needed = append(needed, "repo "+r.Remote)
+		}
+		for _, e := range s.Environments {
+			needed = append(needed, "checkout "+js([]string{e.HostID, e.Repo, e.CheckoutPath})) // a tuple: readiness checks each path
+		}
+		if s.Execution.Forge {
+			needed = append(needed, "publishing")
+		}
+		for _, t := range s.Execution.Tools {
+			needed = append(needed, "tool "+t)
+		}
+		for _, t := range s.AgentSiteAccess.Targets {
+			needed = append(needed, "site "+t.ID)
+		}
+		for role, profile := range s.Roles { // an absent role takes its default; "none" removes it, the default too
+			if profile == roleNone {
+				blocked = append(blocked, role)
+			}
+		}
+		return needed, blocked
+	}
+	was, wasBlocked := items(previous)
+	now, nowBlocked := items(next)
+	return slices.ContainsFunc(was, func(x string) bool { return !slices.Contains(now, x) }) ||
+		slices.ContainsFunc(nowBlocked, func(x string) bool { return !slices.Contains(wasBlocked, x) })
+}
+
 // projectWrite: a project_create or project_update; its reply JSON (a retry replays the recorded one).
 func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	id := w.id
@@ -73,6 +126,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	}
 	if !mayEditProject(q) {
 		return nil, fail(403, "Authenticated operator required")
+	}
+	// A project's settings name repositories that host keys read, past the hub's per-project grants. Decided here, on the
+	// person as this write's transaction reads them.
+	if q.hubFleet != nil && !fullAccess(q.person) {
+		return nil, fail(403, "Through the outside hub, creating or editing a project requires Fleet administration access")
 	}
 	if !idPattern.MatchString(id) || strings.TrimSpace(w.requestID) == "" {
 		return nil, fail(400, "Expected project identity and requestId")
@@ -139,6 +197,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		if js(jsonValue(projectCIRerunSetting(previous))) != js(jsonValue(projectCIRerunSetting(next))) {
 			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
+		}
+		if dropsNeeded(recOf(previous), recOf(next)) {
+			return nil, fail(403, "Removing a repository, checkout, publishing, site target, tool or role the project needs requires Fleet administration access")
 		}
 	}
 	if !create && head != nil {
