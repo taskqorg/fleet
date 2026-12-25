@@ -420,13 +420,15 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			i := readinessNew(contract.ProjectReadinessItemKindTool, "Tool "+tool, host)
 			got := checks(func(c contract.ReadinessCheck) bool { return c.Check == "tool:"+tool })
 			// One account that runs the tool is enough.
+			started := slices.ContainsFunc(got, func(c contract.ReadinessCheck) bool {
+				return c.Status == contract.CheckStatusOk && deref(c.Reason) == contract.CheckStarted
+			})
 			if ok := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk }); ok >= 0 {
 				got = got[ok : ok+1]
 			}
 			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
-			// The check does not say whether the browser was started or its files only found (executor/readiness.go).
-			if tool == "browser" && i.State == itemProven {
+			if tool == "browser" && i.State == itemProven && !started {
 				i = readinessNew(i.Kind, i.Label, host)
 				i.Note = ptr("Installed; no recorded start")
 			}
@@ -579,7 +581,8 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 		// judged by the call
 	} else if g.Probe != nil && g.Probe.Ok && g.State != "failed" {
 		readinessProve(&i, "access probe", probeAt)
-	} else if g.Probe != nil && noAnswerText(deref(g.Probe.Error)) {
+	} else if g.Probe != nil && (g.State != "failed" || noAnswerText(deref(g.Probe.Error))) {
+		// A failed probe that left the access on is no refusal (accessWorkRecord decides that).
 		readinessFail(&i, itemNoAnswer, "access probe", probeAt, "Fleet owner", "Check that the server answers, then check the grant")
 	} else if g.Probe != nil || g.State == "failed" {
 		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
@@ -917,20 +920,8 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 
 // projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one
 // for a cause several projects share (a server, a host, a connection) that names them. They list what is known to be
-// missing; an item already listed stays until a real test clears it. It also keeps since when each state holds.
+// missing on the judged host and in the project itself. It also keeps since when each state holds.
 func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
-	listed := map[string]bool{}
-	for _, row := range open {
-		if strings.HasPrefix(row.Cause, readinessProjectCausePrefix) || strings.HasPrefix(row.Cause, readinessCommonCausePrefix) {
-			var data readinessProblemData
-			if err := json.Unmarshal(row.Data, &data); err != nil {
-				return nil, err
-			}
-			for _, g := range data.Gaps {
-				listed[g.Key] = true
-			}
-		}
-	}
 	in, err := readReadinessInputs(q, now)
 	if err != nil {
 		return nil, err
@@ -948,26 +939,17 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
 			return nil, err
 		}
-		judged := ""
-		for _, h := range r.setup.Hosts {
-			if h.Judged {
-				judged = h.HostId
-			}
-		}
-		add := func(i readinessItem, elsewhere bool) {
+		add := func(i readinessItem) {
 			key := head.id + "|" + readinessItemKey(i)
 			line := i.Label + ": " + readinessText(i)
 			if i.HostId != nil {
 				line += " on " + *i.HostId
 			}
-			if elsewhere && judged != "" {
-				line += " (the project is judged on its other hosts)"
-			}
 			if i.Next != "" {
 				line += ". " + i.Actor + ": " + i.Next
 			}
 			if i.Kind == contract.ProjectReadinessItemKindSite && siteProblemNames(r.access, i) ||
-				!readinessBad(i) && (i.State == itemProven || !listed[key]) {
+				!readinessBad(i) {
 				return
 			}
 			cause := r.causes[readinessItemKey(i)]
@@ -976,19 +958,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 		for _, i := range r.setup.Items {
 			// An expired sign-in already has the account's own Problem on its host.
 			if i.Kind != contract.ProjectReadinessItemKindAccount || i.State != itemExpired {
-				add(i, false)
-			}
-		}
-		// Another bound host's failed real test is still somebody's work, though the project runs elsewhere.
-		only := balanceOnly(projectSettingsOf(q, head.id))
-		for _, h := range r.setup.Hosts {
-			if h.Judged || !placementHostAllowed(only, h.HostId) {
-				continue
-			}
-			for _, i := range h.Items {
-				if i.Kind != contract.ProjectReadinessItemKindAccount && i.SetUp {
-					add(i, true)
-				}
+				add(i)
 			}
 		}
 	}

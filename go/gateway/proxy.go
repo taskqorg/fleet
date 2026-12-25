@@ -770,7 +770,7 @@ func admit(q *request) *answer {
 	case !contains(q.run.Connections, q.connection) && !q.scopedBugsink():
 		return refusal(403, "error", "not-granted", "this run is not granted the connection")
 	case contains(q.run.RefusedTools, q.tool):
-		return refusal(403, "error", "not-granted", "this run is refused this tool on every connection. A merge of its own reviewed work with green checks is requested only with the publishing tools, where the run has them; hand anything else up to the coordinator with the reason")
+		return refusal(403, "error", "not-granted", "no run holds this tool: it passes around the human-stop check. Request the merge of your reviewed work with publishing_request_merge")
 	case !q.offered:
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	case q.c.Intake != "all":

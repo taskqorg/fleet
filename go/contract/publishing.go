@@ -220,7 +220,7 @@ func ForgeRepoGranted(repositoriesEnv string, ref RepoRef) bool {
 
 // ValidCIRerunPolicy checks the shape of the owner grant before either side can use it.
 func ValidCIRerunPolicy(p *PublishingCIRerunPolicy) bool {
-	if p == nil || p.RepoId == "" || len(p.RequiredJobs) == 0 || len(p.Profiles) == 0 ||
+	if p == nil || p.RepoId == "" || len(p.RequiredJobs) == 0 ||
 		!ValidPublishingSHA(p.WorkflowBlobSha) {
 		return false
 	}
@@ -229,11 +229,9 @@ func ValidCIRerunPolicy(p *PublishingCIRerunPolicy) bool {
 		(!strings.HasSuffix(file, ".yml") && !strings.HasSuffix(file, ".yaml")) {
 		return false
 	}
-	for _, values := range [][]string{p.Profiles, p.RequiredJobs} {
-		for _, v := range values {
-			if strings.TrimSpace(v) == "" {
-				return false
-			}
+	for _, v := range p.RequiredJobs {
+		if strings.TrimSpace(v) == "" {
+			return false
 		}
 	}
 	return true

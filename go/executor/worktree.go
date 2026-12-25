@@ -281,6 +281,41 @@ func overlaps(p string, forbidden []string) bool {
 	return false
 }
 
+// syncAllowed: the same gate as worktree: a canonical path under a host project root, not overlapping executor dirs; the
+// toplevel must be the checkout itself and the git dirs under the same root.
+func syncAllowed(dir string, roots, forbidden []string) string {
+	p, err := canon(dir)
+	if err != nil || overlaps(p, forbidden) {
+		return ""
+	}
+	root := ""
+	for _, r := range roots {
+		if under(p, r) {
+			root = r
+			break
+		}
+	}
+	if root == "" {
+		return ""
+	}
+	for _, x := range []struct {
+		arg   string
+		exact bool
+	}{{"--show-toplevel", true}, {"--git-common-dir", false}, {"--absolute-git-dir", false}} {
+		c := hardenedGit("-C", p, "rev-parse", "--path-format=absolute", x.arg)
+		c.Env = append(c.Env, "GIT_CEILING_DIRECTORIES="+root)
+		o, err := c.Output()
+		if err != nil {
+			return ""
+		}
+		q, err := canon(strings.TrimSpace(string(o)))
+		if err != nil || overlaps(q, forbidden) || !under(q, root) || x.exact && q != p {
+			return ""
+		}
+	}
+	return p
+}
+
 // remoteReadinessFailure: a run that could not fetch its code ends with the host cause host-remote before its agent
 // starts, so the coordinator requeues it, tries another host and tests the route (docs/designs/fleet-route-health.md).
 const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "

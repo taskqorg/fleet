@@ -54,11 +54,8 @@ func readOnlySites(sites []hubSiteGrant) []hubSiteGrant {
 }
 
 // runSiteOperations: the tools a run gets with its site grants: site_call, which names each grant, its operations and
-// its end, and my_access. None without a grant, and none for a run that works for a bot: botMayCall refuses it there.
+// its end, and my_access. None without a grant.
 func runSiteOperations(q *Request, run, email, project string, readOnly bool) ([]agentOperation, error) {
-	if bot, err := runBot(q, run); err != nil || bot.Bot != "" {
-		return nil, err
-	}
 	p, err := resolveAccessTx(q.ctx(), q.tx, email)
 	if err != nil {
 		return nil, err

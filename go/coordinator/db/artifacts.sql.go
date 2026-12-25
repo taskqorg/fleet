@@ -1556,6 +1556,16 @@ func (q *Queries) ArtTaskCodes(ctx context.Context, ids []string) ([]ArtTaskCode
 	return items, nil
 }
 
+const artTaskKeyLock = `-- name: ArtTaskKeyLock :exec
+SELECT 1 FROM task WHERE id=$1 FOR KEY SHARE
+`
+
+// The lock the artifact's task reference takes at commit, taken before the execution row: task before execution.
+func (q *Queries) ArtTaskKeyLock(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, artTaskKeyLock, id)
+	return err
+}
+
 const artVerifiedContent = `-- name: ArtVerifiedContent :one
 SELECT EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy c ON c.artifact_id=a.id
  WHERE a.project_id IS NOT DISTINCT FROM $1::text AND a.scope= $2 AND a.content_hash= $3 AND c.store_id= $4 AND c.state='verified')

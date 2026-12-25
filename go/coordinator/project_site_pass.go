@@ -127,6 +127,10 @@ func checkSite(ctx context.Context, client *http.Client, kind contract.AgentSite
 		return reason
 	}
 	cookie, reason := siteSession(ctx, client, site)
+	// The item is access, not health: a session means the sign-in was accepted, whatever page stands behind it.
+	if cookie != "" && reason == "unexpected_status" {
+		return "verified"
+	}
 	if reason == "verified" && cookie == "" {
 		return "auth_rejected"
 	}
@@ -169,10 +173,15 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 	}
 	defer resp.Body.Close()
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, toSignIn(resp):
+	case toSignIn(resp):
+		return "", "auth_rejected"
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
+		if session := sessionCookie(resp); session != "" {
+			return session, "unexpected_status" // signed in, and the application behind refused the page
+		}
 		return "", "auth_rejected"
 	case probe.Status != nil && resp.StatusCode != int(*probe.Status), probe.Status == nil && resp.StatusCode != http.StatusOK:
-		return "", "unexpected_status"
+		return sessionCookie(resp), "unexpected_status"
 	}
 	if probe.IdentityField != nil {
 		var answer map[string]any

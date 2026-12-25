@@ -124,7 +124,7 @@ func TestPlacement(t *testing.T) {
 		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, true},
 		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, true},
 	} {
-		check("host with "+c.name+" waits", (&placementMemory{}).wait("h", hostLoadFromContract(c.load, now-c.age), now, "", "", c.active, 24, true) != "", c.waits)
+		check("host with "+c.name+" waits", (&placementMemory{}).wait("h", hostLoadFromContract(c.load, now-c.age), now, c.active, 24, true) != "", c.waits)
 	}
 	// Free disk below which new work is refused: 30 GB, and on the database host what its nightly jobs took. As long as
 	// that is not known, the floor of the cleanup (here 50 GB). The cleanup itself starts below 100 GB everywhere.
@@ -144,7 +144,7 @@ func TestPlacement(t *testing.T) {
 	} {
 		databaseHostDisk.Store(c.night)
 		host := hostLoadFromContract(load(15*gb, c.free), now)
-		if got := (&placementMemory{}).wait(c.host, host, now, "", "", 1, 24, true); got != c.reason {
+		if got := (&placementMemory{}).wait(c.host, host, now, 1, 24, true); got != c.reason {
 			t.Errorf("host with %s: %q, want %q", c.name, got, c.reason)
 		}
 		level := diskLevel(c.host, c.free, host.DiskTotal)

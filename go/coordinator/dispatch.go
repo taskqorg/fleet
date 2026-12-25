@@ -2017,7 +2017,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
-			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), prof.ID, k.running[id], slots, true); reason != "" {
+			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots, true); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
@@ -2070,6 +2070,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if weightHeadroom {
 			rankHostHeadroom(out)
 		}
+		rankBusyHostsLast(out, k.loads, limitNow)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Host == home && out[j].Host != home }) // no-op without a bot
 	live := []*candidate{}
@@ -2652,7 +2653,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		// Refresh under DISPATCH to see assignments committed after the pass snapshot, including script jobs.
-		if err := k.memory.refreshAssigned(q); err != nil {
+		if err := k.memory.load(q); err != nil {
 			return err
 		}
 		cs, err := a.executionCandidates(q, &e, k)
@@ -4132,11 +4133,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		if err := withoutCheckout(p, host); err != nil {
 			return none, err
 		}
-	}
-	if bot, err := runBot(q, e.ID); err != nil {
-		return none, err
-	} else if bot.Bot != "" && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
-		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + botPromptLine(p, profile.ID))) // after the payload's forge is final
 	}
 	command := dispatchStartCommand{
 		ID:          commandID,

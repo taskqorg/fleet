@@ -54,12 +54,24 @@ ALTER TABLE span MODIFY TTL toDateTime(start) + INTERVAL 90 DAY;
 ALTER TABLE span ADD INDEX IF NOT EXISTS end_idx addMicroseconds(start, intDiv(duration_ns, 1000)) TYPE minmax GRANULARITY 1;
 ALTER TABLE span MATERIALIZE INDEX end_idx;
 
+-- What the request latency rule judges: the duration without the wait the caller asked for (board_read waitSeconds).
+ALTER TABLE span ADD COLUMN IF NOT EXISTS latency_ns UInt64 ALIAS duration_ns - least(duration_ns, toUInt64OrZero(attrs['fleet.requested_wait_ns']));
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS coordinator_request_minute
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(minute)
 ORDER BY (minute, name)
 AS SELECT toStartOfMinute(start) AS minute, name,
-  countState() AS calls, quantileTDigestState(0.95)(duration_ns) AS duration
+  countState() AS calls, quantileTDigestState(0.95)(latency_ns) AS duration
+FROM span
+WHERE service = 'coordinator' AND kind = 'server' AND outcome IN ('ok', 'error')
+  AND name != 'POST /api/hosts/poll'
+GROUP BY minute, name;
+
+-- A view made before latency_ns gets the same query here and keeps its stored minutes.
+ALTER TABLE coordinator_request_minute MODIFY QUERY
+SELECT toStartOfMinute(start) AS minute, name,
+  countState() AS calls, quantileTDigestState(0.95)(latency_ns) AS duration
 FROM span
 WHERE service = 'coordinator' AND kind = 'server' AND outcome IN ('ok', 'error')
   AND name != 'POST /api/hosts/poll'

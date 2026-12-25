@@ -1130,13 +1130,12 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	}
 	switch g.State {
 	case "ready":
-		if g.Kind == "postgres" && strings.HasPrefix(accessPGTables(g.Scope), "*") {
-			// Every table "that exists at provisioning": provisioning again reaches the tables added since. The grant
-			// stays ready meanwhile, so its connection keeps serving; the outcome moves it to ready or failed.
-			err = accessQueue(q, g.ID, "", "provision")
-			break
+		// provision gives the rights again (tables added since); the grant stays ready and serves meanwhile.
+		op := "probe"
+		if valueOr(r.Provision) {
+			op = "provision"
 		}
-		err = accessQueue(q, g.ID, "", "probe")
+		err = accessQueue(q, g.ID, "", op)
 	case "failed":
 		err = accessQueue(q, g.ID, "provisioning", "provision")
 		g.State = "provisioning"

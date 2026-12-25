@@ -6,6 +6,9 @@ import "slices"
 // reported once per project and never makes a host unready.
 func (c ReadinessCheck) ProjectPolicy() bool { return c.Check == "forge-pipeline" }
 
+// CheckStarted: an ok browser tool check that started the browser, not only found its files.
+const CheckStarted = "started"
+
 // HostPasses: every check of the host itself is ok.
 func (r Readiness) HostPasses() bool {
 	return !slices.ContainsFunc(r.Checks, func(c ReadinessCheck) bool { return c.Status != CheckStatusOk && !c.ProjectPolicy() })

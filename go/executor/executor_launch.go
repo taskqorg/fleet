@@ -158,16 +158,6 @@ func (e *executor) run(c M) error {
 			return err
 		}
 		return e.finish(cmd, okStatus(data.Ok), "")
-	case contract.CommandKindBaseUpdated:
-		data, ok := checkoutSync(payload, e.host, projectRoots(), e.forbidden())
-		k := contract.FleetEventTypeSyncFailed
-		if ok {
-			k = contract.FleetEventTypeCheckoutSynced
-		}
-		if err := e.event(cmd, 0, k, data); err != nil {
-			return err
-		}
-		return e.finish(cmd, okStatus(ok), "")
 	case contract.CommandKindTeardown:
 		data := e.teardownSession(cmd, cid, session)
 		reason := str0(data.Reason)

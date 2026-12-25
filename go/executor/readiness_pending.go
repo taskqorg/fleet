@@ -161,12 +161,13 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 		result := collectReadiness(ctx, payload, host, registry, denied, nil)
 		if ctx.Err() == nil && slices.ContainsFunc(result.Checks, requiresBrowserLaunch) {
 			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait))
-			if reason != "" {
-				result.Ok = false
-				for i, before := range result.Checks {
-					if requiresBrowserLaunch(before) {
-						result.Checks[i] = check(before.Check, before.Target, "coding-tool-unready: "+reason)
-					}
+			for i, before := range result.Checks {
+				switch {
+				case !requiresBrowserLaunch(before):
+				case reason == "":
+					result.Checks[i].Reason = new(contract.CheckStarted)
+				default:
+					result.Ok, result.Checks[i] = false, check(before.Check, before.Target, "coding-tool-unready: "+reason)
 				}
 			}
 		}

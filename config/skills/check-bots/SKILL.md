@@ -5,7 +5,7 @@ description: Check the three general bots against the table of bot functions. On
 
 # Check the bots
 
-Run only when a person asks. A bot cannot start another bot, and the hub offers neither `bot_run` nor `message_send`: there, `task_create` a task for a worker that names this file, and answer with its table.
+Run only when a person asks. The hub offers neither `bot_run` nor `message_send`: there, `task_create` a task for a worker that names this file, and answer with its table.
 
 Work on the three general bots (project `fleet-canary`, profiles `bot-claude`, `bot-codex`, `bot-antigravity`; `bot_list`) side by side.
 

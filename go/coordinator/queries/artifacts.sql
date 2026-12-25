@@ -401,5 +401,9 @@ SELECT id FROM artifact WHERE project_id = 'fleet' AND scope = 'prod' AND role =
   AND deleted_at IS NULL AND content_hash = @content_hash AND name = @name
 ORDER BY seq DESC LIMIT 1;
 
+-- name: ArtTaskKeyLock :exec
+-- The lock the artifact's task reference takes at commit, taken before the execution row: task before execution.
+SELECT 1 FROM task WHERE id=$1 FOR KEY SHARE;
+
 -- name: ArtExecutionRequiredLock :one
 SELECT coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts FROM execution WHERE id=$1 FOR UPDATE;

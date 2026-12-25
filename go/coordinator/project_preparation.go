@@ -235,6 +235,9 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 			return err
 		}
 		for _, d := range due {
+			if err := checkAccess(q, d.project, projectSettingsOf(q, d.project), false); err != nil {
+				return err
+			}
 			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,
 				rawObject{"daily": jsonBytes(true)}); err != nil { // nobody asked for it: it opens no owner question
 				return err
