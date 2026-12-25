@@ -145,7 +145,7 @@ On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so t
 * **Releases.** `fleet-update` keeps `current` and `previous`, with the harness versions they use. See [self-update](fleet-self-update.md).
 * **Session directories.** Release the working area when the session is settled and its work is closed. The teardown command removes the owned worktree and session directory once no other workspace needs that directory. Keep unresolved runs’ local evidence, and remove local output only when verified transfer receipts match its bytes. The hourly inventory retries missed or blocked teardown. Its local sweep also handles legacy directories that hold no worktree and have no live or unresolved journal entry.
 * **Local safeguards.** Both the effective sessions root and legacy root are covered. A worktree or set-aside copy stays until teardown verifies ownership and recovery. The journal protects open commands, launches and personal script staging. A socket protects its directory. Quarantine renames an eligible directory to `.sweep-<session>` before removal so a later command prepares into a fresh directory. Legacy output receipts without byte digests leave local output in place.
-* **Run files.** The executor uses a private cache root per host and project, `<data dir>/go-cache/<sha256(project)>`, for writable turns of every harness (Codex, Claude, antigravity). It sets `GOCACHE`, `GOMODCACHE`, `GOPATH`, `XDG_CACHE_HOME`, `npm_config_cache`, the pnpm store (`PNPM_STORE_DIR`, `npm_config_store_dir`, `pnpm_config_store_dir`) and `PLAYWRIGHT_BROWSERS_PATH` to folders in it, passes them to MCP children and Code Mode, and makes the root writable (Codex sandbox and Code Mode sh, Claude `--add-dir`). `HOME` stays the account home, which holds the logins. It reclaims legacy session Go caches and the legacy `~/.cache/go-build` of every account launch home (the home, and the credential home of a native-current Claude or ACP login; never through a link) in the hourly and disk-pressure sweeps. A confirmed run end discards the raw `native.jsonl` and `protocol-out.jsonl` logs and retains the final 1 MB of stderr until release.
+* **Run files.** The executor uses a private cache root per host and project, `<data dir>/go-cache/<sha256(project)>`, for writable turns of every harness (Codex, Claude, antigravity). It sets `GOCACHE`, `GOMODCACHE`, `GOPATH`, `XDG_CACHE_HOME`, `npm_config_cache`, the pnpm store (`PNPM_STORE_DIR`, `npm_config_store_dir`, `pnpm_config_store_dir`) and `PLAYWRIGHT_BROWSERS_PATH` to folders in it, passes them to MCP children and Code Mode, and makes the root writable (Codex sandbox and Code Mode sh, Claude `--add-dir`). `HOME` stays the account home, which holds the logins. The hourly and disk-pressure sweeps also remove files older than 24 hours (`FLEET_GO_CACHE_TRIM_AGE_HOURS`) from the Go build cache of each project and from the user's default one (Go's default place, `<user cache dir>/go-build`; a configured `GOCACHE` elsewhere is left alone). A confirmed run end discards the raw `native.jsonl` and `protocol-out.jsonl` logs and retains the final 1 MB of stderr until release.
 * **Retained records.** Keep results, telemetry and work history, including messages, questions, events and the transcript. Keep native transcripts outside the working area. Diagnostic artifact retention follows [artifact roles](fleet-data-foundation.md#3-artifact-store).
 
 ### 10. Worktree lifecycle for every run kind
@@ -199,6 +199,26 @@ Complete inventories retain the worktree count per closed-task session in the ex
 
 The executor's local sweep also releases prunable Git registrations for missing Fleet worktrees under its session roots. It applies the [working-area recovery guard](../execution-continuity.md#working-areas) and reports released and retained registrations in the same cleanup span.
 
+#### Worktrees made outside Fleet
+
+The hourly pass removes a registered worktree of a repository Fleet knows once its code is in the default branch (`go/executor/foreign_worktrees.go`). Its `HEAD` is an ancestor of `origin/HEAD`, or, on a branch, merging it would change nothing: `git merge-tree --write-tree` answers the tree of `origin/HEAD` (most squash merges; one whose lines changed later stays `unmerged`). A detached `HEAD` has to be an ancestor. No fetch and no forge call. Removal is `git worktree remove` without force, after a second decision; the local branch goes only when its tip is still that commit, it is not checked out elsewhere and it is not the default branch. The first reason that applies keeps the worktree:
+
+| Reason | Kept when |
+|---|---|
+| `claude-session` | it is under `.claude/worktrees` |
+| `locked` | Git has it locked |
+| `recent` | `HEAD`, `index`, `logs/HEAD` or `gitdir` was touched in the last two days (also covers a new branch and a rebase in progress) |
+| `in-use` | a process of this user has its working directory there |
+| `changed` | a file is modified or untracked, or marked assume-unchanged or skip-worktree |
+| `ignored-files` | an ignored entry is neither on the rebuildable list nor a plain file identical in the main checkout |
+| `unmerged` | the code is not in the default branch |
+| `remove-failed` | Git refused the removal |
+| `unknown` | anything above could not be read |
+
+Folders under a Fleet data or session folder belong to teardown, and a missing directory belongs to `git worktree prune`; neither is counted. The span `host.cleanup` carries `fleet.cleanup.worktrees_removed` and `fleet.cleanup.worktrees_kept.<reason>`.
+
+Not covered: a program that holds files open there without its working directory inside, another user's process, and commits reachable only from the worktree's reflog. Accepted limits (decision on review R-FLT-46865): a commit made on a detached `HEAD` within milliseconds of the removal, and on Linux a process whose working directory cannot be read, such as one whose main thread ended.
+
 #### Personal output attribution
 
 The personal-output finding links to a scoped telemetry trace for each observed output workspace in its counted inventory entries. The trace ID is the workspace key, a host-local keyed pseudonym of the physical worktree. A scan span records the inventory timestamp and the state of a matching run on that host and workspace when the coordinator classifies the report. Prefer an active matching run to an ended one. Missing run state reads unknown. The existing count remains one per reported session directory even when it contains several output workspaces.
@@ -222,7 +242,7 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 | `fleet.disk.sessions_worktree`, `fleet.disk.sessions_other` | bytes of session directories with and without a worktree; `_count` for each |
 | `fleet.disk.sessions_go_cache`, `fleet.disk.sessions_logs`, `fleet.disk.sessions_worktree_files`, `fleet.disk.sessions_egm`, `fleet.disk.sessions_input` | session bytes by kind, counted once in the session totals |
 | `fleet.disk.project_go_cache` | bytes of the shared project Go caches outside session directories |
-| `fleet.disk.account_go_cache` | bytes of the legacy `~/.cache/go-build` of the account launch homes, as found before the sweep removed them; `fleet.disk.account_go_cache.<account>` per owner |
+| `fleet.disk.account_go_cache` | bytes of the legacy `~/.cache/go-build` of the account launch homes (no sweep removes it); `fleet.disk.account_go_cache.<account>` per owner |
 | `fleet.disk.session_go_cache_count`, `fleet.disk.sessions_without_worktree_older_than_two_hours` | counted directories in a complete session census |
 | `fleet.disk.projects` | bytes per project of worktree sessions, `project:MB` list, largest first |
 | `fleet.disk.run_tmp`, `fleet.disk.tmp_owned` | per-run temporary directories; `/tmp` entries of the executor's own user (dedicated user only) |

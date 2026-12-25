@@ -10,12 +10,14 @@ import (
 	"strings"
 )
 
+// knownRepository: a checkout Fleet knows and its Git common directory, one per common directory.
+type knownRepository struct{ top, common string }
+
 // Checkouts come from the host configuration and the same journaled project
 // environments and working directories used to prepare native and script runs.
-func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedger {
-	var ledger cleanupLedger
+func (e *executor) knownRepositories() []knownRepository {
 	if e.db == nil {
-		return ledger
+		return nil
 	}
 	rows, err := e.db.Query(`SELECT 1, json_extract(env.value, '$.checkoutPath')
 		FROM commands, json_each(body, '$.payload.project.environments') env
@@ -23,7 +25,7 @@ func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedg
 		UNION SELECT 0, json_extract(body, '$.payload.workingDirectory')
 		FROM commands WHERE json_type(body, '$.payload.workingDirectory') = 'text'`, e.host)
 	if err != nil {
-		return ledger
+		return nil
 	}
 	defer rows.Close()
 	roots := projectRoots()
@@ -32,7 +34,7 @@ func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedg
 		var declared bool
 		var path string
 		if rows.Scan(&declared, &path) != nil {
-			return ledger
+			return nil
 		}
 		if !filepath.IsAbs(path) {
 			continue
@@ -47,11 +49,12 @@ func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedg
 		}
 	}
 	if rows.Err() != nil {
-		return ledger
+		return nil
 	}
 	for _, path := range roots {
 		checkouts[path] = true
 	}
+	var repos []knownRepository
 	seen := make(map[string]bool)
 	for path := range checkouts {
 		if !withinProjectRoots(path, roots) || overlaps(path, e.forbidden()) {
@@ -66,6 +69,15 @@ func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedg
 			continue
 		}
 		seen[common] = true
+		repos = append(repos, knownRepository{top, common})
+	}
+	return repos
+}
+
+func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedger {
+	var ledger cleanupLedger
+	for _, repo := range e.knownRepositories() {
+		common := repo.common
 		registry := filepath.Join(common, "worktrees")
 		if !realDirectory(registry) {
 			continue
