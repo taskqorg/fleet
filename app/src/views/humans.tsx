@@ -311,7 +311,6 @@ function AccessFacts(props: {
       [...new Set([...granted().map(g => g.id), ...props.person.initialProjects])].map(props.projectTitle).join(', ') || 'None'} />
     <KvRow icon="folder-open" label="Explicit project grants" value={granted().map(g => g.id === '*' ? 'All projects' : props.projectTitle(g.id)).join(', ') || 'None'} />
     <KvRow icon="folder-open" label="Initial project membership" value={props.person.initialProjects.map(props.projectTitle).join(', ') || 'None'} />
-    <KvRow icon="chart-no-axes-column" label="Personal Lab" value={props.person.personalLab ? 'Granted' : 'No grant'} />
   </DetailSection>;
 }
 
@@ -359,7 +358,6 @@ function HumanEditor(props: {
   const [name, setName] = createSignal(base?.name ?? '');
   const [selectedRoles, setRoles] = createSignal(base?.roles ?? ['operator']);
   const [projects, setProjects] = createSignal(base?.grants.filter(g => g.kind === 'project').map(g => g.id).join(', ') ?? '');
-  const [personalLab, setPersonalLab] = createSignal(base?.personalLab ?? false);
   const [confirm, setConfirm] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -371,7 +369,6 @@ function HumanEditor(props: {
     const subject = { email: email().trim(), baseVersion: base?.version ?? '' };
     const body: PeopleUpdateRequest = revoke ? { ...subject, revoke: true } : {
       ...subject, name: name().trim(), roles: selectedRoles(), projects: projects().split(',').map(id => id.trim()).filter(Boolean),
-      personalLab: personalLab(),
     };
     try {
       const reply = await op('people_update', body, { signal: alive });
@@ -403,7 +400,6 @@ function HumanEditor(props: {
       setRoles(current => current.includes(id) ? current.filter(r => r !== id) : [...current, id])} />
     <TextField label="Explicit project grants" value={projects()} onChange={setProjects}
       help="Enter project IDs separated by commas, or * for all projects." />
-    <Button label="Personal Lab" pressed={personalLab()} onClick={() => setPersonalLab(v => !v)} />
     <Show when={changed()}>
       <ErrorBanner text="Access changed. Close and reopen this identity to edit the current grants." />
     </Show>

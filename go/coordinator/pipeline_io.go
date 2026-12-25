@@ -300,10 +300,6 @@ func resolveRefsIn(v, example json.RawMessage, outputs map[string]json.RawMessag
 	return v, nil
 }
 
-func (run *runRecord) saveArtifact(q *Request, executionID, name string, b []byte, media string) (string, error) {
-	return artifactSave(q, derefAny(run.ProjectID), run.scope(), executionID, name, b, media)
-}
-
 // fileRef: a staged file: its artifact and its path under the step's inputs.
 type fileRef struct {
 	ArtifactID string `json:"artifactId"`

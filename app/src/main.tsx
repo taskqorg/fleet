@@ -56,7 +56,6 @@ if (typeof location !== 'undefined') {
   }
 }
 
-const PersonalLab = lazy(() => import('./views/personal-lab.tsx'), { export: 'PersonalLab' });
 const LabMethod = lazy(() => import('./views/lab-method.tsx'), { export: 'LabMethod' });
 const Lab = lazy(() => import('./views/lab.tsx'), { export: 'Lab' });
 const Library = lazy(() => import('./views/agents.tsx'), { export: 'Library' });
@@ -105,12 +104,11 @@ function RenderBoundary(props: { at: string; children: JSX.Element }) {
   );
 }
 
-// Lab shows the architect's Lab or, without that role, the person's own drafts (Personal Lab).
+// Lab is the architect's.
 function LabWorkspace(props: { id?: string }) {
   const me = useOp('me', {});
   return <Switch fallback={<Empty text="Loading access…" />}>
     <Match when={me.data?.roles.includes('architect')}><Lab id={props.id} /></Match>
-    <Match when={me.data?.personalLab}><PersonalLab id={props.id} path="/lab" /></Match>
     <Match when={me.data || me.error}><Empty text="Lab access is required." /></Match>
   </Switch>;
 }
@@ -130,7 +128,6 @@ const SCREENS = [
   { id: 'conversations', focus: false, view: () => <Conversations /> },
   { id: 'questions', focus: true, view: (p: { id?: string }) => <Questions id={p.id} /> },
   { id: 'lab', focus: true, view: (p: { id?: string }) => <LabWorkspace id={p.id} /> },
-  { id: 'personal-lab', focus: true, view: (p: { id?: string }) => <PersonalLab id={p.id} /> },
 ] as const satisfies readonly { id: string; focus: boolean; view: (p: { id?: string }) => JSX.Element }[];
 // The rail's seven sections (OR-46); each screen highlights the section that owns it (OR-57).
 const NAV: NavItem[] = workspaces.filter(w => w.nav).map(w => ({ id: w.id, label: w.label, icon: w.icon }));
@@ -218,8 +215,7 @@ function App() {
   const activeNav = createMemo(() => sectionOf(current()));
   const shellTitle = createMemo(() => NAV.find(w => w.id === activeNav())?.label ?? '');
   const me = useOp('me', {});
-  const showPage = (id: string) => id === 'humans' ? me.data?.owner === true || me.data?.managesPeople === true :
-    id === 'personal-lab' ? !!me.data?.personalLab || me.data?.roles.includes('architect') === true : true;
+  const showPage = (id: string) => id !== 'humans' || me.data?.owner === true || me.data?.managesPeople === true;
   const search = [subPages(go, showPage), ...(Object.keys(KINDS) as Hit['kind'][]).map(k => found(k, go))];
   const viewer = createMemo(() => viewerOnly(me.data?.roles));
   const wall = createMemo(() => current() === 'live' && isWall(query()));

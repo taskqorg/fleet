@@ -2022,7 +2022,6 @@ type HumanAccessRow struct {
 	Machine         bool                   `json:"machine"`
 	Name            string                 `json:"name"`
 	Owner           bool                   `json:"owner"`
-	PersonalLab     bool                   `json:"personalLab"`
 	Roles           []string               `json:"roles"`
 	Version         string                 `json:"version"`
 }
@@ -2098,7 +2097,6 @@ type MeReply struct {
 	ManagesPeople          *bool    `json:"managesPeople,omitempty"`
 	Name                   *string  `json:"name"`
 	Owner                  bool     `json:"owner"`
-	PersonalLab            *bool    `json:"personalLab,omitempty"`
 	Roles                  []string `json:"roles"`
 }
 
@@ -2502,7 +2500,6 @@ type PeopleUpdateRequest struct {
 	BaseVersion string   `json:"baseVersion"`
 	Email       string   `json:"email"`
 	Name        *string  `json:"name,omitempty"`
-	PersonalLab *bool    `json:"personalLab,omitempty"`
 	Projects    []string `json:"projects,omitempty"`
 	Revoke      *bool    `json:"revoke,omitempty"`
 	Roles       []string `json:"roles,omitempty"`
@@ -3043,7 +3040,7 @@ func init() {
 		"people_access_sync":              {Read: false, Long: true, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Owner or full access: retry a human email rule in fleet-people against the current Fleet roster, including a recorded revocation.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"}},\"required\":[\"email\"],\"type\":\"object\"}")},
 		"people_list":                     {Read: true, Long: false, Errors: []int{403}, Auth: "person", Agent: "tool", Description: "People of this Fleet; manage:true (owner or full access) adds the roster and observed Cloudflare email rules", Changes: []string{"setting-change", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"manage\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"people_set":                      {Read: false, Long: true, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "tool", Description: "Owner only (not full access): the whole people.json list, written atomically and reloaded.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only (not full access): the whole people.json list, written atomically and reloaded.\",\"additionalProperties\":true,\"properties\":{\"people\":{}},\"required\":[\"people\"],\"type\":\"object\"}")},
-		"people_update":                   {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner or full access (site-agents): add, edit or revoke a human without replacing other entries; the owner's and machine rows are refused. Pass baseVersion from people_list (empty for a new entry). The Cloudflare result is reported separately from the committed Fleet edit.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseVersion\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"personalLab\":{\"type\":\"boolean\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"revoke\":{\"type\":\"boolean\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"email\",\"baseVersion\"],\"type\":\"object\"}")},
+		"people_update":                   {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner or full access (site-agents): add, edit or revoke a human without replacing other entries; the owner's and machine rows are refused. Pass baseVersion from people_list (empty for a new entry). The Cloudflare result is reported separately from the committed Fleet edit.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseVersion\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"revoke\":{\"type\":\"boolean\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"email\",\"baseVersion\"],\"type\":\"object\"}")},
 		"person_group_change":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "Create a person group by name, rename or delete by group ID, or addMember or removeMember by group ID and roster email.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"create\",\"rename\",\"delete\",\"addMember\",\"removeMember\"],\"type\":\"string\"},\"email\":{\"type\":\"string\"},\"group\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[\"action\"],\"type\":\"object\"}")},
 		"person_groups":                   {Read: true, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "List manageable person groups, their members and assignments, and the Humans roster.", Changes: []string{"access-grant", "definition", "api-connection", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}")},
 		"person_settings_get":             {Read: true, Long: false, Errors: []int{403}, Auth: "person", Agent: "tool", Description: "Your person settings (or another person's, owner only): navigation, views, pins, focus presets, ignored projects", Changes: []string{"setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"$comment\":\"default: the caller; another person: the owner only\",\"type\":\"string\"}},\"type\":\"object\"}")},

@@ -35,7 +35,7 @@ Omit `--fixture` for read-only production probes. Source the Access service toke
 ## Invariants
 
 - `lab-example-format.ts:parseExample` rejects unknown use cases, duplicate paths/check IDs and invalid relative paths. `lab-examples.ts:fileBytes` checks binary seed hashes.
-- `lab-examples.ts:checkExample` checks the reference and untouched input separately; examples with no script checks remain owner/judge-rated.
+- `lab-examples.ts:checkExample` checks the reference and untouched input separately; examples with no script checks remain owner-rated.
 - The J1–J5 walk report is information only: a missing baseline, artifact or token becomes a line of text, never a failure.
 - `docs-report.ts` reports warnings without failing the build. Its scope and classification follow [docs governance](../docs/designs/fleet-docs-governance.md).
 

@@ -29,7 +29,7 @@ var closedToAgents = func() map[string]string {
 			project_archive publishing_close_pr system_purge trigger_delete`,
 		"widen its own rights": `access_onboard access_server_add connections_create connections_set_access connections_set_intake
 			connections_set_limits connections_set_tools definition_add_skill definition_create definition_publish definition_save
-			definition_take_repository lab_personal_promote lab_promote transport_authorize youtrack_hooks_connect
+			definition_take_repository lab_promote transport_authorize youtrack_hooks_connect
 			youtrack_project_connect youtrack_project_disconnect`,
 	} {
 		for _, name := range strings.Fields(names) {

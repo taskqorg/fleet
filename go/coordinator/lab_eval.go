@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -174,20 +174,21 @@ func scoresCurrent(q *Request, expID string) ([]labScore, error) {
 	return out, err
 }
 
-// labAgreement: how often a human rating matches the judges' (agreementBase), overall and per judge version.
+// labAgreement: how often a human rating matches the judges' (agreementBase).
 type labAgreement struct {
-	Compared  int               `json:"compared"`
-	Matched   int               `json:"matched"`
-	Percent   *int              `json:"percent"`
-	ByVersion []labAgreementRow `json:"byVersion,omitempty"`
+	Compared int  `json:"compared"`
+	Matched  int  `json:"matched"`
+	Percent  *int `json:"percent"`
 }
 
-// labAgreementRow: the agreement with one judge version.
-type labAgreementRow struct {
-	Compared int    `json:"compared"`
-	Matched  int    `json:"matched"`
-	Percent  *int   `json:"percent"`
-	Version  string `json:"version"`
+func sameTrialSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	x, y := append([]string{}, a...), append([]string{}, b...)
+	sort.Strings(x)
+	sort.Strings(y)
+	return canonical(x) == canonical(y)
 }
 
 func agreementBase(scores []labScore) labAgreement {
@@ -368,24 +369,15 @@ type labSummary struct {
 }
 
 // expEvaluate: automatic evaluators over completed trials; true when every completed trial is evaluated by each.
-func expEvaluate(q *Request, exp *labExperiment, trials, runs []*labRun, current []labScore, launched *[]string, checked map[string]*labCheckRun) (bool, error) {
+func expEvaluate(q *Request, exp *labExperiment, trials []*labRun, current []labScore, checked map[string]*labCheckRun) (bool, error) {
 	_, latest := expLatest(trials)
 	complete, typedExamples := true, map[string]labExample{} // each pinned example read once per pass
-	for _, e := range exp.Evaluators {
-		if e.Kind == "judge" && e.Form == "pick_best" {
-			done, err := pairwiseEvaluate(q, exp, e, trials, runs, current, launched)
-			if err != nil {
-				return false, err
-			}
-			complete = complete && done
-		}
-	}
 	for _, t := range trials {
 		if !comparable(t) {
 			continue
 		}
 		for _, e := range exp.Evaluators {
-			if e.Kind == "human" || e.Kind == "judge" && e.Form == "pick_best" {
+			if e.Kind != "script" && e.Kind != "typed" {
 				continue
 			}
 			name := e.name()
@@ -403,114 +395,45 @@ func expEvaluate(q *Request, exp *labExperiment, trials, runs []*labRun, current
 				}
 				continue
 			}
-			if e.Kind == "script" {
-				if l := latest[t.cell().key()]; l == nil || l.ID != t.ID {
-					continue // superseded evidence cannot link or obstruct the current attempt
-				}
-				r := checked[t.ID]
-				if r == nil {
-					complete = false
-					continue
-				}
-				full, err := exampleOf(q, pin)
-				if err != nil {
-					return false, err
-				}
-				if len(r.ProjectAssessments) > 0 {
-					if e.Form != "pass_fail" {
-						return false, fail(409, "Project assessment contract checks require pass_fail")
-					}
-					if err := validateLabAssessmentSnapshot(q, t.run, full, r); err != nil {
-						return false, err
-					}
-					if err := linkLabAssessments(q, t.run, r); err != nil {
-						return false, err
-					}
-				}
-				var value any = len(r.Failed) == 0
-				if e.Form == "metric" {
-					value = 0.0
-					if r.Total > 0 {
-						value = float64(r.Passed) / float64(r.Total)
-					}
-				}
-				rat := fmt.Sprintf("%v of %v checks pass", r.Passed, r.Total)
-				if len(r.Failed) > 0 {
-					rat += " (failed: " + strings.Join(r.Failed, ", ") + ")"
-				}
-				if len(r.ProjectAssessments) > 0 {
-					rat += "; project assessment contract only, see retained artifacts for quality"
-				}
-				if _, err := scoreInsert(q, labNewScore{ExperimentID: exp.ID, ProjectID: exp.ProjectID, TrialIDs: []string{t.ID}, Evaluator: name,
-					EvaluatorVersion: sha256hex(jsonBytes(full.Checks))[:16], Form: e.Form, Value: value, Rationale: &rat}); err != nil {
-					return false, err
-				}
-				continue
+			if l := latest[t.cell().key()]; l == nil || l.ID != t.ID {
+				continue // superseded evidence cannot link or obstruct the current attempt
 			}
-			var run *labRun
-			for _, r := range runs {
-				if j := r.Judge; j != nil && j.Evaluator == name && j.TrialID == t.ID {
-					run = r
-				}
-			}
-			if run == nil && exp.State != "running" {
+			r := checked[t.ID]
+			if r == nil {
 				complete = false
 				continue
 			}
-			if run == nil {
-				full, err := exampleOf(q, pin)
-				if err != nil {
+			full, err := exampleOf(q, pin)
+			if err != nil {
+				return false, err
+			}
+			if len(r.ProjectAssessments) > 0 {
+				if e.Form != "pass_fail" {
+					return false, fail(409, "Project assessment contract checks require pass_fail")
+				}
+				if err := validateLabAssessmentSnapshot(q, t.run, full, r); err != nil {
 					return false, err
 				}
-				files, err := trialFiles(q, t, full)
-				if err != nil {
+				if err := linkLabAssessments(q, t.run, r); err != nil {
 					return false, err
 				}
-				inputs := []labExampleInput{}
-				for _, f := range files {
-					// Judges inspect renders and measurements, never the source GLB.
-					if strings.HasSuffix(strings.ToLower(f.path), ".glb") {
-						continue
-					}
-					id, err := t.run.saveArtifact(q, t.ID, "judge/"+f.path, f.bytes, http.DetectContentType(f.bytes))
-					if err != nil {
-						return false, err
-					}
-					inputs = append(inputs, labExampleInput{ArtifactID: id, Path: "example/trial/" + f.path})
+			}
+			var value any = len(r.Failed) == 0
+			if e.Form == "metric" {
+				value = 0.0
+				if r.Total > 0 {
+					value = float64(r.Passed) / float64(r.Total)
 				}
-				jid, err := labStartRun(q, exp, labRunStart{RequestID: "lab:" + sha256hex(jsonBytes([]any{exp.ID, "judge", name, t.ID})), File: e.Ref + ".json",
-					Example: labJudgeExample{Prompt: full.Prompt, Form: e.Form}, Variant: &labVariant{Overrides: e.Overrides, ConfigRef: sha256hex(jsonBytes(e.Overrides))},
-					Extra: labRunExtra{ExampleInputs: jsonBytes(inputs), Judge: &labJudge{Evaluator: name, TrialID: t.ID}}})
-				if err != nil {
-					return false, err
-				}
-				if jid != "" {
-					*launched = append(*launched, jid)
-				}
-				complete = false
-				continue
 			}
-			if !run.terminal() {
-				complete = false
-				continue
+			rat := fmt.Sprintf("%v of %v checks pass", r.Passed, r.Total)
+			if len(r.Failed) > 0 {
+				rat += " (failed: " + strings.Join(r.Failed, ", ") + ")"
 			}
-			if run.State != "succeeded" {
-				continue // a failed judge run counts as evaluated; it has no score
+			if len(r.ProjectAssessments) > 0 {
+				rat += "; project assessment contract only, see retained artifacts for quality"
 			}
-			var last struct {
-				Value     json.RawMessage `json:"value"`
-				Rationale *string         `json:"rationale"`
-			}
-			json.Unmarshal(run.outputObject(), &last)
-			if checkValue(e.Form, rawValue(last.Value), nil) != nil {
-				continue
-			}
-			ver := "unknown"
-			if d := run.DefinitionSha256; len(d) >= 16 {
-				ver = sha256hex(jsonBytes([]any{d, e.Overrides}))[:16]
-			}
-			if _, err := scoreInsert(q, labNewScore{ExperimentID: exp.ID, ProjectID: exp.ProjectID, TrialIDs: []string{t.ID}, Evaluator: name, EvaluatorVersion: ver,
-				Form: e.Form, Value: rawValue(last.Value), SourceExecutionID: &run.ID, Rationale: last.Rationale}); err != nil {
+			if _, err := scoreInsert(q, labNewScore{ExperimentID: exp.ID, ProjectID: exp.ProjectID, TrialIDs: []string{t.ID}, Evaluator: name,
+				EvaluatorVersion: sha256hex(jsonBytes(full.Checks))[:16], Form: e.Form, Value: value, Rationale: &rat}); err != nil {
 				return false, err
 			}
 		}
@@ -548,15 +471,11 @@ func expPromote(q *Request, id, label string) (contract.LabPromoteReply, error) 
 	if err := labPromotionAuthority(q); err != nil {
 		return contract.LabPromoteReply{}, err
 	}
+	var out contract.LabPromoteReply
 	exp, err := expRow(q, id)
 	if err != nil {
-		return contract.LabPromoteReply{}, err
+		return out, err
 	}
-	return promoteVariant(q, exp, label, id)
-}
-
-func promoteVariant(q *Request, exp *labExperiment, label, sourceID string) (contract.LabPromoteReply, error) {
-	var out contract.LabPromoteReply
 	v := exp.variant(label)
 	if v == nil {
 		return out, fail(400, "Unknown variant")
@@ -577,7 +496,7 @@ func promoteVariant(q *Request, exp *labExperiment, label, sourceID string) (con
 	}
 	pipeline := variantPipelineID(exp, v)
 	method := labMethod{ID: fmt.Sprintf("%v-%s", pipeline, slug), Name: fmt.Sprintf("%v %s", pipeline, label), Scope: exp.ProjectID, Pipeline: pipeline + ".json",
-		Overrides: jsonBytes(overrides), ConfigRef: identity, SourceExperiment: sourceID}
+		Overrides: jsonBytes(overrides), ConfigRef: identity, SourceExperiment: id}
 	digest := labConfigDigestOf(pipeline, rawValue(jsonBytes(overrides)))
 	// A method's config ref is its configRef, else the hash Lab gives a variant (pipeline id and overrides).
 	refOf := func(m labMethod) string {
@@ -661,10 +580,7 @@ func promoteVariant(q *Request, exp *labExperiment, label, sourceID string) (con
 		if ps := problems("catalogue", "catalogue", text); len(ps) > 0 {
 			return out, fail(400, "The promoted catalogue is invalid: "+ps[0].Message)
 		}
-		message := "Promote Lab variant " + label
-		if sourceID != "" {
-			message = fmt.Sprintf("Promote %s from %s", label, sourceID)
-		}
+		message := fmt.Sprintf("Promote %s from %s", label, id)
 		rev, err := appendRevision(q, "catalogue", "catalogue", head.Head, &text, head.RepoSha, "lab", message)
 		if err != nil {
 			return out, err

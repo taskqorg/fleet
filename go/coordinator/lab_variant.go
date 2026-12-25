@@ -7,13 +7,12 @@ import (
 	"fleet/coordinator/db"
 )
 
-// labVariant: one experiment variant as stored in experiment.variants (expCreate, loopVariantsOf, lab_compare_methods);
+// labVariant: one experiment variant as stored in experiment.variants (expCreate, lab_compare_methods);
 // every stored key has its field, so a variant written back keeps them.
 type labVariant struct {
 	Label               string          `json:"label"`
 	PipelineID          string          `json:"pipelineId,omitempty"`
 	Iteration           int64           `json:"iteration,omitempty"`
-	ProposalLabel       string          `json:"proposalLabel,omitempty"`
 	Overrides           any             `json:"overrides"`
 	ConfigRef           string          `json:"config_ref,omitempty"`
 	CatalogueConfigRef  string          `json:"catalogueConfigRef,omitempty"`
@@ -57,15 +56,7 @@ type labConfigIdentity struct {
 }
 
 // Catalogue linkage never substitutes for this actual pipeline/override identity.
-// overrides is the decoded overrides object; none digests as {}.
-func labConfigDigest(pipeline string, overrides any) string {
-	if string(jsonBytes(overrides)) == "null" {
-		return labConfigDigestOf(pipeline, nil)
-	}
-	return labConfigDigestOf(pipeline, overrides)
-}
-
-// labConfigDigestOf: labConfigDigest of a decoded overrides object; nil digests as {}.
+// labConfigDigestOf: the digest of a decoded overrides object; nil digests as {}.
 func labConfigDigestOf(pipeline string, overrides any) string {
 	if overrides == nil {
 		overrides = struct{}{}
@@ -76,41 +67,40 @@ func labConfigDigestOf(pipeline string, overrides any) string {
 // labExperiment: an experiment row as the Lab reads it: its columns, the JSON ones decoded once (expOf). The JSON names
 // are the row's columns.
 type labExperiment struct {
-	ID                 string          `json:"id"`
-	Code               *string         `json:"code"`
-	ProjectID          string          `json:"project_id"`
-	Kind               string          `json:"kind"`
-	PipelineID         string          `json:"pipeline_id"`
-	Examples           []labPin        `json:"examples"`
-	Variants           []labVariant    `json:"variants"`
-	Repeats            int64           `json:"repeats"`
-	Evaluators         []labEvaluator  `json:"evaluators"`
-	PrimaryEvaluator   *string         `json:"primary_evaluator"`
-	Strategy           json.RawMessage `json:"strategy"`
-	Budgets            []labBudget     `json:"budgets"`
-	State              string          `json:"state"`
-	StopReason         *string         `json:"stop_reason"`
-	CreatedAt          time.Time       `json:"created_at"`
-	Goal               *string         `json:"goal"`
-	Hypothesis         *string         `json:"hypothesis"`
-	DecisionRule       *string         `json:"decision_rule"`
-	LabGroup           *string         `json:"lab_group"`
-	Decision           *string         `json:"decision"`
-	DecisionReason     *string         `json:"decision_reason"`
-	DecidedBy          *string         `json:"decided_by"`
-	DecidedAt          *time.Time      `json:"decided_at"`
-	LaunchedAt         *time.Time      `json:"launched_at"`
-	Gate               bool            `json:"gate"`
-	Title              *string         `json:"title"`
-	RequestedByExec    *string         `json:"requested_by_execution"`
-	RequestedBy        *string         `json:"requested_by"`
-	RequesterRemovedAt *time.Time      `json:"requester_removed_at"`
+	ID                 string         `json:"id"`
+	Code               *string        `json:"code"`
+	ProjectID          string         `json:"project_id"`
+	Kind               string         `json:"kind"`
+	PipelineID         string         `json:"pipeline_id"`
+	Examples           []labPin       `json:"examples"`
+	Variants           []labVariant   `json:"variants"`
+	Repeats            int64          `json:"repeats"`
+	Evaluators         []labEvaluator `json:"evaluators"`
+	PrimaryEvaluator   *string        `json:"primary_evaluator"`
+	Budgets            []labBudget    `json:"budgets"`
+	State              string         `json:"state"`
+	StopReason         *string        `json:"stop_reason"`
+	CreatedAt          time.Time      `json:"created_at"`
+	Goal               *string        `json:"goal"`
+	Hypothesis         *string        `json:"hypothesis"`
+	DecisionRule       *string        `json:"decision_rule"`
+	LabGroup           *string        `json:"lab_group"`
+	Decision           *string        `json:"decision"`
+	DecisionReason     *string        `json:"decision_reason"`
+	DecidedBy          *string        `json:"decided_by"`
+	DecidedAt          *time.Time     `json:"decided_at"`
+	LaunchedAt         *time.Time     `json:"launched_at"`
+	Gate               bool           `json:"gate"`
+	Title              *string        `json:"title"`
+	RequestedByExec    *string        `json:"requested_by_execution"`
+	RequestedBy        *string        `json:"requested_by"`
+	RequesterRemovedAt *time.Time     `json:"requester_removed_at"`
 }
 
 // expOf: an experiment row with its JSON columns decoded.
 func expOf(e db.Experiment) (*labExperiment, error) {
 	x := &labExperiment{ID: e.ID, Code: e.Code, ProjectID: e.ProjectID, Kind: e.Kind, PipelineID: e.PipelineID, Repeats: int64(e.Repeats), PrimaryEvaluator: e.PrimaryEvaluator,
-		Strategy: e.Strategy, State: e.State, StopReason: e.StopReason, CreatedAt: e.CreatedAt, Goal: e.Goal, Hypothesis: e.Hypothesis, DecisionRule: e.DecisionRule,
+		State: e.State, StopReason: e.StopReason, CreatedAt: e.CreatedAt, Goal: e.Goal, Hypothesis: e.Hypothesis, DecisionRule: e.DecisionRule,
 		LabGroup: e.LabGroup, Decision: e.Decision, DecisionReason: e.DecisionReason, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt, LaunchedAt: e.LaunchedAt,
 		RequestedBy: e.RequestedBy, RequesterRemovedAt: e.RequesterRemovedAt, Gate: e.Gate, Title: e.Title, RequestedByExec: e.RequestedByExecution}
 	for _, c := range []struct {
@@ -133,6 +123,11 @@ func expOf(e db.Experiment) (*labExperiment, error) {
 
 // primary: the primary evaluator's name, "" when the experiment has none.
 func (e *labExperiment) primary() string { return deref(e.PrimaryEvaluator) }
+
+// primaryScore: s is a score of the primary evaluator.
+func (e *labExperiment) primaryScore(s labScore) bool {
+	return e.PrimaryEvaluator != nil && s.Evaluator == *e.PrimaryEvaluator
+}
 
 // pin: the pinned example id, nil when the experiment pins none such.
 func (e *labExperiment) pin(id string) *labPin {
@@ -170,26 +165,6 @@ type labBudget struct {
 	FiredAt *int64  `json:"firedAt,omitempty"`
 }
 
-// tune: how many of the experiment's examples are tune examples.
-func (e *labExperiment) tune() int {
-	n := 0
-	for _, p := range e.Examples {
-		if p.Split == "tune" {
-			n++
-		}
-	}
-	return n
-}
-
-// labJudge: what a judge run judges (its run's judge field).
-type labJudge struct {
-	Evaluator string   `json:"evaluator"`
-	GroupID   string   `json:"groupId,omitempty"`
-	TrialID   string   `json:"trialId,omitempty"`
-	TrialIDs  []string `json:"trialIds,omitempty"`
-	Order     *int64   `json:"order,omitempty"`
-}
-
 // labExampleInput: an artifact a Lab run reads as an example input file.
 type labExampleInput struct {
 	ArtifactID string `json:"artifactId"`
@@ -200,16 +175,9 @@ type labExampleInput struct {
 // into the run.
 type labRunExtra struct {
 	Cell          *labCell        `json:"cell,omitempty"`
-	Judge         *labJudge       `json:"judge,omitempty"`
 	ExampleInputs json.RawMessage `json:"exampleInputs,omitempty"`
-	LoopStrategy  *labLoopMark    `json:"loopStrategy,omitempty"`
 	Recovery      *labRecovery    `json:"recovery,omitempty"`
 	Priority      string          `json:"priority"`
-}
-
-// labLoopMark: a loop strategy run's iteration (its run's loopStrategy field).
-type labLoopMark struct {
-	Iteration *int64 `json:"iteration"`
 }
 
 // labScore: a score as the Lab reads and shows it (scoreView): the value stays as stored.

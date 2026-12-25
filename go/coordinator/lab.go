@@ -115,13 +115,10 @@ func labTimeText(t *time.Time) *string {
 // expView: the experiment's record as the Lab shows it.
 func expView(e *labExperiment) (contract.LabExperimentRecord, error) {
 	r := contract.LabExperimentRecord{Id: e.ID, Code: e.Code, ProjectId: e.ProjectID, Kind: e.Kind, PipelineId: e.PipelineID, Repeats: float64(e.Repeats), PrimaryEvaluator: e.PrimaryEvaluator,
-		Strategy: e.Strategy, State: e.State, StopReason: e.StopReason, CreatedAt: *labTimeText(&e.CreatedAt), Goal: e.Goal, Hypothesis: e.Hypothesis, DecisionRule: e.DecisionRule,
+		State: e.State, StopReason: e.StopReason, CreatedAt: *labTimeText(&e.CreatedAt), Goal: e.Goal, Hypothesis: e.Hypothesis, DecisionRule: e.DecisionRule,
 		LabGroup: e.LabGroup, Decision: e.Decision, DecisionReason: e.DecisionReason, DecidedBy: e.DecidedBy, DecidedAt: labTimeText(e.DecidedAt), LaunchedAt: labTimeText(e.LaunchedAt),
 		RequestedBy: e.RequestedBy, RequesterRemovedAt: labTimeText(e.RequesterRemovedAt), Evaluators: []json.RawMessage{}, Title: e.Title, Gate: e.Gate,
 		Decider: e.decider()}
-	if r.Strategy == nil {
-		r.Strategy = json.RawMessage("null")
-	}
 	for _, ev := range e.Evaluators {
 		r.Evaluators = append(r.Evaluators, jsonBytes(ev))
 	}
@@ -195,10 +192,9 @@ type labVariantIn struct {
 
 // labEvaluatorIn: an evaluator as a create request gives it.
 type labEvaluatorIn struct {
-	Kind      json.RawMessage `json:"kind"`
-	Ref       json.RawMessage `json:"ref"`
-	Form      json.RawMessage `json:"form"`
-	Overrides json.RawMessage `json:"overrides"`
+	Kind json.RawMessage `json:"kind"`
+	Ref  json.RawMessage `json:"ref"`
+	Form json.RawMessage `json:"form"`
 }
 
 // labBudgetIn: a budget as a create request gives it.
@@ -283,11 +279,8 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 		}
 	}
 	kind := deref(r.Kind)
-	if kind != "single" && kind != "ab" && kind != "loop" {
+	if kind != "single" && kind != "ab" {
 		return none, fail(400, "Invalid kind")
-	}
-	if r.Strategy != nil && kind != "loop" {
-		return none, fail(400, "strategy is for loop experiments")
 	}
 	projectID, err := expID(optText(r.ProjectId), "projectId")
 	if err != nil {
@@ -417,17 +410,6 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 			if ref != "example.checks" || f != "pass_fail" && f != "metric" {
 				return none, fail(400, "A script evaluator is {kind: script, ref: example.checks, form: pass_fail|metric}")
 			}
-		case "judge":
-			r, err := expID(ref, "judge pipeline")
-			if err != nil {
-				return none, err
-			}
-			if _, err := loadPipelineDef(q, r+".json"); err != nil {
-				return none, err
-			}
-			if f != "pass_fail" && f != "scale" && f != "pick_best" {
-				return none, fail(400, "A judge form is pass_fail, scale or pick_best")
-			}
 		case "typed":
 			if ref != "labels" || f != "typed" {
 				return none, fail(400, "A typed evaluator is {kind: typed, ref: labels, form: typed}: the trial's p through the variant's bands against the example's label")
@@ -437,19 +419,9 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 				return none, fail(400, "A human evaluator is {kind: human, ref: owner, form: pass_fail|pick_best|scale}")
 			}
 		default:
-			return none, fail(400, "Evaluator kind is script, typed, judge or human")
+			return none, fail(400, "Evaluator kind is script, typed or human")
 		}
 		ev := labEvaluator{Kind: k, Ref: labText(e.Ref), Form: f}
-		if len(e.Overrides) > 0 {
-			ov, ok := labRawObject(e.Overrides)
-			if k != "judge" || !ok || !rawKeysOnly(ov, labOverrides...) {
-				return none, fail(400, "Judge overrides use pipeline override keys")
-			}
-			if labOwnerOverride(q, ov) {
-				return none, fail(403, "Only the owner overrides host, account or profile")
-			}
-			ev.Overrides = labDecode(e.Overrides, exact)
-		}
 		names[ev.name()] = true
 		evaluators = append(evaluators, ev)
 	}
@@ -459,17 +431,6 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 	primary := labText(r.PrimaryEvaluator)
 	if rawValue(r.PrimaryEvaluator) != nil && !names[primary] {
 		return none, fail(400, "primaryEvaluator names none of the evaluators")
-	}
-	var strategy any
-	if kind == "loop" {
-		if primary == "" || strings.HasSuffix(primary, ":pick_best") {
-			return none, fail(400, "Loop primaryEvaluator must name a scalar evaluator")
-		}
-		st, err := loopStrategy(q, r.Strategy)
-		if err != nil {
-			return none, err
-		}
-		strategy = st
 	}
 	budgets := []labBudget{}
 	for _, x := range labList(r.Budgets) {
@@ -510,7 +471,7 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 	id := newID()
 	if err := q.db().LabExperimentInsert(q.ctx(), db.LabExperimentInsertParams{ID: id, ProjectID: projectID, Kind: kind, PipelineID: pipelineID, Examples: jsonBytes(examples),
 		Variants: jsonBytes(variants), Repeats: int32(repeats), Evaluators: jsonBytes(evaluators), PrimaryEvaluator: text("primaryEvaluator"), Budgets: jsonBytes(budgets),
-		Goal: text("goal"), Hypothesis: text("hypothesis"), DecisionRule: text("decisionRule"), LabGroup: text("labGroup"), Strategy: jsonBytes(strategy),
+		Goal: text("goal"), Hypothesis: text("hypothesis"), DecisionRule: text("decisionRule"), LabGroup: text("labGroup"),
 		RequestedBy: &q.person.Email, Gate: r.Gate != nil && *r.Gate, Title: labTitleArg(r.Title), RequestedByExecution: requestAgentRun(q)}); err != nil {
 		return none, err
 	}
@@ -555,19 +516,6 @@ func labConflict(msg, reason string) error {
 	return &HTTPError{Code: 409, Msg: msg, Extra: reasonExtra{reason}}
 }
 
-// labJudgeView: a judge run as the experiment shows it.
-type labJudgeView struct {
-	ID        string          `json:"id"`
-	State     string          `json:"state"`
-	Evaluator string          `json:"evaluator"`
-	TrialID   *string         `json:"trialId"`
-	TrialIDs  []string        `json:"trialIds"`
-	GroupID   *string         `json:"groupId"`
-	Order     *int64          `json:"order"`
-	Output    json.RawMessage `json:"output"`
-	Problem   json.RawMessage `json:"problem"`
-}
-
 // labNoteView: an experiment note as the experiment shows it.
 type labNoteView struct {
 	ID     string          `json:"id"`
@@ -578,14 +526,6 @@ type labNoteView struct {
 	Text   string          `json:"text"`
 	Author string          `json:"author"`
 	At     time.Time       `json:"at"`
-}
-
-// labOptText: text, nil when empty.
-func labOptText(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
 }
 
 // labNull: raw, null when absent.
@@ -815,13 +755,6 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 		}
 		out.Trials = append(out.Trials, view)
 	}
-	out.Judges = []json.RawMessage{}
-	for _, r := range runs {
-		if j := r.Judge; j != nil {
-			out.Judges = append(out.Judges, jsonBytes(labJudgeView{ID: r.ID, State: r.State, Evaluator: j.Evaluator, TrialID: labOptText(j.TrialID), TrialIDs: j.TrialIDs,
-				GroupID: labOptText(j.GroupID), Order: j.Order, Output: labNull(r.outputObject()), Problem: labNull(r.Problem)}))
-		}
-	}
 	if out.Scores, err = asT[[]contract.LabScore](cur); err != nil {
 		return out, err
 	}
@@ -834,23 +767,8 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 		out.Notes = append(out.Notes, jsonBytes(labNoteView{ID: n.ID, Kind: n.Kind, Field: n.Field, Old: labNull(n.Old), New: labNull(n.New), Text: n.Text, Author: n.Author, At: n.At}))
 	}
 	out.Spend = s
-	if out.Agreement, err = asT[contract.LabAgreement](agreement(cur)); err != nil {
+	if out.Agreement, err = asT[contract.LabAgreement](agreementBase(cur)); err != nil {
 		return out, err
-	}
-	out.Pairwise = pairwiseView(runs)
-	out.Strategies = []contract.LabStrategyRun{}
-	for _, r := range runs {
-		if st := r.LoopStrategy; st != nil {
-			view := contract.LabStrategyRun{Id: &r.ID, Iteration: jsonBytes(st.Iteration), State: &r.State, Problem: labNull(r.Problem)}
-			if o := r.outputObject(); o != nil {
-				output, err := asT[contract.LabJudgeOutput](o)
-				if err != nil {
-					return out, err
-				}
-				view.Output = &output
-			}
-			out.Strategies = append(out.Strategies, view)
-		}
 	}
 	if out.Comparison, err = asT[[]contract.LabComparison](expComparison(exp, trials, cur)); err != nil {
 		return out, err
@@ -878,6 +796,13 @@ func labIDArg(s, what string) error {
 	return nil
 }
 
+func labPromotionAuthority(q *Request) error {
+	if !hasRole(q.person, "architect") {
+		return fail(403, "Architect role required to promote into shared Fleet")
+	}
+	return nil
+}
+
 // labMapReply: a typed reply as an operation's open (map) reply.
 func labMapReply(v any, err error) (map[string]json.RawMessage, error) {
 	if err != nil {
@@ -889,6 +814,7 @@ func labMapReply(v any, err error) (map[string]json.RawMessage, error) {
 func init() {
 	// Lab operations (contracts/ops-lab.schema.json): lab_experiment_action and lab_cell_action are long and open their own
 	// transactions; the rest run in runOp's.
+	opGates["lab_promote"] = labPromotionAuthority
 	op("lab_compare_methods", func(q *Request, r *contract.LabCompareMethodsRequest) (contract.LabCompareMethodsReply, error) {
 		return labCompareMethods(q, r)
 	})

@@ -143,8 +143,6 @@ func labCompareMethods(q *Request, r *contract.LabCompareMethodsRequest) (contra
 		switch k {
 		case "script":
 			valid = ref == "example.checks" && (form == "pass_fail" || form == "metric")
-		case "judge":
-			valid = ref != "" && (form == "pass_fail" || form == "scale" || form == "pick_best")
 		case "typed":
 			valid = ref == "labels" && form == "typed"
 		case "human":

@@ -1056,7 +1056,7 @@ func agentMay(p *Person, name string) bool {
 	if !resourceOperationAdvertised(name) {
 		return false
 	}
-	if agentDenied(name) || ((name == "lab_promote" || name == "lab_personal_promote") && !hasRole(p, "architect")) {
+	if agentDenied(name) || (name == "lab_promote" && !hasRole(p, "architect")) {
 		return false
 	}
 	if slices.Contains(personGroupOperations, name) {

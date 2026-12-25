@@ -13,22 +13,22 @@ import { buildUseCaseTree, matchingExamplesForUseCase, useCaseSlug, type Registr
 import type { DefinitionListItem } from '../../../contracts/generated/ops.ts';
 
 type Variant = { label: string; pipelineId: string; overrides: string };
-type Evaluator = { kind: string; ref: string; form: string; overrides: string };
+type Evaluator = { kind: string; ref: string; form: string };
 type Budget = { unit: string; limit: string; action: string };
 type Draft = { useCaseId?: string; projectId: string; pipelineId: string; kind: string; examples: string[]; repeats: string;
   goal: string; hypothesis: string; decisionRule: string; labGroup: string; variants: Variant[]; evaluators: Evaluator[];
-  primary: string; budgets: Budget[]; generator: string; params: string; max: string; k: string };
+  primary: string; budgets: Budget[] };
 type Receipt = { draft: Draft; state: 'editing' | 'pending' | 'uncertain' | 'created'; id?: string; message?: string };
 const PREFIX = 'fleet-lab-create:';
 const blank = (): Draft => ({ useCaseId: '', projectId: '', pipelineId: '', kind: '', examples: [], repeats: '1', goal: '', hypothesis: '', decisionRule: '', labGroup: '',
-  variants: [{ label: 'A', pipelineId: '', overrides: '{}' }], evaluators: [], primary: '', budgets: [], generator: 'list', params: '{"variants":[]}', max: '', k: '' });
+  variants: [{ label: 'A', pipelineId: '', overrides: '{}' }], evaluators: [], primary: '', budgets: [] });
 
 const defaultEvaluatorForUseCase = (u?: RegistryUseCase | null): Evaluator => {
   const first = (u?.checks?.[0] ?? null) as { kind?: string; ref?: string; metric?: string; form?: string } | null;
   const kind = first?.kind || 'script';
   const ref = first?.ref || 'example.checks';
   const form = first?.form || first?.metric || 'metric';
-  return { kind, ref, form, overrides: '{}' };
+  return { kind, ref, form };
 };
 
 const defaultProseForUseCase = (u: Pick<RegistryUseCase, 'id' | 'goal'>) => ({
@@ -136,19 +136,13 @@ function request(d: Draft): Ops['lab_experiment_create']['request'] {
   if (!Number.isSafeInteger(repeats) || repeats < 1) throw Error('Repeats must be a positive integer.');
   if (!d.variants.length || (d.kind === 'single' && d.variants.length !== 1) || (d.kind === 'ab' && d.variants.length < 2)) throw Error('Single needs one variant; A/B needs at least two.');
   if (d.variants.some(v => !v.label.trim()) || new Set(d.variants.map(v => v.label)).size !== d.variants.length) throw Error('Variant labels must be nonempty and unique.');
-  const evaluators = d.evaluators.map((e, i) => ({ kind: e.kind, ref: e.ref, form: e.form, ...(e.kind === 'judge' ? { overrides: object(e.overrides, `Judge ${i + 1} parameters`) } : {}) }));
+  const evaluators = d.evaluators.map(e => ({ kind: e.kind, ref: e.ref, form: e.form }));
   if (d.primary && !d.evaluators.some(e => nameOf(e) === d.primary)) throw Error('Choose a primary from the current evaluators.');
   const budgets = d.budgets.map(b => { const limit = Number(b.limit); if (!Number.isFinite(limit) || limit <= 0) throw Error('Budget limits must be positive.'); return { unit: b.unit, limit, action: b.action }; });
   const out: Ops['lab_experiment_create']['request'] = { projectId: d.projectId, pipelineId: d.pipelineId, kind: d.kind, examples: d.examples, repeats,
     goal: d.goal, hypothesis: d.hypothesis, decisionRule: d.decisionRule, labGroup: d.labGroup,
     variants: d.variants.map((v, i) => ({ label: v.label, ...(v.pipelineId ? { pipelineId: v.pipelineId } : {}), overrides: object(v.overrides, `Variant ${i + 1} parameters`) })), evaluators, budgets,
     ...(d.primary ? { primaryEvaluator: d.primary } : {}) };
-  if (d.kind === 'loop') {
-    if (!d.primary || d.primary.endsWith(':pick_best')) throw Error('Loop needs a scalar primary evaluator.');
-    const positive = (x: string) => { const n = Number(x); if (!Number.isSafeInteger(n) || n < 1) throw Error('Loop stop values must be positive integers.'); return n; };
-    out.strategy = { generator: { kind: d.generator as 'list' | 'grid' | 'propose', params: object(d.params, 'Generator parameters') }, allocator: { kind: 'full', params: {} },
-      ...(d.max ? { max_iterations: positive(d.max) } : {}), ...(d.k ? { no_gain: { k: positive(d.k) } } : {}) };
-  }
   return out;
 }
 
@@ -395,8 +389,8 @@ export function LabCreate(props: { onClose?: () => void } = {}) {
     try { request(d()); return ''; } catch (e) { return message(e); }
   });
   const disabled = createMemo(() => !key() ? 'Loading identity and access' : receipt().state !== 'editing' ? 'Resolve the previous creation first' : !online.value ? 'offline' : signedOut.value ? 'signed out' : undefined);
-  const field = (label: string, key: 'goal' | 'hypothesis' | 'decisionRule' | 'labGroup' | 'repeats' | 'max' | 'k', multiline = false) =>
-    <TextField label={label} value={d()[key]} onChange={v => edit({ [key]: v })} multiline={multiline} type={['repeats', 'max', 'k'].includes(key) ? 'number' : 'text'} disabledReason={disabled()} />;
+  const field = (label: string, key: 'goal' | 'hypothesis' | 'decisionRule' | 'labGroup' | 'repeats', multiline = false) =>
+    <TextField label={label} value={d()[key]} onChange={v => edit({ [key]: v })} multiline={multiline} type={key === 'repeats' ? 'number' : 'text'} disabledReason={disabled()} />;
   const options = (xs: string[]) => xs.map(id => ({ id, label: id }));
   const advanced = (label: string, value: () => string, change: (value: string) => void, help: string) => {
     const err = () => { try { object(value(), label); return ''; } catch (e) { return (e as Error).message; } };
@@ -501,7 +495,7 @@ export function LabCreate(props: { onClose?: () => void } = {}) {
           disabledReason={disabled() || (!d().projectId ? 'Choose a project first' : undefined)}
           onChange={pipelineId => edit({ pipelineId: pipelineId ?? '' })}
         />
-        <Choice label="Experiment kind" options={options(['single', 'ab', 'loop'])} value={d().kind} onChange={v => edit({ kind: v })} />
+        <Choice label="Experiment kind" options={options(['single', 'ab'])} value={d().kind} onChange={v => edit({ kind: v })} />
         {field('Repeats', 'repeats')}
         <EntityPicker
           mode="multiple"
@@ -603,28 +597,12 @@ export function LabCreate(props: { onClose?: () => void } = {}) {
       <DetailSection title="Evaluators">
         <For each={d().evaluators} keyed={false}>{(e, i) => (
           <section class="panel">
-            <Choice label={`Evaluator ${i + 1} kind`} options={options(['script', 'judge', 'typed', 'human'])} value={e().kind} onChange={kind => evaluators(i, { kind, ref: kind === 'script' ? 'example.checks' : kind === 'typed' ? 'labels' : kind === 'human' ? 'owner' : '', form: kind === 'typed' ? 'typed' : 'pass_fail' })} />
-            <Show when={e().kind === 'judge'}>
-              <EntityPicker
-                mode="single"
-                label={`Judge ${i + 1} pipeline`}
-                placeholder="Choose judge pipeline"
-                searchPlaceholder="Search pipelines"
-                nodes={pipelineNodes()}
-                value={e().ref || null}
-                loading={!!key() && !!d().projectId && !pipelineList.data && !pipelineList.error}
-                error={pipelineList.error}
-                onRetry={pipelineList.reload}
-                disabledReason={disabled() || (!d().projectId ? 'Choose a project first' : undefined)}
-                onChange={ref => evaluators(i, { ref: ref ?? '' })}
-              />
-            </Show>
+            <Choice label={`Evaluator ${i + 1} kind`} options={options(['script', 'typed', 'human'])} value={e().kind} onChange={kind => evaluators(i, { kind, ref: kind === 'script' ? 'example.checks' : kind === 'typed' ? 'labels' : kind === 'human' ? 'owner' : '', form: kind === 'typed' ? 'typed' : 'pass_fail' })} />
             <Choice label={`Evaluator ${i + 1} form`} options={options(e().kind === 'typed' ? ['typed'] : e().kind === 'script' ? ['pass_fail', 'metric'] : ['pass_fail', 'scale', 'pick_best'])} value={e().form} onChange={form => evaluators(i, { form })} />
-            <Show when={e().kind === 'judge'}>{advanced(`Judge ${i + 1} parameters`, () => e().overrides, overrides => evaluators(i, { overrides }), 'Optional pipeline parameters; host, account and profile require the server’s owner authority.')}</Show>
             <Button label={`Remove evaluator ${i + 1}`} icon="x" disabledReason={disabled()} onClick={() => edit({ evaluators: d().evaluators.filter((_, j) => i !== j) })} />
           </section>
         )}</For>
-        <Button label="Add evaluator" icon="plus" disabledReason={disabled()} onClick={() => edit({ evaluators: [...d().evaluators, { kind: 'script', ref: 'example.checks', form: 'pass_fail', overrides: '{}' }] })} />
+        <Button label="Add evaluator" icon="plus" disabledReason={disabled()} onClick={() => edit({ evaluators: [...d().evaluators, { kind: 'script', ref: 'example.checks', form: 'pass_fail' }] })} />
         <EntityPicker
           mode="single"
           label="Primary evaluator"
@@ -636,14 +614,6 @@ export function LabCreate(props: { onClose?: () => void } = {}) {
           onChange={primary => edit({ primary: primary ?? '' })}
         />
       </DetailSection>
-      <Show when={d().kind === 'loop'}>
-        <DetailSection title="Loop strategy">
-          <Choice label="Generator" options={options(['list', 'grid', 'propose'])} value={d().generator} onChange={generator => edit({ generator })} />
-          {advanced('Generator parameters', () => d().params, params => edit({ params }), 'List uses a variants array; grid uses parameter axes; propose uses the existing agent-strategy parameters. No strategy runs on create.')}
-          <p>Allocator: full. Stop rules are optional and have no default ceiling.</p>
-          {field('Maximum iterations (optional)', 'max')}{field('No gain iterations (optional)', 'k')}
-        </DetailSection>
-      </Show>
       <DetailSection title="Budgets">
         <Show when={d().budgets.length === 0}><p>No experiment budget configured. Project, account and provider limits still apply; cost is not estimated here.</p></Show>
         <For each={d().budgets} keyed={false}>{(b, i) => (

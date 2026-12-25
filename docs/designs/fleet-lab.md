@@ -1,6 +1,6 @@
 # Fleet Lab
 
-Fleet Lab is where the owner tests how Fleet's agents work, on `/lab` and through the `lab_*` operations. The thing under test is a **pipeline**: an ordered chain of agent, API and script steps. Lab runs a pipeline over **examples** in an **experiment**, scores the results with scripts, judge agents or owner ratings, and lets the owner promote a winning variant into the project's recommendation. Lab also owns work analysis: the same retained history, queried to find what to improve.
+Fleet Lab is where the owner tests how Fleet's agents work, on `/lab` and through the `lab_*` operations. The thing under test is a **pipeline**: an ordered chain of agent, API and script steps. Lab runs a pipeline over **examples** in an **experiment**, scores the results with scripts, typed answers or owner ratings, and lets the owner promote a winning variant into the project's recommendation. Lab also owns work analysis: the same retained history, queried to find what to improve.
 
 Lab adds no run machinery of its own. A trial is a `pipeline_run` execution with `experiment_id` and `variant` set and `task_id` null; its steps are `pipeline_step` executions; each provider call is a `tool_run`. Outputs are lab-scope artifacts. Owner ratings are questions. Lab's own storage is three tables (`experiment`, `score`, `experiment_note`), two columns (`execution.request_id`, `execution.reuse_key`), the use-case registry and example seeds in `config/lab/`. The work query and the price table are in [fleet-analytics.md](fleet-analytics.md).
 
@@ -16,7 +16,7 @@ Lab adds no run machinery of its own. A trial is a `pipeline_run` execution with
 | Catalogue / recommendation | `config/catalogue.json` lists methods per project; `recommendation_set` records the chosen method as a `project-recommendation`. |
 | Use case | A registry entry pointing at a use case written in an org repo. Current sources: Fleet, csgo, desiign; replaced prototypes (taskq, pilotq, agentq, assetq) keep their entries marked with `status` and `maps_to` ([asset pipelines](fleet-asset-pipelines.md#3-registry-s3)). |
 | Example | One runnable Lab input drawn from a use case. Never a task. |
-| Experiment | One whole comparison: examples × variants × repeats. Kind `single`, `ab` or `loop`. |
+| Experiment | One whole comparison: examples × variants × repeats. Kind `single` or `ab`. |
 | Variant | A label plus overrides of the pipeline; hashed into `config_ref`. |
 | Trial | One variant on one example, one repeat. |
 | Cell | `<example id@version>|<variant>|<repeat>`; its trials differ by attempt. |
@@ -44,10 +44,9 @@ Lab adds no run machinery of its own. A trial is a `pipeline_run` execution with
 | R3.7 | Budget action is configurable: "pause and ask" and "stop" are both supported. |
 | R3.8 | Claude on Windows is WSL only; Claude runs on the Mac and on Windows. |
 | R3.9 | Provider keys live in the coordinator's 0600 secret directory with encrypted backup; Postgres holds metadata only ([fleet-connections.md](fleet-connections.md)). |
-| R3.10 | First pipelines: web research; Codex vs Claude page with and without a skill; Meshy asset pipeline once qualified. Asset pipelines, judges per use case, `loop` and the character pipeline: [fleet-asset-pipelines.md](fleet-asset-pipelines.md). |
+| R3.10 | First pipelines: web research; Codex vs Claude page with and without a skill; Meshy asset pipeline once qualified. Asset pipelines and the character pipeline: [fleet-asset-pipelines.md](fleet-asset-pipelines.md). |
 | Q1 | Storage is Postgres tables, not JSON documents and not ClickHouse: `experiment` (with its [record](#experiment-record) columns), `score`, and the append-only `experiment_note`. Amended 2026-11-11: the record needs typed columns and notes; a journal artifact would be a legacy stopgap. |
 | Q2 | Closed with nothing to convert: Pipe's assetq database held 0 dataset revisions (checked at the Lab Stage 1 deploy), so the importer was deleted with Pipe ([connections](fleet-connections.md) C4). |
-| Q3 | No coded judge-to-owner agreement threshold; the screen shows agreement and the owner decides when loops run unattended. |
 | — | Lab runs at `background` priority. Repeats per example are configurable. Rating starts with a few basic forms. |
 
 Not adopted: Lab-only execution kinds or pipeline formats; examples as `task` rows; concurrency caps, default timeouts or other limits Lab invents (provider limits stay in the connection); branching or fan-out inside a pipeline; a combined "cost score", Elo ladders or rubric builders; a gateway (LiteLLM, Portkey, OpenRouter); automatic import of use cases; native (non-WSL) Windows; the coordinator writing `config/catalogue.json`; automatic rating sampling.
@@ -59,7 +58,7 @@ Not adopted: Lab-only execution kinds or pipeline formats; examples as `task` ro
 | Trial | `execution` kind `pipeline_run`, `experiment_id`, `variant`, `config_ref`, `request_id`, `task_id` null |
 | Step run | `execution` kind `pipeline_step`, parent = trial |
 | Provider call | `execution` kind `tool_run`, parent = step, `connection_cost` measurement |
-| Judge or drafting run | `execution` kind `pipeline_run`, `experiment_id` set, `variant` null |
+| Drafting run | `execution` kind `pipeline_run`, `experiment_id` set, `variant` null |
 | Infrastructure failure | `execution.problem` with prefix `infra:` |
 | Outputs, transcripts, examples | `artifact`, scope `lab` |
 | Owner rating | `question` kind `rating` |
@@ -71,14 +70,14 @@ Not adopted: Lab-only execution kinds or pipeline formats; examples as `task` ro
 experiment ─┬─< execution(pipeline_run, variant)  = trial
             │      └─< execution(pipeline_step) ─< execution(tool_run, connection_cost)
             │      └─< artifact(scope=lab)
-            ├─< execution(pipeline_run, variant=null)  judge / drafting
+            ├─< execution(pipeline_run, variant=null)  drafting
             ├─< score (trial_ids[])
             └─< question(kind=rating) ── answer ──> score
 ```
 
 ## Data contracts
 
-`experiment`: project, kind (`single|ab|loop`), pipeline ID, pinned examples (`[{id, artifact_id, hash, split}]`), variants (`[{label, overrides, config_ref}]`), repeats, evaluators, primary evaluator (required for `loop`), strategy (loop only), budgets, state, stop reason. Iteration is derived from trials. Row-level security uses the same `fleet.project_ids` policy as `task`; changes reach the change feed as kind `experiment`.
+`experiment`: project, kind (`single|ab`), pipeline ID, pinned examples (`[{id, artifact_id, hash, split}]`), variants (`[{label, overrides, config_ref}]`), repeats, evaluators, primary evaluator, budgets, state, stop reason. Row-level security uses the same `fleet.project_ids` policy as `task`; changes reach the change feed as kind `experiment`.
 
 `score`: experiment, `trial_ids[]` (one for a trial score, N for `pick_best`), evaluator name and version hash, form (`metric|pass_fail|pick_best|scale`), value, source execution or question, rationale, `replaces_score_id` (a correction is a new row). Change-feed kind `score`.
 
@@ -152,7 +151,7 @@ The runner is `go/coordinator/pipelines.go`; no version-1 reader exists.
 *   Profile skills (`config/skills/<id>/SKILL.md`, sent in the start command): Claude gets them as a local plugin (`--plugin-dir` with the `Skill` tool; `--disable-slash-commands` stays only when no skill is granted); Codex gets them in the developer instructions.
 *   Direct start: `POST /api/pipelines/:id/runs` `{requestId, projectId?, exampleArtifactId? | example?, overrides?}`; the same `requestId` returns the same run; an example artifact must be approved. `pipeline_get {runId}` reads a run. The `direct_search` and `pipeline_run` project operations use the same runner.
 
-Pipelines in `config/pipelines/`: `web-research`, `search-basic`, `draft-examples`, `judge-pass-fail`, `judge-scale`, `typed-decision` (one `api` step on the `typesafe` connection's `system_one`, output `{answer, p, answered_by, tokens}`; analytics stage 1), and for the Cyprus.BZ language pilot (use case `cs:source-audit-language`) `lang-check-jev` (Jev with the project audit's language rules) and `lang-check-claude` (the same rules as the project's Claude audit prompt, an agent step writing `output.json` with `p`); the System One decomposition test adds `lang-decomp-jev` (one call, three questions: alphabet choice, transliteration, language; a script step combines them as `min(P(expected or mixed alphabet), 1 - P(transliteration), P(language))`), `lang-decomp-jev-rev` (the same with the choice options in reverse order), `lang-script-only` (no model: 1 when most letters are of the expected alphabet) and `lang-script-jev` (the alphabet check, then the single Jev question). For DAM model documents (use case `dam:document-recognition`, [DAM use cases](../benchmarks/dam-use-cases.md#document-recognition)): `doc-recognize-agent` (a subscription agent reads the images; profiles `doc-reader-claude`, `doc-reader-codex`, `doc-reader-antigravity`), `doc-recognize-anthropic`, `doc-recognize-openai`, `doc-recognize-gemini` (one API call with every image) and `doc-recognize-two-step` (Gemini Flash classifies and extracts, Claude Sonnet re-reads the identity documents).
+Pipelines in `config/pipelines/`: `web-research`, `search-basic`, `draft-examples`, `typed-decision` (one `api` step on the `typesafe` connection's `system_one`, output `{answer, p, answered_by, tokens}`; analytics stage 1), and for the Cyprus.BZ language pilot (use case `cs:source-audit-language`) `lang-check-jev` (Jev with the project audit's language rules). For DAM model documents (use case `dam:document-recognition`, [DAM use cases](../benchmarks/dam-use-cases.md#document-recognition)): `doc-recognize-agent` (a subscription agent reads the images; profiles `doc-reader-claude`, `doc-reader-codex`, `doc-reader-antigravity`), `doc-recognize-anthropic`, `doc-recognize-openai`, `doc-recognize-gemini` (one API call with every image) and `doc-recognize-two-step` (Gemini Flash classifies and extracts, Claude Sonnet re-reads the identity documents).
 
 ## Connections: one accounting path (R3.2)
 
@@ -194,8 +193,6 @@ An experiment moves on the work kit's `lab` queue (`labWorkStep`, `go/coordinato
 5.  Iteration complete = every cell's trial is final and every automatic evaluator has a score or a failed run for each completed trial.
 
 Final trial states are execution states: `succeeded`, `failed`, `cancelled`; a trial whose outcome nobody can prove is `failed` with `observation = unconfirmed` (shown as Unknown). Only a confirmed `succeeded` trial is comparable. Cancel cell ends the run `cancelled` and stops its running step. Retry cell inserts attempt + 1.
-
-Loop experiments use the strategy and stop rules under Iterative improvement. Each strategy is an ordinary retained pipeline run; failed or unconfirmed strategy work stops autonomous continuation with its reason.
 
 ## Local-suffix retry
 
@@ -242,22 +239,9 @@ Schema comments, Lab trial projection and HTTP expectations use these exact shap
 
 The request key is `lab-suffix:` plus SHA-256 of canonical `[experimentId,requestId]` in the new execution.request_id. Original calls/usage/cost remain in source history and experiment accounting once; the new trial shows incremental work and an immediate-source link. Reused original artifact/execution references remain immutable, including transitive reuse. Normal new script receipts, output storage and scoring establish the result.
 
-## Iterative improvement
-
-Target for kind `loop`. A strategy is a pipeline step (script or agent). Input: an experiment snapshot (variants, scores, spend, budgets). Output `strategy.json`: `{action: next|stop, variants:[{label, overrides}], reason}`. Config `{generator:{kind, params}, allocator:{kind, params}}`. At iteration end reconcile runs the strategy and appends its variants.
-
-*   Generators: `list` (fixed variants), `grid` (all combinations of listed overrides), `propose` (an agent reads scores and losing transcripts and writes overrides with a reason; `keep_best: true` starts each round from the current best).
-*   Allocator: `full` (every cell runs). Adaptive allocators apply to tune examples only; finalists always run on every held-out example.
-*   `no_gain {k}`: gain = best variant's mean of the primary evaluator on tune examples minus the baseline mean; stop when gain ≤ (max − min of baseline repeats) for k consecutive iterations. The owner sets `k`; no default.
-*   A strategy never changes a budget.
-
-Loop configuration is `strategy: {generator:{kind,params},allocator:{kind:"full",params:{}},max_iterations?:N,no_gain?:{k}}`. Both stop settings are optional; there is no coded iteration ceiling or default k. `primaryEvaluator` is required and must have a scalar form. `list` takes `params.variants`; `grid` takes `params.overrides` (override keys mapped to value arrays); `propose` takes an agent strategy and may set `keep_best`. Generator `params.step_overrides` selects the strategy run’s pipeline overrides. Ordinary owner-only override authority is preserved from experiment creation.
-
-List/grid use `lab-strategy`; propose uses `lab-strategy-propose`. The runner stages a retained `snapshot.json` with variants, tune scores, spend, budgets and generator/allocator configuration. Held-out results stay in history but do not steer strategies. Propose runs also receive the retained execution-event transcripts of losing tune trials; unavailable history is marked unknown. The last step writes matching `strategy.json` and `output.json`. The coordinator accepts only `{action,variants,reason}`, so a strategy cannot replace budgets. Successful outputs append uniquely identified variants with their proposal labels and iteration. Strategy identity includes experiment and iteration, and consumption is transactional. Missing primary-score evidence stops with `primary-score-unavailable`, never a false `no_gain`.
-
 ## Budgets
 
-`{unit, limit, action: warn|pause|stop}` at experiment scope; default action `pause` (R3.7). Units: `trials` (trial rows), `wall_ms` (pipeline runs, trials and judges), `pipe_calls` and `pipe_credits` (`tool_run` rows of the experiment; basis `partial` when a call had no usage). Each budget keeps `firedAt`, so its action fires once and a resumed experiment does not pause again on it. A `trials` budget with `pause` or `stop` also caps launches in a pass. A budget fires only while cells remain to launch. Judges launch only while `running`. Owner Resume or Stop withdraws the open budget question. Budgets warn or pause; Lab never refuses a launch on its own.
+`{unit, limit, action: warn|pause|stop}` at experiment scope; default action `pause` (R3.7). Units: `trials` (trial rows), `wall_ms` (pipeline runs), `pipe_calls` and `pipe_credits` (`tool_run` rows of the experiment; basis `partial` when a call had no usage). Each budget keeps `firedAt`, so its action fires once and a resumed experiment does not pause again on it. A `trials` budget with `pause` or `stop` also caps launches in a pass. A budget fires only while cells remain to launch. Owner Resume or Stop withdraws the open budget question. Budgets warn or pause; Lab never refuses a launch on its own.
 
 Not built: token and money units, per-iteration or per-trial scope, projected-overrun warning.
 
@@ -267,16 +251,13 @@ Not built: token and money units, per-iteration or per-trial scope, projected-ov
 
 *   Forms: `pass_fail` (answer `pass|fail[: tags]`, one trial), `scale` (`1..5[: note]`, one trial), `pick_best` (the chosen trial ID, two or more trials shown blind as A, B, … in an order shuffled by `seed`).
 *   The answer hook (`runAnswerChecks`, `go/coordinator/pipelines.go`) checks and applies Lab answers in the answering transaction; reconcile follows.
-*   Evaluators, named `<kind>:<ref>:<form>`: `script:example.checks:pass_fail|metric` (the coordinator runs the example's checks over selected trial files and the hash-bound canonical output.json; internal producer control manifests are omitted); `judge:<pipeline id>:pass_fail|scale|pick_best` (`pick_best` runs twice per example/repeat group, in deterministic shuffled and reverse orders, and scores only agreeing valid trial IDs; other forms use one pipeline run per evaluator and trial; its example is the original prompt plus the trial's files under `trial/`; its last `output.json` is `{value, rationale}`; profile `codex-judge`); `human:owner:<form>`. A failed judge run or invalid value counts as evaluated with no score. Forms are never averaged together.
+*   Evaluators, named `<kind>:<ref>:<form>`: `script:example.checks:pass_fail|metric` (the coordinator runs the example's checks over selected trial files and the hash-bound canonical output.json; internal producer control manifests are omitted); `human:owner:<form>`. Forms are never averaged together.
 *   `lab_rating_withdraw {questionId,reason}` withdraws an open Lab rating without an answer or score. The owner or an agent with owner-equivalent authority supplies the reason; the actor and time stay on the question. Repeating a withdrawal is idempotent; an answered rating is never overwritten. Refusal or an unsuitable comparison is not a tie or a quality label.
-*   Agreement = owner `pass_fail` vs judge `pass_fail` on the same trial, plus owner `pick_best` vs judge `pick_best` over the same trial set (falling back to the single best `scale` score). Report agreement separately per evaluator/rubric version. Judge evaluator `overrides` use pipeline override keys; a prompt containing the rubric and output instructions pins its content into the evaluator version.
 *   Correction: `lab_score_correct {scoreId, value, rationale}` writes a new score that replaces the old.
-
-Order-swapped `pick_best` judgments retain both runs; disagreeing answers produce no score and the view reports `order-dependent` ([asset pipelines §5](fleet-asset-pipelines.md#5-judges-s5)).
 
 ## `/lab` screen
 
-`app/src/views/lab.tsx`, from `packages/ui` only; page rules in [laboratory.md](../design-system/pages/laboratory.md). `/lab`: experiments list, use-case registry with drift and maturity, examples awaiting approval. `/lab/<experiment id>`: matrix (rows examples, columns variants; cell state, score with form, spend with basis, running time, confounders, link to execution; cancel and retry cell), spend against budgets, agreement, rating queue, Promote. Workspace `lab`. Experiment creation is an API call; the screen covers everything after it.
+`app/src/views/lab.tsx`, from `packages/ui` only; page rules in [laboratory.md](../design-system/pages/laboratory.md). `/lab`: experiments list, use-case registry with drift and maturity, examples awaiting approval. `/lab/<experiment id>`: matrix (rows examples, columns variants; cell state, score with form, spend with basis, running time, confounders, link to execution; cancel and retry cell), spend against budgets, rating queue, Promote. Workspace `lab`. Experiment creation is an API call; the screen covers everything after it.
 
 Analytics view on the same screen, dark theme first: the experiment list in plain words (goal, hypothesis, decision, when) and, per Lab group, the variant comparison from [statistics](#statistics): primary evaluator difference with interval and `n`, coverage and escalation share where typed, cost with basis and price source, p50 time, per tag. A row is identified by variant label plus `config_ref`; the kind of variant (model override, other pipeline, `api` step) is shown as text. No combined score, no ranking.
 
@@ -363,7 +344,7 @@ In the person-groups case, an installed release would have covered only the code
 | 7 | Grouping columns, `analytics_query`, the reuse key, the cross-experiment comparison. | A PM agent answers production questions from the query |
 | 8 | Cascade experiments, after [script-step gateway access](fleet-connections.md#4-per-run-tokens). | Decisions per step |
 
-Not in this round: ClickHouse spans for Lab, regression gates, `loop`, a combined score or Elo, a money budget unit, judge sampling of production (a setting, off by default), automatic application of merge decisions.
+Not in this round: ClickHouse spans for Lab, regression gates, a combined score or Elo, a money budget unit, judge sampling of production (a setting, off by default), automatic application of merge decisions.
 
 
 ## Conditional plans and project assessments
