@@ -849,8 +849,6 @@ CREATE TABLE execution_totals (
   "tokens_reasoning_basis" text NOT NULL,
   "api_ms" bigint,
   "api_ms_basis" text NOT NULL,
-  "memory_near_peak_ms" bigint,
-  "memory_sample_at" timestamp with time zone,
   "tokens_long" jsonb
 );
 CREATE TABLE experiment (
