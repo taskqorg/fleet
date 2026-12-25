@@ -380,7 +380,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			continue
 		}
 		publish := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+slug, host)
-		readinessPublishing(&publish, data.Checks, ref, at, owed)
+		readinessPublishing(&publish, data.Checks, ref, mergeTarget(repo), at, owed)
 		items = append(items, publish)
 	}
 	if binding != nil && binding.CheckoutPath != "" || env >= 0 {
@@ -407,6 +407,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 			if e.State == contract.ReadinessProbeStatePassed {
 				readinessProve(&write, "worktree write probe", valueOr(e.CheckedAt))
+				write.Since = nil
 				break
 			}
 			if e.State == contract.ReadinessProbeStateFailed {
@@ -474,9 +475,13 @@ func safeStep(step, reason string) string {
 	return step
 }
 
+func mergeTarget(r projectRepo) string {
+	return contract.ForgeMergeTarget(r.Remote, firstString(r.DefaultBranch, "main"))
+}
+
 // readinessPublishing: the forge login, the repository and the right to merge as one host answered them. Branch rules
 // that cannot be read are noted and refuse nothing.
-func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, at int64, owed func(string, bool)) {
+func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
 	var repoRead bool
 	for _, c := range all {
@@ -484,7 +489,8 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
 			got = append(got, c)
 			repoRead = repoRead || c.Check == "forge-repo"
-		case c.Check == "forge-merge" && strings.Contains(c.Target, ref.Slug):
+		// Exactly this repository: one slug can begin another (group/app, group/app-web).
+		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
 				i.Note = ptr("Branch rules cannot be read")
 			} else {
@@ -726,7 +732,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		}
 		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+ref.Slug, "")
 		if j := jobs[projectpublisher.Executor]; j != nil && j.done != nil && len(j.done.ReadinessData) > 0 {
-			readinessPublishing(&i, agentView[contract.Readiness](json.RawMessage(j.done.ReadinessData)).Checks, ref, j.done.ObservedAtMs,
+			readinessPublishing(&i, agentView[contract.Readiness](json.RawMessage(j.done.ReadinessData)).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
 				func(step string, actionable bool) {
 					if actionable {
 						report.ownerMissing[projectpublisher.Executor] = appendUnique(report.ownerMissing[projectpublisher.Executor], step)
