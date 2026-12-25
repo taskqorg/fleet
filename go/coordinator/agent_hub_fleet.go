@@ -16,7 +16,7 @@ import (
 
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
-	"project_create", "project_readiness", "question_ask", "access_grant_ask",
+	"project_create", "project_readiness", "question_ask",
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_answer", "problem_recover",
 }
@@ -49,7 +49,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		}
 		if name == "project_create" {
 			if mayEditProject(&Request{person: person}) {
-				tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+				tools = append(tools, mcpserve.Tool{Name: name, Description: "Create a project record (requestId, id, content). Settings may name id, name, description, data and contextFiles. Bind repositories and hosts in Fleet.", InputSchema: op.InputSchema})
 			}
 			continue
 		}
@@ -97,6 +97,10 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	}
 	project := body.text("projectId")
 	if name == "project_create" {
+		settings := recOf(recOf(body["content"])["settings"])
+		if !keysOnly(settings, "id", "name", "description", "data", "contextFiles") {
+			return hubToolOutcome{}, fail(403, "The hub creates project records. Bind repositories, hosts and other resources in Fleet.")
+		}
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
 		out, err := a.runOp(q, name, args, nil)
 		return hubToolOutcome{projectID: optStr(jsonPathString(jsonBytes(out), "projectId")), result: out}, err
@@ -119,7 +123,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	switch name {
 	case "project_readiness":
 		delete(body, "callerSessionId")
-	case "question_ask", "access_grant_ask":
+	case "question_ask":
 		// Keep the exact project verified above as the operation's selector.
 	case "questions_list":
 		body["projectIds"] = jsonBytes([]string{project})
