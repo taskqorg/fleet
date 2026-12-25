@@ -210,11 +210,6 @@ func readinessMissing(i *readinessItem, actor, next string) {
 // readinessCheckItem folds the checks a host's readiness run made of one thing: any failure refuses it, else any answer
 // that is not ok is no answer, else proven. No check leaves it not tested.
 func readinessCheckItem(i *readinessItem, checks []contract.ReadinessCheck, test string, at int64, actor string, next func(contract.ReadinessCheck) string) {
-	for n, c := range checks {
-		if strings.HasSuffix(deref(c.Reason), "-deadline") { // the executor records its own timeout as a failure: no answer
-			checks[n].Status = contract.CheckStatusUnknown
-		}
-	}
 	for _, status := range []contract.CheckStatus{contract.CheckStatusFailed, contract.CheckStatusUnknown, contract.CheckStatusOk} {
 		for _, c := range checks {
 			if c.Status != status {
@@ -239,9 +234,22 @@ type readinessJobs struct {
 	active     bool
 }
 
-// readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories and
-// checkouts. A restart voids none: keepProof ends a proof by its age.
-func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
+// readinessAnswers: what a stored check answered. The executor records its own timeout as a failure: that is no answer.
+func readinessAnswers(raw []byte) contract.Readiness {
+	var data contract.Readiness
+	_ = json.Unmarshal(raw, &data)
+	for n, c := range data.Checks {
+		if strings.HasSuffix(deref(c.Reason), "-deadline") {
+			data.Checks[n].Status = contract.CheckStatusUnknown
+		}
+	}
+	return data
+}
+
+// readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories,
+// connections and checkouts. A check that timed out as a whole is no check (the query keeps the one before it), and a
+// restart voids none: keepProof ends a proof by its age.
+func readinessHostJobs(q *Request, in *readinessInputs, pid string, settings rawObject, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
 	var latest, done []db.ProjectHostPreparationLatestRow
 	_, err := unscoped(q, func() (struct{}, error) {
 		var err error
@@ -260,7 +268,8 @@ func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparat
 	out, wave := map[string]*readinessJobs{}, false
 	for _, row := range append(latest, done...) {
 		host := deref(row.HostID)
-		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) {
+		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) ||
+			row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
 			continue
 		}
 		online := slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
@@ -351,7 +360,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 	if jobs != nil && jobs.done != nil {
 		at = jobs.done.ObservedAtMs
 		if len(jobs.done.ReadinessData) > 0 {
-			_ = json.Unmarshal(jobs.done.ReadinessData, &data)
+			data = readinessAnswers(jobs.done.ReadinessData)
 		}
 	}
 	checks := func(match func(contract.ReadinessCheck) bool) []contract.ReadinessCheck {
@@ -475,11 +484,14 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 		}
 	}
 	for _, c := range checks(func(c contract.ReadinessCheck) bool {
-		return (c.Check == "setup" || c.Check == "project-check") && c.Status == contract.CheckStatusFailed
+		return (c.Check == "setup" || c.Check == "project-check") && c.Status != contract.CheckStatusOk
 	}) {
 		label := map[string]string{"setup": "Setup command", "project-check": "Project check"}[c.Check]
 		i := readinessNew(contract.ProjectReadinessItemKindTool, label, host)
-		readinessFail(&i, itemRefused, "readiness check", at, "Host administrator", "Fix what the "+strings.ToLower(label)+" needs on the host")
+		readinessCheckItem(&i, []contract.ReadinessCheck{c}, "readiness check", at, "Host administrator",
+			func(contract.ReadinessCheck) string {
+				return "Fix what the " + strings.ToLower(label) + " needs on the host"
+			})
 		items = append(items, i)
 	}
 	for _, harness := range slices.Sorted(maps.Keys(roles)) {
@@ -885,7 +897,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	jobs := map[string]*readinessJobs{}
 	if prep.primaryRepo() != nil {
 		var err error
-		if jobs, report.wave, err = readinessHostJobs(q, in, pid, prep); err != nil {
+		if jobs, report.wave, err = readinessHostJobs(q, in, pid, settings, prep); err != nil {
 			return report, err
 		}
 	}
@@ -942,7 +954,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		var at int64
 		if j := jobs[projectpublisher.Executor]; j != nil && j.done != nil && len(j.done.ReadinessData) > 0 {
 			at = j.done.ObservedAtMs
-			readinessPublishing(&i, agentView[contract.Readiness](json.RawMessage(j.done.ReadinessData)).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
+			readinessPublishing(&i, readinessAnswers(j.done.ReadinessData).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
 				func(step string, actionable bool) {
 					if actionable {
 						report.ownerMissing[projectpublisher.Executor] = appendUnique(report.ownerMissing[projectpublisher.Executor], step)

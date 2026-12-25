@@ -87,7 +87,8 @@ WHERE c.project_id = @project_id::text
 ORDER BY c.host_id, c.kind, c.seq DESC;
 
 -- name: ProjectHostReadinessDone :many
--- The latest finished readiness check per host of a project: a check in flight does not hide what the last one found.
+-- The latest finished readiness check per host of a project: a check in flight does not hide what the last one found,
+-- nor does one that timed out as a whole.
 SELECT DISTINCT ON (c.host_id, c.kind)
   c.host_id,
   c.kind,
@@ -112,6 +113,8 @@ WHERE c.project_id = @project_id::text
   AND e.state IN ('succeeded', 'failed')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
   AND c.payload->'payload'->>'routeTest' IS NULL
+  AND NOT EXISTS (SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    AND ev.payload->'data'->'checks' @> '[{"check":"project-readiness","status":"failed"}]')
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
