@@ -8,7 +8,7 @@
 
 **Purpose.** Which model, harness or pipeline is best for each use case right now, and how do I test a new one ([J1–J3](../../designs/fleet-ia-and-journeys.md#3-core-user-journeys-j1j5)).
 
-**Routes:** `/lab` (idle: leaderboard), `/lab/use-cases/<id>`, `/lab/suites/<key>`, `/lab/E-FLT-7` (one experiment, [D17](../decisions.md#2026-11-10-d17-human-entity-codes)), `/lab/new?useCase=<id>`. Old `/lab/<uuid>`, `/lab/use-case:<id>`, `/lab/suite:<key>` and `/personal-lab` redirect (`/personal-lab` to `/lab` with the saved view "Mine").
+**Routes:** `/lab` (idle: leaderboard), `/lab/use-cases/<id>`, `/lab/suites/<key>`, `/lab/E-FLT-7` (one experiment, [D17](../decisions.md#2026-11-10-d17-human-entity-codes)), `/lab/new?useCase=<id>`. Old `/lab/<uuid>`, `/lab/use-case:<id>`, `/lab/suite:<key>` and `/personal-lab` redirect (`/personal-lab` and `/lab/mine` to `/lab`).
 
 ### Layout
 

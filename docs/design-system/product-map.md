@@ -145,7 +145,7 @@ Every page follows the common set: UR-1 to UR-50, UR-62 to UR-93, and the owner 
 | [Pipelines](pages/pipelines.md) | `/library/pipelines`, `/library/pipelines/<id>` | OR-45 | UR-69, OR-45 | — | UR-64 |
 | [Catalogue](pages/catalogue.md) | `/library/methods`, `/library/methods/<id>` | OR-45 | UR-69, J3 (recommended status shown) | — | UR-60 |
 | [Changes](pages/changes.md) | `/library/changes` | OR-30 | UR-69, UR-36 (loads) | — | UR-72 (take and export not clicked) |
-| [Laboratory](pages/laboratory.md) | `/lab`, `/lab/new`, `/lab/<id>`, `/lab/mine` | J1, J2 ([journeys](../designs/fleet-ia-and-journeys.md#3-core-user-journeys-j1j5)), OR-45 | UR-71, UR-52 (decisions waiting lead the idle page), J1 in 4 s, J2 in 2 clicks to the launcher | UR-69, OR-38: experiment URLs are UUIDs | Launch |
+| [Laboratory](pages/laboratory.md) | `/lab`, `/lab/new`, `/lab/<id>` | J1, J2 ([journeys](../designs/fleet-ia-and-journeys.md#3-core-user-journeys-j1j5)), OR-45 | UR-71, UR-52 (decisions waiting lead the idle page), J1 in 4 s, J2 in 2 clicks to the launcher | UR-69, OR-38: experiment URLs are UUIDs | Launch |
 | [System](pages/system.md) | `/system`, `/system/<root>/<id>` | OR-29, OR-56, UR-32 | UR-69 on the idle page, UR-52 (Needs a look leads) | UR-4: a provider's raw JSON message in Needs a look | UR-33 (no setting changed) |
 | [Hosts](pages/hosts.md) | `/system/hosts/<id>`, `/system/accounts`, `/system/connections/<name>` | OR-56, UR-32 | UR-69, UR-71 | — | UR-33 |
 | [Runners](pages/runners.md) | `/system/runners` | OR-29 | UR-52 (today's CI total leads) | UR-69, OR-38: 393 of 410 links carry a UUID | UR-37 |
@@ -211,7 +211,7 @@ The earlier screens have no route of their own: each is a facet, a root or a sav
 | `/tasks`, `/tasks/<id>` | `/projects/tasks`, `/projects/tasks/<id>` (`/projects/<code>/tasks/<id>` when the query names one project) | Projects › Tasks facet |
 | `/results`, `/results/<id>` | `/projects/results`, `/projects/results/<id>` (`/projects/<code>/results/<id>` when the query names one project) | Projects › Results facet |
 | `/delivery`, `/delivery/<id>`, `/publishing` | `/projects/delivery`, `/projects/delivery/<id>` (`/projects/<code>/delivery/<id>` when the query names one project) | Projects › Delivery facet |
-| `/personal-lab`, `/personal-lab/<id>` | `/lab/mine`, `/lab/mine/<id>` | Lab › Mine |
+| `/personal-lab`, `/lab/mine` | `/lab` | Lab |
 | `/catalogue`, `/catalogue/<id>` | `/library/methods`, `/library/methods/<id>` | Library › Methods |
 | `/agents`, `/agents/<id>`, `/agents/skill:<id>` | `/library/agents`, `/library/agents/<id>`, `/library/skills/<id>` | Library › Agents, Skills |
 | `/pipelines`, `/pipelines/<id>` | `/library/pipelines`, `/library/pipelines/<id>` | Library › Pipelines |

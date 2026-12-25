@@ -303,7 +303,7 @@ Human interfaces and agents query the same retained work history within their pe
 
 Not built: work-analysis views and queries beyond the experiment page and execution records; the coverage and measures above are the target for them. The query contract is [`analytics_query`](fleet-analytics.md#analytics_query).
 
-Production signals (acceptance, rework) find examples worth mining and calibrate judges; they are never shown as a quality score. Grading runs in tiers: script checks, then a typed-decision pre-filter, then an LLM judge for the middle band only, then a person for disagreements only.
+Production signals (acceptance, rework) find examples worth mining; they are never shown as a quality score. Grading runs in tiers: script checks, then a typed-decision pre-filter, then a person for disagreements only.
 
 ### Lost-scope audit
 

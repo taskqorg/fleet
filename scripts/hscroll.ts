@@ -16,7 +16,7 @@ import { ORIGIN, guardOutput, openSignedIn, prodContext, redact } from './prod-b
 
 guardOutput();
 const ROUTES = ['/home', '/live', '/conversations', '/projects', '/projects/FLT', '/projects/FLT/rules', '/projects/FLT/access', '/projects/tasks', '/projects/results', '/projects/delivery',
-  '/lab', '/lab/mine', '/library/methods', '/library/agents', '/library/pipelines', '/library/changes', '/library/bots',
+  '/lab', '/library/methods', '/library/agents', '/library/pipelines', '/library/changes', '/library/bots',
   '/library/skills', '/system', '/system/hosts', '/system/runners', '/system/access', '/system/connections', '/system/spend',
   '/system/people', '/system/accounts'];
 const paths = process.argv.slice(2).length ? process.argv.slice(2) : ROUTES;
