@@ -244,17 +244,12 @@ func botOwnRun(e *dispatchExecution) bool {
 	return e.BotContext != nil && e.TaskID == nil && e.PipelineRunID == nil
 }
 
-// botHosts: the only two hosts a bot's own run may use; "" "" for any other run. Without a named home it is the Fleet server.
-func botHosts(q *Request, e *dispatchExecution) (home, spare string, err error) {
+// botHosts: the only two hosts a bot's own run may use, as its turn pinned them; "" "" for any other run.
+func botHosts(e *dispatchExecution) (home, spare string) {
 	if !botOwnRun(e) {
-		return "", "", nil
+		return "", ""
 	}
-	b, err := readBotFull(q, e.BotContext.BotID)
-	if err != nil {
-		return "", "", err
-	}
-	spare = deref(b.Settings.SpareHost)
-	return firstString(deref(b.Settings.HomeHost), pds18Host(), spare), spare, nil
+	return e.BotContext.HomeHost, e.BotContext.SpareHost
 }
 
 func validateBotSchedule(scheduleTime, scheduleZone string) error {

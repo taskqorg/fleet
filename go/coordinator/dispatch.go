@@ -1243,10 +1243,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	projectID := x.ProjectID
 	harness := x.Harness
 	x.selectHarness(harness)
-	home, spare, err := botHosts(q, e)
-	if err != nil {
-		return nil, err
-	}
+	home, spare := botHosts(e)
 	if home != "" { // the bot's hosts decide, not a host the run names or its last turn used
 		x.Host, x.Last, x.LastAccount, x.LastBinding = nil, nil, nil, nil
 	}

@@ -68,7 +68,7 @@ Other bots keep their focus and their director's rights.
 
 ## Home and spare host
 
-A turn of the bot's own conversation runs on `homeHost` (absent: the Fleet server) or, when the home cannot take it, on `spareHost`, and on no other host. Both are settings of `bot_settings_save`. Only such a turn may use Claude on a Linux server ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)).
+A turn of the bot's own conversation runs on `homeHost` (absent: the Fleet server, as `pds18-state.json` records it) or, when the home cannot take it, on `spareHost`, and on no other host. Both are settings of `bot_settings_save`, pinned to the turn with its other settings. An installation without that record and without a named host limits nothing. Only such a turn may use Claude on a Linux server ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)).
 
 ## Model lines
 
