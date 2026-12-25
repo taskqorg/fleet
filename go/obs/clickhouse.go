@@ -67,7 +67,15 @@ func (c *ClickHouse) Exec(ctx context.Context, sql string, params map[string]str
 
 // Query runs a SELECT with {name:Type} parameters and decodes its JSONEachRow rows into out (a pointer to a slice).
 func (c *ClickHouse) Query(ctx context.Context, sql string, params map[string]string, out any) error {
+	return c.QueryWith(ctx, sql, params, nil, out)
+}
+
+// QueryWith is Query under ClickHouse settings of this one statement (limits of a free question).
+func (c *ClickHouse) QueryWith(ctx context.Context, sql string, params, settings map[string]string, out any) error {
 	p := url.Values{}
+	for k, v := range settings {
+		p.Set(k, v)
+	}
 	for k, v := range params {
 		p.Set("param_"+k, v)
 	}
@@ -131,6 +139,18 @@ func (c *ClickHouse) do(ctx context.Context, query string, p url.Values, body []
 		return nil, &clickHouseResponseError{statusCode: resp.StatusCode, code: code, detail: strings.TrimSpace(string(b[:min(len(b), 300)]))}
 	}
 	return b, nil
+}
+
+// limitCodes: the exceptions ClickHouse gives when a statement runs into a limit set on it.
+var limitCodes = map[int]string{158: "rows read", 159: "time", 241: "memory", 307: "bytes read", 396: "rows or bytes"}
+
+// LimitHit names the limit that stopped a statement, "" for any other error.
+func LimitHit(err error) string {
+	var response *clickHouseResponseError
+	if errors.As(err, &response) {
+		return limitCodes[response.code]
+	}
+	return ""
 }
 
 type clickHouseResponseError struct {

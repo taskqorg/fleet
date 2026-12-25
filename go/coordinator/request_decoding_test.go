@@ -182,4 +182,55 @@ func TestRequestDecoding(t *testing.T) {
 			}
 		}
 	})
+
+	// A question about the past (fleet-telemetry.md §5): it finds spans that began before the range, keeps to the
+	// caller's projects, runs under its limits, and says when it was cut or refused.
+	t.Run("span questions", func(t *testing.T) {
+		var sql, params string
+		status := 200
+		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			sql, params = string(b), r.URL.RawQuery
+			if status != 200 {
+				w.Header().Set("X-ClickHouse-Exception-Code", "159")
+				w.WriteHeader(status)
+				return
+			}
+			_, _ = io.WriteString(w, `{"Name":"a","DurationNs":1}
+{"Name":"b","DurationNs":1}`)
+		}))
+		defer fake.Close()
+		store := spanStore
+		defer func() { spanStore = store }()
+		spanStore = &obs.ClickHouse{URL: fake.URL}
+		ask := func(r contract.TelemetryQueryRequest) (contract.TelemetryQueryReply, error) {
+			return telemetryQuery(&Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Grants: []personGrant{{"project", "mine"}}},
+				hubSpanProjects: []string{"mine"}}, &r)
+		}
+		from, to := "2026-12-24T14:00:00Z", "2026-12-24T15:00:00Z"
+		out, err := ask(contract.TelemetryQueryRequest{From: &from, To: &to, Limit: ptr(int64(1))})
+		if err != nil || len(out.Spans) != 1 || !out.Truncated || out.Narrow == nil {
+			t.Fatalf("a cut reply: %+v, %v", out, err)
+		}
+		for _, want := range []string{"start < {to:", "addMicroseconds(start, intDiv(duration_ns, 1000)) >= {from:", "project_id IN {scope:", "project_id IN {hub:"} {
+			if !strings.Contains(sql, want) {
+				t.Errorf("a range question lacks %q: %s", want, sql)
+			}
+		}
+		if _, err := ask(contract.TelemetryQueryRequest{At: &from}); err != nil || !strings.Contains(sql, "start <= {at:") {
+			t.Errorf("a moment: %v: %s", err, sql)
+		}
+		for _, want := range []string{"readonly=2", "max_memory_usage=1000000000", "max_threads=2", "max_execution_time=20", "max_rows_to_read="} {
+			if !strings.Contains(params, want) {
+				t.Errorf("a question runs without %s: %s", want, params)
+			}
+		}
+		status = 500
+		if out, err := ask(contract.TelemetryQueryRequest{At: &from}); err != nil || out.Refused == nil || out.Narrow == nil {
+			t.Errorf("a question over its time limit: %+v, %v", out, err)
+		}
+		if _, err := ask(contract.TelemetryQueryRequest{At: &from, From: &from, To: &to}); err == nil {
+			t.Error("a moment and a range together were accepted")
+		}
+	})
 }

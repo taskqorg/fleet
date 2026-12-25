@@ -575,7 +575,8 @@ type Request struct {
 	borrowedPerson       bool      // person is a name Fleet acts in, not the one who asks (borrowsPerson)
 	asker                string    // the actor whose act Fleet carries out here, when it is not the caller (asks)
 	hubFleet             *hubFleetCall
-	hubProject           string // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	hubProject           string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	hubSpanProjects      []string // an outside agent's span reads: the projects the hub allows it (spanFilter)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool
