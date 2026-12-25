@@ -675,6 +675,9 @@ func (s *codeServer) runtime() (*codeRuntime, bool, error) {
 		return nil, false, err
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	// Node asks for its working directory at start, which macOS refuses in a folder the profile does not let it read. A
+	// runtime without read roots therefore starts in "/", which every profile allows, not in the server's worktree.
+	cmd.Dir = "/"
 	if len(s.spec.Read) > 0 {
 		cmd.Dir = s.spec.Dir
 	}
