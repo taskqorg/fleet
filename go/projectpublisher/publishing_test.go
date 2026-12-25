@@ -25,7 +25,12 @@ func readyNeedsReviewOfHead(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	repository := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
 	now := time.Now()
-	statuses, writes := "[]", []string{}
+	statuses, writes := "null", []string{}
+	lag, drop := 0, false // reads that miss the written status; a write that never shows
+	status := func(state, kind, login string) string {
+		return fmt.Sprintf(`{"state":%q,"description":"Pass","targetUrl":null,"createdAt":"2026-12-25T11:10:17Z","creator":{"__typename":%q,"login":%q}}`, state, kind, login)
+	}
+	passed := status("SUCCESS", "Bot", Slug)
 	g := github{token: token{value: "invented", verified: now, expires: now.Add(time.Hour)}}
 	g.installation = &installation{cached: g.token, do: func(r *http.Request) (*http.Response, error) {
 		body := "{}"
@@ -33,16 +38,23 @@ func readyNeedsReviewOfHead(t *testing.T) {
 		case "GET " + repoPath + "/pulls/42":
 			body = fmt.Sprintf(`{"node_id":"PR_fixture","number":42,"html_url":"https://github.com/%s/pull/42","draft":true,"state":"open","user":{"login":%q},"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"ref":"main","repo":%s}}`,
 				Repo, Actor, head, branch, repository, repository)
-		case "GET " + repoPath + "/commits/" + head + "/statuses":
-			body = statuses
 		case "POST " + repoPath + "/statuses/" + head:
 			writes = append(writes, "review")
-			statuses = fmt.Sprintf(`[{"context":"code-review","state":"success","description":"Pass","creator":{"login":%q}}]`, Actor)
+			if !drop {
+				statuses = passed
+			}
 		case "POST /graphql":
 			query, _ := io.ReadAll(r.Body)
 			body = fmt.Sprintf(`{"data":{"repository":{"pullRequest":{"id":"PR_fixture","headRefOid":%q,"state":"OPEN","isDraft":true}}}}`, head)
 			if strings.Contains(string(query), "markPullRequestReadyForReview") {
 				writes, body = append(writes, "ready"), `{"data":{}}`
+			}
+			if strings.Contains(string(query), `context(name:\"code-review\")`) {
+				latest := statuses
+				if lag > 0 {
+					lag, latest = lag-1, "null"
+				}
+				body = fmt.Sprintf(`{"data":{"repository":{"object":{"oid":%q,"status":{"context":%s}}}}}`, head, latest)
 			}
 		default:
 			writes = append(writes, r.Method+" "+r.URL.Path)
@@ -52,10 +64,10 @@ func readyNeedsReviewOfHead(t *testing.T) {
 	ready := Operation{Action: "mark_ready", Branch: branch, Number: 42, Base: "main"}
 	review := Operation{Action: "record_code_review", Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Description: "Pass"}
 	for name, reviews := range map[string]string{
-		"no review":               "[]",
-		"failed review":           fmt.Sprintf(`[{"context":"code-review","state":"failure","creator":{"login":%q}}]`, Actor),
-		"review by someone else":  `[{"context":"code-review","state":"success","creator":{"login":"invented-person"}}]`,
-		"older Pass, then failed": fmt.Sprintf(`[{"context":"code-review","state":"failure","creator":{"login":%q}},{"context":"code-review","state":"success","creator":{"login":%q}}]`, Actor, Actor),
+		"no review":               "null",
+		"failed review":           status("FAILURE", "Bot", Slug),
+		"review by someone else":  status("SUCCESS", "User", "invented-person"),
+		"a user named as the bot": status("SUCCESS", "User", Slug),
 	} {
 		statuses = reviews
 		if _, err := g.publication(t.Context(), ready); err == nil || !strings.Contains(err.Error(), "independent Pass") {
@@ -66,6 +78,15 @@ func readyNeedsReviewOfHead(t *testing.T) {
 		t.Fatalf("a review of another commit was recorded: %v, writes %v", err, writes)
 	}
 	review.Head = head
+	// A status that never shows is not recorded, and the refusal says what was read.
+	statuses, drop = "null", true
+	short, cancel := context.WithTimeout(t.Context(), readbackPoll/2)
+	defer cancel()
+	if _, err := g.publication(short, review); err == nil || err.Error() != "publisher-code-review-readback-unconfirmed: status absent" {
+		t.Fatalf("a missing status was recorded: %v", err)
+	}
+	// The same request again: the first read misses the status and a later one shows it.
+	drop, lag, writes = false, 1, nil
 	for _, op := range []Operation{review, ready} {
 		if _, err := g.publication(t.Context(), op); err != nil {
 			t.Fatalf("%s: %v", op.Action, err)
