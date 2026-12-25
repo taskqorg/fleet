@@ -38,7 +38,7 @@ func expLaunch(q *Request, id string) error {
 	return labEnqueue(q, id)
 }
 
-// labRun: a Lab run (a trial, a judge run or a loop strategy run) as the Lab reads it, decoded once from its record
+// labRun: a Lab run (a trial) as the Lab reads it, decoded once from its record
 // (labRunFacts). run is the typed run record the pipelines.go functions take.
 type labRun struct {
 	run                *runRecord
@@ -52,8 +52,6 @@ type labRun struct {
 	State              string          `json:"state"`
 	Observation        string          `json:"observation"`
 	Cell               *labCell        `json:"cell"`
-	Judge              *labJudge       `json:"judge"`
-	LoopStrategy       *labLoopMark    `json:"loopStrategy"`
 	Variant            *string         `json:"variant"`
 	Problem            json.RawMessage `json:"problem"`
 	StartedAt          json.RawMessage `json:"startedAt"`
@@ -158,14 +156,6 @@ func (t *labRun) inputs() []labExampleInput {
 // output: the run's result value (pipelineResultValue), its JSON.
 func (t *labRun) output() json.RawMessage { return labNull(t.run.resultValue()) }
 
-// outputObject: the run's result when it is an object, else nil.
-func (t *labRun) outputObject() json.RawMessage {
-	if _, ok := labRawObject(t.output()); ok {
-		return t.output()
-	}
-	return nil
-}
-
 func (t *labRun) terminal() bool    { return executionEnds(t.State) }
 func (t *labRun) unconfirmed() bool { return t.Observation == "unconfirmed" }
 
@@ -215,7 +205,7 @@ func expLatest(trials []*labRun) ([]string, map[string]*labRun) {
 	return order, m
 }
 
-// cell: the run's cell; a run without one (a judge or strategy run) has the zero cell.
+// cell: the run's cell; a run without one has the zero cell.
 func (t *labRun) cell() labCell {
 	if t.Cell == nil {
 		return labCell{}
@@ -294,19 +284,6 @@ func labStartRun(q *Request, exp *labExperiment, s labRunStart) (string, error) 
 		Variant: deref(row.Variant), RequestedBy: &pipelineRequester{Kind: "lab", ExperimentID: exp.ID, Email: requester.Email}, Extra: extra, Reuse: reuse, RerunOf: s.RerunOf}
 	_, err = startRun(q, opts)
 	return id, err
-}
-
-// labJudgeExample: a judge run's example: the prompt, and the candidate trials of a pairwise judge or the form of a
-// one-trial judge.
-type labJudgeExample struct {
-	Prompt     string   `json:"prompt"`
-	Candidates []string `json:"candidates,omitempty"`
-	Form       string   `json:"form,omitempty"`
-}
-
-// labStrategyExample: a loop strategy run's example: its input files.
-type labStrategyExample struct {
-	Inputs []labStrategyInput `json:"inputs"`
 }
 
 // exampleOf: the pinned example, refused when its content changed.
@@ -537,7 +514,6 @@ func labPendingChecks(q *Request, id string) (map[string]labPending, error) {
 // labRecord writes one look at experiment id: its requester, budgets, the evaluations (checked: the script checks just
 // run), the trials to launch and its end. A launched trial's run is on the kit from its first write.
 func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
-	var launched []string
 	exp, err := expRow(q, id)
 	if err != nil || exp.State == "draft" {
 		return err
@@ -552,7 +528,7 @@ func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
 		return err
 	}
 	if exp.State != "running" {
-		_, err := expEvaluate(q, exp, trials, runs, cur, &launched, checked)
+		_, err := expEvaluate(q, exp, trials, cur, checked)
 		return err
 	}
 	if ok, err := labVerifyRequester(q, id); err != nil || !ok {
@@ -572,7 +548,7 @@ func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
 		return err
 	}
 	budgets := []labBudget{}
-	if missing > 0 || exp.Kind == "loop" {
+	if missing > 0 {
 		budgets = listOrEmpty(exp.Budgets)
 	}
 	state, changed := "running", false
@@ -617,7 +593,7 @@ func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
 	}
 	evalExp := *exp
 	evalExp.State = state
-	evaluated, err := expEvaluate(q, &evalExp, trials, runs, cur, &launched, checked)
+	evaluated, err := expEvaluate(q, &evalExp, trials, cur, checked)
 	if err != nil {
 		return err
 	}
@@ -631,6 +607,7 @@ func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
 			room = math.Min(room, b.Limit-s.Trials.Value)
 		}
 	}
+	launched := 0
 launch:
 	for i := range exp.Examples {
 		for j := range exp.Variants {
@@ -647,7 +624,7 @@ launch:
 					return err
 				}
 				if rid != "" {
-					launched = append(launched, rid)
+					launched++
 					room--
 				}
 			}
@@ -662,15 +639,7 @@ launch:
 			return err
 		}
 	}
-	if len(launched) == 0 && len(order) == total && allFinal && evaluated {
-		if exp.Kind == "loop" {
-			// Evaluators may have just inserted the final scores in this transaction.
-			fresh, err := scoresCurrent(q, id)
-			if err != nil {
-				return err
-			}
-			return loopAdvance(q, exp, trials, runs, fresh, s, &launched)
-		}
+	if launched == 0 && len(order) == total && allFinal && evaluated {
 		complete := "complete"
 		_, err = experimentTransition(q, id, experimentEvent{To: "done", From: []string{"running"}, StopReason: &complete})
 		return err

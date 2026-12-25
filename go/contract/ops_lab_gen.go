@@ -7,10 +7,9 @@ import "encoding/json"
 var _ json.RawMessage
 
 type LabAgreement struct {
-	ByVersion []LabAgreementRow `json:"byVersion,omitempty"`
-	Compared  *float64          `json:"compared,omitempty"`
-	Matched   *float64          `json:"matched,omitempty"`
-	Percent   *float64          `json:"percent,omitempty"`
+	Compared *float64 `json:"compared,omitempty"`
+	Matched  *float64 `json:"matched,omitempty"`
+	Percent  *float64 `json:"percent,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -32,40 +31,6 @@ func (v *LabAgreement) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LabAgreement) Validate() error {
-	for i := range v.ByVersion {
-		if err := Check(&v.ByVersion[i], "byVersion"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type LabAgreementRow struct {
-	Compared *float64 `json:"compared,omitempty"`
-	Matched  *float64 `json:"matched,omitempty"`
-	Percent  *float64 `json:"percent,omitempty"`
-	Version  *string  `json:"version,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v LabAgreementRow) MarshalJSON() ([]byte, error) {
-	type plain LabAgreementRow
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *LabAgreementRow) UnmarshalJSON(b []byte) error {
-	type plain LabAgreementRow
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabAgreementRow) Validate() error {
 	return nil
 }
 
@@ -613,31 +578,25 @@ type LabExperimentCreateReply = map[string]json.RawMessage
 
 // LabExperimentCreateRequest: See fleet-lab.md, Experiment record.
 type LabExperimentCreateRequest struct {
-	Budgets          json.RawMessage  `json:"budgets,omitempty"`
-	DecisionRule     json.RawMessage  `json:"decisionRule,omitempty"`
-	Evaluators       json.RawMessage  `json:"evaluators,omitempty"`
-	Examples         json.RawMessage  `json:"examples,omitempty"`
-	Gate             *bool            `json:"gate,omitempty"`
-	Goal             *string          `json:"goal,omitempty"`
-	Hypothesis       *string          `json:"hypothesis,omitempty"`
-	Kind             *string          `json:"kind,omitempty"`
-	LabGroup         json.RawMessage  `json:"labGroup,omitempty"`
-	PipelineId       *string          `json:"pipelineId,omitempty"`
-	PrimaryEvaluator json.RawMessage  `json:"primaryEvaluator,omitempty"`
-	ProjectId        *string          `json:"projectId,omitempty"`
-	Repeats          json.RawMessage  `json:"repeats,omitempty"`
-	Strategy         *LabLoopStrategy `json:"strategy,omitempty"`
-	Title            *string          `json:"title,omitempty"`
-	Variants         json.RawMessage  `json:"variants,omitempty"`
+	Budgets          json.RawMessage `json:"budgets,omitempty"`
+	DecisionRule     json.RawMessage `json:"decisionRule,omitempty"`
+	Evaluators       json.RawMessage `json:"evaluators,omitempty"`
+	Examples         json.RawMessage `json:"examples,omitempty"`
+	Gate             *bool           `json:"gate,omitempty"`
+	Goal             *string         `json:"goal,omitempty"`
+	Hypothesis       *string         `json:"hypothesis,omitempty"`
+	Kind             *string         `json:"kind,omitempty"`
+	LabGroup         json.RawMessage `json:"labGroup,omitempty"`
+	PipelineId       *string         `json:"pipelineId,omitempty"`
+	PrimaryEvaluator json.RawMessage `json:"primaryEvaluator,omitempty"`
+	ProjectId        *string         `json:"projectId,omitempty"`
+	Repeats          json.RawMessage `json:"repeats,omitempty"`
+	Title            *string         `json:"title,omitempty"`
+	Variants         json.RawMessage `json:"variants,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LabExperimentCreateRequest) Validate() error {
-	if v.Strategy != nil {
-		if err := Check(v.Strategy, "strategy"); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -681,12 +640,10 @@ type LabExperimentGetReply struct {
 	Goal               *string           `json:"goal"`
 	Hypothesis         *string           `json:"hypothesis"`
 	Id                 string            `json:"id"`
-	Judges             []json.RawMessage `json:"judges"`
 	Kind               string            `json:"kind"`
 	LabGroup           *string           `json:"labGroup"`
 	LaunchedAt         *string           `json:"launchedAt"`
 	Notes              []json.RawMessage `json:"notes"`
-	Pairwise           []LabPairwise     `json:"pairwise"`
 	PipelineId         string            `json:"pipelineId"`
 	PrimaryEvaluator   *string           `json:"primaryEvaluator"`
 	Priority           LabPriority       `json:"priority"`
@@ -698,8 +655,6 @@ type LabExperimentGetReply struct {
 	Spend              LabSpend          `json:"spend"`
 	State              string            `json:"state"`
 	StopReason         *string           `json:"stopReason"`
-	Strategies         []LabStrategyRun  `json:"strategies"`
-	Strategy           json.RawMessage   `json:"strategy"`
 	Title              *string           `json:"title"`
 	Trials             []LabTrialRecord  `json:"trials"`
 	Typed              []LabTypedBlock   `json:"typed"`
@@ -763,19 +718,8 @@ func (v *LabExperimentGetReply) Validate() error {
 			return err
 		}
 	}
-	if v.Judges == nil {
-		return Missing("judges")
-	}
 	if v.Notes == nil {
 		return Missing("notes")
-	}
-	if v.Pairwise == nil {
-		return Missing("pairwise")
-	}
-	for i := range v.Pairwise {
-		if err := Check(&v.Pairwise[i], "pairwise"); err != nil {
-			return err
-		}
 	}
 	if err := Check(&v.Priority, "priority"); err != nil {
 		return err
@@ -790,17 +734,6 @@ func (v *LabExperimentGetReply) Validate() error {
 	}
 	if err := Check(&v.Spend, "spend"); err != nil {
 		return err
-	}
-	if v.Strategies == nil {
-		return Missing("strategies")
-	}
-	for i := range v.Strategies {
-		if err := Check(&v.Strategies[i], "strategies"); err != nil {
-			return err
-		}
-	}
-	if v.Strategy == nil {
-		return Missing("strategy")
 	}
 	if v.Trials == nil {
 		return Missing("trials")
@@ -958,7 +891,6 @@ type LabExperimentRecord struct {
 	RequesterRemovedAt *string           `json:"requesterRemovedAt"`
 	State              string            `json:"state"`
 	StopReason         *string           `json:"stopReason"`
-	Strategy           json.RawMessage   `json:"strategy"`
 	Title              *string           `json:"title"`
 	Variants           []LabVariant      `json:"variants"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
@@ -1000,9 +932,6 @@ func (v *LabExperimentRecord) Validate() error {
 		if err := Check(&v.Examples[i], "examples"); err != nil {
 			return err
 		}
-	}
-	if v.Strategy == nil {
-		return Missing("strategy")
 	}
 	if v.Variants == nil {
 		return Missing("variants")
@@ -1085,33 +1014,6 @@ func (v *LabFile) Validate() error {
 	return nil
 }
 
-// LabJudgeOutput: A judge or strategy run's result value, as it is.
-type LabJudgeOutput struct {
-	Reason *string `json:"reason,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v LabJudgeOutput) MarshalJSON() ([]byte, error) {
-	type plain LabJudgeOutput
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *LabJudgeOutput) UnmarshalJSON(b []byte) error {
-	type plain LabJudgeOutput
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabJudgeOutput) Validate() error {
-	return nil
-}
-
 type LabLeaderboardEntry struct {
 	Collection         string      `json:"collection"`
 	ConfigRef          *string     `json:"configRef"`
@@ -1182,108 +1084,6 @@ func (v *LabLeaderboardRequest) Validate() error {
 	return nil
 }
 
-type LabLoopAllocator struct {
-	Kind   LabLoopAllocatorKind       `json:"kind"`
-	Params map[string]json.RawMessage `json:"params,omitempty"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabLoopAllocator) Validate() error {
-	if err := Check(&v.Kind, "kind"); err != nil {
-		return err
-	}
-	return nil
-}
-
-type LabLoopAllocatorKind string
-
-const (
-	LabLoopAllocatorKindFull LabLoopAllocatorKind = "full"
-)
-
-// LabLoopAllocatorKindValues lists every LabLoopAllocatorKind in schema order.
-var LabLoopAllocatorKindValues = []LabLoopAllocatorKind{LabLoopAllocatorKindFull}
-
-// Valid: v is one of the schema's values.
-func (v LabLoopAllocatorKind) Valid() bool {
-	for _, x := range LabLoopAllocatorKindValues {
-		if v == x {
-			return true
-		}
-	}
-	return false
-}
-
-type LabLoopGenerator struct {
-	Kind   LabLoopGeneratorKind       `json:"kind"`
-	Params map[string]json.RawMessage `json:"params"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabLoopGenerator) Validate() error {
-	if err := Check(&v.Kind, "kind"); err != nil {
-		return err
-	}
-	if v.Params == nil {
-		return Missing("params")
-	}
-	return nil
-}
-
-type LabLoopGeneratorKind string
-
-const (
-	LabLoopGeneratorKindList    LabLoopGeneratorKind = "list"
-	LabLoopGeneratorKindGrid    LabLoopGeneratorKind = "grid"
-	LabLoopGeneratorKindPropose LabLoopGeneratorKind = "propose"
-)
-
-// LabLoopGeneratorKindValues lists every LabLoopGeneratorKind in schema order.
-var LabLoopGeneratorKindValues = []LabLoopGeneratorKind{LabLoopGeneratorKindList, LabLoopGeneratorKindGrid, LabLoopGeneratorKindPropose}
-
-// Valid: v is one of the schema's values.
-func (v LabLoopGeneratorKind) Valid() bool {
-	for _, x := range LabLoopGeneratorKindValues {
-		if v == x {
-			return true
-		}
-	}
-	return false
-}
-
-type LabLoopNoGain struct {
-	K int64 `json:"k"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabLoopNoGain) Validate() error {
-	return nil
-}
-
-// LabLoopStrategy: Explicit loop configuration; no default k or iteration ceiling. Internal owner override authority is resolved by the server, never supplied here.
-type LabLoopStrategy struct {
-	Allocator     LabLoopAllocator `json:"allocator"`
-	Generator     LabLoopGenerator `json:"generator"`
-	MaxIterations *int64           `json:"max_iterations,omitempty"`
-	NoGain        *LabLoopNoGain   `json:"no_gain,omitempty"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabLoopStrategy) Validate() error {
-	if err := Check(&v.Allocator, "allocator"); err != nil {
-		return err
-	}
-	if err := Check(&v.Generator, "generator"); err != nil {
-		return err
-	}
-	if v.NoGain != nil {
-		if err := Check(v.NoGain, "no_gain"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type LabMeasure struct {
 	Basis      string   `json:"basis"`
 	Unmeasured *float64 `json:"unmeasured,omitempty"`
@@ -1343,121 +1143,6 @@ func (v LabNoteKind) Valid() bool {
 		}
 	}
 	return false
-}
-
-type LabPairwise struct {
-	Group  *string  `json:"group,omitempty"`
-	Reason *string  `json:"reason,omitempty"`
-	RunIds []string `json:"runIds,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v LabPairwise) MarshalJSON() ([]byte, error) {
-	type plain LabPairwise
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *LabPairwise) UnmarshalJSON(b []byte) error {
-	type plain LabPairwise
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPairwise) Validate() error {
-	return nil
-}
-
-type LabPersonalDraft struct {
-	Author           string  `json:"author"`
-	Id               string  `json:"id"`
-	Pipeline         string  `json:"pipeline"`
-	PipelineRevision *int64  `json:"pipelineRevision,omitempty"`
-	Project          string  `json:"project"`
-	PromotedMethod   *string `json:"promotedMethod,omitempty"`
-	Variant          string  `json:"variant"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalDraft) Validate() error {
-	return nil
-}
-
-type LabPersonalListReply struct {
-	Drafts []LabPersonalDraft `json:"drafts"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalListReply) Validate() error {
-	if v.Drafts == nil {
-		return Missing("drafts")
-	}
-	for i := range v.Drafts {
-		if err := Check(&v.Drafts[i], "drafts"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type LabPersonalListRequest = map[string]json.RawMessage
-
-type LabPersonalPromoteReply struct {
-	Method string `json:"method"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalPromoteReply) Validate() error {
-	return nil
-}
-
-type LabPersonalPromoteRequest struct {
-	Confirm          bool   `json:"confirm"`
-	Id               string `json:"id"`
-	PipelineRevision int64  `json:"pipelineRevision"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalPromoteRequest) Validate() error {
-	return nil
-}
-
-type LabPersonalSaveReply = LabPersonalDraft
-
-type LabPersonalSaveRequest struct {
-	Id       string `json:"id"`
-	Pipeline string `json:"pipeline"`
-	Project  string `json:"project"`
-	Submit   *bool  `json:"submit,omitempty"`
-	Variant  string `json:"variant"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalSaveRequest) Validate() error {
-	return nil
-}
-
-type LabPersonalWithdrawReply struct {
-	Id string `json:"id"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalWithdrawReply) Validate() error {
-	return nil
-}
-
-type LabPersonalWithdrawRequest struct {
-	Id string `json:"id"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabPersonalWithdrawRequest) Validate() error {
-	return nil
 }
 
 type LabPriority struct {
@@ -2013,41 +1698,6 @@ func (v *LabSpend) Validate() error {
 	return nil
 }
 
-type LabStrategyRun struct {
-	Id        *string         `json:"id,omitempty"`
-	Iteration json.RawMessage `json:"iteration,omitempty"`
-	Output    *LabJudgeOutput `json:"output,omitempty"`
-	Problem   json.RawMessage `json:"problem,omitempty"`
-	State     *string         `json:"state,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v LabStrategyRun) MarshalJSON() ([]byte, error) {
-	type plain LabStrategyRun
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *LabStrategyRun) UnmarshalJSON(b []byte) error {
-	type plain LabStrategyRun
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabStrategyRun) Validate() error {
-	if v.Output != nil {
-		if err := Check(v.Output, "output"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type LabTrialCell struct {
 	Attempt *float64 `json:"attempt,omitempty"`
 	Example *string  `json:"example,omitempty"`
@@ -2310,7 +1960,6 @@ type LabVariant struct {
 	ConfigRef          *string                    `json:"config_ref,omitempty"`
 	Label              *string                    `json:"label,omitempty"`
 	PipelineId         *string                    `json:"pipelineId,omitempty"`
-	ProposalLabel      *string                    `json:"proposalLabel,omitempty"`
 	Summary            map[string]LabScoreSummary `json:"summary,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
@@ -2488,16 +2137,12 @@ func init() {
 		"lab_examples_add":      {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "architect", Agent: "tool", Description: "Add Lab examples, optionally of a project and approved", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"approved\":{\"type\":\"boolean\"},\"examples\":{},\"projectId\":{\"type\":\"string\"}},\"required\":[\"examples\"],\"type\":\"object\"}")},
 		"lab_examples_list":     {Read: true, Long: false, Errors: []int{400}, Auth: "architect", Agent: "tool", Description: "Lab examples, optionally by state", Changes: []string{"experiment", "score", "question", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"state\":{\"enum\":[\"approved\",\"proposed\"],\"type\":\"string\"}},\"type\":\"object\"}")},
 		"lab_experiment_action": {Read: false, Long: true, Errors: []int{400, 404, 409}, Auth: "architect", Agent: "tool", Description: "action launch, stop or resume.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"action\":{\"enum\":[\"launch\",\"stop\",\"resume\"],\"type\":\"string\"},\"experimentId\":{\"type\":\"string\"}},\"required\":[\"experimentId\",\"action\"],\"type\":\"object\"}")},
-		"lab_experiment_create": {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "See fleet-lab.md, Experiment record.", InputSchema: json.RawMessage("{\"$comment\":\"See fleet-lab.md, Experiment record.\",\"additionalProperties\":false,\"properties\":{\"budgets\":{},\"decisionRule\":{},\"evaluators\":{},\"examples\":{},\"gate\":{\"$comment\":\"A pass/fail gate (qualification, smoke): it decides itself at close, passed or failed, and asks nobody.\",\"type\":\"boolean\"},\"goal\":{\"type\":\"string\"},\"hypothesis\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"labGroup\":{},\"pipelineId\":{\"type\":\"string\"},\"primaryEvaluator\":{},\"projectId\":{\"type\":\"string\"},\"repeats\":{},\"strategy\":{\"$comment\":\"Explicit loop configuration; no default k or iteration ceiling. Internal owner override authority is resolved by the server, never supplied here.\",\"additionalProperties\":false,\"properties\":{\"allocator\":{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"full\"],\"type\":\"string\"},\"params\":{\"additionalProperties\":true,\"type\":\"object\"}},\"required\":[\"kind\"],\"type\":\"object\"},\"generator\":{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"list\",\"grid\",\"propose\"],\"type\":\"string\"},\"params\":{\"additionalProperties\":true,\"type\":\"object\"}},\"required\":[\"kind\",\"params\"],\"type\":\"object\"},\"max_iterations\":{\"minimum\":1,\"type\":\"integer\"},\"no_gain\":{\"additionalProperties\":false,\"properties\":{\"k\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"k\"],\"type\":\"object\"}},\"required\":[\"generator\",\"allocator\"],\"type\":\"object\"},\"title\":{\"$comment\":\"The record's human name, shown instead of labGroup or goal.\",\"type\":\"string\"},\"variants\":{}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"lab_experiment_create": {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "See fleet-lab.md, Experiment record.", InputSchema: json.RawMessage("{\"$comment\":\"See fleet-lab.md, Experiment record.\",\"additionalProperties\":false,\"properties\":{\"budgets\":{},\"decisionRule\":{},\"evaluators\":{},\"examples\":{},\"gate\":{\"$comment\":\"A pass/fail gate (qualification, smoke): it decides itself at close, passed or failed, and asks nobody.\",\"type\":\"boolean\"},\"goal\":{\"type\":\"string\"},\"hypothesis\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"labGroup\":{},\"pipelineId\":{\"type\":\"string\"},\"primaryEvaluator\":{},\"projectId\":{\"type\":\"string\"},\"repeats\":{},\"title\":{\"$comment\":\"The record's human name, shown instead of labGroup or goal.\",\"type\":\"string\"},\"variants\":{}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"lab_experiment_decide": {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "architect", Agent: "tool", Description: "Decide a Lab experiment (experimentId, decision, reason)", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"decision\":{\"$comment\":\"adopt \\u003cvariant\\u003e | keep baseline | inconclusive (pending is the coordinator's, never a person's)\",\"type\":\"string\"},\"experimentId\":{\"type\":\"string\"},\"reason\":{\"$comment\":\"Required to override a decision already made; the override is an amendment.\",\"type\":\"string\"}},\"required\":[\"experimentId\",\"decision\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"lab_experiment_get":    {Read: true, Long: false, Errors: []int{400, 404}, Auth: "architect", Agent: "tool", Description: "A Lab experiment (experimentId) with its variants, trials and scores", Changes: []string{"experiment", "score", "question", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"experimentId\":{\"type\":\"string\"}},\"required\":[\"experimentId\"],\"type\":\"object\"}")},
 		"lab_experiment_note":   {Read: false, Long: false, Errors: []int{400, 404}, Auth: "architect", Agent: "tool", Description: "Add a note to a Lab experiment (experimentId, kind, text, optional field and value)", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"experimentId\":{\"type\":\"string\"},\"field\":{\"$comment\":\"Amendment only: goal, hypothesis, decisionRule, labGroup or primaryEvaluator.\",\"type\":\"string\"},\"kind\":{\"enum\":[\"amendment\",\"note\"],\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"value\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"experimentId\",\"kind\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"lab_experiments_list":  {Read: true, Long: false, Errors: []int{400}, Auth: "architect", Agent: "tool", Description: "Lab experiments", Changes: []string{"experiment", "score", "question", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"limit\":{\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\"}")},
 		"lab_leaderboard":       {Read: true, Long: false, Errors: []int{400}, Auth: "architect", Agent: "tool", Description: "Aggregate Lab benchmark and real-work results across experiments by use case, pipeline, variant, model, profile and evaluator", Changes: []string{"experiment", "score", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"collection\":{\"type\":\"string\"},\"days\":{\"minimum\":1,\"type\":\"integer\"},\"excludeProjectIds\":{\"$comment\":\"Leave trials of these projects out (the focus's ignored projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only trials of these projects (the header focus); with projectId both apply.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"useCaseId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"lab_personal_list":     {Read: true, Long: false, Errors: []int{403}, Auth: "person", Agent: "tool", Description: "List your private Lab drafts and submitted drafts in your review scope", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}")},
-		"lab_personal_promote":  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "Confirm a reviewed personal Lab variant and promote it to the shared catalogue", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"confirm\":{\"type\":\"boolean\"},\"id\":{\"type\":\"string\"},\"pipelineRevision\":{\"type\":\"integer\"}},\"required\":[\"id\",\"pipelineRevision\",\"confirm\"],\"type\":\"object\"}")},
-		"lab_personal_save":     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Save a private draft, or freeze its shared pipeline revision and submit for architect review", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"},\"pipeline\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"submit\":{\"type\":\"boolean\"},\"variant\":{\"type\":\"string\"}},\"required\":[\"id\",\"project\",\"pipeline\",\"variant\"],\"type\":\"object\"}")},
-		"lab_personal_withdraw": {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Withdraw your unpublished personal Lab draft", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"lab_promote":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "Promote a variant of a Lab experiment (experimentId, variant) to the catalogue recommendation", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"experimentId\":{\"type\":\"string\"},\"variant\":{\"type\":\"string\"}},\"required\":[\"experimentId\",\"variant\"],\"type\":\"object\"}")},
 		"lab_rating_create":     {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "architect", Agent: "tool", Description: "Ask for a human rating of Lab trials (experimentId, form, trialIds)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"experimentId\":{\"type\":\"string\"},\"form\":{\"enum\":[\"pass_fail\",\"pick_best\",\"scale\"],\"type\":\"string\"},\"trialIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"experimentId\",\"form\",\"trialIds\"],\"type\":\"object\"}")},
 		"lab_rating_get":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "architect", Agent: "tool", Description: "A Lab rating question with its answers (questionId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\"],\"type\":\"object\"}")},

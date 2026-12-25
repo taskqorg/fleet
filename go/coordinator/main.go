@@ -359,7 +359,8 @@ var personEmail = regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)
 
 // personRow: one people.json entry checked as strictly as the old parsePeople: an e-mail (a bare name for a
 // service-token person with accessCommonName), roles a non-empty list of
-// operator/architect, owner true or false, grants a list of {kind, id} strings, no other keys.
+// operator/architect, owner true or false, grants a list of {kind, id} strings, no other keys. A stored {lab, personal}
+// grant of the removed personal Lab still loads and grants nothing.
 func personRow(raw json.RawMessage) (*Person, error) {
 	var p Person
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -816,7 +817,7 @@ func (a *App) authorize(q *Request) error {
 	return checkOrigin(q)
 }
 
-// viewerGrantsWider: the person has a grant a viewer may not hold (full access, personal Lab).
+// viewerGrantsWider: the person has a grant a viewer may not hold (anything but a project).
 func viewerGrantsWider(p *Person) bool {
 	for _, g := range p.Grants {
 		if g.Kind != "project" {

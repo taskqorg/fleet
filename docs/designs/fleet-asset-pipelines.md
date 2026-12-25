@@ -1,4 +1,4 @@
-# Fleet asset pipelines: keys, deleting AssetQ, the registry, asset pipelines, judges, the loop
+# Fleet asset pipelines: keys, deleting AssetQ, the registry, asset pipelines
 
 *   **Author:** Alex Kirs
 *   **Status:** Proposed
@@ -9,16 +9,14 @@
 
 ## Overview
 
-Fleet replaces every prototype: agentq, pilotq, serverq, coreq, dashq, taskq and assetq. Pipe's read lane is already gone (connections C4). What remains of AssetQ is a running service with one owner-accepted Meshy job and no callers; three provider keys still sit in the owner's Mac Keychain and are read by csgo tools directly. Lab can run pipelines but has no asset pipeline, no host that runs Blender, no judges per use case and no `loop`.
+Fleet replaces every prototype: agentq, pilotq, serverq, coreq, dashq, taskq and assetq. Pipe's read lane is already gone (connections C4). What remains of AssetQ is a running service with one owner-accepted Meshy job and no callers; three provider keys still sit in the owner's Mac Keychain and are read by csgo tools directly. Lab can run pipelines but has no asset pipeline, and no host that runs Blender.
 
-This design does seven things, in stages S1–S7:
+This design does five things, in stages S1–S4 and S7:
 
 1.  **S1 Keys.** Move the Keychain keys for Meshy, Hugging Face and Google AI into Fleet connections; csgo tools call the gateway.
 2.  **S2 Delete AssetQ.** One cut, after S1 (R3.1). The accepted crate image and its GLB become the first UC2 example.
 3.  **S3 Registry.** Prototype entries get a status and a `maps_to` link to the Fleet use case that covers them; csgo and desiign become sources; UC12 and UC13 are added.
 4.  **S4 Asset pipelines.** `meshy-prop` and `image-brief`, with Blender script steps on one named host.
-5.  **S5 Judges.** A rubric per use case, an order-swapped pairwise judge, agreement on screen.
-6.  **S6 Loop.** Experiment kind `loop` with strategies and the `propose` generator.
 7.  **S7 Character.** `character-multiview` for UC6.
 
 ### Glossary
@@ -30,7 +28,6 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
 *   **Headless Blender:** `blender --background --python <script>`, no window.
 *   **csgo, desiign:** the owner's game project and a client design project. csgo's research (`docs/knowledge/research/*`, `docs/research/43x.md`) holds the weapon, prop and character routes; desiign holds hero and product-visual work.
 *   **Registry source:** a project whose documents a use-case entry points at (`source.repo`).
-*   **Rubric:** a judge pipeline's prompt section: criteria, an anchor text per scale point, and pass and fail examples taken from owner-rated trials.
 
 ## The Problem
 
@@ -38,7 +35,6 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
 *   **A dead service still runs.** AssetQ listens on `127.0.0.1:9460` behind `pipe.ufobe.com`, holds 4 project tokens and 20 MB of objects, and has no caller (checked on PDS18 2026-11-11). A leftover `connections/pipe-read` file is a C4 miss. fleet-lab.md still lists "removal of Pipe's method evaluation" as not built.
 *   **The registry treats replaced prototypes as live.** `config/lab/use-cases/` indexes agentq, pilotq, taskq and assetq as current projects; nothing says which Fleet use case replaces each entry. csgo and desiign, where the asset work happens, are not sources.
 *   **No asset pipeline.** UC2 (compare 3D methods) and UC6 (character) have no pipeline, no example and no step that can measure a mesh. Script steps run on the coordinator's default host (PDS18), which has no Blender.
-*   **Evaluation stops at generic judges.** `judge-pass-fail` and `judge-scale` have no per-use-case rubric; the order-swapped `pick_best` judge is not built; `loop` is refused with 400.
 
 ## Goals
 
@@ -46,8 +42,6 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
 *   **G2.** AssetQ is gone from PDS18, Caddy, Cloudflare, Fleet's registry and docs; the assetq repository is archived. Only the crate seed survives.
 *   **G3.** Every registry entry is either current or marked with what replaced it; `/lab` shows the status.
 *   **G4.** A UC2 `ab` experiment runs Meshy image-to-3D on the crate seed, measures each mesh with headless Blender, and ends with an owner `pick_best`.
-*   **G5.** Judges for UC1 and UC2 have rubrics and show agreement with the owner.
-*   **G6.** A UC9 `loop` experiment stops by `no_gain`.
 *   **G7.** One UC6 character trial runs end to end.
 
 ## Non-Goals
@@ -57,7 +51,7 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
 *   Branching or fan-out inside a pipeline (fleet-lab, Not adopted). UC4 stays `lab_fit: none`.
 *   Real client briefs from desiign. Examples use invented briefs only.
 *   Designing the pilotq Telegram channel. UC13 is registered as `to-design`; its design is separate.
-*   Coded thresholds: example counts, repeats, judge agreement, budgets and `no_gain` k are owner settings per experiment (Q3, no invented limits).
+*   Coded thresholds: example counts, repeats and budgets are owner settings per experiment (Q3, no invented limits).
 
 ## Owner decisions
 
@@ -85,7 +79,7 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
                                                               │
  meshy-prop:  script encode ─▶ api image_to_3d (job) ─▶ script fetch+measure+render (host: Mac) ─▶ evaluators
  image-brief: agent | api google-ai ─▶ script image checks ─▶ evaluators
- evaluators: script:example.checks ─▶ owner rating ─▶ judge with UC rubric (renders) ─▶ agreement view
+ evaluators: script:example.checks ─▶ owner rating
 ```
 
 ### 1. Keys and providers (S1)
@@ -211,19 +205,6 @@ One cut, no read-only period (R3.1).
 *   **Retry cost.** "Retry cell" reruns the whole pipeline, so retrying a trial whose Mac step failed submits to Meshy again and is charged again. `infra:` trials are excluded from comparison but their `tool_run` rows count toward `credits` budgets, and the matrix shows their spend. The owner sees this before retrying; step-level resume is not built.
 *   **Done when:** a UC2 `ab` experiment (two Meshy settings as `arguments` overrides, owner repeats) completes on the crate seed with script scores and an owner `pick_best`.
 
-### 5. Judges (S5)
-
-*   **Rubrics as prompts.** The generic `judge-pass-fail` and `judge-scale` pipelines stay. Each use case's rubric is an owner-approved file `config/lab/rubrics/<use case>.md` (criteria, anchor text per scale point, pass and fail examples from owner-rated trials), passed to the judge as its `prompt` override. A rubric edit changes the variant's `config_ref`, so scores carry the rubric version and a re-score is a new evaluator run.
-*   **Inputs.** The judge gets the trial's files under `trial/`; for UC2 that means `renders/*.png` and `stats.json`, not the GLB.
-*   **Order-swapped pairwise judge.** Evaluator `judge:<pipeline>:pick_best` runs the judge twice per group, in the shuffled order and in the reverse order. Agreeing answers give one `pick_best` score; disagreeing answers give no score and the rationale `order-dependent`. Both runs are kept.
-*   **Agreement view.** Already defined (fleet-lab, Ratings); S5 shows it per rubric version on `/lab/<experiment>`, plus pairwise agreement (owner `pick_best` vs judge `pick_best`). The owner decides when a judge runs unattended (Q3).
-*   **Model.** The judge's profile and model are variants the owner chooses and calibrates.
-*   **Done when:** agreement is shown for UC1 and UC2 rubrics on at least one experiment each.
-
-### 6. Loop (S6)
-
-Builds fleet-lab "Iterative improvement" as written there; this design adds nothing to it. **Done when:** a UC9 `loop` experiment stops by `no_gain`.
-
 ### 7. Character (S7)
 
 `character-multiview` (UC6), the fixed route csgo #435–#437 found; UC6's conversational refinement stays outside the pipeline, and this pipeline is one tool an operator uses in it:
@@ -233,7 +214,7 @@ Builds fleet-lab "Iterative improvement" as written there; this design adds noth
 3.  `api meshy multi_image_to_3d`, `mode: job`.
 4.  Retain the high scaffold and textured remeshed model, decode the rig input before submission, then `api meshy rigging`, `mode: job`, bound to the confirmed generated task and declared height.
 5.  `script` on the Mac: use actual source rig joints to rebuild, retarget to CT94 and conform with Blender scripts in `scripts/lab/blender/`, written for Fleet from csgo's route (csgo stays the source of the route, not of the code).
-6.  Owner `scale` rating; a judge only after S5 shows agreement for UC2.
+6.  Owner `scale` rating.
 
 Preparation methods are selected explicitly. `character-multiview` uses Google AI, `character-multiview-hf` uses the Hugging Face angle route, and `character-multiview-meshy-prep` uses Meshy Image to Image (`nano-banana-2`, `generate_multi_view: true`) through the existing connection and project grants. The Meshy preparation method is neither an automatic fallback after a provider failure nor an owner-selected default.
 
@@ -243,7 +224,7 @@ The initial Meshy method declares front, left and back as exactly three views; t
 
 The initial generation requests triangle remeshing at target200000 with `save_pre_remeshed_model: true`. The high scaffold guides own geometry; the textured lower-resolution copy guides baking and source rigging. A decoded triangle count must satisfy Meshy rigging’s documented380000-triangle maximum before the charged rig submit. Source rig joint heads, model/rig hashes and source-to-CT94 transforms are retained. Provider geometry remains reference only. A lost rigging submit requires exact task/height identity for adoption; undocumented or missing identity remains unknown. The example retains six available pose transforms and explicitly missing `aim_up`; this is partial qualification, not original seven-pose equivalence.
 
-Rebuild, rig and conform remain Fleet Blender implementations of the source route, not imported csgo scripts. Retain topology/part/UV/material statistics, rig and bind evidence, conform measurements and renders, including defects. Successful preparation or generation proves transport only; trial completion does not establish game readiness or aesthetic acceptance. The actual owner scale rating remains separate from a judge result.
+Rebuild, rig and conform remain Fleet Blender implementations of the source route, not imported csgo scripts. Retain topology/part/UV/material statistics, rig and bind evidence, conform measurements and renders, including defects. Successful preparation or generation proves transport only; trial completion does not establish game readiness or aesthetic acceptance.
 
 **Mechanism completion:** registered executable steps retain run/step state, errors, actual cost observations and a visible result through Fleet. A clearly labelled retained-source replay may demonstrate the downstream mechanism with zero new provider spend; it does not qualify fresh provider integration. Geometry, texture and pose quality improvement belongs to a separately configured Lab experiment, not manual pipeline development. Owner aesthetic acceptance and original seven-pose equivalence are not implied by mechanism completion.
 
@@ -277,10 +258,6 @@ Examples, splits, repeats, noise, cost and evaluator layers follow [fleet-lab.md
 
 *   **Reason:** deferred: agent steps cannot pin a host today, and S4's comparison is between Meshy settings. Add it with a host override for agent steps when UC2 compares routes.
 
-### Per-use-case judge pipelines
-
-*   **Reason:** rejected by author: a copy per use case; a rubric as a `prompt` override is versioned by `config_ref` already.
-
 ### Port AssetQ's method registry
 
 *   **Reason:** rejected by author: catalogue, Promote and `recommendation_set` already do it (fleet-connections Non-Goals).
@@ -292,7 +269,6 @@ Examples, splits, repeats, noise, cost and evaluator layers follow [fleet-lab.md
 *   **Large `data:` URI.** The image travels in the call body once per submit; the spool records arguments without the image body.
 *   **Path injection through `{model}`.** Path fields are pattern-checked before a key is attached (§1).
 *   **Owner token on the Mac.** One token per csgo tool, fewest connections each; the owner may set a `stop` budget on `meshy`, the scope the gateway enforces today.
-*   **Rubric drift.** A rubric edit is a new `config_ref`; old scores keep theirs.
 *   **Keychain deleted too early.** Deletion waits for a good call, a backup listing the fingerprint and an empty csgo search (§1).
 *   **Seed lost with AssetQ.** Deletion waits for import, hash match and check (§2).
 
@@ -310,11 +286,9 @@ Files are named as they exist today; wave 1 is renaming the Go files, so a renam
 | S4 | Binary example files | M `scripts/lab-example-format.ts`, `scripts/lab-examples.ts`; M `go/coordinator/c_pipelines.go` (`inputsFor`) | crate seed imports and passes `check` | — |
 | S4 | `arguments` override for `api` steps | M `go/coordinator/c_pipelines.go` (`runStep`, override merge); M `docs/designs/fleet-lab.md` | `config_ref` changes with arguments; test | — |
 | S4 | Scripts and pipelines | C `scripts/lab/encode.sh`, `scripts/lab/blender/{run.sh,fetch-measure.py,render.py}`, `scripts/lab/image-check.sh`, `config/pipelines/meshy-prop.json`, `config/pipelines/image-brief.json`; M `docs/configuration.md` (`FLEET_BLENDER`) | UC2 `ab` with owner `pick_best` | S1 |
-| S5 | Rubrics, order-swapped pairwise judge, agreement per rubric | C `config/lab/rubrics/fleet-uc1.md`, `fleet-uc2.md`; M `go/coordinator/c_lab.go` (evaluators); M `app/src/views/lab.tsx` | agreement shown for UC1, UC2 | S4 |
-| S6 | `loop` per fleet-lab | M `go/coordinator/c_lab.go` | UC9 loop stops by `no_gain` | — |
 | S7 | `character-multiview`; `status_tool`, `recent_tool`, `adoptMatch` | C `config/pipelines/character-multiview.json`, character scripts in `scripts/lab/blender/`; M `go/coordinator/pipelines.go`, `providers.go` | one UC6 trial end to end | S4 |
 
-S2 needs the S4 binary example form and the measure and render scripts for the seed's references; it does not need the S4 experiment. S3 and S6 do not depend on S1.
+S2 needs the S4 binary example form and the measure and render scripts for the seed's references; it does not need the S4 experiment. S3 does not depend on S1.
 
 ### Verification Plan
 

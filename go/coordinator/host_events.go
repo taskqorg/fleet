@@ -76,15 +76,6 @@ func executionEventRecords(q *Request, id string) ([]eventRecord, error) {
 	return eventRecordsOf(q, es)
 }
 
-// executionEventsOf: executionEventRecords as one JSON list in openJSON's form (lab_loop.go's transcripts).
-func executionEventsOf(q *Request, id string) (json.RawMessage, error) {
-	es, err := executionEventRecords(q, id)
-	if err != nil {
-		return nil, err
-	}
-	return openJSON(es), nil
-}
-
 // eventsExecution: the execution's record remainder (data) and state; not found when it is no agent run or host job.
 func eventsExecution(q *Request, id string) (rawObject, error) {
 	e, err := q.db().EventsExecution(q.ctx(), id)

@@ -566,11 +566,11 @@ func (q *Queries) LabExperimentForUpdate(ctx context.Context, id string) (Experi
 }
 
 const labExperimentInsert = `-- name: LabExperimentInsert :exec
-INSERT INTO experiment(id,project_id,kind,pipeline_id,examples,variants,repeats,evaluators,primary_evaluator,budgets,goal,hypothesis,decision_rule,lab_group,strategy,requested_by,
+INSERT INTO experiment(id,project_id,kind,pipeline_id,examples,variants,repeats,evaluators,primary_evaluator,budgets,goal,hypothesis,decision_rule,lab_group,requested_by,
   gate,title,requested_by_execution)
 VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8::jsonb,
-  $9,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16,
-  $17,$18,$19)
+  $9,$10::jsonb,$11,$12,$13,$14,$15,
+  $16,$17,$18)
 `
 
 type LabExperimentInsertParams struct {
@@ -588,7 +588,6 @@ type LabExperimentInsertParams struct {
 	Hypothesis           *string
 	DecisionRule         *string
 	LabGroup             *string
-	Strategy             []byte
 	RequestedBy          *string
 	Gate                 bool
 	Title                *string
@@ -611,7 +610,6 @@ func (q *Queries) LabExperimentInsert(ctx context.Context, arg LabExperimentInse
 		arg.Hypothesis,
 		arg.DecisionRule,
 		arg.LabGroup,
-		arg.Strategy,
 		arg.RequestedBy,
 		arg.Gate,
 		arg.Title,
@@ -1638,20 +1636,5 @@ type LabVariantsSetParams struct {
 
 func (q *Queries) LabVariantsSet(ctx context.Context, arg LabVariantsSetParams) error {
 	_, err := q.db.Exec(ctx, labVariantsSet, arg.Variants, arg.ID)
-	return err
-}
-
-const labVariantsSetRunning = `-- name: LabVariantsSetRunning :exec
-UPDATE experiment SET variants=$1::jsonb WHERE id=$2 AND state='running'
-`
-
-type LabVariantsSetRunningParams struct {
-	Variants []byte
-	ID       string
-}
-
-// A loop's next iteration's variants, only while it runs.
-func (q *Queries) LabVariantsSetRunning(ctx context.Context, arg LabVariantsSetRunningParams) error {
-	_, err := q.db.Exec(ctx, labVariantsSetRunning, arg.Variants, arg.ID)
 	return err
 }

@@ -46,7 +46,7 @@ const decodeSafe = (s: string): string => { try { return decodeURIComponent(s); 
 const TERMINAL_STATES = new Set<string>([...finishedStates.experiment, ...finishedStates.execution]);
 
 /**
- * A trial or strategy problem in words (formats.md, causes): a stored `code` or `code: detail` reads as its cause's first
+ * A trial problem in words (formats.md, causes): a stored `code` or `code: detail` reads as its cause's first
  * sentence and the detail; an object reads its message, else its code the same way. The code itself is never the text.
  */
 const problemText = (p: unknown): string | undefined => {
@@ -104,13 +104,13 @@ const METHOD_PROJECT_PREFIX = 'method:proj:';
 const RUN_PROJECT_PREFIX = 'run:proj:';
 const RUN_STATE_ORDER: Record<string, number> = { running: 0, paused: 0, draft: 1, done: 2, stopped: 3 };
 
-// Saved views of the Lab catalogue (OR-33). "Mine" replaces Personal Lab: the runs the person requested. "Waiting for a
-// decision": finished runs nobody has decided. A person's own views keep the search query.
+// Saved views of the Lab catalogue (OR-33). "Mine": the runs the person requested. "Waiting for a decision": finished
+// runs nobody has decided. A person's own views keep the search query.
 const VIEW_ALL = 'All', VIEW_MINE = 'Mine', VIEW_WAITING = 'Waiting for a decision', VIEW_HISTORY = 'History';
 const LAB_VIEWS = [VIEW_ALL, VIEW_MINE, VIEW_WAITING, VIEW_HISTORY].map(name => ({ name, view: { view: 'lab', preset: name } as unknown as View }));
 const VIEW_TIPS: Record<string, string> = {
   [VIEW_ALL]: 'Every use case and run',
-  [VIEW_MINE]: 'Runs you requested, and your Personal Lab drafts',
+  [VIEW_MINE]: 'Runs you requested',
   [VIEW_WAITING]: 'Finished runs that wait for your decision',
   [VIEW_HISTORY]: "Lab's history: experiments and trials, newest first",
 };
@@ -446,9 +446,6 @@ export function Lab(props: { id?: string }) {
         </Show>
       </Show>
     </section>
-    <Show when={preset() === VIEW_MINE}>
-      <div class="lab-note"><a class="row-link" href="/lab/mine" onClick={ev => { ev.preventDefault(); go('/personal-lab'); }}>Personal Lab drafts and submissions</a></div>
-    </Show>
     <Show when={treeMenu()}>{tm => <ContextMenu at={tm().at} label={tm().node.label} items={menuItems()} onClose={() => setTreeMenu(null)} />}</Show>
   </>;
 
@@ -1321,7 +1318,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
               return <>
                 <KvRow
                   icon="git-merge"
-                  label={v.proposalLabel ? `${v.proposalLabel} · ${v.label}` : v.label ?? ''}
+                  label={v.label ?? ''}
                   meta={
                     <span class="deps">
                       <span>{Object.entries(v.summary ?? {}).map(([k, s]) => `${evaluatorLabel(k)} ${scoreText(s)}`).join(' · ') || 'no scores yet'}</span>
@@ -1386,12 +1383,6 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
                 value={c.reason ? <span class="muted">{c.reason}</span> : undefined} />
             </DetailSection>
           )}</For>
-          <Show when={(e().strategies ?? []).length > 0}>
-            <DetailSection title="Loop strategies">
-              <VirtualList items={e().strategies} getKey={v => v.id ?? ''} rowHeight={ROW2} follow="top" label="Strategy runs" columns="1.25rem minmax(0,1fr) auto"
-                render={v => <><span class="lead"><StateBadge family="execution" state={v.state as StateOf<'execution'>} compact /></span><span class="tt">Iteration {String(v.iteration)} · {v.output?.reason ?? problemText(v.problem) ?? 'pending'}</span></>} />
-            </DetailSection>
-          </Show>
         </section>
         </Disclosure>
         </EvidenceLayout>
@@ -1407,14 +1398,8 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
             </DetailSection>
           </Show>
           <DetailSection title="Decision gate">
-            <KvRow icon="check-check" label="Judge agrees with you" meta={e().agreement.compared ? `${e().agreement.matched} of ${e().agreement.compared} (${e().agreement.percent}%)` : 'no trial rated by both yet'} />
-            <Show when={(e().agreement.byVersion ?? []).length > 0}>
-              <VirtualList items={e().agreement.byVersion ?? []} getKey={v => v.version ?? ''} rowHeight={ROW2} follow="top" label="Agreement by rubric version" columns="1.25rem minmax(0,1fr) auto"
-                render={v => <><span class="lead"><Icon name="check-check" /></span><span class="tt">{v.version}</span><span>{v.compared ? `${v.matched} of ${v.compared} (${v.percent}%)` : 'no shared rating'}</span></>} />
-            </Show>
-            <Show when={(e().pairwise ?? []).length > 0}>
-              <VirtualList items={e().pairwise} getKey={v => v.group ?? ''} rowHeight={ROW2} follow="top" label="Pairwise order checks" columns="1.25rem minmax(0,1fr) auto"
-                render={v => <><span class="lead"><Icon name={v.reason === 'agree' ? 'check-check' : 'circle-alert'} /></span><span class="tt">{v.group}</span><span>{v.reason}</span></>} />
+            <Show when={e().agreement.compared}>
+              <KvRow icon="check-check" label="Judge agrees with you" meta={`${e().agreement.matched} of ${e().agreement.compared} (${e().agreement.percent}%)`} />
             </Show>
             <KvRow icon="clock" label="Priority background" meta={e().priority.note} />
           </DetailSection>

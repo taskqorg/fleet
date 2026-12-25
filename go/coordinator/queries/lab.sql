@@ -11,10 +11,6 @@ SELECT id FROM artifact WHERE role='example' AND state='stored' AND approved_at 
 -- name: LabVariantsSet :exec
 UPDATE experiment SET variants=sqlc.arg(variants)::jsonb WHERE id=sqlc.arg(id);
 
--- name: LabVariantsSetRunning :exec
--- A loop's next iteration's variants, only while it runs.
-UPDATE experiment SET variants=sqlc.arg(variants)::jsonb WHERE id=sqlc.arg(id) AND state='running';
-
 -- name: LabSuffixRuns :many
 -- The runs a recovery request created, as records (lab_retry.go).
 SELECT (data || jsonb_build_object('id',id,'experimentId',experiment_id,'kind',kind))::jsonb AS record FROM execution WHERE request_id=$1;
@@ -108,10 +104,10 @@ SELECT * FROM experiment WHERE id=sqlc.arg(id) FOR SHARE;
 SELECT * FROM experiment ORDER BY seq DESC LIMIT sqlc.narg(lim)::bigint;
 
 -- name: LabExperimentInsert :exec
-INSERT INTO experiment(id,project_id,kind,pipeline_id,examples,variants,repeats,evaluators,primary_evaluator,budgets,goal,hypothesis,decision_rule,lab_group,strategy,requested_by,
+INSERT INTO experiment(id,project_id,kind,pipeline_id,examples,variants,repeats,evaluators,primary_evaluator,budgets,goal,hypothesis,decision_rule,lab_group,requested_by,
   gate,title,requested_by_execution)
 VALUES(sqlc.arg(id),sqlc.arg(project_id),sqlc.arg(kind),sqlc.arg(pipeline_id),sqlc.arg(examples)::jsonb,sqlc.arg(variants)::jsonb,sqlc.arg(repeats),sqlc.arg(evaluators)::jsonb,
-  sqlc.narg(primary_evaluator),sqlc.arg(budgets)::jsonb,sqlc.narg(goal),sqlc.narg(hypothesis),sqlc.narg(decision_rule),sqlc.narg(lab_group),sqlc.arg(strategy)::jsonb,sqlc.arg(requested_by),
+  sqlc.narg(primary_evaluator),sqlc.arg(budgets)::jsonb,sqlc.narg(goal),sqlc.narg(hypothesis),sqlc.narg(decision_rule),sqlc.narg(lab_group),sqlc.arg(requested_by),
   sqlc.arg(gate),sqlc.narg(title),sqlc.narg(requested_by_execution));
 
 -- name: LabExperimentRecordSet :exec

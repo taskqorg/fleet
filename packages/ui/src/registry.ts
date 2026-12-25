@@ -30,7 +30,6 @@ export const workspaces = [
   { id: 'tasks', label: 'Tasks', icon: 'list', section: 'projects', nav: false },
   { id: 'results', label: 'Results', icon: 'file-text', section: 'projects', nav: false },
   { id: 'delivery', label: 'Delivery', icon: 'git-merge', section: 'projects', nav: false },
-  { id: 'personal-lab', label: 'Personal Lab', icon: 'chart-no-axes-column', section: 'lab', nav: false },
   { id: 'agents', label: 'Agents', icon: 'bot', section: 'library', nav: false },
   { id: 'bots', label: 'Bots', icon: 'bot', section: 'library', nav: false },
   { id: 'pipelines', label: 'Pipelines', icon: 'network', section: 'library', nav: false },

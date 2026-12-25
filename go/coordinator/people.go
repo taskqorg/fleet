@@ -181,10 +181,6 @@ func isViewer(p *Person) bool {
 	return p != nil && len(p.Roles) == 1 && p.Roles[0] == "viewer" && !p.Owner
 }
 
-func hasPersonalLab(p *Person) bool {
-	return p != nil && slices.Contains(p.Grants, personGrant{"lab", "personal"})
-}
-
 // projectDefinitionRead: a definition read that a project grant allows for kind project, without the architect role
 // (declaredAuth checks the grant and lets it past the declared architect rule).
 func projectDefinitionRead(name string) bool {
@@ -284,7 +280,7 @@ func init() {
 					return out, err
 				}
 				row := contract.HumanAccessRow{Email: p.Email, Name: p.Name, Roles: p.Roles, Owner: p.Owner,
-					Machine: p.machine(), InitialProjects: orEmpty(initial), PersonalLab: hasPersonalLab(p),
+					Machine: p.machine(), InitialProjects: orEmpty(initial),
 					Grants: []contract.HumanAccessGrant{}, Version: peopleRowVersion(p)}
 				for _, g := range p.Grants {
 					row.Grants = append(row.Grants, contract.HumanAccessGrant{Kind: g.Kind, Id: g.ID})
@@ -493,9 +489,6 @@ func updateHuman(current *Person, raw []byte, email string, r *contract.PeopleUp
 		}
 		p.Grants = append(p.Grants, personGrant{"project", id})
 	}
-	if valueOr(r.PersonalLab) {
-		p.Grants = append(p.Grants, personGrant{"lab", "personal"})
-	}
 	next := json.RawMessage(jsonBytes(p))
 	if _, err := personRow(next); err != nil {
 		return nil, fail(400, err.Error())
@@ -562,5 +555,5 @@ func meReply(q *Request) contract.MeReply {
 		roles = []string{}
 	}
 	g := grantsVersion(p)
-	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, ManagesPeople: ptr(fullAccess(p)), PersonalLab: ptr(hasPersonalLab(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
+	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, ManagesPeople: ptr(fullAccess(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
 }

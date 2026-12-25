@@ -136,7 +136,7 @@ These apply to every workspace and are the main input for the controls:
 | Item | Kind | Source |
 |---|---|---|
 | Create an experiment draft; variants, configuration differences, evaluators, task set | Setting, Action | `lab_experiment_create`, experiments |
-| Trials per variant with scores (objective and judge), tokens, time and cost, each with its basis | View | executions linked to the experiment |
+| Trials per variant with scores, tokens, time and cost, each with its basis | View | executions linked to the experiment |
 | Comparison of variants, with drill-down to individual runs | View | `analytics_query`, scores |
 | Assessments (comments, limitations, suitability) and recommendations per kind of work | Decision, Action | assessments, recommendations |
 | Experiments as questions by series, with their answer: decision, reason, who and when | View, Decision | `lab_experiments_list`, `lab_experiment_decide` |
@@ -177,7 +177,7 @@ Where and on what new work runs ([work allocation and balancing](../work-allocat
 | Connections: service, accounts, limits, consuming projects; API cost per call | View, Setting | connections, `connection_cost` |
 | People and their roles and project grants (read-only; edited in `people.json`) | View | `person`, `person_grant` |
 | Shares: email, object, expiry; revoke | View, Action | `share` |
-| Humans roster, Fleet admission, Cloudflare rule status and retry, roles, project access, personal Lab, and revocation | Owner workspace | `people_list`, `people_update`, `people_access_sync` |
+| Humans roster, Fleet admission, Cloudflare rule status and retry, roles, project access, and revocation | Owner workspace | `people_list`, `people_update`, `people_access_sync` |
 | Access status: differences between Cloudflare and Fleet, and hand edits still needed | Signal | `access.status` |
 
 ### History and analysis

@@ -559,8 +559,7 @@ func taskRunScopeAllowed(q *Request, sender *Person, email, project string) (boo
 		return false, err
 	}
 	if target.MachineProjects == nil && (!coversProjectGrants(sender, target) ||
-		hasRole(target, "architect") && !hasRole(sender, "architect") ||
-		hasPersonalLab(target) && sender.Email != target.Email) {
+		hasRole(target, "architect") && !hasRole(sender, "architect")) {
 		return false, nil
 	}
 	return true, nil

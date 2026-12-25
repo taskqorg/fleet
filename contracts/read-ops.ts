@@ -70,7 +70,6 @@ export const readOps: ReadonlySet<string> = new Set([
   "lab_experiment_get",
   "lab_experiments_list",
   "lab_leaderboard",
-  "lab_personal_list",
   "lab_rating_get",
   "lab_ratings_list",
   "lab_registry",

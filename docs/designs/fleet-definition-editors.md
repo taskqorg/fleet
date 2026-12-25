@@ -74,7 +74,7 @@ This design adds those operations. Saved definitions live in the coordinator's d
 
 ### CUJ 4: Fix a failed pipeline step and rerun
 
-*   **Given**: run R of `judge-scale` (revision 5) failed at step `judge`; steps `fetch` and `draft` succeeded.
+*   **Given**: run R of a pipeline (revision 5) failed at step `judge`; steps `fetch` and `draft` succeeded.
 *   **When**: the owner edits the `judge` step, saves revision 6, presses "Rerun failed" (`pipeline_rerun` mode `failed`).
 *   **Then**: a new run R2 uses revision 6, reuses outputs of `fetch` and `draft` (their step content is the same in 5 and 6), and runs `judge` and every step after it; R2 records `rerunOf: R` and the reused step ids.
 

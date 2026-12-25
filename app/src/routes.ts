@@ -25,7 +25,6 @@ export const ROUTES: readonly (readonly [earlier: string, target: string])[] = [
   ['/balancing', '/system/balancing'],
   ['/spend', '/system/spend'],
   ['/humans', '/system/people'],
-  ['/personal-lab', '/lab/mine'],
   ['/tasks', '/projects/tasks'],
   ['/results', '/projects/results'],
   ['/delivery', '/projects/delivery'],
@@ -47,6 +46,9 @@ const LIBRARY: readonly (readonly [earlier: string, target: string])[] = [
   ['/changes', '/library/changes'],
   ['/bots', '/library/bots'],
   ['/skills', '/library/skills'],
+  // The removed Personal Lab's addresses open Lab.
+  ['/personal-lab', '/lab'],
+  ['/lab/mine', '/lab'],
 ];
 
 // Project codes (D17): the address bar names a project by its code, the views and the server by its id. Filled from

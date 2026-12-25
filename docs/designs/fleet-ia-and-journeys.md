@@ -37,7 +37,7 @@ Earlier rails had 15, then 9 sections. Legacy routes remain reachable as deep li
 | `Conversations` | `Conversations`; one session view everywhere | Standalone `/conversations/C-FLT-12`, Home `/home/C-FLT-12`, Library bot entry `/conversations/C-FLT-12/from/B-FLT-1` | [Session view](../design-system/pages/session.md) (`OR-51`). |
 | `Projects` | `Projects` with facets | `/projects/FLT` | Sessions · Tasks · Delivery · Results · Rules & methods. |
 | `Tasks`, `Results`, `Delivery` (and `/publishing`) | Facets of `Projects` and of the session that does the work; Spotlight finds them | `/projects/FLT/tasks/T-FLT-42`, `/projects/FLT/results/<id>`, `/projects/FLT/delivery/<n>` | Work is reached through who does it; across projects, the facet tabs of `/projects`. |
-| `Lab`, `Personal Lab` | `Lab` | `/lab`, `/lab/E-FLT-7` | `/personal-lab` becomes the saved view "Mine". |
+| `Lab` | `Lab` | `/lab`, `/lab/E-FLT-7` | `/personal-lab` opens `/lab`. |
 | `Bots` | Active bots on `Home`; definitions in `Library › Bots` | `/library/bots/<name>` | A bot is a session you talk to. |
 | `Catalogue`, `Agents`, `Pipelines`, `Changes` | `Library` (`CatalogueTree` roots) | `/library/methods/<id>`, `/library/agents/<id>`, `/library/pipelines/<id>`, `/library/changes` | Host and pin drift shows on the host in `System`. |
 | `Hosts`, `Runners`, `API keys`, `Spend`, `Humans` | `System` | `/system/hosts/<name>`, `/system/accounts`, `/system/connections/<id>`, `/system/runners`, `/system/spend`, `/system/people/<id>` | Runners data also feeds `Live`. |
