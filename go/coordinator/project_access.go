@@ -262,6 +262,12 @@ func refreshRequestAccess(q *Request) error {
 		p.Grants = []personGrant{{"project", project}}
 		p.MachineProjects = []string{project}
 	}
+	if home := q.botHome; home != "" {
+		if !mayAccessProjectID(p, home) {
+			return fail(403, "The director no longer has access to the bot's project")
+		}
+		p = scopedPerson(p, home)
+	}
 	q.person = p
 	if q.tx != nil {
 		sc := requestDatabaseScope(q)
@@ -296,6 +302,12 @@ func projectAgentArguments(q *Request, args rawObject, executionID string, prepa
 	session, err := sessionByID(q, e.SessionID)
 	if err != nil {
 		return nil, err
+	}
+	if given, _ := args.val("projectId").(string); q.botReads && given != "" {
+		if !mayAccessProjectID(q.person, given) {
+			return nil, fail(404, "Unknown project")
+		}
+		return args, nil
 	}
 	if session.Focus != nil {
 		given, _ := args.val("projectId").(string)

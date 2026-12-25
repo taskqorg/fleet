@@ -93,6 +93,47 @@ var (
 // tool list, so no refusal explains them.
 const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy, run a pipeline or restart a server's service, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
 
+// generalBotProfiles: the general bots (config/agents/bot-*.json). Their runs read every project that the director may
+// read and write only in their own (docs/contracts/persistent-bots.md#general-bots).
+var generalBotProfiles = []string{"bot-claude", "bot-codex", "bot-antigravity"}
+
+// generalBotHome: the project of the general bot that this run works for, "" for every other run. A task's worker is
+// not one, and neither is a run in another project, which only a task created there can start.
+func generalBotHome(q *Request, executionID, project string) (string, error) {
+	run, err := runBot(q, executionID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (run.Bot == "" || run.Worker) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	bot, err := unscoped(q, func() (botFull, error) { return readBotFull(q, run.Bot) })
+	if errors.Is(err, errNotFound) {
+		return "", nil
+	}
+	if err != nil || bot.ProjectId != project || !slices.Contains(generalBotProfiles, bot.Settings.ProfileId) {
+		return "", err
+	}
+	return bot.ProjectId, nil
+}
+
+// bindGeneralBot sets what a general bot's call reaches. A read reaches every project of the director. A write keeps to
+// the bot's project, rows included, except task_create: a task is how it asks for a change elsewhere.
+func (q *Request) bindGeneralBot(home, name string, args json.RawMessage) error {
+	if contract.Operations[name].Read || name == "project_readiness" && jsonPathString(args, "mode") == "status" {
+		q.botReads = true
+		return nil
+	}
+	if name == "task_create" {
+		return nil
+	}
+	if p := jsonPathString(args, "projectId"); p != "" && p != home {
+		return fail(403, "This bot changes nothing outside project "+home+". Create a task in the other project with task_create")
+	}
+	q.botHome = home
+	return nil
+}
+
 // botProjectSettings: the settings a bot's run may change. Any other one, a new or unknown one too, is a person's:
 // integration.autoMerge is the owner's grant for merges in the project, and scripts, setupStart and cleanup decide what
 // runs on a host around each later run.
