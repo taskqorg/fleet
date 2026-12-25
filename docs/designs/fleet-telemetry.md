@@ -37,7 +37,7 @@ The result: when Fleet is slow, a host goes quiet, a provider fails or a run cos
 3.  Always-on capture of the sources in [What is recorded](#2-what-is-recorded). No sampling of work.
 4.  Telemetry never blocks or fails a request: with ClickHouse stopped, every request still succeeds and the spans wait on disk until it answers.
 5.  Stage 1 rules (absence, stuck, error spike, unknown) open one needs-you question per cause and close it when the cause clears.
-6.  Operations `telemetry_summary`, `telemetry_trace`, `telemetry_findings` for the app and the PM agent, under the data foundation permission model.
+6.  Operations `telemetry_summary`, `telemetry_query`, `telemetry_trace`, `telemetry_findings` for the app and the PM agent, under the data foundation permission model. `telemetry_query` answers [questions about the past](#questions-about-the-past) over any stored time.
 7.  The read half of the System screen: services with RED and version, hosts with heartbeat age and USE readings, open findings, trace view.
 
 ## Non-Goals
@@ -47,7 +47,7 @@ The result: when Fleet is slow, a host goes quiet, a provider fails or a run cos
 *   ML anomaly detection, a separate alert service, an external watchdog.
 *   Sampling of work.
 *   Content in telemetry: no prompts, task text, model output, file contents, host paths or secrets.
-*   Raw SQL access for people or agents.
+*   Free SQL text from people or agents. Free questions go through the fields of [`telemetry_query`](#questions-about-the-past).
 *   Compatibility with specq, CoreQ, AssetQ or DashQ stores (prototypes, inputs only).
 *   One span per Postgres query.
 
@@ -306,6 +306,7 @@ System › Runners uses the existing Fleet GitHub Actions snapshot for active jo
     *   **Outbox report.** The poll counts all rows in its depth. A span batch counts for the oldest row only while its last delivery failed although the polls are answered, with the time since both hold as its age. The age in a host diagnosis leaves span batches out. So a backlog after an outage opens no Problem; a coordinator that answers polls but takes no spans for five minutes does. So does a batch that alone does not get through: a day after it was queued, and after at least 10 minutes of failing alone, it is reported with its batch id, age and last answer. That needs no other Problem: `host-outbox` shows the row's age and last error.
     *   **Staging.** The shared staged file holds up to 30 MiB across the executor and its sidecars. When the file is full, a shared counter in the spool lock file records dropped spans. Busy staging drops input without waiting. The minute pass consumes one rotation at a time and removes the source before enqueue so a restart or unlink failure cannot replay it. A crash between unlink and journal commit can lose that file's spans.
     *   **Mixed releases.** An older executor works with this coordinator unchanged. This executor works with an older coordinator, which knows a repeated batch only within ClickHouse's last 1,000 inserts, and which refuses `telemetry.gap` from a telemetry-only host. An executor rolled back to an older release keeps its newest 32 batches and drops and counts the rest.
+*   **End-time index:** `end_idx` serves [questions about the past](#questions-about-the-past).
 *   **Retention:** spans expire 90 days after their start time. A self-growth line in `telemetry_summary` shows bytes per day.
 *   **ClickHouse's own service logs:** the `system` log tables that grow without a limit and have no reader are switched off in [fleet-clickhouse-logs.xml](../../deploy/infrastructure/fleet-clickhouse-logs.xml) (owner decision 2026-12-23). For a slow query or merge, read the server's rotated log file in the container; it is lost when the container is recreated.
 *   **Request latency rollup:** the `coordinator_request_minute` materialized view keeps counts and p95 merge states by UTC minute and coordinator request name. It starts collecting on installation. The latency baseline reads this rollup. Raw spans supply exemplars from the latest hour. Other baseline rules still require the general `span_minute` rollup.
@@ -335,9 +336,30 @@ Operations, under the [data foundation §6](fleet-data-foundation.md#6-operation
 | `telemetry_summary` | 1 (baseline column in 2) | RED per operation for a window, change against the previous window, drop counter, rules-pass last run, bytes per day |
 | `telemetry_trace` | 1 | spans ordered by `start` for a trace ID, execution ID, delivery window, completed coordinator pass or store window |
 | `telemetry_findings` | 1 | current findings with exemplars, grouped findings marked with their group cause |
-| `telemetry_query` | 2 | grouped counts and quantiles over span columns with filters, no raw SQL |
+| `telemetry_query` | 1 | spans, or groups per operation, of any stored time range or moment, with filters; no SQL text |
 
 **Permissions.** Project spans need the project grant; system spans (no `project_id`) need the owner. For non-owners the coordinator adds `project_id IN (<granted>)` to every query. **PM agent:** sees all telemetry within its director's rights; the owner's PM sees the whole system. Metadata only; transcripts only through its own transcript grant.
+
+#### Questions about the past
+
+`telemetry_query` asks what was recorded at any time within [retention](#4-storage-transport-retention): what ran at a moment, what took longest, what failed, what a host reported. It adds no recording. Its contract description is enough to use it, and it is offered to agents in Fleet and, with `telemetry_trace`, to [outside agents](fleet-people-access.md#agent-access-hub-outside-agents).
+
+*   **Time.** `at` returns the spans whose interval covers the moment. `from` and `to` return the spans that overlap `[from, to)`, also those that began before `from`. A span is stored when it ends, so running work is absent.
+*   **Readings** (`kind` `check`) stand for one reading, so their `duration_ns` is no interval: a statement row's is a sum. A range takes those that start in it, `at` those that started in the minute up to it. Without `name`, `namePrefix` or `kind` they are left out.
+*   **Views.** `spans` returns single spans, longest first or by start, with end, trace, project, task, execution and attributes. `groups` returns one row per service and name with count, errors, refused, items, sum, median, p95, maximum and up to five traces, the slowest first. Named `attributes` add their count and, where numeric, sum, median, p95 and maximum.
+*   **Filters.** Service, host, name or prefix, kind, outcome, error class, minimum duration, project, execution, and an attribute present or equal to a value.
+*   **Permissions.** Those of this section, added by the coordinator to every query.
+*   **Limits.** Each statement is read only, with 1 GB of memory, 2 threads, 20 s and 400 million rows read; two questions run at once. A reply holds at most 500 rows (50 by default) and 60 KiB of whole rows. `truncated` marks a cut reply, `refused` one without rows, and `narrow` says what to change. A limit never returns part of a result.
+*   **Long spans.** The index `end_idx` keeps the lowest and highest end time of each granule of `span`, so a range question skips the granules that ended before it, wherever their spans began. It needs no upper bound on a span's duration. The schema step adds it and builds it for existing parts in the background; until then the reply is the same and slower.
+
+Measured on 2026-12-25 with ClickHouse 26.8 on an Apple Silicon Mac, 8 cores, on 180 million invented rows (2 million a day for 90 days, 12.8 GiB), with a warm file cache; the production server can be slower:
+
+| Question | With `end_idx` | Without |
+| --- | --- | --- |
+| Longest 10 in one hour of the day before | 0.19 s, 8 million rows read | 1.58 s, 156 million |
+| Spans covering one moment of the day before | 0.11 s, 8 million rows read | 1.30 s, 149 million |
+
+Through the operation: statement groups of one hour 0.8 s, all groups of 7 days 1.6 s and of 30 days 7.3 s, one name over 90 days 0.1 s, the longest spans of 90 days 1.2 s. All groups of 90 days reach the 20 s limit and are refused.
 
 **Completed pass lookup.** A request names exactly one selector: `traceId`, `executionId`, `deliveryWindow` (the longest completed `pass.delivery` in a Unix-millisecond start window, full access only), `pass` or `storeWindow`. Send the exact emitted coordinator pass name in `pass.name`, such as `pass.dispatch` or `pass.payload-storage`. The name must start with `pass.` and have at least one character after the prefix. An invalid name returns HTTP 400 with `Specify the full pass span name` when the window is valid. To inspect a child span such as `payload-storage.process`, look up its containing pass `pass.payload-storage` or read the containing trace by `traceId`. Use `traceId` for known traces of host spans or HTTP requests. Lookups and returned spans follow the permissions above.
 
@@ -404,11 +426,14 @@ On the ordinary work-stall card's read-only projection, `generic_stall_observe_u
     "traceId": {"type": "string"}, "spanId": {"type": "string"}, "parentSpanId": {"type": "string"}, "service": {"type": "string"},
     "hostId": {"type": "string"}, "name": {"type": "string"}, "kind": {"$ref": "#/$defs/SpanKind"}, "start": {"type": "string", "format": "date-time"},
     "durationMs": {"type": "number"}, "outcome": {"$ref": "#/$defs/SpanOutcome"}, "errorClass": {"type": "string"},
+    "end": {"type": "string", "format": "date-time"}, "projectId": {"type": "string"}, "taskId": {"type": "string"},
     "executionId": {"type": "string"}, "attrs": {"type": "object", "additionalProperties": {"type": "string"}}}},
   "DeliveryTraceWindow": {"type": "object", "required": ["fromMs", "beforeMs"], "properties": {"fromMs": {"type": "integer", "minimum": 1}, "beforeMs": {"type": "integer", "minimum": 1}}},
   "TelemetryPassLookup": {"type": "object", "required": ["name", "from", "until"], "properties": {"name": {"type": "string"}, "from": {"type": "string"}, "until": {"type": "string"}, "order": {"type": "string", "enum": ["slowest", "earliest"]}}},
   "TelemetryTraceRequest": {"type": "object", "properties": {"traceId": {"type": "string"}, "executionId": {"type": "string"}, "deliveryWindow": {"$ref": "#/$defs/DeliveryTraceWindow"}, "pass": {"$ref": "#/$defs/TelemetryPassLookup"}}},
   "TelemetryTraceReply": {"type": "object", "required": ["spans", "hidden"], "properties": {"spans": {"type": "array", "items": {"$ref": "#/$defs/Span"}}, "hidden": {"type": "integer"}, "traceId": {"type": "string"}}},
+  "TelemetryQueryRequest": {"type": "object", "properties": {"at": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}, "view": {"enum": ["spans", "groups"]}, "order": {"enum": ["longest", "start", "total", "p95", "max", "count"]}, "service": {"type": "string"}, "host": {"type": "string"}, "name": {"type": "string"}, "namePrefix": {"type": "string"}, "kind": {"$ref": "#/$defs/SpanKind"}, "outcome": {"$ref": "#/$defs/SpanOutcome"}, "errorClass": {"type": "string"}, "minDurationMs": {"type": "number"}, "projectId": {"type": "string"}, "executionId": {"type": "string"}, "where": {"type": "array"}, "attributes": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}},
+  "TelemetryQueryReply": {"type": "object", "required": ["spans", "groups", "truncated"], "properties": {"spans": {"type": "array", "items": {"$ref": "#/$defs/Span"}}, "groups": {"type": "array"}, "truncated": {"type": "boolean"}, "refused": {"type": "string"}, "narrow": {"type": "string"}}},
   "Finding": {"type": "object", "required": ["rule", "subject", "value", "since", "exemplars"], "properties": {
     "rule": {"type": "string"}, "subject": {"type": "string"}, "value": {"type": "number"}, "baseline": {"type": "number"},
     "valueIsLowerBound": {"type": "boolean"},
@@ -675,7 +700,7 @@ Wave 1 renames Go files, so this list names packages and areas, not file paths.
 ### Stage 2 (after a week of data)
 
 1.  `coordinator_request_minute` and the coordinator HTTP `latency` rule are implemented. The general `span_minute` rollup, `error-burn`, `cost`, latency for other services, `stuck` from p99 and the baseline column in `telemetry_summary` remain targets.
-2.  `telemetry_query`; per-candidate route reasons as `event` rows.
+2.  Per-candidate route reasons as `event` rows.
 3.  The duty bot reads a problem's exemplar links in its problem conversation.
 
 ### Stage 3

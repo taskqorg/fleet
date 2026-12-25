@@ -1,5 +1,5 @@
 // Telemetry (docs/designs/fleet-telemetry.md): the coordinator's own spans, the span route hosts post to, and the
-// telemetry operations. Spans wait in a file on this disk until ClickHouse has them; with no ClickHouse configured they
+// telemetry operations, among them telemetry_query (§5, Questions about the past). Spans wait in a file on this disk until ClickHouse has them; with no ClickHouse configured they
 // are dropped and counted.
 package main
 
@@ -125,6 +125,7 @@ func init() {
 	hostRoute(contract.RouteSpans, replyOf[contract.SpanBatchRequest, contract.SpanBatchReply](hostSpans))
 	op("telemetry_summary", telemetrySummary)
 	op("telemetry_trace", telemetryTrace)
+	op("telemetry_query", telemetryQuery)
 }
 
 const telemetryDatabaseCause = "problem:telemetry:clickhouse"
@@ -421,6 +422,16 @@ func spanScope(p *Person, params map[string]string) string {
 	return "project_id IN {scope:Array(String)}"
 }
 
+// spanFilter is spanScope of the request's person; an outside agent also keeps to the projects the hub allows it.
+func (q *Request) spanFilter(params map[string]string) string {
+	where := spanScope(q.person, params)
+	if q.hubSpanProjects != nil {
+		params["hub"] = clickhouseStrings(q.hubSpanProjects)
+		where = "(" + where + ") AND (project_id IS NULL OR project_id IN {hub:Array(String)})"
+	}
+	return where
+}
+
 var windowSeconds = map[contract.TelemetryWindow]int{"5m": 300, "1h": 3600, "24h": 86400, "7d": 7 * 86400}
 
 func readPayloadStorageDiagnostics(writer *obs.Writer) *contract.PayloadStorageDiagnostics {
@@ -641,7 +652,7 @@ func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string,
 		return "", fail(503, "Span store unavailable")
 	}
 	params := map[string]string{"name": pass.Name, "from": from.UTC().Format(obs.TimeFormat), "until": until.UTC().Format(obs.TimeFormat)}
-	where := spanScope(q.person, params)
+	where := q.spanFilter(params)
 	var rows []struct{ TraceID string }
 	if err := spanStore.Query(q.ctx(), `SELECT trace_id AS TraceID FROM span
 	WHERE service = 'coordinator' AND kind = 'pass' AND name = {name:String}
@@ -760,22 +771,47 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 	return out, nil
 }
 
+// spanColumns is one span as telemetry_trace and telemetry_query read it; %s is the attribute map they return.
+const spanColumns = `trace_id AS TraceID, span_id AS SpanID, parent_span_id AS Parent, service AS Service, host_id AS HostID, version AS Version,
+	name AS Name, toString(kind) AS Kind, toString(start) AS Start, toString(outcome) AS Outcome, error_class AS ErrorClass,
+	ifNull(project_id, '') AS ProjectID, ifNull(task_id, '') AS TaskID, ifNull(execution_id, '') AS ExecutionID, duration_ns AS DurationNs,
+	items AS Items, load1 AS Load1, mem_free AS MemFree, disk_free AS DiskFree, store_free AS StoreFree,
+	cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak, open_files AS Files, %s AS Attrs`
+
+type spanRow struct {
+	TraceID, SpanID, Parent, Service, HostID, Version, Name, Kind, Start, Outcome, ErrorClass string
+	ProjectID, TaskID, ExecutionID                                                            string
+	DurationNs                                                                                uint64
+	Items, RSS, Peak, Files                                                                   *int64
+	Load1, MemFree, DiskFree, StoreFree, CPU                                                  *float64
+	Attrs                                                                                     map[string]string
+	Visible                                                                                   uint8
+}
+
+func (x *spanRow) span() contract.Span {
+	opt := func(s string) *string {
+		if s == "" {
+			return nil
+		}
+		return &s
+	}
+	s := contract.Span{TraceId: x.TraceID, SpanId: x.SpanID, ParentSpanId: opt(x.Parent), Service: x.Service, HostId: ptr(x.HostID), Version: opt(x.Version),
+		Name: x.Name, Kind: contract.SpanKind(x.Kind), Start: chTime(x.Start), DurationMs: float64(x.DurationNs) / 1e6, Outcome: contract.SpanOutcome(x.Outcome),
+		ErrorClass: opt(x.ErrorClass), ProjectId: opt(x.ProjectID), TaskId: opt(x.TaskID), ExecutionId: opt(x.ExecutionID), Items: x.Items,
+		Load1: x.Load1, MemFree: x.MemFree, DiskFree: x.DiskFree, StoreFree: x.StoreFree, CpuSeconds: x.CPU, RssBytes: x.RSS, PeakRssBytes: x.Peak,
+		OpenFiles: x.Files, Attrs: x.Attrs}
+	if t, err := time.Parse(obs.TimeFormat, x.Start); err == nil {
+		s.End = ptr(t.Add(time.Duration(x.DurationNs)).Format(time.RFC3339Nano))
+	}
+	return s
+}
+
 // readTraceSpans accepts only fixed predicates and binds caller inputs separately.
 func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int) error {
-	where := spanScope(q.person, params)
+	where := q.spanFilter(params)
 	params["limit"] = strconv.Itoa(limit)
-	var rows []struct {
-		TraceID, SpanID, Parent, Service, HostID, Name, Kind, Start, Outcome, ErrorClass, ExecutionID string
-		DurationMs                                                                                    float64
-		CPU                                                                                           *float64
-		RSS, Peak                                                                                     *int64
-		Attrs                                                                                         map[string]string
-		Visible                                                                                       uint8
-	}
-	if err := spanStore.Query(q.ctx(), `SELECT trace_id AS TraceID, span_id AS SpanID, parent_span_id AS Parent, service AS Service, host_id AS HostID,
-	name AS Name, toString(kind) AS Kind, toString(start) AS Start, toString(outcome) AS Outcome, error_class AS ErrorClass,
-	ifNull(execution_id, '') AS ExecutionID, duration_ns / 1e6 AS DurationMs, cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak,
-	attrs AS Attrs, (`+where+`) AS Visible
+	var rows []spanRow
+	if err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
 	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
 		return err
 	}
@@ -784,18 +820,278 @@ func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string
 			out.Hidden++
 			continue
 		}
-		s := contract.Span{TraceId: x.TraceID, SpanId: x.SpanID, Service: x.Service, HostId: ptr(x.HostID), Name: x.Name, Kind: contract.SpanKind(x.Kind),
-			Start: chTime(x.Start), DurationMs: x.DurationMs, Outcome: contract.SpanOutcome(x.Outcome), CpuSeconds: x.CPU, RssBytes: x.RSS, PeakRssBytes: x.Peak, Attrs: x.Attrs}
-		if x.Parent != "" {
-			s.ParentSpanId = ptr(x.Parent)
+		out.Spans = append(out.Spans, x.span())
+	}
+	return nil
+}
+
+// telemetryQueryLimits are set on every statement of a question, so that none can hurt the server.
+var telemetryQueryLimits = map[string]string{
+	"readonly":         "2", // reads only; the other settings of this request still apply
+	"max_memory_usage": "1000000000", "max_threads": "2", "max_execution_time": "20", "timeout_overflow_mode": "throw",
+	"max_rows_to_read": "400000000", "read_overflow_mode": "throw",
+	"wait_end_of_query":                            "1", // a limit reached late is an error, never half a reply
+	"cancel_http_readonly_queries_on_client_close": "1",
+}
+
+// telemetryQuerySlots bounds the questions that run at once: each may take 1 GB of the span store's memory.
+var telemetryQuerySlots = make(chan struct{}, 2)
+
+const (
+	telemetryQueryRows  = 500
+	telemetryQueryBytes = 60 << 10 // under the hub's reply cap (agentHubMaxReplyBytes), so rows are left out whole
+	// readingAge is how long a reading (kind check) stands for after its start: hosts and the statement meter write one a minute.
+	readingAge = time.Minute
+
+	narrowQuestion = "Narrow the question: a shorter time range, or a name, namePrefix, service, host or minDurationMs filter."
+)
+
+// telemetryMoment: the predicate of at, or of [from, to). Every branch bounds the end of a span by the expression of
+// end_idx (schema.sql), which finds a long span that began before the range without reading the whole retention.
+func telemetryMoment(r *contract.TelemetryQueryRequest, out *contract.TelemetryQueryReply, params map[string]string) ([]string, error) {
+	const end = "addMicroseconds(start, intDiv(duration_ns, 1000))"
+	parse := func(name string, s *string) (time.Time, error) {
+		t, err := time.Parse(time.RFC3339, deref(s))
+		if err != nil {
+			return t, fail(400, name+" must be an RFC 3339 time")
 		}
-		if x.ErrorClass != "" {
-			s.ErrorClass = ptr(x.ErrorClass)
+		return t.UTC().Truncate(time.Microsecond), nil
+	}
+	param := func(key string, t time.Time) string {
+		params[key] = t.Format(obs.TimeFormat)
+		return "{" + key + ":DateTime64(6, 'UTC')}"
+	}
+	if r.At != nil {
+		if r.From != nil || r.To != nil {
+			return nil, fail(400, "Give either at, or from and to")
 		}
-		if x.ExecutionID != "" {
-			s.ExecutionId = ptr(x.ExecutionID)
+		at, err := parse("at", r.At)
+		if err != nil {
+			return nil, err
 		}
-		out.Spans = append(out.Spans, s)
+		out.At = ptr(at.Format(time.RFC3339Nano))
+		a, since := param("at", at), param("since", at.Add(-readingAge))
+		return []string{"start <= " + a, end + " >= " + since,
+			"if(kind = 'check', start > " + since + ", " + end + " >= " + a + ")"}, nil
+	}
+	if r.From == nil || r.To == nil {
+		return nil, fail(400, "Give either at, or from and to")
+	}
+	from, err := parse("from", r.From)
+	if err != nil {
+		return nil, err
+	}
+	to, err := parse("to", r.To)
+	if err != nil {
+		return nil, err
+	}
+	if !from.Before(to) {
+		return nil, fail(400, "from must be before to")
+	}
+	out.From, out.To = ptr(from.Format(time.RFC3339Nano)), ptr(to.Format(time.RFC3339Nano))
+	f := param("from", from)
+	return []string{"start < " + param("to", to), end + " >= " + f, "(kind != 'check' OR start >= " + f + ")"}, nil
+}
+
+// telemetryWhere is the whole predicate of a question: the caller's projects, the time and the filters.
+func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract.TelemetryQueryReply, params map[string]string) (string, error) {
+	where, err := telemetryMoment(r, out, params)
+	if err != nil {
+		return "", err
+	}
+	where = append(where, "("+q.spanFilter(params)+")")
+	equal := func(column, key string, value *string) {
+		if value != nil {
+			params[key] = *value
+			where = append(where, column+" = {"+key+":String}")
+		}
+	}
+	equal("service", "service", r.Service)
+	equal("host_id", "host", r.Host)
+	equal("name", "name", r.Name)
+	equal("error_class", "errorClass", r.ErrorClass)
+	equal("project_id", "project", r.ProjectId)
+	equal("execution_id", "execution", r.ExecutionId)
+	if r.Kind != nil {
+		equal("kind", "kind", ptr(string(*r.Kind)))
+	}
+	if r.Outcome != nil {
+		equal("outcome", "outcome", ptr(string(*r.Outcome)))
+	}
+	if r.NamePrefix != nil {
+		params["prefix"] = *r.NamePrefix
+		where = append(where, "startsWith(name, {prefix:String})")
+	}
+	if r.Kind == nil && r.Name == nil && r.NamePrefix == nil {
+		where = append(where, "kind != 'check'") // readings are not work
+	}
+	if r.MinDurationMs != nil {
+		params["minNs"] = strconv.FormatUint(uint64(max(*r.MinDurationMs, 0)*1e6), 10)
+		where = append(where, "duration_ns >= {minNs:UInt64}")
+	}
+	for i, a := range r.Where {
+		if a.Key == "" {
+			return "", fail(400, "where needs a key")
+		}
+		k := "w" + strconv.Itoa(i)
+		params[k] = a.Key
+		where = append(where, "mapContains(attrs, {"+k+":String})")
+		if a.Value != nil {
+			params[k+"v"] = *a.Value
+			where = append(where, "attrs[{"+k+":String}] = {"+k+"v:String}")
+		}
+	}
+	return strings.Join(where, " AND "), nil
+}
+
+func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.TelemetryQueryReply, error) {
+	out := contract.TelemetryQueryReply{Spans: []contract.Span{}, Groups: []contract.TelemetryGroup{}}
+	view := deref(r.View)
+	if view == "" {
+		view = "spans"
+	}
+	orders := map[string]string{"longest": "duration_ns DESC, start, span_id", "start": "start, span_id"}
+	order := "longest"
+	if view == "groups" {
+		orders = map[string]string{"total": "sum(duration_ns) DESC", "p95": "quantileTDigest(0.95)(duration_ns) DESC", "max": "max(duration_ns) DESC", "count": "count() DESC"}
+		order = "total"
+	} else if view != "spans" {
+		return out, fail(400, "view must be spans or groups")
+	}
+	if r.Order != nil {
+		order = *r.Order
+	}
+	if orders[order] == "" {
+		return out, fail(400, "order of view=spans is longest or start; of view=groups total, p95, max or count")
+	}
+	limit := int64(50)
+	if r.Limit != nil {
+		limit = *r.Limit
+	}
+	if limit < 1 || limit > telemetryQueryRows {
+		return out, fail(400, "limit must be 1 to "+strconv.Itoa(telemetryQueryRows))
+	}
+	params := map[string]string{}
+	where, err := telemetryWhere(q, r, &out, params)
+	if err != nil {
+		return out, err
+	}
+	if spanStore == nil {
+		return out, fail(503, "Span store unavailable")
+	}
+	select {
+	case telemetryQuerySlots <- struct{}{}:
+		defer func() { <-telemetryQuerySlots }()
+	default:
+		out.Refused, out.Narrow = ptr("Other questions are running"), ptr("Ask again in a few seconds.")
+		return out, nil
+	}
+	params["limit"] = strconv.FormatInt(limit+1, 10)
+	if view == "groups" {
+		err = telemetryGroups(q, &out, r.Attributes, where, orders[order], params)
+	} else {
+		attrs := "attrs"
+		if r.Attributes != nil {
+			params["keys"] = clickhouseStrings(r.Attributes)
+			attrs = "mapFilter((k, v) -> has({keys:Array(String)}, k), attrs)"
+		}
+		var rows []spanRow
+		err = spanStore.QueryWith(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, attrs)+` FROM span WHERE `+where+
+			` ORDER BY `+orders[order]+` LIMIT {limit:UInt32}`, params, telemetryQueryLimits, &rows)
+		for _, x := range rows {
+			out.Spans = append(out.Spans, x.span())
+		}
+	}
+	if hit := obs.LimitHit(err); hit != "" {
+		out.Spans, out.Groups = []contract.Span{}, []contract.TelemetryGroup{}
+		out.Refused, out.Narrow = ptr("The question reached its "+hit+" limit; nothing is returned"), ptr(narrowQuestion)
+		return out, nil
+	} else if err != nil {
+		return out, fail(503, "Span store: "+err.Error())
+	}
+	cutTelemetryReply(&out, int(limit))
+	return out, nil
+}
+
+// cutTelemetryReply keeps whole rows within the row and byte limits and says what was left out.
+func cutTelemetryReply(out *contract.TelemetryQueryReply, limit int) {
+	var cut []string
+	if len(out.Spans) > limit || len(out.Groups) > limit {
+		out.Spans, out.Groups = out.Spans[:min(limit, len(out.Spans))], out.Groups[:min(limit, len(out.Groups))]
+		cut = append(cut, fmt.Sprintf("More than %d rows match; these are the first in the asked order. Raise limit (at most %d) or filter. ", limit, telemetryQueryRows)+narrowQuestion)
+	}
+	size := 0
+	fits := func(row any) bool {
+		b, _ := json.Marshal(row)
+		size += len(b) + 1
+		return size <= telemetryQueryBytes
+	}
+	stripped := false
+	for i := range out.Spans {
+		if i == 0 {
+			if b, _ := json.Marshal(out.Spans[0]); len(b) >= telemetryQueryBytes {
+				out.Spans[0].Attrs, stripped = nil, true
+			}
+		}
+		if !fits(out.Spans[i]) {
+			cut = append(cut, fmt.Sprintf("The reply holds %d rows at its size limit. Name fewer attributes to fit more.", i))
+			out.Spans = out.Spans[:i]
+			break
+		}
+	}
+	for i := range out.Groups {
+		if !fits(out.Groups[i]) {
+			cut = append(cut, fmt.Sprintf("The reply holds %d groups at its size limit. Name fewer attributes to fit more.", i))
+			out.Groups = out.Groups[:i]
+			break
+		}
+	}
+	if stripped {
+		cut = append(cut, "The attributes of the first span do not fit a reply and are left out; name the ones you need.")
+	}
+	if len(cut) > 0 {
+		out.Truncated, out.Narrow = true, ptr(strings.Join(cut, " "))
+	}
+}
+
+// telemetryGroups reads one row per service and name; each asked attribute adds its count and, where numeric, its sum,
+// median, p95 and maximum.
+func telemetryGroups(q *Request, out *contract.TelemetryQueryReply, keys []string, where, order string, params map[string]string) error {
+	columns := ""
+	for i, key := range keys {
+		n := strconv.Itoa(i)
+		params["a"+n] = key
+		v := "toFloat64OrNull(attrs[{a" + n + ":String}])"
+		columns += ", [toFloat64(countIf(mapContains(attrs, {a" + n + ":String}))), toFloat64(count(" + v + ")), ifNull(sum(" + v + "), 0), " +
+			"ifNull(toFloat64(quantileTDigest(0.5)(" + v + ")), 0), ifNull(toFloat64(quantileTDigest(0.95)(" + v + ")), 0), ifNull(max(" + v + "), 0)] AS A" + n
+	}
+	var rows []map[string]json.RawMessage
+	if err := spanStore.QueryWith(q.ctx(), `SELECT service AS service, name AS name, count() AS count, countIf(outcome = 'error') AS errors,
+	countIf(outcome = 'refused') AS refused, sum(ifNull(items, 0)) AS items, sum(duration_ns) / 1e6 AS sumMs,
+	quantileTDigest(0.5)(duration_ns / 1e6) AS p50Ms, quantileTDigest(0.95)(duration_ns / 1e6) AS p95Ms, max(duration_ns) / 1e6 AS maxMs,
+	argMax(trace_id, duration_ns) AS maxTraceId,
+	arrayDistinct(arrayMap(x -> x.2, groupArraySorted(5)((-toInt64(duration_ns), toString(trace_id))))) AS traceIds`+columns+`
+	FROM span WHERE `+where+` GROUP BY service, name ORDER BY `+order+`, service, name LIMIT {limit:UInt32}`, params, telemetryQueryLimits, &rows); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var g contract.TelemetryGroup
+		b, _ := json.Marshal(row) // the attribute columns are not fields of the group and are ignored
+		if err := json.Unmarshal(b, &g); err != nil {
+			return err
+		}
+		for i, key := range keys {
+			var v []float64
+			if err := json.Unmarshal(row["A"+strconv.Itoa(i)], &v); err != nil || len(v) != 6 {
+				return fmt.Errorf("attribute %s: unreadable aggregate: %v", key, err)
+			}
+			a := contract.TelemetryAttributeStats{Key: key, Count: int64(v[0])}
+			if v[1] > 0 {
+				a.Sum, a.P50, a.P95, a.Max = &v[2], &v[3], &v[4], &v[5]
+			}
+			g.Attributes = append(g.Attributes, a)
+		}
+		out.Groups = append(out.Groups, g)
 	}
 	return nil
 }

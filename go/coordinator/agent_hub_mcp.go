@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -393,6 +394,9 @@ var hubSummaryReads = []struct{ name, focus string }{
 	{"daily_summary_view", ""},
 }
 
+// Span reads of the hub: projectId is optional, as system spans (full access) have none.
+var hubSpanReads = []string{"telemetry_query", "telemetry_trace"}
+
 func hubSummaryReadAllowed(op contract.Operation, p *Person) bool {
 	return op.Read && !op.Long && op.Agent != "no" && (op.Auth == "person" || op.Auth == "owner" && p.Owner)
 }
@@ -466,6 +470,10 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			if op := contract.Operations[read.name]; hubSummaryReadAllowed(op, p) {
 				tools = append(tools, hubSummaryTool(read.name, op, allIDs))
 			}
+		}
+		for _, name := range hubSpanReads {
+			op := contract.Operations[name]
+			tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
 		}
 		tools = append(tools,
 			mcpserve.Tool{
@@ -857,6 +865,9 @@ func hubToolClass(tool string, fleet bool) string {
 	if fleet {
 		return "fleet-op"
 	}
+	if slices.Contains(hubSpanReads, tool) {
+		return "read"
+	}
 	for _, read := range hubSummaryReads {
 		if read.name == tool {
 			return "read"
@@ -1071,6 +1082,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case hubConnectionTools, hubConnectionCall:
 		return a.dispatchHubConnection(ctx, auth, tool, rawArgs)
 
+	case "telemetry_query", "telemetry_trace":
+		return a.dispatchHubSpanRead(ctx, r, auth, tool, rawArgs)
+
 	default:
 		if hubServerTool(tool) {
 			return a.dispatchHubServerTool(ctx, auth, tool, rawArgs)
@@ -1130,6 +1144,63 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 	}
 	res, err := a.runOp(q, name, jsonBytes(args), nil)
 	return hubToolOutcome{projectID: &pid, result: res}, err
+}
+
+// dispatchHubSpanRead runs a span read as the agent's person. The coordinator filters every span query to that
+// person's projects, and here also to the projects the hub allows.
+func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hubAuthContext, name string, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	var args rawObject
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	var projects []agentHubProject
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		projects, err = agentHubAllowedProjects(q, auth.person)
+		return err
+	}); err != nil {
+		return hubToolOutcome{}, err
+	}
+	allowed := []string{}
+	for _, p := range projects {
+		allowed = append(allowed, p.ID)
+	}
+	pid := strings.TrimSpace(args.text("projectId"))
+	if pid != "" && !slices.Contains(allowed, pid) {
+		return hubToolOutcome{}, fail(403, "Project "+pid+" is not accessible to your outside agent")
+	}
+	q := &Request{app: a, r: r.WithContext(ctx), person: auth.person, hubSpanProjects: allowed}
+	res, err := a.runOp(q, name, rawArgs, nil)
+	if trace, ok := res.(contract.TelemetryTraceReply); ok {
+		res = boundedHubTrace(trace)
+	}
+	return hubToolOutcome{projectID: optStr(pid), result: res}, err
+}
+
+// boundedHubTrace keeps a trace within the hub's reply cap: the longest spans that fit, still in start order.
+func boundedHubTrace(trace contract.TelemetryTraceReply) contract.TelemetryTraceReply {
+	if len(jsonBytes(trace)) <= agentHubMaxReplyBytes {
+		return trace
+	}
+	longest := make([]int, len(trace.Spans))
+	for i := range longest {
+		longest[i] = i
+	}
+	slices.SortStableFunc(longest, func(a, b int) int { return cmp.Compare(trace.Spans[b].DurationMs, trace.Spans[a].DurationMs) })
+	keep, size := map[int]bool{}, 1024 // the rest of the reply
+	for _, i := range longest {
+		if n := len(jsonBytes(trace.Spans[i])) + 1; size+n <= agentHubMaxReplyBytes {
+			keep[i], size = true, size+n
+		}
+	}
+	spans := []contract.Span{}
+	for i, s := range trace.Spans {
+		if keep[i] {
+			spans = append(spans, s)
+		}
+	}
+	trace.Spans, trace.Truncated = spans, ptr(true)
+	return trace
 }
 
 func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {

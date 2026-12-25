@@ -139,6 +139,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "telegram_people",
   "telegram_rooms",
   "telegram_status",
+  "telemetry_query",
   "telemetry_summary",
   "thread_blocks",
   "thread_composer",
