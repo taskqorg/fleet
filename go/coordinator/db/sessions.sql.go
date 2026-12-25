@@ -776,12 +776,15 @@ func (q *Queries) SessionsByStartRequest(ctx context.Context, startRequest strin
 const taskSessionIDs = `-- name: TaskSessionIDs :many
 SELECT e.session_id::text FROM execution e WHERE e.task_id = $1 AND e.session_id IS NOT NULL
 UNION SELECT s.id::text FROM session s WHERE s.task_id = $1 OR s.subject = 'task:' || $1::text
-UNION SELECT s.id::text FROM execution parent JOIN session s
-  ON coalesce(s.created_by_execution_id, s.parent_execution_id) = parent.id
+UNION SELECT s.id::text FROM execution parent JOIN session s ON s.created_by_execution_id = parent.id
   WHERE parent.task_id = $1 AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
+UNION SELECT s.id::text FROM execution parent JOIN session s ON s.parent_execution_id = parent.id
+  WHERE parent.task_id = $1 AND s.created_by_execution_id IS NULL
+    AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
 `
 
 // The sessions a task's executions ran in (deliveredTeardown).
+// One branch per parent column, so that each uses its index: joined on coalesce(), every session's payload was read.
 func (q *Queries) TaskSessionIDs(ctx context.Context, taskID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskSessionIDs, taskID)
 	if err != nil {

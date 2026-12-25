@@ -9,11 +9,12 @@ WITH rows AS (
   (NOT s.has_conn_cost AND s.tokens_input IS NULL AND s.tokens_output IS NULL) AS unreported,
   CASE WHEN CASE WHEN s.kind = 'tool_run' THEN coalesce(s.model, '') <> '' ELSE NOT s.has_conn_cost END
    THEN (SELECT string_agg(u.unit, ', ') FROM (VALUES ('input_tokens', s.tokens_input), ('output_tokens', s.tokens_output),
-     ('cache_read_tokens', t.tokens_cache_read), ('cache_write_tokens', t.tokens_cache_write)) u(unit, amount)
+     ('cache_read_tokens', (SELECT t.tokens_cache_read FROM execution_totals t WHERE t.execution_id = s.execution_id)),
+     ('cache_write_tokens', (SELECT t.tokens_cache_write FROM execution_totals t WHERE t.execution_id = s.execution_id))) u(unit, amount)
     WHERE u.amount > 0 AND NOT EXISTS (SELECT 1 FROM fleet_price(s.model, u.unit, s.started_at)))
    WHEN s.has_conn_cost AND (s.conn_amount IS NULL OR NOT EXISTS (SELECT 1 FROM fleet_price(s.conn_subject, s.conn_unit, s.started_at)))
    THEN coalesce(s.conn_unit, 'an unknown unit') END AS missing
- FROM execution_spend s JOIN execution e ON e.id = s.execution_id LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
+ FROM execution_spend s JOIN execution e ON e.id = s.execution_id
  WHERE s.started_at >= @since::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
   -- A started job has a day to report its charge.
   AND NOT (e.data ? 'usageKey' AND NOT s.has_conn_cost AND s.started_at > now() - interval '1 day')
