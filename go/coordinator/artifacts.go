@@ -983,6 +983,12 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	}
 	insert := func(tx pgx.Tx, state string) error {
 		d := db.New(tx)
+		// Task before execution, as a declaration and acceptance lock them: without GLOBAL the two would deadlock.
+		if e.TaskID != nil {
+			if err := d.ArtTaskKeyLock(ctx, *e.TaskID); err != nil {
+				return err
+			}
+		}
 		// Serialize declaration with the final row insertion, after storage I/O.
 		// A declaration can arrive while the upload reservation is in flight.
 		raw, err := d.ArtExecutionRequiredLock(ctx, e.ID)
@@ -1029,16 +1035,18 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	} else if preflightErr != nil {
 		return nil, preflightErr
 	}
+	// Both inserts run without the GLOBAL lock when this is the request's own transaction: the object lock (writeObject,
+	// objectLock; a first upload also purgeLock) serializes the rows with a purge of the content and the execution row
+	// lock (insert) with a declaration.
+	// What they wait for, or an empty file's store write, then holds up no other write.
+	tx := func(fn func(pgx.Tx) error) error {
+		if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+			return fn(tx)
+		}
+		return a.store.Write(ctx, nil, nil, func(q *Request) error { return fn(q.tx) })
+	}
 	gone := false
 	if same || size == 0 {
-		// Without the GLOBAL lock when this is the request's own transaction: an empty file's store write happens in it,
-		// and the object lock (writeObject, objectLock) is what serializes these rows with a purge of the content.
-		tx := func(fn func(pgx.Tx) error) error {
-			if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
-				return fn(tx)
-			}
-			return a.store.Write(ctx, nil, nil, func(q *Request) error { return fn(q.tx) })
-		}
 		err := tx(func(tx pgx.Tx) error {
 			// An empty file has nothing to upload (stores refuse an empty multipart part): the coordinator writes it
 			// itself, under the object lock (writeObject: a Head, and a Put only when the object is missing).
@@ -1120,7 +1128,16 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if err != nil {
 		return nil, err
 	}
-	err = txCtx(ctx, a, func(tx pgx.Tx) error {
+	write := tx
+	if diagnostic {
+		// Its execution lock follows the execution row lock; forced purge and run settlement take them the other way
+		// round, so it keeps to GLOBAL as they do.
+		write = func(fn func(pgx.Tx) error) error { return txCtx(ctx, a, fn) }
+	}
+	err = write(func(tx pgx.Tx) error {
+		if err := purgeLock(ctx, tx, hash); err != nil {
+			return err
+		}
 		// A new copy of this content: a purge of the same object waits for it, or finished before it (cleanup.go).
 		if err := objectLock(ctx, tx, target.ID, keyOf(&Artifact{ProjectID: e.ProjectID, Scope: scope, ContentHash: hash})); err != nil {
 			return err
@@ -2279,6 +2296,12 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 		return none, fail(400, "Expected reason")
 	}
 	reason = truncate(reason, 500)
+	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+		// Before the rows are listed: a first reservation that is being committed is listed too.
+		if err := purgeLock(ctx, tx, hash); err != nil {
+			return none, err
+		}
+	}
 	d := connDB(ctx, a)
 	// projectId "-" is no project (as in the list ops): only the project-less copies of the content. Omitted, the purge
 	// takes the content in every project, so a null must never stand for "no project" (2026-11-26: a purge of
@@ -2382,6 +2405,11 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 		}
 	}
 	return contract.ArtifactPurgeReply{Artifacts: int64(len(rows)), Deleted: int64(deleted), Pending: int64(pending)}, nil
+}
+
+// purgeLock: a forced purge of a content and the commit of its first reservation without GLOBAL, one at a time.
+func purgeLock(ctx context.Context, tx pgx.Tx, hash string) error {
+	return db.New(tx).AdvisoryXactLock(ctx, "purge:"+hash)
 }
 
 // expireLeases: reservations whose lease ran out are aborted and fail.
