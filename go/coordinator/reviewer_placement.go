@@ -305,7 +305,7 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		if e.Dispatch.Reviewer == reviewClaude {
 			message += " Try codex-reviewer (reviewer: codex with the reviewer role)."
 		}
-		return message, nil
+		return message + pathRefusalReasons(cs), nil
 	}
 	if callerID == "" {
 		return "", nil
@@ -325,6 +325,27 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		message += " Omit hostId to let Fleet consider other hosts."
 	}
 	return message + " Retry once a calling turn releases a slot.", nil
+}
+
+// pathRefusalReasons: when a path the task names ruled a host out, the refusal carries every candidate's reason, so the
+// caller sees the path and can change the brief; "" otherwise.
+func pathRefusalReasons(cs []*candidate) string {
+	var reasons []string
+	named := false
+	for _, c := range cs {
+		named = named || strings.HasSuffix(c.Cause, ":path-missing")
+		reason := c.Skipped
+		if rest, ok := strings.CutPrefix(reason, "Waiting for "); ok { // the label reviewerCandidates adds
+			_, reason, _ = strings.Cut(rest, ". ")
+		}
+		if reason = strings.TrimSuffix(reason, "."); !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
+	if !named {
+		return ""
+	}
+	return " " + strings.Join(reasons, ". ") + "."
 }
 
 // reviewWaitsOnShares: a zero-share route on an online host can start once its share returns. An offline host is
