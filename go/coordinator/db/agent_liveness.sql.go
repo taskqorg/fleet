@@ -36,6 +36,7 @@ WITH closed AS (
     AND e.ended_at > (SELECT at FROM closed)
     AND NOT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND fleet_native_launch_work(ev.type, ev.payload))
     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'start' AND c.status = 'completed')
+    AND run_had_operations(e.id) IS NOT FALSE -- it launched without its Fleet operations: the failed wakes count it
   ORDER BY e.ended_at DESC, e.seq DESC LIMIT 2
 ), prior AS (
   SELECT min(f.ended_at) AS at FROM failures f HAVING count(*) = 2

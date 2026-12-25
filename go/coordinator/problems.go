@@ -2659,8 +2659,7 @@ func botFailures(q *Request) error {
 	n := map[key]int{}
 	order := []key{}
 	for _, r := range rows {
-		// A run without Fleet operations is no Problem of the bot itself: three in a row go to the coordinator (problemsWatch).
-		if r.LaunchProblem != "" && workProblem(r.Cause) == r.LaunchProblem || strings.HasPrefix(r.Cause, botNoOperations) {
+		if r.LaunchProblem != "" && workProblem(r.Cause) == r.LaunchProblem {
 			continue
 		}
 		c := contract.PlainCause(r.Cause, "")

@@ -164,9 +164,9 @@ func TestSQLRules(t *testing.T) {
 			return run(problem, "connected", status, failure, "mcp__code__code", "mcp__fleet__problem_get")
 		}
 		for i, want := range []string{"interrupted", "interrupted-wait", "interrupted-wait"} {
-			// Whatever the harness reports, the registered cause stands: the second run also reports an error of its own.
+			// Whatever the harness reports, the registered cause stands: the later runs also report an error of their own.
 			status, failure := done, ""
-			if i == 1 {
+			if i > 0 {
 				status, failure = failed, "harness result error: invented"
 			}
 			read(deaf(item, status, failure), item)
@@ -194,6 +194,12 @@ func TestSQLRules(t *testing.T) {
 			_, err := executionAbandon(q, lost, "invented")
 			return err
 		})
+		// The alarm is all that is said about such runs: the watchdog between the loss and the receipt raises nothing else.
+		write(botFailures)
+		var said string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(string_agg(cause,' '),'') FROM problem WHERE cause LIKE 'run-failed:deaf-bot:%' OR cause='problem:bot-launch:deaf-bot'").Scan(&said); err != nil || said != "" {
+			t.Errorf("Problems about the bot's deaf runs: %q, %v", said, err)
+		}
 		post(contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: lost, CommandId: command, Status: done})
 		read(lost, item)
 		if state != "failed" || !strings.HasPrefix(cause, botNoOperations) {

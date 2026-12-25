@@ -47,6 +47,8 @@ JOIN LATERAL (
 ) e ON true
 WHERE s.bot_id IS NOT NULL AND s.archived_at IS NULL AND s.tombstoned_at IS NULL AND e.state = 'failed' AND e.ended_at > now() - interval '1 day'
   AND e.automatic_stop IS DISTINCT FROM 'native_inactivity'
+  -- A run without its Fleet operations is no Problem of the bot: three in a row go to the coordinator (problemsWatch).
+  AND run_had_operations(e.id) IS NOT FALSE
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 3, 4
 `
 
