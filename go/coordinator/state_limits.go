@@ -18,7 +18,7 @@ const (
 	taskIdleLimit = 2 * time.Hour
 	// workStallPassWindow: each stall stage (manager, system, diagnosis, stuck).
 	workStallPassWindow = 25 * time.Minute
-	// recoveryWindow: a recovery lease, a review replan and the delivery live-check budget.
+	// recoveryWindow: a recovery lease and the delivery live-check budget.
 	recoveryWindow = 90 * time.Minute
 	// questionStallLimit: an open owner question on an open task becomes a stall.
 	questionStallLimit = 30 * time.Minute
@@ -31,8 +31,6 @@ const (
 	// problemWatchTTL: the watch term. A watching Problem with no event in it closes as quiet-watch; one with
 	// events returns to working (FLEET_PROBLEMS_WATCH_TTL_MS overrides it).
 	problemWatchTTL = 7 * 24 * time.Hour
-	// reviewReplanStopGrace: a started replan gets this long past its deadline to finish before reporting it.
-	reviewReplanStopGrace = 15 * time.Minute
 	// lostRunLimit: an unconfirmed run or an unanswered stop (FLEET_LOST_AFTER_MS overrides it).
 	lostRunLimit = time.Hour
 )

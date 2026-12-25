@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"fleet/contract"
 	"github.com/jackc/pgx/v5"
 
 	"fleet/coordinator/db"
@@ -191,7 +190,7 @@ func (s taskRunSignal) text() string {
 		if len(notFixed) > 0 {
 			text += " A fix did not work: " + strings.Join(notFixed, ", ") + "."
 		}
-		text += " The author was asked whether the findings are places of one mistake. If the task text is the cause, ask for a replan (problem_recover, action replan)."
+		text += " The author was asked whether the findings are places of one mistake. If the task text is the cause, the coordinator or HAL0 can amend it with task_update."
 	}
 	if s.RepeatedError != "" {
 		text += " Runs ended with the same error more than once: " + cutRunes(s.RepeatedError, 200) + "."
@@ -280,12 +279,13 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 	if err != nil || !open && !fresh {
 		return false, err // somebody looked and closed it
 	}
+	text := s.text()
 	if !fresh {
 		var old taskRunSignal
 		if err := json.Unmarshal(p.Data, &old); err != nil {
 			return false, err
 		}
-		if string(jsonBytes(old)) == string(jsonBytes(s)) {
+		if p.Text == text && string(jsonBytes(old)) == string(jsonBytes(s)) {
 			return false, nil
 		}
 	}
@@ -302,7 +302,7 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 		}
 	}
 	// Unowned: it waits on the coordinator's list at once.
-	return true, problemRaise(q, taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(id), ProjectID: deref(t.ProjectID), Text: s.text(), RefreshText: true, Unowned: true, Data: s})
+	return true, problemRaise(q, taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(id), ProjectID: deref(t.ProjectID), Text: text, RefreshText: true, Unowned: true, Data: s})
 }
 
 // auditTaskRunBudgets is the reconciler pass. Only a task with something to write takes the write lock.
@@ -333,120 +333,6 @@ func auditTaskRunBudgets(ctx context.Context, a *App) error {
 		failed = errors.Join(failed, err)
 	}
 	return failed
-}
-
-const replanTask = "replan"
-
-// taskReplannable: the caller may ask for a replan of this Problem's task.
-func taskReplannable(q *Request, p db.Problem) (taskRunSignal, db.Task, error) {
-	s, t, err := taskLookable(q, p)
-	if err != nil {
-		return s, t, err
-	}
-	// The stored list is as old as the last audit pass: a Pass since then ended the series.
-	fails, err := q.db().TaskReviewFails(q.ctx(), t.ID)
-	if err != nil {
-		return s, t, err
-	}
-	if len(fails) < reviewSeriesLook {
-		return s, t, fail(409, "A replan needs failed reviews in a row")
-	}
-	if pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID)); err != nil || pr.Number > 0 && !open {
-		if err == nil {
-			err = fail(409, "The task's change is not open any more")
-		}
-		return s, t, err
-	}
-	blocked, err := waitReason(q, t.ID)
-	if err == nil && deref(t.WaitReason) == awaitingReviewReplan {
-		blocked = "replan"
-	}
-	if err == nil && blocked != "" {
-		err = fail(409, "The task has an unresolved "+blocked)
-	}
-	return s, t, err
-}
-
-// taskLookable: the caller may decide on the open task of this open Problem.
-func taskLookable(q *Request, p db.Problem) (s taskRunSignal, t db.Task, err error) {
-	if err := json.Unmarshal(p.Data, &s); err != nil {
-		return s, t, err
-	}
-	bot, _ := problemCaller(q)
-	if q.agent != "" && bot == "" {
-		return s, t, fail(403, "A run cannot have a task replanned: that is for a person, the coordinator or a bot on duty")
-	}
-	project := deref(p.ProjectID)
-	if duty, err := recoveryDutyCaller(q, p, bot); err != nil {
-		return s, t, err
-	} else if !duty && (bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, project)) {
-		return s, t, fail(403, "Only a bot with the system Problems duty or a project operator can decide on this task")
-	}
-	if p.State != "open" {
-		return s, t, fail(409, "The Problem is closed")
-	}
-	t, err = taskLoad(q, s.TaskID)
-	if err != nil {
-		return s, t, err
-	}
-	if !openTask[string(t.State)] || taskStopped(t) {
-		return s, t, fail(409, "The task is held, paused, finished or finishing outside Fleet")
-	}
-	return s, t, nil
-}
-
-// taskReplanEligibility offers the replan on a signal that lists failed reviews.
-func taskReplanEligibility(q *Request, p db.Problem) (*contract.ProblemRecoveryEligibility, error) {
-	var s taskRunSignal
-	if err := json.Unmarshal(p.Data, &s); err != nil || len(s.FailedReviews) == 0 {
-		return nil, err
-	}
-	action := contract.ProblemRecoveryAction{Action: replanTask, Status: "eligible"}
-	var refusal *HTTPError
-	if _, _, err := taskReplannable(q, p); errors.As(err, &refusal) && refusal.Code < 500 {
-		action.Status, action.Reason = "blocked", &refusal.Msg
-	} else if err != nil {
-		return nil, err
-	}
-	return &contract.ProblemRecoveryEligibility{State: "current", Actions: []contract.ProblemRecoveryAction{action}}, nil
-}
-
-// replanTaskOp stops the writer and starts a replan of the task (review_replan.go). The replan's own Problem takes over.
-func replanTaskOp(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
-	var out contract.ProblemRecoverReply
-	s, _, err := taskReplannable(q, p)
-	if err != nil {
-		return out, err
-	}
-	if err := q.db().TaskLifecycleLock(q.ctx(), s.TaskID); err != nil {
-		return out, err
-	}
-	if p, err = problemFindLocked(q, p.ID); err != nil {
-		return out, err
-	}
-	_, t, err := taskReplannable(q, p)
-	if err != nil {
-		return out, err
-	}
-	if err := requestReviewReplan(q, t, reason); err != nil {
-		return out, err
-	}
-	return closeRecovered(q, p, replanTask, reason, out)
-}
-
-// closeRecovered records the action somebody chose on the signal and closes it.
-func closeRecovered(q *Request, p db.Problem, action, reason string, out contract.ProblemRecoverReply) (contract.ProblemRecoverReply, error) {
-	if err := audit(q, "problem:"+p.ID, "recovery", nil, action, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
-		return out, err
-	}
-	if err := problemClose(q, p.Cause); err != nil {
-		return out, err
-	}
-	p, err := q.db().ProblemGet(q.ctx(), p.ID)
-	if err == nil {
-		out.Problem = problemOut(q, p)
-	}
-	return out, err
 }
 
 // automaticTurn: the turn is generated by Fleet (a wake, recovery, delivery verification or other automation), not an

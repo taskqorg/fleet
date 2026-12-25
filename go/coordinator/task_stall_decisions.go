@@ -310,18 +310,8 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 	if err != nil {
 		return nil, err
 	}
-	if cc := d.ClosedChange; cc != nil {
-		reason, err := deliveryPremiseOf(d, p).recordedInvalidation(q, row, true)
-		if err != nil || reason != "" {
-			return nil, err
-		}
-		if linked, err := closedChangeDecisionLinkedReplacement(q, deref(row.TaskID), deref(row.ProjectID), cc, row.AskedAt); err != nil || linked {
-			return nil, err
-		}
-		return checkedRecoveryControls(cc.Actions, func(action string) error {
-			_, err := checkClosedChangeAction(q, p, deref(row.TaskID), cc, action, row.AskedAt)
-			return err
-		})
+	if d.ClosedChange != nil {
+		return nil, nil // Historical card
 	}
 	if d.StallEscalation && d.Escalation == "work-stall" && d.DeliveryPremise == nil {
 		preview := *q
@@ -528,15 +518,7 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		if err := checkDeliveryRetry(q, t, latest.ID, false); err != nil {
 			return nil, err
 		}
-		pr, err := scopedRetainedDelivery(q, proof)
-		if err != nil {
-			return nil, err
-		}
-		if retired, err := replanRetiredDelivery(q, t, proof, pr); err != nil {
-			return nil, err
-		} else if !retired {
-			return nil, fail(409, "The task already has delivery evidence to reconcile")
-		}
+		return nil, fail(409, "The task already has delivery evidence to reconcile")
 	}
 	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, false, false)
 	if err != nil {

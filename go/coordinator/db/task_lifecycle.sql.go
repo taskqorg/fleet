@@ -3030,38 +3030,6 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IN ('queued','in_progress','waiting','paused')
   ))
   OR EXISTS (
-   -- The previous replan timeout settled its wake while waiting for a stop.
-   SELECT 1 FROM task_wake w JOIN problem p ON p.cause='review-nonconvergent:'||t.id
-   WHERE w.id='task:'||t.id AND w.disposition='review replan timed out, awaiting stop'
-     AND p.state='open' AND p.tombstoned_at IS NULL AND p.data->>'timedOut'='true'
-     AND p.data->>'escalated' IS DISTINCT FROM 'true' AND p.data->>'finished' IS DISTINCT FROM 'true'
-     AND t.held_by IS NULL
-  )
-  OR EXISTS (
-   -- An earlier release settled the wake on a failed retirement admission it stored as terminal.
-   SELECT 1 FROM problem p
-   WHERE p.cause='review-nonconvergent:'||t.id AND p.state='open' AND p.tombstoned_at IS NULL
-    AND p.data ? 'appliedAt' AND t.held_by IS NULL
-    AND (p.data->'change'->>'closeError' LIKE 'The exact PR retirement could not be admitted%'
-     -- or the coordinator's own pre-forge publisher refusal, stored as terminal before the retry.
-     OR ((p.data->'change'->>'closeError' LIKE '409 {%"message":"Publisher command is inactive"}%'
-       OR p.data->'change'->>'closeError' LIKE '409 {%"message":"Publishing retirement command is inactive"}%'
-       -- or the host's call to the coordinator's publishing route that got no HTTP response.
-       OR p.data->'change'->>'closeError' ~ '^\s*Post "https?://[^"\s?#]+/api/hosts/publishing/(app|retirement)": \S[^\r\n]*\s*$')
-      AND p.data->'change'->>'appliedAction' IS DISTINCT FROM 'Cancel'))
-  )
-  OR EXISTS (
-   -- Repair a missed terminal wake for a replan without a proposal.
-   SELECT 1 FROM problem p JOIN execution e ON e.id=p.data->>'executionId'
-   WHERE p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'
-    AND t.wait_reason='review replan' AND t.held_by IS NULL
-    AND p.state='open' AND p.tombstoned_at IS NULL AND p.question_id IS NULL
-    AND NOT (p.data ?| ARRAY['proposal','finished','escalated','escalationReason','appliedAt','restartState'])
-    AND e.state IN ('succeeded','failed','cancelled') AND e.observation='confirmed' AND e.tombstoned_at IS NULL
-    AND e.task_id=t.id AND e.project_id=t.project_id
-    AND e.session_id=p.data->>'sessionId' AND e.data->>'reviewReplan'='true'
-  )
-  OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
     AND (task_recovery_offer_retired(q.id) OR NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
@@ -3097,19 +3065,6 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
     -- A task its owner finishes outside Fleet has nothing to reconcile (T-FLT-1141).
     AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
-    -- The exact withdrawn replan decision already settled this wake. A different
-    -- decision or a new event can still wake the task through its normal path.
-    AND NOT EXISTS (
-     SELECT 1 FROM problem p JOIN question q ON q.id=p.question_id
-     WHERE wake.disposition='review replan decision withdrawn: '||q.id AND t.wait_reason='review replan'
-       AND p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'
-       AND p.state='open' AND p.tombstoned_at IS NULL AND p.project_id IS NOT DISTINCT FROM t.project_id
-       AND p.data->>'taskId'=t.id AND p.data->>'escalated'='true'
-       AND p.data->>'finished' IS DISTINCT FROM 'true' AND p.data->>'restartState' IS DISTINCT FROM 'pending'
-       AND q.state='withdrawn' AND q.kind='operator_decision' AND q.tombstoned_at IS NULL
-       AND q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
-       AND q.data->'reviewConvergence'->>'replanProblemId'=p.id
-    )
     AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
      ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
      WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)

@@ -102,14 +102,14 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 		return none, nil
 	}
 	switch deref(t.WaitReason) {
-	case awaitingResult, awaitingRecovery, awaitingDeliveryProof, awaitingLiveCheckProof, awaitingReviewReplan:
+	case awaitingResult, awaitingRecovery, awaitingDeliveryProof, awaitingLiveCheckProof:
 	default:
 		return none, nil
 	}
 	if wait, err := scheduledStallObservation(q, t, now); err != nil || wait != none {
 		return wait, err
 	}
-	if deref(t.WaitReason) != awaitingReviewReplan && noStallPublicationPrerequisite(q, t.ID, *t.ProjectID) {
+	if noStallPublicationPrerequisite(q, t.ID, *t.ProjectID) {
 		return none, nil
 	}
 	change, open, err := liveReviewConvergencePR(q, t.ID, *t.ProjectID)
@@ -118,19 +118,16 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	}
 	if open {
 		// The merge of a change that a person finished outside Fleet reaches the retained delivery only: the publishing
-		// receipts still show the refused head as open, and a merged change waits for no review replan.
+		// receipts can still show the head as open.
 		merged, err := retainedChangeMerged(q, t, change)
 		if err != nil {
 			return none, err
 		}
-		open = !merged
-	}
-	if open && deref(t.WaitReason) != awaitingReviewReplan {
-		if wait, err := externalDeliveryStallWait(q, t, change); err != nil || wait != none {
-			return wait, err
+		if !merged {
+			return externalDeliveryStallWait(q, t, change)
 		}
 	}
-	return reviewReplanStallWait(q, t, change, open)
+	return none, nil
 }
 
 func retainedChangeMerged(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (bool, error) {
@@ -313,70 +310,6 @@ func heldReviewGrant(q *Request, project string, d deliveryAuthorityQuestion, ro
 	return err == nil && !reviewed, err
 }
 
-func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {
-	var none taskStallWait
-	reducerReady := false
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		wait, ready, err := exactReviewReplanWait(q, t, change)
-		if err != nil || wait != none {
-			return wait, err
-		}
-		reducerReady = ready
-	}
-	if !open {
-		return none, nil
-	}
-	raw, err := q.db().TaskStallLatestReviewRefusal(q.ctx(), db.TaskStallLatestReviewRefusalParams{TaskID: t.ID, ProjectID: *t.ProjectID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, nil
-	}
-	if err != nil {
-		return none, err
-	}
-	var refusal reviewConvergenceAudit
-	if err := lenientDecode(raw, &refusal); err != nil {
-		return none, err
-	}
-	switch refusal.Action {
-	case "refused_after_escalation", "replan_pending":
-	default:
-		return none, nil
-	}
-	if refusal.RequestedHead != change.HeadSha || refusal.WriterExecutionID == "" || refusal.WriterExecutionID != change.SourceExecutionID ||
-		refusal.WriterSessionID == "" || change.Branch == "" {
-		return none, nil
-	}
-	ref := contract.RepoRef{Provider: change.Provider, Host: change.Host, Slug: change.Repo}
-	if reviewed, err := deliveryRecoveryReviewed(q, *t.ProjectID, ref, change.Branch, change.HeadSha); err != nil || reviewed {
-		return none, err
-	}
-	if reducerReady && refusal.Action == "replan_pending" && refusal.Replan != nil {
-		return taskStallWait{Ref: change.Url, Head: change.HeadSha, Reason: fmt.Sprintf("Await the review replan reducer for %s, branch %s.", change.Url, change.Branch)}, nil
-	}
-	if deref(t.WaitReason) != awaitingReviewReplan {
-		if wait, _, err := exactReviewReplanWait(q, t, change); err != nil || wait != none {
-			return wait, err
-		}
-	}
-	return taskStallWait{Ref: change.Url, Head: change.HeadSha, Duty: true,
-		Reason: fmt.Sprintf("Problems duty must reconcile the missing typed review replan for %s at its refused head on branch %s. Carry forward the recorded scope and use the exact-head review replan controls. Preserve the draft and branch pending that binding.",
-			change.Url, change.Branch)}, nil
-}
-
-// The reducer can begin a replan only when there is no earlier replan or that
-// replan finished. An unfinished mismatch belongs to technical recovery.
-func exactReviewReplanWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (taskStallWait, bool, error) {
-	p, replan, err := reviewReplanLoad(q, t.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return taskStallWait{}, true, nil
-	}
-	if err != nil || p.State != "open" || deref(p.ProjectID) != deref(t.ProjectID) ||
-		replan.Finished || !reviewReplanSamePR(change, replan.Change) {
-		return taskStallWait{}, replan.Finished, err
-	}
-	return taskStallWait{Ref: p.ID, Head: change.HeadSha, Reason: fmt.Sprintf("Await the existing typed review replan for %s, branch %s.", change.Url, change.Branch)}, false, nil
-}
-
 // Record the prerequisite on the current Problem and retire only its generated
 // generic decision. This path never submits task work or provider actions.
 func retainTaskStallWait(q *Request, p db.Problem, evidence workStallEvidence, t db.Task, now time.Time) (bool, error) {
@@ -492,7 +425,7 @@ func stallQuestionPrerequisite(q *Request, row db.Question, problemID string) (t
 func genericStallQuestion(row db.Question, problemID string) bool {
 	var d questionData
 	if row.Kind != db.QuestionKindOperatorDecision || deref(row.AskedBy) != "fleet" ||
-		lenientDecode(row.Data, &d) != nil || d.ReviewConvergence != nil {
+		lenientDecode(row.Data, &d) != nil || jsonGiven(recOf(row.Data)["reviewConvergence"]) {
 		return false
 	}
 	var stall workStallDecision

@@ -53,11 +53,6 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 	if err != nil {
 		return nil, err
 	}
-	if restart, err := reopenedReplanEligibility(q, p, t); err != nil {
-		return nil, err
-	} else if restart != nil {
-		evaluated = append(evaluated, *restart)
-	}
 	if (r.Id != nil || r.Cause != nil) && recoveryActionsDeadEnd(evaluated) { // the waiting list reads many Problems and records none
 		recordRecoveryDeadEnd(q, "eligibility_read", deref(t.ProjectID), t.ID, latest.ID, p.ID, p.Cause, "", evaluated)
 	}
@@ -108,13 +103,7 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 		err = check(action)
 	}
 	if err == nil {
-		ignoreQuestionID := ""
-		if (action == "retry" || action == "complete_with_gap") && closedProblem {
-			ignoreQuestionID, err = closedChangeProblemQuestionID(q, p)
-		}
-		if err == nil {
-			err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache, false)
-		}
+		err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, "", cache, false)
 	}
 	if err == nil {
 		switch action {

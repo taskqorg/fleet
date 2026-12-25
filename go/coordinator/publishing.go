@@ -1337,7 +1337,6 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}
 		sourceID := execID
 		commandResult := false
-		verifiedConvergenceClose := false
 		var command agentCommand
 		if cmdID != "" {
 			cmd, err := commandOf(wq, b.HostId, execID, cmdID, "Publishing record rejected")
@@ -1358,21 +1357,11 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 						(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha))) {
 						return fail(403, "Publishing close receipt does not match its command")
 					}
-					if strings.HasPrefix(payload.RequestId, reviewReplanClosePrefix) {
-						verifiedConvergenceClose = true
-					}
 				}
 				sourceID = deref(payload.SourceExecutionId)
 			}
 		} else if execID != "" {
 			if err := ownedBody(wq, b.HostId, execID); err != nil {
-				return err
-			}
-		}
-		if verifiedConvergenceClose {
-			// Acquire DISPATCH before observePublishingBlockers (which may lock bot:*)
-			// so settling convergence preserves GLOBAL < DISPATCH < bot:* < task:*.
-			if err := kitLock(wq, DISPATCH); err != nil {
 				return err
 			}
 		}
@@ -1538,24 +1527,6 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		if action == "request_merge" && outcome == "completed" {
 			if err := wakeStoppedTaskMerge(wq, rec.ProjectId, b.Repo, b.Number); err != nil {
 				return err
-			}
-		}
-		if verifiedConvergenceClose {
-			if outcome == "completed" {
-				if err := reviewReplanRetirementResult(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339), ""); err != nil {
-					return err
-				}
-			} else {
-				retRow, rerr := wq.db().ForgeRetirementGet(wq.ctx(), retirementID(rec.ProjectId, deref(b.RequestId)))
-				if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
-					return rerr
-				}
-				// Preserve ClosePending while forge_retirement can still retry ('closing' or 'closed').
-				if errors.Is(rerr, pgx.ErrNoRows) || (retRow.State != "closing" && retRow.State != "closed") {
-					if err := reviewReplanRetirementResult(wq, deref(b.RequestId), "", firstString(deref(b.Error), "close_pr failed")); err != nil {
-						return err
-					}
-				}
 			}
 		}
 		if rec.ProjectId != "" {
@@ -1844,13 +1815,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		}
 	}
 
-	var online []publishingHostView
-	if p.action == projectpublisher.ClosePR && strings.HasPrefix(p.requestID, reviewConvergenceClosePrefix) {
-		// Placement uses coordinator host observations and checks the holder's project grant below.
-		online, err = unscoped(q, func() ([]publishingHostView, error) { return publishingOnlineHosts(q) })
-	} else {
-		online, err = publishingOnlineHosts(q)
-	}
+	online, err := publishingOnlineHosts(q)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -2339,8 +2304,8 @@ func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contra
 	if strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingGCRequestPrefix) {
 		return contract.PublishingClosePrReply{}, fail(400, "Publishing GC request IDs are reserved for the coordinator")
 	}
-	if strings.HasPrefix(strings.TrimSpace(r.RequestId), reviewConvergenceClosePrefix) {
-		return contract.PublishingClosePrReply{}, fail(400, "Review convergence request IDs are reserved for the coordinator")
+	if strings.HasPrefix(strings.TrimSpace(r.RequestId), retiredReviewClosePrefix) {
+		return contract.PublishingClosePrReply{}, fail(400, "Review convergence close requests are retired")
 	}
 	return runPublishingClosePR(q, r)
 }
@@ -2372,3 +2337,16 @@ func runPublishingClosePRKeep(q *Request, r *contract.PublishingClosePrRequest, 
 
 // Keep unused pgx reference satisfied cleanly across build tags if needed.
 var _ = pgx.ErrNoRows
+
+func reviewReplanHostOnline(q *Request, hostID string) (bool, error) {
+	online, err := unscoped(q, func() ([]publishingHostView, error) { return publishingOnlineHosts(q) })
+	return slices.ContainsFunc(online, func(h publishingHostView) bool { return h.id == hostID }), err
+}
+
+func branchPrefix(branch string) string {
+	at := strings.LastIndexByte(branch, '/')
+	if at < 0 {
+		return ""
+	}
+	return branch[:at]
+}

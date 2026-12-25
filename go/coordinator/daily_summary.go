@@ -286,15 +286,8 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 			}
 			continue
 		}
-		var replan reviewReplanAudit
-		if row.PendingTask != "" {
-			var pending reviewReplan
-			if json.Unmarshal(row.Value, &pending) != nil {
-				continue
-			}
-			replan.Task, replan.Change = row.PendingTask, "awaiting owner decision"
-			replan.Theme, replan.Level = reviewReplanDiagnosis(pending)
-		} else if json.Unmarshal(row.Value, &replan) != nil {
+		var replan struct{ Task, Theme, Level, Change string }
+		if json.Unmarshal(row.Value, &replan) != nil {
 			continue
 		}
 		if replan.Task == "" || replanTasks[replan.Task] {

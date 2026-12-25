@@ -1036,12 +1036,8 @@ func problemRecovery(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*
 	switch {
 	case p.Source == "task-recovery":
 		return problemRecoveryEligibility(q, p, r)
-	case isReviewReplanProblem(p):
-		return reviewReplanRestartEligibility(q, p)
 	case missingReviewReportProblem(p):
 		return reviewRetryEligibility(q, p)
-	case p.Source == taskRunBudgetSource:
-		return taskReplanEligibility(q, p)
 	}
 	return nil, nil
 }
@@ -1115,15 +1111,6 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	if r.Close != nil && p.StallStage != nil {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
-	}
-	if r.Close != nil && isReviewReplanProblem(p) {
-		t, err := taskLoad(q, jsonPathString(p.Data, "taskId"))
-		if err != nil && !errors.Is(err, errNotFound) {
-			return contract.ProblemUpdateReply{}, err
-		}
-		if err == nil && openTask[string(t.State)] {
-			return contract.ProblemUpdateReply{}, fail(409, "This task still depends on the review replan. Use Restart replan when it is eligible.")
-		}
 	}
 	if r.Close != nil && p.QuestionID != nil {
 		row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)

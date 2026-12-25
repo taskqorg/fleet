@@ -1103,7 +1103,6 @@ type dispatchExecution struct {
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
-	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
 	FreshContext          bool                 `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
 	AutomaticStart        bool                 `json:"automaticStart,omitempty"`
@@ -2467,19 +2466,11 @@ func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, r
 		return err
 	}
 	if !recorded {
-		// A replan's writer turn spent its decision at admission: its context and host go with the message.
-		var back *takenBackTurn
-		if strings.HasPrefix(m.RequestID, "review-replan:continue") {
-			back = &takenBackTurn{FreshContext: e.FreshContext, Reply: true}
-			if e.Dispatch != nil {
-				back.Host = deref(e.Dispatch.Host)
-			}
-		}
 		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
 			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
 			StartedBy: goesOnWith(e.ID, fleetWake),
 			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
-			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, TakenBack: back, Error: reason}); err != nil {
+			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, Error: reason}); err != nil {
 			return err
 		}
 	}
@@ -3704,7 +3695,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if err := restrictFleetDesignStart(p, cfg, host); err != nil {
 				return none, err
 			}
-		} else if e.ReviewReplan || !publishes(e) {
+		} else if !publishes(e) {
 			withoutForge(p.Project)
 		}
 	}
@@ -3775,7 +3766,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if snapshot != nil {
 		snapSettings = snapshot.Settings
 	}
-	if !design && !e.ReviewReplan && gitNetworkOf(q, struct {
+	if !design && gitNetworkOf(q, struct {
 		AgentConfig     json.RawMessage `json:"agentConfig"`
 		ProjectID       *string         `json:"projectId"`
 		Role            *string         `json:"role"`
@@ -3797,14 +3788,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if toolPerson != nil {
 				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
-		} else if e.ReviewReplan && toolPerson != nil {
-			opsDirector = toolPerson
-			for _, operation := range fleetOperationsFor(toolPerson, false) {
-				if reviewReplanOperation(operation.Name) {
-					opsList = append(opsList, operation)
-				}
-			}
-			p.FleetOperations = rawList(opsList)
 		} else if prof.FleetOperations && toolPerson != nil {
 			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false)
 			p.FleetOperations = rawList(opsList)
@@ -3825,7 +3808,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			p.FleetOperations = rawList(ops)
 		}
-		if toolPerson != nil && !design && !e.ReviewReplan && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
+		if toolPerson != nil && !design && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
 			readOnly := deref(liveSession.Access) == "read" || deref(d.Access) == "read"
 			var site []agentOperation
 			if err := withSavepoint(q, func(sub *Request) (err error) {
@@ -4116,7 +4099,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, errTaskMessagePermission
 		}
 	}
-	if !design && !e.ReviewReplan && e.PipelineRunID == nil {
+	if !design && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
 			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID,
@@ -4138,11 +4121,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	if opsDirector != nil {
 		var gitConns map[string][]string
-		if !e.ReviewReplan {
-			gitConns, err = hostGitConnections(q)
-			if err != nil {
-				return none, err
-			}
+		gitConns, err = hostGitConnections(q)
+		if err != nil {
+			return none, err
 		}
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + capabilityInstruction(opsDirector, opsList, runConns, gitConns)))
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions

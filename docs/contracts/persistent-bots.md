@@ -136,7 +136,6 @@ Every start names its starter (`starter` in `go/coordinator/bot_limits.go`): a r
 - the rule for a takeover outside Fleet asks another question and still counts only a person who is signed in himself;
 - the end of a child names two runs: the one that ended, which wrote the report, and the one that opened its conversation;
 - an answer names whoever answered and the run that asked. So a person's answer to a question that a bot's run asked gives a limited run: it goes on with the bot's work;
-- a task text that a review replan proposed is the replan run's, also when a person accepts it;
 - one run of a bot among the starters limits the turn. Fleet joins only its own notices about ended conversations into one turn, never a person's message. The person's next turn is free;
 - a start by Fleet alone follows the run that opened the conversation;
 - a message that an older release queued without a starter still starts. Fleet derives the starter from its sender, for a trigger also from who saved it, for the end of a child from the run that its request id names, else from the conversation's last run, and marks it `fleet:derived`.

@@ -366,7 +366,6 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL
      -- A person-only stage: the owner bot is kept but nobody acts until the person answers.
      OR p.stall_stage = 'owner'
-     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
      OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
    OR (
      (p.source <> 'reader-watch' OR p.severity = 'critical')
@@ -564,7 +563,6 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
    -- A Problem waiting on a person's answer is not waiting on the bot.
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  b.wakes_failing,
@@ -573,7 +571,6 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND (s.duty ? 'problems' OR b.wakes_failing
@@ -685,7 +682,6 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
  -- Three failed wakes in a row: the coordinator has the bot's items until the Problem about the bot closes.
  AND NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = @bot::text AND b.wakes_failing)
  -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
@@ -705,7 +701,6 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
  -- Three failed wakes in a row: the coordinator has the bot's items until the Problem about the bot closes.
  AND NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = @bot::text AND b.wakes_failing)
  -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
@@ -881,12 +876,6 @@ UPDATE problem SET owner_bot_id = sqlc.narg(bot), woken_at = NULL,
 WHERE id = @id AND state = 'open' AND source = 'connection-health'
  AND (owner_bot_id IS DISTINCT FROM sqlc.narg(bot)::text OR data->>'reader' IS DISTINCT FROM @reader::text);
 
--- name: ReviewReplanRecoveryCard :exec
-UPDATE problem SET owner_bot_id = coalesce(sqlc.narg(owner_bot_id)::text, owner_bot_id), phase = @phase::text,
- phase_at = now(), text = @text::text, note = @note::text, woken_at = NULL, quiet_wakes = 0,
- wake_reason = CASE WHEN @wake::bool THEN 'changed' ELSE NULL END
-WHERE id = @id AND state = 'open' AND source = 'review-convergence';
-
 -- name: ProblemsOwnerDue :one
 -- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot (or, for a critical one, a
 -- paused or deleted owner bot, or the coordinator as its holder), no open owner card, no stall ladder of their own and no live run named in their evidence.
@@ -900,7 +889,6 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
-  AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
   AND GREATEST(p.phase_at, ended.updated_at, @started::timestamptz) <= @before::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.

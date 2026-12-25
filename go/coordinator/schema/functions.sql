@@ -2345,17 +2345,13 @@ AS $function$
 -- owner decision 2026-12-23): it is open, no bot can act on it (no owner bot, a paused or deleted one, one whose wakes
 -- keep failing, that no trigger wakes for Problems or that the Problem is about, a paused task at which it rests, a run in its
 -- work that is lost or does not start (problem_lost_run), or held_at: the coordinator holds it), no live run (run_alive) has it, no question about it is open and no live run is its subject. The answer is the time from which it waits, NULL when it does not.
--- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
--- offers a restart or a branch, or whose question ended). Watching Problems and snoozed ones wait for their time.
 -- A held one that is snoozed without an end is on the list.
 -- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
  IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL OR p.phase = 'watching'
   OR p.phase = 'snoozed' AND (p.held_at IS NULL OR p.snoozed_until IS NOT NULL)
-  OR p.held_at IS NULL AND (p.source IN ('reader-watch', 'stuck-cluster')
-   OR p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', ''))
-    AND p.data->>'escalated' IS DISTINCT FROM 'true') THEN RETURN NULL; END IF;
+  OR p.held_at IS NULL AND p.source IN ('reader-watch', 'stuck-cluster') THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL OR problem_lost_run(p) IS NOT NULL
    OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL

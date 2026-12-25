@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	supersededClosedQuestion   = "A newer published change has superseded this closed change"
 	supersededDeliveryQuestion = "A newer published change has superseded this delivery decision"
 	mergedDeliveryQuestion     = "The published change has merged"
 	changedDeliveryHead        = "The published head has changed since this delivery decision"
@@ -168,9 +167,9 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 		return "", nil
 	}
 	closed := decision.ClosedChange != nil
-	notCurrent, superseded := "The delivery recovery decision is no longer current", supersededDeliveryQuestion
+	const notCurrent = "The delivery recovery decision is no longer current"
 	if closed {
-		notCurrent, superseded = "The closed-change decision is no longer current", supersededClosedQuestion
+		return "This closed-change decision is retired. Use task recovery.", nil
 	}
 	p, err := q.db().ProblemGet(q.ctx(), decision.ProblemID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -183,35 +182,66 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 	if reason := premise.displacedBy(p); reason != "" {
 		return reason, nil
 	}
-	if cc := decision.ClosedChange; cc != nil {
-		linked, err := closedChangeDecisionLinkedReplacement(q, deref(row.TaskID), deref(row.ProjectID), cc, row.AskedAt)
-		if err != nil {
-			return "", err
-		}
-		if linked {
-			return supersededClosedQuestion, nil
-		}
-	}
 	if premise.hasChange() {
 		newer, err := premise.superseded(q, row)
 		if err != nil {
 			return "", err
 		}
 		if newer {
-			return superseded, nil
+			return supersededDeliveryQuestion, nil
 		}
 		if reason, err := premise.recordedInvalidation(q, row, closed); err != nil || reason != "" {
 			return reason, err
 		}
 	}
-	if closed && premise.Change != "" {
-		owned, err := reviewConvergenceOwnsClosedChange(q, deref(row.TaskID), premise.Change)
-		if err != nil {
-			return "", err
-		}
-		if owned {
-			return "The review-convergence decision already owns recovery for this closed change", nil
-		}
-	}
 	return "", nil
+}
+
+// questionPublicationRead holds only the stored publication. Provider observations
+// and every eligibility check run again at their original call sites.
+type questionPublicationRead struct {
+	tx         pgx.Tx
+	person     *Person
+	agent      string
+	caller     *appCaller
+	hubFleet   *hubFleetCall
+	taskID     string
+	visibility db.TxVisibilityRow
+	row        db.TaskLatestPublishedPRRow
+	err        error
+	loaded     bool
+	stallProbe *stallPublicationProbe
+}
+
+func withQuestionPublicationRead(q *Request) *Request {
+	if _, ok := txLockStates.Load(q.tx); !ok || txWrites(q.tx) {
+		return q
+	}
+	sub := *q
+	sub.questionPublication = &questionPublicationRead{tx: q.tx, person: q.person, agent: q.agent, caller: q.caller, hubFleet: q.hubFleet}
+	return &sub
+}
+
+func (read *questionPublicationRead) matches(q *Request) bool {
+	return read != nil && read.tx == q.tx && !txWrites(q.tx) &&
+		read.person == q.person && read.agent == q.agent && read.caller == q.caller && read.hubFleet == q.hubFleet
+}
+
+func taskLatestPublishedPRForEligibility(q *Request, taskID string) (db.TaskLatestPublishedPRRow, error) {
+	defer q.questionListTiming.start(questionListPublicationObservation)()
+	queries, ctx := q.db(), q.ctx()
+	read := q.questionPublication
+	if !read.matches(q) {
+		return queries.TaskLatestPublishedPR(ctx, taskID)
+	}
+	// An eligibility check can temporarily change the transaction's view.
+	visibility, scopeErr := queries.TxVisibility(ctx)
+	if scopeErr == nil && read.loaded && read.taskID == taskID && read.visibility == visibility {
+		return read.row, read.err
+	}
+	row, err := queries.TaskLatestPublishedPR(ctx, taskID)
+	if scopeErr == nil && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
+		read.taskID, read.visibility, read.row, read.err, read.loaded = taskID, visibility, row, err, true
+	}
+	return row, err
 }

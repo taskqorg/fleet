@@ -18,7 +18,6 @@ import (
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const deliveryRecoveryCause = "delivery-nonconvergence"
@@ -334,8 +333,15 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		case worker.State == "merged":
 			reconcileMergedWorkerObservationCard(ctx, a, target)
 		case worker.State == "closed" && !latestChange:
-			closeSupersededClosedChangeProblem(ctx, a, target)
-			err = recordDeliveryRecoverySkip(ctx, a, target, "", "change-superseded")
+			err = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := q.db().TaskLifecycleLock(q.ctx(), tid); err != nil {
+					return err
+				}
+				if err := closeSupersededClosedChangeProblem(q, tid, target.key()); err != nil {
+					return err
+				}
+				return auditDeliveryRecoverySkip(q, target, "", "change-superseded")
+			})
 		default:
 			err = deliveryCIWorkerPoll(ctx, a, target, queue, read)
 		}
@@ -395,27 +401,12 @@ type ciRecoveryPullGetKey struct{}
 
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
 	id := deref(target.worker.TaskID)
-	var scopeRestart, pending bool
+	var pending bool
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		scopeRestart, err = reviewConvergenceOwnsClosedChange(q, id, target.key())
-		if err != nil || scopeRestart {
-			return err
-		}
 		pending, err = q.db().TaskHasPendingWork(q.ctx(), &id)
 		return err
 	}); err != nil {
 		return err
-	}
-	// Reconcile a stale card even when the admitted writer makes the ordinary poll skip.
-	if scopeRestart {
-		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
-				return err
-			}
-			// A failed close can clear the intent since the read. The next poll can then recover it normally.
-			_, err := reconcileReviewConvergenceClosedChange(q, target, "")
-			return err
-		})
 	}
 	if pending && !projectpublisher.Required(target.ref) {
 		return recordDeliveryRecoverySkip(ctx, a, target, "", "pending-work-at-poll")
@@ -494,9 +485,6 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if deref(t.ProjectID) != deref(w.ProjectID) {
 		return skip("project-binding-changed")
 	}
-	if owned, err := reconcileReviewConvergenceClosedChange(q, target, o.head); err != nil || owned {
-		return err
-	}
 	// The retained row is per task and holds the change observed last. It silences recovery only as this change
 	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
 	var retained deliveryMergedPR
@@ -544,18 +532,13 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if readErr == nil && o.head != "" && publishedHeadSupersedes(target, o.head, o.formedAt()) {
 		return skip("head-superseded") // the next poll reads the newer head
 	}
+	// Recheck under the task lock in case the poll began before the historical decision was recorded.
 	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
 		TaskTarget: "task:" + id, Change: target.key(),
 	}); err != nil {
 		return err
-	} else if decision == closedActionStartFresh {
+	} else if decision == "start_fresh" {
 		return skip("change-abandoned")
-	} else if !target.latestChange && decision != "" {
-		// A superseded change that already went through closed-change handling never re-enters recovery.
-		if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
-			return err
-		}
-		return skip("change-superseded")
 	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) && len(o.cancelledChecks) == 0 {
@@ -599,50 +582,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}
 	if o.closed && readErr == nil && !target.latestChange {
-		if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+		if err := closeSupersededClosedChangeProblem(q, id, target.key()); err != nil {
 			return err
 		}
 		return skip("change-superseded")
 	}
-	if o.closed && readErr == nil {
-		// A closure Fleet recorded, whose slice moved to a linked live task with an open request,
-		// needs no restart-or-cancel card. Other slices, live work and gates stay unchanged.
-		linked, err := linkedReplacementOfClosed(q, id, deref(t.ProjectID), target.ref, workerNumber(w.Number), w.Branch, o.head, o.closedAt, time.Time{})
-		if err != nil {
-			return err
-		}
-		if linked {
-			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
-				return err
-			}
-			return skip("change-superseded-by-linked-task")
-		}
-	}
-	if o.closed && readErr == nil && deref(t.WaitReason) == awaitingReviewReplan {
-		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head)
-		if _, _, err := closedChangeReplan(q, t, decision.ClosedChange); errors.Is(err, errTaskWaitingReviewReplan) {
-			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
-				return err
-			}
-			return skip("waiting-for-review-replan")
-		} else if err != nil {
-			var refusal *HTTPError
-			if !errors.As(err, &refusal) || refusal.Code != 409 {
-				return err
-			}
-		}
-	}
-	var ignoreLegacyClosedQID string
 	confirmedClosed := o.closed && readErr == nil
-	if confirmedClosed {
-		if qid, err := replaceableClosedQuestionID(q, id, target.key()); err != nil {
-			return err
-		} else {
-			ignoreLegacyClosedQID = qid
-		}
-	}
 	readinessSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.readiness")
-	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed)
+	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, "", nil, confirmedClosed)
 	readinessSpan.End(nil) // timing only: no error data in the span
 	if err := readinessErr; err != nil {
 		var refusal *HTTPError
@@ -674,17 +621,6 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return skip("observation-predates-worker-completion")
 	}
 	if o.closed {
-		withdrawn, err := q.db().DeliveryClosedWithdrawn(q.ctx(), db.DeliveryClosedWithdrawnParams{
-			Cause: taskRecoveryCause(id, deliveryRecoveryCause), TaskID: id, ProjectID: deref(t.ProjectID),
-			Change: target.key(), Branch: w.Branch, BaseBranch: firstString(w.BaseBranch, "main"),
-			Head: o.head, ClosedAt: pgtype.Timestamptz{Time: o.closedAt, Valid: !o.closedAt.IsZero()},
-		})
-		if err != nil {
-			return err
-		}
-		if withdrawn {
-			return skip("closed-change-card-withdrawn")
-		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
 	if o.head == "" {
@@ -1059,7 +995,7 @@ var deliveryProblemRoutes = map[deliveryRecoveryCode]deliveryProblemRoute{
 	deliveryVeto:         {"The orchestrator can resume delivery", false},
 	deliveryDecision:     {"An authorized task operator can resolve the existing decision or dependency", false},
 	deliveryReplyPending: {"Project duty can reconcile the existing reply", false},
-	deliveryClosed:       {"A project operator can inspect the closure and decide how to continue the task", true},
+	deliveryClosed:       {"Inspect the closure and use task recovery to retry", false},
 	deliveryUnread:       {"Problems duty can restore the forge observation and retry recovery", true},
 	deliveryAuthority:    {"A project operator can restore publishing authority for this branch", true},
 	deliveryCustody:      {"Problems duty can investigate worker custody of the branch", true},
@@ -1213,7 +1149,7 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		return err
 	}
 	text := baseText + summary
-	if code != deliveryClosed && jsonPathString(open.Data, "cardFault") == "no_eligible_controls" {
+	if jsonPathString(open.Data, "cardFault") == "no_eligible_controls" {
 		data["cardFault"] = "no_eligible_controls"
 	}
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
@@ -1228,149 +1164,25 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	if err != nil {
 		return err
 	}
-	if code != deliveryClosed {
-		row, err := linkedRecoveryQuestion(q, open)
-		if err != nil {
-			return err
-		}
-		var old workStallDecision
-		legacy := row.ID != "" && lenientDecode(row.Data, &old) == nil &&
-			old.ProblemID == open.ID && (isDeliveryCancelDecision(row, old) ||
-			isClosedChangeProblem(open, deliveryRecoveryCause) && isLegacyClosedChangeQuestion(row))
-		if legacy || (open.QuestionID == nil && route.person) {
-			return recoveryCardFault(q, open, row.ID)
-		}
-		if len(deadEndActions) > 0 {
-			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
-		}
-		return nil
-	}
-	if open.QuestionID != nil {
-		existing, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
-		if errors.Is(qerr, pgx.ErrNoRows) {
-			open.QuestionID = nil
-		} else if qerr != nil {
-			return qerr
-		} else if existing.State != db.QuestionStateOpen {
-			// A closed/reopened Problem can still point at an already answered or withdrawn card from a prior PR or retry.
-			// Refresh the Problem's persisted data before attaching a replacement card so stale codes (e.g. delivery-held) are cleared.
-			open.QuestionID = nil
-			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
-				return err
-			}
-		} else if code == deliveryClosed && replaceableClosedQuestion(open, existing, target.key()) {
-			// Replace the former recovery decision with the typed closed-change choices.
-			if err := questionsWithdraw(q, []string{existing.ID}); err != nil {
-				return err
-			}
-			open.QuestionID = nil
-			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
-				return err
-			}
-		}
-	}
-	if row, err := linkedRecoveryQuestion(q, open); err != nil {
-		return err
-	} else if row.ID != "" {
-		var decision workStallDecision
-		if err := lenientDecode(row.Data, &decision); err != nil {
-			return err
-		}
-		if decision.ClosedChange != nil && decision.ProblemID == open.ID {
-			recipient := *q
-			recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
-			eligible, err := recoveryQuestionActions(&recipient, row, decision)
-			if err != nil {
-				return err
-			}
-			if len(eligible) == 0 {
-				return recoveryCardFault(q, open, row.ID)
-			}
-		}
-	}
-	if open.QuestionID != nil {
-		if len(deadEndActions) > 0 {
-			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
-		}
-		return nil
-	}
-	if code == deliveryClosed {
-		answered, err := q.db().DeliveryClosedAnswered(q.ctx(), db.DeliveryClosedAnsweredParams{
-			TaskTarget: "task:" + t.ID, TaskID: t.ID, Change: target.key(),
-		})
-		if err != nil || answered {
-			if err == nil && len(deadEndActions) > 0 {
-				recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
-			}
-			return err
-		}
-	}
-	owner := ownerEmail(q)
-	if owner == "" {
-		if len(deadEndActions) > 0 {
-			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
-		}
-		return nil // The open project Problem remains visible to operators.
-	}
-	options, decision := closedChangeQuestionSpec(open, target, o, head)
-	recipient := *q
-	recipient.person = q.peopleSnapshot().person(owner)
-	cc := decision.ClosedChange
-	eligible, err := checkedRecoveryControls(cc.Actions, func(action string) error {
-		_, err := checkClosedChangeAction(&recipient, open, t.ID, cc, action, time.Time{})
-		return err
-	})
+	row, err := linkedRecoveryQuestion(q, open)
 	if err != nil {
 		return err
 	}
-	if len(eligible) == 0 {
-		return recoveryCardFault(q, open, "")
+	var old workStallDecision
+	legacyCancel := row.ID != "" && lenientDecode(row.Data, &old) == nil &&
+		old.ProblemID == open.ID && isDeliveryCancelDecision(row, old)
+	if legacyCancel || (open.QuestionID == nil && route.person) {
+		return recoveryCardFault(q, open, row.ID)
 	}
-	var labels []string
-	for i, action := range cc.Actions {
-		if slices.Contains(eligible, action) {
-			labels = append(labels, options[i])
-		}
-	}
-	cc.Actions = eligible
-	ask := questionAsk{Kind: "operator_decision", Text: baseText, AskedBy: ptr("fleet"),
-		TaskID: t.ID, ProjectID: deref(t.ProjectID),
-		Options: jsonBytes(labels), Data: jsonBytes(decision),
-	}
-	if _, err = createProblemDecision(q, open, ask, owner); err != nil {
-		return err
-	}
-	// Reload the persisted Problem after linking the decision so both its QuestionID (needed by
-	// closed-change retry eligibility) and its current Text (after any pre-link refresh) are exact.
-	open, err = q.db().ProblemOpenGet(q.ctx(), cause)
-	if err != nil {
-		return err
-	}
-	postSummary, postDeadEnd, err := taskRecoveryProblemSummaryFor(q, t, open, eid, deliveryRecoveryCause)
-	if err != nil {
-		return err
-	}
-	postText := baseText + postSummary
-	if postText != open.Text {
-		pData, derr := problemData("task-recovery", p)
-		if derr != nil {
-			return derr
-		}
-		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
-			ID: open.ID, Text: postText, Data: pData, OwnerBotID: open.OwnerBotID, Wake: false,
-		}); err != nil {
-			return err
-		}
-	}
-	if len(postDeadEnd) > 0 {
-		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", postDeadEnd)
+	if len(deadEndActions) > 0 {
+		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
 	}
 	return nil
 }
 
 func isDeliveryCancelDecision(row db.Question, d workStallDecision) bool {
 	return row.Kind == db.QuestionKindOperatorDecision && deref(row.AskedBy) == "fleet" &&
-		d.ProblemID != "" && d.Escalation == "authority" && slices.Equal(d.Actions, []string{closedActionCancel})
+		d.ProblemID != "" && d.Escalation == "authority" && slices.Equal(d.Actions, []string{"cancel"})
 }
 
 // retireStaleDeliveryObservationCard withdraws open Fleet-generated delivery-observation-unavailable

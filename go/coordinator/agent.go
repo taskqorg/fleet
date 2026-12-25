@@ -390,7 +390,6 @@ type agentExecution struct {
 	ContinuationKey      string          `json:"continuationKey,omitempty"`
 	NativeSessionID      string          `json:"nativeSessionId,omitempty"`
 	ParentExecutionID    string          `json:"parentExecutionId,omitempty"`
-	ReviewReplan         bool            `json:"reviewReplan,omitempty"`
 	FreshContext         bool            `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput   bool            `json:"yieldsToOwnerInput,omitempty"` // yieldsToOwnerInput, fixed at admission
 	AutomaticStart       bool            `json:"automaticStart,omitempty"`     // automaticTaskStart, fixed at admission

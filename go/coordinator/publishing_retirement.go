@@ -92,15 +92,17 @@ func checkPublishingRetirementOwner(q *Request, project, prefix, branch string, 
 	return checkPublishingCloseOwner(q, project, prefix, branch, ref)
 }
 
-// General PR retirement requires full access. A scoped operator may carry out
-// the close bound to their recorded replan answer.
+// Legacy replan close requests cannot authorize a new forge mutation.
+const retiredReviewClosePrefix = "review-convergence:close:"
+
+// General PR retirement requires full access.
 func mayRetirePublishingBranch(q *Request, operator *Person, p contract.PublishingCommandPayload) (bool, error) {
 	projectID, requestID := p.ProjectId, p.RequestId
 	if isViewer(operator) || !mayAccessProjectID(operator, projectID) {
 		return false, nil
 	}
-	if strings.HasPrefix(requestID, reviewReplanClosePrefix) {
-		return reviewReplanRetirementAuthorized(q, operator, p)
+	if strings.HasPrefix(requestID, retiredReviewClosePrefix) {
+		return false, nil
 	}
 	return fullAccess(operator), nil
 }
@@ -291,18 +293,10 @@ func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, 
 				delete(pubRecords, key)
 			}
 		})
-		if strings.HasPrefix(row.RequestID, reviewReplanClosePrefix) {
-			if err := reviewReplanRetirementResult(q, row.RequestID, deref(row.ClosedAt), ""); err != nil {
-				return row, err
-			}
-		}
 	}
 	if next == "blocked" {
 		err = audit(q, "publishing:"+row.Repo, "retirement_blocked", current.State, row.State,
 			auditExtra{ProjectID: &row.ProjectID, Reason: deref(reason)})
-		if err == nil && strings.HasPrefix(row.RequestID, reviewReplanClosePrefix) {
-			err = reviewReplanRetirementResult(q, row.RequestID, "", deref(reason))
-		}
 	}
 	if next == "closed" && strings.HasPrefix(row.RequestID, publishingGCRequestPrefix) {
 		err = auditPublishingGCClosure(q, row)
