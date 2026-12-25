@@ -61,17 +61,6 @@ func readReadinessInputs(q *Request, now int64) (*readinessInputs, error) {
 		if in.live, err = hostsLive(q); err != nil {
 			return none, err
 		}
-		ids := make([]string, len(in.live))
-		for n, h := range in.live {
-			ids[n] = h.ID
-		}
-		var harnesses []string
-		for _, h := range contract.Vocabulary.Harnesses {
-			harnesses = append(harnesses, h.ID)
-		}
-		if in.refused, err = harnessesRefused(q, ids, harnesses); err != nil {
-			return none, err
-		}
 		observations, err := hostObservations(q)
 		if err != nil {
 			return none, err
@@ -110,6 +99,19 @@ func readReadinessInputs(q *Request, now int64) (*readinessInputs, error) {
 		}
 		return none, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Under the caller's own row scope, not unscoped: a host row the caller cannot see refuses nothing.
+	ids := make([]string, len(in.live))
+	for n, h := range in.live {
+		ids[n] = h.ID
+	}
+	var harnesses []string
+	for _, h := range contract.Vocabulary.Harnesses {
+		harnesses = append(harnesses, h.ID)
+	}
+	in.refused, err = harnessesRefused(q, ids, harnesses)
 	return in, err
 }
 
