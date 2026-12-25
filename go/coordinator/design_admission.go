@@ -571,7 +571,7 @@ func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionR
 		return nil, fail(409, "The visual task awaits a successful implementation execution")
 	}
 	if minorUITask(t) {
-		return minorUIEvidence(q, t, run.ID, head)
+		return minorUIResultEvidence(q, t, run, head)
 	}
 	_, err := visualResultAdmissions(q, t, run.ID)
 	return nil, err
@@ -596,6 +596,31 @@ func visualResultAdmissions(q *Request, t db.Task, executionID string) ([]string
 		return nil, fail(409, "The result was not admitted to implement the current design")
 	}
 	return append(admission.Prior, admission.Writer), nil
+}
+
+// minorUIResultEvidence: the publication gate reads the turn that marks the head ready or requests its merge, which
+// can be a later turn than the one that pushed it. So when run holds no complete set for head, one turn of its
+// conversation supplies it. Without such a set the refusal for run stands.
+func minorUIResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, head string) ([]string, error) {
+	ids, missing := minorUIEvidence(q, t, run.ID, head)
+	var refused *HTTPError
+	if head == "" || run.SessionID == nil || !errors.As(missing, &refused) || refused.Code != 409 {
+		return ids, missing
+	}
+	turns, err := q.db().TaskConversationTurns(q.ctx(), db.TaskConversationTurnsParams{TaskID: &t.ID, SessionID: run.SessionID})
+	if err != nil {
+		return nil, err
+	}
+	for _, turn := range turns {
+		ids, err := minorUIEvidence(q, t, turn, head)
+		if err == nil {
+			return ids, nil
+		}
+		if !errors.As(err, &refused) || refused.Code != 409 {
+			return nil, err
+		}
+	}
+	return nil, missing
 }
 
 func minorUIEvidence(q *Request, t db.Task, executionID, head string) ([]string, error) {

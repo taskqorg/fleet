@@ -490,6 +490,40 @@ func (q *Queries) TaskCancelQueuedMessages(ctx context.Context, taskID *string) 
 	return err
 }
 
+const taskConversationTurns = `-- name: TaskConversationTurns :many
+SELECT x.id FROM execution x
+WHERE x.task_id = $1 AND x.session_id = $2 AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL
+ AND task_primary_attempt(x) AND x.state = 'succeeded' AND x.observation = 'confirmed'
+ AND coalesce(x.data->'report'->>'outcome', '') <> 'failed'
+ORDER BY x.seq DESC
+`
+
+type TaskConversationTurnsParams struct {
+	TaskID    *string
+	SessionID *string
+}
+
+// The task's confirmed successful agent runs of one conversation that did not report failure, newest first.
+func (q *Queries) TaskConversationTurns(ctx context.Context, arg TaskConversationTurnsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskConversationTurns, arg.TaskID, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskCount = `-- name: TaskCount :one
 SELECT count(*)::bigint FROM task
 `
