@@ -97,7 +97,7 @@ const browserGrantRefusal = "preparation failed: coding-tool-unready: browser ("
 
 // browserGrantRefusals: when each host last refused a start of the project for the missing browser grant.
 func browserGrantRefusals(q *Request, projectID string) (map[string]time.Time, error) {
-	since := time.Now().Add(-routeProbeEvery)
+	since := time.Now().Add(-routeTestEvery)
 	rows, err := q.db().BrowserGrantRefusals(q.ctx(), db.BrowserGrantRefusalsParams{
 		ProjectID: projectID, Since: tsOf(&since), Problem: browserGrantRefusal})
 	out := make(map[string]time.Time, len(rows))
@@ -123,7 +123,7 @@ func hostLacksBrowserGrant(entries []contract.HostReadinessEntry, projectID stri
 			return false
 		}
 	}
-	return !refused.IsZero() && now.Sub(refused) < routeProbeEvery
+	return !refused.IsZero() && now.Sub(refused) < routeTestEvery
 }
 
 // browserGrantCause ends the wait cause host:<host>:<project>:browser-grant. It names the project: one project's missing

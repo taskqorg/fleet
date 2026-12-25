@@ -13,6 +13,8 @@ WITH pick AS MATERIALIZED (
  WHERE (e.started_at > now()-interval '24 hours' OR e.ended_at > now()-interval '24 hours' OR e.ended_at IS NULL)
   AND (e.state IN ('preparing','running','waiting') OR coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at) > now()-interval '24 hours')
   AND e.kind NOT IN ('pipeline_run','pipeline_step','tool_run')
+  -- A route test is not a run: the route's own line shows it, and it proves nothing about the host's other routes.
+  AND NOT (e.kind='host_job' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.payload->'payload'->>'routeTest' IS NOT NULL))
  ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC LIMIT 500
 )
 SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,

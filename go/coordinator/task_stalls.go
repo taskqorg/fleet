@@ -309,12 +309,8 @@ func placementStallLabel(code RefusalCode) string {
 		return "Eligible hosts are paused"
 	case RefusalHostPreparation:
 		return "Eligible hosts failed preparing this work"
-	case RefusalHostLost:
-		return "Eligible hosts lost this work's last run"
 	case RefusalRouteDown:
 		return "Eligible routes are down"
-	case RefusalRouteShare:
-		return "Eligible routes are recovering"
 	case RefusalSubscriptionPaused:
 		return "Eligible accounts are paused"
 	case RefusalSubscriptionLimit:

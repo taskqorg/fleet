@@ -11,18 +11,45 @@ VALUES (@host_id::text, @agent_kind::text, @account_id::text, @project_id::text,
 
 -- name: RouteHealthLock :one
 -- The route's row, locked; no row reads as healthy.
-SELECT host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, diagnosis, last_execution_id
-FROM route_health WHERE host_id = @host_id::text AND agent_kind = @agent_kind::text AND account_id = @account_id::text AND project_id = @project_id::text
+SELECT * FROM route_health WHERE host_id = @host_id::text AND agent_kind = @agent_kind::text AND account_id = @account_id::text AND project_id = @project_id::text
+FOR UPDATE;
+
+-- name: RouteHealthOpen :many
+-- The routes the test pass works on: not healthy, or still named by a Problem. Locked in primary key order.
+SELECT * FROM route_health WHERE state <> 'healthy' OR problem_cause <> ''
+ORDER BY host_id, agent_kind, account_id, project_id
 FOR UPDATE;
 
 -- name: RouteHealthPut :exec
-INSERT INTO route_health(host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, last_execution_id)
-VALUES (@host_id::text, @agent_kind::text, @account_id::text, @project_id::text, @state::text, @step::int, @last_cause::text, @failures::int,
- sqlc.narg(last_success_at)::timestamptz, @since::timestamptz, sqlc.narg(next_check_at)::timestamptz, @last_execution_id::text)
-ON CONFLICT (host_id, agent_kind, account_id, project_id) DO UPDATE SET state = EXCLUDED.state, step = EXCLUDED.step,
- last_cause = EXCLUDED.last_cause, failures = EXCLUDED.failures, last_success_at = EXCLUDED.last_success_at, since = EXCLUDED.since,
- next_check_at = EXCLUDED.next_check_at, last_execution_id = EXCLUDED.last_execution_id;
+UPDATE route_health SET state = @state::text, last_cause = @last_cause::text, failures = @failures::int,
+ last_success_at = sqlc.narg(last_success_at)::timestamptz, since = @since::timestamptz, next_check_at = sqlc.narg(next_check_at)::timestamptz,
+ detail = @detail::text, fault = @fault::text, proven_by = @proven_by::text, tested_at = sqlc.narg(tested_at)::timestamptz,
+ passed_at = sqlc.narg(passed_at)::timestamptz, held_until = sqlc.narg(held_until)::timestamptz, test_execution_id = @test_execution_id::text,
+ test_failures = @test_failures::int, unknown_tests = @unknown_tests::int, problem_cause = @problem_cause::text
+WHERE host_id = @host_id::text AND agent_kind = @agent_kind::text AND account_id = @account_id::text AND project_id = @project_id::text;
+
+-- name: RouteHealthDelete :exec
+DELETE FROM route_health WHERE host_id = @host_id::text AND agent_kind = @agent_kind::text AND account_id = @account_id::text AND project_id = @project_id::text;
 
 -- name: RouteHealthList :many
-SELECT host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, diagnosis
-FROM route_health ORDER BY host_id, agent_kind, account_id, project_id;
+SELECT * FROM route_health ORDER BY host_id, agent_kind, account_id, project_id;
+
+-- name: RouteTestResult :one
+-- The route test's host job and the readiness report it sent.
+SELECT e.state, coalesce(e.data->>'createdAt', '0')::bigint AS created_ms,
+ (SELECT ev.payload->'data' FROM event ev WHERE NOT ev.delta AND ev.execution_id = e.id AND ev.type = 'readiness'
+   ORDER BY ev.event_seq DESC, ev.seq DESC LIMIT 1)::jsonb AS data
+FROM execution e WHERE e.id = @execution_id::text;
+
+-- name: RouteBotStranded :one
+-- A queued run of the bot that no host takes while a route it could use is down.
+SELECT EXISTS (SELECT 1 FROM execution WHERE kind = 'agent_run' AND state = 'preparing' AND host_id IS NULL
+ AND data->'botContext'->>'botId' = @bot_id::text AND data->'dispatchPlacementWait'->>'code' = 'route_down')::bool;
+
+-- name: RouteProblem :one
+-- The open Problem of a route, read without a lock (route_health_list is a read).
+SELECT seq, held_at, owner_bot_id FROM problem WHERE cause = @cause::text AND state = 'open' AND tombstoned_at IS NULL LIMIT 1;
+
+-- name: RouteProblemTriggersDue :exec
+-- The bot's problem trigger is due now: a new route Problem wakes it at once, not at its next interval.
+UPDATE trigger SET next_at = now() WHERE bot_id = @bot_id::text AND enabled AND when_kind = 'every' AND 'problem' = ANY(if_changed);

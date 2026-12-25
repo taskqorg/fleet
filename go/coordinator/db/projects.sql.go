@@ -100,6 +100,7 @@ JOIN execution e ON e.id = c.execution_id
 WHERE c.project_id = $1::text
   AND c.kind IN ('prepare-checkout', 'readiness')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+  AND c.payload->'payload'->>'routeTest' IS NULL
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
@@ -175,6 +176,7 @@ WHERE c.project_id = $1::text
   AND c.kind = 'readiness'
   AND e.state IN ('succeeded', 'failed')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+  AND c.payload->'payload'->>'routeTest' IS NULL
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
@@ -230,6 +232,7 @@ const projectPreparationAsked = `-- name: ProjectPreparationAsked :one
 SELECT EXISTS (SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
  WHERE c.project_id = $1::text AND c.kind IN ('prepare-checkout', 'readiness')
   AND c.payload->'payload'->>'daily' IS NULL AND c.payload->>'daily' IS NULL
+  AND c.payload->'payload'->>'routeTest' IS NULL
   AND c.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND e.updated_at >= now() - interval '15 minutes')::bool
 `
 
@@ -303,6 +306,7 @@ FROM command c
 JOIN execution e ON e.id = c.execution_id
 WHERE c.kind IN ('prepare-checkout', 'readiness')
   AND c.project_id IS NOT NULL
+  AND c.payload->'payload'->>'routeTest' IS NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
   AND e.updated_at >= now() - interval '15 minutes'
@@ -609,6 +613,7 @@ SELECT DISTINCT l.project_id::text AS project_id FROM (
   WHERE c.project_id = ANY($1::text[])
     AND c.kind = 'readiness'
     AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+    AND c.payload->'payload'->>'routeTest' IS NULL
     AND c.host_id IS NOT NULL
     AND c.tombstoned_at IS NULL
     AND e.tombstoned_at IS NULL

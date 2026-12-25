@@ -2103,7 +2103,12 @@ func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandid
 		return "", err
 	}
 	if row.Kind == "agent_run" {
-		if err := markHostLoss(q, &e); err != nil { // the next placement of this work avoids the host (hostfault.go)
+		lost, err := q.db().ExecutionByID(q.ctx(), id)
+		if err != nil {
+			return "", err
+		}
+		if err := routeObserve(q, deref(lost.HostID), deref(lost.Harness), deref(lost.AccountID), deref(lost.ProjectID), id+":lost",
+			routeEvent{Failure: true, Cause: routeCauseLost, Detail: "the host lost track of a run or stopped reporting it"}); err != nil {
 			return "", err
 		}
 	}
