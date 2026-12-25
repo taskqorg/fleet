@@ -187,7 +187,8 @@ func nameHTTPSpan(ctx context.Context, name string) {
 	}
 }
 
-// setHTTPSpanAttr tags the request's server span; values are fixed words, never request data.
+// setHTTPSpanAttr tags the request's server span; values are fixed words, or ids and numbers the coordinator takes
+// itself, never request text.
 func setHTTPSpanAttr(ctx context.Context, key, value string) {
 	if s := obs.From(ctx); s != nil && s.Kind == obs.KindServer {
 		s.Set(key, value)
