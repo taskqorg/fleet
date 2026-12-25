@@ -5,7 +5,7 @@
 import { causeText, clock } from '../format.ts';
 import type { Tone } from '../states.ts';
 
-export type RouteRow = { host: string; agentKind: string; account: string; project: string; state: string; lastCause: string; provenBy: string; note: string; lastTestAt?: string | null; nextTestAt?: string | null };
+export type RouteRow = { host: string; agentKind: string; account: string; project: string; state: string; lastCause: string; detail: string; provenBy: string; note: string; lastTestAt?: string | null; nextTestAt?: string | null };
 export type RouteLine = { key: string; name: string; fact: string; tone: Tone; trouble: boolean };
 export type RouteNames = { account?: (id: string) => string | undefined; project?: (id: string) => string | undefined };
 
@@ -15,9 +15,13 @@ const routeName = (r: RouteRow, names: RouteNames): string => [r.host, r.agentKi
   r.account ? names.account?.(r.account) ?? 'unnamed account' : 'no account',
   r.project ? names.project?.(r.project) ?? r.project : 'no project'].join(' · ');
 
+// The stored cause in words: what a test found, else the registered cause's sentence (a run's stored problem is a raw
+// line, never shown).
+const causeOfRoute = (r: RouteRow): string => r.detail && !r.detail.startsWith('preparation failed') ? r.detail : causeText(r.lastCause);
+
 /** What the host's tile says about a route that is not healthy; the tile already names the host. */
 export const routeTrouble = (r: RouteRow, names: RouteNames = {}): string =>
-  [`${[r.agentKind, r.account && (names.account?.(r.account) ?? 'unnamed account'), r.project && (names.project?.(r.project) ?? r.project)].filter(Boolean).join(' · ')} is ${r.state}`, causeText(r.lastCause)].filter(Boolean).join(': ');
+  [`${[r.agentKind, r.account && (names.account?.(r.account) ?? 'unnamed account'), r.project && (names.project?.(r.project) ?? r.project)].filter(Boolean).join(' · ')} is ${r.state}`, causeOfRoute(r)].filter(Boolean).join(': ');
 
 /** The lines: down, suspect, passed a test only, then the counts; empty when Fleet observed no route.
  *  offset: the coordinator's clock minus the viewer's, so the times read on the viewer's clock. */
@@ -27,8 +31,8 @@ export function routeLines(rows: readonly RouteRow[], now: number, offset: numbe
     .sort((a, b) => (ORDER[a.state] ?? 3) - (ORDER[b.state] ?? 3) || a.host.localeCompare(b.host));
   const out: RouteLine[] = shown.map(r => {
     const next = r.nextTestAt ? Date.parse(r.nextTestAt) - offset : NaN;
-    const fact = [r.state, r.state === 'healthy' ? '' : causeText(r.lastCause), r.lastTestAt ? `tested ${at(r.lastTestAt)}` : '',
-      Number.isFinite(next) ? (next <= now ? 'next test due' : `next test ${at(r.nextTestAt!)}`) : '', r.note].filter(Boolean).join(' · ');
+    const fact = [r.state, r.state === 'healthy' ? '' : causeOfRoute(r), r.lastTestAt ? `tested ${at(r.lastTestAt)}` : '',
+      Number.isFinite(next) ? `${next <= now - offset ? 'test due since' : 'next test'} ${at(r.nextTestAt!)}` : '', r.note].filter(Boolean).join(' · ');
     return { key: [r.host, r.agentKind, r.account, r.project].join('|'), name: routeName(r, names), fact,
       tone: r.state === 'down' ? 'danger' : r.state === 'suspect' ? 'attention' : 'neutral', trouble: r.state === 'down' };
   });

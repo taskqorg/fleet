@@ -29,21 +29,23 @@ Every state change writes an audit entry.
 
 The coordinator pass `route-test` (a named pass, so its absence is reported like any other) tests each route that is not healthy: at once, then about every 10 minutes. The test is the project's readiness host job on the route's host, for the route's agent kind, with two more checks on the executor:
 
-*   `route-fetch`: a real fetch of the default branch of each repository of the project.
-*   `route-worktree`: a detached worktree is added for it and removed again.
+*   `route-fetch`: a real fetch of the default branch in every checkout of the project on the host, bounded in time.
+*   `route-worktree`: in each checkout a detached worktree of what was fetched is added and removed again.
 
 There is no AI call and no push. A test passes only when both checks ran and nothing failed; a host whose executor does not run them yet gives no verdict. Account checks are left out: **a test cannot prove the AI account or the sandbox**. The state says so (`provenBy: test`) until a run proves the route.
 
-One test runs per host at a time, and the routes of one host, project and agent kind share it. An offline host is tested as soon as it answers again.
+Each route has its own test, so each gets its own repair; one test runs per host at a time. An offline host is tested as soon as it answers again. A test job is not a run: the run lists leave it out, and merge readiness does not read it.
 
-A route that no test can answer for (no project, a host that is not registered or does not allow the project, no checkout of the project on the host) never stays `down`: it is `suspect`, and only a run proves it. The rows of removed hosts are deleted.
+**A healthy route is not tested.** A new fault on an idle healthy route is noticed at the next run on it (owner decision 2026-12-25: each line that is not green gets its own check).
+
+A route that no test can answer for (no project or no project settings, a host that is not registered or does not allow the project, no checkout of the project on the host) never stays `down`: it is `suspect`, and only a run proves it. The rows of removed hosts are deleted.
 
 ## Repair, Problem, duty bot
 
 1.  The first failed test is followed at once by one safe repair and a second test: the job reads readiness afresh, runs `git worktree prune`, and fetches. Fleet touches no key, login, money or access.
-2.  A second failure opens one Problem (source `route-health`) that names the host, agent kind, account, project, the cause and the last test. Routes of one host with the same fault share it. The duty bot's Problem trigger is made due at once, so it wakes also when no work waits.
+2.  A second failure opens one Problem (source `route-health`) that names the host, agent kind, account, project, the cause and the last test. Routes of one host with the same failed check on the same repository share it. The duty bot's Problem trigger is made due at once, so it wakes also when no work waits.
 3.  When the duty bot's own run waits on a route that is `down`, the Problem goes to the coordinator's list.
-4.  The Problem closes only when no route names it, so only on a passing test or a run that started.
+4.  The Problem closes only when no route names it, so only on a passing test or a run that started (or when its host is removed).
 
 A route that fails again within 30 minutes of a passing test goes `down` and gets its Problem at once, with both facts. Tests still run, but a passing one opens it only after those 30 minutes: it does not flip.
 
@@ -61,4 +63,4 @@ One row per route in `route_health`: state, cause and detail, failures, what pro
 
 ## Acceptance drill
 
-On a canary project break one route (for example make its fetch fail) with no work waiting. Record the times at which Fleet marks it, repairs, wakes the duty bot, and opens it again after the fault is removed; compare the page with `route_health_list` at each step.
+On a canary project break one route (for example make its fetch fail) and start one run on it, which fails and closes the route; leave no work waiting. Record the times at which Fleet marks it, repairs, wakes the duty bot, and opens it again after the fault is removed; compare the page with `route_health_list` at each step.

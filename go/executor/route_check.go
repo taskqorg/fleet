@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -13,34 +14,41 @@ import (
 )
 
 const (
-	routeFetchWait    = 2 * probeWait
+	routeFetchWait    = probeWait
 	routeWorktreeWait = 3 * probeWait
 )
 
-// routeChecks reports route-fetch and route-worktree. repair first prunes the checkout's stale worktree records, the one
-// safe repair beside the fresh fetch and readiness every test makes.
+// routeChecks reports route-fetch and route-worktree for every checkout of the project on this host. repair first
+// prunes the checkout's stale worktree records, the one safe repair beside the fresh fetch and readiness every test makes.
 func (e *executor) routeChecks(project contract.ProjectContext, repair bool) []contract.ReadinessCheck {
-	report := func(target, fetch, tree string) []contract.ReadinessCheck {
-		return []contract.ReadinessCheck{check(contract.RouteCheckFetch, target, fetch), check(contract.RouteCheckWorktree, target, tree)}
-	}
 	if len(project.Repos) == 0 {
-		return report(e.host, "", "")
+		return routeReport(e.host, "", "")
 	}
-	env, repo := hostEnvironment(project, e.host)
-	if env == nil || str0(env.CheckoutPath) == "" {
-		return report(e.host, "checkout-missing", "checkout-missing")
+	var out []contract.ReadinessCheck
+	for _, env := range project.Environments {
+		if str0(env.HostId) == e.host && str0(env.CheckoutPath) != "" {
+			out = append(out, e.routeCheckout(project, str0(env.CheckoutPath), gitRepo(project, env.Repo), repair)...)
+		}
 	}
-	top := str0(env.CheckoutPath)
+	if out == nil {
+		return routeReport(e.host, "checkout-missing", "checkout-missing")
+	}
+	return out
+}
+
+func routeReport(target, fetch, tree string) []contract.ReadinessCheck {
+	return []contract.ReadinessCheck{check(contract.RouteCheckFetch, target, fetch), check(contract.RouteCheckWorktree, target, tree)}
+}
+
+func (e *executor) routeCheckout(project contract.ProjectContext, top string, repo *contract.ProjectRepo, repair bool) []contract.ReadinessCheck {
 	if resolved, err := canon(top); err != nil {
-		return report(top, "checkout-missing", "checkout-missing")
+		return routeReport(top, "checkout-missing", "checkout-missing")
 	} else if overlaps(resolved, e.forbidden()) {
-		return report(top, "checkout-forbidden", "checkout-forbidden")
+		return routeReport(top, "checkout-forbidden", "checkout-forbidden")
 	}
 	if repair {
-		ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
-		defer cancel()
 		// A failed prune shows in the worktree check below.
-		_ = boundedRunContext(ctx, hardenedGit("-C", top, "worktree", "prune"), routeFetchWait)
+		_ = boundedRunContext(e.baseCtx(), hardenedGit("-C", top, "worktree", "prune"), routeFetchWait)
 	}
 	def := ""
 	if repo != nil {
@@ -48,15 +56,19 @@ func (e *executor) routeChecks(project contract.ProjectContext, repair bool) []c
 	}
 	ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
 	defer cancel()
-	fetch := ""
-	if _, ok := gitFetchBaseContext(ctx, top, project, repo, false, def); !ok {
+	run := func(c *exec.Cmd) error { return boundedRunContext(ctx, c, routeFetchWait) }
+	// The worktree is added at what was fetched, as a run's is.
+	fetch, ref := "", "HEAD"
+	if base, ok := gitFetchBaseWith(run, top, project, repo, false, def); !ok {
 		fetch = "fetch-failed"
+	} else if def != "" {
+		ref = base
 	}
-	return report(top, fetch, routeWorktree(e.baseCtx(), top, e.sessions, routeWorktreeWait))
+	return routeReport(top, fetch, routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait))
 }
 
 // routeWorktree adds a detached worktree of the checkout where runs get theirs and removes it; "" when both worked.
-func routeWorktree(ctx context.Context, top, sessions string, wait time.Duration) string {
+func routeWorktree(ctx context.Context, top, sessions, ref string, wait time.Duration) string {
 	if sessions != "" {
 		if err := os.MkdirAll(sessions, 0700); err != nil {
 			return "worktree-root-readonly"
@@ -71,7 +83,7 @@ func routeWorktree(ctx context.Context, top, sessions string, wait time.Duration
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	failed := ""
-	if boundedRunContext(ctx, hardenedGit("-C", top, "worktree", "add", "--detach", work, "HEAD"), wait) != nil {
+	if boundedRunContext(ctx, hardenedGit("-C", top, "worktree", "add", "--detach", work, ref), wait) != nil {
 		failed = "worktree-add-failed"
 	}
 	// Removed also after a failed add, which can leave a record behind.

@@ -94,7 +94,11 @@ func (s routeSeen) untestable(q *Request, r db.RouteHealth) string {
 	if !hostHolderAllowsProject(q, h.holder(), r.ProjectID) {
 		return "the host's holder does not allow the project"
 	}
-	cfg := agentView[preparationSettings](projectSettingsOf(q, r.ProjectID))
+	settings := projectSettingsOf(q, r.ProjectID)
+	if settings == nil {
+		return "the project has no settings"
+	}
+	cfg := agentView[preparationSettings](settings)
 	if len(cfg.Repos) > 0 && cfg.primaryBinding(r.HostID) == nil {
 		return "the project has no checkout on this host"
 	}
@@ -189,7 +193,7 @@ func routeVerdict(data []byte) routeEvent {
 		switch c.Status {
 		case contract.CheckStatusFailed:
 			lines = appendUnique(lines, routeCheckLine(c))
-			faults = appendUnique(faults, c.Check+" "+deref(c.Reason))
+			faults = appendUnique(faults, c.Check+" "+c.Target+" "+deref(c.Reason))
 			if cause == "" {
 				cause = routeCheckCause(c.Check)
 			}
@@ -207,8 +211,24 @@ func routeVerdict(data []byte) routeEvent {
 	return routeEvent{Test: routeTestPassed}
 }
 
-// routeCheckLine: a failed check of a test in one line.
+// routeCheckLine: a failed check of a test in plain words; the test's own checks name no host path.
 func routeCheckLine(c contract.ReadinessCheck) string {
+	switch c.Check {
+	case contract.RouteCheckFetch, contract.RouteCheckWorktree:
+		switch deref(c.Reason) {
+		case "fetch-failed":
+			return "a fetch of the repository failed"
+		case "checkout-missing":
+			return "the checkout is missing on the host"
+		case "checkout-forbidden":
+			return "the checkout is in a folder the host may not use"
+		case "worktree-root-readonly":
+			return "the folder for worktrees cannot be written"
+		}
+		return "a worktree could not be added and removed"
+	case "remote":
+		return "the repository could not be read"
+	}
 	return "the " + c.Check + " check failed: " + safeReason(deref(c.Reason))
 }
 
@@ -259,8 +279,7 @@ func queueRouteTest(q *Request, r db.RouteHealth, repair bool) (string, error) {
 	return id, err
 }
 
-// routeTestStep applies the finished tests, queues the due ones (one per host at a time, shared by the routes of one
-// host, project and kind) and brings the Problems in line.
+// routeTestStep applies the finished tests, queues the due ones (one per host at a time) and brings the Problems in line.
 func routeTestStep(q *Request) error {
 	rows, err := q.db().RouteHealthOpen(q.ctx())
 	if err != nil {
@@ -309,7 +328,7 @@ func routeTestStep(q *Request) error {
 		if sight.untestable(q, *r) != "" {
 			was := r.State
 			if r.State == RouteDown { // no test could ever open it: let a run prove it
-				r.State, r.Since, r.ProblemCause, r.HeldUntil = RouteSuspect, now, "", nil
+				r.State, r.Since, r.HeldUntil = RouteSuspect, now, nil // an open Problem stays until a run proves the route
 			}
 			next := now.Add(routeTestEvery)
 			r.NextCheckAt = &next
@@ -326,14 +345,9 @@ func routeTestStep(q *Request) error {
 			return err
 		}
 		busy[r.HostID] = true
-		host, project, kind := r.HostID, r.ProjectID, r.AgentKind
-		for j := range kept {
-			if o := &kept[j]; due(*o) && o.HostID == host && o.ProjectID == project && o.AgentKind == kind {
-				o.TestExecutionID = id
-				if err := routePut(q, o.State, *o); err != nil {
-					return err
-				}
-			}
+		r.TestExecutionID = id
+		if err := routePut(q, r.State, *r); err != nil {
+			return err
 		}
 	}
 	return routeProblems(q, sight, kept)
@@ -403,7 +417,7 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 			Tested string   `json:"lastTest"`
 		}{first.HostID, routes, first.LastCause, first.Detail, stamp(first.TestedAt)}
 		current = append(current, Problem{Cause: cause, Rule: "route-down", RefreshText: true, RefreshData: true, Data: data,
-			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes.",
+			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes or a run starts.",
 				first.HostID, strings.TrimSuffix(first.Detail, "."), strings.Join(routes, "; "), why)})
 	}
 	open, err := q.db().ProblemsOpenOfSource(q.ctx(), routeProblemSrc)

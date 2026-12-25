@@ -46,7 +46,7 @@ type routeEvent struct {
 	Began          time.Time
 	Cause          string // registered cause of a failure
 	Detail         string // the real cause in words
-	Fault          string // what failed, without the repository or path: routes of a host with one fault share a Problem
+	Fault          string // what failed and on what: routes of a host with one fault share a Problem
 	NoCheckout     bool   // the run used no checkout (contract.RunsWithoutCheckout)
 }
 
@@ -88,7 +88,7 @@ func routeNext(s db.RouteHealth, ev routeEvent, now time.Time) db.RouteHealth {
 		} else {
 			s.Failures = 1
 		}
-		s.LastCause = ev.Cause
+		s.LastCause, s.Detail = ev.Cause, ev.Detail
 		s.TestExecutionID = "" // a test queued before this failure cannot answer it
 		switch {
 		case s.State == RouteDown:
@@ -97,29 +97,28 @@ func routeNext(s db.RouteHealth, ev routeEvent, now time.Time) db.RouteHealth {
 		case s.PassedAt != nil && now.Sub(*s.PassedAt) < routeFallSoon: // it fell soon after a passing test: no flipping
 			to(RouteDown)
 			held := now.Add(routeFallSoon)
-			s.HeldUntil, s.Fault = &held, "fell after a passing test: "+ev.Cause
+			s.HeldUntil, s.Fault = &held, "fell after a passing test: "+ev.Cause+" "+ev.Detail
 		case same:
 			to(RouteDown)
 		default:
 			to(RouteSuspect)
 		}
-		s.Detail = ev.Detail
 		due(0)
 	case ev.Test != "":
-		s.TestedAt, s.TestExecutionID = &now, ""
+		s.TestExecutionID = ""
 		if s.State == RouteHealthy {
 			return s
 		}
 		switch ev.Test {
 		case routeTestPassed:
-			s.PassedAt, s.UnknownTests, s.TestFailures = &now, 0, 0
+			s.TestedAt, s.PassedAt, s.UnknownTests, s.TestFailures = &now, &now, 0, 0
 			if s.HeldUntil != nil && now.Before(*s.HeldUntil) {
 				due(routeTestEvery)
 				return s
 			}
 			healthy(routeByTest)
 		case routeTestFailed:
-			s.PassedAt, s.UnknownTests = nil, 0
+			s.TestedAt, s.PassedAt, s.UnknownTests = &now, nil, 0
 			s.TestFailures++
 			s.LastCause, s.Detail = ev.Cause, ev.Detail
 			if s.HeldUntil == nil {

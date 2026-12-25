@@ -27,7 +27,7 @@ JOIN event v ON v.execution_id = e.id AND NOT v.delta AND v.type = 'readiness'
 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.payload->'data'->'checks') = 'array'
  THEN v.payload->'data'->'checks' ELSE '[]'::jsonb END) item
 WHERE e.project_id = @project_id::text AND c.host_id IS NOT NULL AND
- ((e.kind = 'host_job' AND c.kind = 'readiness' AND c.status IN ('completed', 'failed')) OR
+ ((e.kind = 'host_job' AND c.kind = 'readiness' AND c.status IN ('completed', 'failed') AND c.payload->'payload'->>'routeTest' IS NULL) OR
   (e.kind = 'agent_run' AND c.kind = 'start' AND c.status = 'failed'))
  AND item->>'check' = 'forge-merge' AND item->>'status' IN ('ok', 'failed', 'unknown')
 ORDER BY c.host_id, item->>'target', (item->>'status' <> 'unknown') DESC, c.seq DESC, v.seq DESC;
