@@ -819,6 +819,9 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 			return no, fail(409, "Fleet has no read-only check for "+c.Provider)
 		}
 		if !slices.Contains(c.Tools, g.probe) {
+			if q.keepTools {
+				return contract.AccessCheckReply{Item: it}, nil
+			}
 			// A connection made before its provider gained the check tool lacks it: the holder or owner grants this
 			// read-only tool (recorded as a tools change, as connections_set_tools does); anyone else gets the reason.
 			if q.person != nil && !fullAccess(q.person) && q.person.Email != c.Holder {
@@ -886,7 +889,10 @@ var addedKeys = struct {
 
 // accessKeyAdded queues connection's check once the key's transaction committed; only the running coordinator
 // checks (tests and tools have no gateway to call).
-func accessKeyAdded(q *Request, c apiConnection) {
+func accessKeyAdded(q *Request, c apiConnection) { accessCheckLater(q, c, true) }
+
+// accessCheckLater queues the check; only a new key may add the check tool to its connection (grantTool).
+func accessCheckLater(q *Request, c apiConnection, grantTool bool) {
 	if accessGuides[c.Provider].probe == "" {
 		return
 	}
@@ -896,7 +902,7 @@ func accessKeyAdded(q *Request, c apiConnection) {
 			return
 		}
 		addedKeys.Lock()
-		addedKeys.names[c.Name] = true
+		addedKeys.names[c.Name] = addedKeys.names[c.Name] || grantTool
 		addedKeys.Unlock()
 		accessProbeAddedKeys(a)
 	})
@@ -904,7 +910,7 @@ func accessKeyAdded(q *Request, c apiConnection) {
 
 var accessProbeAddedKeys = coalesced("access.added-keys", func(ctx context.Context, a *App) error {
 	addedKeys.Lock()
-	names := slices.Sorted(maps.Keys(addedKeys.names))
+	queued := maps.Clone(addedKeys.names)
 	clear(addedKeys.names)
 	addedKeys.Unlock()
 	// The gateway reads keys from the snapshot: write it now, not after the publish burst, so the check uses the new key.
@@ -912,8 +918,10 @@ var accessProbeAddedKeys = coalesced("access.added-keys", func(ctx context.Conte
 		return err
 	}
 	var errs []error
-	for _, name := range names {
-		if _, err := accessCheck(backgroundRequest(ctx, a, nil), &contract.AccessCheckRequest{Id: "connection:" + name}); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(queued)) {
+		req := backgroundRequest(ctx, a, nil)
+		req.keepTools = !queued[name]
+		if _, err := accessCheck(req, &contract.AccessCheckRequest{Id: "connection:" + name}); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}

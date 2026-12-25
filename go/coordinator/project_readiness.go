@@ -617,8 +617,11 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	if g.Probe != nil {
 		probeAt = g.Probe.At
 	}
-	// A call older than the newest probe says nothing about the access as it is now.
-	if call.HealthStartedAt > probeAt && (g.State != "failed" || call.HealthState == "succeeded") && readinessCall(&i, call, "agent call") {
+	// A refused table stands until a probe reads it: a good call of another table says nothing of it. The names stay with
+	// the grant: this answer has a wider audience.
+	if g.Probe != nil && strings.HasPrefix(deref(g.Probe.Error), tablesRefused) {
+		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
+	} else if call.HealthStartedAt > probeAt && (g.State != "failed" || call.HealthState == "succeeded") && readinessCall(&i, call, "agent call") {
 		// judged by the call
 	} else if g.Probe != nil && g.Probe.Ok && g.State != "failed" {
 		readinessProve(&i, "access probe", probeAt)
@@ -628,10 +631,7 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	} else if g.Probe != nil || g.State == "failed" {
 		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
 	}
-	switch {
-	case g.Probe != nil && strings.HasPrefix(deref(g.Probe.Error), tablesRefused):
-		i.Note = g.Probe.Error
-	case i.State == itemProven && g.GivenTables != nil && g.GivenTables.ByCheck:
+	if i.State == itemProven && g.GivenTables != nil && g.GivenTables.ByCheck {
 		i.Note = ptr("Tables recorded by a check on " + time.UnixMilli(g.GivenTables.At).UTC().Format(time.DateOnly) + " (UTC): an earlier loss is not known")
 	}
 	if g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= now {

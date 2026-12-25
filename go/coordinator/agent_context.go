@@ -1151,10 +1151,18 @@ func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
 	settings := withResolvedRoles(q, project)
 	for _, c := range readinessServices(q, in, pid, settings, agentView[runSettings](settings)) {
 		if g := accessGuides[c.Provider]; (asked || !g.paid) && slices.Contains(c.Tools, g.probe) { // a check never grants the connection a tool
-			accessKeyAdded(q, c)
+			accessCheckLater(q, c, false)
 		}
 	}
-	return nil
+	accessMark, err := readinessAccessMarks(q)
+	if err != nil {
+		return err
+	}
+	_, err = unscoped(q, func() (struct{}, error) {
+		return struct{}{}, q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessAccessKey + pid,
+			Value: accessMark(pid, project), UpdatedBy: "system:readiness"})
+	})
+	return err
 }
 
 // A host job has no conversation. The caller's session can read its result.
@@ -1193,11 +1201,6 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	if verifyBeforePlacement {
 		payload["verifyBeforePlacement"] = jsonBytes(true)
 	}
-	accessMark, err := readinessAccessMarks(q)
-	if err != nil {
-		return "", err
-	}
-	payload[readinessAccessKey] = accessMark(projectID, project)
 	for _, m := range marks {
 		maps.Copy(payload, m)
 	}

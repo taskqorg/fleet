@@ -859,6 +859,11 @@ func pushDryRun(parent context.Context, repo contract.ProjectRepo, ref contract.
 			}
 		}
 	}
+	return pushCheck(repo, failed)
+}
+
+// pushCheck: the check of one push dry run; failed is its reason code, "" when it was accepted.
+func pushCheck(repo contract.ProjectRepo, failed string) contract.ReadinessCheck {
 	out := check(contract.CheckPush, contract.ForgeMergeTarget(str0(repo.Remote), firstStr(str0(repo.DefaultBranch), "main")), failed)
 	if anyIn(failed, "network-unreachable", "-deadline") {
 		out.Status = contract.CheckStatusUnknown

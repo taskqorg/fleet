@@ -96,8 +96,7 @@ func gitReason(verb string, code int, stderr string) string {
 	e := strings.ToLower(stderr)
 	kind := "unclassified"
 	switch {
-	case anyIn(e, "could not resolve host", "network is unreachable", "connection timed out", "connection refused", "operation timed out", "temporary failure in name resolution",
-		"failed to connect to", "connection reset", "connection closed by", "returned error: 429", "returned error: 5"):
+	case contract.GitNetworkFailure(e):
 		kind = "network-unreachable"
 	case anyIn(e, "could not be found or you don't have permission", "could not be found or you do not have permission"):
 		// GitLab's one answer for a missing project and for a key not added to it: the two cannot be told apart.
@@ -180,6 +179,10 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				"--recurse-submodules=no", "--", str0(r.Remote), "HEAD"}
 		}
 		remote := str0(r.Remote)
+		// A URL rewrite of the checkout would read another repository: the remote is listed instead.
+		if checkout != "" && checkCleanTransportConfig(forgeContext{Workdir: checkout, Home: os.TempDir()}) != nil {
+			checkout, args = "", []string{"ls-remote", "--exit-code", "--", remote, "HEAD"}
+		}
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
 		switch {
@@ -401,6 +404,13 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				return contract.Readiness{}
 			}
 			checks = append(checks, forgeReadinessChecksContext(ctx, repo, host)...)
+			ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+			if ok && projectpublisher.Required(ref) && host == projectpublisher.Executor {
+				// An older publisher answers nothing: no check, nothing was tested.
+				if reason := projectpublisher.ProbePush(ctx).Push; reason != "" {
+					checks = append(checks, pushCheck(repo, strings.TrimPrefix(reason, "ok")))
+				}
+			}
 		}
 	}
 	for _, name := range sortedKeysOf(accounts) {

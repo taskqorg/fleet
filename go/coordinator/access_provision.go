@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -169,7 +170,11 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 	case "postgres":
 		// Every table Fleet gave is read, before the recipe: it reads one only and names none when all are lost.
 		if err := p.pgTables(ctx, proj, password, &out); err != nil {
-			return failed(err)
+			// A failed provisioning takes the access off: only a refusal may, the recipe decides the rest.
+			if p.Op != "provision" || strings.HasPrefix(err.Error(), tablesRefused) {
+				return failed(err)
+			}
+			out.Steps = append(out.Steps, "tables not read: "+err.Error())
 		}
 		if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
 			return failed(err)
@@ -218,6 +223,9 @@ func (p accessPlan) pgTables(ctx context.Context, proj ssh.Signer, password stri
 			given = append([]string{}, g.GivenTables.Tables...)
 		}
 	}
+	// Its own bound: a locked table must not use up the time of the run.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	c, err := accessDial(ctx, p.Hops, p.OSUser, proj, nil)
 	if err != nil {
 		return err

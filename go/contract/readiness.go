@@ -1,6 +1,9 @@
 package contract
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // ProjectPolicy: the check reports a setting of the project's repository, not a state of the host that read it. It is
 // reported once per project and never makes a host unready.
@@ -11,6 +14,14 @@ const CheckPush = "push"
 
 // ReportOnly: the check is read by the project's readiness answer alone: it never makes a host unready or a route down.
 func (c ReadinessCheck) ReportOnly() bool { return c.ProjectPolicy() || c.Check == CheckPush }
+
+// GitNetworkFailure: git's stderr says it got no answer, not a refusal.
+func GitNetworkFailure(stderr string) bool {
+	e := strings.ToLower(stderr)
+	return slices.ContainsFunc([]string{"could not resolve host", "network is unreachable", "connection timed out", "connection refused",
+		"operation timed out", "temporary failure in name resolution", "failed to connect to", "connection reset",
+		"connection closed by", "returned error: 429", "returned error: 5"}, func(sign string) bool { return strings.Contains(e, sign) })
+}
 
 // CheckFetched: an ok remote check that fetched into the checkout, not only listed the remote.
 const CheckFetched = "fetched"

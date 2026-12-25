@@ -14,7 +14,7 @@ import (
 
 // Tables logs in at 127.0.0.1:5432 through dial (a forward of the server's OS user, as the gateway uses) and reads each
 // given table of schema public; refused names those the server refuses by privilege. A table that no longer exists is not
-// refused. given nil: tables are those the user can read now.
+// refused. given nil: the tables the user can read now, each read like a given one.
 func Tables(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), user, password, database string, given []string) (tables, refused []string, err error) {
 	cfg, err := pgx.ParseConfig("postgres://127.0.0.1:5432/?sslmode=disable")
 	if err != nil {
@@ -34,8 +34,9 @@ func Tables(ctx context.Context, dial func(context.Context, string, string) (net
 		if err != nil {
 			return nil, nil, err
 		}
-		tables, err = pgx.AppendRows([]string{}, rows, pgx.RowTo[string])
-		return tables, nil, err
+		if given, err = pgx.AppendRows([]string{}, rows, pgx.RowTo[string]); err != nil {
+			return nil, nil, err
+		}
 	}
 	for _, table := range given {
 		_, err := db.Exec(ctx, "SELECT 1 FROM "+pgx.Identifier{"public", table}.Sanitize()+" LIMIT 1")

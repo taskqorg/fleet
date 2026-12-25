@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -127,19 +130,16 @@ func projectReadinessPlacementWaits(q *Request, projectID string, settings rawOb
 
 // readinessCommandProject: the project settings the readiness check of row was queued with.
 func readinessCommandProject(row db.ProjectHostPreparationLatestRow) json.RawMessage {
-	return readinessCommandPayload(row)["project"]
-}
-
-func readinessCommandPayload(row db.ProjectHostPreparationLatestRow) rawObject {
 	payload := recOf(json.RawMessage(row.CommandPayload))
 	if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
 		payload = wrapped
 	}
-	return payload
+	return payload["project"]
 }
 
 // readinessAccessMarks: per project, the accesses it has: each approved grant with its audience and each service
-// connection it has. A readiness check keeps its project's mark; a different one makes the full check due.
+// connection it has, with whether it grants its check tool. checkAccess keeps the mark of what it checked; a different one
+// makes the full check due.
 func readinessAccessMarks(q *Request) (func(pid string, settings rawObject) json.RawMessage, error) {
 	in := &readinessInputs{}
 	grants := map[string][]any{}
@@ -162,7 +162,7 @@ func readinessAccessMarks(q *Request) (func(pid string, settings rawObject) json
 		resolved := withResolvedRoles(q, settings)
 		var services []string
 		for _, c := range readinessServices(q, in, pid, resolved, agentView[runSettings](resolved)) {
-			services = append(services, c.Name)
+			services = append(services, fmt.Sprint(c.Name, slices.Contains(c.Tools, accessGuides[c.Provider].probe)))
 		}
 		slices.SortFunc(grants[pid], func(a, b any) int { return strings.Compare(js(a), js(b)) })
 		return jsonBytes(sha256hex(jsonBytes([]any{grants[pid], services})))
@@ -171,7 +171,7 @@ func readinessAccessMarks(q *Request) (func(pid string, settings rawObject) json
 
 const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 
-const readinessAccessKey = "access" // readiness command payload: readinessAccessMarks
+const readinessAccessKey = "project_readiness_access:" // system_setting: per project, the mark checkAccess checked
 
 type dueReadiness struct {
 	project, host string
@@ -243,9 +243,15 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 					continue
 				}
 				project := recOf(readinessCommandProject(row))
-				mark, marked := readinessCommandPayload(row)[readinessAccessKey]
+				checkedMark, err := unscoped(q, func() (json.RawMessage, error) {
+					v, err := q.db().SystemSettingGet(q.ctx(), readinessAccessKey+pid)
+					return json.RawMessage(v), err
+				})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				}
 				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
-					marked && !sameJSON(mark, accessMark(pid, settings))
+					!sameJSON(checkedMark, accessMark(pid, settings))
 				at = row.CreatedAtMs
 			}
 			if _, have := next[host]; due && (!have || at < age[host]) {
