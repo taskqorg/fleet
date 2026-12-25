@@ -145,7 +145,7 @@ Rules for the values:
 *   `task.delivery.<stage>`: an instant when the stored delivery proof changes stage (pull request, merge, installation), with `fleet.pr`, `fleet.merged_at` and `fleet.release`.
 *   A run is its `execution` span; `fleet.role` tells a review from the work.
 
-No title, text, hold reason or error goes into these spans. `telemetry_trace {taskId}` (code or id) returns the chain in time order. Not recorded: a run's own wait for a host or quota (`execution.wait_reason` keeps no start time).
+An error inside the trigger is a PostgreSQL warning and loses the span; the task write goes on. No title, text, hold reason or error goes into these spans. `telemetry_trace {taskId}` (code or id) returns the chain in time order. Not recorded: a run's own wait for a host or quota (`execution.wait_reason` keeps no start time).
 
 **Tables.** Data foundation keeps `event` (the ordered per-execution stream) and `measurement` (cost with `basis`, `connection_id`). `span` becomes the home of all timed work across all services, not only inside executions. `host_metric` is dropped: host and store readings are `check` spans. Data foundation §4 is amended in this change.
 

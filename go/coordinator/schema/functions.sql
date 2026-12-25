@@ -1919,6 +1919,10 @@ BEGIN
  END IF;
  PERFORM set_config('fleet.project_ids', coalesce(old_scope, ''), true);
  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+ -- Telemetry never stops a task write: the span is lost and the subtransaction puts fleet.project_ids back.
+ RAISE WARNING 'fleet_task_span: span lost: %', SQLERRM;
+ RETURN NULL;
 END $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_task_state_at()
