@@ -72,6 +72,10 @@ func wakeOutboxPass(ctx context.Context, a *App) (claimed int, err error) {
 			hints := []hint{}
 			for _, v := range intents {
 				ids = append(ids, v.ID)
+				if v.Channel == taskSpanChannel {
+					emitTaskSpan(v.Payload) // the coordinator is its only reader: no NOTIFY. A rolled back batch writes it again.
+					continue
+				}
 				h := hint{v.Channel, v.Payload}
 				if !seen[h] {
 					seen[h] = true

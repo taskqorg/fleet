@@ -1874,6 +1874,53 @@ SELECT
  coalesce((SELECT jsonb_agg(jsonb_build_object('taskId', id, 'code', code, 'title', title, 'state', state, 'projectId', project_id) ORDER BY seq ASC, id ASC) FROM spawned_tasks WHERE NOT $2), '[]')::jsonb AS spawned_tasks
 $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_task_span()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE task text; n text; since timestamptz := now(); a jsonb; at bigint := (extract(epoch FROM now()) * 1000000)::bigint; ended boolean := false; old_scope text;
+BEGIN
+ IF TG_TABLE_NAME = 'task_delivery_result' THEN
+  IF TG_OP = 'UPDATE' THEN
+   IF NEW.proof->>'stage' IS NOT DISTINCT FROM OLD.proof->>'stage' THEN RETURN NULL; END IF;
+  END IF;
+  task := NEW.task_id;
+  n := 'task.delivery.' || coalesce(nullif(NEW.proof->>'stage', ''), 'unknown');
+  a := jsonb_build_object('fleet.pr', NEW.proof->>'number', 'fleet.merged_at', NEW.proof->>'mergedAt', 'fleet.release', NEW.proof->>'release');
+ ELSIF TG_OP = 'INSERT' THEN
+  task := NEW.id;
+  n := 'task.created';
+  a := jsonb_build_object('fleet.next_state', NEW.state, 'fleet.next_wait_reason', NEW.wait_reason);
+ ELSE
+  IF (NEW.state, NEW.pause_reason, NEW.wait_reason) IS NOT DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason) THEN RETURN NULL; END IF;
+  task := NEW.id;
+  n := 'task.' || OLD.state;
+  since := OLD.state_at;
+  a := jsonb_build_object('fleet.wait_reason', OLD.wait_reason, 'fleet.pause_reason', OLD.pause_reason, 'fleet.held_by', OLD.held_by,
+   'fleet.waited_on', CASE OLD.wait_reason
+     WHEN 'question' THEN (SELECT string_agg(concat_ws(' for ', q.code, q.addressed_to), ', ' ORDER BY q.seq) FROM question q WHERE q.task_id = NEW.id AND (q.state = 'open' OR q.updated_at >= OLD.state_at))
+     WHEN 'dependency' THEN (SELECT string_agg(t.code, ', ' ORDER BY t.code) FROM task_dependency d JOIN task t ON t.id = d.depends_on_task_id WHERE d.task_id = NEW.id AND d.kind = 'blocks')
+    END,
+   'fleet.next_state', NEW.state, 'fleet.next_wait_reason', NEW.wait_reason);
+ END IF;
+ IF TG_TABLE_NAME = 'task' AND TG_OP = 'UPDATE' THEN
+  ended := NEW.state IN ('completed', 'failed', 'cancelled') AND NEW.state <> OLD.state;
+ END IF;
+ -- The insert is written here, not through fleet_enqueue_wake: an older release puts back its own copy of that function,
+ -- which refuses this channel, and every task write would fail.
+ old_scope := current_setting('fleet.project_ids', true);
+ PERFORM set_config('fleet.project_ids', '*', true);
+ INSERT INTO wake_outbox(channel, payload) VALUES ('fleet_task_span', jsonb_build_object('name', n, 'task', task, 'project', NEW.project_id, 'start', (extract(epoch FROM since) * 1000000)::bigint, 'end', at, 'attrs', jsonb_strip_nulls(a))::text);
+ -- An end state never ends, so it has its own instant span.
+ IF ended THEN
+  INSERT INTO wake_outbox(channel, payload) VALUES ('fleet_task_span', jsonb_build_object('name', 'task.' || NEW.state, 'task', task, 'project', NEW.project_id, 'start', at, 'end', at)::text);
+ END IF;
+ PERFORM set_config('fleet.project_ids', coalesce(old_scope, ''), true);
+ RETURN NULL;
+END $function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_task_state_at()
  RETURNS trigger
  LANGUAGE plpgsql

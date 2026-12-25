@@ -22,7 +22,8 @@ func (q *Queries) TelemetryExecutionTraceparent(ctx context.Context, id string) 
 
 const telemetryHostExecutions = `-- name: TelemetryHostExecutions :many
 
-SELECT id, project_id, task_id, experiment_id, account_id FROM execution WHERE id = ANY($1::text[]) AND host_id = $2::text
+SELECT e.id, e.project_id, e.task_id, e.experiment_id, e.account_id, coalesce(nullif(s.payload->>'role',''), e.profile_id, '')::text AS role
+FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id = ANY($1::text[]) AND e.host_id = $2::text
 `
 
 type TelemetryHostExecutionsParams struct {
@@ -36,6 +37,7 @@ type TelemetryHostExecutionsRow struct {
 	TaskID       *string
 	ExperimentID *string
 	AccountID    *string
+	Role         string
 }
 
 // Telemetry (telemetry.go): the executions a host's span batch names, and an execution's trace context.
@@ -55,6 +57,7 @@ func (q *Queries) TelemetryHostExecutions(ctx context.Context, arg TelemetryHost
 			&i.TaskID,
 			&i.ExperimentID,
 			&i.AccountID,
+			&i.Role,
 		); err != nil {
 			return nil, err
 		}
@@ -64,4 +67,15 @@ func (q *Queries) TelemetryHostExecutions(ctx context.Context, arg TelemetryHost
 		return nil, err
 	}
 	return items, nil
+}
+
+const telemetryProjectExists = `-- name: TelemetryProjectExists :one
+SELECT EXISTS(SELECT 1 FROM definition WHERE kind='project' AND id = $1::text)
+`
+
+func (q *Queries) TelemetryProjectExists(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, telemetryProjectExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

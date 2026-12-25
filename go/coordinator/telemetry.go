@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -273,7 +275,10 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 		return nil, fail(400, "Expected batchId and at most 5000 spans")
 	}
 	host := hostOf(q)
-	type run struct{ project, task, experiment, account *string }
+	type run struct {
+		project, task, experiment, account *string
+		role                               string
+	}
 	// The executions the batch names that run on this host, in one query; any other execution id is skipped.
 	ids := []string{}
 	for _, raw := range b.Spans {
@@ -291,7 +296,7 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			return nil, err // the host retries the batch
 		}
 		for _, r := range rs {
-			execs[r.ID] = &run{r.ProjectID, r.TaskID, r.ExperimentID, r.AccountID}
+			execs[r.ID] = &run{r.ProjectID, r.TaskID, r.ExperimentID, r.AccountID, r.Role}
 		}
 	}
 	var buf bytes.Buffer
@@ -316,6 +321,9 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 				continue
 			}
 			s.ProjectID, s.TaskID, s.ExperimentID, s.AccountID = r.project, r.task, r.experiment, r.account
+			if s.Name == "execution" {
+				s.Set("fleet.role", r.role) // tells a review from the work in the task's chain
+			}
 		}
 		js, _ := json.Marshal(&s)
 		buf.Write(js)
@@ -720,6 +728,27 @@ func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string,
 func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
+	if r.TaskId != nil {
+		if r.TraceId != nil || r.ExecutionId != nil || r.DeliveryWindow != nil || r.Pass != nil || r.StoreWindow != nil {
+			return out, fail(400, "Specify one telemetry trace selector")
+		}
+		id, err := telemetryTarget(q, r.TaskId, nil, nil)
+		if err != nil {
+			return out, err
+		}
+		if spanStore == nil {
+			return out, fail(503, "Span store unavailable")
+		}
+		// The task's chain: its states, waits and delivery stages, and its runs.
+		const limit = 500
+		if err := readTraceSpans(q, &out, "task_id = {task:String} AND (startsWith(name, 'task.') OR name = 'execution')", map[string]string{"task": id}, limit+1); err != nil {
+			return out, fail(503, "Span store unavailable")
+		}
+		if len(out.Spans) > limit {
+			out.Spans, out.Truncated = out.Spans[:limit], ptr(true)
+		}
+		return out, nil
+	}
 	if w := r.StoreWindow; w != nil {
 		if r.TraceId != nil || r.ExecutionId != nil || r.DeliveryWindow != nil || r.Pass != nil {
 			return out, fail(400, "Specify one telemetry trace selector")
@@ -790,7 +819,7 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 		err := q.app.store.Read(q.ctx(), q, func(tq *Request) error {
 			tp, err := tq.db().TelemetryExecutionTraceparent(tq.ctx(), deref(r.ExecutionId))
 			if errors.Is(err, pgx.ErrNoRows) {
-				return errNotFound
+				return fail(400, "No execution "+deref(r.ExecutionId))
 			} else if err != nil {
 				return err
 			}
@@ -883,6 +912,73 @@ func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string
 		out.Spans = append(out.Spans, x.span())
 	}
 	return nil
+}
+
+const taskSpanChannel = "fleet_task_span"
+
+// emitTaskSpan writes one ended state or wait of a task, as fleet_task_span (schema/functions.sql) queued it. The kind is
+// check: an observation, outside the latency summary and rules.
+func emitTaskSpan(payload string) {
+	var v struct {
+		Name, Task, Project string
+		Start, End          int64
+		Attrs               map[string]any
+	}
+	if err := json.Unmarshal([]byte(payload), &v); err != nil {
+		log.Printf("telemetry: task span: %v", err)
+		return
+	}
+	ctx := obs.WithRun(context.Background(), obs.Run{TaskID: v.Task, ProjectID: v.Project})
+	_, s := obs.StartAt(ctx, v.Name, obs.KindCheck, time.UnixMicro(v.Start))
+	chain := sha256.Sum256([]byte("task:" + v.Task)) // one trace per task
+	s.TraceID, s.ParentSpanID = hex.EncodeToString(chain[:16]), ""
+	for key, value := range v.Attrs {
+		s.Set(key, fmt.Sprint(value))
+	}
+	s.DurationNs = uint64(max(v.End-v.Start, 0)) * 1000
+	s.EndReading()
+}
+
+// telemetryTarget turns a task code into the task's id and refuses a task, project or execution that does not exist for
+// the caller: an empty reply would read as "nothing happened".
+func telemetryTarget(q *Request, task, project, execution *string) (string, error) {
+	id := deref(task)
+	if task == nil && project == nil && execution == nil {
+		return id, nil
+	}
+	err := q.app.store.Read(q.ctx(), q, func(tq *Request) error {
+		if task != nil {
+			if codePattern.MatchString(id) {
+				code := strings.ToUpper(id)
+				found, err := resolveCodes(tq, []string{code})
+				if err != nil {
+					return err
+				}
+				id = found[code].Id
+			}
+			if _, err := tq.db().TaskGet(tq.ctx(), id); errors.Is(err, pgx.ErrNoRows) {
+				return fail(400, "No task "+*task)
+			} else if err != nil {
+				return err
+			}
+		}
+		if project != nil {
+			if ok, err := tq.db().TelemetryProjectExists(tq.ctx(), *project); err != nil {
+				return err
+			} else if !ok {
+				return fail(400, "No project "+*project)
+			}
+		}
+		if execution != nil {
+			if _, err := tq.db().TelemetryExecutionTraceparent(tq.ctx(), *execution); errors.Is(err, pgx.ErrNoRows) {
+				return fail(400, "No execution "+*execution)
+			} else if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return id, err
 }
 
 // telemetryQueryLimits are set on every statement of a question, so that none can hurt the server.
@@ -1059,6 +1155,14 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 		offset = n
 	}
 	params := map[string]string{"offset": strconv.FormatUint(offset, 10)}
+	taskID, err := telemetryTarget(q, r.TaskId, r.ProjectId, r.ExecutionId)
+	if err != nil {
+		return out, err
+	}
+	if r.TaskId != nil {
+		asked := *r
+		asked.TaskId, r = &taskID, &asked
+	}
 	where, err := telemetryWhere(q, r, &out, params)
 	if err != nil {
 		return out, err

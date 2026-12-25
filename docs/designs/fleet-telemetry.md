@@ -139,6 +139,14 @@ Rules for the values:
 *   **Unknown is never zero.** A value not collected is NULL, with the reason in `attrs['missing.<field>']`.
 *   **Metadata only.** Content stays in transcripts under [data foundation §3 and §5](fleet-data-foundation.md#5-executor-harness-adapters-outbox-and-redaction).
 
+**Task chain.** `fleet_task_span`, a trigger on `task` and `task_delivery_result`, is the one place a task's history passes. It hands each span to the coordinator through `wake_outbox` (channel `fleet_task_span`, sent only when the change commits), so a new write path or state needs no change here. Spans are kind `check`, service `coordinator`, in one trace per task:
+
+*   `task.created`, then `task.<state>` when a state, wait reason or pause reason ends: start and end of that interval, `fleet.wait_reason`, `fleet.pause_reason`, `fleet.held_by`, `fleet.waited_on` (question codes with their addressee, or blocker task codes), `fleet.next_state` and `fleet.next_wait_reason`. `task.completed`, `task.failed` and `task.cancelled` are instants. The state a task is in now is not listed until it ends.
+*   `task.delivery.<stage>`: an instant when the stored delivery proof changes stage (pull request, merge, installation), with `fleet.pr`, `fleet.merged_at` and `fleet.release`.
+*   A run is its `execution` span; `fleet.role` tells a review from the work.
+
+No title, text, hold reason or error goes into these spans. `telemetry_trace {taskId}` (code or id) returns the chain in time order. Not recorded: a run's own wait for a host or quota (`execution.wait_reason` keeps no start time).
+
 **Tables.** Data foundation keeps `event` (the ordered per-execution stream) and `measurement` (cost with `basis`, `connection_id`). `span` becomes the home of all timed work across all services, not only inside executions. `host_metric` is dropped: host and store readings are `check` spans. Data foundation §4 is amended in this change.
 
 ### 2. What is recorded
@@ -366,7 +374,7 @@ Operations, under the [data foundation §6](fleet-data-foundation.md#6-operation
 | Operation | Stage | Reply |
 |---|---|---|
 | `telemetry_summary` | 1 (baseline column in 2) | RED per operation for a window, change against the previous window, drop counter, rules-pass last run, bytes per day |
-| `telemetry_trace` | 1 | spans ordered by `start` for a trace ID, execution ID, delivery window, completed coordinator pass or store window |
+| `telemetry_trace` | 1 | spans ordered by `start` for a task code or ID, trace ID, execution ID, delivery window, completed coordinator pass or store window |
 | `telemetry_findings` | 1 | current findings with exemplars, grouped findings marked with their group cause |
 | `telemetry_query` | 1 | spans, or groups per operation, of any stored time range or moment, with filters; no SQL text |
 
@@ -380,7 +388,7 @@ Operations, under the [data foundation §6](fleet-data-foundation.md#6-operation
 *   **Readings** are the rows written once a minute: `db.statement.<name>`, `db.meter`, `host.heartbeat` and `process.reading`. Their `duration_ns` is no interval of work: a statement row's is a sum. A range takes those that start in it, `at` those that started in the minute up to it. Without `name`, `namePrefix` or `kind` they are left out, except that `outcome=error` keeps the statement rows with failed calls. Every other span, a timed `check` span too, counts by its interval.
 *   **Failed statements.** A statement row with `db.statement.errors` reads as outcome `error` in every answer, `ok` and `error` filters included, although the stored outcome is `ok`. A group's `errors` counts its failed calls.
 *   **Views.** `spans` returns single spans, longest first, by start, newest first or by a statement's longest call, with end, trace, project, task, execution and attributes. `groups` returns one row per service and name with count, errors, refused, items, sum, median, p95, maximum, a statement's longest call and up to five traces, the slowest first. `stepSeconds` splits a row by time step of the span's start. Named `attributes` add their count and, where numeric, sum, median, p95 and maximum.
-*   **Filters.** Service, host, name or prefix, kind, outcome, error class, minimum duration, project, task, execution, and an attribute present or equal to a value.
+*   **Filters.** Service, host, name or prefix, kind, outcome, error class, minimum duration, project, task (code or ID), execution, and an attribute present or equal to a value. A task, project or execution that does not exist for the caller is refused with 400.
 *   **Unknown fields** are refused with the allowed names. This holds for every operation whose schema forbids further fields, at each entry that takes a caller's arguments (`refuseUnknownFields`). Nested objects are checked as their schemas say. A filter whose fields depend on a list (`list_membership`) is checked by that list.
 *   **Permissions.** Those of this section, added by the coordinator to every query.
 *   **Limits.** Each statement is read only, with 1 GB of memory, 2 threads, 20 s and 400 million rows read; two questions run at once. A reply holds at most 500 rows (50 by default) and 60 KiB of whole rows. `truncated` marks a cut reply, `refused` one without rows, and `narrow` says what to change. `next` is the `cursor` of the same question for the following rows; it counts rows, so spans recorded in between can shift a page. A limit never returns part of a result.

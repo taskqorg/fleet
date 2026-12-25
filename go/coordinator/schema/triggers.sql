@@ -197,11 +197,13 @@ CREATE OR REPLACE TRIGGER store_touch BEFORE UPDATE ON store FOR EACH ROW EXECUT
 CREATE OR REPLACE TRIGGER task_activity AFTER INSERT OR UPDATE OF state ON task FOR EACH ROW EXECUTE FUNCTION fleet_activity();
 CREATE OR REPLACE TRIGGER task_change AFTER INSERT OR DELETE OR UPDATE ON task FOR EACH ROW EXECUTE FUNCTION fleet_change();
 CREATE OR REPLACE TRIGGER task_derived_project AFTER INSERT OR UPDATE OF project_id ON task FOR EACH ROW EXECUTE FUNCTION fleet_task_derived_touch();
+CREATE OR REPLACE TRIGGER task_span AFTER INSERT OR UPDATE OF state, pause_reason, wait_reason ON task FOR EACH ROW EXECUTE FUNCTION fleet_task_span();
 CREATE OR REPLACE TRIGGER task_state_at BEFORE UPDATE OF state, pause_reason, wait_reason ON task FOR EACH ROW EXECUTE FUNCTION fleet_task_state_at();
 CREATE OR REPLACE TRIGGER task_touch BEFORE UPDATE ON task FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE OR REPLACE TRIGGER task_zcode BEFORE INSERT OR UPDATE OF project_id, code ON task FOR EACH ROW EXECUTE FUNCTION fleet_entity_code();
 
 -- task_delivery_result
+CREATE OR REPLACE TRIGGER task_delivery_span AFTER INSERT OR UPDATE ON task_delivery_result FOR EACH ROW EXECUTE FUNCTION fleet_task_span();
 CREATE OR REPLACE TRIGGER task_site_release_retain AFTER INSERT OR UPDATE OF proof ON task_delivery_result FOR EACH ROW EXECUTE FUNCTION task_site_release_retain();
 
 -- task_dependency
