@@ -241,15 +241,11 @@ func (p accessPlan) pgTables(ctx context.Context, proj ssh.Signer, password stri
 	if len(refused) > 0 {
 		return errors.New(tablesRefused + strings.Join(refused, ", "))
 	}
-	switch {
-	case !record:
+	if !record {
 		out.Steps = append(out.Steps, fmt.Sprintf("read %d given tables", len(tables)))
-	case p.Op == "provision":
-		out.Given = &accessGivenTables{Tables: tables}
-		out.Steps = append(out.Steps, fmt.Sprintf("recorded the %d tables given", len(tables)))
-	default:
-		out.Given = &accessGivenTables{Tables: tables, ByCheck: true}
-		out.Steps = append(out.Steps, fmt.Sprintf("no list of the tables given yet: recorded the %d tables readable now; an earlier loss is not known", len(tables)))
+		return nil
 	}
+	out.Given = &accessGivenTables{Tables: tables}
+	out.Steps = append(out.Steps, fmt.Sprintf("recorded the %d tables given", len(tables)))
 	return nil
 }

@@ -63,12 +63,10 @@ type accessGrantPayload struct {
 	GivenTables *accessGivenTables `json:"givenTables,omitempty"`
 }
 
-// accessGivenTables: recorded when the rights are given; ByCheck: by the first check of a grant that had no list, which
-// says nothing of what was lost before.
+// accessGivenTables: recorded when the rights are given, or by the first check of a grant that had no list.
 type accessGivenTables struct {
-	At      int64    `json:"at"`
-	ByCheck bool     `json:"byCheck,omitempty"`
-	Tables  []string `json:"tables"`
+	At     int64    `json:"at"`
+	Tables []string `json:"tables"`
 }
 
 // accessServerPayload: access_server.payload.

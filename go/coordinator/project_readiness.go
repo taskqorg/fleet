@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -630,9 +629,6 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 		readinessFail(&i, itemNoAnswer, "access probe", probeAt, "Fleet owner", "Check that the server answers, then check the grant")
 	} else if g.Probe != nil || g.State == "failed" {
 		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
-	}
-	if i.State == itemProven && g.GivenTables != nil && g.GivenTables.ByCheck {
-		i.Note = ptr("Tables recorded by a check on " + time.UnixMilli(g.GivenTables.At).UTC().Format(time.DateOnly) + " (UTC): an earlier loss is not known")
 	}
 	if g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= now {
 		readinessFail(&i, itemExpired, i.Test, valueOr(i.TestedAt), "Fleet owner", "Ask for the access again")

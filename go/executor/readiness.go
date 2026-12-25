@@ -179,10 +179,6 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				"--recurse-submodules=no", "--", str0(r.Remote), "HEAD"}
 		}
 		remote := str0(r.Remote)
-		// A URL rewrite of the checkout would read another repository: the remote is listed instead.
-		if checkout != "" && checkCleanTransportConfig(forgeContext{Workdir: checkout, Home: os.TempDir()}) != nil {
-			checkout, args = "", []string{"ls-remote", "--exit-code", "--", remote, "HEAD"}
-		}
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
 		switch {
