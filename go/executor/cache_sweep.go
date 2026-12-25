@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -196,14 +197,21 @@ var hostTrim = &volumeTrim{places: []string{"fstrim", "/usr/sbin/fstrim", "/sbin
 
 // run trims the volume of path and answers the ledger state ("ok", "missing", "refused" or "failed") and its reason.
 func (t *volumeTrim) run(path string) (state, reason string) {
-	program := ""
+	program, denied := "", ""
 	for _, place := range t.places {
-		if found, err := exec.LookPath(place); err == nil {
+		found, err := exec.LookPath(place)
+		if err == nil {
 			program = found
 			break
 		}
+		if errors.Is(err, fs.ErrPermission) {
+			denied = err.Error()
+		}
 	}
 	if program == "" {
+		if denied != "" {
+			return "refused", denied
+		}
 		return "missing", "no fstrim program in " + strings.Join(t.places, ", ")
 	}
 	if lacksSysAdmin(t.status) {
@@ -212,7 +220,9 @@ func (t *volumeTrim) run(path string) (state, reason string) {
 	if earlier := t.bound.Load(); earlier != nil {
 		return trimFailure(*earlier), *earlier
 	}
-	out, err := obs.Command(program, "-v", path).CombinedOutput()
+	cmd := obs.Command(program, "-v", path)
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // trimFailure reads the English messages
+	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return "ok", ""
 	}

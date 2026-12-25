@@ -44,8 +44,10 @@ func volumeTrimStartsNoBoundCall(t *testing.T) {
 		return p
 	}
 	works := program("works", "exit 0")
-	// The message of util-linux fstrim run without the capability on the WSL host.
-	refuses := program("refuses", `echo "fstrim: $2: FITRIM ioctl failed: Operation not permitted"; exit 1`)
+	// The message of util-linux fstrim run without the capability on the WSL host; another locale words it differently.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	refuses := program("refuses", `[ "$LC_ALL" = C ] && echo "fstrim: $2: FITRIM ioctl failed: Operation not permitted"; exit 1`)
+	closed := mustWriteCleanup(t, filepath.Join(dir, "closed"), "") // installed, not executable
 	root := mustWriteCleanup(t, filepath.Join(dir, "root"), "CapEff:\t000001ffffffffff\n")
 	user := mustWriteCleanup(t, filepath.Join(dir, "user"), "CapEff:\t0000000000000000\n")
 	for _, tc := range []struct {
@@ -54,6 +56,7 @@ func volumeTrimStartsNoBoundCall(t *testing.T) {
 	}{
 		{"found", works, root, "ok", "", 2},
 		{"missing", filepath.Join(dir, "none"), root, "missing", "no fstrim program", 0},
+		{"not executable", closed, root, "refused", "permission denied", 0},
 		{"no capability", works, user, "refused", "CAP_SYS_ADMIN", 0},
 		{"refused by the kernel", refuses, root, "refused", "Operation not permitted", 1},
 	} {
