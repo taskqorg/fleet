@@ -75,35 +75,6 @@ WHERE a.project_id='fleet' AND a.task_id=sqlc.arg(task_id) AND e.session_id=sqlc
   AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified')
 ORDER BY a.seq DESC LIMIT 1;
 
--- name: FleetPackRetentionRoots :many
--- Keep live owners even if the old artifact was deleted. Same-content artifacts and derived packs are roots as well.
-SELECT p.content_hash,
-  bool_or(p.deleted_at IS NULL OR p.state <> 'deleted'
-    OR p.task_id IS NOT NULL AND (t.id IS NULL OR t.tombstoned_at IS NULL)
-    OR p.execution_id IS NULL OR e.id IS NULL OR e.tombstoned_at IS NULL
-    OR e.session_id IS NOT NULL AND (s.id IS NULL OR s.tombstoned_at IS NULL)
-    OR EXISTS (SELECT 1 FROM artifact a WHERE a.project_id=p.project_id AND a.scope=p.scope
-               AND a.content_hash=p.content_hash AND a.state <> 'deleted')
-    OR EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy copy ON copy.artifact_id=a.id
-               WHERE a.project_id=p.project_id AND a.scope=p.scope AND a.content_hash=p.content_hash AND copy.state <> 'deleted')
-    OR EXISTS (SELECT 1 FROM artifact a WHERE (a.derived_from_artifact_id=p.id OR a.previous_artifact_id=p.id)
-               AND a.tombstoned_at IS NULL)
-    OR EXISTS (SELECT 1 FROM command c WHERE c.tombstoned_at IS NULL AND
-               (c.payload#>>'{payload,packArtifactId}'=p.id OR c.payload#>>'{payload,artifactId}'=p.id
-                OR (c.payload#>'{payload,files}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
-                OR (c.payload#>'{payload,inputs}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
-                OR c.kind='publishing' AND c.execution_id=p.execution_id))
-    OR EXISTS (SELECT 1 FROM task keep WHERE keep.tombstoned_at IS NULL AND
-               (p.id = ANY(keep.accepted_artifact_ids) OR (keep.delivered_result->'artifactIds') ? p.id))
-    )::boolean AS retained,
-  coalesce(max(p.deleted_at), 'epoch'::timestamptz)::timestamptz AS deleted_at
-FROM artifact p
-LEFT JOIN execution e ON e.id=p.execution_id LEFT JOIN session s ON s.id=e.session_id
-LEFT JOIN task t ON t.id=p.task_id
-WHERE p.project_id='fleet' AND p.scope='prod' AND p.media_type=sqlc.arg(media_type)
-  AND p.name ~ '^publishing-[0-9a-f]{40}\.pack$'
-GROUP BY p.content_hash;
-
 -- name: ArtReservation :one
 SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1;
 
@@ -394,6 +365,31 @@ WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM question q WHERE q.execution_id = e.id AND q.state = 'open')
            AND NOT EXISTS (SELECT 1 FROM artifact pending WHERE pending.execution_id = e.id AND pending.state = 'pending'
                            AND pending.tombstoned_at IS NULL)));
+
+-- name: ClosedPublishingPacks :many
+-- The next pack to delete of a completed task in which the newest pack of every writer's history (session and
+-- workspace) is a merged head. Only a pack no other one builds on is due, so a failed delete never strands a child.
+-- Deleted packs still count, so later calls finish a task. Any unfinished publishing command stops all of it: a
+-- close by PR number names no task. Random order: a stuck pack must not block the rest.
+WITH pack AS (
+ SELECT a.id, a.state, a.seq, a.derived_from_artifact_id AS parent, substr(a.name, 12, 40) AS head,
+   coalesce(a.task_id, e.task_id) AS task_id, e.session_id, e.data->'dispatch'->>'workspaceKey' AS workspace
+ FROM artifact a LEFT JOIN execution e ON e.id = a.execution_id
+ WHERE a.project_id = 'fleet' AND a.role = 'diagnostic' AND a.media_type = @pack_media_type::text
+   AND a.name ~ '^publishing-[0-9a-f]{40}\.pack$' AND a.state <> 'failed' AND a.tombstoned_at IS NULL
+), history AS (
+ SELECT task_id, bool_or(state = 'stored') AS stored,
+   (array_agg(head ORDER BY seq DESC))[1] IN (SELECT d.payload->>'headSha' FROM delivery_pr d
+     WHERE d.project_id = 'fleet' AND d.payload->>'merged' <> '' AND d.tombstoned_at IS NULL) AS merged
+ FROM pack GROUP BY task_id, session_id, workspace
+), due AS (
+ SELECT h.task_id FROM history h JOIN task t ON t.id = h.task_id AND t.state = 'completed' AND t.tombstoned_at IS NULL
+ WHERE NOT EXISTS (SELECT 1 FROM command c WHERE c.kind = 'publishing' AND c.status IN ('pending','accepted','started','unknown'))
+ GROUP BY h.task_id HAVING bool_and(h.merged) AND bool_or(h.stored)
+)
+SELECT p.id FROM pack p JOIN due USING (task_id) WHERE p.state = 'stored'
+  AND NOT EXISTS (SELECT 1 FROM pack child WHERE child.parent = p.id AND child.state IN ('pending','stored'))
+ORDER BY random() LIMIT 1;
 
 -- name: ArtDesignCaptureBase :one
 -- The retained design capture base of a release: a stored Fleet original with the pinned digest and name.

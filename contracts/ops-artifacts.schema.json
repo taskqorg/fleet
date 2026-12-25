@@ -2,7 +2,6 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Coordinator operations of the artifacts domain; the rules are in ops.schema.json $comment and contracts/README.md.",
   "operations": {
-    "fleet_pack_retention_preview": {"read": false, "long": true, "errors": [400,403,409,503], "auth": "architect", "agent": "bound:project", "agentRequest": "FleetPackRetentionPreviewAgentRequest", "description": "Inventory Fleet Garage publishing packs against retained Fleet references and D6 backup trees. Saves a dry-run artifact to the calling execution. No deletion."},
     "artifact_copy_retry": {"read": false, "errors": [400,403,409], "auth": "architect", "agent": "tool", "description": "Operator only."},
     "artifact_get": {"read": true, "errors": [400,404], "auth": "person", "agent": "tool", "changes": ["artifact"], "description": "One artifact by artifactId: its record, copies and download state"},
     "artifact_list": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["artifact", "task"], "description": "Artifacts by execution, task, project, media type, text, state or time, newest first, paged with before and limit"},
@@ -14,9 +13,6 @@
     "stores_list": {"read": true, "errors": [], "auth": "person", "agent": "tool", "description": "Artifact stores with their free space and warning thresholds"}
   },
   "$defs": {
-    "FleetPackRetentionPreviewAgentRequest": {"type": "object", "additionalProperties": false},
-    "FleetPackRetentionPreviewRequest": {"type": "object", "required": ["executionId"], "properties": {"executionId": {"type": "string"}}, "additionalProperties": false},
-    "FleetPackRetentionPreviewReply": {"type": "object", "required": ["artifactId", "sha256", "candidateCount", "candidateBytes", "backupEvidence"], "properties": {"artifactId": {"type": "string"}, "sha256": {"type": "string"}, "candidateCount": {"type": "integer"}, "candidateBytes": {"type": "integer"}, "backupEvidence": {"type": "string"}}},
     "ArtifactCopyRetryReply": {"type": "object", "required": ["retrying"], "properties": {"retrying": {"type": "boolean"}}},
     "ArtifactCopyRetryRequest": {"type": "object", "required": ["artifactId", "storeId"], "properties": {"artifactId": {"type": "string"}, "storeId": {"type": "string"}}, "additionalProperties": true, "$comment": "Operator only."},
     "ArtifactCopyState": {"type": "object", "required": ["storeId", "state"], "properties": {"storeId": {"type": "string"}, "state": {"type": "string"}}},
