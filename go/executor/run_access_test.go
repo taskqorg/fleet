@@ -28,6 +28,7 @@ func TestRunAccess(t *testing.T) {
 	t.Run("start arguments", startArgumentsFit)
 	t.Run("code mode start", codeModeFollowsProfile)
 	t.Run("code mode process", codeProcessIsConfined)
+	t.Run("code mode start folder", codeRuntimeStartsFromWorktree)
 	t.Run("server filter", serverFilterHidesOtherTools)
 	t.Run("Git folders", gitFoldersOfRunOnly)
 	t.Run("Git hooks", repositoryHooksDoNotRun)
@@ -328,6 +329,21 @@ func codeProcessIsConfined(t *testing.T) {
 	c.parts("poll", M{"reset": true})
 	if texts, bad := c.parts("code", M{"source": `return await read(` + enc(filepath.Join(dir, "run.env")) + `)`}); !bad || strings.Contains(strings.Join(texts, ""), "invented") {
 		t.Fatalf("a replaced read root: %v %v", bad, texts)
+	}
+}
+
+// The code server runs in the session worktree, and the runtime's sandbox must let Node start from where it is put: with
+// the worktree as a read root, and without read roots (a Claude grant with no file tool), where it cannot read it. On
+// macOS this is the run's real profile, private folders refused.
+func codeRuntimeStartsFromWorktree(t *testing.T) {
+	worktree := filepath.Join(t.TempDir(), "sessions", "s", "workspaces", "h", "worktree")
+	noErr(t, os.MkdirAll(worktree, 0o700))
+	t.Chdir(worktree)
+	for _, read := range [][]any{{worktree}, {}} {
+		c := newCodeClient(t, M{"dir": worktree, "read": read})
+		if r, bad := c.code(`return 6 * 7`); bad || enc(r["value"]) != "42" {
+			t.Errorf("read roots %v: %v %v", read, bad, r)
+		}
 	}
 }
 
