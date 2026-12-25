@@ -21,10 +21,20 @@ func trustedMCPExecutable(path string) (string, error) {
 		return "", errors.New("MCP executable missing")
 	}
 	st, err := os.Stat(resolved)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || st.Mode().Perm()&0022 != 0 || (owner(st) != os.Geteuid() && owner(st) != 0) {
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || st.Mode().Perm()&0022 != 0 || !trustedMCPOwner(resolved, st, os.Geteuid()) {
 		return "", errors.New("MCP executable must be trusted, regular and not group/other writable")
 	}
 	return resolved, nil
+}
+
+// trustedMCPOwner is whether the file belongs to user or root, or is the very program running this check: inside
+// Claude's shell guard (bwrap) a root-owned release shows owner 65534, as every other user's file does.
+func trustedMCPOwner(resolved string, st os.FileInfo, user int) bool {
+	if owner(st) == user || owner(st) == 0 {
+		return true
+	}
+	running, err := os.Stat("/proc/self/exe") // Linux only, as is the guard
+	return err == nil && resolved == exe() && os.SameFile(st, running)
 }
 
 // mcpBinding is one named MCP server of a host account in the native-account registry.
