@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Cloudflare Access application of fleet.ufobe.com.
@@ -45,7 +46,7 @@ var (
 )
 
 func newGuard(secret, certsURL string) *guard {
-	return &guard{secret: secret, certsURL: certsURL, client: &http.Client{Timeout: 5 * time.Second}}
+	return &guard{secret: secret, certsURL: certsURL, client: obs.Client("cloudflare", &http.Client{Timeout: 5 * time.Second})}
 }
 
 // key returns the signing key by id from a fresh key set, fetching the set when it is old or absent.

@@ -32,7 +32,7 @@ const (
 )
 
 // siteSignInClient never follows a redirect: the credential goes to the declared origin only.
-var siteSignInClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var siteSignInClient = obs.Client("site", &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 
 // sitePasses holds the last pass of each target in memory; after a restart the next request signs in again.
 type sitePasses struct {

@@ -672,7 +672,7 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 }
 
 func antigravityProbeGit(dir string, args ...string) (string, error) {
-	out, err := boundedOutput(hardenedGit(append([]string{"-C", dir}, args...)...), probeWait)
+	out, err := boundedOutput(hardenedGit(append([]string{"-C", dir}, args...)...).Cmd, probeWait)
 	if err != nil {
 		return "", fmt.Errorf("probe Git check failed (%s): %w", args[0], err)
 	}

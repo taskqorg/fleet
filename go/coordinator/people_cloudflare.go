@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const cloudflareAuditPrefix = "cloudflare-access:"
@@ -50,12 +51,12 @@ func cloudflarePeopleFromEnv() (*peopleCloudflare, error) {
 		return nil, err
 	}
 	return &peopleCloudflare{
-		client: &http.Client{
+		client: obs.Client("cloudflare", &http.Client{
 			Timeout: 10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
-		},
+		}),
 		url:     "https://api.cloudflare.com/client/v4/accounts/" + account + "/access/groups/" + group,
 		groupID: group,
 		token:   token,

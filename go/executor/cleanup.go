@@ -117,7 +117,7 @@ func removeSharedMemory(pids map[string]bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/bin/ipcs", "-m", "-p").Output()
+	out, err := obs.CommandContext(ctx, "/usr/bin/ipcs", "-m", "-p").Output()
 	if err != nil {
 		return
 	}
@@ -136,7 +136,7 @@ func removeSharedMemory(pids map[string]bool) {
 			continue
 		}
 		if pids[cpid] || pids[lpid] {
-			_ = exec.CommandContext(ctx, "/usr/bin/ipcrm", "-m", id).Run()
+			_ = obs.CommandContext(ctx, "/usr/bin/ipcrm", "-m", id).Run()
 		}
 	}
 }
@@ -304,12 +304,14 @@ func (e *executor) startSweep() {
 	ctx := e.baseCtx()
 	errtrack.Go("cleanup.sweep", func() {
 		for ctx.Err() == nil {
+			_, turn := obs.Start(ctx, "pass.cleanup-sweep", obs.KindPass)
 			diagnostic := e.newInventoryDiagnostic()
 			c := e.sweepLocal(roots, tmp, diagnostic, 0)
 			if ctx.Err() == nil {
 				c.add(e.inventoryPass(roots, tmp, diagnostic))
 			}
 			c.record("sweep")
+			turn.End(nil)
 			select {
 			case <-ctx.Done():
 				return

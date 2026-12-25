@@ -26,6 +26,7 @@ import (
 
 	"fleet/contract"
 	"fleet/errtrack"
+	"fleet/obs"
 )
 
 // projectEnvConfig: what the launch hands the server (one JSON argument).
@@ -84,9 +85,9 @@ func podmanEnv(home, runtime, path string) []string {
 	return env
 }
 
-func (c projectEnvConfig) podman(ctx context.Context, args ...string) *exec.Cmd {
+func (c projectEnvConfig) podman(ctx context.Context, args ...string) *obs.Cmd {
 	env := podmanEnv(c.Home, c.Runtime, c.Path)
-	cmd := exec.CommandContext(ctx, podmanPath(env), args...)
+	cmd := obs.CommandContext(ctx, podmanPath(env), args...)
 	cmd.Env = env
 	cmd.Dir = c.Home
 	cmd.WaitDelay = 10 * time.Second // a stopped call never waits for a leftover that holds a pipe

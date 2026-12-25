@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"fleet/contract"
 	"fleet/githubapp"
+	"fleet/obs"
 )
 
 // The snapshot and call line types are the contract the coordinator writes (contracts/gateway.schema.json).
@@ -273,8 +275,11 @@ func (g *gateway) refresh(force bool) {
 		return
 	}
 	g.seen = info
+	_, span := obs.Start(context.Background(), "gateway.snapshot-refresh", obs.KindInternal)
+	defer span.End(nil)
 	data, s, err := readSnapshot(g.config.Snapshot)
 	if err != nil {
+		span.Fail("decode")
 		g.rejected.Add(1)
 		logf("snapshot refused, keeping the last good one: %v", err)
 		return

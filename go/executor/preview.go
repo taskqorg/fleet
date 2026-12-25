@@ -18,10 +18,11 @@ import (
 	"time"
 
 	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 var ffmpegVersion = sync.OnceValue(func() string {
-	out, err := exec.Command("ffmpeg", "-version").Output()
+	out, err := obs.Command("ffmpeg", "-version").Output()
 	if err != nil {
 		return ""
 	}
@@ -82,15 +83,15 @@ func previewCommand(src, out string, poster bool, format string) *exec.Cmd {
 	if runtime.GOOS == "linux" && exists("/usr/bin/prlimit") {
 		wrap = append(wrap, "prlimit", fmt.Sprintf("--as=%d", setting("FLEET_PREVIEW_MEMORY_BYTES", 1<<30)))
 	}
-	c := exec.Command("nice", append(append(wrap, "ffmpeg"), args...)...)
-	return c
+	c := obs.Command("nice", append(append(wrap, "ffmpeg"), args...)...)
+	return c.Cmd
 }
 
 // unshareWorks: unshare can make a user and network namespace here. Ubuntu 24.04 blocks unprivileged user namespaces
 // (kernel.apparmor_restrict_unprivileged_userns=1), so unshare exits 1 and every preview would fail; there the preview
 // runs without the network namespace (still nice, prlimit and the time bound).
 var unshareWorks = sync.OnceValue(func() bool {
-	return exists("/usr/bin/unshare") && exec.Command("/usr/bin/unshare", "--user", "--map-root-user", "--net", "true").Run() == nil
+	return exists("/usr/bin/unshare") && obs.Command("/usr/bin/unshare", "--user", "--map-root-user", "--net", "true").Run() == nil
 })
 
 func runPreview(c *exec.Cmd) error {

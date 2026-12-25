@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"fleet/errtrack"
+	"fleet/obs"
 
 	"golang.org/x/net/html"
 )
@@ -70,11 +71,11 @@ type token struct {
 func githubClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
-	return &http.Client{
+	return obs.Client("github", &http.Client{
 		Transport:     t,
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	})
 }
 
 func appKey(raw []byte) (*rsa.PrivateKey, error) {

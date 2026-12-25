@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const (
@@ -151,11 +152,18 @@ type Reply struct {
 	Result json.RawMessage `json:"result,omitempty"`
 }
 
-var local = &http.Client{
+var local = obs.Client("publisher", &http.Client{
 	Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", Socket)
 	}},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+})
+
+// DrainSpans takes the publisher's finished spans.
+func DrainSpans(ctx context.Context) ([]json.RawMessage, error) {
+	var spans []json.RawMessage
+	err := localCall(obs.Unrecorded(ctx), http.MethodGet, "/spans", "", nil, &spans)
+	return spans, err
 }
 
 func Probe(ctx context.Context) Readiness {

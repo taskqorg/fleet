@@ -13,6 +13,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -143,7 +145,9 @@ func kitLockWait(q *Request, timeout time.Duration, keys ...string) error {
 	if _, err := q.tx.Exec(q.ctx(), `SELECT set_config('statement_timeout','0',true)`); err != nil {
 		return err
 	}
+	waited := obs.Wait(q.ctx(), "kit-lock")
 	err := kitLockWaitLocked(q, timeout, keys...)
+	waited(err)
 	if err == nil {
 		_, err = q.tx.Exec(q.ctx(), `SELECT set_config('statement_timeout',$1,true)`, prev)
 	}
@@ -542,6 +546,13 @@ func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 		k.sick(q, now)
 		return fmt.Errorf("work %s selection: %w", q.Name, err)
 	}
+	if len(claims) > 0 { // an idle selection is no pass: the statement meter holds its cost
+		var span *obs.Span
+		ctx, span = obs.Start(ctx, "pass.work."+q.Name, obs.KindPass)
+		items := uint64(len(claims))
+		span.Items = &items
+		defer span.End(nil)
+	}
 	pb := &kitPassBusy{}
 	stepErr, bookErr := k.run(context.WithValue(ctx, kitPassBusyKey{}, pb), q, now, claims)
 	if ctx.Err() == nil {
@@ -595,7 +606,16 @@ func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []
 		return errors.Join(stepErr, ctx.Err()), bookErr
 	}
 	batch := func(cs []*kitClaim) error {
-		err := k.tx(ctx, func(r *Request) error { return q.Batch(r, now, cs) })
+		batchCtx, span := obs.Start(ctx, "work."+q.Name+".batch", obs.KindInternal)
+		items := uint64(len(cs))
+		span.Items = &items
+		err := k.tx(batchCtx, func(r *Request) error { return q.Batch(r, now, cs) })
+		if errors.Is(err, errKitSkip) {
+			span.Outcome = obs.Refused
+			span.End(nil)
+		} else {
+			span.End(err)
+		}
 		if err != nil {
 			var busy advisoryBusyError
 			if errors.As(err, &busy) {
@@ -674,7 +694,17 @@ func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitCla
 		}
 		defer k.a.updateDrain.Leave()
 	}
+	ctx, span := obs.Start(ctx, "work."+q.Name, obs.KindInternal)
+	if kitItemName.MatchString(c.Key) {
+		span.Set("fleet.item", c.Key)
+	}
 	err := k.step(ctx, q, now, c)
+	if errors.Is(err, errKitSkip) {
+		span.Outcome = obs.Refused // a busy lock: the next pass runs it
+		span.End(nil)
+	} else {
+		span.End(err)
+	}
 	if err == nil {
 		return nil, nil
 	}
@@ -694,6 +724,9 @@ func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitCla
 	}
 	return err, k.fail(ctx, q, now, c, err)
 }
+
+// kitItemName: the item keys a span may name: ids, repository and number. Anything else (an address, a text) stays out.
+var kitItemName = regexp.MustCompile(`^[A-Za-z0-9_.:/#-]{1,120}$`)
 
 // kitCalls: the calls one item may make in one run of its step (a submit, a listing after an unknown submit, ...).
 const kitCalls = 4

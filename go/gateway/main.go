@@ -27,7 +27,7 @@ var errUsage = errors.New("usage: fleet-gateway selftest | serve <config.json> |
 func main() {
 	// Unexpected errors and panics go to Bugsink (docs/designs/fleet-error-tracking.md), as in the coordinator.
 	host, _ := os.Hostname()
-	obs.Service, obs.HostID, obs.Version = "gateway", host, version
+	obs.Main("gateway", version)
 	if err := errtrack.Start(errtrack.DSN(), "gateway", host, version); err != nil {
 		fmt.Fprintf(os.Stderr, "fleet-gateway: error tracking off: %v\n", err)
 	}
@@ -77,7 +77,8 @@ func run(args []string) error {
 		if secret == "" {
 			return errors.New("guard: FLEET_BROWSER_SECRET is required")
 		}
-		listener, err := listen(address) // fleet-access-guard.socket holds the port across restarts
+		obs.SetSink(obs.Spool(os.ExpandEnv("$HOME/.local/share/fleet/gateway/state/spans"))) // the gateway's spool
+		listener, err := listen(address)                                                     // fleet-access-guard.socket holds the port across restarts
 		if err != nil {
 			return err
 		}

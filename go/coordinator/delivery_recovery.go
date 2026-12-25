@@ -326,6 +326,8 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		latestChange := worker.Number == newestChange[tid].Number
 		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
 		var err error
+		// One span per pull request.
+		ctx, turn := obs.Start(obs.WithLabels(obs.WithLabels(ctx, "fleet.repo", ref.Slug), "fleet.pull", worker.Number), "delivery.pull", obs.KindInternal)
 		switch {
 		case worker.Abandoned:
 			err = recordDeliveryRecoverySkip(ctx, a, target, "", "change-abandoned")
@@ -337,6 +339,7 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		default:
 			err = deliveryCIWorkerPoll(ctx, a, target, queue, read)
 		}
+		turn.End(err)
 		if err != nil {
 			log.Printf("delivery recovery %s: %v", target.key(), err)
 		}

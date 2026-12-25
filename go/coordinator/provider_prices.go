@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // priceSource: parse returns the rates of one page, or why it could not be read. ran: the model IDs of recent runs, for a
@@ -28,10 +29,10 @@ var providerPriceSources = []priceSource{
 	{"Google Gemini", "gemini-", "https://ai.google.dev/gemini-api/docs/pricing", "https://aistudio.google.com/docs/pricing.md", geminiPrices},
 }
 
-var providerPriceClient = &http.Client{
+var providerPriceClient = obs.Client("provider", &http.Client{
 	Timeout:       10 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+})
 
 func fetchProviderPrice(ctx context.Context, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

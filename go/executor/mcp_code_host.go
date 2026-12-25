@@ -24,6 +24,7 @@ import (
 
 	"fleet/errtrack"
 	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 // sh runs one command for the code: bash -c in the worktree or cwd, under the execution's shell policy, with the code
@@ -92,12 +93,12 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 			argv = slices.Insert(argv, 1, "--seccomp", "3")
 		}
 	}
-	cmd := exec.Command(exe(), append([]string{"code-shell", filterArg}, argv...)...)
+	cmd := obs.Command(exe(), append([]string{"code-shell", filterArg}, argv...)...)
 	cmd.ExtraFiles = files
 	cmd.Dir = cwd
 	cmd.Env = shellEnv(s.spec.Env, policy)
 	if s.spec.GitEnv != nil {
-		gitApply(cmd, *s.spec.GitEnv)
+		gitApply(cmd.Cmd, *s.spec.GitEnv)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -114,7 +115,7 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 		return nil, callError("error", "job-ended", "the runtime was reset or the code server is stopping")
 	}
 	// What the command left running in its group is killed when it exits, before the reap (supervise.Spawn).
-	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: deadline, KillLeftovers: true})
+	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, Deadline: deadline, KillLeftovers: true})
 	if err != nil {
 		s.mu.Unlock()
 		return nil, callError("error", "sh-start", err.Error())
@@ -149,7 +150,7 @@ func codeShellGuardian(args []string) error {
 		io.Copy(io.Discard, lease)
 		syscall.Kill(-os.Getpid(), syscall.SIGKILL)
 	})
-	cmd := exec.Command(args[1], args[2:]...)
+	cmd := obs.Command(args[1], args[2:]...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if args[0] == "seccomp" {
 		filter := os.NewFile(4, "shell seccomp")
@@ -158,7 +159,7 @@ func codeShellGuardian(args []string) error {
 		cmd.ExtraFiles = []*os.File{filter}
 	}
 	// The shell stays in this guardian's group, which the lease's end kills.
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, SameGroup: true})
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, SameGroup: true})
 	if err == nil {
 		err = proc.Wait()
 	}

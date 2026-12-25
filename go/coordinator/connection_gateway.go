@@ -513,7 +513,7 @@ func connReconcile(ctx context.Context, a *App) error {
 		return connReconcileMarkUnknown(ctx, a, "usage request: invalid gateway URL")
 	}
 	req.Header.Set("Authorization", "Bearer "+usageToken)
-	res, err := http.DefaultClient.Do(req)
+	res, err := usageClient.Do(req)
 	if err != nil {
 		reason := fmt.Sprintf("usage request: %v", err)
 		if usageToken != "" {
@@ -938,3 +938,6 @@ func cfAccessHeaders() map[string]string {
 	}
 	return out
 }
+
+// usageClient reads a connection's usage at its provider.
+var usageClient = obs.Client("provider", &http.Client{})

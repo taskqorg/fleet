@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fleet/contract"
+	"fleet/obs"
 	"fmt"
 	"math"
 	"os"
@@ -228,7 +229,7 @@ func (h harness) Protocol(cmd *exec.Cmd, root, native string, p map[string]any, 
 // codexAppServer turns the exec command into `codex app-server`, keeping only its -c/--disable/--enable flags: all of
 // codexIsolation and the per-run additions; codexExecOnly has no app-server form (see there).
 func codexAppServer(old *exec.Cmd) *exec.Cmd {
-	c := exec.Command(old.Path)
+	c := obs.Command(old.Path)
 	c.Args = []string{old.Args[0], "app-server"}
 	c.Env, c.Dir, c.SysProcAttr = old.Env, old.Dir, old.SysProcAttr
 	args := old.Args[1:]
@@ -238,7 +239,7 @@ func codexAppServer(old *exec.Cmd) *exec.Cmd {
 			i++
 		}
 	}
-	return c
+	return c.Cmd
 }
 
 type codexSession struct {

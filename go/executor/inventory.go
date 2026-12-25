@@ -113,7 +113,7 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 					cmd := hardenedGit("-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 					var status bytes.Buffer
 					cmd.Stdout = &status
-					proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 5 * time.Second, KillLeftovers: true})
+					proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, Deadline: 5 * time.Second, KillLeftovers: true})
 					if err == nil {
 						err = proc.Wait()
 					}

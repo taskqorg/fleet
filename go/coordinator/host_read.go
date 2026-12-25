@@ -22,6 +22,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -314,7 +315,7 @@ func ownJournal(ctx context.Context, from, to time.Time, read func(io.Reader) er
 	// (journalctl answers null for one over 4096 bytes otherwise, which would hide a match).
 	args := append([]string{"--no-pager", "--quiet", "--all", "--output=json", "--output-fields=MESSAGE",
 		"--since=@" + strconv.FormatInt(from.Unix(), 10), "--until=@" + strconv.FormatInt(to.Unix()+1, 10)}, match...)
-	cmd := osexec.CommandContext(ctx, bin, args...)
+	cmd := obs.CommandContext(ctx, bin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

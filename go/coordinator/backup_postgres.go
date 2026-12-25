@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const (
@@ -149,6 +150,12 @@ func (a *App) importBackupReceipts(ctx context.Context, dirs ...string) error {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
+			if m := backupStepName.FindStringSubmatch(name); m != nil && entry.Type().IsRegular() {
+				if err := importBackupStep(ctx, root, name); err != nil {
+					errs = append(errs, fmt.Errorf("backup step %s: %w", name, err))
+				}
+				continue
+			}
 			match := backupReceiptName.FindStringSubmatch(name)
 			if match != nil && entry.Type().IsRegular() {
 				receipts = append(receipts, receipt{root, name, match[1]})
@@ -163,6 +170,33 @@ func (a *App) importBackupReceipts(ctx context.Context, dirs ...string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// A stage of the nightly backup (fleet-backup.sh step): name, status and its start and end in Unix microseconds.
+var backupStepName = regexp.MustCompile(`^([0-9]+)-[A-Za-z0-9]{8}\.step$`)
+var backupStage = regexp.MustCompile(`^[a-z_]{1,40}$`)
+
+// importBackupStep records the stage as one span of service fleet-backup, the script's own span door: it is bash.
+func importBackupStep(ctx context.Context, root *os.Root, name string) error {
+	content, err := root.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	fields := strings.Split(strings.TrimSuffix(string(content), "\n"), "\t")
+	if len(fields) == 3 && backupStage.MatchString(fields[0]) {
+		from, until, _ := strings.Cut(fields[2], " ")
+		start, err1 := strconv.ParseInt(from, 10, 64)
+		end, err2 := strconv.ParseInt(until, 10, 64)
+		if err1 == nil && err2 == nil && end >= start {
+			_, span := obs.StartAt(context.WithoutCancel(ctx), "backup."+fields[0], obs.KindInternal, time.UnixMicro(start))
+			span.Service, span.DurationNs = "fleet-backup", uint64(end-start)*1000
+			if fields[1] != "ok" {
+				span.Fail("internal")
+			}
+			span.EndReading()
+		}
+	}
+	return root.Remove(name) // a malformed stage is not a result: nothing to repeat
 }
 
 func (a *App) importBackupReceipt(ctx context.Context, root *os.Root, name, micros string) error {

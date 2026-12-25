@@ -16,7 +16,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const tokenSpecsPath = "/v1/call/-/connections"
@@ -194,10 +194,10 @@ func registerServers(harness, home, exe string, env map[string]string, names []s
 			cfg, _ := json.Marshal(map[string]any{"type": "stdio", "command": exe, "args": []string{"mcp", "connection", n}, "env": env})
 			// Add first; an entry of the same name (an older copy with its spec inline) is replaced only then, so a refused
 			// add never loses a server.
-			b, err := exec.Command("claude", "mcp", "add-json", "-s", "user", n, string(cfg)).CombinedOutput()
-			if err != nil && exec.Command("claude", "mcp", "get", n).Run() == nil {
-				if err = exec.Command("claude", "mcp", "remove", "-s", "user", n).Run(); err == nil {
-					b, err = exec.Command("claude", "mcp", "add-json", "-s", "user", n, string(cfg)).CombinedOutput()
+			b, err := obs.Command("claude", "mcp", "add-json", "-s", "user", n, string(cfg)).CombinedOutput()
+			if err != nil && obs.Command("claude", "mcp", "get", n).Run() == nil {
+				if err = obs.Command("claude", "mcp", "remove", "-s", "user", n).Run(); err == nil {
+					b, err = obs.Command("claude", "mcp", "add-json", "-s", "user", n, string(cfg)).CombinedOutput()
 				}
 			}
 			if err != nil {
@@ -207,27 +207,27 @@ func registerServers(harness, home, exe string, env map[string]string, names []s
 		}
 		for _, n := range current {
 			if !slices.Contains(names, n) {
-				_ = exec.Command("claude", "mcp", "remove", "-s", "user", n).Run()
+				_ = obs.Command("claude", "mcp", "remove", "-s", "user", n).Run()
 				fmt.Fprintf(out, "%s: removed from Claude Code (the token no longer names it)\n", n)
 			}
 		}
 	case "codex":
 		current := codexFleetServers()
 		for _, n := range names {
-			_ = exec.Command("codex", "mcp", "remove", n).Run()
+			_ = obs.Command("codex", "mcp", "remove", n).Run()
 			args := []string{"mcp", "add", n}
 			for _, k := range []string{"FLEET_GATEWAY_URL", "FLEET_TOKEN_FILE"} {
 				args = append(args, "--env", k+"="+env[k])
 			}
 			args = append(args, "--", exe, "mcp", "connection", n)
-			if b, err := exec.Command("codex", args...).CombinedOutput(); err != nil {
+			if b, err := obs.Command("codex", args...).CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("codex mcp add %s: %v: %s", n, err, bytes.TrimSpace(b))
 			}
 			fmt.Fprintf(out, "%s: registered in Codex\n", n)
 		}
 		for _, n := range current {
 			if !slices.Contains(names, n) {
-				_ = exec.Command("codex", "mcp", "remove", n).Run()
+				_ = obs.Command("codex", "mcp", "remove", n).Run()
 				fmt.Fprintf(out, "%s: removed from Codex (the token no longer names it)\n", n)
 			}
 		}
@@ -338,7 +338,7 @@ func claudeFleetServers(home string) []string {
 
 // codexFleetServers: Codex's servers that run fleet-executor mcp connection (codex mcp list --json).
 func codexFleetServers() []string {
-	b, err := exec.Command("codex", "mcp", "list", "--json").Output()
+	b, err := obs.Command("codex", "mcp", "list", "--json").Output()
 	if err != nil {
 		return nil
 	}

@@ -17,7 +17,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -27,6 +26,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 	"fleet/updatedrain"
 )
 
@@ -128,23 +128,23 @@ type part struct {
 }
 
 type updater struct {
-	base            string             // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
-	repoURL         string             // git smart HTTP URL of the repository, for latestUI
-	key             ed25519.PublicKey
-	target          string // <os>-<arch>
-	client          *http.Client
-	now             func() time.Time
-	window, tick    time.Duration
-	coordURL        string // coordinator health on PDS18
-	gatewayURL      string
-	guardURL        string // Access origin guard /verify on PDS18; "" skips the smoke
-	dumpCmd         func(ver, file string) error
-	backupDir       string
-	backupReport    func(job, status, detail string) error
-	migrates        func(staged string) (backupMode, error)
-	cacheDir        string               // conditional GET cache (ETag and body per URL); "" caches nothing
-	bugsinkDir      string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
-	published       map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
+	base         string // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
+	repoURL      string // git smart HTTP URL of the repository, for latestUI
+	key          ed25519.PublicKey
+	target       string // <os>-<arch>
+	client       *http.Client
+	now          func() time.Time
+	window, tick time.Duration
+	coordURL     string // coordinator health on PDS18
+	gatewayURL   string
+	guardURL     string // Access origin guard /verify on PDS18; "" skips the smoke
+	dumpCmd      func(ver, file string) error
+	backupDir    string
+	backupReport func(job, status, detail string) error
+	migrates     func(staged string) (backupMode, error)
+	cacheDir     string               // conditional GET cache (ETag and body per URL); "" caches nothing
+	bugsinkDir   string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
+	published    map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
@@ -206,9 +206,10 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 		return resumed
 	}
 	log.Printf("%s: %s -> %s", p.name, running, cand)
-	dir, err := u.fetch(p, cand)
+	var dir string
+	err := stepSpan("fetch", cand, func() (err error) { dir, err = u.fetch(p, cand); return err })
 	if err == nil && p.name == "executor" {
-		err = u.prepareHarnesses(p, dir)
+		err = stepSpan("harnesses", cand, func() error { return u.prepareHarnesses(p, dir) })
 	}
 	var ref refusal
 	if errors.As(err, &ref) {
@@ -217,7 +218,7 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if err != nil {
 		return u.result(cand, "error", err.Error())
 	}
-	if err := u.prepareInstall(p, cand, dir); err != nil {
+	if err := stepSpan("install", cand, func() error { return u.prepareInstall(p, cand, dir) }); err != nil {
 		return u.result(cand, "error", err.Error())
 	}
 	if p.uiPool != "" && p.app != "" {
@@ -226,13 +227,13 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 		}
 	}
 	if p.app != "" {
-		u.uploadSourcemaps(filepath.Join(p.root, cand, p.app), cand)
+		stepSpan("sourcemaps", cand, func() error { u.uploadSourcemaps(filepath.Join(p.root, cand, p.app), cand); return nil })
 	}
-	release, err := p.beginDrain(p.selfExec)
-	if err != nil {
+	var release func()
+	if err := stepSpan("drain", cand, func() (err error) { release, err = p.beginDrain(p.selfExec); return err }); err != nil {
 		return u.drainResult(cand, err)
 	}
-	if err := switchCurrent(p.r, cand); err != nil {
+	if err := stepSpan("switch", cand, func() error { return switchCurrent(p.r, cand) }); err != nil {
 		release()
 		return u.result(cand, "error", err.Error())
 	}
@@ -313,7 +314,7 @@ func (u *updater) fetch(p *part, ver string) (string, error) {
 		}
 	}
 	for _, b := range p.bins {
-		if out, err := exec.Command(filepath.Join(partDir, b), "selftest").CombinedOutput(); err != nil {
+		if out, err := obs.Command(filepath.Join(partDir, b), "selftest").CombinedOutput(); err != nil {
 			return "", fmt.Errorf("%w: %s: %v %s", refusal("selftest"), b, err, bytes.TrimSpace(out))
 		}
 	}
@@ -576,7 +577,7 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		}
 		attemptAt := u.now()
 		if restart {
-			if err := p.restart(); err != nil {
+			if err := stepSpan("restart", ver, p.restart); err != nil {
 				log.Printf("%s: restart: %v", p.name, err)
 				if stage, ok := err.(coordinatorRestartFailure); ok {
 					p.retainCoordinatorFailure(ver, attemptAt, u.now(), &contract.CoordinatorFailure{
@@ -590,7 +591,15 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			release = nil
 		}
 		restart = true
-		result, evidence, failure := u.probe(p, ver)
+		var result probe
+		var evidence *contract.ExecutorProbeEvidence
+		var failure *contract.CoordinatorFailure
+		stepSpan("probe", ver, func() error {
+			if result, evidence, failure = u.probe(p, ver); result != up {
+				return errors.New("release is not up")
+			}
+			return nil
+		})
 		if prior := p.st.FirstExecutorProbe; evidence != nil && (prior == nil || prior.Release != ver) {
 			p.st.FirstExecutorProbe = evidence
 		}
@@ -635,7 +644,7 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			return u.drainResult(ver, err)
 		}
 		defer release()
-		if err := relink(p.r, "current", filepath.Base(prev)); err != nil {
+		if err := stepSpan("rollback", ver, func() error { return relink(p.r, "current", filepath.Base(prev)) }); err != nil {
 			return u.result(ver, "failed", err.Error())
 		}
 		if err := p.restart(); err != nil {
@@ -886,7 +895,7 @@ func (u *updater) getCached(url string, check func([]byte) error) (cached, error
 
 func command(argv ...string) func() error {
 	return func() error {
-		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		out, err := obs.Command(argv[0], argv[1:]...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%s: %v %s", strings.Join(argv, " "), err, bytes.TrimSpace(out))
 		}

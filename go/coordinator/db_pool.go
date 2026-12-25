@@ -110,6 +110,7 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	if running, _ := ctx.Value(dbStatementKey{}).(*runningStatement); running != nil {
 		t.meter.end(conn, running, data.Err)
+		obs.From(ctx).Statement(running.statement, time.Since(running.since))
 		reportStatementTimeout(ctx, t.name, running.statement, data.Err)
 	}
 	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
@@ -144,6 +145,7 @@ func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data p
 		return
 	}
 	t.meter.end(conn, b.runningStatement, data.Err)
+	obs.From(ctx).Statement(b.statement, time.Since(b.since))
 	reportStatementTimeout(ctx, t.name, b.statement, data.Err)
 }
 

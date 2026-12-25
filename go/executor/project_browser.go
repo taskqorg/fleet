@@ -273,12 +273,12 @@ func browserCommand(config any, home string, check bool) *exec.Cmd {
 }
 
 func sceneChromiumCommand(chrome *exec.Cmd, stderr io.Writer) *exec.Cmd {
-	cmd := exec.Command(exe(), append([]string{"scene-chromium", chrome.Path}, chrome.Args[1:]...)...)
+	cmd := obs.Command(exe(), append([]string{"scene-chromium", chrome.Path}, chrome.Args[1:]...)...)
 	cmd.Dir, cmd.Env = os.Getenv("HOME"), mcpChildEnv(os.Getenv("PATH"))
 	cmd.Stderr = stderr
 	// Map the CDP streams to Chromium's fd 3 and 4. The guardian's lifetime and status stay private.
 	cmd.ExtraFiles = []*os.File{os.Stdin, os.Stdout}
-	return cmd
+	return cmd.Cmd
 }
 
 func browserNodeCommand(node string, config any, home string, check bool) *exec.Cmd {
@@ -286,14 +286,14 @@ func browserNodeCommand(node string, config any, home string, check bool) *exec.
 	if check {
 		args = append(args, "check")
 	}
-	c := exec.Command(node, args...)
+	c := obs.Command(node, args...)
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + os.TempDir()}
 	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION", mcpOwnerPIDKey} {
 		if value := os.Getenv(key); value != "" {
 			c.Env = append(c.Env, key+"="+value)
 		}
 	}
-	return c
+	return c.Cmd
 }
 
 func serveProjectBrowser(arg string) error {
@@ -331,7 +331,7 @@ func serveProjectBrowser(arg string) error {
 		cmd = browserCommand(cfg, os.Getenv("HOME"), false)
 	}
 	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
-	return cmd.Run()
+	return obs.RunCmd(cmd)
 }
 
 type browserProbeError string
@@ -744,9 +744,9 @@ func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
 		return errors.New("browser-prefix-unbound")
 	}
 	command, _ := jAt(servers, "project-browser", "command").(string)
-	cmd := exec.Command(wrapper, claudeLine(append([]string{command}, jStrings(jAt(servers, "project-browser", "args"))...)...))
+	cmd := obs.Command(wrapper, claudeLine(append([]string{command}, jStrings(jAt(servers, "project-browser", "args"))...)...))
 	cmd.Env, cmd.Dir = env, home
-	return browserCallProbe(ctx, cmd)
+	return browserCallProbe(ctx, cmd.Cmd)
 }
 
 // browserCallProbe starts an MCP server command and asks for one call that starts the browser.
@@ -835,12 +835,12 @@ func probeOwnedBrowserLaunch(ctx context.Context, executable, home string) error
 	}
 	defer os.RemoveAll(profile)
 	var stderr tailBuffer
-	cmd := exec.Command(executable, append(append([]string{}, chromiumOwnedFlags...), "--user-data-dir="+profile, "--dump-dom", "about:blank")...)
+	cmd := obs.Command(executable, append(append([]string{}, chromiumOwnedFlags...), "--user-data-dir="+profile, "--dump-dom", "about:blank")...)
 	cmd.Args[0] = "fleet-browser-chromium"
 	cmd.Env, cmd.Dir = setHome(mcpChildEnv(os.Getenv("PATH")), home), home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = io.Discard, &stderr
-	err = boundedRunContext(ctx, cmd, probeWait)
+	err = boundedRunContext(ctx, cmd.Cmd, probeWait)
 	if err == nil {
 		return nil
 	}

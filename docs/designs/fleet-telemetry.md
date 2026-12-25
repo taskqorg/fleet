@@ -105,7 +105,7 @@ One unit of timed work is one `span` row. Rates, error ratios and percentiles co
 | Column | Type | Meaning |
 |---|---|---|
 | `trace_id`, `span_id`, `parent_span_id` | `FixedString(32)`, `FixedString(16)`, `FixedString(16)` | W3C ids as lower-case hex; root has empty parent |
-| `service` | `LowCardinality(String)` | `coordinator`, `executor`, `gateway`, `harness:<name>` |
+| `service` | `LowCardinality(String)` | `coordinator`, `executor`, `gateway`, `publisher`, `fleet-update`, `fleet-backup`, `harness:<name>` |
 | `host_id`, `version` | `LowCardinality(String)` | where it ran and the release version |
 | `name` | `LowCardinality(String)` | operation name, see naming rules |
 | `kind` | `Enum8` | `server` (handles an incoming request), `client` (outbound call), `internal` (work inside a service), `pass` (one run of a periodic loop), `check` (a reading: heartbeat, store probe, recovered drop count) |
@@ -117,6 +117,7 @@ One unit of timed work is one `span` row. Rates, error ratios and percentiles co
 | `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write` | `Nullable(UInt64)` | model calls |
 | `units`, `unit_kind` | `Nullable(Float64)`, `LowCardinality(String)` | gateway cost units, credits |
 | `bytes`, `items`, `retries` | `Nullable(UInt64)` | |
+| `pg_calls`, `pg_ms` | `Nullable(UInt32)`, `Nullable(Float32)` | database statements under the span, see [Programs and doors](#programs-and-doors) |
 | `load1`, `mem_free`, `disk_free`, `store_free` | `Nullable(Float64)` | `check` spans only |
 | `cpu_seconds`, `rss_bytes`, `peak_rss_bytes`, `open_files` | `Nullable(Float64)`, `Nullable(UInt64)`, `Nullable(UInt64)`, `Nullable(UInt32)` | `process.reading` spans (CPU since last beat, RSS, open files) and execution spans (CPU and peak memory of the harness process tree) |
 | `attrs` | `Map(LowCardinality(String), String)` | everything else |
@@ -157,10 +158,10 @@ Rules for the values:
 | Process readings | one `check` span `process.reading` per Fleet process per heartbeat, child of `host.heartbeat`, `attrs['fleet.process']` = `coordinator`, `gateway`, `executor`, `fleet-update`, `postgres`, `clickhouse`, `garage`, `cloudflared`: CPU seconds since the last beat, RSS, open files. See [Process readings](#process-readings) |
 | Execution resources | the execution end span carries `cpu_seconds` and `peak_rss_bytes` of the harness process tree |
 | Detached harness cleanup | When the worker observed stdout EOF and still reports cleanup unknown, the execution end span carries `fleet.worker.cleanup.stage` and `fleet.worker.cleanup.reason`. The worker keeps the first reason that made cleanup unknown, even if it was observed before EOF or a later check succeeded. The original start receipt joins on `fleet.command_id`, `execution_id` and `host_id`. |
-| Gateway | `client` span `gateway.call` per call (connection, provider, status, units); `internal` span per snapshot refresh |
+| Gateway | `server` span per request, `client` span per provider call, `internal` span `gateway.snapshot-refresh` per new snapshot |
 | Harness | turns, model calls, tool calls and shell commands (stage 3, data foundation Phase 4 adapters) |
 | Lab | trials are executions; scores join by `execution_id` at read time |
-| Self-update | each step is a span under one `update` trace per run |
+| Self-update and backup | one `update.<command>` span per fleet-update run with a child `update.<step>` per step; one `backup.<stage>` span per stage of the nightly backup |
 | Telemetry itself | one `check` span `telemetry.recovered` after an outage, with the number of spans lost during it; one `telemetry.gap` after rows were removed at a bound, with their number, from the arrival of the first removed batch to the last |
 
 Detached harness cleanup uses fixed reason codes. `observe_owned` records `process_scan_failed`, `settle_owned` records `settlement_scan_failed`, `owned_identity_unreadable` or `owned_processes_remaining`, and `shutdown_grace` records `harness_exit_unconfirmed`. `mcp_owner`, `mcp_groups`, `cleanup_owned` and `protocol` record `owner_close_failed`, `group_cleanup_unconfirmed`, `owned_cleanup_failed` and `protocol_outcome_unconfirmed` respectively. The observation carries no process identifiers, error text, arguments or output. Interrupted drains, other reader exits without EOF, successful cleanup and workers without this evidence omit the attributes. Use `process.closed` for the close flags and the command record for receipt state. This span does not attest to delivery of either.
@@ -250,6 +251,36 @@ Item failures use the existing Problems path with a stable cause per pass. Furth
 | CI recovery admission | Measured by [admission stage spans](#5-query-surface); GLOBAL wait contributors are not yet attributed. |
 | Task lifecycle audit | Measured by [phase spans](#1-record-model) for the backlog and eight phases. The run-budget phase reports measured GLOBAL holds separately from the existing wait spans. |
 | Other scheduled scans | Some loops retain shared snapshots or checkpoint transactions. Bounded task audits outside stale-decision withdrawal still start each tick from the first page. The delivery audit records each pass's behavior. |
+
+### Programs and doors
+
+Every Go program of Fleet enters through `obs.Main(service, version)` and names where its spans go. Spans are made at the doors in [`go/obs/doors.go`](../../go/obs/doors.go), so new code records itself. `TestGoroutineRule` in `go/errtrack` fails a program without `obs.Main`, and a raw goroutine, child program or HTTP client outside its door. It has no exceptions.
+
+| Program | Where its spans go |
+|---|---|
+| coordinator | its own store |
+| executor | the staged span file in its data folder, sent to `POST /api/hosts/spans` |
+| executor subcommands | the same file; a subcommand that cannot see the folder (a sandbox, another user) records nothing |
+| project publisher | memory (newest 5,000); the executor takes them over the publisher's socket every minute |
+| gateway and its Access guard | a span file in the gateway's state folder, which the coordinator drains every minute |
+| fleet-update as the executor's user | the executor's staged file |
+| fleet-update as root on PDS18 | a batch file in `/var/lib/fleet-update/spans`, which the coordinator reads; the updater keeps 24 h and at most 2,000 files |
+| nightly backup | one receipt file per stage beside the backup receipts; the coordinator turns it into a span |
+| fleet-watch | a bounded span file in the user's cache folder; it has no host credential, so nothing reads it yet (known gap) |
+
+| Door | Span |
+|---|---|
+| HTTP request | `server`, by route (`obs.Handler`) |
+| Outbound call (`obs.Client`) | `client` `<system>.<method>`; none inside another client span |
+| Child program (`obs.Command`, `supervise.Spawn`) | `exec.<program>` with `fleet.program` and `fleet.exit_code`; arguments are never recorded |
+| Background pass | `pass.<name>`; `coalesced.<name>`, `startup.<name>`, `pass-item.<name>` for the other background runs; a long loop has one span per turn |
+| Queue item | `pass.work.<queue>` when something is claimed, `work.<queue>` per item (`fleet.item`) or `work.<queue>.batch` |
+| Wait (`obs.Wait`) | `wait.<name>` inside a span: lock waits of the work kit, retry pauses |
+| Database statement | no span of its own: the calling span and those above it get `pg_calls`, `pg_ms`, `db.slowest_statement` and `db.slowest_statement_us`. A batch counts as one call under the names of its statements: pgx reports only its end. |
+
+A delivery pass has a `delivery.repo` span per repository and recovery a `delivery.pull` span per pull request. Spans under them carry `fleet.repo` and `fleet.pull`, database blocks included.
+
+The browser app reports the page load (until the load event ends, not reported for a tab loaded in the background) and the wait for an action: a write sent while the person's click or key press is fresh, until its reply. They travel through the [error tunnel](fleet-error-tracking.md#2-browser-tunnel) and become `browser.page.load` and `browser.action.wait` spans with `fleet.route` (screen name, `/:id` with an item open) and the outcome: no operation, person, id, code or text. The wait ends at the reply to the call: a file transfer after it and retries of a write are not timed (known gap).
 
 ### Statement meter
 
@@ -566,7 +597,7 @@ One System screen (owner decision), built from `packages/ui`. Telemetry supplies
 
 ### 9. Browser errors
 
-Spans cover server-side work only; JavaScript errors of the operator app, and unexpected errors and panics of the coordinator and the executor, go to Bugsink, the shared error tracker. Agents read them through the `bugsink` connection and the owner gets new issues in Needs you ([error tracking](fleet-error-tracking.md)). Fleet keeps no error store of its own.
+Spans cover server-side work and the browser's two waits ([Programs and doors](#programs-and-doors)); JavaScript errors of the operator app, and unexpected errors and panics of the coordinator and the executor, go to Bugsink, the shared error tracker. Agents read them through the `bugsink` connection and the owner gets new issues in Needs you ([error tracking](fleet-error-tracking.md)). Fleet keeps no error store of its own.
 
 ### 10. Agent gaps
 

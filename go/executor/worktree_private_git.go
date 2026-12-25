@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const privateGitName = "worktree.git"
@@ -205,11 +205,11 @@ func verifyPublishedWorktreeHead(project contract.ProjectContext, repo *contract
 	if hardenedGit("-C", stage, "init", "--bare", "--template=", "--object-format="+format, ".").Run() != nil {
 		return errors.New("publication verification repository could not be initialized")
 	}
-	remoteGit := func(args ...string) *exec.Cmd {
+	remoteGit := func(args ...string) *obs.Cmd {
 		c := cleanCmd("git", append([]string{"-C", stage, "-c", "protocol.allow=never",
 			"-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
 			"-c", "http.followRedirects=false"}, args...)...)
-		gitApply(c, access)
+		gitApply(c.Cmd, access)
 		return c
 	}
 	out, err := remoteGit("ls-remote", "--exit-code", "--refs", "--", *repo.Remote, branchRef).Output()

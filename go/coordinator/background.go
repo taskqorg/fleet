@@ -11,6 +11,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -129,7 +130,12 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 			return errors.Join(errors.Join(failures...), err)
 		}
 		seq, id := key(row)
-		err := a.store.Write(ctx, nil, locks, func(q *Request) error { return apply(q, row) })
+		itemCtx, span := obs.Start(ctx, "pass-item."+name, obs.KindInternal)
+		if kitItemName.MatchString(id) {
+			span.Set("fleet.item", id)
+		}
+		err := a.store.Write(itemCtx, nil, locks, func(q *Request) error { return apply(q, row) })
+		span.End(err)
 		if cancelled := ctx.Err(); cancelled != nil {
 			return errors.Join(errors.Join(failures...), cancelled)
 		}
@@ -324,7 +330,7 @@ func coalesced[T any](name string, fn func(context.Context, T) error, modes ...c
 				queued = false
 				v := arg
 				mu.Unlock()
-				if err := fn(ctx, v); err != nil && ctx.Err() == nil {
+				if err := spanned(ctx, "coalesced."+name, func(ctx context.Context) error { return fn(ctx, v) }); err != nil && ctx.Err() == nil {
 					log.Printf("%s: %v", name, err)
 				}
 				if !serial {
@@ -338,6 +344,14 @@ func coalesced[T any](name string, fn func(context.Context, T) error, modes ...c
 	}
 }
 
+// spanned runs one turn of background work outside every() as a pass span. A failed turn is the caller's to report.
+func spanned(ctx context.Context, name string, fn func(context.Context) error) error {
+	ctx, span := obs.Start(ctx, strings.ReplaceAll(name, " ", "-"), obs.KindPass)
+	err := fn(ctx)
+	span.End(err)
+	return err
+}
+
 // untilDone runs fn now and then every d until it succeeds or ctx ends (a start-up step that waits for a dependency,
 // such as the span store's schema). A failure is logged as name.
 func untilDone(ctx context.Context, name string, d time.Duration, fn func(context.Context) error) {
@@ -348,7 +362,7 @@ func untilDone(ctx context.Context, name string, d time.Duration, fn func(contex
 	go func() {
 		defer bg.done()
 		for ctx.Err() == nil {
-			err := fn(ctx)
+			err := spanned(ctx, "startup."+name, fn)
 			if err == nil || ctx.Err() != nil {
 				return
 			}
@@ -406,12 +420,14 @@ func boundedCall[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 // retryCall runs fn up to tries times inside the caller's call while retry holds for its error, waiting a full-jitter
 // pause of up to base*2^attempt (at most limit) between tries: a remote call's transient failure (an object store's
 // 5xx or a dropped connection), not item work that outlives the call (the work kit's).
-func retryCall[T any](tries int, base, limit time.Duration, retry func(error) bool, fn func() (T, error)) (T, error) {
+func retryCall[T any](ctx context.Context, tries int, base, limit time.Duration, retry func(error) bool, fn func() (T, error)) (T, error) {
 	for attempt := 0; ; attempt++ {
 		v, err := fn()
 		if err == nil || !retry(err) || attempt+1 >= tries {
 			return v, err
 		}
+		waited := obs.Wait(ctx, "retry")
 		time.Sleep(time.Duration(rand.Float64() * float64(min(limit, base<<attempt))))
+		waited(nil)
 	}
 }

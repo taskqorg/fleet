@@ -290,7 +290,7 @@ func (r *reviewCopy) fetch(get func(proxy string, public bool) error) error {
 	// Nobody is signed in here: hardenedGit has no HOME and no credential helper, so only a public repository answers.
 	c := hardenedGit("-c", "credential.helper=", "ls-remote", "--quiet", r.Repo, "HEAD")
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false")
-	if _, code, gitErr := r.bounded(c, probeWait); gitErr != nil || code != 0 {
+	if _, code, gitErr := r.bounded(c.Cmd, probeWait); gitErr != nil || code != 0 {
 		return err
 	}
 	return get(cache+","+goProxy, true)

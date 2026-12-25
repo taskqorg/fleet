@@ -412,6 +412,7 @@ func hostDelivery(ctx context.Context, c *http.Client, url, token, reqRoute stri
 		return answer{kind: answerRetry, unreachable: true, text: "the coordinator name does not resolve: " + err.Error()}
 	}
 	if reqRoute == spansRoute {
+		ctx = obs.Unrecorded(ctx) // sending spans records none, or it would never end
 		started := time.Now()
 		a := postHost(ctx, c, url+reqRoute, token, v)
 		recordSpanUpload(time.Since(started), a.kind == answerOK)

@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"fleet/obs"
 )
 
 // Gateway error codes that leave the provider-side outcome open when the gateway names no outcome of its own.
@@ -73,7 +75,7 @@ func clientWaits() (stall, answer time.Duration) {
 
 // gatewayClient: the default transport (it waits up to 1 s for 100 Continue, so a gateway refusal can arrive before an
 // upload's body) without following redirects: an Access login redirect is an answer, not a place to send the call.
-var gatewayClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var gatewayClient = obs.Client("gateway", &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 
 // watchdog cancels a call when no progress happened within the armed wait. Each progress re-arms it. Once the answer
 // arrived the request body no longer arms it (the transport may still read it), and once stopped nothing does.

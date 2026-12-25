@@ -56,7 +56,7 @@ func readinessFailure(r contract.Readiness) string {
 func projectCheck(ctx context.Context, command, dir string) string {
 	c := cleanCmd("sh", "-c", command)
 	c.Dir = dir
-	err := boundedRunContext(ctx, c, probeWait)
+	err := boundedRunContext(ctx, c.Cmd, probeWait)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -179,10 +179,10 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			failed = aerr.Error()
 		default:
 			g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "ls-remote", "--exit-code", "--", remote, "HEAD")
-			gitApply(g, access)
+			gitApply(g.Cmd, access)
 			var stderr tailBuf
 			g.Stderr = &stderr
-			if err := boundedRunContext(ctx, g, probeWait); err != nil {
+			if err := boundedRunContext(ctx, g.Cmd, probeWait); err != nil {
 				var exit *exec.ExitError
 				switch {
 				case errors.As(err, &exit):

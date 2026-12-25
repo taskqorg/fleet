@@ -13,13 +13,18 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 func main() {
+	obs.Main("fleet-watch", "")
+	cache, _ := os.UserCacheDir()
+	obs.SetSink(obs.Spool(filepath.Join(cache, "fleet-watch", "spans"))) // ponytail: bounded; nothing drains it yet
 	flags := flag.NewFlagSet("fleet-watch", flag.ExitOnError)
 	origin := flags.String("origin", "https://fleet.ufobe.com", "trusted Fleet HTTPS origin")
 	var request contract.ChangesSinceRequest
@@ -77,7 +82,7 @@ func poll(ctx context.Context, out io.Writer, origin, clientID, clientSecret str
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("CF-Access-Client-Id", clientID)
 	req.Header.Set("CF-Access-Client-Secret", clientSecret)
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := obs.Client("fleet", &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

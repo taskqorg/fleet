@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"fleet/obs"
 )
 
 type S3Error struct {
@@ -122,13 +124,13 @@ func newS3(endpoint, keyID, secret string, extra func() map[string]string) (*S3,
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&idleDialer{d, idle}).dial, DisableCompression: true, ResponseHeaderTimeout: 0}
 	// No redirects: a store reply must not send signed requests and Access headers elsewhere; a 3xx is an error.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	s.client = &http.Client{Transport: tr, CheckRedirect: noRedirect}
+	s.client = obs.Client("s3", &http.Client{Transport: tr, CheckRedirect: noRedirect})
 	readTransport := tr.Clone()
 	readDial := &net.Dialer{Timeout: storeProbeTimeout}
 	readTransport.DialContext = (&idleDialer{readDial, idle}).dial
 	readTransport.TLSHandshakeTimeout = storeProbeTimeout
 	readTransport.ResponseHeaderTimeout = storeProbeTimeout
-	s.readClient = &http.Client{Transport: readTransport, CheckRedirect: noRedirect}
+	s.readClient = obs.Client("s3", &http.Client{Transport: readTransport, CheckRedirect: noRedirect})
 	return s, nil
 }
 
@@ -281,7 +283,7 @@ func (s *S3) send(method, path string, q, headers map[string]string, body []byte
 }
 
 func (s *S3) sendContext(ctx context.Context, method, path string, q, headers map[string]string, body []byte) (*http.Response, error) {
-	return retryCall(3, 100*time.Millisecond, 20*time.Second, func(err error) bool {
+	return retryCall(ctx, 3, 100*time.Millisecond, 20*time.Second, func(err error) bool {
 		if ctx.Err() != nil {
 			return false
 		}

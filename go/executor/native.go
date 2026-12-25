@@ -3,13 +3,13 @@ package main
 import (
 	"bytes"
 	"errors"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 // identity is the start-time identity of a process (processIdentity per platform); a variable so a check can make
@@ -29,9 +29,9 @@ var processes = snapshotProcesses // Tests can inject a missed snapshot.
 // snapshotProcesses reads one ps snapshot: pid, parent and state.
 func snapshotProcesses() ([]proc, error) {
 	var out bytes.Buffer
-	cmd := exec.Command("/bin/ps", "-ww", "-axo", "pid=,ppid=,stat=,rss=,time=,args=")
+	cmd := obs.Command("/bin/ps", "-ww", "-axo", "pid=,ppid=,stat=,rss=,time=,args=")
 	cmd.Stdout = &out
-	child, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 5 * time.Second, KillLeftovers: true})
+	child, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, Deadline: 5 * time.Second, KillLeftovers: true})
 	if err != nil || child.Wait() != nil {
 		return nil, errors.New("process snapshot failed")
 	}

@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	osexec "os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -134,14 +134,14 @@ func runChecks(ctx context.Context, checks []labCheck, files []labFile) (*labChe
 		if err := os.RemoveAll(filepath.Join(dir, "evaluation")); err != nil {
 			return nil, err
 		}
-		cmd := osexec.CommandContext(ctx, "sh", "-c", c.Run)
+		cmd := obs.CommandContext(ctx, "sh", "-c", c.Run)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "FLEET_OUTPUT_DIR=" + dir}
 		// On Unix the check runs in its own process group; cancelling, and finishing, kills the whole group, so a child the shell
 		// left behind (`sleep 1000 &`) never outlives the check or its deleted directory.
-		ownGroup(cmd)
+		ownGroup(cmd.Cmd)
 		err := cmd.Run()
-		killGroup(cmd)
+		killGroup(cmd.Cmd)
 		assessment, captureErr := captureLabAssessment(dir)
 		if assessment != nil {
 			assessment.CheckID = c.ID

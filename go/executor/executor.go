@@ -566,7 +566,9 @@ func (e *executor) sweepOffPoll(gen int64, tier int) {
 			time.Sleep(time.Second)
 		}
 		defer e.sweeping.Store(false)
+		_, turn := obs.Start(e.baseCtx(), "pass.disk-sweep", obs.KindPass)
 		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil, tier).record("disk-pressure")
+		turn.End(nil)
 		finishUrgentSweep(gen)
 	})
 }

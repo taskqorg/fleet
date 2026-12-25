@@ -47,7 +47,7 @@ var (
 	// A Bugsink project name as errors.bugsink names it (and as a problem's text may carry it).
 	bugsinkProjectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	bugsinkIssueID     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	bugsinkClient      = &http.Client{Timeout: 15 * time.Second}
+	bugsinkClient      = obs.Client("bugsink", &http.Client{Timeout: 15 * time.Second})
 	bugsinkWaitWake    = make(chan struct{}, 1)
 )
 
@@ -144,17 +144,17 @@ func (a *App) bugsinkTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorID := actor(q, "")
-	out, items, departures, err := tunnelEnvelope(body, dsn, actorID)
+	out, items, kept, err := tunnelEnvelope(body, dsn, actorID)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	for _, d := range departures {
-		recordBrowserDeparture(actorID, d)
+	for _, record := range kept {
+		record()
 	}
 	if items == 0 {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write([]byte("{}\n")) // nothing Fleet forwards (sessions, attachments, page-departure checks): accepted, dropped
+		w.Write([]byte("{}\n")) // nothing Fleet forwards (sessions, attachments, page-departure and wait spans): accepted, dropped
 		return
 	}
 	req, err := http.NewRequestWithContext(r.Context(), "POST", bugsinkIngest(dsn)+"/api/"+dsn.project+"/envelope/", bytes.NewReader(out))
@@ -203,9 +203,8 @@ type browserDeparture struct {
 // tunnelEnvelope checks the envelope header's DSN (host and project id) and rebuilds the envelope from what Fleet
 // forwards: the header's event_id, dsn, sdk and sent_at; each non-departure event with the person's actor as its only
 // user field and tag fleet.actor (whatever the browser sent for either is dropped); client reports unchanged. Validated
-// page-departure interruptions are returned in departures so the coordinator records them as telemetry checks instead of
-// Bugsink error issues. items counts the forwarded items. A malformed envelope is 400, another DSN 403.
-func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, items int, departures []browserDeparture, err error) {
+// page-departure interruptions and waits are returned in kept, to be recorded as spans instead of Bugsink issues. items counts the forwarded items. A malformed envelope is 400, another DSN 403.
+func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, items int, kept []func(), err error) {
 	header, rest, _ := bytes.Cut(body, []byte("\n"))
 	var h map[string]json.RawMessage
 	if json.Unmarshal(header, &h) != nil || h == nil {
@@ -217,13 +216,13 @@ func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, it
 	if !ok || got.host != want.host || got.project != want.project {
 		return nil, 0, nil, fail(403, "Envelope for another DSN")
 	}
-	kept := map[string]json.RawMessage{}
+	forwarded := map[string]json.RawMessage{}
 	for _, k := range []string{"event_id", "dsn", "sdk", "sent_at"} {
 		if v, ok := h[k]; ok {
-			kept[k] = v
+			forwarded[k] = v
 		}
 	}
-	header, _ = json.Marshal(kept)
+	header, _ = json.Marshal(forwarded)
 	var buf bytes.Buffer
 	buf.Write(header)
 	buf.WriteByte('\n')
@@ -254,12 +253,12 @@ func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, it
 			continue
 		}
 		if kind == "event" {
-			p, dep, err := tunnelEvent(payload, actorID)
+			p, record, err := tunnelEvent(payload, actorID)
 			if err != nil {
 				return nil, 0, nil, err
 			}
-			if dep != nil {
-				departures = append(departures, *dep)
+			if record != nil {
+				kept = append(kept, record)
 				continue
 			}
 			payload = p
@@ -274,14 +273,15 @@ func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, it
 		buf.WriteByte('\n')
 		items++
 	}
-	return buf.Bytes(), items, departures, nil
+	return buf.Bytes(), items, kept, nil
 }
 
-// tunnelEvent validates one event item, routes a verified page-departure interruption to telemetry, and otherwise sets
+// tunnelEvent validates one event item, routes a wait or a verified page-departure interruption to telemetry (record
+// then writes its span), and otherwise sets
 // the event's user to {id: actorID} and its tag fleet.actor to actorID. Tags come as an object or as a list of
 // [key, value] pairs (both are Sentry's forms); they are normalised to an object, and any other form is refused (400),
 // so a client-sent fleet.actor never survives.
-func tunnelEvent(payload []byte, actorID string) ([]byte, *browserDeparture, error) {
+func tunnelEvent(payload []byte, actorID string) (out []byte, record func(), err error) {
 	var ev map[string]json.RawMessage
 	if json.Unmarshal(payload, &ev) != nil || ev == nil {
 		return nil, nil, fail(400, "Invalid event item")
@@ -303,13 +303,17 @@ func tunnelEvent(payload []byte, actorID string) ([]byte, *browserDeparture, err
 			}
 		}
 	}
+	if tagString(tags, "source") == "wait" {
+		// A malformed wait is dropped: it is never an error issue.
+		return nil, func() { recordBrowserWait(ev, tags) }, nil
+	}
 	if dep, ok := parseBrowserDeparture(ev, tags); ok {
-		return nil, &dep, nil
+		return nil, func() { recordBrowserDeparture(actorID, dep) }, nil
 	}
 	ev["user"], _ = json.Marshal(map[string]string{"id": actorID})
 	tags["fleet.actor"], _ = json.Marshal(actorID)
 	ev["tags"], _ = json.Marshal(tags)
-	out, err := json.Marshal(ev)
+	out, err = json.Marshal(ev)
 	return out, nil, err
 }
 
@@ -370,10 +374,7 @@ func parseBrowserDeparture(ev, tags map[string]json.RawMessage) (browserDepartur
 	default:
 		return browserDeparture{}, false
 	}
-	var rel string
-	if json.Unmarshal(ev["release"], &rel) != nil || len(rel) > 64 || !releaseVersionRe.MatchString(rel) {
-		rel = ""
-	}
+	rel := browserRelease(ev)
 	return browserDeparture{
 		operation:  operation,
 		failure:    failure,
@@ -400,6 +401,37 @@ func recordBrowserDeparture(actorID string, d browserDeparture) {
 	}
 	if d.release != "" {
 		span.Set("fleet.app_release", d.release)
+	}
+	span.End(nil)
+}
+
+func browserRelease(ev map[string]json.RawMessage) string {
+	var rel string
+	if json.Unmarshal(ev["release"], &rel) != nil || len(rel) > 64 || !releaseVersionRe.MatchString(rel) {
+		return ""
+	}
+	return rel
+}
+
+// browserRouteName: the shape of a route name of the app (app/src/main.tsx): a screen, "/:id" with an item open.
+var browserRouteName = regexp.MustCompile(`^[a-z-]{1,30}(/:id)?$`)
+
+// recordBrowserWait records what a person waited for in the browser: the page's load or an action until its reply. The
+// span names the route and nobody.
+func recordBrowserWait(ev, tags map[string]json.RawMessage) {
+	route, kind := tagString(tags, "route"), tagString(tags, "wait_kind")
+	name := map[string]string{"page": "browser.page.load", "action": "browser.action.wait"}[kind]
+	ms, err := strconv.Atoi(tagString(tags, "duration_ms"))
+	if name == "" || err != nil || ms < 0 || ms > 600_000 || !browserRouteName.MatchString(route) {
+		return
+	}
+	_, span := obs.StartAt(context.Background(), name, obs.KindInternal, time.Now().Add(-time.Duration(ms)*time.Millisecond))
+	span.Set("fleet.route", route)
+	if kind == "action" && tagString(tags, "ok") != "true" {
+		span.Fail("error")
+	}
+	if rel := browserRelease(ev); rel != "" {
+		span.Set("fleet.app_release", rel)
 	}
 	span.End(nil)
 }
