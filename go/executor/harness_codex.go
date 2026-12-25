@@ -55,7 +55,28 @@ func (h harness) Normalize(event map[string]any) map[string]any {
 	if h.name == "claude" && typed[claudeRateLimitEvent](event).Type == "rate_limit_event" {
 		return claudeLimitReading(event)
 	}
+	if h.name == "claude" {
+		return claudeResumeMissing(event)
+	}
 	return event
+}
+
+// claudeResumeMissing: Claude Code asked to --resume a transcript it does not have prints one error result without any
+// turn and exits 1 (2.1.326). That is the refusal Codex answers thread/resume with, so it becomes the same event and the
+// coordinator starts the next run fresh with a hand-over. Every other event passes unchanged.
+func claudeResumeMissing(v M) M {
+	failed, _ := v["is_error"].(bool)
+	turns, ok := num(v["num_turns"])
+	errs, _ := v["errors"].([]any)
+	if v["type"] != "result" || !failed || !ok || turns != 0 || len(errs) != 1 {
+		return v
+	}
+	msg, _ := errs[0].(string)
+	if !strings.HasPrefix(msg, "No conversation found with session ID: ") {
+		return v
+	}
+	return M{"type": string(contract.FleetEventTypeProtocolFailed), "error": "native resume failed before the turn started",
+		"reason": "claude resume rejected: no conversation found", "resumeRejected": true, "detail": msg}
 }
 
 // claudeLimitReading: Claude stream-json rate_limit_event to a limit_reading: status, reset time and, when utilization is given, the percent.

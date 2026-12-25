@@ -974,7 +974,7 @@ func runWorker(args []string) error {
 			_ = lw.emit(workerRecord{Kind: "steer_result", CommandId: command})
 		}
 		mu.Lock()
-		if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && (!protocol || !preTurnRejected(event)) {
+		if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && !preTurnRejected(event) {
 			markCleanupUnknown(cleanupProtocolFailed)
 			l.stopped = true
 		}
