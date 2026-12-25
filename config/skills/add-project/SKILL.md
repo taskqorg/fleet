@@ -19,7 +19,7 @@ Read the README, the CI file, package manifests and deploy files of every reposi
 
 | Need | Where it goes |
 |---|---|
-| Repositories (several, GitHub and GitLab alike) | `repos[]`, each with its connection; the primary first |
+| Repositories (several, GitHub and GitLab alike) | `repos[]`, each with its connection, the primary first; `execution.forge: true` to publish |
 | Tools: node, pnpm, browser, podman | `execution.tools` |
 | Database: server, database, tables, read or write, why | access line |
 | Server commands: server, services, level, why | access line |
