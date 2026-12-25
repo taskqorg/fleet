@@ -725,16 +725,20 @@ UPDATE problem SET woken_at = now() WHERE id = ANY(@ids::text[]);
 -- of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
 -- windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
 -- data is read only for a run without its execution_created row (coalesce stops at the first value).
+-- bursts: the burst pauses, read once. Under row security (fleet_app) the planner expects one run where there are
+-- thousands, and read audit_log again for every run of the median.
 WITH runs AS (
  SELECT e.bot_id, coalesce(c.created_at, to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
  FROM bot JOIN execution e ON e.bot_id = bot.id LEFT JOIN execution_created c ON c.execution_id = e.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
 ), rates AS MATERIALIZED (
  SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => @window_minutes::int) GROUP BY 1
+), bursts AS MATERIALIZED (
+ SELECT target, at FROM audit_log WHERE field = 'paused' AND payload->>'reason' = 'burst'
 )
 SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(b.unpaused_at, now())::timestamptz AS unpaused_at, coalesce(r.recent, 0)::int AS recent,
  coalesce(CASE WHEN r.recent >= @floor::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
   SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => @window_minutes::int)
-   AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
+   AND NOT EXISTS (SELECT 1 FROM bursts a WHERE a.target = 'bot:' || b.id
     AND a.at >= u.at AND a.at < u.at + make_interval(mins => @window_minutes::int))
   GROUP BY date_trunc('hour', u.at) ORDER BY date_trunc('hour', u.at) DESC LIMIT 168) h) END, 0)::float8 AS median
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision LEFT JOIN rates r ON r.bot_id = b.id
