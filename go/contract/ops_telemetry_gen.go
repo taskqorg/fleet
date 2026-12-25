@@ -651,20 +651,30 @@ func (v *RunReading) Validate() error {
 type Span struct {
 	Attrs        map[string]string `json:"attrs,omitempty"`
 	CpuSeconds   *float64          `json:"cpuSeconds,omitempty"`
+	DiskFree     *float64          `json:"diskFree,omitempty"`
 	DurationMs   float64           `json:"durationMs"`
+	End          *string           `json:"end,omitempty"`
 	ErrorClass   *string           `json:"errorClass,omitempty"`
 	ExecutionId  *string           `json:"executionId,omitempty"`
 	HostId       *string           `json:"hostId,omitempty"`
+	Items        *int64            `json:"items,omitempty"`
 	Kind         SpanKind          `json:"kind"`
+	Load1        *float64          `json:"load1,omitempty"`
+	MemFree      *float64          `json:"memFree,omitempty"`
 	Name         string            `json:"name"`
+	OpenFiles    *int64            `json:"openFiles,omitempty"`
 	Outcome      SpanOutcome       `json:"outcome"`
 	ParentSpanId *string           `json:"parentSpanId,omitempty"`
 	PeakRssBytes *int64            `json:"peakRssBytes,omitempty"`
+	ProjectId    *string           `json:"projectId,omitempty"`
 	RssBytes     *int64            `json:"rssBytes,omitempty"`
 	Service      string            `json:"service"`
 	SpanId       string            `json:"spanId"`
 	Start        string            `json:"start"`
+	StoreFree    *float64          `json:"storeFree,omitempty"`
+	TaskId       *string           `json:"taskId,omitempty"`
 	TraceId      string            `json:"traceId"`
+	Version      *string           `json:"version,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -721,6 +731,31 @@ func (v SpanOutcome) Valid() bool {
 		}
 	}
 	return false
+}
+
+type TelemetryAttributeFilter struct {
+	Key   string  `json:"key"`
+	Value *string `json:"value,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryAttributeFilter) Validate() error {
+	return nil
+}
+
+// TelemetryAttributeStats: count: spans that carry the attribute; the numbers cover its numeric values and are absent without one.
+type TelemetryAttributeStats struct {
+	Count int64    `json:"count"`
+	Key   string   `json:"key"`
+	Max   *float64 `json:"max,omitempty"`
+	P50   *float64 `json:"p50,omitempty"`
+	P95   *float64 `json:"p95,omitempty"`
+	Sum   *float64 `json:"sum,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryAttributeStats) Validate() error {
+	return nil
 }
 
 type TelemetryDiskPoint struct {
@@ -794,6 +829,35 @@ func (v *TelemetryFindingsRequest) Validate() error {
 	return nil
 }
 
+type TelemetryGroup struct {
+	Attributes []TelemetryAttributeStats `json:"attributes,omitempty"`
+	Count      int64                     `json:"count"`
+	Errors     int64                     `json:"errors"`
+	Items      int64                     `json:"items"`
+	MaxMs      float64                   `json:"maxMs"`
+	MaxTraceId string                    `json:"maxTraceId"`
+	Name       string                    `json:"name"`
+	P50Ms      float64                   `json:"p50Ms"`
+	P95Ms      float64                   `json:"p95Ms"`
+	Refused    int64                     `json:"refused"`
+	Service    string                    `json:"service"`
+	SumMs      float64                   `json:"sumMs"`
+	TraceIds   []string                  `json:"traceIds"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryGroup) Validate() error {
+	for i := range v.Attributes {
+		if err := Check(&v.Attributes[i], "attributes"); err != nil {
+			return err
+		}
+	}
+	if v.TraceIds == nil {
+		return Missing("traceIds")
+	}
+	return nil
+}
+
 // TelemetryPassLookup: Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.
 type TelemetryPassLookup struct {
 	From  string  `json:"from"`
@@ -804,6 +868,79 @@ type TelemetryPassLookup struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TelemetryPassLookup) Validate() error {
+	return nil
+}
+
+type TelemetryQueryReply struct {
+	At        *string          `json:"at,omitempty"`
+	From      *string          `json:"from,omitempty"`
+	Groups    []TelemetryGroup `json:"groups"`
+	Narrow    *string          `json:"narrow,omitempty"`
+	Refused   *string          `json:"refused,omitempty"`
+	Spans     []Span           `json:"spans"`
+	To        *string          `json:"to,omitempty"`
+	Truncated bool             `json:"truncated"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryQueryReply) Validate() error {
+	if v.Groups == nil {
+		return Missing("groups")
+	}
+	for i := range v.Groups {
+		if err := Check(&v.Groups[i], "groups"); err != nil {
+			return err
+		}
+	}
+	if v.Spans == nil {
+		return Missing("spans")
+	}
+	for i := range v.Spans {
+		if err := Check(&v.Spans[i], "spans"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type TelemetryQueryRequest struct {
+	At            *string                    `json:"at,omitempty"`
+	Attributes    []string                   `json:"attributes,omitempty"`
+	ErrorClass    *string                    `json:"errorClass,omitempty"`
+	ExecutionId   *string                    `json:"executionId,omitempty"`
+	From          *string                    `json:"from,omitempty"`
+	Host          *string                    `json:"host,omitempty"`
+	Kind          *SpanKind                  `json:"kind,omitempty"`
+	Limit         *int64                     `json:"limit,omitempty"`
+	MinDurationMs *float64                   `json:"minDurationMs,omitempty"`
+	Name          *string                    `json:"name,omitempty"`
+	NamePrefix    *string                    `json:"namePrefix,omitempty"`
+	Order         *string                    `json:"order,omitempty"`
+	Outcome       *SpanOutcome               `json:"outcome,omitempty"`
+	ProjectId     *string                    `json:"projectId,omitempty"`
+	Service       *string                    `json:"service,omitempty"`
+	To            *string                    `json:"to,omitempty"`
+	View          *string                    `json:"view,omitempty"`
+	Where         []TelemetryAttributeFilter `json:"where,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryQueryRequest) Validate() error {
+	if v.Kind != nil {
+		if err := Check(v.Kind, "kind"); err != nil {
+			return err
+		}
+	}
+	if v.Outcome != nil {
+		if err := Check(v.Outcome, "outcome"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Where {
+		if err := Check(&v.Where[i], "where"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1021,8 +1158,9 @@ func init() {
 		"live_host_history":       {Read: true, Long: false, Errors: []int{503}, Auth: "person", Agent: "tool", Description: "Read scoped starts and aggregate resource history for the hosts visible on Live.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"type\":\"object\"}")},
 		"telemetry_disk":          {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_findings":      {Read: false, Long: true, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Telemetry findings, optionally of one project. databaseTime names the database statements whose time rose in the last 10 minutes, since when and in which release, or says that none rose and which take the most, and those running now", InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"telemetry_query":         {Read: true, Long: true, Errors: []int{400, 503}, Auth: "person", Agent: "tool", Description: "Ask what Fleet recorded at any past time (spans, kept 90 days). Times are RFC 3339; give either at (one moment) or from and to (to is exclusive; any length). view=spans (default) returns single spans with start, end, durationMs, outcome, traceId, project, task and execution: longest first (order=longest) or by start (order=start). view=groups returns one row per service and name with count, errors, refused, items, sumMs, p50Ms, p95Ms, maxMs, the slowest trace and up to 5 trace ids, ordered by order=total (default), p95, max or count. at returns every span whose interval covers the moment; from and to return every span that overlaps the range, also one that began long before it. A span is stored when it ends, so running work is not listed. Rows written once a minute (db.statement.<name>, db.meter, host.heartbeat, process.reading) are readings, not work: they are returned only when name, namePrefix or kind asks. A reading counts at its start (from and to) or for one minute after it (at); every other span, of any kind, counts by its interval. Names: coordinator operations and HTTP routes (questions_list), passes pass.<name> (pass.delivery), execution (one agent run). Database statements are db.statement.<name>, one row per statement per minute: durationMs is the total time of that minute's calls, items the calls, attribute db.statement.longest_us the longest call; use view=groups with namePrefix=db.statement. for the slowest. Hosts report every minute as host.heartbeat (load1, memFree, diskFree, attributes fleet.*) and process.reading. Filters: service (coordinator, executor, gateway, harness:<name>), host (a hostId), name or namePrefix, kind, outcome (ok, error, refused, cancelled), errorClass, minDurationMs, projectId, executionId, where (attribute present, or equal to value). attributes names the attributes to return (spans; all when omitted) or to aggregate as count, sum, p50, p95 and max (groups; for example fleet.questions.eligibility_us of name=questions_list). Open a trace with telemetry_trace {traceId} to see where its time went. limit is 50 by default, 500 at most. truncated or refused say what was left out and narrow says how to get it. Project spans need the project grant; system spans (no project: passes, database statements, hosts) need full access.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"at\":{\"type\":\"string\"},\"attributes\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"errorClass\":{\"type\":\"string\"},\"executionId\":{\"type\":\"string\"},\"from\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"server\",\"client\",\"internal\",\"pass\",\"check\"],\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"minDurationMs\":{\"minimum\":0,\"type\":\"number\"},\"name\":{\"type\":\"string\"},\"namePrefix\":{\"type\":\"string\"},\"order\":{\"enum\":[\"longest\",\"start\",\"total\",\"p95\",\"max\",\"count\"],\"type\":\"string\"},\"outcome\":{\"enum\":[\"ok\",\"error\",\"refused\",\"cancelled\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"},\"view\":{\"enum\":[\"spans\",\"groups\"],\"type\":\"string\"},\"where\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"key\"],\"type\":\"object\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"telemetry_summary":       {Read: true, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "window defaults to 1h. Full-access callers can set payloadStorageDiagnostics to read recent payload-storage writer times and the latest absence SELECT.", InputSchema: json.RawMessage("{\"$comment\":\"window defaults to 1h.\",\"properties\":{\"payloadStorageDiagnostics\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"window\":{\"enum\":[\"5m\",\"1h\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\"}")},
-		"telemetry_trace":         {Read: false, Long: true, Errors: []int{400, 409, 503}, Auth: "person", Agent: "tool", Description: "Specify exactly one of traceId, executionId, deliveryWindow, pass or storeWindow. The full-access storeWindow selector returns bounded probe, report and commit checks for a store and time window. For pass lookup, use the emitted coordinator pass name with the pass. prefix and a nonempty suffix (for example, pass.dispatch or pass.payload-storage) and RFC 3339 from and until timestamps. To inspect a child span, look up its containing coordinator pass or use the containing traceId. Use traceId for known host or HTTP traces. Pass lookup selects the slowest visible completed coordinator pass by default or the earliest visible completed root with order=earliest. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one selector: traceId, executionId, deliveryWindow, pass or storeWindow. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup returns empty spans and no traceId if no matching pass is visible and 503 if the span store is unavailable. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.\",\"properties\":{\"deliveryWindow\":{\"$comment\":\"A half-open delivery pass start window, in positive Unix milliseconds.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"executionId\":{\"type\":\"string\"},\"pass\":{\"$comment\":\"Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"description\":\"Exact emitted coordinator pass name, starting with pass. and at least one character after the prefix, such as pass.dispatch or pass.payload-storage.\",\"type\":\"string\"},\"order\":{\"enum\":[\"slowest\",\"earliest\"],\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"name\",\"from\",\"until\"],\"type\":\"object\"},\"storeWindow\":{\"$comment\":\"Full-access lookup for up to 500 store reachability checks in a half-open Unix-millisecond window.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"},\"storeId\":{\"type\":\"string\"}},\"required\":[\"storeId\",\"fromMs\",\"beforeMs\"],\"type\":\"object\"},\"traceId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"telemetry_trace":         {Read: true, Long: true, Errors: []int{400, 409, 503}, Auth: "person", Agent: "tool", Description: "Specify exactly one of traceId, executionId, deliveryWindow, pass or storeWindow. The full-access storeWindow selector returns bounded probe, report and commit checks for a store and time window. For pass lookup, use the emitted coordinator pass name with the pass. prefix and a nonempty suffix (for example, pass.dispatch or pass.payload-storage) and RFC 3339 from and until timestamps. To inspect a child span, look up its containing coordinator pass or use the containing traceId. Use traceId for known host or HTTP traces. Pass lookup selects the slowest visible completed coordinator pass by default or the earliest visible completed root with order=earliest. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one selector: traceId, executionId, deliveryWindow, pass or storeWindow. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup returns empty spans and no traceId if no matching pass is visible and 503 if the span store is unavailable. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.\",\"properties\":{\"deliveryWindow\":{\"$comment\":\"A half-open delivery pass start window, in positive Unix milliseconds.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"executionId\":{\"type\":\"string\"},\"pass\":{\"$comment\":\"Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"description\":\"Exact emitted coordinator pass name, starting with pass. and at least one character after the prefix, such as pass.dispatch or pass.payload-storage.\",\"type\":\"string\"},\"order\":{\"enum\":[\"slowest\",\"earliest\"],\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"name\",\"from\",\"until\"],\"type\":\"object\"},\"storeWindow\":{\"$comment\":\"Full-access lookup for up to 500 store reachability checks in a half-open Unix-millisecond window.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"},\"storeId\":{\"type\":\"string\"}},\"required\":[\"storeId\",\"fromMs\",\"beforeMs\"],\"type\":\"object\"},\"traceId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 	} {
 		addOperation("telemetry", n, o)
 	}

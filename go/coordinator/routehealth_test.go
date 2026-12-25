@@ -18,7 +18,7 @@ func TestRouteState(t *testing.T) {
 		for problem, want := range map[string]string{
 			"preparation failed: executor error before the harness started: disk I/O error": "preparation",
 			"preparation failed: harness did not start: exec format error":                  "preparation",
-			"preparation failed: working directory unavailable":                             "preparation",
+			"preparation failed: working directory unavailable":                             "host-checkout",
 			"preparation failed: readiness-check-failed: remote unreachable":                "host-remote",
 			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
 			"preparation failed: git worktree add: no space left on device":                 "host-files",

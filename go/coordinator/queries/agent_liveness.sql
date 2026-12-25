@@ -38,7 +38,8 @@ SELECT EXISTS (
 WITH closed AS (
   SELECT coalesce(max(p.closed_at), '-infinity'::timestamptz) AS at FROM problem p WHERE p.cause = @cause::text
 ), failures AS MATERIALIZED (
-  SELECT e.id, e.seq, coalesce(e.problem, '')::text AS problem, e.ended_at
+  -- A run without its Fleet operations keeps its place but matches no cause: the failed wakes count it.
+  SELECT e.id, e.seq, CASE WHEN run_had_operations(e.id) IS FALSE THEN '' ELSE coalesce(e.problem, '') END::text AS problem, e.ended_at
   FROM execution e JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
   WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND e.state = 'failed' AND e.observation = 'confirmed'
     AND e.ended_at > (SELECT at FROM closed)

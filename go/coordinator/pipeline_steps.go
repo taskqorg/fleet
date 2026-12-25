@@ -115,7 +115,7 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if !allowed {
 				continue
 			}
-			if reason := k.memory.wait(id, load, now, projectID, active, slots, false); reason != "" {
+			if reason := k.memory.wait(id, load, now, projectID, "", active, slots, false); reason != "" {
 				if memoryWait == "" {
 					memoryWait = scriptPlacementWait(reason)
 				}
@@ -158,7 +158,7 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 	now := nowMs()
 	load := k.loads[hostID]
 	slots := hostConcurrencyLimit(k.hosts[hostID], load, now)
-	if reason := k.memory.wait(hostID, load, now, run.project(), k.running[hostID], slots, false); reason != "" {
+	if reason := k.memory.wait(hostID, load, now, run.project(), "", k.running[hostID], slots, false); reason != "" {
 		return "", scriptPlacementWait(reason)
 	}
 	return hostID, nil

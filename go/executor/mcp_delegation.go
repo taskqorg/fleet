@@ -527,7 +527,7 @@ func pendingToolReply(name, key string, lookup bool) M {
 	if lookup {
 		instruction = "Outcome unknown; inspect this request again."
 	}
-	if name == "telemetry_trace" || name == "telemetry_findings" {
+	if name == "telemetry_query" || name == "telemetry_trace" || name == "telemetry_findings" {
 		instruction += " The original telemetry read is still pending."
 	} else {
 		instruction += " Do not repeat the mutation."

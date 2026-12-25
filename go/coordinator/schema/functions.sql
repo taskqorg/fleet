@@ -2691,6 +2691,21 @@ AS $function$
   OR coalesce((x.data->'dispatchQuotaWait'->>'resetAt')::float8, 0) > extract(epoch FROM now()) * 1000))
 $function$;
 
+CREATE OR REPLACE FUNCTION public.run_had_operations(run text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- Whether the run's start records have the Fleet operations its profile requires: the harness record says that the run
+ -- is to have them (fleetTools, codeMode), claude's init record which servers connected. NULL: one of them is missing.
+ SELECT EXISTS (SELECT 1 FROM jsonb_array_elements(i.payload->'data'->'mcp_servers') s
+   WHERE s->>'name' = CASE WHEN h.payload->'data'->>'codeMode' = 'only' THEN 'code' ELSE 'fleet' END AND s->>'status' IN ('connected', 'pending'))
+ FROM event h JOIN event i ON i.execution_id = h.execution_id
+ WHERE h.execution_id = run AND h.type = 'harness' AND h.payload->'data'->>'fleetTools' = 'true'
+  AND i.type = 'system' AND i.payload->'data'->>'subtype' = 'init' AND jsonb_typeof(i.payload->'data'->'mcp_servers') = 'array'
+ ORDER BY i.event_seq LIMIT 1
+$function$;
+
 CREATE OR REPLACE FUNCTION public.run_over(x execution)
  RETURNS boolean
  LANGUAGE sql

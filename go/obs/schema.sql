@@ -49,6 +49,11 @@ SETTINGS non_replicated_deduplication_window = 1000;
 
 ALTER TABLE span MODIFY TTL toDateTime(start) + INTERVAL 90 DAY;
 
+-- telemetry_query finds spans that began before its range by their end. MATERIALIZE builds the index for the parts
+-- written before it, in the background; a part that has it is left as it is.
+ALTER TABLE span ADD INDEX IF NOT EXISTS end_idx addMicroseconds(start, intDiv(duration_ns, 1000)) TYPE minmax GRANULARITY 1;
+ALTER TABLE span MATERIALIZE INDEX end_idx;
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS coordinator_request_minute
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(minute)
