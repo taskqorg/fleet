@@ -44,7 +44,7 @@ type runSpans struct {
 	ready           int64             // ms; the harness's session was set up: until then the run waited
 	dir, receipts   string            // the MCP sidecars' receipts, a folder in dir
 	reported        bool
-	unnamed         bool // this harness's tool names are free text
+	unnamed         bool // this harness's own tool names are free text
 	busy            [][2]int64
 }
 
@@ -88,7 +88,7 @@ func (r *runSpans) tool(name, state string, from, to int64) {
 	r.reportServers(from) // the servers have reported by the first call
 	r.busy = append(r.busy, [2]int64{from, to})
 	s := runSpan("tool", from, to)
-	if !r.unnamed && toolIdentifier.MatchString(name) {
+	if toolIdentifier.MatchString(name) {
 		s.Set("fleet.tool", name)
 	}
 	switch state {
@@ -100,8 +100,8 @@ func (r *runSpans) tool(name, state string, from, to int64) {
 	s.EndReading()
 }
 
-// observe takes one normalized event and its projection, in order. sessionSetup, toolNameFreeText, toolServer, toolMs
-// and mcp_servers are what a harness's normalization puts on its events.
+// observe takes one normalized event and its projection, in order. sessionSetup, toolName, toolServer, toolMs and
+// mcp_servers are what a harness's normalization puts on its events.
 func (r *runSpans) observe(event, projection M, at int64) {
 	kind, _ := event["type"].(string)
 	if r == nil || kind == string(contract.FleetEventTypeProtocolWrite) {
@@ -111,7 +111,8 @@ func (r *runSpans) observe(event, projection M, at int64) {
 		r.ready = at
 	}
 	r.wait(at)
-	r.unnamed = r.unnamed || event["toolNameFreeText"] == true
+	put, renamed := event["toolName"] // recorded in place of the block's own name
+	r.unnamed = r.unnamed || renamed
 	reports, _ := event["mcp_servers"].([]any)
 	for _, x := range reports {
 		name, _ := str(jAt(x, "name"))
@@ -130,7 +131,11 @@ func (r *runSpans) observe(event, projection M, at int64) {
 			from -= int64(d)
 		}
 		server, _ := str(event["toolServer"])
-		r.tool(canonicalToolName(server, t.Name), t.State, from, *t.EndedAt)
+		name := t.Name
+		if renamed {
+			name, _ = put.(string)
+		}
+		r.tool(canonicalToolName(server, name), t.State, from, *t.EndedAt)
 	}
 	if kind == "turn.completed" || kind == "turn.failed" || kind == "result" || event["event"] == "result" {
 		r.waitFrom = at
@@ -175,7 +180,11 @@ func (r *runSpans) finish(b Blocks, at int64) {
 	}
 	if open, ok := b.(*blocks); ok {
 		for _, t := range open.tools {
-			r.tool(canonicalToolName("", label(t.name, "tool")), "unfinished", int64(t.at), at)
+			name := ""
+			if !r.unnamed {
+				name = canonicalToolName("", label(t.name, "tool"))
+			}
+			r.tool(name, "unfinished", int64(t.at), at)
 		}
 	}
 	r.wait(at)

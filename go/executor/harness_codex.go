@@ -62,8 +62,12 @@ func (h harness) Normalize(event map[string]any) map[string]any {
 	case "capabilities", "session.started", "configuration.applied", "turn.started":
 		event["sessionSetup"] = true
 	}
-	if isACP(h.name) {
-		event["toolNameFreeText"] = true // an ACP tool's name is its title, which can hold a command
+	if isACP(h.name) { // an ACP tool's name is its title, which can hold a command: record identifiers only
+		u := jAt(event, "update")
+		event["toolName"] = jAt(u, "kind") // read, edit, execute, …
+		if server, ok := str(jAt(u, "rawInput", "ServerName")); ok {
+			event["toolServer"], event["toolName"] = server, jAt(u, "rawInput", "ToolName")
+		}
 	}
 	return event
 }
@@ -276,6 +280,7 @@ type codexSession struct {
 	nextID                           float64
 	version                          any
 	turnStartedAtMs                  int64
+	itemStarted                      map[any]int64 // item id -> ms, for the items Codex reports without durationMs
 	quotaReadPending                 bool
 	quotaReadAgain                   bool
 }
@@ -554,6 +559,11 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		return nil, nil, false, nil
 	}
 	switch {
+	case method == "item/started":
+		if s.itemStarted == nil {
+			s.itemStarted = map[any]int64{}
+		}
+		s.itemStarted[jAt(v, "params", "item", "id")] = nowMs()
 	case method == "item/completed" && s.turn != "" && isStr(p.TurnID, s.turn):
 		item, _ := jClone(p.Item.V).(M) // a copy: the frame is forwarded as received
 		if item == nil {
@@ -587,7 +597,12 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 				children = append(children, M{"threadId": c, "parentThreadId": s.thread, "tool": it.Tool.V, "binding": M{"model": model, "account": "parent"}, "state": it.AgentsStates[thread]})
 			}
 		}
-		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v, "toolServer": item["server"], "toolMs": item["durationMs"]}, false, nil
+		took := item["durationMs"]
+		if at, ok := s.itemStarted[item["id"]]; ok && took == nil {
+			took = nowMs() - at
+		}
+		delete(s.itemStarted, item["id"])
+		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v, "toolServer": item["server"], "toolMs": took}, false, nil
 	case method == "model/rerouted" && p.ToModel != "": // the server gave the turn to another model
 		return nil, M{"type": "model.rerouted", "model": p.ToModel, "native": v}, false, nil
 	case method == "thread/tokenUsage/updated":

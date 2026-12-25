@@ -241,12 +241,12 @@ The run's worker derives spans from the normalized events of every harness ([`go
 
 | Span | Meaning |
 | --- | --- |
-| `tool` | one tool call. `fleet.tool` is the harness's own tool name (`Bash`), or `server/tool` for a server's. Antigravity and ACP calls carry no name: theirs is free text |
+| `tool` | one tool call. `fleet.tool` is the harness's own tool name (`Bash`, `commandExecution`), or `server/tool` for a server's. An Antigravity or ACP built-in's name is free text, so its protocol kind stands in (`execute`, `read`, `edit`) |
 | `wait` | from the start until the harness's session is set up, and the time after a turn ended until the run went on |
 | `model` | run time that no call or wait covers; written when the run ends |
 | `tool_servers` | written at the first call: `fleet.mcp.<server>` = reported state. Antigravity reports none: `listed` or `not_listed`, from the server's MCP receipt |
 
-Codex reports a call only when it ends: its start comes from `durationMs`, and a call cut off by a stopped run counts as `model`.
+A Codex call's time is its `durationMs`, else the time since its `item/started`. A Codex call cut off by a stopped run counts as `model`.
 
 ### Coordinator passes
 
