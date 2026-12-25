@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"fleet/contract"
@@ -156,17 +157,25 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	// The job makes the project's site sign-ins itself, so its end is their end: they are given up shortly before the
 	// job's deadline, which is browserReadinessWait after acceptance. needsBrowserReadiness: web targets.
 	sitesCtx, stopSites := context.WithDeadline(hostCtx, deadline.Add(-readinessReportMargin))
-	sites := make(chan struct{})
 	targets, projectID := project.AgentSiteAccess.Targets, browserProject(payload)
+	if sitesCtx.Err() != nil {
+		targets = nil // no time left: no site is asked, so none is reported unanswered
+	}
+	// All sites are asked at once: a slow one does not use up the others' time.
 	replied := make(chan string, len(targets))
-	errtrack.Go("readiness.sites", func() {
-		defer close(sites)
-		defer stopSites()
-		for _, target := range targets {
+	var asking sync.WaitGroup
+	for _, target := range targets {
+		asking.Add(1)
+		errtrack.Go("readiness.site", func() {
+			defer asking.Done()
 			if e.probeSiteTarget(sitesCtx, contract.BrowserTargetRef{ProjectId: projectID, TargetId: target.Id}) {
 				replied <- target.Id
 			}
-		}
+		})
+	}
+	errtrack.Go("readiness.sites", func() {
+		asking.Wait()
+		stopSites()
 	})
 	ctx, cancel := context.WithDeadline(hostCtx, deadline)
 	done := make(chan contract.Readiness, 1)
@@ -190,10 +199,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 			}
 		}
 		// A sign-in that ignores its deadline does not cost the job its other results.
-		select {
-		case <-sites:
-		case <-sitesCtx.Done():
-		}
+		<-sitesCtx.Done() // every site answered, or their time is over
 		// A sign-in that got no reply in time is part of the result: the answer is "no answer", not an older one.
 		answered := map[string]bool{}
 		for len(replied) > 0 {

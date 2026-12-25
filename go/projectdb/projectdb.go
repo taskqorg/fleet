@@ -4,16 +4,14 @@ package projectdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Tables logs in at 127.0.0.1:5432 through dial (a forward of the server's OS user, as the gateway uses) and tests the right
-// to read each given relation of schema public; refused names those the server refuses by privilege. A table that no longer exists is not
+// Tables logs in at 127.0.0.1:5432 through dial (a forward of the server's OS user, as the gateway uses) and asks whether the
+// user may read each given relation of schema public; refused names those the server refuses by privilege. A table that no longer exists is not
 // refused. given nil: tables are those the user can read now.
 func Tables(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), user, password, database string, given []string) (tables, refused []string, err error) {
 	cfg, err := pgx.ParseConfig("postgres://127.0.0.1:5432/?sslmode=disable")
@@ -28,26 +26,30 @@ func Tables(ctx context.Context, dial func(context.Context, string, string) (net
 		return nil, nil, fmt.Errorf("log in to database %s as %s: %w", database, user, err)
 	}
 	defer db.Close(ctx)
-	if given == nil {
-		rows, err := db.Query(ctx, `SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
-			AND relkind IN ('r', 'p', 'v', 'm', 'f') AND has_any_column_privilege(oid, 'SELECT') ORDER BY 1`)
-		if err != nil {
-			return nil, nil, err
-		}
-		tables, err = pgx.AppendRows([]string{}, rows, pgx.RowTo[string])
-		return tables, nil, err
+	// The server's privilege catalog answers, so only a lost right is a refusal: nothing is planned or read.
+	rows, err := db.Query(ctx, `SELECT relname::text, has_schema_privilege(relnamespace, 'USAGE') AND has_any_column_privilege(oid, 'SELECT')
+		FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f')
+		AND ($1::text[] IS NULL OR relname = ANY($1)) ORDER BY 1`, given)
+	if err != nil {
+		return nil, nil, err
 	}
-	for _, table := range given {
-		// The plan checks the right and reads no row: an unreachable foreign table or an empty materialized view is no refusal.
-		_, err := db.Exec(ctx, "EXPLAIN SELECT 1 FROM "+pgx.Identifier{"public", table}.Sanitize())
-		var pgErr *pgconn.PgError
+	tables = []string{}
+	var table string
+	var readable bool
+	_, err = pgx.ForEachRow(rows, []any{&table, &readable}, func() error {
 		switch {
-		case errors.As(err, &pgErr) && pgErr.Code == "42501":
+		case given == nil && readable:
+			tables = append(tables, table)
+		case given != nil && !readable:
 			refused = append(refused, table)
-		case errors.As(err, &pgErr) && pgErr.Code == "42P01":
-		case err != nil:
-			return nil, nil, fmt.Errorf("read table %s: %w", table, err)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	return given, refused, nil
+	if given != nil {
+		tables = given
+	}
+	return tables, refused, nil
 }
