@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 
 	"github.com/jackc/pgx/v5"
 
@@ -145,7 +146,7 @@ func claimReservationInitiation(ctx context.Context, a *App, id string, fresh bo
 }
 
 func claimReservation(ctx context.Context, a *App, id string, fresh bool, expected *copyRow, intent *requiredReservationIntent) error {
-	var unresolved bool
+	var stale *db.ReservationClaimStatusLockRow
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 		if intent != nil {
 			if _, err := registerRequiredReservationIntent(q, *intent); err != nil {
@@ -164,10 +165,7 @@ func claimReservation(ctx context.Context, a *App, id string, fresh bool, expect
 			if !status.Overdue {
 				return reserveBusy(ctx, "in_progress", "Reservation initiation is already in progress")
 			}
-			if err := problemRaise(q, "artifact-reservation", Problem{Cause: "problem:artifact-reservation:" + id, ProjectID: status.ProjectID, Text: "Artifact reservation outcome is unknown after 30 minutes. Inspect the original store request and retained upload evidence before reconciliation. Do not start another upload without proof.", Data: map[string]string{"artifactId": id, "executionId": status.ExecutionID}}); err != nil {
-				return err
-			}
-			unresolved = true
+			stale = &status
 			return nil
 		}
 		// A contender may have read the old state before a preceding claimant
@@ -194,8 +192,18 @@ func claimReservation(ctx context.Context, a *App, id string, fresh bool, expect
 	if err != nil {
 		return err
 	}
-	if unresolved {
+	if stale == nil {
+		return nil
+	}
+	// The claim is older than any request that could still hold it: the store says what that attempt left.
+	if err := settleInitiation(ctx, a, id, stale.ExecutionID); err != nil {
+		log.Printf("artifact %s: reservation not settled: %v", id, err)
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+			return problemRaise(q, "artifact-reservation", Problem{Cause: "problem:artifact-reservation:" + id, ProjectID: stale.ProjectID, Text: "Artifact reservation outcome is unknown after 30 minutes. Inspect the original store request and retained upload evidence before reconciliation. Do not start another upload without proof.", Data: map[string]string{"artifactId": id, "executionId": stale.ExecutionID}})
+		}); err != nil {
+			return err
+		}
 		return reserveRefused(ctx, "outcome_unknown", "Reservation outcome unknown; inspect its artifact-reservation Problem before reconciliation")
 	}
-	return nil
+	return claimReservation(ctx, a, id, fresh, expected, intent)
 }

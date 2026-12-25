@@ -728,9 +728,6 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 	}
 	upload, err := t.CreateMultipartUpload(target.Bucket, staging, x.MediaType)
 	if err != nil {
-		if intentProtected && storeRefused(err) {
-			releaseInitiation(ctx, a, id)
-		}
 		return nil, err
 	}
 	if err := txCtx(ctx, a, func(tx pgx.Tx) error {
@@ -802,9 +799,9 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 		}
 		return nil
 	}); err != nil {
-		// A protected commit result can be unknown; only a released claim proves the
-		// session's metadata did not commit. Without that proof the session stays.
-		if !intentProtected || releaseInitiation(ctx, a, id) {
+		// A protected commit result can be unknown; do not destroy a session
+		// whose metadata may already have committed. Its claim stays held.
+		if !intentProtected {
 			_ = t.AbortMultipartUpload(target.Bucket, staging, upload)
 		}
 		return nil, err
@@ -827,24 +824,79 @@ func keepAfterLeave(q *Request) (*Request, context.Context) {
 	return &kept, kept.ctx()
 }
 
-// releaseInitiation gives back the claim of an initiation that failed. It answers false when the claim was not held any
-// more (the write committed) or when the release itself failed.
-func releaseInitiation(ctx context.Context, a *App, id string) bool {
-	var n int64
-	if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
-		n, err = q.db().RequiredReservationIntentRelease(q.ctx(), id)
+// settleInitiation gives back a claim that outlived its request, on the store's proof: every upload session an attempt of
+// this artifact created, on any store the project lists, is aborted and no longer listed. The session of the artifact's
+// working copy is left alone. A store that does not answer proves nothing, and the claim stays.
+func settleInitiation(ctx context.Context, a *App, id, executionID string) error {
+	e, err := execGet(ctx, a, executionID)
+	if err != nil {
 		return err
-	}); err != nil {
-		log.Printf("artifact %s: reservation claim not released: %v", id, err)
-		return false
 	}
-	return n == 1
+	working, err := copyOf(ctx, a, id, "")
+	if err != nil {
+		return err
+	}
+	stores, err := storeListAll(ctx, a)
+	if err != nil {
+		return err
+	}
+	scope := "prod"
+	if e.Experiment != nil {
+		scope = "lab"
+	}
+	prefix := projectKey(e.ProjectID) + "/" + scope + "/.pending/" + id + "."
+	locations := artifactLocations(a, e.ProjectID)
+	asked := 0
+	for i := range stores {
+		if !contains(locations, stores[i].HostID) {
+			continue
+		}
+		client, err := tunnel(&stores[i])
+		if err != nil {
+			return err
+		}
+		asked++
+		for pass := 0; ; pass++ {
+			sessions, err := client.listUploads(ctx, stores[i].Bucket, prefix)
+			if err != nil {
+				return err
+			}
+			left := 0
+			for _, u := range sessions {
+				if working != nil && u.Key == deref(working.StagingKey) {
+					continue
+				}
+				left++
+				if err := client.AbortMultipartUpload(stores[i].Bucket, u.Key, u.UploadID); err != nil && !isMissingUpload(err) {
+					return err
+				}
+			}
+			if left == 0 {
+				break
+			}
+			if pass == 3 {
+				return errors.New("upload sessions are still listed after their abort")
+			}
+		}
+	}
+	if asked == 0 {
+		return errors.New("no store of the project could be asked")
+	}
+	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+		_, err := q.db().RequiredReservationIntentRelease(q.ctx(), id)
+		return err
+	})
 }
 
-// storeRefused: the store answered that it did nothing. A 5xx or a lost reply leaves the outcome unknown.
-func storeRefused(err error) bool {
-	var se *S3Error
-	return errors.As(err, &se) && se.Status >= 400 && se.Status < 500
+// noteReserveFailure: a 500 of the reserve route names its step on the span, and its error in the log with the artifact,
+// also when the caller has left and the route answers 499 (fleet-telemetry.md).
+func noteReserveFailure(ctx context.Context, step, id, executionID string, err error) {
+	var he *HTTPError
+	if err == nil || errors.As(err, &he) {
+		return
+	}
+	obs.From(ctx).Set("fleet.reserve_failed_step", step)
+	log.Printf("artifact reserve failed at %s (artifact %s, execution %s): %v", step, id, executionID, err)
 }
 
 // reserveBusy: a 503 of the reserve route, retried by the host, with its fixed reason on the span (fleet-telemetry.md).
@@ -865,7 +917,7 @@ func reserveNoStore(ctx context.Context) error {
 	return failCode(409, "No reachable store in the project locations", reason)
 }
 
-func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error) {
+func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, failed error) {
 	a, ctx := q.app, q.ctx()
 	role := deref(b.Role)
 	diagnostic := role == contract.BlockedDiagnosticRole
@@ -888,6 +940,8 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if !artifactIDPattern.MatchString(id) {
 		id = newID()
 	}
+	step := "prepare"
+	defer func() { noteReserveFailure(ctx, step, id, b.ExecutionId, failed) }()
 	d := connDB(ctx, a)
 	if old, err := d.ArtReservation(ctx, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -937,6 +991,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		}
 		ps := int64(partSize)
 		if old.State == "pending" {
+			step = "reopen"
 			if rep, err := reopenPendingCopy(ctx, a, q, id, b.ExecutionId, q.hostID(), found); err != nil || rep != nil {
 				if rep != nil {
 					rep.Sha256, rep.Size = &old.ContentHash, &old.Size
@@ -1018,6 +1073,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if size == 0 && hash != emptySHA256 {
 		return nil, fail(400, "Empty file with a non-empty hash")
 	}
+	step = "claim"
 	intentProtected := e.ProjectID != nil
 	if intentProtected {
 		q, ctx = keepAfterLeave(q)
@@ -1079,8 +1135,6 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	} else if preflightErr != nil {
 		return nil, preflightErr
 	}
-	// drop: the claim is given back when the initiation failed and left nothing, so that a retry starts over.
-	drop := func() bool { return intentProtected && releaseInitiation(ctx, a, id) }
 	// Both inserts run without the GLOBAL lock when this is the request's own transaction: the object lock (writeObject,
 	// objectLock; a first upload also purgeLock) serializes the rows with a purge of the content and the execution row
 	// lock (insert) with a declaration.
@@ -1092,6 +1146,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return a.store.Write(ctx, nil, nil, func(q *Request) error { return fn(q.tx) })
 	}
 	gone := false
+	step = "write"
 	if same || size == 0 {
 		err := tx(func(tx pgx.Tx) error {
 			// An empty file has nothing to upload (stores refuse an empty multipart part): the coordinator writes it
@@ -1152,7 +1207,6 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			return nil
 		})
 		if err != nil {
-			drop()
 			return nil, err
 		}
 		if !gone {
@@ -1168,17 +1222,15 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if client == nil {
 		client, err = tunnel(target)
 		if err != nil {
-			drop()
 			return nil, err
 		}
 	}
+	step = "store_create"
 	upload, err := client.CreateMultipartUpload(target.Bucket, staging, media)
 	if err != nil {
-		if storeRefused(err) {
-			drop()
-		}
 		return nil, err
 	}
+	step = "write"
 	write := tx
 	if diagnostic {
 		// Its execution lock follows the execution row lock; forced purge and run settlement take them the other way
@@ -1218,9 +1270,8 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return nil
 	})
 	if err != nil {
-		// A released claim proves the write did not commit, so no host was given this session: it holds no bytes.
 		var refusal *codedError
-		if drop() || !intentProtected && diagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_reservation_rejected" {
+		if diagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_reservation_rejected" {
 			_ = client.AbortMultipartUpload(target.Bucket, staging, upload)
 		}
 		return nil, err
