@@ -31,9 +31,11 @@ func hostFaultKind(problem string) string {
 	}
 	if strings.HasPrefix(problem, "preparation failed: executor error before the harness started") ||
 		strings.HasPrefix(problem, "preparation failed: harness did not start") ||
-		strings.HasPrefix(problem, "preparation failed: workspace") ||
-		strings.HasPrefix(problem, "preparation failed: working directory unavailable") {
+		strings.HasPrefix(problem, "preparation failed: workspace") {
 		return "preparation"
+	}
+	if strings.HasPrefix(problem, "preparation failed: working directory unavailable") {
+		return "host-checkout" // the checkout directory the start names is gone: a run without one does not meet it
 	}
 	f := contract.PlainCause(problem, problem)
 	if f == nil {

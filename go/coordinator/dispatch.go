@@ -3242,16 +3242,32 @@ func withoutForge(project map[string]json.RawMessage) {
 	project["execution"] = jsonBytes(ex)
 }
 
-// withoutCheckoutServices: a run without a checkout gets no publishing tools and no project dev environment: both
-// work in a worktree.
-func withoutCheckoutServices(project map[string]json.RawMessage) {
-	withoutForge(project)
-	ex := map[string]json.RawMessage{}
-	if raw, ok := project["execution"]; !ok || json.Unmarshal(raw, &ex) != nil || ex["environment"] == nil {
-		return
+// withoutCheckout: the start of a run without a checkout names no repository, host checkout, publishing tool or
+// project dev environment, so no executor, older ones included, opens one. Declared instruction sources keep their
+// repositories and host checkouts in their own binding.
+func withoutCheckout(p *contract.StartPayload, host string) error {
+	if raw := p.Project["contextSources"]; jsonGiven(raw) && p.ContextSourceBindings == nil {
+		sources, err := contract.ParseContextSources(raw)
+		if err == nil && len(sources) != 0 { // invalid sources are the executor's to report
+			var repos, environments []json.RawMessage
+			_ = json.Unmarshal(p.Project["repos"], &repos)
+			_ = json.Unmarshal(p.Project["environments"], &environments)
+			if p.ContextSourceBindings, err = reviewContextSourceBindings(sources, repos, environments, host); err != nil {
+				return err
+			}
+		}
 	}
-	delete(ex, "environment")
-	project["execution"] = jsonBytes(ex)
+	for _, field := range []string{"repos", "environments", "worktree"} {
+		delete(p.Project, field)
+	}
+	p.WorkingDirectory = nil
+	withoutForge(p.Project)
+	ex := map[string]json.RawMessage{}
+	if raw, ok := p.Project["execution"]; ok && json.Unmarshal(raw, &ex) == nil && ex["environment"] != nil {
+		delete(ex, "environment")
+		p.Project["execution"] = jsonBytes(ex)
+	}
+	return nil
 }
 
 // passingCause: a skip that clears without anyone changing a setting: the host comes back, finishes its update or
@@ -3673,9 +3689,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			withoutForge(p.Project)
 		}
 	}
-	if pid := deref(d.ProjectID); pid != "" && contract.RunsWithoutCheckout(deref(p.Harness), liveSession.AgentConfig) {
-		withoutCheckoutServices(p.Project)
-	} else if pid != "" {
+	noCheckout := contract.RunsWithoutCheckout(deref(p.Harness), liveSession.AgentConfig)
+	if pid := deref(d.ProjectID); pid != "" && !noCheckout {
 		pin, err := dispatchRepoPin(q, liveSession, design)
 		if err != nil {
 			return none, err
@@ -4109,6 +4124,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + capabilityInstruction(opsDirector, opsList, runConns, gitConns)))
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + sandboxInstruction + "\n\n" + readerInstruction))
+	}
+	if noCheckout { // last: every step above reads the project as it is
+		if err := withoutCheckout(p, host); err != nil {
+			return none, err
+		}
 	}
 	command := dispatchStartCommand{
 		ID:          commandID,

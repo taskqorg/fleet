@@ -5,6 +5,7 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"fleet/contract"
 )
 
 type harness struct{ name string }
@@ -490,47 +493,21 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			if !safeNativeID(native) {
 				return fail("invalid native session id")
 			}
+			// A conversation of a run without a checkout may have begun in a worktree: its transcript comes along.
+			// ponytail: a transcript found nowhere is Claude's to report, as for every resume.
+			if agentConfig, _ := json.Marshal(p0["agentConfig"]); contract.RunsWithoutCheckout(h, agentConfig) {
+				if _, err := claudeAdoptTranscript(nh, dir, native); err != nil {
+					return nil, nil, err
+				}
+			}
 			c.Args = append(c.Args, "--resume="+native)
 		} else if src, ok := str(jAt(p, "fork", "nativeSessionId")); ok && safeNativeID(src) {
-			// Claude stores sessions per cwd project; copy the source transcript into this session's project, then fork it.
-			file := src + ".jsonl"
-			entries, err := os.ReadDir(filepath.Join(nh, "projects"))
+			found, err := claudeAdoptTranscript(nh, dir, src)
 			if err != nil {
 				return nil, nil, err
 			}
-			found := ""
-			for _, e := range entries {
-				f := filepath.Join(nh, "projects", e.Name(), file)
-				if st, err := os.Stat(f); err == nil && st.Mode().IsRegular() {
-					found = f
-					break
-				}
-			}
-			if found == "" {
+			if !found {
 				return fail("native fork source not found")
-			}
-			d, err := absolute(dir)
-			if err != nil {
-				return nil, nil, err
-			}
-			enc := []rune(d)
-			for i, ch := range enc {
-				if !(ch < 128 && (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9')) {
-					enc[i] = '-'
-				}
-			}
-			target := filepath.Join(nh, "projects", string(enc))
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return nil, nil, err
-			}
-			if filepath.Dir(found) != target {
-				b, err := os.ReadFile(found)
-				if err != nil {
-					return nil, nil, err
-				}
-				if err := os.WriteFile(filepath.Join(target, file), b, 0o600); err != nil {
-					return nil, nil, err
-				}
 			}
 			c.Args = append(c.Args, "--resume="+src, "--fork-session")
 		}
@@ -621,6 +598,47 @@ func claudeExtraTools(p any) []string {
 		t = append(t, "Skill")
 	}
 	return t
+}
+
+// claudeAdoptTranscript: Claude stores sessions per cwd project. It copies id's transcript into dir's project, unless
+// that one has it already, and reports whether dir's project has it.
+func claudeAdoptTranscript(nh, dir, id string) (bool, error) {
+	d, err := absolute(dir)
+	if err != nil {
+		return false, err
+	}
+	enc := []rune(d)
+	for i, ch := range enc {
+		if !(ch < 128 && (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9')) {
+			enc[i] = '-'
+		}
+	}
+	file, target := id+".jsonl", filepath.Join(nh, "projects", string(enc))
+	if st, err := os.Stat(filepath.Join(target, file)); err == nil && st.Mode().IsRegular() {
+		return true, nil
+	}
+	entries, err := os.ReadDir(filepath.Join(nh, "projects"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		f := filepath.Join(nh, "projects", e.Name(), file)
+		if st, err := os.Stat(f); err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return false, err
+		}
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return false, err
+		}
+		return true, os.WriteFile(filepath.Join(target, file), b, 0o600)
+	}
+	return false, nil
 }
 
 // readOnlyTools: the Claude tools of a read-only start (StartPayload.readOnly): reading and search, never edit, write,

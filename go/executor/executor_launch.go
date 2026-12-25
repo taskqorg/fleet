@@ -328,11 +328,6 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
-	agentConfig, _ := json.Marshal(sp.AgentConfig)
-	noCheckout := contract.RunsWithoutCheckout(name, agentConfig)
-	if noCheckout {
-		repo, hasRepo, explicitCheckout = "", false, false
-	}
 	antigravityConfig := cfg
 	if !hasCfg {
 		antigravityConfig = p
@@ -349,7 +344,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			return fail(1, err.Error())
 		}
 	}
-	if sp.ReviewBundle == nil && !hasW && !noCheckout && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
+	if sp.ReviewBundle == nil && !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
 		project.Worktree.BaseRef != nil && strings.HasPrefix(*project.Worktree.BaseRef, "origin/") {
 		return fail(1, "start-fresh-checkout-unavailable: no verified Git worktree for requested base "+*project.Worktree.BaseRef)
 	}
@@ -399,10 +394,6 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if hasW {
 		work, outputRoot = w, w
 	}
-	// A conversation that already has a worktree stays in it, unread by Git: Claude resumes a session by its folder.
-	if old := filepath.Join(dir, "worktree"); noCheckout && exists(old) {
-		cmd.Dir, work, outputRoot = old, old, old
-	}
 	if sp.ReviewBundle != nil {
 		work, err = e.prepareRecoveryReview(dir, execution, sp, project)
 		if err != nil {
@@ -437,12 +428,19 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		return fail(1, err.Error())
 	}
 	resolved, err := resolveStartAttemptContext(project, sp.ContextSourceBindings, e.host, e.forbidden(), inputDir)
+	sourceGap := ""
 	if err != nil {
-		return fail(1, err.Error())
+		// A source is read from a host checkout. A run without one of its own starts all the same, and is told.
+		agentConfig, _ := json.Marshal(sp.AgentConfig)
+		if !contract.RunsWithoutCheckout(name, agentConfig) {
+			return fail(1, err.Error())
+		}
+		resolved, sourceGap = attemptContext{Sources: []any{}}, "\nThe project's shared instruction sources could not be read on this host, so this run has none of them: "+err.Error()
 	}
 	if name == "claude" {
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
 	}
+	resolved.Runtime += sourceGap
 	if (hasW || sp.ReviewBundle != nil) && exactHeadReview(sp, project) {
 		base := "main" // a recovery review compares with Fleet main, which its checkout fetched
 		if hasW {
@@ -475,7 +473,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		checkoutRef = str0(sp.WorkingDirectory)
 	}
 	var gitAccess []string
-	if sp.Project != nil && !noCheckout {
+	if sp.Project != nil {
 		// Bind git credentials to the actual checkout directory when present, else the primary repo.
 		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
 		access, err := gitEnv(project, repo, connectionsDir())
