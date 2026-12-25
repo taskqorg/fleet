@@ -497,7 +497,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		directedBy = &director
 	}
 	if deref(t.SystemActor) != "" && !hasParent && director == "" && t.Personal == nil && t.ExperimentID == nil &&
-		t.PipelineRunID == nil && !t.Step && startedAt != nil &&
+		t.PipelineRunID == nil && l.UsageKey == nil && startedAt != nil &&
 		time.UnixMilli(*startedAt).Before(time.Now().UTC().Truncate(24*time.Hour).Add(48*time.Hour)) && l.Connection != "" && l.Outcome == contract.CallOutcomeOk &&
 		l.Transfer == nil && l.Phase == nil && l.Usage == nil && !billed && l.Tokens == nil && l.Disabled == nil && l.KeyProblem == nil {
 		recorded, err := recordSystemToolCall(q, db.ToolCallTelemetryInsertParams{

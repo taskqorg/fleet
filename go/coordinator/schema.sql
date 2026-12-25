@@ -2429,7 +2429,7 @@ ALTER TABLE execution ADD CONSTRAINT execution_project_id_not_empty CHECK (proje
 -- and person/project budgets leave those rows out unless asked for; connection budgets and Runners keep them. Every
 -- read token gets the mark (the first ones, 2026-11-12, a personal token named github-read, too), so calls ingested
 -- after this migration carry it. The earlier rows of these reads get the mark and legacySystemRead in data;
--- systemReadsCleanup (system_activity.go) deletes them once no spool line names them. The mark is no resource fact
+-- a pass deleted them, and was removed once none were left (T-FLT-1351). The mark is no resource fact
 -- (resource_execution_facts), so the marked rows are queued for resource replacement here. No span names these calls
 -- (a gateway call runs under no run context).
 ALTER TABLE execution ADD COLUMN IF NOT EXISTS system_actor text NULL;

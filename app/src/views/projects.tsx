@@ -732,7 +732,6 @@ function ProjectSettingsDiff(props: { reply: ProjectDetailData | null }) {
     check('integration.mode', 'git-merge', 'Integration mode', 'pr', get('integration', 'mode'));
     check('integration.mergeMethod', 'git-merge', 'Merge method', 'squash', get('integration', 'mergeMethod'));
     check('integration.autoMerge', 'git-merge', 'Auto-merge', true, get('integration', 'autoMerge'));
-    check('integration.syncCheckoutAfterMerge', 'rotate-cw', 'Sync checkout after merge', true, get('integration', 'syncCheckoutAfterMerge'));
     check('cleanup.keepWhen', 'archive', 'Keep worktree when', ['uncommitted', 'unpushed', 'teardown-failed'], get('cleanup', 'keepWhen'));
     check('identity', 'bot', 'Git identity', null, get('identity'));
     check('subscriptions', 'bell', 'Subscriptions', [], get('subscriptions'));
