@@ -5525,6 +5525,11 @@ func TestSQLRules(t *testing.T) {
 		if last := renew("renew-lost"); lost == "" || again == "" || last == "" || renew(last) == "" {
 			t.Error("a client that lost the answer of a renewal cannot renew again")
 		}
+		var live, repeats int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM oauth_token WHERE agent_connection_id='renew-lost' AND kind='access' AND revoked_at IS NULL),
+			(SELECT count(*) FROM audit_log WHERE target='agent-connection:renew-lost' AND field='renewed-again' AND value->>'clientId'='spend-client')`).Scan(&live, &repeats); err != nil || live != 2 || repeats != 2 {
+			t.Errorf("after two repeats and one renewal: %d live access tokens, %d audit rows (%v); want 2 and 2", live, repeats, err)
+		}
 		signIn("renew-used")
 		if next := renew("renew-used"); renew(renew(next)) == "" || renew("renew-used") != "" || renew(next) != "" {
 			t.Error("a refresh token was accepted after its replacement had been used")

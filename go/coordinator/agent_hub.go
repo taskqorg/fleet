@@ -1226,6 +1226,14 @@ func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refre
 			if err := q.db().OAuthTokenRotate(q.ctx(), db.OAuthTokenRotateParams{ID: row.ID, ReplacedBy: &newRefreshID}); err != nil {
 				return err
 			}
+		} else {
+			// Both refresh tokens are replaced already: what is still live are the access tokens issued with them.
+			if err := q.db().OAuthTokensRevokeConnection(q.ctx(), row.AgentConnectionID); err != nil {
+				return err
+			}
+			if err := agentHubAuditReissue(q, a.peopleSnapshot().person(row.PersonEmail), row.AgentConnectionID, row.ClientID); err != nil {
+				return err
+			}
 		}
 		now := time.Now()
 		accessExp := now.Add(agentHubAccessTokenTTL)
@@ -1272,6 +1280,15 @@ func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refre
 		RefreshToken: newRefresh,
 		Scope:        agentHubScope,
 	})
+}
+
+// agentHubAuditReissue records one accepted repeat of a renewal: the connection, the client and, as the row's own time, when.
+func agentHubAuditReissue(q *Request, person *Person, connID, clientID string) error {
+	sub := *q
+	sub.person = person
+	return audit(&sub, "agent-connection:"+connID, "renewed-again", nil, struct {
+		ClientID string `json:"clientId"`
+	}{clientID}, auditExtra{})
 }
 
 func revokeRunTokenByID(q *Request, id string) error {
