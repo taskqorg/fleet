@@ -57,7 +57,7 @@ func worktreesIn(p string) []string {
 
 // takeInventory walks the sessions roots once: the directories that hold a worktree (measured each) and the disk use
 // of the others.
-func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventoryEntry, contract.HostDisk) {
+func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
 	var entries []inventoryEntry
 	var worktreeBytes, otherBytes float64
 	var worktreeCount, otherCount, oldNoWorktree int64
@@ -70,9 +70,6 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 			if i == 0 || !os.IsNotExist(err) {
 				complete = false
 			}
-			if diagnostic != nil && (i == 0 || !os.IsNotExist(err)) {
-				diagnostic.incomplete = true
-			}
 			continue
 		}
 		for _, en := range list {
@@ -83,9 +80,6 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 			st, err := os.Lstat(p)
 			if err != nil {
 				complete = false
-				if diagnostic != nil {
-					diagnostic.incomplete = true
-				}
 				continue
 			}
 			if !st.IsDir() {
@@ -94,7 +88,6 @@ func takeInventory(roots []string, diagnostic *inventoryDiagnostic) ([]inventory
 			size, measured := measureTreeFiles(p, buckets.add)
 			complete = complete && measured
 			ws := worktreesIn(p)
-			diagnostic.measured(p, i > 0, size, len(ws) > 0, measured)
 			newest, _ := recent(p, st, 2)
 			if len(ws) == 0 {
 				if now.Sub(newest) > 2*time.Hour {
@@ -232,16 +225,13 @@ func otherDiskBytes(d contract.HostDisk) *float64 {
 
 // diskSpan writes the host.disk check span: every reading as fleet.disk.<name> plus the largest sessions by project
 // are left to the coordinator, which knows each session's project.
-func diskSpan(d contract.HostDisk, accountGoCache map[string]float64) {
+func diskSpan(d contract.HostDisk) {
 	_, s := obs.Start(context.Background(), "host.disk", obs.KindCheck)
 	b, _ := json.Marshal(d)
 	var m map[string]float64
 	json.Unmarshal(b, &m)
 	for k, v := range m {
 		s.Set("fleet.disk."+snake(k), strconv.FormatFloat(v, 'f', 0, 64))
-	}
-	for owner, v := range accountGoCache { // by owner: the account whose cache grows
-		s.Set("fleet.disk.account_go_cache."+owner, strconv.FormatFloat(v, 'f', 0, 64))
 	}
 	s.End(nil)
 }
@@ -262,17 +252,11 @@ func snake(s string) string {
 }
 
 // inventoryPass: one hourly inventory; answers the ledger of the worktrees torn down here.
-func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inventoryDiagnostic) cleanupLedger {
+func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
 	startedAt := nowMs()
-	entries, disk := takeInventory(roots, diagnostic)
+	entries, disk := takeInventory(roots)
 	measureData(&disk, e.root, tmpOwned)
-	owners := accountGoCacheReading(accountHomes())
-	var accountTotal float64
-	for _, v := range owners {
-		accountTotal += v
-	}
-	disk.AccountGoCache = &accountTotal
-	diskSpan(disk, owners)
+	diskSpan(disk)
 	if e.url == "" {
 		return cleanupLedger{}
 	}
@@ -325,7 +309,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	ctx, cancel := context.WithTimeout(e.baseCtx(), time.Minute)
 	defer cancel()
 	a := sendWithClient(ctx, httpClient(time.Minute), e.url, e.token, contract.RouteInventory.Path, contract.RouteInventory.Path, req)
-	report, c := e.reconcileInventory(startedAt, entries, a, diagnostic)
+	report, c := e.reconcileInventory(startedAt, entries, a)
 	var reply contract.HostInventoryReply
 	if a.kind == answerOK && json.Unmarshal(a.value, &reply) == nil {
 		ids := transcriptPlan(transcripts, old, reply.TranscriptsDrop)
@@ -345,7 +329,7 @@ func inventoryWorkspaceDirectory(worktree, direct string) string {
 // Only Fleet session IDs are reported. An arbitrary legacy directory name can contain private text.
 var inventorySessionID = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
-func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry, a answer, diagnostic *inventoryDiagnostic) (*contract.DiagnosisInventory, cleanupLedger) {
+func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry, a answer) (*contract.DiagnosisInventory, cleanupLedger) {
 	report := &contract.DiagnosisInventory{
 		StartedAt: startedAt, Response: contract.InventoryResponseResponseFailed, Candidates: []contract.InventoryCandidate{},
 	}
@@ -396,12 +380,8 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 				c.add(removed)
 			}
 			report.Candidates = append(report.Candidates, candidate)
-			diagnostic.reconciled(filepath.Join(en.root, en.id), candidate.Layout, candidate.Outcome)
 		}
 		e.cleanupMu.Unlock()
-	}
-	if valid && reply.RetainDiagnostic != nil && *reply.RetainDiagnostic && reply.InventoryAt != nil {
-		e.retainInventoryDiagnostic(diagnostic, *reply.InventoryAt)
 	}
 	return report, c
 }

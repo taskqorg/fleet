@@ -225,14 +225,6 @@ The personal-output finding links to a scoped telemetry trace for each observed 
 
 Personal agent run-end and ordinary teardown paths record observations in the same workspace trace. The outcome is `absent` when the worktree output is observed absent after the operation, `failed` for a known cleanup failure, `skipped` when cleanup is bypassed or guarded, and `unknown` when an attempted operation cannot be verified. Run and teardown observations carry their own timestamps and execution scope. A later absence establishes absence at that observation. Older inventory reports, missing keys, missing spans and cleanup paths without a matching observation leave attribution or outcome unknown. Upload and teardown receipts alone do not establish output absence. Diagnostic metadata contains no paths, names, raw errors, input or output content.
 
-#### Windows diagnostic comparison
-
-The Windows executor, including WSL reporting `win32`, records diagnostic metadata from its ordinary session-directory sweep and census. The census records each measured session directory's logical bytes, effective or legacy root class, and recognized-worktree state. A keyed host-local pseudonym identifies the same directory across passes and across sweep and census observations. The key stays on the executor. The projection carries no real paths, session identifiers or file content.
-
-Sweep receipts record the observed decision or operation result, including guard keeps, rename failures, removal failures and successful removal. A receipt survives the directory's absence from the subsequent census. Unknown-worktree reconciliation records its actual outcomes against the same directory pseudonym. A queued coordinator teardown is a verdict, and its completion remains in the existing command receipt. Absence from a census establishes only absence from that observation.
-
-An eligible snapshot has readable census coverage and a confirmed ordinary inventory. The executor holds the pending sample in memory and forwards it on the ordinary host poll until acknowledged or superseded. A restart can lose an unacknowledged sample. The coordinator accepts a snapshot only for the authenticated Windows host's current inventory and atomically retains the two latest distinct eligible snapshots in the host observation. Replays leave the pair intact, and failed, incomplete or legacy reports leave retained snapshots available. The next eligible arrival replaces older metadata. Existing scoped diagnostic reads can compare the pair. No new scan, cleanup decision, initiation, or access grant is needed.
-
 ### 12. Disk readings
 
 The same hourly pass measures what Fleet keeps on the host and writes one `check` span `host.disk`, without a second walk of the sessions root:
@@ -242,7 +234,6 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 | `fleet.disk.sessions_worktree`, `fleet.disk.sessions_other` | bytes of session directories with and without a worktree; `_count` for each |
 | `fleet.disk.sessions_go_cache`, `fleet.disk.sessions_logs`, `fleet.disk.sessions_worktree_files`, `fleet.disk.sessions_egm`, `fleet.disk.sessions_input` | session bytes by kind, counted once in the session totals |
 | `fleet.disk.project_go_cache` | bytes of the shared project Go caches outside session directories |
-| `fleet.disk.account_go_cache` | bytes of the legacy `~/.cache/go-build` of the account launch homes (no sweep removes it); `fleet.disk.account_go_cache.<account>` per owner |
 | `fleet.disk.session_go_cache_count`, `fleet.disk.sessions_without_worktree_older_than_two_hours` | counted directories in a complete session census |
 | `fleet.disk.projects` | bytes per project of worktree sessions, `project:MB` list, largest first |
 | `fleet.disk.run_tmp`, `fleet.disk.tmp_owned` | per-run temporary directories; `/tmp` entries of the executor's own user (dedicated user only) |

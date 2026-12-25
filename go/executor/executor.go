@@ -60,7 +60,6 @@ type executor struct {
 	readinessWork *readinessWork
 	siteHealth    siteAccessHealth
 	lastInventory atomic.Pointer[contract.DiagnosisInventory]
-	inventorySend atomic.Pointer[pendingInventoryDiagnostic]
 	startedAt     int64 // UTC microseconds, stable for this process image, including after an in-place exec
 	firstPollSent atomic.Bool
 	cleanupMu     sync.Mutex // guards sweep checks against accepting a command
@@ -484,7 +483,7 @@ func (e *executor) pollStartup(reconciled <-chan struct{}) error {
 	body := contract.StartupPollRequest{HostId: e.host}
 	for {
 		if !edgeWait(route) {
-			_, _, err := e.sendCommandPoll(ctx, route, 0, body, nil, true)
+			_, _, err := e.sendCommandPoll(ctx, route, 0, body, true)
 			switch {
 			case err == nil || errors.Is(err, errHostRemoved):
 				return err
@@ -566,7 +565,7 @@ func (e *executor) sweepOffPoll(gen int64, tier int) {
 		}
 		defer e.sweeping.Store(false)
 		_, turn := obs.Start(e.baseCtx(), "pass.disk-sweep", obs.KindPass)
-		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil, tier).record("disk-pressure")
+		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", tier).record("disk-pressure")
 		turn.End(nil)
 		finishUrgentSweep(gen)
 	})
@@ -727,18 +726,10 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		body.Diagnosis.Inventory = e.lastInventory.Load()
 		body.Diagnosis.FirstExecutorProbe = update.FirstExecutorProbe
 	}
-	var payload any = body
-	diagnostic := e.inventorySend.Load()
-	if diagnostic != nil && platformID == contract.PlatformWin32 {
-		body.InventoryDiagnostic = diagnostic.body
-		if wire := enc(body); len(wire) <= maxRequestBytes {
-			payload = json.RawMessage(wire)
-		}
-	}
-	return e.sendCommandPoll(ctx, pollRoute, wait, payload, diagnostic, flush)
+	return e.sendCommandPoll(ctx, pollRoute, wait, body, flush)
 }
 
-func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.Duration, payload any, diagnostic *pendingInventoryDiagnostic, flush bool) (*pollReply, *updateSignal, error) {
+func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.Duration, payload any, flush bool) (*pollReply, *updateSignal, error) {
 	var a answer
 	var pollOutcome string
 	keepalive := ctx.Value(keepaliveKey{}) != nil
@@ -806,9 +797,6 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			a.kind, a.text = answerRetry, "invalid poll reply: "+err.Error()
 			sig.PollOk, sig.PollError = pollFields(a)
 		} else {
-			if diagnostic != nil && reply.InventoryDiagnosticAck != nil && *reply.InventoryDiagnosticAck == diagnostic.at {
-				e.inventorySend.CompareAndSwap(diagnostic, nil)
-			}
 			sig.Target = reply.Target
 			if reply.Diagnose != nil && *reply.Diagnose {
 				diagnoseNext.Store(true) // host_diagnose: the next poll carries the report

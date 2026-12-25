@@ -442,7 +442,6 @@ INSERT INTO host_observation(id, holder, last_seen_at, project_id, payload)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload || jsonb_strip_nulls(jsonb_build_object(
  'inventory', host_observation.payload->'inventory',
- 'inventoryDiagnostics', host_observation.payload->'inventoryDiagnostics',
  'lastCompleteOutbox', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
   THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
    THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END,

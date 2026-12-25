@@ -154,7 +154,7 @@ func sweepKeepsSessionsInUse(t *testing.T) {
 			return contract.InventoryOutcomeBusyLaunch
 		}
 		return ""
-	}, 24*time.Hour, time.Now(), nil)
+	}, 24*time.Hour, time.Now())
 	if c.dirs != 1 {
 		t.Errorf("%+v", c)
 	}
@@ -202,7 +202,7 @@ func sweepKeepsUnstoredResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	age(t, e.sessions, 90*time.Minute)
-	e.sweepLocal(e.sessionSweepRoots(), false, nil, 0)
+	e.sweepLocal(e.sessionSweepRoots(), false, 0)
 	if exists(filepath.Join(e.sessions, "stored")) || !exists(filepath.Join(e.sessions, "missing-proof", "output", "result.json")) {
 		t.Fatal("the sweep did not follow the proof of the upload")
 	}
@@ -503,7 +503,7 @@ func scriptStagingOutlivesUnknownExit(t *testing.T) {
 			if got := lastReceipt(e, cid); got != tc.receipt || len(e.live) != 0 {
 				t.Fatalf("receipt = %q, live %d", got, len(e.live))
 			}
-			sweepSessions([]string{e.sessions}, e.sessionCleanupBlock, 24*time.Hour, time.Now().Add(48*time.Hour), nil)
+			sweepSessions([]string{e.sessions}, e.sessionCleanupBlock, 24*time.Hour, time.Now().Add(48*time.Hour))
 			if exists(staging) != tc.kept {
 				t.Fatalf("staged input kept = %t", !tc.kept)
 			}

@@ -194,7 +194,7 @@ func (e *executor) releaseSessionDirectory(session, command string) error {
 	}
 	if err = e.proveSessionOutputs(dir, session); err == nil {
 		if reason := quarantineSweepDir(dir, info, gone); reason != "" {
-			err = errors.New(string(reason))
+			err = errors.New(reason)
 		}
 	}
 	e.cleanupMu.Unlock()

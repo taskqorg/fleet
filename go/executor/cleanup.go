@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -314,10 +313,9 @@ func (e *executor) startSweep() {
 	errtrack.Go("cleanup.sweep", func() {
 		for ctx.Err() == nil {
 			_, turn := obs.Start(ctx, "pass.cleanup-sweep", obs.KindPass)
-			diagnostic := e.newInventoryDiagnostic()
-			c := e.sweepLocal(roots, tmp, diagnostic, 0)
+			c := e.sweepLocal(roots, tmp, 0)
 			if ctx.Err() == nil {
-				c.add(e.inventoryPass(roots, tmp, diagnostic))
+				c.add(e.inventoryPass(roots, tmp))
 				c.add(e.sweepForeignWorktrees(ctx, roots))
 			}
 			c.record("sweep")
@@ -340,22 +338,13 @@ func (e *executor) sessionSweepRoots() []string {
 }
 
 // tier is the deepest eviction tier of the free-space reserve (cache_sweep.go); the hourly sweep passes 0.
-func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDiagnostic, tier int) cleanupLedger {
+func (e *executor) sweepLocal(roots []string, tmp bool, tier int) cleanupLedger {
 	now := time.Now()
 	age := time.Duration(setting("FLEET_TMP_SWEEP_AGE_HOURS", 1)) * time.Hour
-	c := sweepSessionRoots(roots, age, now, diagnostic, func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome {
+	c := sweepSessionRoots(roots, age, now, func(path string, st fs.FileInfo, gone string) bool {
 		e.cleanupMu.Lock()
 		defer e.cleanupMu.Unlock()
-		if block := e.sessionCleanupBlock(filepath.Base(path)); block != "" {
-			if block == contract.InventoryOutcomeJournalReadError {
-				return contract.InventorySweepOutcomeJournalReadError
-			}
-			return contract.InventorySweepOutcomeBusy
-		}
-		if err := e.proveSweepOutputs(path); err != nil {
-			return contract.InventorySweepOutcomeProtected
-		}
-		return quarantineSweepDir(path, st, gone)
+		return !e.sessionBusy(filepath.Base(path)) && e.proveSweepOutputs(path) == nil && quarantineSweepDir(path, st, gone) == ""
 	})
 	trimAge := time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24)) * time.Hour
 	c.add(trimSharedGoCaches(e.root, trimAge, now))
@@ -367,60 +356,6 @@ func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDia
 	}
 	c.trimVolume(e.root)
 	return c
-}
-
-// legacyAccountGoCache: where a Go build without GOCACHE wrote under a launch home. The ".cache" parent and the
-// "go-build" leaf must both be real directories, so a link never leads the removal outside the home.
-func legacyAccountGoCache(home string) (string, bool) {
-	parent := filepath.Join(home, ".cache")
-	cache := filepath.Join(parent, "go-build")
-	return cache, realDirectory(home) && realDirectory(parent) && realDirectory(cache)
-}
-
-// accountHome: one launch home of a named host account (the registry key is the owner).
-type accountHome struct{ owner, home string }
-
-// accountHomes: every launch home of every named host account: Home, and the CredentialHome only for a native-current
-// Claude or ACP login, the one case that launches with HOME there (harness_command.go). Unknown (no registry) is none.
-func accountHomes() []accountHome {
-	reg, err := readRegistry()
-	if err != nil {
-		return nil
-	}
-	var homes []accountHome
-	for _, name := range sortedKeysOf(reg) {
-		x := reg[name]
-		list := []string{x.Home}
-		if x.CredentialAuthority == "native-current" && (isACP(x.Harness) || x.Harness == "claude") {
-			list = append(list, x.CredentialHome)
-		}
-		for _, h := range list {
-			if filepath.IsAbs(h) && !slices.Contains(homes, accountHome{name, h}) {
-				homes = append(homes, accountHome{name, h})
-			}
-		}
-	}
-	return homes
-}
-
-// accountGoCacheBytes: size of the legacy Go cache of each launch home.
-func accountGoCacheBytes(homes []accountHome) map[accountHome]float64 {
-	out := map[accountHome]float64{}
-	for _, h := range homes {
-		if c, ok := legacyAccountGoCache(h.home); ok {
-			out[h] = float64(treeSize(c))
-		}
-	}
-	return out
-}
-
-// accountGoCacheReading: per owner, the legacy Go cache its launch homes hold.
-func accountGoCacheReading(homes []accountHome) map[string]float64 {
-	out := map[string]float64{}
-	for h, v := range accountGoCacheBytes(homes) {
-		out[h.owner] += v
-	}
-	return out
 }
 
 // trimSharedGoCaches removes Go build-cache entries under <root>/go-cache/<hash>/build
@@ -515,21 +450,14 @@ func (e *executor) sessionCleanupBlockExcept(session, command string) contract.I
 // workspaces/*: teardown on delivery or archive removes those, keeping work it must keep), no launch of its session is
 // journaled, and nothing in it changed for age. What remains is rebuilt by the next turn: per-run logs already sent,
 // inputs fetched per run, caches.
-func sweepSessions(roots []string, block func(string) contract.InventoryOutcome, age time.Duration, now time.Time, diagnostic *inventoryDiagnostic) cleanupLedger {
-	return sweepSessionRoots(roots, age, now, diagnostic, func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome {
-		switch block(filepath.Base(path)) {
-		case contract.InventoryOutcomeJournalReadError:
-			return contract.InventorySweepOutcomeJournalReadError
-		case "":
-			return quarantineSweepDir(path, st, gone)
-		default:
-			return contract.InventorySweepOutcomeBusy
-		}
+func sweepSessions(roots []string, block func(string) contract.InventoryOutcome, age time.Duration, now time.Time) cleanupLedger {
+	return sweepSessionRoots(roots, age, now, func(path string, st fs.FileInfo, gone string) bool {
+		return block(filepath.Base(path)) == "" && quarantineSweepDir(path, st, gone) == ""
 	})
 }
 
-func sweepSessionRoots(roots []string, age time.Duration, now time.Time, diagnostic *inventoryDiagnostic,
-	quarantine func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome) cleanupLedger {
+func sweepSessionRoots(roots []string, age time.Duration, now time.Time,
+	quarantine func(path string, st fs.FileInfo, gone string) bool) cleanupLedger {
 
 	var c cleanupLedger
 	for _, root := range roots {
@@ -544,45 +472,32 @@ func sweepSessionRoots(roots []string, age time.Duration, now time.Time, diagnos
 				continue
 			}
 			if hasWorktree(p) {
-				diagnostic.swept(p, contract.InventorySweepOutcomeWorktreeLike)
 				continue
 			}
 			newest, keep := recent(p, st, 2)
-			if keep {
-				diagnostic.swept(p, contract.InventorySweepOutcomeProtected)
-				continue
-			}
-			if now.Sub(newest) < age {
-				diagnostic.swept(p, contract.InventorySweepOutcomeRecent)
+			if keep || now.Sub(newest) < age {
 				continue
 			}
 			gone := filepath.Join(root, ".sweep-"+en.Name())
 			if strings.HasPrefix(en.Name(), ".sweep-") {
 				gone = p // finish a removal interrupted after quarantine
 			}
-			if reason := quarantine(p, st, gone); reason != "" {
-				diagnostic.swept(p, reason)
-				continue
+			if quarantine(p, st, gone) {
+				c.removeDir(gone)
 			}
-			if c.removeDir(gone) != nil {
-				diagnostic.swept(p, contract.InventorySweepOutcomeRemoveFailed)
-			} else {
-				diagnostic.swept(p, contract.InventorySweepOutcomeRemoved)
-			}
-
 		}
 	}
 	return c
 }
 
-func quarantineSweepDir(path string, observed fs.FileInfo, gone string) contract.InventorySweepOutcome {
+func quarantineSweepDir(path string, observed fs.FileInfo, gone string) string {
 	current, err := os.Lstat(path)
 	if err != nil || !os.SameFile(current, observed) || !current.ModTime().Equal(observed.ModTime()) {
-		return contract.InventorySweepOutcomeRecent
+		return "recent"
 	}
 	if path != gone {
 		if _, err := os.Lstat(gone); !os.IsNotExist(err) || os.Rename(path, gone) != nil {
-			return contract.InventorySweepOutcomeRenameFailed
+			return "rename-failed"
 		}
 	}
 	return ""
