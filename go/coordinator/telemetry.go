@@ -200,6 +200,19 @@ func observePhase(ctx context.Context, name string, f func(context.Context) erro
 	return err
 }
 
+// requestPhase is observePhase for a stage that runs inside a request's transaction: the statements that fn issues
+// through its request count on the stage's span.
+func requestPhase(q *Request, name string, fn func(*Request) error) error {
+	if q.r == nil {
+		return fn(q)
+	}
+	return observePhase(q.ctx(), name, func(ctx context.Context) error {
+		sub := *q
+		sub.r = q.r.WithContext(ctx)
+		return fn(&sub)
+	})
+}
+
 // observeBrowserRequestArrival records entry independently of the server span's completion.
 func observeBrowserRequestArrival(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
