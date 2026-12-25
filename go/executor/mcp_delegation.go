@@ -441,24 +441,44 @@ type journaledRequest struct {
 	ExecutionId string    `json:"executionId"`
 	Request     jsonValue `json:"request"`
 	Delegation  struct {
-		Operation string `json:"operation"`
+		Operation string    `json:"operation"`
+		Arguments jsonValue `json:"arguments"`
 	} `json:"delegation"`
 }
 
 func (r journaledRequest) operation() string {
+	name, _ := r.call()
+	return name
+}
+
+// read: the request changes nothing, so it may be made again (readCall).
+func (r journaledRequest) read() bool { return readCall(r.call()) }
+
+// readCall: the operation only reads (contract read), or this call of it does: project_readiness queues checks by
+// default and reads with mode status.
+func readCall(name string, args any) bool {
+	return contract.Operations[name].Read ||
+		name == "project_readiness" && str0(typed[struct {
+			Mode *string `json:"mode"`
+		}](args).Mode) == string(contract.ProjectReadinessModeStatus)
+}
+
+// call: the operation the request names and its arguments.
+func (r journaledRequest) call() (string, any) {
 	if !r.Request.Set {
-		return r.Delegation.Operation
+		return r.Delegation.Operation, r.Delegation.Arguments
 	}
 	call := typed[struct {
 		Method string `json:"method"`
 		Params struct {
-			Name string `json:"name"`
+			Name      string    `json:"name"`
+			Arguments jsonValue `json:"arguments"`
 		} `json:"params"`
 	}](r.Request.V)
 	if call.Method == "tools/call" {
-		return call.Params.Name
+		return call.Params.Name, call.Params.Arguments
 	}
-	return ""
+	return "", nil
 }
 
 // childArgs: request_child's arguments (mcp-tools.json).
@@ -473,7 +493,7 @@ func delegationCall(name string, q, ctx any, db *sql.DB) (any, error) {
 	result, err := delegationCallRaw(name, q, ctx, db)
 	var journalErr dbError
 	var replyErr unreadReply
-	if contract.Operations[name].Read && (errors.As(err, &journalErr) || errors.As(err, &replyErr)) {
+	if readCall(name, q) && (errors.As(err, &journalErr) || errors.As(err, &replyErr)) {
 		return retryableReadError(), nil
 	}
 	if err != nil || name != "design_capture" || typed[contract.DesignCaptureRequest](q).Action != contract.DesignCaptureActionStage {
@@ -558,11 +578,10 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			return mcpText(M{"error": "Request belongs to another execution"}, &yes), nil
 		}
 		if raw.String == "" {
-			operation := stored.operation()
-			if contract.Operations[operation].Read {
+			if stored.read() {
 				return retryableReadError(), nil
 			}
-			return pendingToolReply(operation, key, true), nil
+			return pendingToolReply(stored.operation(), key, true), nil
 		}
 		result, err := readReply(raw.String)
 		if err != nil {
@@ -696,7 +715,7 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			laneExecution = "" // a waiting board read has its own lane
 		}
 	}
-	read := contract.Operations[name].Read
+	read := readCall(name, q)
 	if err := journalOnce(db, key, raw, route, laneExecution); err != nil {
 		return nil, err
 	}

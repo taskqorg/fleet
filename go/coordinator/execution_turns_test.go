@@ -4883,6 +4883,30 @@ func TestSQLRules(t *testing.T) {
 				if !ends[0].Equal(ends[1]) || !deadlines[0].Equal(deadlines[1]) {
 					t.Errorf("%s: a second stop moves the end %v and the deadline %v", c.name, ends, deadlines)
 				}
+				// No host takes the stop of a run that ended without one: the request settles it, and the pass settles one left pending.
+				lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE id=$1 AND host_id IS NULL", *turn)
+				for _, settle := range []func() error{
+					func() error {
+						return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+							rep, err := requestExecutionStopWithPolicy(q, *turn, false, "")
+							if err == nil && rep.Stop.Detail != "already_finished" {
+								t.Errorf("%s: the stop of a failed run answers %q", c.name, rep.Stop.Detail)
+							}
+							return err
+						})
+					},
+					func() error { return reconcileStrandedCommands(e.ctx, e.app) },
+				} {
+					lifecycleSQL(t, e, "UPDATE command SET status='pending' WHERE execution_id=$1 AND kind='stop'", *turn)
+					var status string
+					if err := settle(); err != nil {
+						t.Fatal(c.name, err)
+					}
+					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT status FROM command WHERE execution_id=$1 AND kind='stop'", *turn).Scan(&status); err != nil || status != "stopped" {
+						t.Errorf("%s: the stop of a run without a host is %s, %v", c.name, status, err)
+					}
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled' WHERE id=$1", *turn)
 				// It is no run of the task: neither its last writer nor a run without a price.
 				lifecycleSQL(t, e, "UPDATE execution SET project_id='specq' WHERE task_id=$1", task)
 				reads := db.New(e.ownerStore.pool)

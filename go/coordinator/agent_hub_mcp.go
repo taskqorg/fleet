@@ -1547,8 +1547,8 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		var refusal struct {
 			Reason string `json:"reason"`
 		}
-		if (tool == "sql_execute" || strings.HasPrefix(deref(line.SqlState), "42")) && json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
-			msg += ": " + refusal.Reason // the database's own refusal, so the agent can correct the statement; a read passes only class 42 (names and syntax of the statement, never row values), with the gateway's hint
+		if (tool == "sql_execute" || hubReadReason(deref(line.SqlState))) && json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
+			msg += ": " + refusal.Reason // the database's own refusal, so the agent can correct the statement; a read passes only hubReadReason, with the gateway's hint
 		} else if tool == "sql_execute" && line.Outcome == contract.CallOutcomeUnknown {
 			msg += ": Database write outcome is unknown. Verify the write before retrying."
 		}
@@ -1558,6 +1558,12 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		out.result = boundedHubWriteReply(line.Output)
 	}
 	return out, nil
+}
+
+// hubReadReason: a refused read whose reason the hub passes on, a PostgreSQL class 42 state. Its text is about names,
+// types and syntax; it can repeat a value the caller may read. MySQL's states (42000, 42Sxx) keep only the code.
+func hubReadReason(state string) bool {
+	return strings.HasPrefix(state, "42") && state != "42000" && !strings.HasPrefix(state, "42S")
 }
 
 // boundedHubWriteReply keeps the commit receipt and trims whole rows within the hub's reply cap.

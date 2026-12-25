@@ -274,8 +274,8 @@ func (q *Queries) CommandsStopOpen(ctx context.Context, arg CommandsStopOpenPara
 	return items, nil
 }
 
-const commandsWithStrandedStartReceipt = `-- name: CommandsWithStrandedStartReceipt :many
-SELECT c.id::text
+const commandsStranded = `-- name: CommandsStranded :many
+SELECT c.id::text AS id, c.kind::text AS kind
 FROM command c JOIN execution e ON e.id = c.execution_id AND e.host_id = c.host_id
 WHERE c.kind = 'start' AND c.status IN ('accepted', 'started') AND c.tombstoned_at IS NULL
   AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.tombstoned_at IS NULL
@@ -285,23 +285,34 @@ WHERE c.kind = 'start' AND c.status IN ('accepted', 'started') AND c.tombstoned_
       AND NOT ev.delta AND ev.tombstoned_at IS NULL
       AND ev.id = 'event:' || e.id || ':' || c.id || '-' || ev.event_seq::text
   )
-ORDER BY c.id
+UNION ALL
+SELECT c.id::text AS id, c.kind::text AS kind
+FROM command c JOIN execution e ON e.id = c.execution_id AND e.host_id IS NULL
+WHERE c.kind = 'stop' AND c.status = 'pending' AND c.host_id IS NULL AND c.tombstoned_at IS NULL
+  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.tombstoned_at IS NULL
+  AND ($1::text IS NULL OR c.id = $1::text)
+ORDER BY id
 `
 
-// The exact command's process has closed and the execution is already terminal.
-func (q *Queries) CommandsWithStrandedStartReceipt(ctx context.Context, commandID *string) ([]string, error) {
-	rows, err := q.db.Query(ctx, commandsWithStrandedStartReceipt, commandID)
+type CommandsStrandedRow struct {
+	ID   string
+	Kind string
+}
+
+// Open commands of a terminal execution: a start whose exact process has closed, and a stop of a run without a host.
+func (q *Queries) CommandsStranded(ctx context.Context, commandID *string) ([]CommandsStrandedRow, error) {
+	rows, err := q.db.Query(ctx, commandsStranded, commandID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []CommandsStrandedRow
 	for rows.Next() {
-		var c_id string
-		if err := rows.Scan(&c_id); err != nil {
+		var i CommandsStrandedRow
+		if err := rows.Scan(&i.ID, &i.Kind); err != nil {
 			return nil, err
 		}
-		items = append(items, c_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

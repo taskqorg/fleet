@@ -105,7 +105,7 @@ type App struct {
 	archiveCursor              passCursor
 	lostCursor                 passCursor
 	stalledTurnCursor          passCursor
-	strandedReceiptCursor      passCursor
+	strandedCommandCursor      passCursor
 	tokenCleanupCursor         passCursor
 	usageReconcileCursor       passCursor
 

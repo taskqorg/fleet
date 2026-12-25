@@ -1889,7 +1889,7 @@ func agentStopOutcome(q *Request, e *agentExecution) (contract.StopOutcome, erro
 	}
 	if e.terminal() {
 		detail := "already_finished"
-		if isTrue(e.StopRequested) && (e.State == "cancelled" || (stop != nil && stop.Status == "stopped")) {
+		if isTrue(e.StopRequested) && (e.State == "cancelled" || (e.HostID != nil && stop != nil && stop.Status == "stopped")) {
 			detail = "stopped"
 		}
 		return contract.StopOutcome{Outcome: "proven", Detail: detail, State: e.State}, nil
