@@ -3520,6 +3520,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if err != nil {
 		return none, err
 	}
+	// The run's model, effort and profile come from one record: a standing conversation still holds the profile revision
+	// before a change, and the host refuses a model that differs from the profile's.
+	if jsonIsObject(e.AgentConfig) {
+		liveSession.AgentConfig = e.AgentConfig
+	}
 	task := firstString(e.DeliveryID, liveSession.DeliveryID, liveSession.TaskID)
 	var d dispatchSpec
 	if e.Dispatch != nil {
