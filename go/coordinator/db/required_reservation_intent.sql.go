@@ -12,12 +12,17 @@ import (
 )
 
 const requiredReservationIntentClaim = `-- name: RequiredReservationIntentClaim :execrows
-UPDATE required_reservation_intent SET initiating=true, initiation_started_at=now()
-WHERE artifact_id=$1 AND state='pending' AND NOT initiating
+UPDATE required_reservation_intent SET initiating=true, initiation_started_at=now(), initiation_store_id=$1::text
+WHERE artifact_id=$2 AND state='pending' AND NOT initiating
 `
 
-func (q *Queries) RequiredReservationIntentClaim(ctx context.Context, artifactID string) (int64, error) {
-	result, err := q.db.Exec(ctx, requiredReservationIntentClaim, artifactID)
+type RequiredReservationIntentClaimParams struct {
+	StoreID    string
+	ArtifactID string
+}
+
+func (q *Queries) RequiredReservationIntentClaim(ctx context.Context, arg RequiredReservationIntentClaimParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requiredReservationIntentClaim, arg.StoreID, arg.ArtifactID)
 	if err != nil {
 		return 0, err
 	}
@@ -130,19 +135,25 @@ func (q *Queries) RequiredReservationIntentSame(ctx context.Context, arg Require
 }
 
 const reservationClaimStatusLock = `-- name: ReservationClaimStatusLock :one
-SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE
+SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue,initiation_store_id FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE
 `
 
 type ReservationClaimStatusLockRow struct {
-	ProjectID   string
-	ExecutionID string
-	Overdue     bool
+	ProjectID         string
+	ExecutionID       string
+	Overdue           bool
+	InitiationStoreID *string
 }
 
 func (q *Queries) ReservationClaimStatusLock(ctx context.Context, artifactID string) (ReservationClaimStatusLockRow, error) {
 	row := q.db.QueryRow(ctx, reservationClaimStatusLock, artifactID)
 	var i ReservationClaimStatusLockRow
-	err := row.Scan(&i.ProjectID, &i.ExecutionID, &i.Overdue)
+	err := row.Scan(
+		&i.ProjectID,
+		&i.ExecutionID,
+		&i.Overdue,
+		&i.InitiationStoreID,
+	)
 	return i, err
 }
 

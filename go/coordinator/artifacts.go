@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -669,11 +670,11 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			case "stored", "failed", "verifying":
 				return &contract.ArtifactReserveReply{ArtifactId: id, StoreId: &s.ID, State: state}, nil
 			}
-			return nil, fail(503, "Artifact reservation changed")
+			return nil, reserveBusy(ctx, "changed", "Artifact reservation changed")
 		case "missing":
 			// The vanished multipart session has neither object. Start a fresh one below.
 		default:
-			return nil, fail(503, "Awaiting artifact verification")
+			return nil, reserveBusy(ctx, "awaiting_verification", "Awaiting artifact verification")
 		}
 	}
 	if c != nil && c.awaitingVerification(x) {
@@ -690,7 +691,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			return &contract.ArtifactReserveReply{ArtifactId: id, StoreId: &s.ID, State: state}, nil
 		case "missing":
 		default:
-			return nil, fail(503, "Awaiting artifact verification")
+			return nil, reserveBusy(ctx, "awaiting_verification", "Awaiting artifact verification")
 		}
 	}
 	e, err := execGet(ctx, a, executionID)
@@ -720,7 +721,8 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 		return nil, err
 	}
 	if intentProtected {
-		if err := claimReservationInitiation(ctx, a, id, false, c); err != nil {
+		request, ctx = keepAfterLeave(request)
+		if err := claimReservationInitiation(ctx, a, id, target.ID, false, c); err != nil {
 			return nil, err
 		}
 	}
@@ -739,7 +741,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			return err
 		}
 		if fresh.State != "pending" || !c.sameReservation(current) {
-			return fail(503, "Artifact reservation changed")
+			return reserveBusy(tctx, "changed", "Artifact reservation changed")
 		}
 		if c != nil && c.awaitingVerification(x) {
 			s, err := storeGet(tctx, a, c.StoreID)
@@ -751,7 +753,7 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 				return err
 			}
 			if open {
-				return fail(503, "Awaiting artifact verification")
+				return reserveBusy(tctx, "awaiting_verification", "Awaiting artifact verification")
 			}
 		}
 		if err := objectLock(tctx, tx, target.ID, keyOf(x)); err != nil {
@@ -812,6 +814,67 @@ var artifactIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-]{8,80}$`)
 
 const reserveRefusalAttr = "fleet.reserve_refusal"
 
+// keepAfterLeave: the request and its context without the caller's cancel. From the initiation claim on, a caller that
+// leaves must not stop the work, or the claim stays with an outcome nobody learns.
+func keepAfterLeave(q *Request) (*Request, context.Context) {
+	kept := *q
+	if q.r != nil {
+		kept.r = q.r.WithContext(context.WithoutCancel(q.r.Context()))
+	}
+	return &kept, kept.ctx()
+}
+
+// clearAttempt proves that an earlier attempt on the store left no upload session: it aborts those of this artifact and
+// lists none after. A store that does not answer proves nothing.
+func clearAttempt(ctx context.Context, a *App, id, executionID, storeID string) error {
+	e, err := execGet(ctx, a, executionID)
+	if err != nil {
+		return err
+	}
+	s, err := storeGet(ctx, a, storeID)
+	if err != nil {
+		return err
+	}
+	client, err := tunnel(s)
+	if err != nil {
+		return err
+	}
+	scope := "prod"
+	if e.Experiment != nil {
+		scope = "lab"
+	}
+	prefix := projectKey(e.ProjectID) + "/" + scope + "/.pending/" + id + "." + storeID + "."
+	for range 4 {
+		sessions, err := client.listUploads(ctx, s.Bucket, prefix)
+		if err != nil || len(sessions) == 0 {
+			return err
+		}
+		for _, u := range sessions {
+			if err := client.AbortMultipartUpload(s.Bucket, u.Key, u.UploadID); err != nil && !isMissingUpload(err) {
+				return err
+			}
+		}
+	}
+	return errors.New("upload sessions are still listed after their abort")
+}
+
+// noteReserveFailure: a 500 of the reserve route names its step on the span, and its error in the log with the artifact,
+// also when the caller has left and the route answers 499 (fleet-telemetry.md).
+func noteReserveFailure(ctx context.Context, step, id, executionID string, err error) {
+	var he *HTTPError
+	if err == nil || errors.As(err, &he) {
+		return
+	}
+	obs.From(ctx).Set("fleet.reserve_failed_step", step)
+	log.Printf("artifact reserve failed at %s (artifact %s, execution %s): %v", step, id, executionID, err)
+}
+
+// reserveBusy: a 503 of the reserve route, retried by the host, with its fixed reason on the span (fleet-telemetry.md).
+func reserveBusy(ctx context.Context, reason, msg string) error {
+	obs.From(ctx).Set(reserveRefusalAttr, reason)
+	return fail(503, msg)
+}
+
 // reserveRefused: a 409 of the reserve route, with its fixed reason on the span (fleet-telemetry.md).
 func reserveRefused(ctx context.Context, reason, msg string) error {
 	obs.From(ctx).Set(reserveRefusalAttr, reason)
@@ -824,8 +887,11 @@ func reserveNoStore(ctx context.Context) error {
 	return failCode(409, "No reachable store in the project locations", reason)
 }
 
-func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error) {
+func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, failed error) {
 	a, ctx := q.app, q.ctx()
+	// Every 500 of the route is noted, the ones before the execution is read included.
+	id, step := deref(b.ArtifactId), "prepare"
+	defer func() { noteReserveFailure(ctx, step, id, b.ExecutionId, failed) }()
 	role := deref(b.Role)
 	diagnostic := role == contract.BlockedDiagnosticRole
 	if diagnostic {
@@ -843,7 +909,6 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if span := obs.From(ctx); span != nil && span.Kind == obs.KindServer {
 		span.ExecutionID, span.ProjectID = &owned.ID, owned.ProjectID
 	}
-	id := deref(b.ArtifactId)
 	if !artifactIDPattern.MatchString(id) {
 		id = newID()
 	}
@@ -896,6 +961,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		}
 		ps := int64(partSize)
 		if old.State == "pending" {
+			step = "reopen"
 			if rep, err := reopenPendingCopy(ctx, a, q, id, b.ExecutionId, q.hostID(), found); err != nil || rep != nil {
 				if rep != nil {
 					rep.Sha256, rep.Size = &old.ContentHash, &old.Size
@@ -977,7 +1043,11 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if size == 0 && hash != emptySHA256 {
 		return nil, fail(400, "Empty file with a non-empty hash")
 	}
+	step = "claim"
 	intentProtected := e.ProjectID != nil
+	if intentProtected {
+		q, ctx = keepAfterLeave(q)
+	}
 	if intentProtected && q.tx != nil {
 		return nil, fmt.Errorf("reservation intent needs a committed transaction before store I/O")
 	}
@@ -1029,7 +1099,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		intent := requiredReservationIntent{ArtifactID: id, ExecutionID: e.ID, ProjectID: *e.ProjectID,
 			Name: file, Hash: hash, Size: size, MediaType: media, Scope: scope, Role: role, Required: required,
 			DerivedFrom: deref(b.DerivedFrom), PreviousArtifactID: deref(b.PreviousArtifactId)}
-		if err := admitArtifactReservation(ctx, a, intent, preflightErr); err != nil {
+		if err := admitArtifactReservation(ctx, a, intent, target.ID, preflightErr); err != nil {
 			return nil, err
 		}
 	} else if preflightErr != nil {
@@ -1046,6 +1116,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return a.store.Write(ctx, nil, nil, func(q *Request) error { return fn(q.tx) })
 	}
 	gone := false
+	step = "write"
 	if same || size == 0 {
 		err := tx(func(tx pgx.Tx) error {
 			// An empty file has nothing to upload (stores refuse an empty multipart part): the coordinator writes it
@@ -1124,10 +1195,12 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			return nil, err
 		}
 	}
+	step = "store_create"
 	upload, err := client.CreateMultipartUpload(target.Bucket, staging, media)
 	if err != nil {
 		return nil, err
 	}
+	step = "write"
 	write := tx
 	if diagnostic {
 		// Its execution lock follows the execution row lock; forced purge and run settlement take them the other way
