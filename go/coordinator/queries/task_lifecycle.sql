@@ -436,22 +436,6 @@ WHERE (task_delivery_result.proof IS DISTINCT FROM excluded.proof
 -- name: TaskDeliveryProof :one
 SELECT * FROM task_delivery_result WHERE task_id=$1;
 
--- name: TaskPreMergeBriefMessage :one
-SELECT coalesce(m.text,'')::text
-FROM task t JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id
-JOIN message m ON m.session_id=s.id AND m.project_id=t.project_id
-JOIN execution e ON e.id=m.execution_id AND e.task_id=t.id AND e.project_id=t.project_id AND e.session_id=s.id
-WHERE t.id=sqlc.arg(task_id) AND m.id=sqlc.arg(message_id)
- AND m.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
- AND e.kind='agent_run' AND e.started_at<=sqlc.arg(merged_at)::timestamptz AND m.updated_at<=sqlc.arg(merged_at)::timestamptz
- AND m.sent_by IN (t.directed_by,t.created_by,t.requested_by);
-
--- name: TaskDeliveryProofRekey :exec
-UPDATE task_delivery_result SET verification_key=sqlc.arg(verification_key) WHERE task_id=sqlc.arg(task_id);
-
--- name: TaskHasDeliveryVerification :one
-SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean;
-
 -- name: TaskDeliveryPublisher :one
 -- Scope task agent runs and use the stored publication identity for the receipt lookup under RLS.
 -- A repeated audit receipt does not move the selected publisher's first publication.
@@ -492,24 +476,6 @@ WHERE project_id=sqlc.arg(project_id)::text AND split_part(target,':',1)='forge'
  AND value->>'host'=sqlc.arg(host)::text AND value->>'branch'=sqlc.arg(branch)::text
  AND value->>'headSha'=sqlc.arg(head_sha)::text
 ORDER BY seq DESC LIMIT 1;
-
--- name: TaskRegistrationHasManagedReview :one
--- Preserve the exact publishing execution, even when its conversation attests
--- independent review in a later execution.
-SELECT coalesce(
- coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=sqlc.arg(publisher_id)::text
- OR (a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
-     AND e.session_id=sqlc.arg(publisher_session_id)::text
-     AND e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
-     AND e.kind='agent_run' AND e.tombstoned_at IS NULL),
- false)::boolean AS matched
-FROM audit_log a
-LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
-WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
- AND a.value->>'taskId'=sqlc.arg(task_id)::text AND lower(a.value->>'repo')=lower(sqlc.arg(repo)::text)
- AND a.value->>'host'=sqlc.arg(host)::text AND a.value->>'branch'=sqlc.arg(branch)::text
- AND a.value->>'headSha'=sqlc.arg(head_sha)::text
-ORDER BY a.seq DESC LIMIT 1;
 
 -- name: TaskDeliveryHasIndependentReview :one
 -- Confirm an independent managed review of the exact delivered head recorded
@@ -622,46 +588,6 @@ SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x 
  WHERE v.verification_key=$1 AND v.attempt=$2
   AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded'), '')::text;
 
--- name: TaskFixtureRecheckDecision :one
-SELECT * FROM question WHERE id=sqlc.arg(id) AND task_id=sqlc.arg(task_id)
- AND project_id=sqlc.arg(project_id) AND kind='operator_decision' AND state='answered'
- AND tombstoned_at IS NULL AND answer='Allow one fixture recheck' AND data->>'escalation'='product';
-
--- name: TaskFixtureRecheckConflictingWork :one
-SELECT EXISTS (
- SELECT 1 FROM execution gap JOIN execution later ON later.task_id=gap.task_id AND later.seq>gap.seq
- WHERE gap.id=$1 AND later.tombstoned_at IS NULL AND later.kind IN ('agent_run','pipeline_run')
- AND (later.kind='agent_run' AND later.session_id=gap.session_id AND later.project_id=gap.project_id
-  AND later.state='succeeded' AND later.observation='confirmed' AND later.data->>'report' IS NULL
-  AND later.ended_at IS NOT NULL) IS NOT TRUE
-)::boolean;
-
--- name: TaskFixtureRecheckSource :one
-SELECT t.code FROM execution e JOIN task t ON t.id=e.task_id AND t.project_id=e.project_id
-WHERE e.id=sqlc.arg(execution_id) AND t.id=sqlc.arg(task_id) AND t.project_id=sqlc.arg(project_id)
- AND e.state='succeeded' AND e.observation='confirmed' AND e.kind='agent_run'
- AND e.tombstoned_at IS NULL AND t.tombstoned_at IS NULL AND e.data->'report'->>'outcome'='succeeded'
- AND e.ended_at>=sqlc.arg(artifact_created_at)
- AND e.ended_at<sqlc.arg(decision_asked_at)::timestamptz
- AND CASE WHEN jsonb_typeof(e.data->'report'->'at')='number'
-   THEN (e.data->'report'->>'at')::numeric<extract(epoch FROM sqlc.arg(decision_asked_at)::timestamptz)*1000
-   ELSE false END
- AND ARRAY[sqlc.arg(binding_code)::text,sqlc.arg(report_code)::text] <@
-  regexp_split_to_array(e.data->'report'->>'summary', '[^A-Za-z0-9-]+');
-
--- name: TaskRegisteredCheckReport :many
--- Match a registered turn or a claimed registered key, including the original
--- after a recheck becomes current.
-SELECT v.execution_id,v.verification_key,t.id AS task_id,
- p.verification_key=v.verification_key AND p.proof->>'delivered'='true' AS current
-FROM task_delivery_verification v JOIN task t ON t.id=v.task_id
-JOIN task_delivery_result p ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM v.project_id
-WHERE (v.execution_id=sqlc.arg(execution_id) OR v.verification_key=sqlc.arg(claimed_key))
- AND v.execution_id IN (
-  t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
-  t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId'
- );
-
 -- name: TaskDeliveryVerificationOwnsExecution :one
 SELECT EXISTS (
  SELECT 1 FROM task_delivery_verification v
@@ -681,12 +607,6 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  AND e.data->'report'->>'outcome'='succeeded'
  AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
  AND e.ended_at>=sqlc.arg(delivered_at)::timestamptz
- AND (sqlc.narg(admitted_execution)::text IS NULL OR (
-  e.id=sqlc.narg(admitted_execution)::text AND e.started_at>=sqlc.arg(delivered_at)::timestamptz
-  AND EXISTS (SELECT 1 FROM task_delivery_verification v
-   WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
-    AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
- ))
  ORDER BY e.ended_at LIMIT 1;
 
 -- name: TaskInstalledCheckContinuesPublisher :one
@@ -918,9 +838,6 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry
             AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%')
-      OR sqlc.arg(execution_id)::text IN (
-       t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
-       t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS task_id,
  coalesce(CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry THEN
    (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
@@ -1423,10 +1340,6 @@ LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.ta
 WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.ended_at>=sqlc.arg(installed_at)::timestamptz
- AND (sqlc.narg(registered_execution)::text IS NULL OR (
-   e.id=sqlc.narg(registered_execution)::text AND e.started_at>=sqlc.arg(installed_at)::timestamptz
-   AND e.ended_at<=v.deadline
- ))
  AND (
   (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
    (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
@@ -1493,7 +1406,7 @@ SELECT x.id, x.seq FROM execution x
 -- name: TaskTurnsAfter :many
 -- Primary turns after an execution, with whether each owes a required original (stored or purged),
 -- reports the current check as passed, is that and also admitted (verified), or is an attempt of any key of the same check
--- (ordinary, registered or fixture recheck) that reported failure.
+-- that reported failure.
 -- An incomplete verification predicate is false, including for an admitted turn without a report.
 SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS state, x.observation::text AS observation,
  coalesce(x.data->'report'->>'outcome','')::text AS outcome,

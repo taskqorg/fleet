@@ -443,9 +443,6 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry
             AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%')
-      OR $1::text IN (
-       t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
-       t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS task_id,
  coalesce(CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry THEN
    (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
@@ -898,20 +895,6 @@ func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProo
 	return result.RowsAffected(), nil
 }
 
-const taskDeliveryProofRekey = `-- name: TaskDeliveryProofRekey :exec
-UPDATE task_delivery_result SET verification_key=$1 WHERE task_id=$2
-`
-
-type TaskDeliveryProofRekeyParams struct {
-	VerificationKey string
-	TaskID          string
-}
-
-func (q *Queries) TaskDeliveryProofRekey(ctx context.Context, arg TaskDeliveryProofRekeyParams) error {
-	_, err := q.db.Exec(ctx, taskDeliveryProofRekey, arg.VerificationKey, arg.TaskID)
-	return err
-}
-
 const taskDeliveryPublisher = `-- name: TaskDeliveryPublisher :one
 WITH sources AS MATERIALIZED (
  SELECT e.id FROM execution e
@@ -1100,29 +1083,17 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  AND e.data->'report'->>'outcome'='succeeded'
  AND e.data->'report'->>'liveCheck'=$2::text
  AND e.ended_at>=$3::timestamptz
- AND ($4::text IS NULL OR (
-  e.id=$4::text AND e.started_at>=$3::timestamptz
-  AND EXISTS (SELECT 1 FROM task_delivery_verification v
-   WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
-    AND v.verification_key=$2::text AND e.ended_at<=v.deadline)
- ))
  ORDER BY e.ended_at LIMIT 1
 `
 
 type TaskDeliveryVerifiedAtParams struct {
-	TaskID            *string
-	VerificationKey   string
-	DeliveredAt       pgtype.Timestamptz
-	AdmittedExecution *string
+	TaskID          *string
+	VerificationKey string
+	DeliveredAt     pgtype.Timestamptz
 }
 
 func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVerifiedAtParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt,
-		arg.TaskID,
-		arg.VerificationKey,
-		arg.DeliveredAt,
-		arg.AdmittedExecution,
-	)
+	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt, arg.TaskID, arg.VerificationKey, arg.DeliveredAt)
 	var verified_at *time.Time
 	err := row.Scan(&verified_at)
 	return verified_at, err
@@ -1318,106 +1289,6 @@ func (q *Queries) TaskFirstPendingMessage(ctx context.Context, taskID *string) (
 	return id, err
 }
 
-const taskFixtureRecheckConflictingWork = `-- name: TaskFixtureRecheckConflictingWork :one
-SELECT EXISTS (
- SELECT 1 FROM execution gap JOIN execution later ON later.task_id=gap.task_id AND later.seq>gap.seq
- WHERE gap.id=$1 AND later.tombstoned_at IS NULL AND later.kind IN ('agent_run','pipeline_run')
- AND (later.kind='agent_run' AND later.session_id=gap.session_id AND later.project_id=gap.project_id
-  AND later.state='succeeded' AND later.observation='confirmed' AND later.data->>'report' IS NULL
-  AND later.ended_at IS NOT NULL) IS NOT TRUE
-)::boolean
-`
-
-func (q *Queries) TaskFixtureRecheckConflictingWork(ctx context.Context, id string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskFixtureRecheckConflictingWork, id)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskFixtureRecheckDecision = `-- name: TaskFixtureRecheckDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question WHERE id=$1 AND task_id=$2
- AND project_id=$3 AND kind='operator_decision' AND state='answered'
- AND tombstoned_at IS NULL AND answer='Allow one fixture recheck' AND data->>'escalation'='product'
-`
-
-type TaskFixtureRecheckDecisionParams struct {
-	ID        string
-	TaskID    *string
-	ProjectID *string
-}
-
-func (q *Queries) TaskFixtureRecheckDecision(ctx context.Context, arg TaskFixtureRecheckDecisionParams) (Question, error) {
-	row := q.db.QueryRow(ctx, taskFixtureRecheckDecision, arg.ID, arg.TaskID, arg.ProjectID)
-	var i Question
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.ProjectID,
-		&i.TaskID,
-		&i.ExecutionID,
-		&i.SessionID,
-		&i.Text,
-		&i.Options,
-		&i.AskedBy,
-		&i.AskedAt,
-		&i.Answer,
-		&i.AnsweredBy,
-		&i.AnsweredAt,
-		&i.State,
-		&i.UpdatedAt,
-		&i.Data,
-		&i.Seq,
-		&i.Cause,
-		&i.AddressedTo,
-		&i.RequestID,
-		&i.Code,
-		&i.TombstonedAt,
-		&i.Class,
-		&i.HoldsWork,
-	)
-	return i, err
-}
-
-const taskFixtureRecheckSource = `-- name: TaskFixtureRecheckSource :one
-SELECT t.code FROM execution e JOIN task t ON t.id=e.task_id AND t.project_id=e.project_id
-WHERE e.id=$1 AND t.id=$2 AND t.project_id=$3
- AND e.state='succeeded' AND e.observation='confirmed' AND e.kind='agent_run'
- AND e.tombstoned_at IS NULL AND t.tombstoned_at IS NULL AND e.data->'report'->>'outcome'='succeeded'
- AND e.ended_at>=$4
- AND e.ended_at<$5::timestamptz
- AND CASE WHEN jsonb_typeof(e.data->'report'->'at')='number'
-   THEN (e.data->'report'->>'at')::numeric<extract(epoch FROM $5::timestamptz)*1000
-   ELSE false END
- AND ARRAY[$6::text,$7::text] <@
-  regexp_split_to_array(e.data->'report'->>'summary', '[^A-Za-z0-9-]+')
-`
-
-type TaskFixtureRecheckSourceParams struct {
-	ExecutionID       string
-	TaskID            string
-	ProjectID         *string
-	ArtifactCreatedAt *time.Time
-	DecisionAskedAt   pgtype.Timestamptz
-	BindingCode       string
-	ReportCode        string
-}
-
-func (q *Queries) TaskFixtureRecheckSource(ctx context.Context, arg TaskFixtureRecheckSourceParams) (*string, error) {
-	row := q.db.QueryRow(ctx, taskFixtureRecheckSource,
-		arg.ExecutionID,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.ArtifactCreatedAt,
-		arg.DecisionAskedAt,
-		arg.BindingCode,
-		arg.ReportCode,
-	)
-	var code *string
-	err := row.Scan(&code)
-	return code, err
-}
-
 const taskGeneratedRecoveryDecisions = `-- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
@@ -1447,17 +1318,6 @@ func (q *Queries) TaskGeneratedRecoveryDecisions(ctx context.Context, taskID *st
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskHasDeliveryVerification = `-- name: TaskHasDeliveryVerification :one
-SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean
-`
-
-func (q *Queries) TaskHasDeliveryVerification(ctx context.Context, taskID string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasDeliveryVerification, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskInactiveInProgress = `-- name: TaskInactiveInProgress :many
@@ -1925,10 +1785,6 @@ LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.ta
 WHERE e.task_id=$2::text AND e.project_id IS NOT DISTINCT FROM $3::text
  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.ended_at>=$4::timestamptz
- AND ($5::text IS NULL OR (
-   e.id=$5::text AND e.started_at>=$4::timestamptz
-   AND e.ended_at<=v.deadline
- ))
  AND (
   (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
    (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
@@ -1949,11 +1805,10 @@ WHERE e.task_id=$2::text AND e.project_id IS NOT DISTINCT FROM $3::text
 `
 
 type TaskOutcomeChecksParams struct {
-	VerificationKey     string
-	TaskID              string
-	ProjectID           *string
-	InstalledAt         pgtype.Timestamptz
-	RegisteredExecution *string
+	VerificationKey string
+	TaskID          string
+	ProjectID       *string
+	InstalledAt     pgtype.Timestamptz
 }
 
 type TaskOutcomeChecksRow struct {
@@ -1970,7 +1825,6 @@ func (q *Queries) TaskOutcomeChecks(ctx context.Context, arg TaskOutcomeChecksPa
 		arg.TaskID,
 		arg.ProjectID,
 		arg.InstalledAt,
-		arg.RegisteredExecution,
 	)
 	if err != nil {
 		return nil, err
@@ -2342,30 +2196,6 @@ func (q *Queries) TaskPausedPendingRequiredReservation(ctx context.Context, arg 
 	return column_1, err
 }
 
-const taskPreMergeBriefMessage = `-- name: TaskPreMergeBriefMessage :one
-SELECT coalesce(m.text,'')::text
-FROM task t JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id
-JOIN message m ON m.session_id=s.id AND m.project_id=t.project_id
-JOIN execution e ON e.id=m.execution_id AND e.task_id=t.id AND e.project_id=t.project_id AND e.session_id=s.id
-WHERE t.id=$1 AND m.id=$2
- AND m.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
- AND e.kind='agent_run' AND e.started_at<=$3::timestamptz AND m.updated_at<=$3::timestamptz
- AND m.sent_by IN (t.directed_by,t.created_by,t.requested_by)
-`
-
-type TaskPreMergeBriefMessageParams struct {
-	TaskID    string
-	MessageID string
-	MergedAt  pgtype.Timestamptz
-}
-
-func (q *Queries) TaskPreMergeBriefMessage(ctx context.Context, arg TaskPreMergeBriefMessageParams) (string, error) {
-	row := q.db.QueryRow(ctx, taskPreMergeBriefMessage, arg.TaskID, arg.MessageID, arg.MergedAt)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const taskProblemDependentWake = `-- name: TaskProblemDependentWake :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id,created_at)
 SELECT 'problem-task:'||w.source_id||':'||split_part(w.id,':',3)||':'||t.id,'problem-task',w.source_id,t.id,t.project_id,w.created_at
@@ -2674,103 +2504,6 @@ func (q *Queries) TaskRecoveryTaskLock(ctx context.Context, id string) (string, 
 	var id_2 string
 	err := row.Scan(&id_2)
 	return id_2, err
-}
-
-const taskRegisteredCheckReport = `-- name: TaskRegisteredCheckReport :many
-SELECT v.execution_id,v.verification_key,t.id AS task_id,
- p.verification_key=v.verification_key AND p.proof->>'delivered'='true' AS current
-FROM task_delivery_verification v JOIN task t ON t.id=v.task_id
-JOIN task_delivery_result p ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM v.project_id
-WHERE (v.execution_id=$1 OR v.verification_key=$2)
- AND v.execution_id IN (
-  t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
-  t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId'
- )
-`
-
-type TaskRegisteredCheckReportParams struct {
-	ExecutionID string
-	ClaimedKey  string
-}
-
-type TaskRegisteredCheckReportRow struct {
-	ExecutionID     string
-	VerificationKey string
-	TaskID          string
-	Current         *bool
-}
-
-// Match a registered turn or a claimed registered key, including the original
-// after a recheck becomes current.
-func (q *Queries) TaskRegisteredCheckReport(ctx context.Context, arg TaskRegisteredCheckReportParams) ([]TaskRegisteredCheckReportRow, error) {
-	rows, err := q.db.Query(ctx, taskRegisteredCheckReport, arg.ExecutionID, arg.ClaimedKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TaskRegisteredCheckReportRow
-	for rows.Next() {
-		var i TaskRegisteredCheckReportRow
-		if err := rows.Scan(
-			&i.ExecutionID,
-			&i.VerificationKey,
-			&i.TaskID,
-			&i.Current,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const taskRegistrationHasManagedReview = `-- name: TaskRegistrationHasManagedReview :one
-SELECT coalesce(
- coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=$1::text
- OR (a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
-     AND e.session_id=$2::text
-     AND e.task_id=$3::text AND e.project_id=$4::text
-     AND e.kind='agent_run' AND e.tombstoned_at IS NULL),
- false)::boolean AS matched
-FROM audit_log a
-LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
-WHERE a.project_id=$4::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
- AND a.value->>'taskId'=$3::text AND lower(a.value->>'repo')=lower($5::text)
- AND a.value->>'host'=$6::text AND a.value->>'branch'=$7::text
- AND a.value->>'headSha'=$8::text
-ORDER BY a.seq DESC LIMIT 1
-`
-
-type TaskRegistrationHasManagedReviewParams struct {
-	PublisherID        string
-	PublisherSessionID string
-	TaskID             string
-	ProjectID          string
-	Repo               string
-	Host               string
-	Branch             string
-	HeadSha            string
-}
-
-// Preserve the exact publishing execution, even when its conversation attests
-// independent review in a later execution.
-func (q *Queries) TaskRegistrationHasManagedReview(ctx context.Context, arg TaskRegistrationHasManagedReviewParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskRegistrationHasManagedReview,
-		arg.PublisherID,
-		arg.PublisherSessionID,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.Repo,
-		arg.Host,
-		arg.Branch,
-		arg.HeadSha,
-	)
-	var matched bool
-	err := row.Scan(&matched)
-	return matched, err
 }
 
 const taskReplyBlockedByQuestion = `-- name: TaskReplyBlockedByQuestion :one
@@ -3118,7 +2851,7 @@ type TaskTurnsAfterRow struct {
 
 // Primary turns after an execution, with whether each owes a required original (stored or purged),
 // reports the current check as passed, is that and also admitted (verified), or is an attempt of any key of the same check
-// (ordinary, registered or fixture recheck) that reported failure.
+// that reported failure.
 // An incomplete verification predicate is false, including for an admitted turn without a report.
 func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) ([]TaskTurnsAfterRow, error) {
 	rows, err := q.db.Query(ctx, taskTurnsAfter, arg.VerificationKey, arg.CheckKeys, arg.ExecutionID)

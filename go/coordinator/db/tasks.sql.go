@@ -2364,21 +2364,6 @@ func (q *Queries) TaskRecoveryOfferRetired(ctx context.Context, offerID string) 
 	return retired, err
 }
 
-const taskRegisterLiveCheck = `-- name: TaskRegisterLiveCheck :exec
-UPDATE task SET completion_requirements=completion_requirements||$1::jsonb,updated_at=now()
-WHERE id=$2
-`
-
-type TaskRegisterLiveCheckParams struct {
-	Registration []byte
-	TaskID       string
-}
-
-func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiveCheckParams) error {
-	_, err := q.db.Exec(ctx, taskRegisterLiveCheck, arg.Registration, arg.TaskID)
-	return err
-}
-
 const taskReportedRequirements = `-- name: TaskReportedRequirements :many
 SELECT id, (data->'report'->'requirements')::jsonb AS requirements FROM execution
 WHERE task_id = $1::text AND kind = 'agent_run' AND tombstoned_at IS NULL AND data->'report'->>'outcome' = 'succeeded'
@@ -2579,20 +2564,6 @@ type TaskSetDirectorParams struct {
 
 func (q *Queries) TaskSetDirector(ctx context.Context, arg TaskSetDirectorParams) error {
 	_, err := q.db.Exec(ctx, taskSetDirector, arg.DirectedBy, arg.TakenFrom, arg.ID)
-	return err
-}
-
-const taskSetRequirementRows = `-- name: TaskSetRequirementRows :exec
-UPDATE task SET requirement_rows = $1::jsonb WHERE id = $2
-`
-
-type TaskSetRequirementRowsParams struct {
-	Rows []byte
-	ID   string
-}
-
-func (q *Queries) TaskSetRequirementRows(ctx context.Context, arg TaskSetRequirementRowsParams) error {
-	_, err := q.db.Exec(ctx, taskSetRequirementRows, arg.Rows, arg.ID)
 	return err
 }
 

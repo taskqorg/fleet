@@ -345,9 +345,7 @@ For each loss, record the task code, requirement, missing behavior, cause and ev
 
 #### Close-time check
 
-Requirement rows are reconciled on every completion, and a part nobody states as built moves to a carrying task ([task lifecycle](../contracts/task-lifecycle.md#recovery-and-reconciliation), Requirement rows).
-
-In the person-groups case, an installed release would have covered only the code and installation rows. The intended agent caller still received HTTP 403, and the named groups, memberships and grant changes needed production readback. The check would have kept those rows open even when delivery recovery could no longer prove the live check.
+On completion only a part that a work report names as missing moves to a carrying task ([task lifecycle](../contracts/task-lifecycle.md#recovery-and-reconciliation), Remainder). A part nobody names is not tracked, so a review of a loss compares the task text with the result itself.
 
 ## Analytics staging
 

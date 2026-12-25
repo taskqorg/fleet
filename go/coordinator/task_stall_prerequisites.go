@@ -210,7 +210,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" {
 		return none, err
 	}
-	if check != "" || registeredLiveCheck(t) != nil {
+	if check != "" {
 		verifiedAt, err := taskDeliveryMilestone(q, t, check, installed)
 		if err != nil || verifiedAt != nil {
 			return none, err
@@ -218,7 +218,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	}
 	var evidenceAt *time.Time
 	var deliveredAt time.Time
-	if check == "" && registeredLiveCheck(t) == nil {
+	if check == "" {
 		deliveredAt, _ = time.Parse(time.RFC3339Nano, installed.DeliveredAt)
 		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Earlier: true})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -235,7 +235,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 		if !observationMatchesInstalledChange(schedule, installed) {
 			continue
 		}
-		if check == "" && registeredLiveCheck(t) == nil && evidenceAt != nil {
+		if check == "" && evidenceAt != nil {
 			since := deliveredAt
 			if schedule.EffectiveSince.After(since) {
 				since = schedule.EffectiveSince

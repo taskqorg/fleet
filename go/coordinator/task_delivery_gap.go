@@ -135,7 +135,7 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 	if err != nil && !errors.Is(err, errUnconfiguredObservation) {
 		return plan, err
 	}
-	if check == "" || registeredLiveCheck(t) != nil || proof.VerificationKey != taskDeliveryCheckKey(t, check, pr) {
+	if check == "" || proof.VerificationKey != deliveryCheckKey(t.ID, check, pr) {
 		return plan, nil
 	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
@@ -168,10 +168,10 @@ func checkInstalledAdmittedVerificationAttempts(q *Request, t db.Task, pr delive
 	if err != nil && !errors.Is(err, errUnconfiguredObservation) {
 		return err
 	}
-	if check == "" || registeredLiveCheck(t) != nil {
+	if check == "" {
 		return nil
 	}
-	key := taskDeliveryCheckKey(t, check, pr)
+	key := deliveryCheckKey(t.ID, check, pr)
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
 	if err != nil || len(attempts) == 0 {
 		return err
@@ -206,7 +206,6 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		return acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			executionID: plan.result.id, policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
-			observed: gapObserved(q, plan),
 		})
 	}
 	if plan.autoAccept {
@@ -217,7 +216,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: plan.detail, observed: gapObserved(q, plan),
+			gapDetail: plan.detail,
 		}); err != nil {
 			return err
 		}
@@ -226,9 +225,6 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
 		if plan.kind == gapRequiredOriginal {
 			plan.detail += " The task is complete. If the originals are still needed, track the missing evidence in a follow-up for this head."
-		}
-		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "gap", Gap: plan.detail, Observed: gapObserved(q, plan)}); err != nil {
-			return err
 		}
 		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
 			return err
@@ -369,11 +365,10 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 		}
 		plan.autoAccept = !missing
 	}
-	native, _ := deliveryCheckInstallation(pr)
-	if !native || !plan.autoAccept {
-		if plan.gap != contract.LiveCheckGapMissingFixture {
-			return false, nil
-		}
+	if plan.gap == contract.LiveCheckGapUnavailableEvidence {
+		return false, nil // a fault of the run's equipment never closes a task by itself
+	}
+	if !plan.autoAccept {
 		// Retain the unavailable check while ordinary reconciliation can still
 		// route a later verified result to its authorized acceptor.
 		return true, recordDeliveredGap(q, t, plan)
@@ -426,7 +421,7 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 		}
 		_, _, selectionErr := selectDeliveredResult(q, t, pr, false)
 		var refusal *HTTPError
-		if check == "" && registeredLiveCheck(t) == nil && !errors.Is(selectionErr, errRetainedResultReconciliation) &&
+		if check == "" && !errors.Is(selectionErr, errRetainedResultReconciliation) &&
 			errors.As(selectionErr, &refusal) && refusal.Code == 409 {
 			// The ordinary offer can select a different turn than installed
 			// result selection. Recognize its missing-original refusal too.
@@ -458,15 +453,12 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 		}
 	}
 	if check == "" {
-		if registeredLiveCheck(t) != nil {
-			return deliveredGap{}, fail(409, "Expected a delivery live check governed by the ordinary verification policy")
-		}
 		if !taskDeliveryInstalled(pr) {
 			return deliveredGap{}, errAcceptanceDeliveryProof
 		}
 		return deliveredGap{}, fail(409, "This task has no typed live check; installation already counts as verified. Use offer.")
 	}
-	key := taskDeliveryCheckKey(t, check, pr)
+	key := deliveryCheckKey(t.ID, check, pr)
 	if proof.VerificationKey != key {
 		return deliveredGap{}, errAcceptanceDeliveryProof
 	}
@@ -820,7 +812,7 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	if allowUnadmitted && !autoAccept {
 		return none, fail(409, "This result requires human acceptance")
 	}
-	if check == "" || registeredLiveCheck(t) != nil {
+	if check == "" {
 		return none, fail(409, "Expected a delivery live check governed by the ordinary verification policy")
 	}
 	_, installed := deliveryCheckInstallation(pr)
@@ -861,6 +853,9 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	}
 	if gap != "" {
 		plan.runID, plan.gap, plan.detail, plan.kind = runID, gap, detail, string(gap)
+		if gap != contract.LiveCheckGapUnavailableEvidence {
+			plan.detail = "Delivered, not observed: " + detail
+		}
 	}
 	if plan.gap == "" && !(allowUnadmitted && len(attempts) == 0) {
 		return none, fail(409, "No eligible evidence gap was recorded for the installed delivery")
@@ -1054,14 +1049,4 @@ func checkDeliveryGapReport(q *Request, t db.Task, run *agentExecution, key stri
 		return fail(409, "The unconfirmed check has no matching accepted worker report")
 	}
 	return nil
-}
-
-// gapObserved: what the check observed, naming the execution that reported it and when it finished.
-func gapObserved(q *Request, plan deliveredGap) []contract.TaskRequirementEvidence {
-	if plan.key == "" || plan.runID == "" {
-		return nil
-	}
-	ev := contract.TaskRequirementEvidence{Ref: "execution " + plan.runID + " live check " + plan.key + ": " + plan.detail}
-	ev.CheckedAt = executionFinishedText(q, plan.runID)
-	return []contract.TaskRequirementEvidence{ev}
 }

@@ -947,22 +947,3 @@ func (q *Queries) WorkerDonePut(ctx context.Context, arg WorkerDonePutParams) er
 	)
 	return err
 }
-
-const workerDoneRejectedAs = `-- name: WorkerDoneRejectedAs :one
-SELECT EXISTS (
- SELECT 1 FROM worker_done
- WHERE execution_id=$1::text AND payload->>'action'='rejected' AND payload->>'code'=$2::text
-)::boolean
-`
-
-type WorkerDoneRejectedAsParams struct {
-	ExecutionID string
-	Code        string
-}
-
-func (q *Queries) WorkerDoneRejectedAs(ctx context.Context, arg WorkerDoneRejectedAsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, workerDoneRejectedAs, arg.ExecutionID, arg.Code)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}

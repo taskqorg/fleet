@@ -625,10 +625,6 @@ UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce
  repository_id=CASE WHEN sqlc.arg(set_repository)::boolean THEN sqlc.narg(repository_id)::text ELSE repository_id END,updated_at=now()
 WHERE id = @id;
 
--- name: TaskRegisterLiveCheck :exec
-UPDATE task SET completion_requirements=completion_requirements||sqlc.arg(registration)::jsonb,updated_at=now()
-WHERE id=sqlc.arg(task_id);
-
 -- name: TaskDeclareDesignImpact :exec
 UPDATE task SET completion_requirements=jsonb_set(
  CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
@@ -881,9 +877,6 @@ SELECT EXISTS (
     AND field = 'acceptance_refused'
     AND value->>'executionId' = @execution_id::text
 )::boolean;
-
--- name: TaskSetRequirementRows :exec
-UPDATE task SET requirement_rows = @rows::jsonb WHERE id = @id;
 
 -- name: TaskSetSiteTarget :exec
 UPDATE task SET completion_requirements=CASE

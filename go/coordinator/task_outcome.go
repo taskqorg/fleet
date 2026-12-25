@@ -180,44 +180,18 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	} else if wait.Reason != "" {
 		return taskProofObservation{verdict: "not_yet_proven", reason: wait.Reason}, nil
 	}
-	registration := registeredLiveCheck(t)
-	if requirement == "" && registration == nil {
+	if requirement == "" {
 		return taskProofObservation{verdict: "proven"}, nil
 	}
-	if retained.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+	if retained.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return pending, nil
 	}
-	var registeredExecution *string
-	if registration != nil {
-		current, err := registeredLiveCheckCurrent(q, t, *registration, retained, pr, requirement)
-		if err != nil || !current {
-			return pending, err
-		}
-		registeredExecution = strPtr(registration.activeReceipt().ExecutionId)
-	}
 	at := pgtype.Timestamptz{Time: installed, Valid: true}
-	params := db.TaskOutcomeChecksParams{
+	checks, err := q.db().TaskOutcomeChecks(q.ctx(), db.TaskOutcomeChecksParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: retained.VerificationKey, InstalledAt: at,
-		RegisteredExecution: registeredExecution,
-	}
-	checks, err := q.db().TaskOutcomeChecks(q.ctx(), params)
+	})
 	if err != nil {
 		return pending, err
-	}
-	if registration != nil && registration.Recheck != nil {
-		// A registered recheck changes the active key for the same installation.
-		// Its admission alone does not supersede the original observed gap.
-		params.VerificationKey = registration.Receipt.LiveCheck
-		params.RegisteredExecution = &registration.Receipt.ExecutionId
-		original, err := q.db().TaskOutcomeChecks(q.ctx(), params)
-		if err != nil {
-			return pending, err
-		}
-		for _, check := range original {
-			if check.Verdict == "cannot_be_proven" {
-				checks = append(checks, check)
-			}
-		}
 	}
 	gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: retained.VerificationKey, InstalledAt: at,
@@ -225,11 +199,9 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if err != nil {
 		return pending, err
 	}
-	var external []db.TaskLiveCheckAttestation
-	if registration == nil {
-		if external, err = externalLiveChecks(q, t); err != nil {
-			return pending, err
-		}
+	external, err := externalLiveChecks(q, t)
+	if err != nil {
+		return pending, err
 	}
 	if len(checks) == 0 && len(gaps) == 0 && len(external) == 0 {
 		return pending, nil

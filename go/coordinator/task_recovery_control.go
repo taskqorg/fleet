@@ -442,13 +442,6 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
 		return "", err
 	}
-	cancelled, err := taskLoad(q, t.ID)
-	if err != nil {
-		return "", err
-	}
-	if _, err := reconcileTaskRequirements(q, cancelled, requirementClosure{Trigger: "transfer", Successor: &source}); err != nil {
-		return "", err
-	}
 	evidence := struct {
 		TaskID   string           `json:"taskId"`
 		Delivery deliveryMergedPR `json:"delivery"`
@@ -1242,17 +1235,6 @@ func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorDelivery
 	}
 	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil || !pr.Delivered {
-		return err
-	}
-	if registeredLiveCheck(t) != nil {
-		requirement, err := taskLiveCheck(t)
-		if err != nil {
-			return err
-		}
-		verified, err := taskDeliveryVerified(q, t, requirement, pr)
-		if err == nil && !verified {
-			return fail(409, "The registered live check has no remaining verification admission.")
-		}
 		return err
 	}
 	if operatorDeliveryRetry {

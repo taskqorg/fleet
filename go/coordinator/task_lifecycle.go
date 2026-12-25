@@ -1055,13 +1055,12 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					return disposition, due, err
 				}
 				// Result recovery follows verification. Binding failures are the
-				// exception, and still cannot cut short a registered recheck.
-				if registeredLiveCheck(t) != nil ||
-					(disposition != "delivery requires recovery" && disposition != "native binding recovery") {
+				// exception.
+				if disposition != "delivery requires recovery" && disposition != "native binding recovery" {
 					return disposition, due, nil
 				}
 				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, proof.StageSince, disposition)
-			case gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && !reply && registeredLiveCheck(t) == nil:
+			case gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && !reply:
 				retained, err := retainedDelivery(proof)
 				if err != nil {
 					return "", time.Time{}, err
@@ -1883,9 +1882,6 @@ func urlHost(raw string) string {
 }
 
 func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
-	if registeredLiveCheck(t) != nil {
-		return "", nil
-	}
 	requirement, err := taskLiveCheck(t)
 	if err != nil || requirement == "" {
 		return "", nil
@@ -1898,7 +1894,7 @@ func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
 		return "", err
 	}
 	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil || !pr.Delivered || proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+	if err != nil || !pr.Delivered || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return "", err
 	}
 	return deliveryCheckInput(t, pr, requirement, proof.VerificationKey, false), nil
@@ -1981,24 +1977,11 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 		return false, check.Deadline, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
-	if check.DraftRecoveryMarker != "" && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
-		current, _, err := observedDraftRecoveryProof(q, t, proof)
-		return current == check.DraftRecoveryMarker, check.Deadline, err
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, check.Deadline, err
 	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil {
-		return false, check.Deadline, err
-	}
-	registration := registeredLiveCheck(t)
-	requirement, policyErr := taskLiveCheck(t)
-	if registration == nil || policyErr != nil || t.HeldBy != nil {
-		return false, check.Deadline, nil
-	}
-	current, err := registeredLiveCheckCurrent(q, t, *registration, proof, pr, requirement)
-	return current, check.Deadline, err
+	current, _, err := observedDraftRecoveryProof(q, t, proof)
+	return current == check.DraftRecoveryMarker, check.Deadline, err
 }
 
 // Use the published change identity, independent of live-check policy rekeys.
@@ -2357,8 +2340,7 @@ func taskStartText(q *Request, taskID, project string) (string, error) {
 	if deref(t.ProjectID) != project {
 		return "", fail(403, "Task brief project mismatch")
 	}
-	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), deref(t.ResultDestination), t.ID) +
-		requirementBrief(t), nil
+	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), deref(t.ResultDestination), t.ID), nil
 }
 
 // Clear recovery evidence that now belongs to an older run, while retaining open human escalations.
@@ -2823,7 +2805,7 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 				if err != nil {
 					return err
 				}
-				if len(attempts) == 0 && proof.VerificationKey == taskDeliveryCheckKey(t, requirement, pr) {
+				if len(attempts) == 0 && proof.VerificationKey == deliveryCheckKey(t.ID, requirement, pr) {
 					resolved = append(resolved, decision.ID)
 				}
 				continue
