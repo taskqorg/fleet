@@ -1,12 +1,14 @@
-// Transcripts of Fleet's own Claude and Codex accounts go 14 days after their last use (T-FLT-1378). The hourly
+// Transcripts of Fleet's own Claude, Codex and Antigravity accounts go 14 days after their last use (T-FLT-1378). The hourly
 // inventory sends the ids of the old ones, and the ids in the folders they were run in (a session folder is named after
-// its conversation); the coordinator answers those no open or bot conversation holds; the host deletes them. A conversation that comes back to a deleted one starts afresh with a hand-over (host_events.go,
-// resumeRefused). Antigravity keeps its own for now. Any doubt keeps.
+// its conversation); the coordinator answers those no open or bot conversation holds; the host deletes them. A
+// conversation that comes back to a deleted one starts afresh with a hand-over (host_events.go, resumeRefused). Any
+// doubt keeps.
 package main
 
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -34,6 +36,7 @@ var (
 	// codexParents: what the first line of a rollout names as the thread it was forked or spawned from.
 	codexParents  = regexp.MustCompile(`"(?:forked_from_id|parent_thread_id|thread_id)":"(` + transcriptIDForm + `)"`)
 	codexSubagent = regexp.MustCompile(`"source":\{"subagent"|"thread_source":"subagent"`)
+	antigravityDB = regexp.MustCompile(`^(` + transcriptIDForm + `)\.db$`)
 	folderIDs     = regexp.MustCompile(transcriptIDForm)
 )
 
@@ -52,7 +55,7 @@ type transcript struct {
 	bytes    int64
 }
 
-// transcriptAccounts: Fleet's own Claude and Codex account folders, never the harness folders of the person the
+// transcriptAccounts: Fleet's own account folders, never the harness folders of the person the
 // executor runs as.
 func transcriptAccounts() []registryEntry {
 	reg, err := readRegistry()
@@ -64,7 +67,7 @@ func transcriptAccounts() []registryEntry {
 		accounts = append(accounts, reg[name])
 	}
 	return slices.DeleteFunc(accounts, func(a registryEntry) bool {
-		return a.Harness != "claude" && a.Harness != "codex" || !filepath.IsAbs(a.NativeHome) || personalHarnessDir(a.NativeHome)
+		return !slices.Contains([]string{"claude", "codex", "antigravity"}, a.Harness) || !filepath.IsAbs(a.NativeHome) || personalHarnessDir(a.NativeHome)
 	})
 }
 
@@ -132,6 +135,35 @@ func scanTranscripts(accounts []registryEntry) map[string]*transcript {
 			}
 			continue
 		}
+		if a.Harness == "antigravity" {
+			// antigravity-cli/conversations/<id>.db with its -wal and -shm, and brain/<id>/.
+			root := filepath.Join(a.NativeHome, "antigravity-cli")
+			dir := filepath.Join(root, "conversations")
+			if !realDirectory(root) || !realDirectory(dir) {
+				continue
+			}
+			listed := antigravitySummaries(filepath.Join(root, "conversation_summaries.db"))
+			files, _ := os.ReadDir(dir)
+			for _, f := range files {
+				m := antigravityDB.FindStringSubmatch(f.Name())
+				if m == nil || !f.Type().IsRegular() {
+					continue
+				}
+				db := filepath.Join(dir, f.Name())
+				t := add(a, m[1], db)
+				for _, side := range []string{db + "-wal", db + "-shm"} {
+					if isFile(side) {
+						add(a, m[1], side)
+					}
+				}
+				// A linked brain folder could lead into the person's own history.
+				if side := filepath.Join(root, "brain", m[1]); realDirectory(filepath.Dir(side)) && realDirectory(side) {
+					add(a, m[1], side)
+				}
+				readSummary(t, listed, m[1])
+			}
+			continue
+		}
 		for _, root := range []string{"sessions", "archived_sessions"} {
 			_ = filepath.WalkDir(filepath.Join(a.NativeHome, root), func(path string, d fs.DirEntry, err error) error {
 				if err != nil || !d.Type().IsRegular() {
@@ -145,6 +177,55 @@ func scanTranscripts(accounts []registryEntry) map[string]*transcript {
 		}
 	}
 	return all
+}
+
+// antigravitySummary: what agy's summary index holds about a conversation: the folders it ran in and its parents.
+type antigravitySummary struct {
+	workspaces, parent, spawner string
+	nonTop                      bool
+}
+
+// antigravitySummaries reads the index without writing to it; nothing when it cannot be read whole.
+func antigravitySummaries(path string) map[string]antigravitySummary {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(1000)")
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT conversation_id, workspace_uris, parent_conversation_id, spawner_conversation_id, non_top_level FROM conversation_summaries`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	all := map[string]antigravitySummary{}
+	for rows.Next() {
+		var id string
+		var s antigravitySummary
+		if rows.Scan(&id, &s.workspaces, &s.parent, &s.spawner, &s.nonTop) != nil {
+			return nil
+		}
+		all[id] = s
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return all
+}
+
+// readSummary is readRollout for Antigravity: a conversation the index does not place in a folder stays.
+func readSummary(t *transcript, listed map[string]antigravitySummary, own string) {
+	s, ok := listed[own]
+	if !ok || !strings.Contains(s.workspaces, "file:") {
+		t.keep = true
+		return
+	}
+	for _, p := range []string{s.parent, s.spawner} {
+		if p != "" && p != own {
+			t.parents = append(t.parents, p)
+		}
+	}
+	t.folders = append(t.folders, folderIDs.FindAllString(s.workspaces, -1)...)
+	t.subagent = t.subagent || s.nonTop || len(t.parents) > 0
 }
 
 // transcriptUse: the newest change and the size of a transcript file or folder.
@@ -251,7 +332,8 @@ func transcriptPlan(all map[string]*transcript, old, drop []string) []string {
 	return ids
 }
 
-// deleteTranscripts: Claude has no command for one session, so its files go; Codex deletes its own, which also keeps
+// deleteTranscripts: Claude has no command for one session, and `agy conversations clean` cannot be pointed at an
+// account folder, so their files go; Codex deletes its own, which also keeps
 // its databases right. marks holds Fleet's note of the instructions a Codex thread got: it goes with the thread.
 func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []string, marks string) (c cleanupLedger) {
 	failed := 0
@@ -267,7 +349,7 @@ func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []st
 		var err error
 		done := map[string]bool{}
 		for i, path := range t.paths {
-			if t.harness == "claude" {
+			if t.harness != "codex" {
 				err = os.RemoveAll(path)
 			} else if a := t.homes[i]; !done[a.NativeHome] {
 				done[a.NativeHome] = true
