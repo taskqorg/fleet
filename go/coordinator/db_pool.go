@@ -149,11 +149,22 @@ func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data p
 	reportStatementTimeout(ctx, t.name, b.statement, data.Err)
 }
 
-// statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), or "unnamed".
+// commandWords are the first words that name a statement without a sqlc name. A closed list: no other text of a
+// statement can reach a span name.
+var commandWords = []string{"begin", "commit", "rollback", "savepoint", "release", "set", "listen", "unlisten", "notify",
+	"select", "with", "insert", "update", "delete", "lock", "explain"}
+
+// statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), else "sql.<command word>" (transaction
+// control that pgx sends, settings, built SQL), or "unnamed".
 func statementTimeoutName(sql string) string {
 	if rest, ok := strings.CutPrefix(sql, "-- name: "); ok {
 		if name, _, _ := strings.Cut(rest, " "); name != "" {
 			return name
+		}
+	}
+	if words := strings.Fields(sql); len(words) > 0 {
+		if word := strings.ToLower(strings.TrimSuffix(words[0], ";")); slices.Contains(commandWords, word) {
+			return commandStatement + word
 		}
 	}
 	return "unnamed"

@@ -1109,6 +1109,12 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 		}
 		k := "w" + strconv.Itoa(i)
 		params[k] = a.Key
+		// A statement's row names its largest caller in fleet.operation and every caller in an attribute of its own.
+		if a.Key == "fleet.operation" && a.Value != nil {
+			params[k+"v"], params[k+"o"] = *a.Value, statementOperationAttr+*a.Value
+			where = append(where, "(attrs[{"+k+":String}] = {"+k+"v:String} OR mapContains(attrs, {"+k+"o:String}))")
+			continue
+		}
 		where = append(where, "mapContains(attrs, {"+k+":String})")
 		if a.Value != nil {
 			params[k+"v"] = *a.Value
