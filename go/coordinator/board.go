@@ -907,10 +907,13 @@ func boardRead(q *Request, r *contract.BoardReadRequest) (contract.BoardReadRepl
 		from := time.Now()
 		select {
 		case <-q.ctx().Done():
+			blocked += time.Since(from)
 			return out, q.ctx().Err()
 		case <-stopped:
+			blocked += time.Since(from)
 			return out, nil
 		case <-streamDone:
+			blocked += time.Since(from)
 			return out, nil
 		case <-timer.C:
 			blocked += time.Since(from)
