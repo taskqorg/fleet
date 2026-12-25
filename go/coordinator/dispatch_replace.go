@@ -108,6 +108,13 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 		}
 		return false, nil
 	}
+	// The run fails for good, so only what is stored now decides it: a host report can be newer than the pass snapshot.
+	if k, err = loadDispatchContext(q, q.ctx()); err != nil {
+		return false, err
+	}
+	if cs, err = a.placementProbe(q, e, k, false); err != nil || !staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
+		return false, err
+	}
 	return a.blockUnhandedStart(q, e, "every eligible host refuses this work: "+staticRefusalReason(cs), true)
 }
 
