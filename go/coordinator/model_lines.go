@@ -6,6 +6,7 @@ package main
 // revision, the cost question is a question and a lost model is a Problem.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,22 +89,23 @@ func modelVersion(line contract.ModelLineInfo, model string) []int {
 	return out
 }
 
-// lineCandidates: the offered models of the line the profile never had. A numbered line has at most one, the highest
-// above current. A line without numbers cannot order its models, so each is a candidate.
+// lineCandidates: the offered models of the line the profile never had; a numbered line takes only those above current,
+// the highest first. A line without numbers cannot order its models.
 func lineCandidates(line contract.ModelLineInfo, current string, offered []string, had map[string]bool) []string {
 	var out []string
 	top := modelVersion(line, current)
+	numbered := line.Match.NumSubexp() > 0
 	for _, m := range offered {
 		if m == current || had[m] || !line.Match.MatchString(m) || slices.Contains(out, m) {
 			continue
 		}
-		if line.Match.NumSubexp() == 0 {
+		if !numbered || top != nil && slices.Compare(modelVersion(line, m), top) > 0 {
 			out = append(out, m)
-		} else if v := modelVersion(line, m); top != nil && slices.Compare(v, top) > 0 {
-			out, top = []string{m}, v
 		}
 	}
-	slices.Sort(out)
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(slices.Compare(modelVersion(line, b), modelVersion(line, a)), strings.Compare(a, b))
+	})
 	return out
 }
 
@@ -139,7 +141,8 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 			had[old.text("model")] = true
 		}
 	}
-	// The next candidate waits until the one before failed or the owner declined it.
+	// One candidate at a time: one with a trial or an open question is finished before another starts.
+	next := ""
 	for _, candidate := range lineCandidates(line, current, offered, had) {
 		group := modelLineGroup + id + ":" + candidate
 		state, started, err := pinsExperimentProgress(q, group)
@@ -147,7 +150,10 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 		case err != nil:
 			return err
 		case !started:
-			return modelLineTrial(q, group, line, harness, candidate, accounts)
+			if next == "" {
+				next = candidate
+			}
+			continue
 		case !state.Done:
 			return nil
 		}
@@ -167,8 +173,8 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 		if err != nil {
 			return err
 		}
-		if why != "" {
-			answer, err := modelLineAsk(q, group, id, line, current, candidate, why)
+		if why != "" { // the answer is for this move only, from current to candidate
+			answer, err := modelLineAsk(q, group+" from "+current, id, line, current, candidate, why)
 			if err != nil || answer == "" {
 				return err
 			}
@@ -178,7 +184,10 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 		}
 		return modelLineMove(q, id, line, candidate)
 	}
-	return nil
+	if next == "" {
+		return nil
+	}
+	return modelLineTrial(q, modelLineGroup+id+":"+next, line, harness, next, accounts)
 }
 
 // modelLineOtherAnswered: why a passed trial does not count: a run of it was answered by another model.

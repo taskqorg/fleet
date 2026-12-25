@@ -1619,6 +1619,9 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if b.Login == nil && previous != nil {
 		binding.Login = previous.Login
 	}
+	if b.ModelsEmpty != nil && *b.ModelsEmpty {
+		b.Models = []string{} // stored as absent, so placement reads it as not probed
+	}
 	switch {
 	case b.Models != nil:
 		// A malformed name is dropped, never the observation: readiness still counts.

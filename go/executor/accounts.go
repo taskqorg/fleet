@@ -222,14 +222,14 @@ func inspectAccountStatus(o contract.AccountObservation, x registryEntry) contra
 	}
 	if !contract.HasAccountAuthProbe(x.Harness) {
 		o.Reason = "status-unknown"
-		o.Models = probeModels(x)
+		observeModels(&o, x)
 		return o
 	}
 	_, err := authenticatedLimits(x)
 	switch {
 	case err == nil:
 		o.Readiness, o.Reason = "ready", "auth-verified"
-		o.Models = probeModels(x)
+		observeModels(&o, x)
 	case contract.ValidAccountAuthCause(err.Error()):
 		cause := err.Error()
 		o.Readiness, o.Reason, o.AuthCause = "unavailable", "auth-expired", &cause
@@ -734,9 +734,18 @@ func claudePeriod(t string) string {
 	return t
 }
 
+// observeModels puts the probe on the observation; an empty answer is said apart, the list itself is left out.
+func observeModels(o *contract.AccountObservation, x registryEntry) {
+	o.Models = probeModels(x)
+	if o.Models != nil && len(o.Models) == 0 {
+		empty := true
+		o.ModelsEmpty = &empty
+	}
+}
+
 // probeModels (J5, docs/designs/fleet-ia-and-journeys.md section 3): the models the vendor CLI offers this binding,
 // read at inspection: codex app-server model/list, Claude Code's stream-json initialize answer, Antigravity's ACP
-// session/new answer. Nil when the CLI cannot answer, so the coordinator reads "not probed", not "offers nothing".
+// session/new answer. Nil when the CLI cannot answer, so the coordinator reads "not probed"; empty when it lists none.
 func probeModels(x registryEntry) []string {
 	if runnable(x) != nil {
 		return nil
@@ -797,6 +806,9 @@ func probeModels(x registryEntry) []string {
 // model select option (grouped values included), as the run path reads them (acpSelect). Nil when it names none.
 func acpModelList(r acpResult) []any {
 	var out []any
+	if r.Models.AvailableModels != nil {
+		out = []any{}
+	}
 	for _, m := range r.Models.AvailableModels {
 		if m.ModelID != nil {
 			out = append(out, *m.ModelID)
@@ -819,6 +831,9 @@ func acpModelList(r acpResult) []any {
 func modelNames(list any) []string {
 	items, _ := list.([]any)
 	var out []string
+	if items != nil && len(items) == 0 {
+		return []string{}
+	}
 	seen := map[string]bool{}
 	for _, it := range items {
 		name, _ := it.(string)
