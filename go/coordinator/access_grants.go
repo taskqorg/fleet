@@ -54,6 +54,8 @@ type accessGrantPayload struct {
 	Error             string                      `json:"error,omitempty"`
 	YoutrackBinding   string                      `json:"youtrackBinding,omitempty"`
 	YoutrackProjectID string                      `json:"youtrackProjectId,omitempty"`
+	// YoutrackProjects: the projects of scope.youtrackProjects with their immutable IDs, resolved once after approval.
+	YoutrackProjects []youtrackGrantProject `json:"youtrackProjects,omitempty"`
 	// SiteKey marks the grant of a declared browser target: the hash of the settings the owner approved. It names no
 	// people and no operations, so site_call never serves it.
 	SiteKey string `json:"siteKey,omitempty"`
@@ -184,8 +186,10 @@ func accessRecipe(g accessGrant, via string) []string {
 		return serverRecipe(g)
 	}
 	if g.Kind == "youtrack" {
-		steps := []string{"YouTrack project " + deref(g.Scope.YoutrackProject)}
-		if g.Level != "read" {
+		steps := []string{"YouTrack " + youtrackScopeText(g.Scope)}
+		if len(g.Scope.YoutrackProjects) > 0 {
+			steps = append(steps, "Only issues of these YouTrack projects; Fleet refuses every other one")
+		} else if g.Level != "read" {
 			steps = append(steps, "Fleet verifies the project-scoped comment app and attaches it if needed")
 		}
 		if len(g.People) > 0 {
@@ -864,7 +868,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, err
 		}
 	} else {
-		if r.Scope == nil || serverID == "" || r.Level == "comment" || payload.Scope.YoutrackProject != nil || payload.Scope.Target != nil || len(payload.Scope.Operations) > 0 {
+		if r.Scope == nil || serverID == "" || r.Level == "comment" || payload.Scope.YoutrackProject != nil || payload.Scope.YoutrackProjects != nil || payload.Scope.Target != nil || len(payload.Scope.Operations) > 0 {
 			return no, fail(400, "Expected a server, resource scope and read or write level")
 		}
 		if r.Kind == "server" && r.Level == "write" && serverWholeHost(payload.Scope) {
@@ -983,7 +987,7 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 	what := fmt.Sprintf("%s access to %s on %s for project %s (%s data): %s", g.Level, g.Kind, g.ServerID, g.ProjectID, data, g.Reason)
 	where := g.ServerID
 	if g.Kind == "youtrack" {
-		where = deref(g.Scope.YoutrackProject)
+		where = youtrackScopeText(g.Scope)
 		what = fmt.Sprintf("%s YouTrack access to %s for project %s (%s data): %s", g.Level, where, g.ProjectID, data, g.Reason)
 	}
 	if g.Kind == "site" {

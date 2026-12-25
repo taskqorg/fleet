@@ -24,7 +24,8 @@ type accessOutcome struct {
 	Steps      []string
 	Error      string
 	Credential string
-	Gone       bool // a cause a retry cannot fix (YouTrack): the grant fails instead of waiting
+	Projects   []youtrackGrantProject // a YouTrack grant's named projects, resolved
+	Gone       bool                   // a cause a retry cannot fix (YouTrack): the grant fails instead of waiting
 }
 
 func (p accessPlan) apply(ctx context.Context) any {

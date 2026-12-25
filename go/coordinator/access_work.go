@@ -70,7 +70,7 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		if err := youtrackGrantMissing(q, g); err != nil {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
 		}
-		if g.Level == "read" { // nothing to provision: the checks above are the whole probe
+		if g.Level == "read" && len(g.Scope.YoutrackProjects) == 0 { // nothing to provision: the checks above are the whole probe
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Op: w.Op})
 		}
 		c.Call = youtrackAccessSetup(q.app, g)
@@ -128,6 +128,11 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 	}
 	if err := note("error", out.Error); err != nil {
 		return err
+	}
+	if len(out.Projects) > 0 {
+		if err := note("youtrackProjects", out.Projects); err != nil {
+			return err
+		}
 	}
 	if out.Credential != "" {
 		if err := q.db().AccessGrantSetCredential(q.ctx(), db.AccessGrantSetCredentialParams{ID: g.ID, Credential: &out.Credential}); err != nil {
