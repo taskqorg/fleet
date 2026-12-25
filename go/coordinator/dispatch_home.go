@@ -332,7 +332,7 @@ func capacityRefusal(cause, skipped string) bool {
 	case RefusalHostBrowserGrant: // one project's missing grant, named by its waiting task; the host takes other work
 		return true
 	case RefusalHostPreparation:
-		return strings.HasPrefix(skipped, "Waiting for project readiness verification")
+		return strings.HasPrefix(skipped, "Waiting for project readiness verification") || strings.HasPrefix(skipped, readinessNotReady)
 	case RefusalHostAntigravitySandboxMeasuring:
 		return strings.HasPrefix(skipped, "sandbox write: measuring")
 	}

@@ -108,6 +108,7 @@ type readinessReport struct {
 	causes       map[string]string   // item key -> what several projects can share: a server, a host, a connection
 	ownerMissing map[string][]string // by host: steps only the owner can take (the preparation question)
 	wave         bool                // a preparation or check is in flight
+	gate         readinessGate
 }
 
 func readinessItemKey(i readinessItem) string {
@@ -119,7 +120,18 @@ func readinessStateKey(i readinessItem) string { return fmt.Sprintf("%s|%t", i.S
 func readinessBad(i readinessItem) bool {
 	return !i.SetUp || i.State == itemRefused || i.State == itemExpired
 }
-func readinessUnsure(i readinessItem) bool { return !readinessBad(i) && i.State != itemProven }
+
+// An item with no actor that is not proven is one Fleet has no way to test: it is shown and holds nothing.
+func readinessUnsure(i readinessItem) bool {
+	return !readinessBad(i) && i.State != itemProven && i.Actor != ""
+}
+
+// readinessUntestable marks such an item. A refusal it did get stands.
+func readinessUntestable(i *readinessItem) {
+	if i.State != itemProven && i.State != itemRefused {
+		i.Actor = ""
+	}
+}
 
 func readinessCounts(items []readinessItem) (bad, unsure int) {
 	for _, i := range items {
@@ -222,9 +234,22 @@ type readinessJobs struct {
 	active     bool
 }
 
-// readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories and
-// checkouts; a result from before the host came back does not count.
-func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
+// readinessAnswers: what a stored check answered. The executor records its own timeout as a failure: that is no answer.
+func readinessAnswers(raw []byte) contract.Readiness {
+	var data contract.Readiness
+	_ = json.Unmarshal(raw, &data)
+	for n, c := range data.Checks {
+		if strings.HasSuffix(deref(c.Reason), "-deadline") {
+			data.Checks[n].Status = contract.CheckStatusUnknown
+		}
+	}
+	return data
+}
+
+// readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories,
+// connections and checkouts. A check that timed out as a whole is no check (the query keeps the one before it), and a
+// restart voids none: keepProof ends a proof by its age.
+func readinessHostJobs(q *Request, in *readinessInputs, pid string, settings rawObject, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
 	var latest, done []db.ProjectHostPreparationLatestRow
 	_, err := unscoped(q, func() (struct{}, error) {
 		var err error
@@ -240,21 +265,15 @@ func readinessHostJobs(q *Request, in *readinessInputs, pid string, cfg preparat
 	if err != nil {
 		return nil, false, err
 	}
-	since := map[string]int64{}
-	for _, h := range in.online {
-		since[h.id] = h.onlineSince
-	}
 	out, wave := map[string]*readinessJobs{}, false
 	for _, row := range append(latest, done...) {
 		host := deref(row.HostID)
-		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) {
+		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) ||
+			row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
 			continue
 		}
-		up, online := since[host]
+		online := slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
 		active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
-		if online && !active && up > 0 && row.ObservedAtMs < up {
-			continue
-		}
 		jobs := out[host]
 		if jobs == nil {
 			jobs = &readinessJobs{}
@@ -341,7 +360,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 	if jobs != nil && jobs.done != nil {
 		at = jobs.done.ObservedAtMs
 		if len(jobs.done.ReadinessData) > 0 {
-			_ = json.Unmarshal(jobs.done.ReadinessData, &data)
+			data = readinessAnswers(jobs.done.ReadinessData)
 		}
 	}
 	checks := func(match func(contract.ReadinessCheck) bool) []contract.ReadinessCheck {
@@ -449,23 +468,30 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			}
 			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
+			if at > 0 && len(got) == 0 { // a finished check said nothing of it: no account there runs the roles' tools
+				readinessUntestable(&i)
+			}
 			if tool == "browser" && i.State == itemProven && !started {
 				i = readinessNew(i.Kind, i.Label, host)
 				i.Note, i.Next = ptr("Installed"), "Not checked: the browser start; the host check recorded none"
 				// The executor only looks for the files then (executor/readiness.go).
 				if site.Config != nil && site.Config.Mode != contract.AgentSiteAccessModeWeb {
 					i.Next = "Not checked: the browser start; the project declares no web site"
+					readinessUntestable(&i)
 				}
 			}
 			items = append(items, i)
 		}
 	}
 	for _, c := range checks(func(c contract.ReadinessCheck) bool {
-		return (c.Check == "setup" || c.Check == "project-check") && c.Status == contract.CheckStatusFailed
+		return (c.Check == "setup" || c.Check == "project-check") && c.Status != contract.CheckStatusOk
 	}) {
 		label := map[string]string{"setup": "Setup command", "project-check": "Project check"}[c.Check]
 		i := readinessNew(contract.ProjectReadinessItemKindTool, label, host)
-		readinessFail(&i, itemRefused, "readiness check", at, "Host administrator", "Fix what the "+strings.ToLower(label)+" needs on the host")
+		readinessCheckItem(&i, []contract.ReadinessCheck{c}, "readiness check", at, "Host administrator",
+			func(contract.ReadinessCheck) string {
+				return "Fix what the " + strings.ToLower(label) + " needs on the host"
+			})
 		items = append(items, i)
 	}
 	for _, harness := range slices.Sorted(maps.Keys(roles)) {
@@ -833,7 +859,27 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	prep := agentView[preparationSettings](settings)
 	roles := readinessRoles(q, settings)
 	items := []readinessItem{}
+	stored, err := storedReadinessGate(q, pid)
+	if err != nil {
+		return report, err
+	}
+	report.gate = readinessGate{ReadyAt: stored.ReadyAt, Items: map[string]readinessProof{},
+		Inputs: sha256hex(jsonBytes([]any{settings["repos"], settings["environments"]}))}
+	if stored.Inputs != report.gate.Inputs {
+		stored.Items = nil // proofs of other repositories or checkouts
+	}
+	keep := func(i *readinessItem) {
+		key := readinessItemKey(*i)
+		old, seen := stored.Items[key]
+		if !seen && (i.Label == "Setup command" || i.Label == "Project check") { // listed only when failed: two in a row too
+			old = readinessProof{Proven: true, Test: "readiness check"}
+		}
+		if p := keepProof(i, old, in.now); p != (readinessProof{}) {
+			report.gate.Items[key] = p
+		}
+	}
 	global := func(i readinessItem, cause string) {
+		keep(&i)
 		items = append(items, i)
 		report.causes[readinessItemKey(i)] = cause
 	}
@@ -851,7 +897,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	jobs := map[string]*readinessJobs{}
 	if prep.primaryRepo() != nil {
 		var err error
-		if jobs, report.wave, err = readinessHostJobs(q, in, pid, prep); err != nil {
+		if jobs, report.wave, err = readinessHostJobs(q, in, pid, settings, prep); err != nil {
 			return report, err
 		}
 	}
@@ -870,8 +916,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if err != nil {
 			return report, err
 		}
-		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID, State: readinessStateOf(got), Items: got})
+		hosts = append(hosts, contract.ProjectSetupHost{HostId: h.ID})
 		got = append(got, readinessSites(q, in, pid, site, h.ID, &report)...)
+		for n := range got {
+			keep(&got[n])
+		}
 		hosts[len(hosts)-1].State, hosts[len(hosts)-1].Items = readinessStateOf(got), got
 		bad, unsure := readinessCounts(got)
 		if bound && placementHostAllowed(only, h.ID) && (best < 0 || bad < bestBad || bad == bestBad && unsure < bestUnsure) {
@@ -905,7 +954,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		var at int64
 		if j := jobs[projectpublisher.Executor]; j != nil && j.done != nil && len(j.done.ReadinessData) > 0 {
 			at = j.done.ObservedAtMs
-			readinessPublishing(&i, agentView[contract.Readiness](json.RawMessage(j.done.ReadinessData)).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
+			readinessPublishing(&i, readinessAnswers(j.done.ReadinessData).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
 				func(step string, actionable bool) {
 					if actionable {
 						report.ownerMissing[projectpublisher.Executor] = appendUnique(report.ownerMissing[projectpublisher.Executor], step)
@@ -930,6 +979,12 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if i.Since == nil && i.TestedAt == nil {
 			i.Since = ptr(g.UpdatedAt.UnixMilli())
 		}
+		if g.Kind == "files" { // no probe: it may remove its own marker file
+			if i.State == itemProven && in.now-valueOr(i.TestedAt) >= readinessProofMs {
+				i.State, i.Next = itemNotTested, readinessStaleProof
+			}
+			readinessUntestable(&i)
+		}
 		global(i, "server:"+g.ServerID)
 	}
 
@@ -950,21 +1005,30 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			i.Next = "Not checked: no result of a call is stored; the daily check calls no service"
 		}
 		readinessCall(&i, in.calls[c.Name], "connection call")
+		// No test call, none the daily check may make, or only one that spends money.
+		if g := accessGuides[c.Provider]; g.probe == "" || g.paid || !slices.Contains(c.Tools, g.probe) {
+			if i.State == itemProven && in.now-valueOr(i.TestedAt) >= readinessProofMs {
+				i.State, i.Next = itemNotTested, readinessStaleProof
+			}
+			readinessUntestable(&i)
+		}
 		global(i, "connection:"+c.Name)
 	}
+	report.setup.Hosts = hosts
+	noHost := items
 	if best >= 0 {
 		hosts[best].Judged = true
 		items = append(items, hosts[best].Items...)
 	}
 
-	stored, err := storedReadinessSince(q, pid)
+	sinces, err := storedReadinessSince(q, pid)
 	if err != nil {
 		return report, err
 	}
 	since := func(list []readinessItem) {
 		for n := range list {
 			i := &list[n]
-			if s, ok := stored[readinessItemKey(*i)]; ok && s.State == readinessStateKey(*i) {
+			if s, ok := sinces[readinessItemKey(*i)]; ok && s.State == readinessStateKey(*i) {
 				i.Since = ptr(s.Since)
 			} else if i.Since == nil {
 				i.Since = i.TestedAt
@@ -978,10 +1042,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	state := readinessStateOf(items)
 	// Since when is recorded by the minute pass, never derived from the items: none until it saw this state.
 	var from *int64
-	if s, ok := stored[""]; ok && s.State == string(state) {
+	if s, ok := sinces[""]; ok && s.State == string(state) {
 		from = ptr(s.Since)
 	}
 	report.setup = contract.ProjectSetup{State: state, Since: from, Items: items, Hosts: hosts}
+	report.gate = gateOf(report.gate, report, noHost, in.now)
 	return report, nil
 }
 
@@ -1039,7 +1104,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 		if err != nil {
 			return nil, err
 		}
-		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
+		if err := errors.Join(rememberReadinessSince(q, head.id, r, now), rememberReadinessGate(q, head.id, r)); err != nil {
 			return nil, err
 		}
 		add := func(i readinessItem) {

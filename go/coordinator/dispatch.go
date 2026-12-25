@@ -1376,8 +1376,26 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	needsEnvironment := needsCheckout || requirements != nil && (requirements.Forge && publishes(e) || jsonIsObject(devEnvironment))
+	// The start gate holds the first run of work that may write code. Reviews, later runs, read-only runs and bots'
+	// own runs (they repair projects) start always.
+	var gate readinessGate
+	if deref(projectID) != "" {
+		if gate, err = storedReadinessGate(q, *projectID); err != nil {
+			return nil, err
+		}
+	}
+	gated := gate.ReadyAt > 0 && !noCheckout && deref(x.Access) != "read" && x.Reviewer == "" && sessionRole != "reviewer" &&
+		deref(x.Last) == "" && len(x.Homes) == 0 && !botOwnRun(e)
+	if gated && deref(e.TaskID) != "" {
+		started, err := q.db().DispTaskStarted(q.ctx(), e.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		gated = !started
+	}
 	var projectReadinessWaits map[string]bool
-	if deref(projectID) != "" && needsEnvironment && len(settings.Environments) != 0 {
+	// A project that was never ready keeps the older hold on a pending or failed check of changed settings.
+	if gate.ReadyAt == 0 && deref(projectID) != "" && needsEnvironment && len(settings.Environments) != 0 {
 		projectReadinessWaits, err = projectReadinessPlacementWaits(q, *projectID, queuedSettings)
 		if err != nil {
 			return nil, err
@@ -1670,6 +1688,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if projectID != nil && needsEnvironment && hostLacksEnvironment(cos, id) {
 				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID, missingProjectEnvironmentCause(id))
+				continue
+			}
+			if reason := gate.holds(id); gated && reason != "" {
+				skip(RefusalHostPreparation, reason, "host:"+id+":preparation")
 				continue
 			}
 			if projectReadinessWaits[id] {
