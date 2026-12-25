@@ -75,6 +75,22 @@ UPDATE oauth_token
 SET revoked_at = now(), replaced_by = @replaced_by
 WHERE id = @id AND revoked_at IS NULL;
 
+-- name: OAuthTokenReissue :execrows
+-- A renewal whose answer was lost: the client presents the same refresh token again soon after its rotation, while the
+-- token that replaced it was never used. Both are replaced by one new token, so a connection keeps one live refresh token
+-- and a later use of either is a reuse. The rotation keeps its time, so repeats do not extend the overlap.
+WITH lost AS (
+  SELECT t.id, t.revoked_at, s.id AS unused
+  FROM oauth_token t
+  JOIN oauth_token s ON s.id = t.replaced_by
+  WHERE t.id = @id AND t.revoked_at > now() - make_interval(secs => @overlap_seconds::float8)
+    AND s.revoked_at IS NULL AND s.replaced_by IS NULL
+)
+UPDATE oauth_token o
+SET revoked_at = lost.revoked_at, replaced_by = @replaced_by::text
+FROM lost
+WHERE o.id IN (lost.id, lost.unused);
+
 -- name: OAuthTokensRevokeConnection :exec
 UPDATE oauth_token
 SET revoked_at = coalesce(revoked_at, now())
