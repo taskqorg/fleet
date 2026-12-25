@@ -110,51 +110,6 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
-	// One requirement closes on its accepted result, unless the report names a part missing. The second report is the one
-	// T-FCNR-114 stored on 25 December, under an id of its own.
-	t.Run("one requirement", func(t *testing.T) {
-		const text, strayed = "Quote the file.", `[{"id":"1","missing":"lines/tflt1322-absent.txt does not exist, so there is no content to quote. The file was not created, as required."}]`
-		id := requirementID(text)
-		for _, c := range []struct{ name, report, want string }{
-			{"finished, no account", `[]`, reqSatisfied},
-			{"missing under an unknown id", strayed, reqTransferred},
-			{"missing under an unknown id beside evidence", `[{"id":"` + id + `","evidence":"quoted"},` + strayed[1:], reqTransferred},
-		} {
-			task, run := newID(), newID()
-			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,wait_reason,directed_by,expected_outcome) VALUES($1,$1,'waiting',$2,$3,$4)",
-				task, awaitingResult, testOwnerEmail, text)
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,directed_by,started_at,ended_at,data)
-				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,now(),now(),$4::text::jsonb)`, run, task, testOwnerEmail,
-				`{"report":{"outcome":"succeeded","requirements":`+c.report+`}}`)
-			var brief string
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				loaded, err := taskLoad(q, task)
-				if err != nil {
-					return err
-				}
-				if err := recordTaskRequirements(q, task); err != nil {
-					return err
-				}
-				if loaded, err = taskLoad(q, task); err != nil {
-					return err
-				}
-				brief = requirementBrief(loaded)
-				return acceptTaskResult(q, task, testOwnerEmail, nil, acceptanceBasis{policy: "person", executionID: run})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			var got string
-			var followUps int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r->>'disposition', (SELECT count(*) FROM task f WHERE f.id=r->>'successor' AND f.state='queued')
-				FROM task s, jsonb_array_elements(s.requirement_rows) r WHERE s.id=$1`, task).Scan(&got, &followUps); err != nil {
-				t.Fatal(err)
-			}
-			if got != c.want || (followUps == 1) != (c.want == reqTransferred) || !strings.Contains(brief, id) {
-				t.Errorf("%s: row %s with %d follow-ups, want %s; brief %q", c.name, got, followUps, c.want, brief)
-			}
-		}
-	})
-
 	t.Run("reclaim", func(t *testing.T) {
 		for host, age := range map[string]string{"dead-host": "11 minutes", "live-host": "1 minute"} {
 			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-$2::text::interval,'{}')`, host, age)

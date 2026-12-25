@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -24,8 +25,8 @@ const (
 type requirementStated struct{ evidence, missing, taskID string }
 
 // requirementAccount: per row what the task's succeeded work reports last said, up to the accepted run upTo ("": all).
-// A task with one requirement has one place for a missing part: an entry that names one under an id the task does not
-// have says it of that row, over whatever else the same report says.
+// Within one report an entry that names something missing wins over another of the same row. A task with one requirement
+// has one place for a missing part: one named under an id the task does not have is said of that row.
 func requirementAccount(q *Request, taskID, upTo string) (map[string]requirementStated, error) {
 	reports, err := q.db().TaskReportedRequirements(q.ctx(), db.TaskReportedRequirementsParams{TaskID: taskID, UpTo: upTo})
 	if err != nil {
@@ -42,17 +43,18 @@ func requirementAccount(q *Request, taskID, upTo string) (map[string]requirement
 		if json.Unmarshal(report.Requirements, &entries) != nil {
 			continue
 		}
-		var stray requirementStated
+		unbuilt := map[string]requirementStated{}
 		for _, e := range entries {
-			s := stated(report.ID, e)
-			out[e.Id] = s
-			if s.unbuilt() && !slices.ContainsFunc(rows, func(r contract.TaskRequirement) bool { return r.Id == e.Id }) {
-				stray = s
+			switch s := stated(report.ID, e); {
+			case !s.unbuilt():
+				out[e.Id] = s
+			case len(rows) == 1 && !slices.ContainsFunc(rows, func(r contract.TaskRequirement) bool { return r.Id == e.Id }):
+				unbuilt[rows[0].Id] = s
+			default:
+				unbuilt[e.Id] = s
 			}
 		}
-		if len(rows) == 1 && stray.unbuilt() {
-			out[rows[0].Id] = stray
-		}
+		maps.Copy(out, unbuilt)
 	}
 	return out, nil
 }
