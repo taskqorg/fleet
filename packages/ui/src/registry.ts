@@ -113,7 +113,8 @@ export const actions = {
 
 /** Harnesses (agents' programs), shown as their mark (OR-1). */
 // One list with the coordinator: contracts/vocabulary.json (accounts, host versions and the profiles read the same file).
-export const harnesses: Record<string, { label: string; icon: IconName }> = Object.fromEntries(vocabulary.harnesses.map(h => [h.id, { label: h.label, icon: h.icon as IconName }]));
+// steer: a message can join this harness's running turn; else it waits for the next turn.
+export const harnesses: Record<string, { label: string; icon: IconName; steer?: boolean }> = Object.fromEntries(vocabulary.harnesses.map(h => [h.id, { label: h.label, icon: h.icon as IconName, steer: h.steer }]));
 // Stable token positions shared by the Balance editor and its operation payload.
 export const balanceHarnesses = vocabulary.harnesses.filter(h => h.balanceOrder !== undefined)
   .sort((a, b) => (a.balanceOrder ?? 0) - (b.balanceOrder ?? 0));

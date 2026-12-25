@@ -113,7 +113,7 @@ Commits `ea74c4c` (Claude fork, per-harness continuation, extra native hosts) + 
 | Native Codex → `ask` | ok after schema fix: question `eb51cb8d-…` open, bound to execution `b632fdc5-…` / session `61e012a8-…` |
 | Handoff Codex → Claude → Antigravity → Codex, session `132abfdb-c929-48e9-b903-6eb8e2d47f95` | all `create_with_handoff`, handoffs `delivered`; replies `AMBER CLAUDE`, `AMBER GEMINI`, final Codex (delta, same thread `01a1bfde-77b9-…`) `AMBER CLAUDE; AMBER GEMINI` |
 | Claude native fork (`--resume=<id> --fork-session`) | strategy `native`, source `15a40811-…`, new `aec66012-…`, reply `AMBER FORKED` |
-| Claude steer | unsupported (`-p` stream-json turn has no mid-turn input); a steer fails and the message is requeued |
+| Claude steer | unsupported in this run (the prompt closed stdin); since supported through `--input-format stream-json` ([turns](designs/fleet-conversations.md)) |
 
 Defects fixed: Access/Caddy did not route `/api/hosts/agent-tools` as a machine path (302 to login stalled the outbox) — added Cloudflare bypass app `Fleet machine agent-tools` and Caddy `@machine` path (backup `/root/fleet.caddy.pre-agent-tools`; not in repo); executor resumed the previous harness's thread after a handoff (`native account/session binding mismatch`) — native id now comes from the coordinator per harness:account, marker per harness/account; Claude allowedTools lacked Fleet agent tools; agent MCP tools had no argument schema.
 

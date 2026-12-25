@@ -510,6 +510,9 @@ func attachmentIDs(xs []string) ([]string, error) {
 	return ids, nil
 }
 
+// waitsForNextTurn: the reply to a steer the running harness or its host cannot take.
+const waitsForNextTurn = "waits for the next turn"
+
 // agentSubmit: a message starts a turn, or is queued (or steered) behind an active execution; nothing is refused for
 // being busy. source is internal provenance, never taken from the caller's arguments.
 // from: who starts the turn, now or when the message leaves the queue.
@@ -1067,6 +1070,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		})
 		if err != nil {
 			return none, err
+		}
+		// The harness states whether text can join its running turn (contracts/vocabulary.json steer).
+		ok = ok && contract.HarnessSteers(active.Harness)
+		if !ok {
+			m.Error = waitsForNextTurn
 		}
 		if ok && deref(active.HostID) != "" {
 			payload := struct {
