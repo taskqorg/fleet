@@ -920,19 +920,20 @@ func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string
 
 const taskSpanChannel = "fleet_task_span"
 
-// emitTaskSpan writes one ended state or wait of a task, as fleet_task_span (schema/functions.sql) queued it. The kind is
+// emitTaskSpan writes one ended state or wait of a task, as fleet_task_span or, for a run's wait, fleet_execution_wait
+// (schema/functions.sql) queued it. The kind is
 // check: an observation, outside the latency summary and rules.
 func emitTaskSpan(payload string) {
 	var v struct {
-		Name, Task, Project string
-		Start, End          int64
-		Attrs               map[string]any
+		Name, Task, Project, Execution string
+		Start, End                     int64
+		Attrs                          map[string]any
 	}
 	if err := json.Unmarshal([]byte(payload), &v); err != nil {
 		log.Printf("telemetry: task span: %v", err)
 		return
 	}
-	ctx := obs.WithRun(context.Background(), obs.Run{TaskID: v.Task, ProjectID: v.Project})
+	ctx := obs.WithRun(context.Background(), obs.Run{TaskID: v.Task, ProjectID: v.Project, ExecutionID: v.Execution})
 	_, s := obs.StartAt(ctx, v.Name, obs.KindCheck, time.UnixMicro(v.Start))
 	chain := sha256.Sum256([]byte("task:" + v.Task)) // one trace per task
 	s.TraceID, s.ParentSpanID = hex.EncodeToString(chain[:16]), ""

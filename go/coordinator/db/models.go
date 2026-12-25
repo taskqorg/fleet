@@ -1160,6 +1160,7 @@ type Execution struct {
 	ReviewTaskID      *string
 	SpendBotID        *string
 	WorksForBotID     *string
+	WaitSince         *time.Time
 }
 
 type ExecutionCreated struct {

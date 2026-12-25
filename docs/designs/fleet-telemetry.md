@@ -139,13 +139,14 @@ Rules for the values:
 *   **Unknown is never zero.** A value not collected is NULL, with the reason in `attrs['missing.<field>']`.
 *   **Metadata only.** Content stays in transcripts under [data foundation §3 and §5](fleet-data-foundation.md#5-executor-harness-adapters-outbox-and-redaction).
 
-**Task chain.** `fleet_task_span`, a trigger on `task` and `task_delivery_result`, is the one place a task's history passes. It hands each span to the coordinator through `wake_outbox` (channel `fleet_task_span`, sent only when the change commits), so a new write path or state needs no change here. Spans are kind `check`, service `coordinator`, in one trace per task:
+**Task chain.** `fleet_task_span`, a trigger on `task` and `task_delivery_result`, is the one place a task's history passes, and `fleet_execution_wait`, a trigger on `execution`, the one place a run's wait passes. Each hands each span to the coordinator through `wake_outbox` (channel `fleet_task_span`, sent only when the change commits), so a new write path or state needs no change here. Spans are kind `check`, service `coordinator`, in one trace per task:
 
 *   `task.created`, then `task.<state>` when a state, wait reason or pause reason ends: start and end of that interval, `fleet.wait_reason`, `fleet.pause_reason`, `fleet.held_by`, `fleet.waited_on` (question codes with their addressee, or blocker task codes), `fleet.next_state` and `fleet.next_wait_reason`. `task.completed`, `task.failed` and `task.cancelled` are instants. The state a task is in now is not listed until it ends.
 *   `task.delivery.<stage>`: an instant when the stored delivery proof changes stage (pull request, merge, installation), with `fleet.pr`, `fleet.merged_at` and `fleet.release`.
+*   `task.run_wait`: the time a run of the task, or a review of it, stood in `preparing` under one `wait_reason` (`placement` covers hosts, limits and quota; `auth`, `permission`, `bot-paused`), with its execution id, `fleet.wait_reason`, `fleet.next_state` and `fleet.next_wait_reason`. `execution.wait_since` keeps the start; the same reason written again does not restart it.
 *   A run is its `execution` span; `fleet.role` tells a review from the work.
 
-An error inside the trigger is a PostgreSQL warning and loses the span; the task write goes on. No title, text, hold reason or error goes into these spans. `telemetry_trace {taskId}` (code or id) returns the chain in time order. Not recorded: a run's own wait for a host or quota (`execution.wait_reason` keeps no start time).
+An error inside either trigger is a PostgreSQL warning and loses the span; the task write goes on. No title, text, hold reason or error goes into these spans. `telemetry_trace {taskId}` (code or id) returns the chain in time order.
 
 **Tables.** Data foundation keeps `event` (the ordered per-execution stream) and `measurement` (cost with `basis`, `connection_id`). `span` becomes the home of all timed work across all services, not only inside executions. `host_metric` is dropped: host and store readings are `check` spans. Data foundation §4 is amended in this change.
 
