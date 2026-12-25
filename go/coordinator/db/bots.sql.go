@@ -476,13 +476,15 @@ LEFT JOIN session cv ON cv.id = (
   ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1
 )
 LEFT JOIN LATERAL (
-  SELECT e.id, e.state FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
+  SELECT e.id, e.state FROM execution e
   WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')
+    AND e.bot_id = (SELECT rs.bot_id FROM session rs WHERE rs.id = e.session_id)
   ORDER BY e.seq DESC LIMIT 1
 ) ar ON true
 LEFT JOIN LATERAL (
-  SELECT e.state, e.started_at, e.updated_at FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
+  SELECT e.state, e.started_at, e.updated_at FROM execution e
   WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+    AND e.bot_id = (SELECT rs.bot_id FROM session rs WHERE rs.id = e.session_id)
   ORDER BY e.seq DESC LIMIT 1
 ) lr ON true
 WHERE ($1::text IS NULL OR b.project_id = $1)
@@ -523,7 +525,9 @@ type BotListRow struct {
 
 // Each bot's active and latest run read in place (LATERAL over execution_bot_seq): joining by an id subquery made the
 // planner hash every run of every bot through the row policies (prod db_explain 2026-11-26, bot_run then). LATERAL
-// columns read as not null to sqlc, so the missing ones come as ” and the epoch.
+// columns read as not null to sqlc, so the missing ones come as ” and the epoch. The run's session is asked by a
+// scalar subquery, not a join (as in BotRunsList): joined, the planner read every run of the bot and sorted them to take
+// one (P-4921).
 func (q *Queries) BotList(ctx context.Context, arg BotListParams) ([]BotListRow, error) {
 	rows, err := q.db.Query(ctx, botList, arg.ProjectID, arg.ProjectIds, arg.ExcludeProjectIds)
 	if err != nil {

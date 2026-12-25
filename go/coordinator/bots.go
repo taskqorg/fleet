@@ -79,7 +79,10 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 	if r.ProjectId != nil && projectSettingsOf(q, *r.ProjectId) == nil {
 		return out, errNotFound
 	}
-	rows, err := q.db().BotList(q.ctx(), db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
+	// Each bot's active and latest run is the first row of its runs in index order (planner.go).
+	rows, err := walkingIndex(q, func() ([]db.BotListRow, error) {
+		return q.db().BotList(q.ctx(), db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
+	})
 	for _, row := range rows {
 		out.Bots = append(out.Bots, contract.BotListItem{
 			Id:             row.ID,
