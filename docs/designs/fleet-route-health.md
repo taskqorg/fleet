@@ -61,6 +61,8 @@ Placement keeps its rank steps. The route state adds one step: a route with shar
 *   `down` routes are skipped with refusal `route_down`. When no route is eligible the run waits ([work does not stop](#work-does-not-stop)).
 *   Explicit pins keep their route and report its state instead of overriding the host choice.
 
+A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout` or `host-remote` fault: placement does not skip it for a route with that last cause, it does not claim that route's check, and its outcome other than a host failure leaves a `suspect` or `recovering` route with that cause as it is.
+
 ## Probe
 
 Fleet checks a `down` route itself. The probe is one small run on the route: clone, write a file, commit, push and delete on a scratch branch (`fleet-probe/<route>/<id>`; the Antigravity ACP proof of the [contract](../contracts/execution-and-dispatch.md) is part of it for that kind). It counts apart from real work and carries no task.

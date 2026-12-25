@@ -506,15 +506,18 @@ GROUP BY 1;
 
 -- name: DispMemoryEstimates :many
 -- One pair per measured execution. Older executors and incomplete readings have no sample time.
-SELECT coalesce(project_id, '')::text AS project_id,
-       percentile_disc(@percentile::float8) WITHIN GROUP (ORDER BY peak_memory_bytes)::bigint AS peak_bytes,
-       percentile_disc(@percentile::float8) WITHIN GROUP (ORDER BY memory_near_peak_ms)::bigint AS near_peak_ms
-FROM execution_totals
-WHERE memory_sample_at >= @since::timestamptz AND project_id IS NOT NULL
-GROUP BY project_id;
+-- Each project has its profiles' figures and, with an empty profile_id, the figure of all its executions.
+SELECT coalesce(t.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id,
+       percentile_disc(@percentile::float8) WITHIN GROUP (ORDER BY t.peak_memory_bytes)::bigint AS peak_bytes,
+       percentile_disc(@percentile::float8) WITHIN GROUP (ORDER BY t.memory_near_peak_ms)::bigint AS near_peak_ms
+FROM execution_totals t LEFT JOIN execution e ON e.id=t.execution_id
+WHERE t.memory_sample_at >= @since::timestamptz AND t.project_id IS NOT NULL
+GROUP BY GROUPING SETS ((t.project_id, e.profile_id), (t.project_id))
+HAVING grouping(e.profile_id)=1 OR coalesce(e.profile_id, '')<>'';
 
 -- name: DispAssignedMemoryRuns :many
-SELECT coalesce(host_id, '')::text AS host_id, coalesce(project_id, '')::text AS project_id, started_at
+SELECT coalesce(host_id, '')::text AS host_id, coalesce(project_id, '')::text AS project_id,
+       coalesce(profile_id, '')::text AS profile_id, started_at
 FROM execution
 WHERE host_id IS NOT NULL AND project_id = ANY(@projects::text[])
   AND kind IN ('agent_run','host_job') AND state IN ('preparing','running');

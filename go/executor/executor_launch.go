@@ -328,6 +328,11 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
+	agentConfig, _ := json.Marshal(sp.AgentConfig)
+	noCheckout := contract.RunsWithoutCheckout(name, agentConfig)
+	if noCheckout {
+		repo, hasRepo, explicitCheckout = "", false, false
+	}
 	antigravityConfig := cfg
 	if !hasCfg {
 		antigravityConfig = p
@@ -344,7 +349,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			return fail(1, err.Error())
 		}
 	}
-	if sp.ReviewBundle == nil && !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
+	if sp.ReviewBundle == nil && !hasW && !noCheckout && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
 		project.Worktree.BaseRef != nil && strings.HasPrefix(*project.Worktree.BaseRef, "origin/") {
 		return fail(1, "start-fresh-checkout-unavailable: no verified Git worktree for requested base "+*project.Worktree.BaseRef)
 	}
@@ -393,6 +398,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	outputRoot := dir
 	if hasW {
 		work, outputRoot = w, w
+	}
+	// A conversation that already has a worktree stays in it, unread by Git: Claude resumes a session by its folder.
+	if old := filepath.Join(dir, "worktree"); noCheckout && exists(old) {
+		cmd.Dir, work, outputRoot = old, old, old
 	}
 	if sp.ReviewBundle != nil {
 		work, err = e.prepareRecoveryReview(dir, execution, sp, project)
@@ -466,7 +475,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		checkoutRef = str0(sp.WorkingDirectory)
 	}
 	var gitAccess []string
-	if sp.Project != nil {
+	if sp.Project != nil && !noCheckout {
 		// Bind git credentials to the actual checkout directory when present, else the primary repo.
 		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
 		access, err := gitEnv(project, repo, connectionsDir())

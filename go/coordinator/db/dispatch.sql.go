@@ -136,7 +136,8 @@ func (q *Queries) DispArtifactWaits(ctx context.Context, before int64) ([]DispAr
 }
 
 const dispAssignedMemoryRuns = `-- name: DispAssignedMemoryRuns :many
-SELECT coalesce(host_id, '')::text AS host_id, coalesce(project_id, '')::text AS project_id, started_at
+SELECT coalesce(host_id, '')::text AS host_id, coalesce(project_id, '')::text AS project_id,
+       coalesce(profile_id, '')::text AS profile_id, started_at
 FROM execution
 WHERE host_id IS NOT NULL AND project_id = ANY($1::text[])
   AND kind IN ('agent_run','host_job') AND state IN ('preparing','running')
@@ -145,6 +146,7 @@ WHERE host_id IS NOT NULL AND project_id = ANY($1::text[])
 type DispAssignedMemoryRunsRow struct {
 	HostID    string
 	ProjectID string
+	ProfileID string
 	StartedAt *time.Time
 }
 
@@ -157,7 +159,12 @@ func (q *Queries) DispAssignedMemoryRuns(ctx context.Context, projects []string)
 	var items []DispAssignedMemoryRunsRow
 	for rows.Next() {
 		var i DispAssignedMemoryRunsRow
-		if err := rows.Scan(&i.HostID, &i.ProjectID, &i.StartedAt); err != nil {
+		if err := rows.Scan(
+			&i.HostID,
+			&i.ProjectID,
+			&i.ProfileID,
+			&i.StartedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -963,12 +970,13 @@ func (q *Queries) DispMarkPausedStarts(ctx context.Context, taskID string) error
 }
 
 const dispMemoryEstimates = `-- name: DispMemoryEstimates :many
-SELECT coalesce(project_id, '')::text AS project_id,
-       percentile_disc($1::float8) WITHIN GROUP (ORDER BY peak_memory_bytes)::bigint AS peak_bytes,
-       percentile_disc($1::float8) WITHIN GROUP (ORDER BY memory_near_peak_ms)::bigint AS near_peak_ms
-FROM execution_totals
-WHERE memory_sample_at >= $2::timestamptz AND project_id IS NOT NULL
-GROUP BY project_id
+SELECT coalesce(t.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id,
+       percentile_disc($1::float8) WITHIN GROUP (ORDER BY t.peak_memory_bytes)::bigint AS peak_bytes,
+       percentile_disc($1::float8) WITHIN GROUP (ORDER BY t.memory_near_peak_ms)::bigint AS near_peak_ms
+FROM execution_totals t LEFT JOIN execution e ON e.id=t.execution_id
+WHERE t.memory_sample_at >= $2::timestamptz AND t.project_id IS NOT NULL
+GROUP BY GROUPING SETS ((t.project_id, e.profile_id), (t.project_id))
+HAVING grouping(e.profile_id)=1 OR coalesce(e.profile_id, '')<>''
 `
 
 type DispMemoryEstimatesParams struct {
@@ -978,11 +986,13 @@ type DispMemoryEstimatesParams struct {
 
 type DispMemoryEstimatesRow struct {
 	ProjectID  string
+	ProfileID  string
 	PeakBytes  int64
 	NearPeakMs int64
 }
 
 // One pair per measured execution. Older executors and incomplete readings have no sample time.
+// Each project has its profiles' figures and, with an empty profile_id, the figure of all its executions.
 func (q *Queries) DispMemoryEstimates(ctx context.Context, arg DispMemoryEstimatesParams) ([]DispMemoryEstimatesRow, error) {
 	rows, err := q.db.Query(ctx, dispMemoryEstimates, arg.Percentile, arg.Since)
 	if err != nil {
@@ -992,7 +1002,12 @@ func (q *Queries) DispMemoryEstimates(ctx context.Context, arg DispMemoryEstimat
 	var items []DispMemoryEstimatesRow
 	for rows.Next() {
 		var i DispMemoryEstimatesRow
-		if err := rows.Scan(&i.ProjectID, &i.PeakBytes, &i.NearPeakMs); err != nil {
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.ProfileID,
+			&i.PeakBytes,
+			&i.NearPeakMs,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -13,8 +13,10 @@ const placementMemoryPercentile = 0.90
 
 var placementMemoryHistoryDays = int(envInt64("FLEET_PLACEMENT_MEMORY_HISTORY_DAYS", 30))
 
+type placementProfile struct{ project, profile string }
+
 type placementMemory struct {
-	estimates map[string]db.DispMemoryEstimatesRow
+	estimates map[placementProfile]db.DispMemoryEstimatesRow
 	projects  []string
 	assigned  map[string][]db.DispAssignedMemoryRunsRow
 }
@@ -27,11 +29,13 @@ func (m *placementMemory) load(q *Request) error {
 	if err != nil {
 		return err
 	}
-	m.estimates = make(map[string]db.DispMemoryEstimatesRow, len(rows))
+	m.estimates = make(map[placementProfile]db.DispMemoryEstimatesRow, len(rows))
 	m.projects = make([]string, 0, len(rows))
 	for _, row := range rows {
-		m.estimates[row.ProjectID] = row
-		m.projects = append(m.projects, row.ProjectID)
+		m.estimates[placementProfile{row.ProjectID, row.ProfileID}] = row
+		if row.ProfileID == "" {
+			m.projects = append(m.projects, row.ProjectID)
+		}
 	}
 	return m.refreshAssigned(q)
 }
@@ -51,19 +55,27 @@ func (m *placementMemory) refreshAssigned(q *Request) error {
 	return nil
 }
 
-func (m *placementMemory) reserved(host string, observedAt int64, project string) (assigned, candidate float64) {
+// estimate is the figure of the run's own profile in its project; a profile without measurements takes the project's.
+func (m *placementMemory) estimate(project, profile string) db.DispMemoryEstimatesRow {
+	if row, ok := m.estimates[placementProfile{project, profile}]; ok {
+		return row
+	}
+	return m.estimates[placementProfile{project: project}]
+}
+
+func (m *placementMemory) reserved(host string, observedAt int64, project, profile string) (assigned, candidate float64) {
 	for _, run := range m.assigned[host] {
-		estimate := m.estimates[run.ProjectID]
+		estimate := m.estimate(run.ProjectID, run.ProfileID)
 		if run.StartedAt == nil || observedAt == 0 || observedAt-run.StartedAt.UnixMilli() < estimate.NearPeakMs {
 			assigned += float64(estimate.PeakBytes)
 		}
 	}
-	return assigned, float64(m.estimates[project].PeakBytes)
+	return assigned, float64(m.estimate(project, profile).PeakBytes)
 }
 
 // wait applies the reservation gate to every placement route. Pinned and
 // default scripts bypass general pressure checks under their existing policy.
-func (m *placementMemory) wait(host string, load *hostLoadObservation, now int64, project string, active, slots int64, checkPressure bool) string {
+func (m *placementMemory) wait(host string, load *hostLoadObservation, now int64, project, profile string, active, slots int64, checkPressure bool) string {
 	if !load.hasPlacementObservation() {
 		return host + " is waiting for its first load observation"
 	}
@@ -76,7 +88,7 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now int64
 			return fmt.Sprintf("%s observation is stale and its concurrency limit is reached (%d/%d active)", host, active, slots)
 		}
 	}
-	assigned, candidate := m.reserved(host, load.memorySampleAt(now), project)
+	assigned, candidate := m.reserved(host, load.memorySampleAt(now), project, profile)
 	hasMemory := load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0
 	if stale {
 		if !hasMemory {

@@ -1284,19 +1284,27 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	writerRequiresOrigin := jsonGiven(x.rest[taskWriterRepositoryField])
 	var pinErr error
 	x.nativeFork = e.ForkOfNativeSessionID != ""
+	// A run without a shell or file tools takes no checkout: no repository or checkout fact refuses it a host.
+	noCheckout := contract.RunsWithoutCheckout(harness, e.AgentConfig)
+	if noCheckout {
+		startRepo, scopedReviewCheckout, writerRequiresOrigin = "", false, false
+		x.VerifyCheckoutOrigin, x.WorkingDirectory = false, nil
+	}
 	needsBrowser := false
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			siteTargetID, sessionRole = firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
 			// An unresolvable task repository is a placement refusal on every host (and a 409 in startCommand).
 			design := fleetDesigner(deref(projectID), prof.ID)
-			startRepo, pinErr = dispatchRepoPin(q, liveSess, design)
+			if !noCheckout {
+				startRepo, pinErr = dispatchRepoPin(q, liveSess, design)
+			}
 			if var409 := (*HTTPError)(nil); pinErr != nil && !(errors.As(pinErr, &var409) && var409.Code == 409) {
 				return nil, pinErr // a failed read is the run's error, not a host refusal
 			}
 			scopedReviewCheckout = startRepo != "" && liveSess.ReviewHead != "" && liveSess.ReviewRecovery == nil
 			// A bound writer, or one startCommand binds now, starts only where the executor verifies its origin.
-			writerRequiresOrigin = writerRequiresOrigin || writerVerifiesOrigin(q, deref(projectID), liveSess, design)
+			writerRequiresOrigin = !noCheckout && (writerRequiresOrigin || writerVerifiesOrigin(q, deref(projectID), liveSess, design))
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1348,8 +1356,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	worker := workerStart(sessionRole, prof.ID, queuedSettings)
 	// A start that verifies its checkout origin needs a configured checkout of its repository on the host, the one
 	// startCommand restricts the payload to (restrictTaskCheckout): placement never picks a host start then refuses.
-	needsCheckout := len(settings.Repos) != 0 && (x.Reviewer != "" || startRepo != "" || worker || x.VerifyCheckoutOrigin || writerRequiresOrigin)
+	needsCheckout := !noCheckout && len(settings.Repos) != 0 && (x.Reviewer != "" || startRepo != "" || worker || x.VerifyCheckoutOrigin || writerRequiresOrigin)
 	devEnvironment := recOf(recOf(snapSettings)["execution"])["environment"]
+	if noCheckout { // publishing and the project dev environment both work in a worktree
+		devEnvironment = nil
+		if requirements != nil {
+			r := *requirements
+			r.Forge, requirements = false, &r
+		}
+	}
 	needsEnvironment := needsCheckout || requirements != nil && (requirements.Forge && publishes(e) || jsonIsObject(devEnvironment))
 	var projectReadinessWaits map[string]bool
 	if deref(projectID) != "" && needsEnvironment && len(settings.Environments) != 0 {
@@ -1779,7 +1794,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalHostDesignCheckout, "Fleet Design requires one configured Fleet checkout on "+id, "host:"+id+":design-checkout")
 					continue
 				}
-			} else if checkout == "" {
+			} else if checkout == "" && !noCheckout {
 				var fallbackCheckout string
 				for _, co := range cos {
 					if co.HostID != id {
@@ -1823,7 +1838,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
-			if deref(x.Access) != "read" && (harness == "codex" || harness == "claude") {
+			if !noCheckout && deref(x.Access) != "read" && (harness == "codex" || harness == "claude") {
 				bindingName := ""
 				if s != nil {
 					bindingName = deref(bindingOn(s, id).Binding)
@@ -1866,7 +1881,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				a.clearPlacementDefects(q, c.checkoutScope, "checkout of project "+*projectID+" ready on "+id)
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
-			if have, known := k.conns[id]; known && !design {
+			if have, known := k.conns[id]; known && !design && !noCheckout {
 				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
 					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
@@ -2003,7 +2018,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
-			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), k.running[id], slots, true); reason != "" {
+			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), prof.ID, k.running[id], slots, true); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
@@ -2710,7 +2725,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if best.binding != nil {
 				account = best.binding.AccountID
 			}
-			if ok, err := routeClaimTrial(q, best.Host, best.Harness, account, deref(e.projectID()), e.ID); err != nil {
+			noCheckout := contract.RunsWithoutCheckout(best.Harness, e.AgentConfig)
+			if ok, err := routeClaimTrial(q, best.Host, best.Harness, account, deref(e.projectID()), e.ID, noCheckout); err != nil {
 				return err
 			} else if !ok {
 				wakeDispatchAfter(q) // another pass took the down route's check since this one ranked: rank again
@@ -3226,6 +3242,18 @@ func withoutForge(project map[string]json.RawMessage) {
 	project["execution"] = jsonBytes(ex)
 }
 
+// withoutCheckoutServices: a run without a checkout gets no publishing tools and no project dev environment: both
+// work in a worktree.
+func withoutCheckoutServices(project map[string]json.RawMessage) {
+	withoutForge(project)
+	ex := map[string]json.RawMessage{}
+	if raw, ok := project["execution"]; !ok || json.Unmarshal(raw, &ex) != nil || ex["environment"] == nil {
+		return
+	}
+	delete(ex, "environment")
+	project["execution"] = jsonBytes(ex)
+}
+
 // passingCause: a skip that clears without anyone changing a setting: the host comes back, finishes its update or
 // load, a subscription limit resets, a budget or a paused host or subscription is resumed.
 func passingCause(cause string) bool {
@@ -3644,6 +3672,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if e.ReviewReplan || !publishes(e) {
 			withoutForge(p.Project)
 		}
+	}
+	if pid := deref(d.ProjectID); pid != "" && contract.RunsWithoutCheckout(deref(p.Harness), liveSession.AgentConfig) {
+		withoutCheckoutServices(p.Project)
+	} else if pid != "" {
 		pin, err := dispatchRepoPin(q, liveSession, design)
 		if err != nil {
 			return none, err
@@ -4209,6 +4241,9 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 		}
 		s, ok := routes[k]
 		if !ok {
+			continue
+		}
+		if checkoutCause(s.Cause) && contract.RunsWithoutCheckout(harness, e.AgentConfig) {
 			continue
 		}
 		if code, reason, cause := routeSkip(s, e.ID, k, now, home != "" && c.Host == home && balanceCandidateAccount(c) == homeAccount); code != "" {

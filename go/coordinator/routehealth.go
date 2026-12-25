@@ -5,6 +5,7 @@ package main
 // This file is the model: states, transitions and the read. Placement, probes and diagnosis are later slices.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -48,6 +49,7 @@ func routeShare(state string, step int) int {
 // it is the outcome of the one run placement admitted to a due down route (routeClaimTrial).
 type routeEvent struct {
 	Failure, Success, Started, Probe, Trial bool
+	NoCheckout                              bool // the run used no checkout (contract.RunsWithoutCheckout)
 	Cause                                   string
 }
 
@@ -62,11 +64,18 @@ type routeState struct {
 	NextCheckAt   *time.Time
 }
 
+// checkoutCause: a route cause that only a run with a checkout meets. A run without one is neither refused by it nor
+// evidence that it is repaired.
+func checkoutCause(cause string) bool { return cause == "host-checkout" || cause == "host-remote" }
+
 // routeNext applies one event to a route state and reports the new state. It never counts an unknown outcome as a
 // success: an event that is neither a failure, a success nor a started run changes nothing.
 func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 	if s.State == "" {
 		s.State = RouteHealthy
+	}
+	if ev.NoCheckout && !ev.Failure && s.State != RouteHealthy && checkoutCause(s.Cause) {
+		return s
 	}
 	moved := func(state string, step int) routeState {
 		if s.State != state {
@@ -159,6 +168,10 @@ func routeObserveRun(q *Request, e db.Execution) error {
 			// Placement itself waits on the grant the refusal names (hostLacksBrowserGrant): it says nothing about the route.
 			!(deref(e.Problem) == browserGrantRefusal && projectNeedsBrowserGrant(deref(e.ProjectID), agentView[runSettings](projectSettingsOf(q, deref(e.ProjectID))))), Cause: cause,
 		Started: e.StartedAt != nil}
+	var data struct {
+		AgentConfig json.RawMessage `json:"agentConfig"`
+	}
+	ev.NoCheckout = json.Unmarshal(e.Data, &data) == nil && contract.RunsWithoutCheckout(deref(e.Harness), data.AgentConfig)
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }
 
@@ -280,7 +293,7 @@ func init() { op("route_health_list", routeHealthList) }
 // next check ten minutes on, so no second run is admitted, and names the run, so only its outcome settles the route.
 // It reports false when the locked row shows a down route whose check is not due (another pass claimed it, or the
 // route went down since this pass ranked): the caller ranks again instead of sending a run to a down route.
-func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string) (bool, error) {
+func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string, noCheckout bool) (bool, error) {
 	key := normalizeOutcomeKey(host, agentKind, account, project)
 	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -289,7 +302,7 @@ func routeClaimTrial(q *Request, host, agentKind, account, project, executionID 
 	if err != nil {
 		return false, err
 	}
-	if row.State != RouteDown {
+	if row.State != RouteDown || noCheckout && checkoutCause(row.LastCause) {
 		return true, nil
 	}
 	now := time.Now()
