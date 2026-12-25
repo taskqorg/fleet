@@ -732,38 +732,6 @@ func (q *Queries) DeliveryRecoveryLatest(ctx context.Context, arg DeliveryRecove
 	return i, err
 }
 
-const deliveryRecoveryRefusals = `-- name: DeliveryRecoveryRefusals :many
-SELECT DISTINCT coalesce(value->>'reason', '')::text AS reason FROM audit_log
-WHERE target = $1::text AND field = 'delivery-route-unavailable'
- AND lower(value->>'change') = lower($2::text)
-`
-
-type DeliveryRecoveryRefusalsParams struct {
-	TaskTarget string
-	Change     string
-}
-
-// Every reason ever recorded for a recovery route that the change did not get.
-func (q *Queries) DeliveryRecoveryRefusals(ctx context.Context, arg DeliveryRecoveryRefusalsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, deliveryRecoveryRefusals, arg.TaskTarget, arg.Change)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var reason string
-		if err := rows.Scan(&reason); err != nil {
-			return nil, err
-		}
-		items = append(items, reason)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const deliveryRecoveryRefused = `-- name: DeliveryRecoveryRefused :one
 SELECT coalesce((SELECT value->>'reason' FROM audit_log
 WHERE target = $1::text AND field = 'delivery-route-unavailable'

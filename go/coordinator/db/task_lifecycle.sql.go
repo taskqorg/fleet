@@ -392,12 +392,9 @@ SELECT e.id FROM (
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
-AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true'
- AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id=e.project_id AND h.task_id=e.task_id AND h.active))
 ORDER BY automatic.deadline,e.id LIMIT $1
 `
 
-// A start that a takeover holds waits without a deadline and takes no place here (startHeldByTakeover).
 func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskAutomaticOverdue, limit)
 	if err != nil {
@@ -2025,177 +2022,6 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 	return items, nil
 }
 
-const taskPausedDetachedReviewActive = `-- name: TaskPausedDetachedReviewActive :one
-SELECT EXISTS (
- SELECT 1 FROM execution e
- WHERE e.review_task_id=$1::text AND e.task_id IS NULL
- AND e.project_id=$2::text AND e.kind='agent_run'
- AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
- AND NOT (e.data ? 'receiptHistoryOnly')
-)::boolean
-`
-
-type TaskPausedDetachedReviewActiveParams struct {
-	TaskID    string
-	ProjectID string
-}
-
-// Detached reviews inherit the pause fence through their typed review task.
-func (q *Queries) TaskPausedDetachedReviewActive(ctx context.Context, arg TaskPausedDetachedReviewActiveParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPausedDetachedReviewActive, arg.TaskID, arg.ProjectID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskPausedIndependentReview = `-- name: TaskPausedIndependentReview :one
-WITH receipt AS (
- SELECT a.seq, a.at, a.value FROM audit_log a
- WHERE a.target='forge:'||$4::text||':'||$5::text
- AND a.project_id=$2::text AND a.field='code-review'
- AND a.value->>'taskId'=$1::text
- AND a.value->>'repo'=$4::text AND a.value->>'host'=$6::text
- AND a.value->>'branch'=$7::text AND a.value->>'headSha'=$5::text
- ORDER BY a.seq DESC LIMIT 1
-)
-SELECT r.seq,r.at,e.id AS source_execution_id,coalesce(e.session_id,'')::text AS session_id,
- a.id AS artifact_id,a.content_hash,a.execution_id AS reviewer_execution_id
-FROM receipt r JOIN artifact a ON a.id=r.value->>'artifactId'
-JOIN execution e ON e.id=coalesce(nullif(r.value->>'sourceExecutionId',''),r.value->>'executionId','')
-WHERE r.value->>'provider'='github' AND r.value->'independent'='true'::jsonb
- AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND e.task_id=$1::text
- AND e.project_id=$2::text AND e.session_id=$3::text
- AND e.session_id=r.value->>'sessionId'
- AND a.execution_id=r.value->>'reviewExecutionId' AND a.project_id=$2::text
- AND (a.task_id IS NULL OR a.task_id=$1::text)
- AND a.content_hash=r.value->>'artifactSha256' AND a.state='stored' AND a.role<>'example'
- AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL
-`
-
-type TaskPausedIndependentReviewParams struct {
-	TaskID    string
-	ProjectID string
-	SessionID string
-	Repo      string
-	HeadSha   string
-	Host      string
-	Branch    string
-}
-
-type TaskPausedIndependentReviewRow struct {
-	Seq                 int64
-	At                  time.Time
-	SourceExecutionID   string
-	SessionID           string
-	ArtifactID          string
-	ContentHash         string
-	ReviewerExecutionID *string
-}
-
-// Select one latest exact managed receipt before validating its independence and artifact.
-func (q *Queries) TaskPausedIndependentReview(ctx context.Context, arg TaskPausedIndependentReviewParams) (TaskPausedIndependentReviewRow, error) {
-	row := q.db.QueryRow(ctx, taskPausedIndependentReview,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.SessionID,
-		arg.Repo,
-		arg.HeadSha,
-		arg.Host,
-		arg.Branch,
-	)
-	var i TaskPausedIndependentReviewRow
-	err := row.Scan(
-		&i.Seq,
-		&i.At,
-		&i.SourceExecutionID,
-		&i.SessionID,
-		&i.ArtifactID,
-		&i.ContentHash,
-		&i.ReviewerExecutionID,
-	)
-	return i, err
-}
-
-const taskPausedOtherOriginalWork = `-- name: TaskPausedOtherOriginalWork :one
-WITH work AS MATERIALIZED (
- SELECT e.id,e.data FROM execution e
- WHERE e.task_id=$3::text AND e.project_id=$4::text
- AND e.kind IN ('agent_run','pipeline_run') AND e.tombstoned_at IS NULL AND task_primary_attempt(e)
-), other_originals AS MATERIALIZED (
- SELECT a.name,a.required FROM work e JOIN artifact a ON a.execution_id=e.id
- WHERE e.id<>$1::text AND a.project_id=$4::text
- AND (a.task_id IS NULL OR a.task_id=$3::text)
- AND a.role='original' AND a.name NOT LIKE 'mcp-lifecycle-%'
- UNION ALL
- SELECT a.name,a.required FROM artifact a
- WHERE a.task_id=$3::text AND a.project_id=$4::text
- AND a.execution_id IS NULL AND a.role='original' AND a.name NOT LIKE 'mcp-lifecycle-%'
-)
-SELECT (
- EXISTS (SELECT 1 FROM other_originals WHERE required)
- OR EXISTS (SELECT 1 FROM work e WHERE e.id<>$1::text AND (
-  coalesce(e.data->'requiredArtifacts','[]'::jsonb)<>'[]'::jsonb
-  OR coalesce(e.data->'refusedArtifacts','[]'::jsonb)<>'[]'::jsonb
- ))
-)::boolean AS owed,
- ARRAY(SELECT DISTINCT name FROM other_originals WHERE $2::boolean)::text[] AS names
-`
-
-type TaskPausedOtherOriginalWorkParams struct {
-	ProducerID string
-	CheckNames bool
-	TaskID     string
-	ProjectID  string
-}
-
-type TaskPausedOtherOriginalWorkRow struct {
-	Owed  bool
-	Names []string
-}
-
-// An explicitly selected producer cannot discharge another run's owed originals.
-func (q *Queries) TaskPausedOtherOriginalWork(ctx context.Context, arg TaskPausedOtherOriginalWorkParams) (TaskPausedOtherOriginalWorkRow, error) {
-	row := q.db.QueryRow(ctx, taskPausedOtherOriginalWork,
-		arg.ProducerID,
-		arg.CheckNames,
-		arg.TaskID,
-		arg.ProjectID,
-	)
-	var i TaskPausedOtherOriginalWorkRow
-	err := row.Scan(&i.Owed, &i.Names)
-	return i, err
-}
-
-const taskPausedPendingRequiredReservation = `-- name: TaskPausedPendingRequiredReservation :one
-WITH linked AS MATERIALIZED (
- SELECT e.id,e.project_id FROM execution e
- WHERE e.task_id=$1::text AND e.project_id=$2::text
- UNION ALL
- SELECT e.id,e.project_id FROM session s JOIN execution e ON e.session_id=s.id AND e.project_id=s.project_id
- WHERE s.task_id=$1::text AND s.project_id=$2::text AND s.tombstoned_at IS NULL
- AND e.task_id IS NULL AND (e.review_task_id IS NULL OR e.review_task_id=$1::text)
- AND (nullif(s.payload->>'deliveryId','') IS NULL OR s.payload->>'deliveryId'=$1::text)
-)
-SELECT EXISTS (
- SELECT 1 FROM linked e JOIN required_reservation_intent i ON i.execution_id=e.id
- WHERE i.project_id=e.project_id AND i.identity->>'required'='true'
- AND (i.state<>'confirmed' OR i.initiating)
-)::boolean
-`
-
-type TaskPausedPendingRequiredReservationParams struct {
-	TaskID    string
-	ProjectID string
-}
-
-// Include initiation before an artifact row is durable and uncertain initiation after receipt confirmation.
-func (q *Queries) TaskPausedPendingRequiredReservation(ctx context.Context, arg TaskPausedPendingRequiredReservationParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPausedPendingRequiredReservation, arg.TaskID, arg.ProjectID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const taskProblemDependentWake = `-- name: TaskProblemDependentWake :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id,created_at)
 SELECT 'problem-task:'||w.source_id||':'||split_part(w.id,':',3)||':'||t.id,'problem-task',w.source_id,t.id,t.project_id,w.created_at
@@ -2343,7 +2169,7 @@ type TaskRecoveryExtendParams struct {
 }
 
 // The recovery turn and the delivery checks of a task get a new window; a check only while no host has it. The wait so far
-// is stored and the clock starts anew (task_recovery_deadline), so the time of a takeover does not count twice.
+// is stored and the clock starts anew (task_recovery_deadline), so the prior wait is credited once.
 func (q *Queries) TaskRecoveryExtend(ctx context.Context, arg TaskRecoveryExtendParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryExtend, arg.Deadline, arg.TaskID)
 	return err
@@ -2533,18 +2359,16 @@ const taskReplyOtherRunActive = `-- name: TaskReplyOtherRunActive :one
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= $1 AND e.session_id IS DISTINCT FROM $2::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
- AND NOT ($3::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean
 `
 
 type TaskReplyOtherRunActiveParams struct {
-	TaskID         *string
-	SessionID      string
-	BesideTakeover bool
+	TaskID    *string
+	SessionID string
 }
 
 func (q *Queries) TaskReplyOtherRunActive(ctx context.Context, arg TaskReplyOtherRunActiveParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID, arg.BesideTakeover)
+	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
