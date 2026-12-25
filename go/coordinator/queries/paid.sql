@@ -35,8 +35,12 @@ SELECT s.connection::text AS connection, coalesce(s.conn_unit, '')::text AS unit
  coalesce(sum(s.conn_amount), 0)::float8 AS amount, coalesce(sum(s.cost_value), 0)::float8 AS money,
  count(*) FILTER (WHERE NOT s.has_conn_cost AND s.cost_unpriced > 0)::bigint AS unreported,
  count(*) FILTER (WHERE s.has_conn_cost AND s.cost_unpriced > 0)::bigint AS unpriced
-FROM execution_spend s JOIN execution e ON e.id = s.execution_id
-WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND s.started_at >= @since::pg_catalog.timestamptz AND (s.has_conn_cost OR s.cost_unpriced > 0 AND NOT fleet_free_call(e.kind::text, e.data, NULL))
+FROM execution_spend s
+-- The call itself is read only for a row without an amount: a join reads every execution on each list. The index
+-- execution_spend_connection_spend holds exactly the rows of the first two lines.
+WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND (s.has_conn_cost OR s.cost_unpriced > 0)
+ AND s.started_at >= @since::pg_catalog.timestamptz
+ AND (s.has_conn_cost OR NOT (SELECT fleet_free_call(e.kind::text, e.data, NULL) FROM execution e WHERE e.id = s.execution_id))
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3 NULLS LAST, 4;
 
 -- name: PaidCallsMark :exec
