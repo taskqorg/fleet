@@ -98,6 +98,11 @@ await step('S4 main chain: a queued task is started, run by the executor, return
   await resumed.close();
   assert.ok(!resumed.seen.some(e => e.seq === w.changes.seen[0].seq), 'a resumed stream does not start over');
   first = {taskId: task.id, code, sessionId, executionId, artifactId};
+  // A script step of a project's pipeline: dispatched to the host, run by the executor, and the run ends with its output.
+  await op('definition_draft_put', {kind: 'pipeline', id: 'coding-task', baseRevision: 1, content: {pipeline: {id: 'coding-task', version: 2,
+    steps: [{id: 'write', kind: 'script', command: `echo '{}' > "$FLEET_OUTPUT_DIR/output.json"`}]}}});
+  const {runId} = await op('pipeline_run_create', {pipelineId: 'coding-task', projectId: B, requestId: randomUUID(), draft: true});
+  await succeeds(runId);
 });
 
 let second = {taskId: '', sessionId: '', executionId: ''};

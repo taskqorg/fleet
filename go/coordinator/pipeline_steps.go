@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -231,8 +232,9 @@ func (run *runRecord) startScript(q *Request, stepExecutionID, command string, t
 		project = rawObject{"data": settings["data"]}
 	}
 	id := newID()
+	// A copy: executionStart reads the written record back into e, which would overwrite the run's own snapshot bytes.
 	e := pipelineHostJob{ID: id, ExecutionID: id, HostID: hostID, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker", PipelineStepID: stepExecutionID,
-		PipelineRunID: run.ID, ProjectID: run.project(), ProjectSnapshot: orNull(run.ProjectSnapshot), DirectedBy: dir, ExperimentID: run.ExperimentID}
+		PipelineRunID: run.ID, ProjectID: run.project(), ProjectSnapshot: slices.Clone(orNull(run.ProjectSnapshot)), DirectedBy: dir, ExperimentID: run.ExperimentID}
 	if err := executionStart(q, goesOnWith(stepExecutionID, fleetPipeline), &e); err != nil { // a host job, the step's child in the run's project and experiment
 		return "", err
 	}
