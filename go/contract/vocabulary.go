@@ -13,6 +13,7 @@ type VocabularyData struct {
 		ID, Model, Label, Icon, Login string
 		LoginArgv                     []string
 		Assets                        bool
+		Steer                         bool
 		BalanceOrder                  int
 	}
 	Views []string
@@ -57,6 +58,20 @@ func HarnessDefaultModel(harness string) string {
 		}
 	}
 	return fallback
+}
+
+// HarnessSteers: a message can join this harness's running turn (its vocabulary row's steer); an empty harness is
+// codex. The coordinator, the executor and the app read this one statement.
+func HarnessSteers(harness string) bool {
+	if harness == "" {
+		harness = "codex"
+	}
+	for _, h := range Vocabulary.Harnesses {
+		if h.ID == harness {
+			return h.Steer
+		}
+	}
+	return false
 }
 
 // PlainCause: a stored failure cause code (an execution's problem, such as unknown:abandoned or step:provider-429) in

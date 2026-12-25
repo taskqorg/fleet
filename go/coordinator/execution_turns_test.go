@@ -1402,6 +1402,23 @@ func TestSQLRules(t *testing.T) {
 			}
 			return id
 		}
+		// A steer joins a running turn only where the harness states it can; else the reply says the message waits.
+		for harness, joins := range map[string]bool{"claude": true, "antigravity": true, "acp": false} {
+			running := person(doc{"taskId": foreignTask("")})
+			session, reply, count := sessionOf(running), agentSubmitted{}, 0
+			lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='desiign', host_id='steers', harness=$2 WHERE id=$1`, running, harness)
+			if err := in(session, func(q *Request) (err error) {
+				reply, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented"), Delivery: ptr("steer")}, "", asks(q, fleetWake))
+				return err
+			})(as("")); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='steer'`, running).Scan(&count); err != nil ||
+				(count == 1) != joins || reply.queued == nil || (reply.queued.Error == waitsForNextTurn) == joins {
+				t.Errorf("a steer to %s: %d commands, %+v, %v", harness, count, reply.queued, err)
+			}
+		}
 		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
 			return turn(there, queued, as(""), in(there, func(q *Request) error {

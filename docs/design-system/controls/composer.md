@@ -21,7 +21,7 @@
 
 **In the transcript.** An operator message shows its files under the text (`MessageFiles`): an image as a fixed 72 px thumbnail (its space is reserved, so a loading image moves nothing), any other file as a chip with icon, name and size. A click opens the file in the result viewer; Cmd/Ctrl-click opens it in a new tab.
 
-**Accessibility.** The text area is labelled by its placeholder ("Message", or "Steer" while the agent runs). Every icon button has its name as tooltip and accessible name ("Attach files", "Send", "Stop", "Remove <file>"). On touch screens the text area, the chips and × are at least 44 px high.
+**Accessibility.** The text area is labelled by its placeholder ("Message"; while the agent runs "Steer", or "Message · waits for the next turn" when its harness cannot be steered). Every icon button has its name as tooltip and accessible name ("Attach files", "Send", "Stop", "Remove <file>"). On touch screens the text area, the chips and × are at least 44 px high.
 
 **Used in.** Conversations: a conversation and the new-conversation page ([start picker](start-picker.md)), the same way: on the new page the start facts (project, agent, access, branch) are the chips of the bottom row, files upload into the chosen project before the session exists and go with the first message (`session_start.attachments`), and the header `+` there focuses the text.
 

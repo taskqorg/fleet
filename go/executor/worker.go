@@ -761,9 +761,15 @@ func runWorker(args []string) error {
 		proc.Wait()
 		closePipeSide()
 	}
+	// Claude's stdin stays open until its result, so a steer can join the running turn.
+	var claude *claudeInput
 	if spec.NativeInput != "" && !protocol {
 		_, werr := stdin.Write([]byte(spec.NativeInput))
-		stdin.Close()
+		if spec.Harness == "claude" {
+			claude = &claudeInput{stdin: stdin}
+		} else {
+			stdin.Close()
+		}
 		if werr != nil {
 			killFail()
 			sendReply(workerStartReply{Ok: false, Unknown: true})
@@ -883,6 +889,9 @@ func runWorker(args []string) error {
 					}
 				case "steer":
 					sent := false
+					if claude != nil && req.Text != "" {
+						sent = claude.steer(req.Text, req.CommandId)
+					}
 					if l.wire != nil {
 						l.wire.mu.Lock()
 						if l.wire.session != nil && l.wire.stdin != nil && req.Text != "" {
@@ -930,6 +939,11 @@ func runWorker(args []string) error {
 		if h := Harnesses[spec.Harness]; h != nil {
 			event = h.Normalize(event)
 		}
+		if claude != nil {
+			if command := claude.observe(event); command != "" {
+				_ = lw.emit(workerRecord{Kind: "steer_result", CommandId: command, Ok: true})
+			}
+		}
 		atMs := nowMs()
 		if l.metrics != nil {
 			l.metrics.observeEvent(spec.Harness, event, atMs)
@@ -951,6 +965,13 @@ func runWorker(args []string) error {
 		if kind == "steer.result" {
 			steer := typed[steerResult](event)
 			_ = lw.emit(workerRecord{Kind: "steer_result", CommandId: str0(steer.CommandID), Ok: steer.Ok != nil && *steer.Ok})
+		}
+		// ACP reports a steer on the event that carries it (acpSession.taken).
+		if command, ok := str(event["steered"]); ok {
+			_ = lw.emit(workerRecord{Kind: "steer_result", CommandId: command, Ok: true})
+		}
+		if command, ok := str(event["refusedSteer"]); ok {
+			_ = lw.emit(workerRecord{Kind: "steer_result", CommandId: command})
 		}
 		mu.Lock()
 		if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && (!protocol || !preTurnRejected(event)) {
@@ -976,6 +997,9 @@ func runWorker(args []string) error {
 		// An error result is final too: it settles the run the same way, and the leader's status decides the outcome.
 		// A task notification's result is not the prompt's: the run goes on to the prompt's own.
 		finalResult := !protocol && spec.Kind == "harness" && (kind == "result" && !ev.notificationResult() || ev.event() == "result")
+		if finalResult && claude != nil {
+			finalResult = claude.turnEnded()
+		}
 		if finalResult {
 			mu.Lock()
 			resultSeen = true
@@ -1163,6 +1187,21 @@ func runWorker(args []string) error {
 
 	closedSock.Store(true)
 	listener.Close()
+	// A steer the harness never took waits for the next turn.
+	var untaken []string
+	if claude != nil {
+		untaken = claude.drain()
+	}
+	if l.wire != nil {
+		l.wire.mu.Lock()
+		if as, ok := l.wire.session.(*acpSession); ok {
+			untaken = as.untaken()
+		}
+		l.wire.mu.Unlock()
+	}
+	for _, command := range untaken {
+		_ = lw.emit(workerRecord{Kind: "steer_result", CommandId: command})
+	}
 	if l.wire != nil {
 		l.wire.mu.Lock()
 		if l.wire.log != nil {
