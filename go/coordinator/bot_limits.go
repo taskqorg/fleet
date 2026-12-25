@@ -49,6 +49,7 @@ var botAllowedOps = map[string]string{
 	"project_update":           "changes only botProjectSettings",
 	"project_prepare_checkout": "prepares a checkout with the host's own login",
 
+	"bots_check":            "only records the request; Fleet runs its own fixed script",
 	"bot_memory_save":       "its own memory (botRunOwnOnly)",
 	"bot_run":               "itself, while not paused (botRunMayStart)",
 	"bot_stop":              "itself (botRunOwnOnly)",

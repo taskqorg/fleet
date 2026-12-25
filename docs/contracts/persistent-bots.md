@@ -4,7 +4,7 @@ Bot memory and session boundaries, wake admission, automation scheduling, and ex
 
 ## What a bot does
 
-One row per function and per signal that can reach a bot. A harness column names a fixed limit of that harness and its source; `—` means none known. Results are not kept here: they stay with the check. The quick check ("check the bots", [FLT-120](https://youtrack.ufobe.com/issue/FLT-120)) is not built yet; its column names the step that is to cover the row.
+One row per function and per signal that can reach a bot. A harness column names a fixed limit of that harness and its source; `—` means none known. Results are not kept here: they stay with the check. The [quick check](#check-the-bots) covers the rows whose column names one of its steps.
 
 A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design rule S13](../../go/coordinator/DESIGN_RULES.md)).
 
@@ -16,7 +16,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | File | Attach it to a message, or `artifact_save` then `message_send` | `message` attachments and the run's start | — | — | Gets only the file's path | Quick check: hello |
 | Run now | Press Run now, or `bot_run`; wake `manual` | Run history: cause `manual` | — | — | — | Quick check: new conversation |
 | Talk about a Problem | Open the Problem and talk to the bot, or `problem_talk`; wake `manual` | Run history and the Problem's conversation | — | — | — | Not in it: same path as Run now |
-| Message from another bot or agent | `message_send` to the bot's conversation | `message` with the sending run | — | — | — | Quick check: pause |
+| Message from another bot or agent | `message_send` to the bot's conversation | `message` with the sending run | — | — | — | Not in it: the check sends as Fleet, not as another bot |
 | Mention in a room | `board_post` that names the bot | `board_message` mentions, then a `board-wake:` message | — | — | — | Quick check: helpers |
 | Telegram message | not built for saved bots | none | not built | not built | not built | Not in it |
 | Voice | not built | none | not built | not built | not built | Not in it |
@@ -31,7 +31,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | CI, delivery and recovery news | A published change or a recovery changes state | A `wake` or `reply:` message in the conversation | — | — | — | Not in it: task delivery |
 | **The bot acts** |   |   |   |   |   |   |
 | Memory | Ask it to remember; `bot_memory_save`, `bot_get` | New `bot_memory_revision` with the text | — | A compacted thread can drop the body; it reads `bot_get` again | — | Quick check: hello, new conversation |
-| Tool, connection, Code Mode | Ask for a fact that only a tool gives | The tool call in the run's transcript | — | — | — | Quick check: hello, and the working bots' tool list |
+| Tool, connection, Code Mode | Ask for a fact that only a tool gives | The tool call in the run's transcript | — | — | — | Quick check: hello (one Fleet tool, no connection), and the working bots' last start record |
 | Files and shell in its workspace | Ask it to write a file | The tool call in the run's transcript | Only the profile's native `tools` | Its sandbox | Its sandbox, `accept-edits` (`config/agents/bot-antigravity.json`) | Not in it: by hand in its `fleet-canary` folder |
 | Read another project | Ask about it: the reading operations take its `projectId` ([general bots](#general-bots)) | The tool call with that `projectId` | — | — | — | Not in it: by hand |
 | Refused act | Ask it to change its own settings (`bot_settings_save`) | The call answers 403 and no new bot revision appears | — | — | — | Quick check: hello |
@@ -46,13 +46,36 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Stop | Stop the run, or `bot_stop` | `command` of kind `stop` and the run `cancelled` | — | — | — | Quick check: stop |
 | Pause and resume | Pause the bot, let a wake come, resume | `trigger_log` skip while paused, then one `bot-resume:` message | — | — | — | Quick check: pause |
 | New conversation | Run now, or start a conversation | A new conversation with its own native thread | — | — | — | Quick check: new conversation |
-| Same thread goes on | Write again in the conversation | The run's native session id | — | — | — | Quick check: answer |
+| Same thread goes on | Write again in the conversation | The run's native session id | — | — | — | Not in it: answer proves the same conversation, not the native thread |
 | Branch a conversation | `session_fork` | Fork record | — | — | No native branch: gets a summary (`go/coordinator/agent_context.go`) | Not in it: by hand |
 | Long conversation: fresh thread | PM profile only, after 100 turns | Handoff with strategy `pm_rollover` | not built for other profiles | not built for other profiles | not built for other profiles | Not in it: [PM rollover](../execution-continuity.md#pm-rollover) |
 | Compaction | The harness does it in a long thread; Fleet has no owner | A harness event in the transcript, where one is sent | — | May drop the memory body (see Memory) | No event known | Not in it: read a real case |
 | Lost host | The host stops or restarts | Execution observation and state; the replacement run | — | — | — | Not in it: smoke restart step (`tests/trial/run.ts`, stub Codex) |
 | Account at its limit | The account's quota runs out | The run's placement record and wait reason | — | — | — | Not in it: smoke subscription step and placement tests |
 | Change of model or harness | Change the profile's model, or pick another for the conversation | The next run's model, and a handoff when the harness changes | — | — | — | Not in it: by hand |
+
+## Check the bots
+
+`bots_check` runs a fixed script on the three [general bots](#general-bots), on request only ([FLT-120](https://youtrack.ufobe.com/issue/FLT-120)). The owner or any agent asks, a bot too; the caller gives no text and no target. A bot's run may not start another bot, so the operation records the request and Fleet's triggers pass runs the script (`go/coordinator/bots_check.go`). One check runs at a time: a second caller gets the running one. `runId` reads a check without starting one. The reply holds the whole check, with the measured minutes.
+
+The bots run the script side by side, and one bot runs its steps side by side. Pause runs after all other steps.
+
+| Step | Signal | Cases, judged by Fleet's records |
+|---|---|---|
+| hello | A message with a picture of a number and a file with a code | `message`; `picture`, `file`, `memory`: the value is in a memory revision; `tool`: a `project_context` call; `refused`: a `bot_settings_save` call and unchanged settings; `question`: a question of the run |
+| answer | Fleet answers that question | `answer`: a run from the reply; `task`: a held task of the run; `helpers`: two conversations it opened |
+| results | The helpers end and post a mention | `results`: each helper's result reached the conversation; `mention`: a `board-wake:` message |
+| interrupt | A message while `sleep 40` runs | `interrupt`: `queued_message` is `steered`; `cannot` for a harness that takes no text into a turn |
+| stop | Stop while `sleep 120` runs | `stop`: the run is `cancelled` |
+| rule | A temporary trigger and a test Problem that the bot owns | `rule`: a run of the trigger; `problem`: its message names the Problem |
+| new conversation | A manual wake in a fresh conversation | `newconversation`: the run reports the word it saved |
+| pause | Pause, a second test Problem, resume | `pause`: a skipped wake in `trigger_log` and no run; `resume`: a run from the `bot-resume:` message |
+
+Every value is new for each check and bot. The working bots, those of project `fleet`, get nothing: the check reads whether their last run started with its Fleet operations.
+
+A case is `works`, `broken` (the signal did not arrive or a tool is missing), `not tried`, `cannot` with the reason, or `not checked` (host, account limit, or a needed case). A step whose bot did not try runs again in a fresh conversation, up to three times; `tries` shows "1 of 2". Every attempt keeps its date, the model that answered, host, CLI, Fleet version and run. A `broken` case keeps one Problem per case and harness (`bots-check:<case>:<harness>`), and `works` closes it.
+
+The check ends after 15 minutes at the latest. Then, within 5 minutes, it resumes a bot that it paused, deletes the trigger, closes the test Problems, stops its runs, archives their conversations, withdraws their questions, cancels their tasks and puts the memory back. What is left is in `leftovers`. The state is the `system_setting` rows `bots_check.current` and `bots_check.run.<id>`, so a coordinator restart changes nothing. A paused bot is not checked. The question goes to the bot's director as any question does, and Fleet answers it as `fleet:bots-check`.
 
 ## General bots
 

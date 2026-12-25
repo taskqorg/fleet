@@ -754,6 +754,28 @@ func (v *BotTasksRequest) Validate() error {
 	return nil
 }
 
+type BotsCheckReply struct {
+	Check   map[string]json.RawMessage `json:"check"`
+	Started bool                       `json:"started"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotsCheckReply) Validate() error {
+	if v.Check == nil {
+		return Missing("check")
+	}
+	return nil
+}
+
+type BotsCheckRequest struct {
+	RunId *string `json:"runId,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotsCheckRequest) Validate() error {
+	return nil
+}
+
 type PausedBotRequests struct {
 	BotCode  string   `json:"botCode"`
 	BotName  string   `json:"botName"`
@@ -954,6 +976,7 @@ func init() {
 		"bot_stop":                    {Read: false, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Request cancellation of a bot's active execution through the execution lifecycle and report the observed stop outcome. A bot's run stops only its own bot.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_task_link":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Link a Fleet task in the bot's project as a managed task of the bot without attaching the Home conversation.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"executionId\":{\"$comment\":\"the bot run (execution) the link names; default the calling run\",\"type\":\"string\"},\"linkKind\":{\"enum\":[\"created\",\"continued\",\"managed\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"taskId\"],\"type\":\"object\"}")},
 		"bot_tasks":                   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "List managed Fleet tasks linked to a bot, keeping each task's own Fleet state and independent history.", Changes: []string{"bot", "task", "execution", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"after\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"state\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
+		"bots_check":                  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Check the bots: Fleet itself runs a fixed script on the three general bots (bot-claude, bot-codex, bot-antigravity) and judges it by its own records, never by what a bot says. It takes about 10 minutes. It takes no text and no target. A call starts a check, or returns the running one. Pass runId to read that check, also a finished one, without starting another. Results per bot and case: works, broken, not tried, cannot, not checked.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"runId\":{\"description\":\"Read this check and start nothing.\",\"type\":\"string\"}},\"type\":\"object\"}")},
 		"youtrack_comment_sync":       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Queue a zero-PII YouTrack comment for a correlated Fleet task's open question or current result offer. milestoneId is the Fleet question or acceptance question ID. Use link or accepted to inspect an existing coordinator notice. Replaying the same milestone reuses its durable write and reports the last confirmed outcome. recheck: true expedites the safe readback of an unknown write.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"milestoneId\":{\"type\":\"string\"},\"recheck\":{\"type\":\"boolean\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"milestoneId\"],\"type\":\"object\"}")},
 		"youtrack_hooks_connect":      {Read: false, Long: true, Errors: []int{400, 403, 404, 409, 503}, Auth: "owner", Agent: "tool", Description: "Turn on the webhook half of a connected YouTrack binding at baseRevision. Fleet installs or updates its fleet-handoff app in YouTrack, attaches it to the bound project, generates a new webhook bearer, writes it with the webhook URL and the edge access pair into the app's project settings, and rotates the binding verifier. No secret is taken or returned. The youtrack connection must grant project_apps and project_app_attach. Running it again with the returned revision repeats every step safely and rotates the bearer. A 409 names the current revision. The reply lists what to verify.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"bindingId\":{\"type\":\"string\"}},\"required\":[\"bindingId\",\"baseRevision\"],\"type\":\"object\"}")},
 		"youtrack_project_connect":    {Read: false, Long: true, Errors: []int{400, 403, 404, 409, 503}, Auth: "owner", Agent: "tool", Description: "Connect YouTrack project. Preview or apply with a stable bindingId. Supply the immutable YouTrack project ID and exactly one selector (issueIds, issueKeys or wholeProject: true), a YouTrack reviewer ID or login mapped to their Fleet person, and the SHA-256 of a high-entropy webhook bearer configured in YouTrack. Reuse botId or provision the project's PM bot at bindingId. Applying the same setup is idempotent. Use baseRevision for credential rotation, reviewer, selector or agentHandoff changes, or reconnection. agentHandoff (default true; omitted keeps the saved value) also lets an assignment to the connection identity made by that identity itself, as agents do, start an issue's task once; it never wakes an existing task. existingTasks can adopt an explicitly selected managed Fleet task for an issue. Optionally pause an explicitly named polling trigger at its expected revision.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"agentHandoff\":{\"type\":\"boolean\"},\"baseRevision\":{\"type\":\"integer\"},\"bindingId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"existingTasks\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"issue\":{\"type\":\"string\"},\"task\":{\"type\":\"string\"}},\"required\":[\"issue\",\"task\"],\"type\":\"object\"},\"type\":\"array\"},\"issueIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"issueKeys\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pollingTriggerId\":{\"type\":\"string\"},\"pollingTriggerRevision\":{\"type\":\"integer\"},\"preview\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"reviewerLogin\":{\"type\":\"string\"},\"reviewerPerson\":{\"type\":\"string\"},\"reviewerUserId\":{\"type\":\"string\"},\"webhookTokenSha256\":{\"type\":\"string\"},\"wholeProject\":{\"type\":\"boolean\"},\"youtrackProjectId\":{\"type\":\"string\"},\"zeroPii\":{\"type\":\"boolean\"}},\"required\":[\"bindingId\",\"projectId\",\"youtrackProjectId\",\"reviewerPerson\",\"webhookTokenSha256\",\"zeroPii\"],\"type\":\"object\"}")},

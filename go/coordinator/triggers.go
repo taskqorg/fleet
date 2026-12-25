@@ -45,7 +45,8 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
 		everyWake(ctx, "triggers", time.Duration(triggerTickMs())*time.Millisecond, a.botWakeCh, true, func(ctx context.Context, _ bool) error {
-			return triggerPass(ctx, a, time.Now())
+			// The check of the bots (bots_check.go) runs on this pass, which a run's end wakes.
+			return errors.Join(triggerPass(ctx, a, time.Now()), botsCheckPass(ctx, a))
 		})
 		var published time.Time
 		every(ctx, "trigger-monitor", time.Minute, func(ctx context.Context) error {

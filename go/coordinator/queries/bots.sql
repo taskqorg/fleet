@@ -500,3 +500,68 @@ SELECT coalesce(t.code, '')::text AS code, t.title, t.state
 FROM task t
 WHERE t.project_id = $1 AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
 ORDER BY t.seq;
+
+-- name: BotsCheckRuns :many
+-- The agent runs of one conversation, oldest first, with what "check the bots" keeps of each (bots_check.go).
+SELECT e.id, e.state::text AS state, coalesce((SELECT m.request_id FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1), '')::text AS request_id, coalesce(e.host_id, '')::text AS host,
+  coalesce(e.harness, '')::text AS harness, coalesce(e.harness_version, '')::text AS cli,
+  coalesce((SELECT t.model FROM execution_totals t WHERE t.execution_id = e.id), e.model, '')::text AS model,
+  coalesce(e.problem, '')::text AS problem, coalesce(e.wait_reason, '')::text AS wait_reason,
+  (e.started_at IS NOT NULL)::boolean AS started, coalesce(e.data->>'launchTriggerId', '')::text AS trigger_id,
+  CASE run_had_operations(e.id) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
+FROM execution e WHERE e.session_id = @session_id::text AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ORDER BY e.seq;
+
+-- name: BotsCheckToolCall :one
+-- Whether a tool call of the run names @name in its name or input (a Code Mode call names it in its source), and
+-- whether one did not fail. An output that mentions the tool is no call.
+SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' IS DISTINCT FROM 'failed'), false)::boolean AS ok
+FROM event ev CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
+  THEN ev.payload->'data'->'fleetNormalized'->'blocks' ELSE '[]'::jsonb END) b
+WHERE ev.execution_id = @execution_id::text AND NOT ev.delta AND b->>'kind' = 'tool' AND strpos(concat(b->>'name', ' ', b->>'input'), @name::text) > 0
+  -- Looking a tool up is no call: Claude's ToolSearch, and Antigravity's reads of the tool's schema file.
+  AND b->>'name' <> 'ToolSearch' AND NOT starts_with(b->>'name', 'File ');
+
+-- name: BotsCheckSaid :one
+SELECT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id = @execution_id::text AND strpos(ev.payload::text, @value::text) > 0)::boolean AS said;
+
+-- name: BotsCheckMade :one
+-- What the runs made: their open questions, their tasks, the conversations they opened.
+SELECT
+  ARRAY(SELECT q.id FROM question q WHERE q.execution_id = ANY(@runs::text[]) ORDER BY q.seq)::text[] AS questions,
+  ARRAY(SELECT t.id FROM task t WHERE t.created_by_execution_id = ANY(@runs::text[]) ORDER BY t.id)::text[] AS tasks,
+  ARRAY(SELECT s.id FROM session s WHERE s.created_by_execution_id = ANY(@runs::text[]) ORDER BY s.seq)::text[] AS sessions;
+
+-- name: BotsCheckMessaged :one
+-- A message that reached the conversation, sent or waiting: its text names @value, or its request id starts with @prefix.
+SELECT EXISTS (
+  SELECT 1 FROM message m WHERE m.session_id = @session_id::text
+    AND (@value::text <> '' AND strpos(m.text, @value::text) > 0 OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text))
+  UNION ALL
+  SELECT 1 FROM queued_message m WHERE m.session_id = @session_id::text
+    AND (@value::text <> '' AND strpos(m.text, @value::text) > 0 OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text))
+)::boolean AS delivered;
+
+-- name: BotsCheckTriggered :many
+SELECT e.id, coalesce(e.session_id, '')::text AS session_id FROM execution e
+WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND e.data->>'launchTriggerId' = @trigger_id::text ORDER BY e.seq;
+
+-- name: BotsCheckMemory :one
+SELECT EXISTS (SELECT 1 FROM bot_memory_revision r WHERE r.bot_id = @bot_id::text AND strpos(r.memory, @value::text) > 0)::boolean AS kept;
+
+-- name: BotsCheckSkipped :one
+SELECT EXISTS (SELECT 1 FROM trigger_log l WHERE l.trigger_id = @trigger_id::text AND l.state = 'skipped')::boolean AS skipped;
+
+-- name: BotsCheckCandidates :many
+-- The bots of a project, and those of the general profiles: who is checked and who only has its last record read.
+SELECT b.id, b.project_id, r.profile_id, r.name
+FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE b.tombstoned_at IS NULL AND (b.project_id = @project_id::text OR r.profile_id = ANY(@profiles::text[]))
+ORDER BY b.id;
+
+-- name: BotsCheckLastRun :one
+SELECT e.id, coalesce(e.host_id, '')::text AS host, e.ended_at,
+  CASE run_had_operations(e.id) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
+FROM execution e JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
+WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND e.ended_at IS NOT NULL AND e.tombstoned_at IS NULL
+ORDER BY e.seq DESC LIMIT 1;

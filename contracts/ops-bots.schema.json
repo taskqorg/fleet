@@ -1,6 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "operations": {
+    "bots_check": {
+      "read": false,
+      "errors": [400,403,404,409],
+      "auth": "person",
+      "agent": "tool",
+      "description": "Check the bots: Fleet itself runs a fixed script on the three general bots (bot-claude, bot-codex, bot-antigravity) and judges it by its own records, never by what a bot says. It takes about 10 minutes. It takes no text and no target. A call starts a check, or returns the running one. Pass runId to read that check, also a finished one, without starting another. Results per bot and case: works, broken, not tried, cannot, not checked."
+    },
     "youtrack_project_connect": {
       "read": false,
       "long": true,
@@ -186,6 +193,22 @@
     }
   },
   "$defs": {
+    "BotsCheckRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runId": {"type": "string", "description": "Read this check and start nothing."}
+      }
+    },
+    "BotsCheckReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check", "started"],
+      "properties": {
+        "started": {"type": "boolean", "description": "This call started the check."},
+        "check": {"type": "object", "description": "The check: state (running, cleaning, done), times, each bot's cases with every attempt, and the working bots' last records."}
+      }
+    },
     "YoutrackProjectConnectRequest": {
       "type": "object", "additionalProperties": false,
       "required": ["bindingId", "projectId", "youtrackProjectId", "reviewerPerson", "webhookTokenSha256", "zeroPii"],
