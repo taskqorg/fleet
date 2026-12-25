@@ -74,18 +74,24 @@ function ReadinessRow(p: { item: ReadinessItem }) {
       i.since ? `since ${stamp(i.since, Date.now())}` : '',
       i.testedAt ? `tested ${stamp(i.testedAt, Date.now())} by ${i.test}` : '',
       i.note ?? '',
-      i.next ? `${i.actor}: ${i.next}` : '',
+      // "Not tested yet" already says that Fleet's next real test is awaited.
+      i.next && !(i.actor === 'Fleet' && i.state === 'not_tested') ? `${i.actor}: ${i.next}` : '',
     ].filter(Boolean).join(' · ');
   };
-  return <KvRow label={itemWhere(p.item)} value={itemState(p.item)} meta={facts() || undefined} />;
+  return <KvRow label={p.item.label} value={itemState(p.item)} meta={facts() || undefined} />;
 }
 
 /** Project readiness as the coordinator answers it: what is missing first, the proven items folded, then the other hosts. */
 function Readiness(p: { setup: Setup }) {
   const proven = () => p.setup.items.filter(i => !itemMissing(i));
+  // The items of a host are all of the judged one, so it is named once.
+  const facts = () => [
+    p.setup.since ? `since ${stamp(p.setup.since, Date.now())}` : '',
+    p.setup.hosts.filter(h => h.judged).map(h => `judged on ${h.hostId}`).join(''),
+  ].filter(Boolean).join(' · ') || undefined;
   return (
     <>
-      <KvRow label="Project" value={PROJECT_STATE[p.setup.state]} meta={p.setup.since ? `since ${stamp(p.setup.since, Date.now())}` : undefined} />
+      <KvRow label="Project" value={PROJECT_STATE[p.setup.state]} meta={facts()} />
       <For each={p.setup.items.filter(itemMissing)}>{i => <ReadinessRow item={i} />}</For>
       <Show when={proven().length}>
         <Disclosure summary={`Proven items (${proven().length})`} summaryClass="muted">
