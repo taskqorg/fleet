@@ -23,12 +23,14 @@ Read the README, the CI file, package manifests and deploy files of every reposi
 | Tools: node, pnpm, browser, podman | `execution.tools` |
 | Database: server, database, tables, read or write, why | access line |
 | Server commands: server, services, level, why | access line |
-| Site: address and how it signs in | `agentSiteAccess` and access line; no site: `mode: "not_a_web_app"` |
+| Site: address and how it signs in | `agentSiteAccess`; no site: `mode: "not_a_web_app"`. Browser sign-in is the owner's: a line in his message, not a grant |
 | Outside services (error tracker, YouTrack, API keys) | owner's list |
 
 No database, site or services: no item and no line.
 
 ## 3. Create
+
+Through the outside hub, `project_create` and `project_update` need full access. Without it, hand the settings to the owner.
 
 `project_create {requestId, id, content: {settings, contextFiles}}` from the template's `project_detail`: goal, repos, identity, roles, execution. `settings.id` is the new id, `settings.name` is set, and `settings.contextFiles` lists the path of each `contextFiles` entry (`[]` when none). Leave out:
 
@@ -38,25 +40,28 @@ No database, site or services: no item and no line.
 
 `data: "personal"` keeps the project off outside agents unless `outsideAgents` is true. Correct a mistake with `project_update` and the current `baseRevision`.
 
-## 4. Ask once
+## 4. Check, then ask once
 
-1. For each access line call `access_grant_ask {projectId, requestId, kind, level, server, scope, reason}`. The reason says why. The server id is the host name (`pds9`); `access_grants` of the similar project shows the ids in use. Never read the data another way while the card waits.
-2. Send the owner one message with every item that needs him:
+1. `project_readiness {requestId, projectId}` runs the real checks; `mode: "status"` reads the answer. Read it before asking, so the message names what is missing.
+2. For each database and server line call `access_grant_ask {projectId, requestId, kind, level, server, scope, reason}`. The reason says why. The server id is the host name (`pds9`); `access_grants` of the similar project shows the ids in use. Never read the data another way while the card waits. A site grant is only for a `project-http` connection with a catalog: `kind: "site"`, `scope {target, operations}`, `people`, no `server`.
+3. Send the owner one message with every item that needs him:
    - each access line: server, database, tables, read or write, why. He strikes a line by declining its card;
    - auto-merge for the project (Projects › Setup), which the trial task needs;
-   - money, new keys, new servers, connections to grant to the project, Bugsink projects;
+   - missing repository keys, site sign-in, money, new keys, new servers, connections to grant to the project, Bugsink projects;
    - each gap below that applies.
 
-## 5. Check
+## 5. Report
 
-`project_readiness {requestId, projectId}` runs the real checks; `mode: "status"` reads the answer. Report `ready`, or every missing item with its next step and who acts. A `not_tested` item is not proven. Take no needed item away to reach `ready`: only the owner or a person with full access does that.
+After his answer, run `project_readiness` again. Report `ready`, or every missing item with its next step and who acts. A `not_tested` item is not proven. Take no needed item away to reach `ready`: only the owner or a person with full access does that.
 
 ## 6. Trial task
 
-`task_create` a small text change (for example one README sentence), `task_release`, follow `task_get` until Fleet has done the work, the review and the merge. Then run step 5 again and report the project `ready` or what is missing.
+`task_create` a small text change (for example one README sentence), `task_release`, follow `task_get` until Fleet has done the work, the review and the merge. Then repeat step 5 and report the project `ready` or what is missing.
 
 ## Gaps: name them, do not work around them
 
 - One yes for all access lines is not built: each line has its own card.
+- Fleet's preparation can file its own Recheck card for a missing repository key, apart from your message.
+- Fleet prepares the checkout of the first repository only. For every other one a person clones it on each host and binds it in `environments` (`hostId`, `checkoutPath`, `repo`). Until then report the project not ready, even if readiness says `ready`.
 - Publishing with the Fleet GitHub App serves only `taskqorg/fleet`; another GitHub repository needs host forge access.
 - The files for site access on pds18 are placed by hand.

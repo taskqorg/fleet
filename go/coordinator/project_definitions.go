@@ -67,12 +67,17 @@ func mayWriteProject(p *Person) bool {
 // dropsNeeded: next takes away an item of project readiness that the settings name (a grant is taken away by
 // access_grant_revoke, which is the owner's).
 func dropsNeeded(previous, next rawObject) bool {
-	needed := func(set rawObject) []string {
+	items := func(set rawObject) (needed, blocked []string) {
 		var s struct {
 			Repos []struct {
 				Remote string `json:"remote"`
 			} `json:"repos"`
+			Environments []struct {
+				HostID string `json:"hostId"`
+				Repo   string `json:"repo"`
+			} `json:"environments"`
 			Execution struct {
+				Forge bool     `json:"forge"`
 				Tools []string `json:"tools"`
 			} `json:"execution"`
 			AgentSiteAccess struct {
@@ -83,31 +88,32 @@ func dropsNeeded(previous, next rawObject) bool {
 			Roles map[string]string `json:"roles"`
 		}
 		lenientDecode(jsonBytes(set), &s)
-		out := []string{}
 		for _, r := range s.Repos {
-			out = append(out, "repo "+r.Remote)
+			needed = append(needed, "repo "+r.Remote)
+		}
+		for _, e := range s.Environments {
+			needed = append(needed, "checkout "+e.HostID+" "+e.Repo)
+		}
+		if s.Execution.Forge {
+			needed = append(needed, "publishing")
 		}
 		for _, t := range s.Execution.Tools {
-			out = append(out, "tool "+t)
+			needed = append(needed, "tool "+t)
 		}
 		for _, t := range s.AgentSiteAccess.Targets {
-			out = append(out, "site "+t.ID)
+			needed = append(needed, "site "+t.ID)
 		}
-		for role, profile := range s.Roles {
-			if profile != roleNone {
-				out = append(out, "role "+role)
+		for role, profile := range s.Roles { // an absent role takes its default; "none" removes it, the default too
+			if profile == roleNone {
+				blocked = append(blocked, role)
 			}
 		}
-		return out
+		return needed, blocked
 	}
-	kept := needed(next)
-	blocked := recOf(next["roles"])
-	return slices.ContainsFunc(needed(previous), func(item string) bool {
-		if role, ok := strings.CutPrefix(item, "role "); ok { // an absent role takes its default; only "none" removes it
-			return rawText(blocked[role]) == roleNone
-		}
-		return !slices.Contains(kept, item)
-	})
+	was, wasBlocked := items(previous)
+	now, nowBlocked := items(next)
+	return slices.ContainsFunc(was, func(x string) bool { return !slices.Contains(now, x) }) ||
+		slices.ContainsFunc(nowBlocked, func(x string) bool { return !slices.Contains(wasBlocked, x) })
 }
 
 // projectWrite: a project_create or project_update; its reply JSON (a retry replays the recorded one).
@@ -187,7 +193,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
 		}
 		if dropsNeeded(recOf(previous), recOf(next)) {
-			return nil, fail(403, "Removing a repository, site target, tool or role the project needs requires Fleet administration access")
+			return nil, fail(403, "Removing a repository, checkout, publishing, site target, tool or role the project needs requires Fleet administration access")
 		}
 	}
 	if !create && head != nil {

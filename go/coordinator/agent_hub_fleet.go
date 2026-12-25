@@ -16,6 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// hubProjectWrite: a project's settings name the repositories that the hosts' keys read, past the hub's per-project
+// grants, so only full access writes them through the hub.
+func hubProjectWrite(name string) bool { return name == "project_create" || name == "project_update" }
+
 // A project search and a new project name no granted project.
 var hubUnboundOps = []string{"project_list", "project_create"}
 
@@ -48,7 +52,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		}
 	}
 	for _, name := range hubUnboundOps {
-		if op, ok := hubFleetOperation(name); ok && (name != "project_create" || mayEditProject(&Request{person: person})) {
+		if op, ok := hubFleetOperation(name); ok && (!hubProjectWrite(name) || fullAccess(person)) {
 			description := op.Description
 			if name == "project_list" {
 				description = "Search your Fleet projects and their repositories. To add a project, call this first and follow the reply's guide."
@@ -61,7 +65,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 	}
 	for _, name := range hubFleetOps {
 		op, ok := hubFleetOperation(name)
-		if !ok || declaredAuth(&Request{person: person}, name) != nil {
+		if !ok || declaredAuth(&Request{person: person}, name) != nil || hubProjectWrite(name) && !fullAccess(person) {
 			continue
 		}
 		schema := recOf(op.InputSchema)
@@ -103,6 +107,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, err
 	}
 	project := body.text("projectId")
+	if hubProjectWrite(name) && !fullAccess(call.auth.person) {
+		return hubToolOutcome{}, fail(403, "Through the outside hub, creating or editing a project requires Fleet administration access")
+	}
 	if slices.Contains(hubUnboundOps, name) {
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
 		out, err := a.runOp(q, name, args, nil)
@@ -144,7 +151,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call}
 	out, err := a.runOp(q, name, jsonBytes(body), nil)
 	if v, ok := out.(contract.AccessGrantView); ok { // connection details are never read by an outside agent
-		v.Recipe, v.Credential, v.User, v.Error = []string{}, nil, "", nil
+		v.Recipe, v.Credential, v.User, v.Error, v.Probe, v.People, v.Groups = []string{}, nil, "", nil, nil, nil, nil
 		out = v
 	}
 	return hubToolOutcome{projectID: &project, result: out}, err

@@ -96,6 +96,8 @@ func TestAuthority(t *testing.T) {
 	check("a removed repository is kept", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[]}`))), true)
 	check("an added repository drops nothing", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"},{"remote":"s"}]}`))), false)
 
+	check("an inherited role is blocked", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"}],"roles":{"worker":"none"}}`))), true)
+
 	// Tools: what an agent does not see, it does not call.
 	machine := *operator
 	machine.MachineProjects = []string{project}
