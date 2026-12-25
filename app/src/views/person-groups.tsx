@@ -2,10 +2,13 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
   AgeChip, Button, Choice, DetailSection, Empty, ErrorBanner, InlineForm, KvRow, PickMenu, Skeleton, TextField,
 } from '../../../packages/ui/src/index.ts';
-import type { GrantAccessSource, PersonGroupChangeRequest, PersonGroupSummary } from '../../../contracts/generated/ops.ts';
+import type { AccessScope, GrantAccessSource, PersonGroupChangeRequest, PersonGroupSummary } from '../../../contracts/generated/ops.ts';
 import { op } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
+
+/** The YouTrack projects a grant covers: its bound one, or every one it names. */
+export const youtrackScope = (s: AccessScope): string | undefined => s.youtrackProjects?.join(', ') ?? s.youtrackProject;
 
 export const resourceKind = (kind: string) => ({ postgres: 'PostgreSQL', mysql: 'MySQL', files: 'Files', youtrack: 'YouTrack', server: 'Server', site: 'Site' })[kind] ?? kind;
 export const accessLevelLabel = (level: 'read' | 'comment' | 'write') => ({ read: 'Read', comment: 'Comment', write: 'Write' })[level];
@@ -235,7 +238,7 @@ export function ProjectMyAccess(props: { projectId: string }) {
     <Show when={project()} fallback={<Show when={!read.error}><Skeleton rows={3} /></Show>}>
       {p => <DetailSection title={(read.data?.person.name ?? 'My') + '’s access'}>
         <KvRow label="Project membership" value={<span>{p().membership.groups.length ? 'Operator · ' : ''}{accessSourceLabel(p().membership)}</span>} />
-        <For each={p().grants}>{grant => <KvRow label={resourceKind(grant.kind) + ((grant.scope.youtrackProject ?? grant.scope.database) ? ' · ' + (grant.scope.youtrackProject ?? grant.scope.database) : '')}
+        <For each={p().grants}>{grant => <KvRow label={resourceKind(grant.kind) + ((youtrackScope(grant.scope) ?? grant.scope.database) ? ' · ' + (youtrackScope(grant.scope) ?? grant.scope.database) : '')}
           meta={accessLevelLabel(grant.level)} value={<span>{accessSourceLabel(grant.source)}</span>} />}</For>
       </DetailSection>}
     </Show>

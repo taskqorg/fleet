@@ -5486,6 +5486,156 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A YouTrack grant that lists its projects. Risk: an outside agent reads or changes an issue outside the list, by a
+	// key, inside a command or in a search, or the list opens for a person the grant does not name.
+	t.Run("youtrack projects of an outside agent", func(t *testing.T) {
+		const project = "listed"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		tools := []string{}
+		for _, tool := range hubYoutrackTools {
+			tools = append(tools, tool.name)
+		}
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload) VALUES ('connection:youtrack','youtrack','youtrack',$1,$2) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`,
+			testOwnerEmail, jsonBytes(doc{"access": doc{"projects": []string{"*"}}, "intake": "all", "tools": tools}))
+		sent, searched, moved := []string{}, "", false
+		open, download := youtrackOpen, youtrackDownload
+		defer func() { youtrackOpen, youtrackDownload = open, download }()
+		youtrackOpen = func(context.Context, *App, string) (youtrackCall, func(), error) {
+			return func(_ context.Context, tool string, args any) contract.CallLine {
+				in, _ := jsonAs[map[string]any](jsonBytes(args))
+				var out any = doc{}
+				switch tool {
+				case "projects":
+					out = []doc{{"id": "0-1", "shortName": "AAA"}, {"id": "0-2", "shortName": "BBB"}, {"id": "0-3", "shortName": "CCC"}}
+				case "handoff_issue": // AAA-9 has moved to CCC
+					id, home := "2-1", map[string]string{"AAA-1": "0-1", "BBB-1": "0-2"}[in["issue"].(string)]
+					out = doc{"id": id, "idReadable": in["issue"], "project": doc{"id": firstString(home, "0-3")}}
+				case "outside_issues_search":
+					searched = in["query"].(string)
+					rows := []doc{{"idReadable": "BBB-1", "project": doc{"id": "0-2"}}}
+					if moved {
+						rows = append(rows, doc{"idReadable": "CCC-1", "project": doc{"id": "0-3"}})
+					}
+					out = rows
+				case "outside_issue_comments":
+					rows := []doc{}
+					for i := range 51 { // the last one is on the second page
+						rows = append(rows, doc{"id": fmt.Sprint("4-", i), "issue": doc{"project": doc{"id": "0-1"}}, "attachments": []doc{{"id": fmt.Sprint("9-", i), "size": 9}}})
+					}
+					out = rows[int(in["skip"].(float64)):min(int(in["skip"].(float64))+50, 51)]
+				case "outside_issue_get":
+					out = doc{"customFields": []doc{{"name": "State", "$type": "StateIssueCustomField"}, {"name": "Assignee", "$type": "SingleUserIssueCustomField"}, {"name": "Fix versions", "$type": "MultiVersionIssueCustomField"}},
+						"attachments": []doc{{"id": "8-1", "size": 9}, {"id": "8-2", "size": agentHubMaxArtifactBytes + 1}}}
+				default:
+					sent = append(sent, tool+" "+string(jsonBytes(args)))
+				}
+				return contract.CallLine{Outcome: contract.CallOutcomeOk, Status: 200, Output: jsonBytes(out)}
+			}, func() {}, nil
+		}
+		youtrackDownload = func(_ context.Context, _ *App, _, issue, attachment, dir string) contract.CallLine {
+			sent = append(sent, "download "+attachment)
+			file := filepath.Join(dir, "note.txt")
+			if err := os.WriteFile(file, []byte(issue+" "+attachment), 0o600); err != nil {
+				t.Error(err)
+			}
+			return contract.CallLine{Outcome: contract.CallOutcomeOk, Status: 200, Output: jsonBytes(doc{"path": file, "name": "note.txt", "mimeType": "text/plain", "bytes": 9})}
+		}
+		ask := func(scope doc, people []string, want int) map[string]any {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": newID(), "kind": "youtrack", "level": "write", "scope": scope, "people": people, "reason": "Invented"}, e.ownerHeaders())
+			if code != want {
+				t.Fatalf("ask %v for %v: %d %v, want %d", scope, people, code, reply, want)
+			}
+			return reply
+		}
+		owner := []string{testOwnerEmail}
+		ask(doc{"youtrackProjects": []string{}}, owner, 400)
+		ask(doc{"youtrackProjects": []string{"*"}}, owner, 400)
+		ask(doc{"youtrackProjects": []string{"AAA"}}, nil, 400)
+		grant := ask(doc{"youtrackProjects": []string{"bbb", "AAA"}}, owner, 200)
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed"}
+		call := func(tool string, args doc) (string, error) {
+			args["projectId"] = project
+			out, err := e.app.dispatchHubYoutrackTool(e.ctx, auth, tool, jsonBytes(args))
+			return string(jsonBytes(out.result)), err
+		}
+		if _, err := call("projects", doc{}); err == nil {
+			t.Error("a grant the owner has not approved serves")
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": grant["questionId"], "answer": approvalYes}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		k := newWorkKit(e.app, func() time.Time { return time.Now().Add(time.Second) }, 1)
+		for range 3 {
+			if err := k.passQueue(e.ctx, kitQueueNamed("access-work")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := call("projects", doc{}); err != nil || got != `[{"project":"AAA","level":"write"},{"project":"BBB","level":"write"}]` {
+			t.Errorf("granted projects %s, %v", got, err)
+		}
+		for _, c := range []struct {
+			name, tool string
+			args       doc
+			sent, got  string // what reached YouTrack, or the reply
+		}{
+			{"a comment", "comment_add", doc{"issue": "AAA-1", "text": "Invented"}, `handoff_post_comment {"issue":"2-1"`, ""},
+			{"a new issue", "issue_create", doc{"youtrackProject": "BBB", "summary": "Invented"}, `outside_issue_create {"boundProject":"0-2"`, ""},
+			{"fields", "command", doc{"issue": "BBB-1", "query": "state {In Progress} Assignee Unassigned"},
+				`"customFields":[{"name":"State","$type":"StateIssueCustomField","value":{"name":"In Progress"}},{"name":"Assignee","$type":"SingleUserIssueCustomField","value":null}]`, ""},
+			{"a move behind a field stays a field value", "command", doc{"issue": "AAA-1", "query": "State Done project CCC"}, `"value":{"name":"Done project CCC"}`, ""},
+			{"a search", "issues_search", doc{"youtrackProject": "BBB", "query": "Invented"}, "", `[{"idReadable":"BBB-1","project":{"id":"0-2"}}]`},
+			{"an attachment", "attachment_get", doc{"issue": "AAA-1", "attachment": "8-1"}, "download 8-1", `"content":"AAA-1 8-1"`},
+			{"an attachment of a comment", "attachment_get", doc{"issue": "AAA-1", "attachment": "9-50"}, "download 9-50", `"content":"AAA-1 9-50"`},
+			{"an attachment of another issue", "attachment_get", doc{"issue": "AAA-1", "attachment": "7-1"}, "", ""},
+			{"a large attachment", "attachment_get", doc{"issue": "AAA-1", "attachment": "8-2"}, "", ""},
+			{"another project", "issue_get", doc{"issue": "CCC-1"}, "", ""},
+			{"another project's comments", "issue_comments", doc{"issue": "CCC-1"}, "", ""},
+			{"another project under a granted name", "issue_update", doc{"youtrackProject": "AAA", "issue": "CCC-1", "summary": "Invented"}, "", ""},
+			{"a moved issue", "comment_add", doc{"issue": "AAA-9", "text": "Invented"}, "", ""},
+			{"a moved issue's attachment", "attachment_get", doc{"issue": "AAA-9", "attachment": "8-1"}, "", ""},
+			{"a command on another project", "command", doc{"issue": "CCC-1", "query": "State Done"}, "", ""},
+			{"a move", "command", doc{"issue": "AAA-1", "query": "move to project CCC"}, "", ""},
+			{"a link", "command", doc{"issue": "AAA-1", "query": "relates to CCC-1"}, "", ""},
+			{"a field of many values", "command", doc{"issue": "AAA-1", "query": "Fix versions 1"}, "", ""},
+			{"a search of another project", "issues_search", doc{"youtrackProject": "CCC"}, "", ""},
+			{"a search of no project", "issues_search", doc{"query": "Invented"}, "", ""},
+			{"an issue in another project", "issue_create", doc{"youtrackProject": "CCC", "summary": "Invented"}, "", ""},
+		} {
+			sent = nil
+			got, err := call(c.tool, c.args)
+			if (err == nil) != (c.sent+c.got != "") || c.sent == "" && len(sent) > 0 || !strings.Contains(strings.Join(sent, "\n"), c.sent) || !strings.Contains(got, c.got) {
+				t.Errorf("%s: sent %v, reply %s, error %v", c.name, sent, got, err)
+			}
+		}
+		for query, want := range map[string]string{
+			"":              "project: {BBB}",
+			"login or page": `project: {BBB} and ("login" "or" "page")`,
+			"project: bbb #Unresolved\nState: {In Progress}, -Done sort by: updated desc": "project: {BBB} and (#Unresolved State: {In Progress}, -Done) sort by: updated desc",
+			"updated: 2026-12-01..2026-12-24 Type: or":                                    "project: {BBB} and (updated: 2026-12-01 .. 2026-12-24 Type: {or})",
+			"вход BBB-1": `project: {BBB} and ("вход" "BBB-1")`,
+			"(a)":        "", "a)": "", `"a)"`: "", "{a)}": "", "State: {a)}": "", "State: {a": "", "State: a}": "", `"a`: "", "a\\": "", "a, b": "",
+			"project: CCC": "", "project: BBB, CCC": "", "project: -BBB": "", "#Invented": "", "#{Invented}": "", "tag: Invented": "", "saved search: Invented": "",
+			"relates to: CCC-1": "", "links: CCC-1": "", "has: links": "", "sort by: votes": "", "a // b": "", "a*": "", "issue id: CCC-1": "",
+		} {
+			searched = ""
+			if _, err := call("issues_search", doc{"youtrackProject": "BBB", "query": query}); searched != want || (err == nil) != (want != "") {
+				t.Errorf("search %q: sent %q, %v, want %q", query, searched, err, want)
+			}
+		}
+		moved = true
+		if got, err := call("issues_search", doc{"youtrackProject": "BBB"}); err == nil || got != "null" {
+			t.Errorf("a page with a row of another project: %s, %v", got, err)
+		}
+		lifecycleSQL(t, e, `UPDATE access_grant SET payload=jsonb_set(payload,'{people}','["member@trial.test"]') WHERE id=$1`, grant["id"])
+		if _, err := call("issue_get", doc{"issue": "AAA-1"}); err == nil {
+			t.Error("a grant serves a person it does not name")
+		}
+	})
+
 	// An outside agent's connection_call has two records, the hub's and the gateway's line. Risk: its spend is lost or
 	// counted twice, so a stop budget does not hold, it has no price, or the call is missing in the project's History.
 	t.Run("spend of an outside agent", func(t *testing.T) {

@@ -844,7 +844,7 @@ func hubToolClass(tool string, fleet bool) string {
 		return "database"
 	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
 		return "bugsink"
-	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update":
+	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update", "youtrack_command", "youtrack_attachment_get", "youtrack_projects":
 		return "youtrack"
 	case siteCallTool:
 		return "site"
@@ -1062,7 +1062,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
 		return a.dispatchHubBugsinkTool(ctx, auth, tool, rawArgs)
 
-	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update":
+	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update", "youtrack_command", "youtrack_attachment_get", "youtrack_projects":
 		return a.dispatchHubYoutrackTool(ctx, auth, strings.TrimPrefix(tool, "youtrack_"), rawArgs)
 
 	case siteCallTool:

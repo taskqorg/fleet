@@ -255,14 +255,14 @@ func accessGrantCallTouch(q *Request, tool string, out hubToolOutcome, person st
 }
 
 // accessScopeText: a grant's scope in words for the access table: the site target and its operations, the YouTrack
-// project, the paths, or the database and its tables.
+// projects, the paths, or the database and its tables.
 func accessScopeText(g accessGrant) string {
 	s := g.Scope
 	switch g.Kind {
 	case "site":
 		return deref(s.Target) + ": " + strings.Join(s.Operations, ", ")
 	case "youtrack":
-		return "YouTrack " + deref(s.YoutrackProject)
+		return "YouTrack " + youtrackScopeText(s)
 	case "files":
 		return strings.Join(s.Paths, ", ")
 	case "server":

@@ -16,7 +16,7 @@ import { op, type Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
 import { toTarget } from '../routes.ts';
-import { accessLevelLabel, accessSourceLabel, GroupChoices, resourceKind } from './person-groups.tsx';
+import { accessLevelLabel, accessSourceLabel, GroupChoices, resourceKind, youtrackScope } from './person-groups.tsx';
 
 type Reply = Ops['access_grants']['reply'];
 export type AccessServer = Reply['servers'][number];
@@ -65,7 +65,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** A grant's resource: kind, what it covers (a database's every table, a tables count, a paths count) and its server. */
 export function grantResource(g: AccessGrant): string {
-  if (g.kind === 'youtrack') return resourceKind(g.kind) + ' · ' + g.scope.youtrackProject;
+  if (g.kind === 'youtrack') return resourceKind(g.kind) + ' · ' + youtrackScope(g.scope);
   if (g.kind === 'site') return resourceKind(g.kind) + ' · ' + g.scope.target;
   if (g.kind === 'server') return `${resourceKind(g.kind)} · ${g.scope.services?.[0] === '*' ? 'whole host' : plural(g.scope.services?.length ?? 0, 'service')} · ${g.server}`;
   const t = g.scope.tables ?? [], p = g.scope.paths ?? [];
@@ -187,7 +187,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   createEffect(() => [after(), g().probe?.at ?? 0] as const, ([before, at]) => { if (before !== null && at > before) { clearTimeout(timer); settle(); } });
   const scope = createMemo(() => {
     const s = g().scope;
-    if (youtrack()) return s.youtrackProject ?? '—';
+    if (youtrack()) return youtrackScope(s) ?? '—';
     if (g().kind === 'site') return s.target ?? '—';
     if (g().kind === 'server') return (s.services ?? []).join(', ');
     const except = s.exclude?.length ? ` except ${s.exclude.join(', ')}` : '';
@@ -269,7 +269,7 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
         <ReflowTable label="Project access" head={['Resource', 'State', 'Access', 'Audience']}
           cols="minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)">
           <For each={ids()}>{id => <Show when={byId().get(id)}>{grant =>
-            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (grant().scope.youtrackProject ?? grant().scope.target ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
+            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (youtrackScope(grant().scope) ?? grant().scope.target ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
               cells={[
                 { part: 'state', el: <StateBadge family="accessGrant" state={grant().state} /> },
                 { part: 'meta', el: accessLevelLabel(grant().level) },

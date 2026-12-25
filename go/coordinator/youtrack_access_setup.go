@@ -20,6 +20,9 @@ func youtrackGrantGone(q *Request, g accessGrant) error {
 	if !outsideAgentsAllowed(projectSettingsOf(q, g.ProjectID)) {
 		return fail(403, "The project must allow outside agents")
 	}
+	if len(g.Scope.YoutrackProjects) > 0 {
+		return nil // the grant names its projects itself
+	}
 	rows, err := q.db().YoutrackBindingsActive(q.ctx(), &g.ProjectID)
 	if err != nil {
 		return err
@@ -35,7 +38,7 @@ func youtrackGrantGone(q *Request, g accessGrant) error {
 
 // youtrackGrantMissing: the stored connection preconditions a retry can fix, one error naming every missing item.
 func youtrackGrantMissing(q *Request, g accessGrant) error {
-	m, err := youtrackConnectionMissing(q, g.ProjectID, g.Level)
+	m, err := youtrackConnectionMissing(q, g.ProjectID, g.Level, len(g.Scope.YoutrackProjects) == 0)
 	if err != nil {
 		return err
 	}
@@ -49,6 +52,9 @@ func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
 	if err := youtrackGrantGone(q, g); err != nil {
 		return err
 	}
+	if len(g.YoutrackProjects) != len(g.Scope.YoutrackProjects) {
+		return fail(409, "The named YouTrack projects are not resolved yet")
+	}
 	c, err := hubYoutrackConnection(q, g.ProjectID)
 	if err != nil {
 		return err
@@ -58,11 +64,52 @@ func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
 
 func youtrackAccessSetup(a *App, g accessGrant) func(context.Context) any {
 	return func(ctx context.Context) any {
+		if len(g.Scope.YoutrackProjects) > 0 {
+			projects, err := resolveYoutrackProjects(ctx, a, g)
+			if err != nil {
+				return accessOutcome{Op: "provision", Error: err.Error()}
+			}
+			return accessOutcome{Op: "provision", Projects: projects, Steps: []string{"The named YouTrack projects are resolved"}}
+		}
 		if err := prepareYoutrackCommentApp(ctx, a, g); err != nil {
 			return accessOutcome{Op: "provision", Error: err.Error()}
 		}
 		return accessOutcome{Op: "provision", Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
 	}
+}
+
+// resolveYoutrackProjects reads the immutable ID of every project the grant names. One unknown key resolves none.
+func resolveYoutrackProjects(ctx context.Context, a *App, g accessGrant) ([]youtrackGrantProject, error) {
+	call, release, err := youtrackOpen(ctx, a, g.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := youtrackRead[[]struct {
+		ID  string `json:"id"`
+		Key string `json:"shortName"`
+	}](ctx, call, "projects", struct{}{})
+	if err != nil {
+		return nil, err
+	}
+	var out []youtrackGrantProject
+	var unknown []string
+	for _, key := range g.Scope.YoutrackProjects {
+		found := false
+		for _, row := range rows {
+			if strings.EqualFold(row.Key, key) && youtrackProjectKey.MatchString(row.Key) && youtrackEntityID.MatchString(row.ID) {
+				out, found = append(out, youtrackGrantProject{ID: row.ID, Key: row.Key}), true
+				break
+			}
+		}
+		if !found {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, fail(404, "The YouTrack connection sees no project "+strings.Join(unknown, ", "))
+	}
+	return out, nil
 }
 
 func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error {
