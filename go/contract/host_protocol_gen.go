@@ -173,6 +173,7 @@ type AccountObservation struct {
 	Binding             string              `json:"binding"`
 	Login               *AccountLoginPrompt `json:"login,omitempty"`
 	Models              []string            `json:"models,omitempty"`
+	ModelsEmpty         *bool               `json:"modelsEmpty,omitempty"`
 	NativeLoginObserved *bool               `json:"nativeLoginObserved"`
 	Platform            Platform            `json:"platform"`
 	Quota               string              `json:"quota"`

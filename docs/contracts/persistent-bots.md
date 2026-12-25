@@ -52,7 +52,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Compaction | The harness does it in a long thread; Fleet has no owner | A harness event in the transcript, where one is sent | — | May drop the memory body (see Memory) | No event known | Not in it: read a real case |
 | Lost host | The host stops or restarts | Execution observation and state; the replacement run | — | — | — | Not in it: smoke restart step (`tests/trial/run.ts`, stub Codex) |
 | Account at its limit | The account's quota runs out | The run's placement record and wait reason | — | — | — | Not in it: smoke subscription step and placement tests |
-| Change of model or harness | Change the profile's model, or pick another for the conversation | The next run's model, and a handoff when the harness changes | — | — | — | Not in it: by hand |
+| Change of model or harness | Change the profile's model, or pick another for the conversation; a [model line](#model-lines) changes it by itself | The next run's model, and a handoff when the harness changes | — | — | — | Not in it: by hand |
 
 ## General bots
 
@@ -65,6 +65,28 @@ A general bot's run is a run in its own project that works for it, a task's work
 - **One exception:** `task_create` reaches another project. A task created there is how the bot asks for a change.
 
 Other bots keep their focus and their director's rights.
+
+## Model lines
+
+A profile can name a line in `modelLine`; `model` then holds the line's current model, and Fleet changes it. A profile saved without `model` starts from the line's seed (`contract.ModelLines`); a shipped file names its model. The general bots follow one each. Code: `go/coordinator/model_lines.go`.
+
+| Line | `modelLine` | Models of the line | Newer means |
+|---|---|---|---|
+| Claude Opus | `claude-opus` | `claude-opus-<major>-<minor>` | a higher version |
+| Codex Sol | `codex-sol` | `gpt-<version>-sol` | a higher version |
+| Gemini Orchestrator | `gemini-orchestrator` | `gemini-pro-orchestrator-<codename>` | no order: any codename the profile never had |
+
+Every step runs when a login reports the models it offers (`account-inspect`); there is no timer. A profile has one candidate at a time and at most one open question. A question is about one move and stands only while Fleet can make it (from the current model, to a candidate); otherwise Fleet withdraws it, which decides nothing: the move is judged again if it returns. A person's answer or dismissal of a move from the current model holds, whatever the price later does.
+
+1. A newer model of the line starts the host qualification of [host updates](../designs/fleet-host-updates.md) as a Lab experiment: one trial (`pins-qualify`) on each live host whose ready login offers it.
+2. A failed trial, or one that another model answered, raises a Problem and the profile keeps its model.
+3. A passed trial moves the model when both models have input and output prices, the same token units (cache rates included) in the same currencies, and none is higher. Otherwise Fleet asks the owner once; only the owner, in person, can answer, and without "Take the new model" nothing changes.
+4. The move is a new revision of the profile, with `previousModel` and `modelUnchecked`; a person's unsaved draft stays. One step back is an edit of `model`; a model the profile once had is not taken again.
+5. A model that a login stops offering, and no other ready login offers, raises a Problem. A model that no login ever listed by name is not noticed this way. A login that answers an empty list counts as offering nothing here; placement reads it as not probed.
+
+`bot_get` and the bot's page show the line and model, the previous model, "new model, not checked" while `modelUnchecked` is set, and the model that answered the last run that reported one. A different answering model is shown as a mismatch. A Codex run reports the model its thread was started, resumed or forked with, and a later reroute. The bot check does not clear `modelUnchecked` yet.
+
+The line keys stay in the coordinator: a start payload leaves them out.
 
 ## Rules
 

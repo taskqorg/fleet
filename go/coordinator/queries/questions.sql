@@ -100,3 +100,7 @@ LEFT JOIN LATERAL (
  AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) qm ON true;
+
+-- name: ModelLineQuestions :many
+-- Fleet's cost cards of a profile: only Fleet writes the marker modelLine into a question's data.
+SELECT id, state, answer, data FROM question WHERE tombstoned_at IS NULL AND data->>'modelLine' = @profile::text ORDER BY seq;

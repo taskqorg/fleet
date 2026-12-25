@@ -131,6 +131,27 @@ func (v *ModelClassCandidate) Validate() error {
 	return nil
 }
 
+type ModelLine string
+
+const (
+	ModelLineClaudeOpus         ModelLine = "claude-opus"
+	ModelLineCodexSol           ModelLine = "codex-sol"
+	ModelLineGeminiOrchestrator ModelLine = "gemini-orchestrator"
+)
+
+// ModelLineValues lists every ModelLine in schema order.
+var ModelLineValues = []ModelLine{ModelLineClaudeOpus, ModelLineCodexSol, ModelLineGeminiOrchestrator}
+
+// Valid: v is one of the schema's values.
+func (v ModelLine) Valid() bool {
+	for _, x := range ModelLineValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type Profile struct {
 	Category           *string                        `json:"category,omitempty"`
 	CodeMode           *CodeMode                      `json:"codeMode,omitempty"`
@@ -153,7 +174,10 @@ type Profile struct {
 	McpServers         []ProfileMcpGrant              `json:"mcpServers"`
 	Model              *string                        `json:"model,omitempty"`
 	ModelClass         *string                        `json:"modelClass,omitempty"`
+	ModelLine          *ModelLine                     `json:"modelLine,omitempty"`
+	ModelUnchecked     *bool                          `json:"modelUnchecked,omitempty"`
 	Monogram           *string                        `json:"monogram,omitempty"`
+	PreviousModel      *string                        `json:"previousModel,omitempty"`
 	Publishing         *bool                          `json:"publishing,omitempty"`
 	Purpose            *string                        `json:"purpose,omitempty"`
 	Required           *bool                          `json:"required,omitempty"`
@@ -186,6 +210,11 @@ func (v *Profile) Validate() error {
 	}
 	for i := range v.McpServers {
 		if err := Check(&v.McpServers[i], "mcpServers"); err != nil {
+			return err
+		}
+	}
+	if v.ModelLine != nil {
+		if err := Check(v.ModelLine, "modelLine"); err != nil {
 			return err
 		}
 	}
