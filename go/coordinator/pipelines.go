@@ -973,6 +973,11 @@ func runAnswerChecks(q *Request, question json.RawMessage, answer string) error 
 	if err := keyAnswerCheck(q, question, answer); err != nil {
 		return err
 	}
+	if err := accessAnswerCheck(agentView[struct {
+		Data json.RawMessage `json:"data"`
+	}](question).Data, answer); err != nil {
+		return err
+	}
 	return budgetAnswerCheck(q, orNull(agentView[pipelineQuestionData](question).Data.BudgetAsk), answer)
 }
 

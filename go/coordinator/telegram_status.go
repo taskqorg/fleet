@@ -447,6 +447,11 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			out.err = fail(403, "Open Fleet to complete this request")
 			return out
 		}
+		// Telegram does not show the lines of a several-line access card, so nothing from it answers one.
+		if len(accessCardOf(qr.Data).Grants) > 0 {
+			out.err = fail(403, "Open Fleet to complete this request")
+			return out
+		}
 		if at.replied && ownerActionOf(qr.Options) != nil {
 			out.err = fail(400, "Use the action buttons on the question")
 			return out
@@ -1049,7 +1054,7 @@ func isApprovalCard(options []byte) bool {
 var (
 	approvalWords = regexp.MustCompile(`go live|live it|can live|i allow|approve|ship it|release it|deploy it|выкатыв|одобр|разреш`)
 	approvalShort = regexp.MustCompile(`^(yes|y|ok|okay|go|go ahead|да|ок|давай|можно|согласен|поехали)$`)
-	negation      = regexp.MustCompile(`\bnot\b|n't|\bdont\b|\bwait\b|(^|\s)(не|нельзя|рано)(\s|$)`)
+	negation      = regexp.MustCompile(`\bnot\b|\bexcept\b|n't|\bdont\b|\bwait\b|(^|\s)(не|нельзя|рано)(\s|$)`)
 	declineWords  = regexp.MustCompile(`^(no|not now|nope|stop|wait|cancel|нет|не сейчас|стоп|подожди|отмена)$`)
 )
 

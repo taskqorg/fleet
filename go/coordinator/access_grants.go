@@ -851,6 +851,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if _, err := projectContext(q, r.ProjectId); err != nil {
 		return no, err
 	}
+	if len(r.With) > 20 || valueOr(r.Later) && len(r.With) > 0 {
+		return no, fail(400, "The with list names at most 20 lines and never goes with later")
+	}
 	serverID := deref(r.Server)
 	payload := accessGrantPayload{Reason: reason}
 	if r.Scope != nil {
@@ -920,24 +923,34 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, fail(409, "Request "+r.RequestId+" is taken: use a new requestId")
 		}
 		if g.ServerID == serverID && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, payload.Scope) && g.YoutrackBinding == payload.YoutrackBinding && g.YoutrackProjectID == payload.YoutrackProjectID && sameExpiry(g.ExpiresAt, r.ExpiresAt) {
-			return accessGrantView(g, via), nil
+			if g.State != "asked" || g.QuestionID != nil || valueOr(r.Later) {
+				return accessGrantView(g, via), nil
+			}
+			return accessSendWith(q, r, g, via)
 		}
 		if g.State != "asked" || g.ServerID != serverID || g.Kind != string(r.Kind) || g.Level != string(r.Level) || !sameExpiry(g.ExpiresAt, r.ExpiresAt) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
-		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
-		if g.QuestionID != nil {
-			if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
-				return no, err
-			}
-		}
 		payload.People, payload.Groups = g.People, g.Groups // audience changes through access_grant_people
 		g.accessGrantPayload = payload
-		qid, err := accessAskCard(q, g, via)
-		if err != nil {
+		if g.QuestionID == nil {
+			if err := q.db().AccessGrantSetQuestion(q.ctx(), db.AccessGrantSetQuestionParams{ID: g.ID, Payload: jsonBytes(payload)}); err != nil {
+				return no, err
+			}
+			if valueOr(r.Later) {
+				return accessGrantView(g, via), nil
+			}
+			return accessSendWith(q, r, g, via)
+		}
+		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
+		if err := accessOwnCard(q, g); err != nil {
 			return no, err
 		}
-		if err := q.db().AccessGrantSetQuestion(q.ctx(), db.AccessGrantSetQuestionParams{ID: g.ID, QuestionID: &qid, Payload: jsonBytes(payload)}); err != nil {
+		if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
+			return no, err
+		}
+		qid, err := accessSendCard(q, []accessGrant{g})
+		if err != nil {
 			return no, err
 		}
 		g.QuestionID = &qid
@@ -955,15 +968,97 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		RequestID: g.RequestID, AskedBy: g.AskedBy, Payload: jsonBytes(payload), ExpiresAt: g.ExpiresAt}); err != nil {
 		return no, err
 	}
-	qid, err := accessAskCard(q, g, via)
-	if err != nil {
-		return no, err
+	if valueOr(r.Later) {
+		return accessGrantView(g, via), nil
 	}
-	if err := q.db().AccessGrantSetQuestion(q.ctx(), db.AccessGrantSetQuestionParams{ID: g.ID, QuestionID: &qid, Payload: jsonBytes(payload)}); err != nil {
+	return accessSendWith(q, r, g, via)
+}
+
+// accessSendWith asks the card of line g together with the held lines the request names.
+func accessSendWith(q *Request, r *contract.AccessGrantAskRequest, g accessGrant, via string) (contract.AccessGrantAskReply, error) {
+	var no contract.AccessGrantAskReply
+	var lines []accessGrant
+	seen := map[string]bool{g.RequestID: true}
+	for _, id := range r.With {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		row, err := q.db().AccessGrantByRequest(q.ctx(), db.AccessGrantByRequestParams{ProjectID: g.ProjectID, RequestID: id})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return no, err
+		}
+		held := accessGrantOf(db.AccessGrantGetRow(row))
+		if err != nil || held.State != "asked" || held.QuestionID != nil || held.AskedBy != actor(q, "operator") {
+			return no, fail(409, "The with list names "+id+", which is not a line you stored with later and have not sent")
+		}
+		lines = append(lines, held)
+	}
+	qid, err := accessSendCard(q, append(lines, g))
+	if err != nil {
 		return no, err
 	}
 	g.QuestionID = &qid
 	return accessGrantView(g, via), nil
+}
+
+// accessSendCard asks one card for the lines and records it on each of them.
+func accessSendCard(q *Request, lines []accessGrant) (string, error) {
+	qid, err := accessAskCard(q, lines)
+	if err != nil {
+		return "", err
+	}
+	for _, g := range lines {
+		if err := q.db().AccessGrantSetQuestion(q.ctx(), db.AccessGrantSetQuestionParams{ID: g.ID, QuestionID: &qid, Payload: jsonBytes(g.accessGrantPayload)}); err != nil {
+			return "", err
+		}
+	}
+	return qid, nil
+}
+
+// accessCardData: data.access of a card. Grants lists the lines in their numbered order, when there are several.
+type accessCardData struct {
+	Grant  string   `json:"grant"`
+	Grants []string `json:"grants,omitempty"`
+}
+
+func accessCardOf(data []byte) accessCardData {
+	var d struct {
+		Access accessCardData `json:"access"`
+	}
+	_ = json.Unmarshal(data, &d)
+	return d.Access
+}
+
+var accessStrike = regexp.MustCompile(`(?i)^\s*approve\s+except\s+(\d+(?:(?:\s*,\s*|\s+and\s+|\s+)\d+)*)\s*\.?\s*$`)
+
+// accessStruck: the line numbers an answer strikes out of a card of n lines; false when it is not such an answer.
+func accessStruck(answer string, n int) (map[int]bool, bool) {
+	m := accessStrike.FindStringSubmatch(answer)
+	if m == nil {
+		return nil, false
+	}
+	struck := map[int]bool{}
+	for _, f := range strings.FieldsFunc(m[1], func(c rune) bool { return c < '0' || c > '9' }) {
+		i, err := strconv.Atoi(f)
+		if err != nil || i < 1 || i > n {
+			return nil, false
+		}
+		struck[i] = true
+	}
+	return struck, true
+}
+
+// accessAnswerCheck: a card of several lines takes only an answer that says what happens to each.
+func accessAnswerCheck(data []byte, answer string) error {
+	n := len(accessCardOf(data).Grants)
+	if n == 0 || answer == approvalYes || answer == approvalNo {
+		return nil
+	}
+	if _, ok := accessStruck(answer, n); !ok {
+		return fail(400, "Answer Approve, Not now, or Approve except <line numbers from 1 to "+strconv.Itoa(n)+">")
+	}
+	return nil
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
@@ -974,21 +1069,23 @@ func questionsWithdrawKeep(q *Request, id string) error {
 	return err
 }
 
-// accessAskCard: the owner's approval card for g (action access, owner only): the exact recipe, the project's data
-// class and the reason. An agent's card also shows in its conversation.
-func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
-	data := "internal"
-	if raw := projectSettingsOf(q, g.ProjectID); raw != nil {
-		var s struct {
-			Data string `json:"data"`
-		}
-		lenientDecode(jsonBytes(raw), &s)
-		if s.Data != "" {
-			data = s.Data
-		}
+// accessOwnCard refuses to change an asked line's card when other lines share it: an operation on one grant never ends
+// or reissues theirs. Only the card's own answer, or its withdrawal as a whole, does.
+func accessOwnCard(q *Request, g accessGrant) error {
+	card, err := q.db().TaskQuestion(q.ctx(), *g.QuestionID)
+	if err != nil {
+		return err
 	}
-	what := fmt.Sprintf("%s access to %s on %s for project %s (%s data): %s", g.Level, g.Kind, g.ServerID, g.ProjectID, data, g.Reason)
-	where := g.ServerID
+	if len(accessCardOf(card.Data).Grants) > 0 {
+		return fail(409, "Grant "+g.ID+" waits on a card with other lines: answer that card and strike this line out. A changed line is asked with a new requestId")
+	}
+	return nil
+}
+
+// accessLine: what one grant gives and where.
+func accessLine(g accessGrant, data string) (what, where string) {
+	what = fmt.Sprintf("%s access to %s on %s for project %s (%s data): %s", g.Level, g.Kind, g.ServerID, g.ProjectID, data, g.Reason)
+	where = g.ServerID
 	if g.Kind == "youtrack" {
 		where = youtrackScopeText(g.Scope)
 		what = fmt.Sprintf("%s YouTrack access to %s for project %s (%s data): %s", g.Level, where, g.ProjectID, data, g.Reason)
@@ -997,8 +1094,22 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 		where = deref(g.Scope.Target)
 		what = fmt.Sprintf("%s site access to %s for project %s (%s data): %s", g.Level, where, g.ProjectID, data, g.Reason)
 	}
-	scope := approvalScope{RequestID: g.ID, Action: "access", Risk: "radical", What: what, Where: where}
-	text := approvalText(scope, approverNames(approvers(q, g.ProjectID, "access"))) + "\n\n" + strings.Join(accessRecipe(g, via), "\n")
+	return what, where
+}
+
+// accessLineDetail: the exact recipe of one line, its expiry and groups.
+func accessLineDetail(q *Request, g accessGrant) (string, error) {
+	via := ""
+	if g.ServerID != "" && g.Kind != "youtrack" && g.Kind != "site" {
+		s, err := accessServerGet(q, g.ServerID)
+		if err != nil {
+			return "", err
+		}
+		if s != nil {
+			via = deref(s.Via)
+		}
+	}
+	text := strings.Join(accessRecipe(g, via), "\n")
 	if g.ExpiresAt != nil && g.Kind != "site" { // a site recipe names its expiry
 		text += "\nExpires: " + g.ExpiresAt.UTC().Format(time.RFC3339)
 	}
@@ -1013,15 +1124,58 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 		}
 		text += "\nGroups: " + strings.Join(names, ", ")
 	}
+	return text, nil
+}
+
+// accessAskCard: the owner's approval card for the lines of one project (action access, owner only): the exact recipes,
+// the project's data class and the reasons. An agent's card also shows in its conversation.
+func accessAskCard(q *Request, lines []accessGrant) (string, error) {
+	g := lines[len(lines)-1]
+	data := "internal"
+	if raw := projectSettingsOf(q, g.ProjectID); raw != nil {
+		var s struct {
+			Data string `json:"data"`
+		}
+		lenientDecode(jsonBytes(raw), &s)
+		if s.Data != "" {
+			data = s.Data
+		}
+	}
+	what, where := accessLine(g, data)
+	card := accessCardData{Grant: g.ID}
+	detail := ""
+	if len(lines) == 1 {
+		d, err := accessLineDetail(q, g)
+		if err != nil {
+			return "", err
+		}
+		detail = d
+	} else {
+		card.Grant = lines[0].ID
+		what = fmt.Sprintf("%d access lines for project %s (%s data)", len(lines), g.ProjectID, data)
+		var places []string
+		detail = fmt.Sprintf("Approve gives every line. To strike lines out, type their numbers, for example: Approve except %d", len(lines))
+		for i, line := range lines {
+			card.Grants = append(card.Grants, line.ID)
+			lineWhat, place := accessLine(line, data)
+			if !slices.Contains(places, place) {
+				places = append(places, place)
+			}
+			d, err := accessLineDetail(q, line)
+			if err != nil {
+				return "", err
+			}
+			detail += fmt.Sprintf("\n\nLine %d: %s\n%s", i+1, lineWhat, d)
+		}
+		where = strings.Join(places, ", ")
+	}
+	scope := approvalScope{RequestID: card.Grant, Action: "access", Risk: "radical", What: what, Where: where}
+	text := approvalText(scope, approverNames(approvers(q, g.ProjectID, "access"))) + "\n\n" + detail
 	ask := questionAsk{Kind: "operator_decision", Text: text, ProjectID: g.ProjectID, AskedBy: new(g.AskedBy), RequestID: new("access:" + g.ID),
 		Options: jsonBytes([]string{approvalYes, approvalNo}), Data: jsonBytes(struct {
-			Approval approvalScope `json:"approval"`
-			Access   struct {
-				Grant string `json:"grant"`
-			} `json:"access"`
-		}{Approval: scope, Access: struct {
-			Grant string `json:"grant"`
-		}{g.ID}})}
+			Approval approvalScope  `json:"approval"`
+			Access   accessCardData `json:"access"`
+		}{Approval: scope, Access: card})}
 	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
 		sid, err := q.db().ConnExecutionSession(q.ctx(), eid)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1035,25 +1189,50 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 	return askQuestionAs(q, ask)
 }
 
-// accessQuestionEnded: questionTransition's hook. Approve on an access card provisions its grant, Not now declines it,
-// a withdrawal (but a scope change, which asks again) withdraws it.
+// accessQuestionEnded: questionTransition's hook. Approve on an access card provisions its grants (but the struck lines
+// are declined), Not now declines them, a withdrawal (but a scope change, which asks again) withdraws them.
 func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error {
 	if ev.To != "answered" && ev.To != "withdrawn" {
 		return nil
 	}
-	id, err := q.db().AccessGrantByQuestion(q.ctx(), &questionID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if ev.To == "withdrawn" && strings.Contains(string(ev.Withdrawal), "scope changed") {
 		return nil
 	}
-	if err != nil {
+	ids, err := q.db().AccessGrantsByQuestion(q.ctx(), &questionID)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
+	struck := map[int]bool{}
+	approved := deref(ev.Answer) == approvalYes
+	order := map[string]int{}
+	if len(ids) > 1 {
+		row, err := q.db().TaskQuestion(q.ctx(), questionID)
+		if err != nil {
+			return err
+		}
+		lines := accessCardOf(row.Data).Grants
+		for i, id := range lines {
+			order[id] = i + 1
+		}
+		if s, ok := accessStruck(deref(ev.Answer), len(lines)); ok {
+			struck, approved = s, true
+		}
+	}
+	for _, id := range ids {
+		if err := accessLineEnded(q, id, ev, approved && !struck[order[id]]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func accessLineEnded(q *Request, id string, ev questionEvent, approved bool) error {
 	grant, err := q.db().AccessGrantLockState(q.ctx(), id)
 	if err != nil || grant.State != "asked" {
 		return err
 	}
 	switch {
-	case ev.To == "answered" && deref(ev.Answer) == approvalYes:
+	case ev.To == "answered" && approved:
 		if grant.Kind == "site" {
 			return accessGrantTransition(q, id, "ready") // nothing to provision: the credential is the target connection's
 		}
@@ -1070,8 +1249,6 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 		return accessQueue(q, id, "provisioning", "provision")
 	case ev.To == "answered":
 		return accessGrantTransition(q, id, "declined")
-	case strings.Contains(string(ev.Withdrawal), "scope changed"):
-		return nil
 	default:
 		return accessGrantTransition(q, id, "withdrawn")
 	}
@@ -1173,6 +1350,9 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	switch g.State {
 	case "asked":
 		if g.QuestionID != nil {
+			if err := accessOwnCard(q, g); err != nil {
+				return accessGrantView(g, via), err
+			}
 			err = questionsWithdraw(q, []string{*g.QuestionID})
 		}
 		if err == nil {

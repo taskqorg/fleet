@@ -43,9 +43,9 @@ Through the outside hub, `project_create` and `project_update` need full access.
 ## 4. Check, then ask once
 
 1. `project_readiness {requestId, projectId}` runs the real checks; `mode: "status"` reads the answer. Read it before asking, so the message names what is missing.
-2. For each database and server line call `access_grant_ask {projectId, requestId, kind, level, server, scope, reason}`. The reason says why. The server id is the host name (`pds9`); `access_grants` of the similar project shows the ids in use. Never read the data another way while the card waits. A site grant is only for a `project-http` connection with a catalog: `kind: "site"`, `scope {target, operations}`, `people`, no `server`.
+2. For each database and server line call `access_grant_ask {projectId, requestId, kind, level, server, scope, reason}`. Put them on one card: every line but the last with `later: true`, the last with `with: [their requestIds]`. The reason says why. The server id is the host name (`pds9`); `access_grants` of the similar project shows the ids in use. Never read the data another way while the card waits. A site grant is only for a `project-http` connection with a catalog: `kind: "site"`, `scope {target, operations}`, `people`, no `server`.
 3. Send the owner one message with every item that needs him:
-   - each access line: server, database, tables, read or write, why. He strikes a line by declining its card;
+   - each access line: server, database, tables, read or write, why. All are on one card: he presses Approve, or strikes lines by typing `Approve except 2, 3`;
    - each repository's connection, by name, to grant to the project;
    - auto-merge for the project (Projects › Setup), which the trial task needs;
    - missing repository keys, site sign-in, money, new keys, new servers, connections to grant to the project, Bugsink projects;
@@ -61,7 +61,6 @@ After his answer, run `project_readiness` again. Report `ready`, or every missin
 
 ## Gaps: name them, do not work around them
 
-- One yes for all access lines is not built: each line has its own card.
 - Fleet's preparation can file its own Recheck card for a missing repository key, apart from your message.
 - Fleet prepares the checkout of the first repository only. For every other one a person clones it on each host and binds it in `environments` (`hostId`, `checkoutPath`, `repo`). Until then report the project not ready, even if readiness says `ready`.
 - Publishing with the Fleet GitHub App serves only `taskqorg/fleet`; another GitHub repository needs host forge access.
