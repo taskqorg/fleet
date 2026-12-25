@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2386,6 +2387,33 @@ func TestSQLRules(t *testing.T) {
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || list[working.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
 			t.Errorf("held Problems: %v", list)
+		}
+		// problem_get and every problems_list row carry the hold, and only the hold.
+		holds := map[string]*contract.ProblemHold{}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"limit": 200}, e.ownerHeaders()); code != 200 {
+			t.Errorf("list: %d %v", code, reply)
+		} else {
+			var out contract.ProblemsListReply
+			if err := json.Unmarshal(jsonBytes(reply), &out); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range out.Problems {
+				holds[row.Id] = row.Held
+			}
+		}
+		for name, id := range map[string]string{"handed up": handed.problem, "not held": later.problem} {
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": id}, e.ownerHeaders())
+			var out contract.ProblemGetReply
+			if err := json.Unmarshal(jsonBytes(reply), &out); code != 200 || err != nil {
+				t.Fatal(name, code, reply, err)
+			}
+			listed, ok := holds[id]
+			hold := out.Problem.Held
+			if !ok || !reflect.DeepEqual(hold, listed) || (hold != nil) != (id == handed.problem) {
+				t.Errorf("%s: problem_get %v, problems_list %v (listed %v)", name, hold, listed, ok)
+			} else if hold != nil && (hold.By != "Invented" || hold.Since == "" || !strings.HasSuffix(hold.Reason, ": Restart the invented service")) {
+				t.Errorf("%s: hold %+v", name, *hold)
+			}
 		}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": handed.problem, "giveBack": true}, e.ownerHeaders()); code != 200 {
 			t.Errorf("give back: %d %v", code, reply)
