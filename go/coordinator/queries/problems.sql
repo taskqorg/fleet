@@ -736,7 +736,7 @@ WITH runs AS (
 ), rates AS MATERIALIZED (
  SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => @window_minutes::int) GROUP BY 1
 )
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(b.unpaused_at, now())::timestamptz AS unpaused_at, coalesce(r.recent, 0)::int AS recent,
  coalesce(CASE WHEN r.recent >= @floor::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
   SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => @window_minutes::int)
    AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
