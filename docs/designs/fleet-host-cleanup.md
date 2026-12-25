@@ -298,6 +298,10 @@ The rule compares the earliest and latest `host.disk` rows within 25 hours and r
 
 The problem saves this pair when it opens or reopens, independent of span retention. Sum the Fleet byte categories, including shared project caches and counting each session total once, at each endpoint and subtract the baseline sum from the current sum to obtain the reported delta. An absent category remains absent in the evidence and contributes zero in the rule's sum. Directory counts, volume capacity and free space are outside the sum. Daily maxima describe trends. Historical per-directory sizes, eligibility and sweep outcomes require their own observations.
 
+### Agent transcripts
+
+The hourly inventory also removes the transcripts of Fleet's own Claude and Codex accounts 14 days after their last use (newest file change). The host asks about the old ids and the ids in the folders they ran in; a transcript stays when an unarchived conversation or a bot holds its id (now or in any of its runs, a native fork not yet run included) or owns its folder, when a Codex session that stays was forked or spawned from it, when it is a subagent of one that stays or of an unknown one, when its file cannot be read, or when its account reaches it through a linked `projects` folder. No answer, or an older coordinator, deletes nothing. Claude's files are removed (the `.jsonl` and its `<id>/` folder); Codex runs `codex delete`, and Fleet's instruction note for that thread goes with it. `~/.claude`, `~/.codex` and `~/.gemini` of the person the executor runs as are never touched. A conversation that comes back to a deleted transcript starts afresh with a hand-over ([harness contract](fleet-harness-contract.md)); an archived one is forked with a summary. Antigravity is not covered. Code: [transcripts.go](../../go/executor/transcripts.go).
+
 ## Alternatives Considered
 
 *   **Kill by process group or cgroup only.** `setsid` leaves the group. Cgroups exist on Linux only. The environment marker works on both platforms and survives every fork.

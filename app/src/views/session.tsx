@@ -696,6 +696,7 @@ const forkReasons: Record<string, string> = {
   fresh_session_requested: 'Start fresh with context selected',
   source_execution_open: 'Source execution still open',
   native_context_missing: 'No native session recorded',
+  source_archived: 'Source archived: its transcript may be deleted',
   harness_fork_unsupported: 'Harness cannot fork the native session',
   host_capability_missing: 'Host has not reported native fork support',
   native_context_available: 'Native session and fork support available',

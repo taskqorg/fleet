@@ -2039,6 +2039,7 @@ type HostInventoryReply struct {
 	Keep             int64    `json:"keep"`
 	RetainDiagnostic *bool    `json:"retainDiagnostic,omitempty"`
 	Teardown         []string `json:"teardown"`
+	TranscriptsDrop  []string `json:"transcriptsDrop,omitempty"`
 	Unknown          []string `json:"unknown"`
 }
 
@@ -2058,6 +2059,7 @@ type HostInventoryRequest struct {
 	PersonalOutputKeys json.RawMessage        `json:"personalOutputKeys,omitempty"`
 	RetentionTeardown  *bool                  `json:"retentionTeardown,omitempty"`
 	Sessions           []HostInventorySession `json:"sessions"`
+	Transcripts        []string               `json:"transcripts,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
