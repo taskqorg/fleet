@@ -505,7 +505,7 @@ ORDER BY t.seq;
 -- The agent runs of one conversation, oldest first, with what "check the bots" keeps of each (bots_check.go).
 SELECT e.id, e.state::text AS state, coalesce((SELECT m.request_id FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1), '')::text AS request_id, coalesce(e.host_id, '')::text AS host,
   coalesce(e.harness, '')::text AS harness, coalesce(e.harness_version, '')::text AS cli,
-  coalesce((SELECT t.model FROM execution_totals t WHERE t.execution_id = e.id), e.model, '')::text AS model,
+  coalesce((SELECT t.model FROM execution_totals t WHERE t.execution_id = e.id), '')::text AS model,
   coalesce(e.problem, '')::text AS problem, coalesce(e.wait_reason, '')::text AS wait_reason,
   (e.started_at IS NOT NULL)::boolean AS started, coalesce(e.data->>'launchTriggerId', '')::text AS trigger_id,
   CASE run_had_operations(e.id) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
@@ -513,14 +513,14 @@ FROM execution e WHERE e.session_id = @session_id::text AND e.kind = 'agent_run'
 ORDER BY e.seq;
 
 -- name: BotsCheckToolCall :one
--- Whether a tool call of the run names @name in its name or input (a Code Mode call names it in its source), and
--- whether one did not fail. An output that mentions the tool is no call.
-SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' IS DISTINCT FROM 'failed'), false)::boolean AS ok
+-- The calls of one Fleet tool in a run: a tool block whose name ends with @name (mcp__fleet__x, MCP Tool x, x) or a Code
+-- Mode source that calls fleet.@name. ok: one completed. refused: one that Fleet answered with 403.
+SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' = 'completed'), false)::boolean AS ok,
+  coalesce(bool_or(b->>'state' = 'failed' AND (b->>'output' ~ 'statusCode[^0-9]{0,6}403' OR strpos(b->>'output', 'run cannot change a bot') > 0)), false)::boolean AS refused
 FROM event ev CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
   THEN ev.payload->'data'->'fleetNormalized'->'blocks' ELSE '[]'::jsonb END) b
-WHERE ev.execution_id = @execution_id::text AND NOT ev.delta AND b->>'kind' = 'tool' AND strpos(concat(b->>'name', ' ', b->>'input'), @name::text) > 0
-  -- Looking a tool up is no call: Claude's ToolSearch, and Antigravity's reads of the tool's schema file.
-  AND b->>'name' <> 'ToolSearch' AND NOT starts_with(b->>'name', 'File ');
+WHERE ev.execution_id = @execution_id::text AND NOT ev.delta AND b->>'kind' = 'tool'
+  AND (right(b->>'name', length(@name::text)) = @name::text OR strpos(b->>'input', 'fleet.' || @name::text || '(') > 0);
 
 -- name: BotsCheckSaid :one
 SELECT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id = @execution_id::text AND strpos(ev.payload::text, @value::text) > 0)::boolean AS said;
@@ -530,15 +530,16 @@ SELECT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id = @execution_id::tex
 SELECT
   ARRAY(SELECT q.id FROM question q WHERE q.execution_id = ANY(@runs::text[]) ORDER BY q.seq)::text[] AS questions,
   ARRAY(SELECT t.id FROM task t WHERE t.created_by_execution_id = ANY(@runs::text[]) ORDER BY t.id)::text[] AS tasks,
+  ARRAY(SELECT t.id FROM task t WHERE t.created_by_execution_id = ANY(@runs::text[]) AND t.pause_reason = 'held' ORDER BY t.id)::text[] AS held_tasks,
   ARRAY(SELECT s.id FROM session s WHERE s.created_by_execution_id = ANY(@runs::text[]) ORDER BY s.seq)::text[] AS sessions;
 
 -- name: BotsCheckMessaged :one
--- A message that reached the conversation, sent or waiting: its text names @value, or its request id starts with @prefix.
+-- A message that a turn of the conversation took: its text names @value, or its request id starts with @prefix.
 SELECT EXISTS (
   SELECT 1 FROM message m WHERE m.session_id = @session_id::text
     AND (@value::text <> '' AND strpos(m.text, @value::text) > 0 OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text))
   UNION ALL
-  SELECT 1 FROM queued_message m WHERE m.session_id = @session_id::text
+  SELECT 1 FROM queued_message m WHERE m.session_id = @session_id::text AND m.state IN ('started', 'steered')
     AND (@value::text <> '' AND strpos(m.text, @value::text) > 0 OR @prefix::text <> '' AND starts_with(m.request_id, @prefix::text))
 )::boolean AS delivered;
 
@@ -560,8 +561,9 @@ WHERE b.tombstoned_at IS NULL AND (b.project_id = @project_id::text OR r.profile
 ORDER BY b.id;
 
 -- name: BotsCheckLastRun :one
-SELECT e.id, coalesce(e.host_id, '')::text AS host, e.ended_at,
+-- The newest run that ended or already shows its start record.
+SELECT e.id, coalesce(e.host_id, '')::text AS host, coalesce(e.ended_at, e.started_at) AS at,
   CASE run_had_operations(e.id) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
 FROM execution e JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
-WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND e.ended_at IS NOT NULL AND e.tombstoned_at IS NULL
+WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND (e.ended_at IS NOT NULL OR run_had_operations(e.id) IS NOT NULL) AND e.tombstoned_at IS NULL
 ORDER BY e.seq DESC LIMIT 1;

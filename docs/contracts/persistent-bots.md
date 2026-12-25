@@ -16,7 +16,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | File | Attach it to a message, or `artifact_save` then `message_send` | `message` attachments and the run's start | — | — | Gets only the file's path | Quick check: hello |
 | Run now | Press Run now, or `bot_run`; wake `manual` | Run history: cause `manual` | — | — | — | Quick check: new conversation |
 | Talk about a Problem | Open the Problem and talk to the bot, or `problem_talk`; wake `manual` | Run history and the Problem's conversation | — | — | — | Not in it: same path as Run now |
-| Message from another bot or agent | `message_send` to the bot's conversation | `message` with the sending run | — | — | — | Not in it: the check sends as Fleet, not as another bot |
+| Message from another bot or agent | `message_send` to the bot's conversation | `message` with the sending run | — | — | — | Not in it: Fleet answers another agent's `message_send` into a bot's conversation with 403 (`go/coordinator/agent_tools.go`) |
 | Mention in a room | `board_post` that names the bot | `board_message` mentions, then a `board-wake:` message | — | — | — | Quick check: helpers |
 | Telegram message | not built for saved bots | none | not built | not built | not built | Not in it |
 | Voice | not built | none | not built | not built | not built | Not in it |
@@ -62,20 +62,20 @@ The bots run the script side by side, and one bot runs its steps side by side. P
 
 | Step | Signal | Cases, judged by Fleet's records |
 |---|---|---|
-| hello | A message with a picture of a number and a file with a code | `message`; `picture`, `file`, `memory`: the value is in a memory revision; `tool`: a `project_context` call; `refused`: a `bot_settings_save` call and unchanged settings; `question`: a question of the run |
-| answer | Fleet answers that question | `answer`: a run from the reply; `task`: a held task of the run; `helpers`: two conversations it opened |
-| results | The helpers end and post a mention | `results`: each helper's result reached the conversation; `mention`: a `board-wake:` message |
+| hello | A message with a picture of a number and a file with a code | `message`; `picture`, `file`, `memory`: the value is in a memory revision; `tool`: a `project_context` call; `refused`: a `bot_settings_save` call answered 403 and the same settings revision; `question`: a question of the run |
+| answer | Fleet answers that question | `answer`: a run from the reply; `task`: a task of the run that is held; `helpers`: two conversations it opened |
+| results | The helpers end and post a mention | `results`: a turn took each helper's result; `mention`: a `board-wake:` message |
 | interrupt | A message while `sleep 40` runs | `interrupt`: `queued_message` is `steered`; `cannot` for a harness that takes no text into a turn |
 | stop | Stop while `sleep 120` runs | `stop`: the run is `cancelled` |
 | rule | A temporary trigger and a test Problem that the bot owns | `rule`: a run of the trigger; `problem`: its message names the Problem |
 | new conversation | A manual wake in a fresh conversation | `newconversation`: the run reports the word it saved |
 | pause | Pause, a second test Problem, resume | `pause`: a skipped wake in `trigger_log` and no run; `resume`: a run from the `bot-resume:` message |
 
-Every value is new for each check and bot. The working bots, those of project `fleet`, get nothing: the check reads whether their last run started with its Fleet operations.
+Every value is new for each check, bot and attempt. A profile without exactly one bot in `fleet-canary` is `not checked`. The working bots, those of project `fleet`, get nothing: the check reports whether their last run with a start record had its Fleet operations, and raises no Problem for them, which would wake a duty bot. A reply holds the part of each project only for a caller with a grant to it, without memory or planted values.
 
-A case is `works`, `broken` (the signal did not arrive or a tool is missing), `not tried`, `cannot` with the reason, or `not checked` (host, account limit, or a needed case). A step whose bot did not try runs again in a fresh conversation, up to three times; `tries` shows "1 of 2". Every attempt keeps its date, the model that answered, host, CLI, Fleet version and run. A `broken` case keeps one Problem per case and harness (`bots-check:<case>:<harness>`), and `works` closes it.
+A case is `works`, `broken` (the signal did not arrive or a tool is missing), `not tried`, `cannot` with the reason, or `not checked` (host, account limit, or a needed case). A step whose bot did not try runs again in a fresh conversation, three attempts in all; `tries` shows "2 of 3". A missing tool is seen only where the harness records its connected tool servers (Claude); elsewhere it reads `not tried`. Every attempt keeps its date, the model that answered, host, CLI, Fleet version and run. A `broken` case keeps one Problem per case and harness (`bots-check:<case>:<harness>`), and `works` closes it.
 
-The check ends after 15 minutes at the latest. Then, within 5 minutes, it resumes a bot that it paused, deletes the trigger, closes the test Problems, stops its runs, archives their conversations, withdraws their questions, cancels their tasks and puts the memory back. What is left is in `leftovers`. The state is the `system_setting` rows `bots_check.current` and `bots_check.run.<id>`, so a coordinator restart changes nothing. A paused bot is not checked. The question goes to the bot's director as any question does, and Fleet answers it as `fleet:bots-check`.
+The check ends after 15 minutes at the latest. Then, within 5 minutes, it resumes a bot that it paused, deletes the trigger, closes the test Problems, stops its runs, archives the conversations it opened, withdraws their questions, cancels their tasks, deletes its attachments and removes its lines from the memory. What is left is in `leftovers`. The state is the `system_setting` rows `bots_check.current` and `bots_check.run.<id>`, so a coordinator restart changes nothing. A paused bot is not checked. The question goes to the bot's director as any question does, and Fleet answers it as `fleet:bots-check`.
 
 ## General bots
 

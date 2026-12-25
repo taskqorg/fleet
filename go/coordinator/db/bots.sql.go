@@ -1488,27 +1488,28 @@ func (q *Queries) BotsCheckCandidates(ctx context.Context, arg BotsCheckCandidat
 }
 
 const botsCheckLastRun = `-- name: BotsCheckLastRun :one
-SELECT e.id, coalesce(e.host_id, '')::text AS host, e.ended_at,
+SELECT e.id, coalesce(e.host_id, '')::text AS host, coalesce(e.ended_at, e.started_at) AS at,
   CASE run_had_operations(e.id) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
 FROM execution e JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
-WHERE e.bot_id = $1::text AND e.kind = 'agent_run' AND e.ended_at IS NOT NULL AND e.tombstoned_at IS NULL
+WHERE e.bot_id = $1::text AND e.kind = 'agent_run' AND (e.ended_at IS NOT NULL OR run_had_operations(e.id) IS NOT NULL) AND e.tombstoned_at IS NULL
 ORDER BY e.seq DESC LIMIT 1
 `
 
 type BotsCheckLastRunRow struct {
 	ID         string
 	Host       string
-	EndedAt    *time.Time
+	At         *time.Time
 	Operations string
 }
 
+// The newest run that ended or already shows its start record.
 func (q *Queries) BotsCheckLastRun(ctx context.Context, botID string) (BotsCheckLastRunRow, error) {
 	row := q.db.QueryRow(ctx, botsCheckLastRun, botID)
 	var i BotsCheckLastRunRow
 	err := row.Scan(
 		&i.ID,
 		&i.Host,
-		&i.EndedAt,
+		&i.At,
 		&i.Operations,
 	)
 	return i, err
@@ -1518,12 +1519,14 @@ const botsCheckMade = `-- name: BotsCheckMade :one
 SELECT
   ARRAY(SELECT q.id FROM question q WHERE q.execution_id = ANY($1::text[]) ORDER BY q.seq)::text[] AS questions,
   ARRAY(SELECT t.id FROM task t WHERE t.created_by_execution_id = ANY($1::text[]) ORDER BY t.id)::text[] AS tasks,
+  ARRAY(SELECT t.id FROM task t WHERE t.created_by_execution_id = ANY($1::text[]) AND t.pause_reason = 'held' ORDER BY t.id)::text[] AS held_tasks,
   ARRAY(SELECT s.id FROM session s WHERE s.created_by_execution_id = ANY($1::text[]) ORDER BY s.seq)::text[] AS sessions
 `
 
 type BotsCheckMadeRow struct {
 	Questions []string
 	Tasks     []string
+	HeldTasks []string
 	Sessions  []string
 }
 
@@ -1531,7 +1534,12 @@ type BotsCheckMadeRow struct {
 func (q *Queries) BotsCheckMade(ctx context.Context, runs []string) (BotsCheckMadeRow, error) {
 	row := q.db.QueryRow(ctx, botsCheckMade, runs)
 	var i BotsCheckMadeRow
-	err := row.Scan(&i.Questions, &i.Tasks, &i.Sessions)
+	err := row.Scan(
+		&i.Questions,
+		&i.Tasks,
+		&i.HeldTasks,
+		&i.Sessions,
+	)
 	return i, err
 }
 
@@ -1556,7 +1564,7 @@ SELECT EXISTS (
   SELECT 1 FROM message m WHERE m.session_id = $1::text
     AND ($2::text <> '' AND strpos(m.text, $2::text) > 0 OR $3::text <> '' AND starts_with(m.request_id, $3::text))
   UNION ALL
-  SELECT 1 FROM queued_message m WHERE m.session_id = $1::text
+  SELECT 1 FROM queued_message m WHERE m.session_id = $1::text AND m.state IN ('started', 'steered')
     AND ($2::text <> '' AND strpos(m.text, $2::text) > 0 OR $3::text <> '' AND starts_with(m.request_id, $3::text))
 )::boolean AS delivered
 `
@@ -1567,7 +1575,7 @@ type BotsCheckMessagedParams struct {
 	Prefix    string
 }
 
-// A message that reached the conversation, sent or waiting: its text names @value, or its request id starts with @prefix.
+// A message that a turn of the conversation took: its text names @value, or its request id starts with @prefix.
 func (q *Queries) BotsCheckMessaged(ctx context.Context, arg BotsCheckMessagedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, botsCheckMessaged, arg.SessionID, arg.Value, arg.Prefix)
 	var delivered bool
@@ -1578,7 +1586,7 @@ func (q *Queries) BotsCheckMessaged(ctx context.Context, arg BotsCheckMessagedPa
 const botsCheckRuns = `-- name: BotsCheckRuns :many
 SELECT e.id, e.state::text AS state, coalesce((SELECT m.request_id FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1), '')::text AS request_id, coalesce(e.host_id, '')::text AS host,
   coalesce(e.harness, '')::text AS harness, coalesce(e.harness_version, '')::text AS cli,
-  coalesce((SELECT t.model FROM execution_totals t WHERE t.execution_id = e.id), e.model, '')::text AS model,
+  coalesce((SELECT t.model FROM execution_totals t WHERE t.execution_id = e.id), '')::text AS model,
   coalesce(e.problem, '')::text AS problem, coalesce(e.wait_reason, '')::text AS wait_reason,
   (e.started_at IS NOT NULL)::boolean AS started, coalesce(e.data->>'launchTriggerId', '')::text AS trigger_id,
   CASE run_had_operations(e.id) WHEN true THEN 'present' WHEN false THEN 'missing' ELSE '' END::text AS operations
@@ -1663,12 +1671,12 @@ func (q *Queries) BotsCheckSkipped(ctx context.Context, triggerID string) (bool,
 }
 
 const botsCheckToolCall = `-- name: BotsCheckToolCall :one
-SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' IS DISTINCT FROM 'failed'), false)::boolean AS ok
+SELECT count(*) > 0 AS tried, coalesce(bool_or(b->>'state' = 'completed'), false)::boolean AS ok,
+  coalesce(bool_or(b->>'state' = 'failed' AND (b->>'output' ~ 'statusCode[^0-9]{0,6}403' OR strpos(b->>'output', 'run cannot change a bot') > 0)), false)::boolean AS refused
 FROM event ev CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
   THEN ev.payload->'data'->'fleetNormalized'->'blocks' ELSE '[]'::jsonb END) b
-WHERE ev.execution_id = $1::text AND NOT ev.delta AND b->>'kind' = 'tool' AND strpos(concat(b->>'name', ' ', b->>'input'), $2::text) > 0
-  -- Looking a tool up is no call: Claude's ToolSearch, and Antigravity's reads of the tool's schema file.
-  AND b->>'name' <> 'ToolSearch' AND NOT starts_with(b->>'name', 'File ')
+WHERE ev.execution_id = $1::text AND NOT ev.delta AND b->>'kind' = 'tool'
+  AND (right(b->>'name', length($2::text)) = $2::text OR strpos(b->>'input', 'fleet.' || $2::text || '(') > 0)
 `
 
 type BotsCheckToolCallParams struct {
@@ -1677,16 +1685,17 @@ type BotsCheckToolCallParams struct {
 }
 
 type BotsCheckToolCallRow struct {
-	Tried bool
-	Ok    bool
+	Tried   bool
+	Ok      bool
+	Refused bool
 }
 
-// Whether a tool call of the run names @name in its name or input (a Code Mode call names it in its source), and
-// whether one did not fail. An output that mentions the tool is no call.
+// The calls of one Fleet tool in a run: a tool block whose name ends with @name (mcp__fleet__x, MCP Tool x, x) or a Code
+// Mode source that calls fleet.@name. ok: one completed. refused: one that Fleet answered with 403.
 func (q *Queries) BotsCheckToolCall(ctx context.Context, arg BotsCheckToolCallParams) (BotsCheckToolCallRow, error) {
 	row := q.db.QueryRow(ctx, botsCheckToolCall, arg.ExecutionID, arg.Name)
 	var i BotsCheckToolCallRow
-	err := row.Scan(&i.Tried, &i.Ok)
+	err := row.Scan(&i.Tried, &i.Ok, &i.Refused)
 	return i, err
 }
 

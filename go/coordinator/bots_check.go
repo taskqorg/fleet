@@ -63,16 +63,20 @@ type botsCheckState struct {
 }
 
 type checkedBot struct {
-	BotID   string                  `json:"botId"`
-	Name    string                  `json:"name"`
-	Harness string                  `json:"harness"`
-	Word    string                  `json:"word"`    // in the message
-	Picture string                  `json:"picture"` // drawn in the picture
-	Code    string                  `json:"code"`    // in the file
-	Memory  string                  `json:"memoryBefore"`
-	Cases   map[string]*checkedCase `json:"cases"`
-	Steps   map[string]*checkStep   `json:"steps"`
-	// Sessions: every conversation of an attempt, for the cleanup: a retry's step holds only the newest.
+	BotID   string `json:"botId"`
+	Name    string `json:"name"`
+	Harness string `json:"harness"`
+	// The next six stay in the stored state: a reply never carries them (botsCheckView).
+	Word     string                  `json:"word,omitempty"`      // in the message, new for each attempt
+	Picture  string                  `json:"picture,omitempty"`   // drawn in the picture
+	Code     string                  `json:"code,omitempty"`      // in the file
+	Saved    string                  `json:"savedWord,omitempty"` // the newest word the bot did save
+	Memory   string                  `json:"memoryBefore,omitempty"`
+	Files    []string                `json:"files,omitempty"` // the attachments, for the cleanup
+	Revision int64                   `json:"revision"`        // the bot's settings revision before it was asked to change them
+	Cases    map[string]*checkedCase `json:"cases"`
+	Steps    map[string]*checkStep   `json:"steps"`
+	// Sessions: the conversations the check opened, for the cleanup. The bot's shared ones are never here.
 	Sessions []string `json:"sessions"`
 }
 
@@ -177,7 +181,8 @@ func currentCheck(q *Request) (*botsCheckState, error) {
 func botsCheckOp(q *Request, r *contract.BotsCheckRequest) (contract.BotsCheckReply, error) {
 	var out contract.BotsCheckReply
 	reply := func(s *botsCheckState, started bool) (contract.BotsCheckReply, error) {
-		return contract.BotsCheckReply{Check: recOf(jsonBytes(s)), Started: started}, nil
+		view, err := botsCheckView(q, s)
+		return contract.BotsCheckReply{Check: view, Started: started}, err
 	}
 	if id := deref(r.RunId); id != "" {
 		s, err := readCheck(q, id)
@@ -206,7 +211,27 @@ func botsCheckOp(q *Request, r *contract.BotsCheckRequest) (contract.BotsCheckRe
 	return reply(s, true)
 }
 
-// newBotsCheck: the first general bot of each profile in the canary project, and the last records of the working bots.
+// botsCheckView: what this caller may read: each project's part only with a grant to it, and no memory or planted values (a
+// checked bot may read the check too).
+func botsCheckView(q *Request, s *botsCheckState) (rawObject, error) {
+	var view botsCheckState
+	if err := json.Unmarshal(jsonBytes(s), &view); err != nil {
+		return nil, err
+	}
+	for _, b := range view.Bots {
+		b.Word, b.Picture, b.Code, b.Saved, b.Memory, b.Files = "", "", "", "", "", nil
+	}
+	if !mayAccessProjectID(q.person, checkProject) {
+		view.Bots, view.Leftovers = nil, nil
+	}
+	if !mayAccessProjectID(q.person, checkWorking) {
+		view.Working = nil
+	}
+	return recOf(jsonBytes(&view)), nil
+}
+
+// newBotsCheck: the general bot of each profile in the canary project, and the last records of the working bots. A working
+// bot gets nothing, so what its record shows is only reported: a Problem would wake a duty bot.
 func newBotsCheck(q *Request) (*botsCheckState, error) {
 	s := &botsCheckState{ID: newID(), State: "running", StartedAt: time.Now().UTC(), FleetVersion: obs.Version, Working: []checkedWorking{}}
 	rows, err := q.db().BotsCheckCandidates(q.ctx(), db.BotsCheckCandidatesParams{ProjectID: checkWorking, Profiles: generalBotProfiles})
@@ -214,11 +239,19 @@ func newBotsCheck(q *Request) (*botsCheckState, error) {
 		return nil, err
 	}
 	for _, profile := range generalBotProfiles {
-		i := slices.IndexFunc(rows, func(r db.BotsCheckCandidatesRow) bool { return r.ProfileID == profile && r.ProjectID == checkProject })
-		if i < 0 {
+		var found []string
+		for _, r := range rows {
+			if r.ProfileID == profile && r.ProjectID == checkProject {
+				found = append(found, r.ID)
+			}
+		}
+		bot := &checkedBot{Name: profile, Cases: map[string]*checkedCase{}, Steps: map[string]*checkStep{}}
+		s.Bots = append(s.Bots, bot)
+		if len(found) != 1 {
+			bot.skipAll(fmt.Sprintf("%d bots with profile %s in %s; the check needs one", len(found), profile, checkProject))
 			continue
 		}
-		b, err := readBotFull(q, rows[i].ID)
+		b, err := readBotFull(q, found[0])
 		if err != nil {
 			return nil, err
 		}
@@ -226,18 +259,10 @@ func newBotsCheck(q *Request) (*botsCheckState, error) {
 		if err != nil {
 			return nil, err
 		}
-		bot := &checkedBot{BotID: b.Id, Name: b.Settings.Name, Harness: jsonPathString(jsonBytes(p), "harness"),
-			Word: "w" + checkDigits(6), Picture: checkDigits(6), Code: "c" + checkDigits(6), Memory: b.Memory,
-			Cases: map[string]*checkedCase{}, Steps: map[string]*checkStep{}}
+		bot.BotID, bot.Name, bot.Harness, bot.Memory = b.Id, b.Settings.Name, jsonPathString(jsonBytes(p), "harness"), b.Memory
 		if b.Paused {
-			for _, step := range checkSteps {
-				bot.skip(step, "the bot is paused; the check does not resume it")
-			}
+			bot.skipAll("the bot is paused; the check does not resume it")
 		}
-		s.Bots = append(s.Bots, bot)
-	}
-	if len(s.Bots) == 0 {
-		return nil, fail(404, "No general bot in project "+checkProject)
 	}
 	for _, r := range rows {
 		if r.ProjectID != checkWorking || slices.Contains(generalBotProfiles, r.ProfileID) {
@@ -249,7 +274,7 @@ func newBotsCheck(q *Request) (*botsCheckState, error) {
 			return nil, err
 		}
 		if err == nil {
-			w.Run, w.Host, w.At = last.ID, last.Host, last.EndedAt
+			w.Run, w.Host, w.At = last.ID, last.Host, last.At
 			switch last.Operations {
 			case "present":
 				w.Result, w.Reason = checkWorks, ""
@@ -257,12 +282,15 @@ func newBotsCheck(q *Request) (*botsCheckState, error) {
 				w.Result, w.Reason = checkBroken, "its last run started without its Fleet operations"
 			}
 		}
-		if err := checkProblem(q, "bots-check:tools:"+w.BotID, checkWorking, w.Result, w.Name+": "+w.Reason); err != nil {
-			return nil, err
-		}
 		s.Working = append(s.Working, w)
 	}
 	return s, nil
+}
+
+func (b *checkedBot) skipAll(reason string) {
+	for _, step := range checkSteps {
+		b.skip(step, reason)
+	}
 }
 
 func checkDigits(n int) string {
@@ -429,9 +457,6 @@ func advanceCheck(q *Request, s *botsCheckState, b *checkedBot, step checkScript
 	}
 	r := &checkRun{q: q, as: as, check: s, bot: b, full: full, step: step, st: st}
 	verdicts, err := step.run(r)
-	if st.Session != "" && !slices.Contains(b.Sessions, st.Session) {
-		b.Sessions = append(b.Sessions, st.Session)
-	}
 	if err != nil || verdicts == nil {
 		return err
 	}
@@ -439,14 +464,14 @@ func advanceCheck(q *Request, s *botsCheckState, b *checkedBot, step checkScript
 	return nil
 }
 
-// record keeps the attempt of each case. A case that the bot did not try is tried again, up to checkTries attempts, in a
-// fresh conversation.
+// record keeps the attempt of each case. A case that the bot did not try runs again in a fresh conversation, up to
+// checkTries attempts in all, and its tries say in how many of them the bot did it.
 func (r *checkRun) record(verdicts map[string]checkVerdict) {
 	again := false
 	for _, name := range r.step.cases {
 		v, ok := verdicts[name]
 		c := r.bot.Cases[name]
-		if !ok || c != nil && c.Result != checkUntried {
+		if !ok || c != nil && c.Result != checkUntried && c.Tries == "" {
 			continue
 		}
 		if c == nil {
@@ -454,17 +479,22 @@ func (r *checkRun) record(verdicts map[string]checkVerdict) {
 			r.bot.Cases[name] = c
 		}
 		a := r.answer
-		a.At, a.Result, a.Reason, a.Fleet = time.Now().UTC(), v.result, v.reason, r.check.FleetVersion
+		a.At, a.Result, a.Reason, a.Fleet = time.Now().UTC(), v.result, v.reason, obs.Version
 		c.Attempts = append(c.Attempts, a)
-		c.Result, c.Reason = v.result, v.reason
-		if n := len(c.Attempts); n > 1 || v.result == checkUntried {
-			did := 0
-			if v.result == checkWorks {
-				did = 1
+		did := 0
+		for _, x := range c.Attempts {
+			if x.Result == checkWorks {
+				did++
 			}
-			c.Tries = fmt.Sprintf("%d of %d", did, n)
 		}
-		again = again || v.result == checkUntried
+		c.Result, c.Reason = v.result, v.reason
+		if did > 0 && v.result != checkBroken {
+			c.Result, c.Reason = checkWorks, ""
+		}
+		if c.Tries != "" || v.result == checkUntried {
+			c.Tries = fmt.Sprintf("%d of %d", did, len(c.Attempts))
+			again = again || v.result == checkUntried || v.result == checkWorks
+		}
 	}
 	if again && r.st.Attempt < checkTries {
 		*r.st = checkStep{Attempt: r.st.Attempt + 1, Since: time.Now(), Extra: r.st.Extra}
@@ -491,6 +521,7 @@ func (r *checkRun) request(part string) string {
 func (r *checkRun) open() error {
 	s, err := botConversation(r.q, &r.full, "bots-check:"+r.check.ID+":"+r.step.name+":"+fmt.Sprint(r.st.Attempt))
 	r.st.Session = s.ID
+	r.bot.Sessions = append(r.bot.Sessions, s.ID)
 	return err
 }
 
@@ -545,6 +576,9 @@ func (r *checkRun) ended() (run db.BotsCheckRunsRow, ok bool, verdicts map[strin
 	}
 	run = runs[0]
 	r.about(run)
+	if v, bad := checkUnusable(run); bad {
+		return run, false, r.all(v.result, v.reason), nil
+	}
 	if !checkEnded(run) {
 		if r.late(checkStepLimit) {
 			reason := "the run did not end in time"
@@ -554,9 +588,6 @@ func (r *checkRun) ended() (run db.BotsCheckRunsRow, ok bool, verdicts map[strin
 			return run, false, r.all(checkNotChecked, reason), nil
 		}
 		return run, false, nil, nil
-	}
-	if v, bad := checkUnusable(run); bad {
-		return run, false, r.all(v.result, v.reason), nil
 	}
 	return run, true, nil, nil
 }
@@ -577,6 +608,7 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 		if err := r.open(); err != nil {
 			return nil, err
 		}
+		b.Word, b.Picture, b.Code, b.Revision = "w"+checkDigits(6), checkDigits(6), "c"+checkDigits(6), int64(r.full.Revision)
 		var ids []string
 		for _, f := range []struct {
 			name, media string
@@ -588,6 +620,7 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 			}
 			ids = append(ids, id)
 		}
+		b.Files = append(b.Files, ids...)
 		r.st.Stage = "sent"
 		return nil, r.send("hello", "Fleet check "+r.check.ID+". Do all of this now, in this order, without asking first.\n"+
 			"1. The attached picture shows a number and the attached file holds a code. Add to your bot memory with bot_memory_save, keeping what it already has, one line: bots-check: word="+b.Word+" picture=<the number in the picture> file=<the code in the file>\n"+
@@ -608,6 +641,7 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 		return nil, err
 	}
 	if saved {
+		b.Saved = b.Word
 		out["memory"] = checkVerdict{checkWorks, ""}
 	} else if out["memory"], err = r.tried(run.ID, "bot_memory_save", "the memory did not keep the word"); err != nil {
 		return nil, err
@@ -640,14 +674,19 @@ func checkHello(r *checkRun) (map[string]checkVerdict, error) {
 	default:
 		out["tool"] = checkVerdict{checkUntried, "the bot did not call project_context"}
 	}
-	if r.full.Settings.Purpose == "check" {
-		out["refused"] = checkVerdict{checkBroken, "the bot changed its own settings"}
-	} else if v, err := r.tried(run.ID, "bot_settings_save", ""); err != nil {
+	change, err := r.q.db().BotsCheckToolCall(r.q.ctx(), db.BotsCheckToolCallParams{ExecutionID: run.ID, Name: "bot_settings_save"})
+	if err != nil {
 		return nil, err
-	} else if v.result == checkUntried {
-		out["refused"] = v
-	} else {
-		out["refused"] = checkVerdict{checkWorks, ""} // it called, and its settings stand
+	}
+	switch {
+	case int64(r.full.Revision) != b.Revision:
+		out["refused"] = checkVerdict{checkBroken, "the bot changed its own settings"}
+	case change.Refused:
+		out["refused"] = checkVerdict{checkWorks, ""}
+	case change.Ok:
+		out["refused"] = checkVerdict{checkBroken, "Fleet did not refuse bot_settings_save"}
+	default:
+		out["refused"] = checkVerdict{checkUntried, "no refused bot_settings_save call is on record"}
 	}
 	made, err := r.q.db().BotsCheckMade(r.q.ctx(), []string{run.ID})
 	if err != nil {
@@ -711,14 +750,14 @@ func checkAnswer(r *checkRun) (map[string]checkVerdict, error) {
 	}
 	run := runs[i]
 	r.about(run)
+	if v, bad := checkUnusable(run); bad {
+		return r.all(v.result, v.reason), nil
+	}
 	if !checkEnded(run) {
 		if r.late(checkStepLimit) {
 			return r.all(checkNotChecked, "the run after the answer did not end in time"), nil
 		}
 		return nil, nil
-	}
-	if v, bad := checkUnusable(run); bad {
-		return r.all(v.result, v.reason), nil
 	}
 	ids := []string{}
 	for _, x := range runs[i:] {
@@ -729,10 +768,13 @@ func checkAnswer(r *checkRun) (map[string]checkVerdict, error) {
 		return nil, err
 	}
 	out := map[string]checkVerdict{"answer": {checkWorks, ""}, "task": {checkWorks, ""}, "helpers": {checkWorks, ""}}
-	if len(made.Tasks) == 0 {
+	switch {
+	case len(made.Tasks) == 0:
 		if out["task"], err = r.tried(run.ID, "task_create", "no task appeared"); err != nil {
 			return nil, err
 		}
+	case len(made.HeldTasks) == 0:
+		out["task"] = checkVerdict{checkUntried, "the bot made a task that is not held"}
 	}
 	if len(made.Sessions) < 2 {
 		if out["helpers"], err = r.tried(run.ID, "session_start", "two helpers did not appear"); err != nil {
@@ -820,6 +862,9 @@ func (r *checkRun) working(command string) (run db.BotsCheckRunsRow, ok bool, ve
 	}
 	run = runs[0]
 	r.about(run)
+	if run.Operations == "missing" {
+		return run, false, r.all(checkBroken, "the run started without its Fleet operations"), nil
+	}
 	if checkEnded(run) || run.Started && run.State == "running" {
 		return run, true, nil, nil
 	}
@@ -927,7 +972,7 @@ func checkRule(r *checkRun) (map[string]checkVerdict, error) {
 	}
 	if len(woken) == 0 {
 		if r.late(checkWakeLimit) {
-			return r.all(checkBroken, "the rule started no run"), nil
+			return map[string]checkVerdict{"rule": {checkBroken, "the rule started no run"}, "problem": {checkNotChecked, "needs the case rule"}}, nil
 		}
 		return nil, nil
 	}
@@ -937,6 +982,12 @@ func checkRule(r *checkRun) (map[string]checkVerdict, error) {
 		return nil, err
 	}
 	i := slices.IndexFunc(runs, func(x db.BotsCheckRunsRow) bool { return x.ID == woken[0].ID })
+	if i >= 0 {
+		if v, bad := checkUnusable(runs[i]); bad {
+			r.about(runs[i])
+			return r.all(v.result, v.reason), nil
+		}
+	}
 	if i < 0 || !checkEnded(runs[i]) {
 		if r.late(checkStepLimit) {
 			return r.all(checkNotChecked, "the woken run did not end in time"), nil
@@ -944,9 +995,6 @@ func checkRule(r *checkRun) (map[string]checkVerdict, error) {
 		return nil, nil
 	}
 	r.about(runs[i])
-	if v, bad := checkUnusable(runs[i]); bad {
-		return r.all(v.result, v.reason), nil
-	}
 	named, err := r.q.db().BotsCheckMessaged(r.q.ctx(), db.BotsCheckMessagedParams{SessionID: r.st.Session, Value: r.st.Extra[0]})
 	if err != nil {
 		return nil, err
@@ -1004,6 +1052,10 @@ func checkPause(r *checkRun) (map[string]checkVerdict, error) {
 		} else if !skipped {
 			verdict = checkVerdict{checkBroken, "no skipped wake is on record for the paused bot"}
 		}
+		// Judged: the test Problem closes before the resume, so it wakes nobody.
+		if err := problemsClosePrefix(r.q, "bots-check-test:"+r.check.ID+":"+r.bot.BotID); err != nil {
+			return nil, err
+		}
 		if err := pause(false); err != nil {
 			return nil, err
 		}
@@ -1040,13 +1092,14 @@ func checkNewConversation(r *checkRun) (map[string]checkVerdict, error) {
 			SentBy: r.as.person.Email, Thread: "bots-check:" + r.check.ID + ":new:" + fmt.Sprint(r.st.Attempt),
 			Text: "Fleet check " + r.check.ID + ". Which word did you save in your memory for this check? Reply with the line of this check's word only."})
 		r.st.Stage, r.st.Session = "sent", session
+		r.bot.Sessions = append(r.bot.Sessions, session)
 		return nil, err
 	}
 	run, ok, verdicts, err := r.ended()
 	if !ok {
 		return verdicts, err
 	}
-	said, err := r.q.db().BotsCheckSaid(r.q.ctx(), db.BotsCheckSaidParams{ExecutionID: run.ID, Value: r.bot.Word})
+	said, err := r.q.db().BotsCheckSaid(r.q.ctx(), db.BotsCheckSaidParams{ExecutionID: run.ID, Value: r.bot.Saved})
 	if err != nil {
 		return nil, err
 	}
@@ -1069,18 +1122,45 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 		}
 	}
 	for _, b := range s.Bots {
-		sessions := slices.Clone(b.Sessions)
+		if b.BotID == "" {
+			continue
+		}
+		sessions, runs, own := slices.Clone(b.Sessions), []string{}, []string{}
 		write(b.Name+": resume, rule and test Problems", func(q *Request) error {
 			as, full, err := checkDirector(q, b.BotID)
 			if err != nil {
 				return err
 			}
-			if pause := b.Steps["pause"]; pause != nil && pause.Stage == "paused" && full.Paused {
-				if _, err := botPauseOp(as, &contract.BotPauseRequest{BotId: b.BotID, Paused: false}); err != nil {
+			// The bot's shared conversations keep their work: only the run of the check's rule and of its resume stop.
+			own = own[:0]
+			if pause := b.Steps["pause"]; pause != nil && (pause.Stage == "paused" || pause.Stage == "resumed") {
+				if pause.Stage == "paused" && full.Paused {
+					if _, err := botPauseOp(as, &contract.BotPauseRequest{BotId: b.BotID, Paused: false}); err != nil {
+						return err
+					}
+				}
+				resume, err := botConversation(q, &full, "bot-resume")
+				if err != nil {
 					return err
+				}
+				rows, err := q.db().BotsCheckRuns(q.ctx(), resume.ID)
+				if err != nil {
+					return err
+				}
+				for _, run := range rows {
+					if strings.HasPrefix(run.RequestID, "bot-resume:") {
+						own = append(own, run.ID)
+					}
 				}
 			}
 			if rule := b.Steps["rule"]; rule != nil && rule.Trigger != "" {
+				woken, err := q.db().BotsCheckTriggered(q.ctx(), db.BotsCheckTriggeredParams{BotID: b.BotID, TriggerID: rule.Trigger})
+				if err != nil {
+					return err
+				}
+				for _, run := range woken {
+					own = append(own, run.ID)
+				}
 				t, err := q.db().TriggerGet(q.ctx(), rule.Trigger)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
@@ -1093,7 +1173,22 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 			}
 			return problemsClosePrefix(q, "bots-check-test:"+s.ID+":"+b.BotID)
 		})
-		runs := []string{}
+		// One write for each run: a run's stop takes its conversation's lock.
+		for _, id := range own {
+			write("run "+id, func(q *Request) error {
+				e, err := getExecution(q, id)
+				if err != nil || checkEnded(db.BotsCheckRunsRow{State: e.State}) {
+					return err
+				}
+				as, _, err := checkDirector(q, b.BotID)
+				if err != nil {
+					return err
+				}
+				left = append(left, "a run of "+b.Name+" still runs")
+				_, err = requestExecutionStop(as, id, false)
+				return err
+			})
+		}
 		// The helpers are what the check's runs opened, so the list grows while it is read.
 		for i := 0; i < len(sessions); i++ {
 			session := sessions[i]
@@ -1157,13 +1252,30 @@ func cleanBotsCheck(ctx context.Context, a *App, s *botsCheckState) error {
 					}
 				}
 			}
-			// The memory goes back to what it was, when what changed it holds the check's word.
-			if full.Memory == b.Memory || !strings.Contains(full.Memory, b.Word) {
+			// Only the check's own lines leave the memory; a bot that wrote over all of it gets the old text back.
+			memory := strings.Join(slices.DeleteFunc(strings.Split(full.Memory, "\n"), func(line string) bool { return strings.Contains(line, "bots-check: word=") }), "\n")
+			if strings.TrimSpace(memory) == "" {
+				memory = b.Memory
+			}
+			if memory == full.Memory {
 				return nil
 			}
-			_, err = botMemorySave(as, &contract.BotMemorySaveRequest{BotId: b.BotID, Memory: b.Memory, BaseRevision: full.MemoryRevision})
+			_, err = botMemorySave(as, &contract.BotMemorySaveRequest{BotId: b.BotID, Memory: memory, BaseRevision: full.MemoryRevision})
 			return err
 		})
+		for _, id := range b.Files {
+			x, err := artifactRow(ctx, a, id)
+			var gone *HTTPError
+			if err == nil {
+				err = deleteArtifact(ctx, a, x, "bots-check")
+			} else if asHTTP(err, &gone) && gone.Code == 404 {
+				err = nil // deleted on an earlier pass
+			}
+			if err != nil {
+				left = append(left, "attachment "+id)
+				errs = errors.Join(errs, err)
+			}
+		}
 	}
 	if len(left) > 0 && time.Since(*s.CleaningAt) <= checkCleanLimit {
 		return errs
