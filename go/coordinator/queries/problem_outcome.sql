@@ -15,8 +15,8 @@ SELECT CASE run_had_operations(@execution_id::text) WHEN true THEN 'present' WHE
 
 -- name: RunProblemsSettle :one
 -- Takes the run's Problems once: a second settlement of the same run finds none. A run that was given none is settled once
--- too when its start records say whether it had its operations.
-UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', coalesce(data->'wakeProblems', '{}'))
+-- too when its start records say whether it had its operations; it answers null, a wake with questions alone {}.
+UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', coalesce(data->'wakeProblems', 'null'))
 WHERE id = @execution_id::text AND (data ? 'wakeProblems' OR @recorded::boolean AND NOT data ? 'settledProblems')
 RETURNING (data->'settledProblems')::jsonb AS problems;
 

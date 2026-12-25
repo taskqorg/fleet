@@ -74,8 +74,8 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 	}
 	bot, missing := e.BotContext.BotID, operations == "missing"
 	looked := !missing && runLookedAtProblems(e.State, deref(run.Problem))
-	// A run that was given no Problem counts only for what its start records show.
-	if missing || len(given) > 0 && (looked || e.State == "failed") || looked && operations == "present" {
+	// A run that was no wake (given is nil) counts only for what its start records show.
+	if missing || given != nil && (looked || e.State == "failed") || looked && operations == "present" {
 		if err := q.db().BotWakeEnded(q.ctx(), db.BotWakeEndedParams{ID: bot, Failed: !looked}); err != nil {
 			return err
 		}

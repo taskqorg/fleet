@@ -422,7 +422,7 @@ func (q *Queries) RunProblemsRelease(ctx context.Context, arg RunProblemsRelease
 }
 
 const runProblemsSettle = `-- name: RunProblemsSettle :one
-UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', coalesce(data->'wakeProblems', '{}'))
+UPDATE execution SET data = (data - 'wakeProblems') || jsonb_build_object('settledProblems', coalesce(data->'wakeProblems', 'null'))
 WHERE id = $1::text AND (data ? 'wakeProblems' OR $2::boolean AND NOT data ? 'settledProblems')
 RETURNING (data->'settledProblems')::jsonb AS problems
 `
@@ -433,7 +433,7 @@ type RunProblemsSettleParams struct {
 }
 
 // Takes the run's Problems once: a second settlement of the same run finds none. A run that was given none is settled once
-// too when its start records say whether it had its operations.
+// too when its start records say whether it had its operations; it answers null, a wake with questions alone {}.
 func (q *Queries) RunProblemsSettle(ctx context.Context, arg RunProblemsSettleParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, runProblemsSettle, arg.ExecutionID, arg.Recorded)
 	var problems []byte
