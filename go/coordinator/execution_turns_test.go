@@ -5500,7 +5500,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload) VALUES ('connection:youtrack','youtrack','youtrack',$1,$2) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`,
 			testOwnerEmail, jsonBytes(doc{"access": doc{"projects": []string{"*"}}, "intake": "all", "tools": tools}))
-		sent, searched, moved := []string{}, "", false
+		sent, searched, moved, key := []string{}, "", false, "BBB"
 		open, download := youtrackOpen, youtrackDownload
 		defer func() { youtrackOpen, youtrackDownload = open, download }()
 		youtrackOpen = func(context.Context, *App, string) (youtrackCall, func(), error) {
@@ -5513,6 +5513,8 @@ func TestSQLRules(t *testing.T) {
 				case "handoff_issue": // AAA-9 has moved to CCC
 					id, home := "2-1", map[string]string{"AAA-1": "0-1", "BBB-1": "0-2"}[in["issue"].(string)]
 					out = doc{"id": id, "idReadable": in["issue"], "project": doc{"id": firstString(home, "0-3")}}
+				case "handoff_project":
+					out = doc{"id": in["project"], "shortName": key}
 				case "outside_issues_search":
 					searched = in["query"].(string)
 					rows := []doc{{"idReadable": "BBB-1", "project": doc{"id": "0-2"}}}
@@ -5616,6 +5618,10 @@ func TestSQLRules(t *testing.T) {
 			"login or page": `project: {BBB} and ("login" "or" "page")`,
 			"project: bbb #Unresolved\nState: {In Progress}, -Done sort by: updated desc": "project: {BBB} and (#Unresolved State: {In Progress}, -Done) sort by: updated desc",
 			"updated: 2026-12-01..2026-12-24 Type: or":                                    "project: {BBB} and (updated: 2026-12-01 .. 2026-12-24 Type: {or})",
+			"updated: 2026-12-01 .. 2026-12-24 login":                                     `project: {BBB} and (updated: 2026-12-01 .. 2026-12-24 "login")`,
+			"don't cafe\u0301 State: {Won't fix}":                                         "project: {BBB} and (\"don't\" \"cafe\u0301\" State: {Won't fix})",
+			"login project: BBB page State: {Open} new":                                   `project: {BBB} and ("login" "page" State: {Open} "new")`,
+			"State: In Progress":                                                          "", "State: Open, In Progress": "", "State: Won't fix": "", "Type: a..b": "", "updated: 2026-12-01 ..": "", "updated: 2026 .. or": "", "'a'": "",
 			"вход BBB-1": `project: {BBB} and ("вход" "BBB-1")`,
 			"(a)":        "", "a)": "", `"a)"`: "", "{a)}": "", "State: {a)}": "", "State: {a": "", "State: a}": "", `"a`: "", "a\\": "", "a, b": "",
 			"project: CCC": "", "project: BBB, CCC": "", "project: -BBB": "", "#Invented": "", "#{Invented}": "", "tag: Invented": "", "saved search: Invented": "",
@@ -5626,7 +5632,11 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("search %q: sent %q, %v, want %q", query, searched, err, want)
 			}
 		}
-		moved = true
+		key = "DDD"
+		if _, err := call("issues_search", doc{"youtrackProject": "BBB"}); err == nil {
+			t.Error("a search ran after the key of the project had changed")
+		}
+		key, moved = "BBB", true
 		if got, err := call("issues_search", doc{"youtrackProject": "BBB"}); err == nil || got != "null" {
 			t.Errorf("a page with a row of another project: %s, %v", got, err)
 		}
