@@ -1017,7 +1017,14 @@ func (e *executor) settleCommandError(m M, err error) error {
 		return err
 	}
 	c := typedCommand(m)
-	id, _ := idOf(c, "id")
+	id, idErr := idOf(c, "id")
+	if idErr == nil && errors.Is(err, errInvalidIdentity) {
+		// Refused before the journal took it: only a receipt ends it, or every poll hands it out again.
+		execution, _ := str(m["executionId"])
+		reason := "refused: " + err.Error()
+		return queueTo(e.ex, contract.RouteReceipts, contract.Receipt{HostId: e.host, CommandId: id, ExecutionId: execution,
+			Status: contract.ReceiptStatusFailed, Artifacts: []string{}, Error: &reason})
+	}
 	execution, _ := idOf(c, "executionId")
 	if _, isLive := e.live[execution]; isLive {
 		return nil

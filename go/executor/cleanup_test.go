@@ -202,6 +202,24 @@ func teardownSavesSource(t *testing.T) {
 			}
 		}
 	}
+	// Each teardown the coordinator hands out ends in a receipt, also of an attempt that failed preparing here; the
+	// unsaved work stays.
+	e.ex, e.host = e.db, "local"
+	for _, tc := range []struct{ id, execution, status, reason string }{
+		{"attempt", run + ":attempt:" + run, "completed", "uncommitted"},
+		{"malformed", "../" + run, "failed", ""},
+	} {
+		noErr(t, e.runOrFail(M{"kind": "teardown", "id": tc.id, "executionId": tc.execution, "sessionId": "source-not-saved", "hostId": "local",
+			"payload": M{"retentionTeardown": true, "releaseWorkspace": true, "keepBranch": true, "project": M{}, "workingDirectory": top,
+				"outputsStored": true, "outputProof": []M{{"name": "result.json", "size": 2, "sha256": retainedFixtureDigest}}}}))
+		var status, reason string
+		noErr(t, e.db.QueryRow(`SELECT json_extract(body,'$.status'),
+			coalesce((SELECT json_extract(body,'$.events[0].data.reason') FROM outbox WHERE route='/api/hosts/events' AND json_extract(body,'$.executionId')=?1),'')
+			FROM outbox WHERE route='/api/hosts/receipts' AND json_extract(body,'$.executionId')=?1 ORDER BY id DESC LIMIT 1`, tc.execution).Scan(&status, &reason))
+		if status != tc.status || reason != tc.reason {
+			t.Errorf("teardown of %s ends %s (%s), want %s (%s)", tc.execution, status, reason, tc.status, tc.reason)
+		}
+	}
 	for _, path := range kept { // the teardown of another session touches none of them
 		if !exists(path) {
 			t.Errorf("teardown removed %s", path)

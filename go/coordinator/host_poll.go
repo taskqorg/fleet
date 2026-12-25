@@ -884,6 +884,7 @@ type pollGateCommand struct {
 type pollPreparedEntry struct {
 	revision string
 	cmd      contract.Command
+	sent     int // poll replies that carried it at this revision
 }
 
 type pollCommandBatch struct {
@@ -964,7 +965,39 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 		delete(p.m, host)
 		return
 	}
+	for id, e := range entries {
+		if old, ok := p.m[host].entries[id]; ok && old.revision == e.revision {
+			e.sent = old.sent
+			entries[id] = e
+		}
+	}
 	p.m[host] = preparedHost{now, entries}
+}
+
+// pollPromptSends: how often a poll answers at once with the same pending teardown, in case a reply was lost. After that
+// it ends no held poll: it goes along with other work, or when the hold is over. Only a teardown can wait like this: a
+// draining executor drops a start or a stop without a receipt, and must get it at once after its restart.
+const pollPromptSends = 3
+
+// prompt: whether out has a command that a held poll answers at once.
+func (p *preparedCommands) prompt(host string, out []contract.Command) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(out, func(c contract.Command) bool {
+		return c.Kind() != string(contract.CommandKindTeardown) || p.m[host].entries[c.Id()].sent < pollPromptSends
+	})
+}
+
+// sent counts the commands of a poll's reply.
+func (p *preparedCommands) sent(host string, out []contract.Command) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range out {
+		if e, ok := p.m[host].entries[c.Id()]; ok {
+			e.sent++
+			p.m[host].entries[c.Id()] = e
+		}
+	}
 }
 
 // pollExecutionView: the fields of a command's execution the poll reads.
@@ -1450,7 +1483,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		batch.replans[cv.ID] = pollReplanStart{cv, replanDeadline, clearWait}
 	}
 	if batch.prepared != nil {
-		batch.prepared[cv.ID] = pollPreparedEntry{revision, cmd}
+		batch.prepared[cv.ID] = pollPreparedEntry{revision: revision, cmd: cmd}
 	}
 	if !contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)) {
 		return fenceLegacySiteCommand(wq, cmd, rawText(cv.ProjectID))
@@ -2114,7 +2147,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 				return contract.PollReply{}, err
 			}
 			loginCodes = a.takeLoginCodes(host, loginPoll, b.ActiveAccountLogins)
-			if len(out) > 0 || len(loginCodes) > 0 || pollWantsDiagnosis(q, host) {
+			if pollPrepared.prompt(host, out) || len(loginCodes) > 0 || pollWantsDiagnosis(q, host) {
 				break
 			}
 			pt.enter(ctx, "long_poll_wait")
@@ -2162,6 +2195,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 	}
 replyNow:
 	pt.enter(ctx, "reply")
+	pollPrepared.sent(host, out)
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, loginPoll, b.ActiveAccountLogins)
 	}
