@@ -152,6 +152,10 @@ func forgeStopsBlind(ctx context.Context, a *App, connection string, c forgeChan
 			return err
 		}
 	}
+	step := "Give the connection's key the right to read pull request events."
+	if errors.Is(cause, errConnUnavailable) {
+		step = fmt.Sprintf("Grant connection %s to project %s.", connection, c.project)
+	}
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if cause == nil {
 			return problemClose(q, id)
@@ -159,8 +163,8 @@ func forgeStopsBlind(ctx context.Context, a *App, connection string, c forgeChan
 		return problemRaise(q, "direct", Problem{Cause: id, RefreshText: true, Data: struct {
 			Connection string `json:"connection"`
 			Repository string `json:"repository"`
-		}{connection, c.ref.Slug}, Text: fmt.Sprintf("Fleet cannot see who stopped a change (set it to draft, took it out of the merge queue or switched off its auto-merge) in %s through connection %s. Until it can, Fleet may undo a person's stop. Give the connection's key the right to read pull request events. The forge answered: %s",
-			c.ref.Slug, connection, truncateRunes(cause.Error(), 500))})
+		}{connection, c.ref.Slug}, Text: fmt.Sprintf("Fleet cannot see who stopped a change (set it to draft, took it out of the merge queue or switched off its auto-merge) in %s through connection %s. Until it can, Fleet may undo a person's stop. %s The forge answered: %s",
+			c.ref.Slug, connection, step, truncateRunes(cause.Error(), 500))})
 	})
 }
 
