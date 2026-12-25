@@ -5130,6 +5130,9 @@ func TestSQLRules(t *testing.T) {
 				pr.DeliveredAt, pr.GitLab = at(25).Format(time.RFC3339), &gitLabInstallation{Policy: "p", Pipeline: 7}
 			}
 			pr.Repo, pr.URL = repo, url
+			if name == "closed by Fleet" {
+				project = "fleetcloses"
+			}
 			requirements := doc{"visualImpact": "nonvisual"}
 			if check != "" {
 				requirements["liveCheck"] = check
@@ -5151,6 +5154,9 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,state)
 				VALUES($1,$2,'prod','h',1,'text/plain','original.txt',$3,$4,true,'stored')`, file, project, publisher, task)
+			if name == "closed by Fleet" { // the required file is of a turn that no publication names
+				lifecycleSQL(t, e, "UPDATE artifact SET execution_id=$2 WHERE id=$1", file, first)
+			}
 			for _, a := range []struct{ target, field string }{{"publishing:" + repo, "publish_draft"}, {"forge:" + repo, "code-review"}} {
 				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,$3,$4,$5,$6::text::jsonb)", newID(), a.target, a.field, project, at(9),
 					string(jsonBytes(doc{"sourceExecutionId": publisher, "host": host, "repo": repo, "number": 59, "branch": pr.Branch, "headSha": head,
@@ -5158,6 +5164,9 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
 				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
+			if name == "closed by Fleet" {
+				return task, publisher, file
+			}
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				ok, err := reconcileTaskDelivery(q, task, pr)
 				if err == nil && !ok {
@@ -5168,6 +5177,33 @@ func TestSQLRules(t *testing.T) {
 				t.Fatalf("%s: %v", name, err)
 			}
 			return task, publisher, file
+		}
+		// Fleet closes this delivered task by itself, without the required file (T-FLT-1403). Risk: it records no
+		// acceptance, and a task that depends on it stays queued for ever.
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": "fleetcloses", "requestId": "fleetcloses", "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": "fleetcloses", "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:gradus/cyprusbz.git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		for _, reopened := range []bool{false, true} { // a result that a person reopened stays rejected
+			closed, _, _ := offer("closed by Fleet", installed, "")
+			want := "completed fleet:delivery t No eligible result"
+			if reopened {
+				want = "completed nobody f"
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $2,'invented','task:'||task_id,'result_reopened',project_id,now(),
+					jsonb_build_object('delivery',proof) FROM task_delivery_result WHERE task_id=$1`, closed, newID())
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: closed})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var closure string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,coalesce(accepted_by,'nobody'),task_result_ready(id),acceptance_evidence->>'gap') FROM task WHERE id=$1", closed).Scan(&closure); err != nil ||
+				!strings.HasPrefix(closure, want) {
+				t.Errorf("closed by Fleet, reopened %v: %q, %v", reopened, closure, err)
+			}
 		}
 		_, _, foreign := offer("another task", merged, "")
 		for _, c := range []struct {
