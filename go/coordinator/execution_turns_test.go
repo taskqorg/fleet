@@ -5516,7 +5516,9 @@ func TestSQLRules(t *testing.T) {
 				case "handoff_project":
 					out = doc{"id": in["project"], "shortName": key}
 				case "outside_issues_search":
-					searched = in["query"].(string)
+					if searched = in["query"].(string); strings.Contains(searched, "Executor") {
+						return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 400}
+					}
 					rows := []doc{{"idReadable": "BBB-1", "project": doc{"id": "0-2"}}}
 					if moved {
 						rows = append(rows, doc{"idReadable": "CCC-1", "project": doc{"id": "0-3"}})
@@ -5614,9 +5616,10 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		for query, want := range map[string]string{
-			"":              "project: {BBB}",
-			"login or page": `project: {BBB} and ("login" "or" "page")`,
-			"project: bbb #Unresolved\nState: {In Progress}, -Done sort by: updated desc": "project: {BBB} and (#Unresolved State: {In Progress}, -Done) sort by: updated desc",
+			"":                      "project: {BBB}",
+			"sort by: updated desc": "project: {BBB} sort by: updated desc",
+			"login or page":         `project: {BBB} and ("login" "or" "page")`,
+			"project: bbb #Unresolved\nState: {In Progress}, -Done sort by: updated desc": "project: {BBB} and (#Unresolved State: {In Progress}, -Done) and sort by: updated desc",
 			"updated: 2026-12-01..2026-12-24 Type: or":                                    "project: {BBB} and (updated: 2026-12-01 .. 2026-12-24 Type: {or})",
 			"updated: 2026-12-01 .. 2026-12-24 login":                                     `project: {BBB} and (updated: 2026-12-01 .. 2026-12-24 "login")`,
 			"don't cafe\u0301 State: {Won't fix}":                                         "project: {BBB} and (\"don't\" \"cafe\u0301\" State: {Won't fix})",
@@ -5631,6 +5634,10 @@ func TestSQLRules(t *testing.T) {
 			if _, err := call("issues_search", doc{"youtrackProject": "BBB", "query": query}); searched != want || (err == nil) != (want != "") {
 				t.Errorf("search %q: sent %q, %v, want %q", query, searched, err, want)
 			}
+		}
+		var refused *HTTPError
+		if _, err := call("issues_search", doc{"youtrackProject": "BBB", "query": "Executor: Agent"}); !errors.As(err, &refused) || refused.Code != 400 || !strings.Contains(refused.Msg, "youtrack_issue_get") {
+			t.Errorf("a search YouTrack does not accept: %v, want 400 with a hint", err)
 		}
 		key = "DDD"
 		if _, err := call("issues_search", doc{"youtrackProject": "BBB"}); err == nil {
