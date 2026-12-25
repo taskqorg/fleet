@@ -100,9 +100,9 @@ var requestTypes = map[string]reflect.Type{}
 
 // refuseUnknownFields refuses a field a caller sent that the operation's schema forbids (additionalProperties false), and
 // names the allowed ones. Every entry that takes a caller's arguments calls it on them as they came, before Fleet binds
-// its own (the focus project, the caller's session): those are not the caller's. An open schema takes any field. also: fields
-// the entry adds to every tool. The telemetry reads check nested objects too: a misspelled filter must not widen an answer.
-func refuseUnknownFields(name string, body json.RawMessage, also ...string) error {
+// its own (the focus project, the caller's session): those are not the caller's. An open schema takes any field. deep checks
+// nested objects too: a misspelled filter must not widen an answer. also: fields the entry adds to every tool.
+func refuseUnknownFields(name string, body json.RawMessage, deep bool, also ...string) error {
 	c, ok := contract.Operations[name]
 	if !ok {
 		return nil
@@ -113,7 +113,7 @@ func refuseUnknownFields(name string, body json.RawMessage, also ...string) erro
 			also = append(also, tag)
 		}
 	}
-	return unknownField(name, c.InputSchema, body, "", also, strings.HasPrefix(name, "telemetry_"))
+	return unknownField(name, c.InputSchema, body, "", also, deep)
 }
 
 func unknownField(name string, schema, body json.RawMessage, path string, also []string, deep bool) error {
@@ -398,7 +398,9 @@ func (a *App) registered() *http.ServeMux {
 // callerOp runs an operation on a body as its caller sent it.
 func (a *App) callerOp(name string) handler {
 	return func(q *Request) (any, error) {
-		if err := refuseUnknownFields(name, q.body); err != nil {
+		// The web app sends nested fields that a schema forbids (a list's view filter in list_membership), so only the
+		// telemetry reads are checked below the top here.
+		if err := refuseUnknownFields(name, q.body, strings.HasPrefix(name, "telemetry_")); err != nil {
 			return nil, err
 		}
 		return a.runOp(q, name, q.body, nil)

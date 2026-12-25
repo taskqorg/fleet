@@ -84,7 +84,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	if err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
 	}
-	if err := refuseUnknownFields(name, args, "projectId"); err != nil {
+	if err := refuseUnknownFields(name, args, true, "projectId"); err != nil {
 		return hubToolOutcome{}, err
 	}
 	project := body.text("projectId")

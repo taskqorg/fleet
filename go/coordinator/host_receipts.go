@@ -401,6 +401,9 @@ func projectReceiptIn(q *Request, b *contract.ProjectReceipt) (any, error) {
 		return nil, fail(403, "Project grant rejected")
 	}
 	bindToolHTTPSpan(q, b.ExecutionId, s.ProjectID, string(d.Operation))
+	if err := refuseUnknownFields(string(d.Operation), jsonBytes(d.Arguments), true, "projectId"); err != nil {
+		return nil, err
+	}
 	args := recOf(d.Arguments)
 	args["projectId"] = jsonBytes(s.ProjectID)
 	return projectReceipt(q, string(d.Operation), args, b.ExecutionId, s)

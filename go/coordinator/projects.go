@@ -1214,7 +1214,7 @@ func (a *App) mcp(q *Request, server string, ops map[string]registeredOp) (any, 
 		if _, ok := ops[name]; !ok {
 			return nil, fail(400, "Unknown tool")
 		}
-		if err := refuseUnknownFields(name, args); err != nil {
+		if err := refuseUnknownFields(name, args, true); err != nil {
 			return nil, err
 		}
 		return a.runOp(q, name, args, nil)
