@@ -542,13 +542,15 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 	return contract.OkReply{Ok: true}, writeTotals(q, xid)
 }
 
-// resumeRefused: Codex answered thread/resume that it cannot resume this thread (invalid request, RPC -32600) or resumed
-// another one. The executor sets resumeRejected for every error reply to thread/resume (harness_codex.go); any other
-// code (an overload, an expired login) can pass, so the session keeps its thread.
+// resumeRefused: the harness cannot resume this native session. Codex answers thread/resume with an invalid request
+// (RPC -32600, also for a missing rollout file) or resumes another thread; Claude Code finds no transcript. The executor
+// sets resumeRejected for these and for every other error reply to thread/resume (harness_codex.go); any other code (an
+// overload, an expired login) can pass, so the session keeps its thread.
 func resumeRefused(d rawObject) bool {
 	rejected, _ := jsonBool(d["resumeRejected"])
 	reason := d.text("reason")
-	return rejected && (strings.HasSuffix(reason, "(RPC -32600)") || reason == "resumed thread identity mismatch")
+	return rejected && (strings.HasSuffix(reason, "(RPC -32600)") || reason == "resumed thread identity mismatch" ||
+		reason == "claude resume rejected: no conversation found")
 }
 
 // compactProblemDetail collapses whitespace to single spaces and bounds the detail on a UTF-8 rune boundary.
