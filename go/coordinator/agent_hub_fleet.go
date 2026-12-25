@@ -16,7 +16,7 @@ import (
 
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
-	"project_create", "project_readiness", "question_ask", "access_grant_ask", "access_grants",
+	"project_create", "project_readiness", "question_ask", "access_grant_ask",
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_answer", "problem_recover",
 }
@@ -119,7 +119,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	switch name {
 	case "project_readiness":
 		delete(body, "callerSessionId")
-	case "question_ask", "access_grant_ask", "access_grants":
+	case "question_ask", "access_grant_ask":
 		// Keep the exact project verified above as the operation's selector.
 	case "questions_list":
 		body["projectIds"] = jsonBytes([]string{project})
