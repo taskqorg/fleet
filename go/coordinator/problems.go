@@ -909,9 +909,9 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		if owner.Unavailable {
 			out.OwnerPaused = ptr(true)
 		}
-		if !conversation {
-			return out
-		}
+	}
+	out.Held = problemHold(p, out.OwnerName)
+	if conversation && p.OwnerBotID != nil {
 		if id, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: p.OwnerBotID, Subject: strPtr(problemSubject(p.ID))}); err == nil {
 			out.ConversationId = &id
 		}
