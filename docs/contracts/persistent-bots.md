@@ -52,7 +52,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Compaction | The harness does it in a long thread; Fleet has no owner | A harness event in the transcript, where one is sent | — | May drop the memory body (see Memory) | No event known | Not in it: read a real case |
 | Lost host | The host stops or restarts | Execution observation and state; the replacement run | — | — | — | Not in it: smoke restart step (`tests/trial/run.ts`, stub Codex) |
 | Account at its limit | The account's quota runs out | The run's placement record and wait reason | — | — | — | Not in it: smoke subscription step and placement tests |
-| Change of model or harness | Change the profile's model, or pick another for the conversation | The next run's model, and a handoff when the harness changes | — | — | — | Not in it: by hand |
+| Change of model or harness | Change the profile's model, or pick another for the conversation; a [model line](#model-lines) changes it by itself | The next run's model, and a handoff when the harness changes | — | — | — | Not in it: by hand |
 
 ## General bots
 
@@ -66,24 +66,31 @@ A general bot's run is a run in its own project that works for it, a task's work
 
 Other bots keep their focus and their director's rights.
 
+## Model lines
+
+A profile can name a line in `modelLine`; `model` then holds the line's current model, and Fleet changes it. A profile saved without `model` starts from the line's seed (`contract.ModelLines`); a shipped file names its model. The general bots follow one each. Code: `go/coordinator/model_lines.go`.
+
+| Line | `modelLine` | Models of the line | Newer means |
+|---|---|---|---|
+| Claude Opus | `claude-opus` | `claude-opus-<major>-<minor>` | a higher version |
+| Codex Sol | `codex-sol` | `gpt-<version>-sol` | a higher version |
+| Gemini Orchestrator | `gemini-orchestrator` | `gemini-pro-orchestrator-<codename>` | no order: any codename the profile never had |
+
+Every step runs when a login reports the models it offers (`account-inspect`); there is no timer. A profile has one candidate at a time and at most one open question. A question is about one move and stands only while Fleet can make it (from the current model, to a candidate); otherwise Fleet withdraws it, which decides nothing: the move is judged again if it returns. A person's answer or dismissal of a move from the current model holds, whatever the price later does.
+
+1. A newer model of the line starts the host qualification of [host updates](../designs/fleet-host-updates.md) as a Lab experiment: one trial (`pins-qualify`) on each live host whose ready login offers it.
+2. A failed trial, or one that another model answered, raises a Problem and the profile keeps its model.
+3. A passed trial moves the model when both models have input and output prices, the same token units (cache rates included) in the same currencies, and none is higher. Otherwise Fleet asks the owner once; only the owner, in person, can answer, and without "Take the new model" nothing changes.
+4. The move is a new revision of the profile, with `previousModel` and `modelUnchecked`; a person's unsaved draft stays. One step back is an edit of `model`; a model the profile once had is not taken again.
+5. A model that a login stops offering, and no other ready login offers, raises a Problem. A model that no login ever listed by name is not noticed this way. A login that answers an empty list counts as offering nothing here; placement reads it as not probed.
+
+`bot_get` and the bot's page show the line and model, the previous model, "new model, not checked" while `modelUnchecked` is set, and the model that answered the last run that reported one. A different answering model is shown as a mismatch. A Codex run reports the model its thread was started, resumed or forked with, and a later reroute. The bot check does not clear `modelUnchecked` yet.
+
+The line keys stay in the coordinator: a start payload leaves them out.
+
 ## Rules
 
 A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
-
-## Home and spare host
-
-A bot's run in its own conversation goes to its home host: the bot setting `homeHost`, or without one the Fleet server (the executor on the coordinator's machine, as `pds18-state.json` records it, or else the registered `pds18-native`). The one other host that may take it is `spareHost`; no third host does (an installation with neither record has no Fleet server: a named spare is then the only host, and a bot with neither name is not limited), and neither a host the run names nor the host of its last turn changes this (`go/coordinator/bot_hosts.go`). Both are settings of `bot_settings_save`; a queued run uses the settings revision it is pinned to. A start not yet handed out is never handed to a host that is no longer the bot's, or to a binding since marked "bots only" for a run that is not a bot's own: it is taken back and placed again, and a pipeline run's start, which is not taken back, waits with that reason.
-
-- The spare takes the run at once when the home refuses: no login for the agent, offline, paused, or any other refusal that does not end by itself.
-- A home that is only busy (overloaded, at its limit of runs, updating) is waited for `spareAfterMinutes` (default 2), then the spare takes the run.
-- While the bot is not on its home, its page says why (`bot_get` `hostLine`). The line follows the last start or wait of a run; saving settings clears it. A line that says work waits (`hostBlocked`) also clears when a run ends.
-- While the bot waits, for a busy home or for either host, the line says what waits and who acts; the bot's page and Live show it.
-- A host with no ready login of the agent's subscriptions reads as having no login, and the owner signs in; any other refusal is named as it is, and the coordinator repairs it.
-- When neither host takes it, the line says the cause of each and one Problem `bot-host:<bot>` goes to the coordinator's list, not to a bot. It closes when a run is placed, when the spare can take the bot again, or when the waiting run ends.
-
-Claude on a Linux server, and a binding marked "bots only" ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)), serve these runs and no other. Task, pipeline, Lab and review runs of a bot are not among them.
-
-## What a bot's run may not do
 
 A bot's run controls no bot and needs the owner's grant to merge, deploy or delete (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do. `go/coordinator/bot_limits.go` holds the lists.
 

@@ -715,8 +715,6 @@ type Bot struct {
 	UnpausedAt            *time.Time
 	FailedWakes           int32
 	WakesFailing          bool
-	HostLine              string
-	HostBlocked           bool
 }
 
 type BotAutomation struct {
@@ -744,21 +742,18 @@ type BotMemoryRevision struct {
 }
 
 type BotRevision struct {
-	BotID             string
-	Revision          int32
-	Name              string
-	Purpose           string
-	ProfileID         string
-	Instructions      string
-	Soul              string
-	ScheduleTime      string
-	ScheduleZone      string
-	WakeOnNeedsYou    bool
-	CreatedAt         time.Time
-	Duty              []byte
-	HomeHost          string
-	SpareHost         string
-	SpareAfterMinutes int32
+	BotID          string
+	Revision       int32
+	Name           string
+	Purpose        string
+	ProfileID      string
+	Instructions   string
+	Soul           string
+	ScheduleTime   string
+	ScheduleZone   string
+	WakeOnNeedsYou bool
+	CreatedAt      time.Time
+	Duty           []byte
 }
 
 type BotRun struct {

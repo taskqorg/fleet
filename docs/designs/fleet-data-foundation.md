@@ -700,6 +700,7 @@ Throughput is not the constraint. A write transaction takes a few milliseconds (
 | Group | Invariant it needs | Mechanism |
 |---|---|---|
 | Artifact routes (`reserve`, `parts`, `commit`, `verified`) | One artifact row per reservation; a verified object is never overwritten; promotion happens once. | Execution scope for short transactions around store calls; the store calls themselves run outside any transaction. |
+| Lease renewal (`artifacts/renew`, `artifacts/parts`) | A renewal never shortens a lease, and expiry never fails a lease renewed before its decision. | One write of the copy row without GLOBAL; expiry locks the row and reads the lease again. A renewal that restarts a verification decides that part under GLOBAL. |
 | `POST /api/hosts/stores` and store fields of poll | Only the store's own host registers or updates it. | GLOBAL write |
 | Placement worker, lease expiry, purge reconciliation | Copy, delete and purge decisions see current rows; never delete a last copy. | GLOBAL write per decision; store calls between transactions |
 

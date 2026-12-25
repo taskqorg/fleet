@@ -22,7 +22,6 @@ const asBotRunState = (s: string | null | undefined): StateOf<'botRun'> =>
 const asTaskState = (s: string): StateOf<'task'> | undefined =>
   VALID_TASK_STATES.has(s) ? (s as StateOf<'task'>) : undefined;
 import { canonical, useOp } from '../store.ts';
-import { hostNames } from './live-observations.tsx';
 import { reapplyConfigurationEdits, useConfigurationDraft } from '../configuration-draft.ts';
 import { usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
@@ -45,7 +44,6 @@ type BotTask = Ops['bot_tasks']['reply']['tasks'][number];
 const botAvatarWords = { asleep: 'Asleep', working: 'Working now', waiting: 'Waiting for you', failed: 'Last run failed', paused: 'Paused' } as const;
 
 const blank: Settings = { name: '', purpose: '', profileId: '', instructions: '', soul: '' };
-const hostLabel = (id: string | undefined, unnamed: string) => id ? hostNames.get(id) ?? id : unnamed;
 /** A bot's Library route: its D17 code (B-FLT-1), else its id. */
 export const botPath = (b: { id: string; code?: string | null }) => '/library/bots/' + encodeURIComponent(b.code || b.id);
 const path = (b: { id: string; code?: string | null }) => botPath(b);
@@ -68,6 +66,7 @@ export function BotCreateForm(props: {
 export function BotDetail(props: {
   bot: Bot;
   waiting?: Ops['bot_get']['reply']['waiting'];
+  model?: Ops['bot_get']['reply']['model'];
   canEdit?: boolean;
   botReadStale: boolean;
   projectNames: Map<string, string>;
@@ -258,7 +257,7 @@ export function BotDetail(props: {
           <Switch>
             <Match when={tab() === 'activity'}>
               <BotOverviewTab
-                bot={props.bot} waiting={props.waiting}
+                bot={props.bot} waiting={props.waiting} model={props.model}
                 projectNames={props.projectNames}
                 tasks={tasks()}
                 runs={runsOp.data?.runs ?? []}
@@ -332,6 +331,7 @@ export function BotDetail(props: {
 function BotOverviewTab(props: {
   bot: Bot;
   waiting?: Ops['bot_get']['reply']['waiting'];
+  model?: Ops['bot_get']['reply']['model'];
   projectNames: Map<string, string>;
   tasks: BotTask[];
   runs: BotRun[];
@@ -357,10 +357,6 @@ function BotOverviewTab(props: {
           <p style={{ margin: 0 }}>{props.bot.settings.purpose || 'No purpose set'}</p>
         </div>
       </div>
-      <Show when={props.bot.hostLine}>{line =>
-        <ProblemRow severity={props.bot.hostBlocked ? 'failure' : 'warning'}
-          title={props.bot.hostBlocked ? 'No host can take it' : 'Home host unavailable'} facts={line()} actions={[]} />
-      }</Show>
       <Show when={props.waiting} keyed>{waiting =>
         <DetailSection title="Requests waiting" count={waiting.requests.length}>
           <ul><For each={waiting.requests}>{request => <li>{request}</li>}</For></ul>
@@ -368,6 +364,12 @@ function BotOverviewTab(props: {
       }</Show>
       <DetailSection title="Status">
         <KvRow icon="bot" label="Purpose" value={<span>{props.bot.settings.purpose || 'No purpose set'}</span>} />
+        <Show when={props.model} keyed>{m => <>
+          <KvRow icon="layers-2" label="Model" meta={m.unchecked ? <span>new model, not checked</span> : undefined}
+            value={<span>{m.line}, now {m.model}</span>} />
+          <Show when={m.previousModel} keyed>{previous => <KvRow icon="history" label="Previous model" value={<span>{previous}</span>} />}</Show>
+          <Show when={m.mismatch} keyed>{text => <KvRow icon="triangle-alert" label="Model mismatch" value={<span>{text}</span>} />}</Show>
+        </>}</Show>
         <KvRow
           icon="messages-square"
           label="Conversation"
@@ -673,8 +675,6 @@ function BotConfiguration(props: {
                 { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
                 { label: 'Revision', value: String(props.bot.revision) },
                 { label: 'Profile', value: profileLink() },
-                { label: 'Home host', value: hostLabel(props.bot.settings.homeHost, 'Fleet server') },
-                { label: 'Spare host', value: hostLabel(props.bot.settings.spareHost, 'None') },
                 { label: 'Instructions', value: props.bot.settings.instructions || 'No instructions saved' },
                 { label: 'Avatar', value: <Avatar letter={props.bot.settings.name} size="sm" picture={botPicture(props.bot)} color={botColor(props.bot)} /> },
               ]} />
@@ -752,13 +752,6 @@ function BotSettingsForm(props: {
     }
     return [...map.values()];
   });
-  const hosts = useOp('hosts_list', () => props.memoryOnly ? null : {});
-  // The empty id is the unnamed choice: the Fleet server for the home, no spare for the spare. A saved host stays listed.
-  const hostNodes = (unnamed: string, saved?: string) => [
-    { id: '', label: unnamed, icon: 'panels-top-left' as const },
-    ...[...new Set([...(hosts.data?.hosts ?? []).filter(h => !h.removedAt).map(h => h.id), ...(saved ? [saved] : [])])]
-      .map(id => ({ id, label: hostLabel(id, unnamed), icon: 'panels-top-left' as const })),
-  ];
   const field = (key: keyof Settings, value: string) => settingsDraft.write({ ...settings(), [key]: value });
 
   const save = async (kind: 'settings' | 'memory') => {
@@ -839,8 +832,6 @@ function BotSettingsForm(props: {
             { label: 'Name', value: current.settings.name },
             { label: 'Purpose', value: current.settings.purpose },
             { label: 'Profile', value: profiles().find(p => p.id === current.settings.profileId)?.label ?? 'Saved Fleet profile' },
-            { label: 'Home host', value: hostLabel(current.settings.homeHost, 'Fleet server') },
-            { label: 'Spare host', value: hostLabel(current.settings.spareHost, 'None') },
             { label: 'Instructions', value: current.settings.instructions },
             { label: 'SOUL', value: current.settings.soul },
             { label: 'Revision', value: String(current.revision) },
@@ -875,10 +866,6 @@ function BotSettingsForm(props: {
         <TextField label="Purpose" multiline value={settings().purpose} onChange={v => field('purpose', v)} />
         <EntityPicker label="Fleet profile" nodes={profiles()} value={settings().profileId || null} onChange={v => field('profileId', v ?? '')}
           disabledReason={projectId() ? undefined : 'Select a project first'} loading={!!projectId() && !presets.data && !presets.error} error={presets.error} onRetry={presets.reload} />
-        <EntityPicker label="Home host" nodes={hostNodes('Fleet server', settings().homeHost)} value={settings().homeHost ?? ''}
-          onChange={v => field('homeHost', v ?? '')} error={hosts.error} onRetry={hosts.reload} />
-        <EntityPicker label="Spare host" nodes={hostNodes('None', settings().spareHost)} value={settings().spareHost ?? ''}
-          onChange={v => field('spareHost', v ?? '')} error={hosts.error} onRetry={hosts.reload} />
         <TextField label="Instructions" multiline value={settings().instructions} onChange={v => field('instructions', v)} />
         <TextField label="SOUL" multiline value={settings().soul} onChange={v => field('soul', v)} />
         <Button label={props.bot ? settingsDraft.draft().acknowledged === undefined ? 'Save settings' : 'Review saved settings' : 'Create bot'}

@@ -271,8 +271,6 @@ type accountPayload struct {
 	CreatedAt  json.RawMessage                    `json:"createdAt,omitempty"`
 	UpdatedAt  *int64                             `json:"updatedAt,omitempty"`
 	Bindings   []json.RawMessage                  `json:"bindings"`
-	// BotsOnlyHosts: hosts whose binding of this subscription serves bots' own runs only (bot_hosts.go).
-	BotsOnlyHosts []string `json:"botsOnlyHosts,omitempty"`
 }
 
 // accountRec: a subscription (managed_account columns and payload fields). Bindings stay as stored; bindings() reads them.
@@ -1392,7 +1390,6 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 		SwitchPct  json.RawMessage `json:"switchPct"`
 		PlanWeight json.RawMessage `json:"planWeight"`
 		LowPct     json.RawMessage `json:"lowPct"`
-		BotsOnly   json.RawMessage `json:"botsOnlyHosts"`
 	}
 	_ = json.Unmarshal(q.body, &sent)
 	a, err := accountGetForUpdate(q, r.AccountId)
@@ -1453,10 +1450,6 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 		}
 		v, at := json.RawMessage(jsonBytes(f.v)), f.at
 		changes = append(changes, change{f.name, *at(&a), v, func(x *accountRec) { *at(x) = v }})
-	}
-	if len(sent.BotsOnly) > 0 {
-		hosts := slices.Compact(slices.Sorted(slices.Values(r.BotsOnlyHosts)))
-		changes = append(changes, change{"botsOnlyHosts", a.BotsOnlyHosts, hosts, func(x *accountRec) { x.BotsOnlyHosts = hosts }})
 	}
 	if !isNull(r.Take) {
 		take, err := validateTakeProjects(q, a.Holder, r.Take)
@@ -1626,6 +1619,9 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if b.Login == nil && previous != nil {
 		binding.Login = previous.Login
 	}
+	if b.ModelsEmpty != nil && *b.ModelsEmpty {
+		b.Models = []string{} // stored as absent, so placement reads it as not probed
+	}
 	switch {
 	case b.Models != nil:
 		// A malformed name is dropped, never the observation: readiness still counts.
@@ -1638,6 +1634,17 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		binding.Models, binding.ModelsObservedAt = kept, &observedAt
 	case previous != nil:
 		binding.Models, binding.ModelsObservedAt, binding.RejectedModels = previous.Models, previous.ModelsObservedAt, previous.RejectedModels
+	}
+	if b.Models != nil {
+		before := previous
+		if before == nil { // a new slot takes over the host's login
+			before = a.binding(host, nil, false)
+		}
+		offered := binding.Models
+		if before != nil && before.Models != nil {
+			offered = before.Models
+		}
+		modelOffersChanged(q, contract.ProfileHarness(a.Harness), offered, binding.Models)
 	}
 	check := accountCheckRec{ID: checkID, AccountID: a.ID, HostID: host, Binding: b.Binding,
 		accountCheckPayload: accountCheckPayload{Readiness: b.Readiness, Roots: roots, Reason: jsonBytes(reason), NativeLoginObserved: b.NativeLoginObserved,

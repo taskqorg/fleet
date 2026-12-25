@@ -110,8 +110,7 @@ func lsRemoteReason(code int, stderr string) string {
 	return "ls-remote-" + kind + "-exit-" + itoa(code)
 }
 
-// claudePlacement: FLEET_CLAUDE_PLACEMENT is mac, windows-wsl or linux-server (a Linux server the owner names for Claude,
-// for bots only) and must match the platform (WSL from the kernel release).
+// claudePlacement: FLEET_CLAUDE_PLACEMENT is mac or windows-wsl and must match the platform (WSL from the kernel release).
 func claudePlacement(setting, goos, release string) (string, error) {
 	wsl := goos == "linux" && strings.Contains(strings.ToLower(release), "microsoft")
 	switch {
@@ -121,9 +120,7 @@ func claudePlacement(setting, goos, release string) (string, error) {
 		return "mac", nil
 	case setting == "windows-wsl" && wsl:
 		return "windows-wsl", nil
-	case setting == "linux-server" && goos == "linux" && !wsl:
-		return "linux-server", nil
-	case setting == "mac" || setting == "windows-wsl" || setting == "linux-server":
+	case setting == "mac" || setting == "windows-wsl":
 		return "", errors.New("claude-placement-platform-mismatch")
 	}
 	return "", errors.New("claude-placement-invalid")
@@ -293,9 +290,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			return true // unknown without the registry: its own failed check says so
 		}
 		if h == "claude" {
-			// On a Linux server Claude serves bots only, so no project's work checks or waits for it there.
-			pl, err := claudePlacementHere()
-			if pl == "linux-server" || err != nil && err.Error() == "claude-placement-unset" {
+			if _, err := claudePlacementHere(); err != nil && err.Error() == "claude-placement-unset" {
 				return false
 			}
 		}

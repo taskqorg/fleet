@@ -495,7 +495,11 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		default:
 			s.markInstructions(thread, instructions)
 		}
-		return next, M{"type": "thread.started", "thread_id": thread, "harnessVersion": s.version, "native": v}, false, nil
+		started := M{"type": "thread.started", "thread_id": thread, "harnessVersion": s.version, "native": v}
+		if r.Model != "" { // start, resume and fork all answer with the model applied to this run
+			started["model"] = r.Model
+		}
+		return next, started, false, nil
 	case f.isID(4) && s.stage == 4:
 		s.stage = 2
 		s.markInstructions(s.thread, instructions)
@@ -554,6 +558,8 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 			}
 		}
 		return nil, M{"item": item, "type": "item.completed", "children": children, "native": v}, false, nil
+	case method == "model/rerouted" && p.ToModel != "": // the server gave the turn to another model
+		return nil, M{"type": "model.rerouted", "model": p.ToModel, "native": v}, false, nil
 	case method == "thread/tokenUsage/updated":
 		return nil, M{"type": "usage.observation", "usage": p.TokenUsage, "native": v}, false, nil
 	case method == "turn/completed" && s.stage != 5 && s.turn != "" && p.Turn.ID == s.turn:

@@ -51,7 +51,7 @@ Every setting is per project; absent key means the default below. The repository
 | `presets[]` | `[]` | What a new conversation does: `{id, name, description?, role?, profile?, access: read\|write = write, branch = access is write, starter?}`; a role the project maps or a trusted profile is required; write access needs `branch: true`. Empty: Fleet's system presets. A role the project does not map falls back on the preset's profile ([start a conversation](designs/fleet-conversations.md#start-a-conversation)). |
 | `worktree.envMode` | `worktree` | `worktree` \| `local`. Not built: `local`; a session in a git checkout always gets a worktree. |
 | `worktree.baseRef` | `null` | Explicit base ref; wins over `startFromOrigin`. A full commit SHA is fetched from origin first and must exist there; Fleet sets it for a reviewer started with `reviewHeadSha`. |
-| `worktree.startFromOrigin` | `true` | Fetch, then branch from `origin/<defaultBranch>` of the first repo; a failed fetch falls back to `HEAD`. |
+| `worktree.startFromOrigin` | `true` | Fetch, then branch from `origin/<defaultBranch>` of the first repo. A new worktree whose fetch fails twice does not start ([no start without origin](designs/fleet-route-health.md#no-start-without-origin)). |
 | `worktree.branchPrefix` | `fleet` | Session branch `<prefix>/<sessionId>`. |
 | `worktree.linkPaths`, `worktree.sharedDirectories` | `[]` | Relative paths symlinked from the main checkout into the worktree (`.env`, `node_modules`); only existing, non-escaping paths. Secrets in them stay per environment, never in Git. |
 | `scripts.setup` | `null` | Runs once in a new worktree with `FLEET_ROOT_PATH`, `FLEET_WORKTREE_PATH`, `FLEET_SESSION_ID`, a cleared environment (`PATH`, `HOME`, `SSH_AUTH_SOCK`, `LANG` only). Failure stops preparation (`setup-failed`). Per start `setup: run\|skip` (default run). |
@@ -391,18 +391,11 @@ Claude runs only where the host allows it ([Lab](designs/fleet-lab.md)). The set
 |---|---|---|
 | `mac` | macOS | owner-mac |
 | `windows-wsl` | Linux under WSL, detected from `/proc/sys/kernel/osrelease` naming Microsoft | windows (WSL user `alexk`) |
-| `linux-server` | Linux outside WSL, a server named for Claude, for bots only | pds18-native ([deploy drop-in](../deploy/infrastructure/fleet-executor-pds18.conf)) |
-| unset | nowhere: Claude is refused | |
+| unset | nowhere: Claude is refused | PDS18 |
 
 A value that does not match the platform is refused (`claude-placement-platform-mismatch`). A WSL host with `windows-wsl` reports platform `win32`, so Claude gates treat it as Windows. Readiness reports `claude-placement` for projects with a Claude role on a host that offers Claude.
 
 On WSL the Claude login lives under Fleet's config directory: the account's `nativeHome` (Claude's `CLAUDE_CONFIG_DIR`) is `~/.config/fleet/claude`, the login file `~/.config/fleet/claude/.credentials.json`. Readiness checks only that `<nativeHome>/.credentials.json` exists for each Claude account in the host's native registry (`claude-login`); it never reads it. The owner logs in once with `CLAUDE_CONFIG_DIR=~/.config/fleet/claude claude` as `alexk`. The coordinator learns the binding from one host observation `POST /api/hosts/accounts` with the host secret: `{accountId, hostId, binding: "fleet-claude", platform: "win32", readiness: "ready", reason: "ready"}`; on the public host this path is behind Access, so it is sent on loopback. An account keeps one binding per host; work goes to the first ready host in the order session host, `owner-mac`, native hosts, unless a pipeline run sets `host`.
-
-### Claude on pds18-native
-
-The owner does one thing: he signs in `claude-owner` on pds18 as the executor's user (`fleet-agent`), with Claude's `CLAUDE_CONFIG_DIR` set to that binding's `nativeHome`. Agents never read or copy the login. The same user's other processes can read the file ([what is not protected](designs/fleet-lab.md#where-claude-runs-r38)).
-
-Before that, a host administrator prepares the host: the drop-in above installed with the executor restarted, and a `claude` entry in the host's native account registry that names the binding, its `home` and `nativeHome`. Until the login exists the bot's page says that its home has no Claude login, and the bot works on its spare.
 
 ## Host settings: connections
 

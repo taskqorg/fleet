@@ -548,7 +548,6 @@ type dispatchAccountRec struct {
 	SwitchPct      *float64                           `json:"switchPct"`
 	Take           json.RawMessage                    `json:"take"`
 	Bindings       []json.RawMessage                  `json:"bindings"`
-	BotsOnlyHosts  []string                           `json:"botsOnlyHosts"`
 	takeProjects   []string
 	parsedBindings []accountBinding
 }
@@ -1060,8 +1059,6 @@ type dispatchExecution struct {
 	BrowserRequired       *bool                `json:"browserRequired,omitempty"` // frozen for the placed start, coordinator only
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
-	BotHomeBusySince      *int64               `json:"botHomeBusySince,omitempty"`
-	botHomeBusy           bool                 // this ranking found the bot's home only busy (bot_hosts.go)
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	TaskID                *string              `json:"taskId,omitempty"`
@@ -1246,11 +1243,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	projectID := x.ProjectID
 	harness := x.Harness
 	x.selectHarness(harness)
-	bot, err := botPlacementOf(q, e, &x)
-	if err != nil {
-		return nil, err
-	}
-	bot.limit(&x)
 	prof, _ := profileOf(e.AgentConfig)
 	named := func(v string) func(*dispatchAccountRec) bool {
 		return func(s *dispatchAccountRec) bool {
@@ -1620,14 +1612,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if len(list) > 0 && (s == nil || position(s) == len(list)) || !placementSubscriptionAllowed(only, s, k.quotaAliases) {
 				skip(RefusalPlacementOnlySubscription, "Project placement excludes this subscription", "placement:only:subscription")
-				continue
-			}
-			if bot.refuses(id) {
-				skip(RefusalHostNotBots, bot.refusal(id), "host:"+id+":not-bot-host")
-				continue
-			}
-			if bot == nil && botsOnly(s, harness, hv.Platform, id) {
-				skip(RefusalSubscriptionBotsOnly, botsOnlyReason(harness, id), "host:"+id+":bots-only")
 				continue
 			}
 			if id == deref(x.AvoidHost) {
@@ -2674,14 +2658,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		best, first, held := dispatchChoice(cs)
-		var botX dispatchSpec
-		if e.Dispatch != nil {
-			botX = *e.Dispatch
-		}
-		bot, err := botPlacementOf(q, &e, &botX)
-		if err != nil {
-			return err
-		}
 		if best != nil {
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) {
 				afterCommit(q, func() {
@@ -2734,7 +2710,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
-			claimed.BotHomeBusySince = nil
 			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait, claimed.HostRefusals = nil, nil, nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
@@ -2838,16 +2813,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
 			}
-			if err := bot.report(q, id, k.accounts, cs, best, deref(e.projectID()), botX.Harness); err != nil {
-				return err
-			}
 			if deref(e.TaskID) != "" {
 				return closeResolvedTaskBrowserWait(q, *e.TaskID, id)
 			}
 			return nil
-		}
-		if err := bot.report(q, id, k.accounts, cs, nil, deref(e.projectID()), botX.Harness); err != nil {
-			return err
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
 		if first != nil {
@@ -3063,7 +3032,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		waitChanged := func(cur *dispatchExecution) bool {
 			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
 				valueOr(cur.PlacementWait) != valueOr(observedPlacement) || !maps.Equal(cur.HostRefusals, refused) ||
-				probeHold != (cur.HomeProbeWaitSince != nil) || e.botHomeBusy != (cur.BotHomeBusySince != nil) || defect != isTrue(cur.PlacementDefect)
+				probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
 		}
 		if waitChanged(cur) {
 			claimed, err := claimRow(q, id)
@@ -3089,11 +3058,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				cur.HomeProbeWaitSince = nil
 			} else if cur.HomeProbeWaitSince == nil {
 				cur.HomeProbeWaitSince = ptr(nowMs())
-			}
-			if !e.botHomeBusy {
-				cur.BotHomeBusySince = nil
-			} else if cur.BotHomeBusySince == nil {
-				cur.BotHomeBusySince = ptr(nowMs())
 			}
 			if held != nil && cause == "host:"+held.Host+":updating" {
 				if cur.HomeUpdateWaitSince == nil {
@@ -3131,7 +3095,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if proposal, err := pinsProposalTrial(q, cur); err != nil || proposal {
 			return err // the proposal's line on the coordinator's list names the wait (pins_proposals.go), never the subscription's Problem
 		}
-		if !eligibility && (bot == nil || bot.home == "") {
+		if !eligibility {
 			afterCommit(q, func() {
 				st.addSubscriptions(blocked, id, cur.CreatedAt)
 				if !changed && quota != nil && code == RefusalSubscriptionLimit {
@@ -3141,7 +3105,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 			})
 		}
-		if (bot == nil || bot.home == "") && (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
+		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) &&
 			!strings.HasPrefix(cause, "route:") { // route health owns that wait and its Problem (routetest.go)
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
@@ -3611,6 +3575,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if jsonIsObject(liveSession.AgentConfig) {
 		_ = json.Unmarshal(liveSession.AgentConfig, &cfg)
 		_ = lenientDecode(liveSession.AgentConfig, &prof)
+		for _, key := range contract.ProfileLineKeys {
+			delete(cfg, key)
+		}
 	}
 	setup := "run"
 	if liveSession.Setup != nil {

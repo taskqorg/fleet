@@ -38,9 +38,6 @@ func settleBotRun(q *Request, executionID string) error {
 		}
 	}
 	if e.BotContext != nil && e.terminal() {
-		if _, err := unscoped(q, func() (struct{}, error) { return struct{}{}, botHostRunEnded(q, e.BotContext.BotID) }); err != nil {
-			return err
-		}
 		if _, err := unscoped(q, func() (struct{}, error) { return struct{}{}, settleRunProblems(q, e) }); err != nil {
 			return err
 		}

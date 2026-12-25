@@ -32,13 +32,6 @@ func TestReadinessHarnessNotOffered(t *testing.T) {
 			t.Errorf("%s: %s", c.name, enc(r))
 		}
 	}
-	// Claude runs on a Linux server that is named for it (docs/designs/fleet-lab.md R3.8), and not under WSL by that name.
-	if pl, err := claudePlacement("linux-server", "linux", "7.0.0-generic"); pl != "linux-server" || err != nil {
-		t.Errorf("a named Linux server: %q %v", pl, err)
-	}
-	if _, err := claudePlacement("linux-server", "linux", "6.6.0-microsoft-standard-WSL2"); err == nil {
-		t.Error("WSL passes as a Linux server")
-	}
 	// An unobserved App merge rule is a gap only on the publisher host, the one host that can observe it.
 	app := contract.ProjectRepo{Remote: new("https://github.com/" + projectpublisher.Repo + ".git"), DefaultBranch: new("unobserved")}
 	if c := forgeReadinessChecks(app, "windows"); len(c) != 0 {

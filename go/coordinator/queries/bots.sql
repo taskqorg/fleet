@@ -15,8 +15,7 @@ WITH conversation AS (
 SELECT b.id, b.code, b.project_id, b.director, b.revision, b.memory_revision,
        cv.id AS conversation_id,
        b.paused, b.paused_at, b.paused_by, b.resumed_at,
-       s.name, s.purpose, s.profile_id, s.instructions, s.soul, s.duty, s.home_host, s.spare_host, s.spare_after_minutes,
-       b.host_line, b.host_blocked,
+       s.name, s.purpose, s.profile_id, s.instructions, s.soul, s.duty,
        s.created_at AS revision_created_at,
        coalesce(m.memory, '')::text AS memory,
        ar.id AS active_run_id,
@@ -53,7 +52,7 @@ WHERE b.id = $1;
 -- name: BotList :many
 SELECT b.id, b.code, b.project_id, b.revision,
        cv.id AS conversation_id,
-       b.paused, s.name, s.purpose, b.host_line, b.host_blocked,
+       b.paused, s.name, s.purpose,
        coalesce(ar.id, '')::text AS active_run_id, coalesce(lr.state::text, '')::text AS last_run_state, coalesce(lr.started_at, lr.updated_at, 'epoch'::timestamptz)::timestamptz AS last_run_at,
        av.id AS avatar_artifact_id, av.media_type AS avatar_media_type, b.avatar_still_artifact_id, b.avatar_glow,
        b.identity_color, b.identity_pattern, coalesce((SELECT ic.colour FROM identity_colour ic WHERE ic.kind = 'bot' AND ic.id = b.id), '')::text AS auto_color,
@@ -95,11 +94,11 @@ VALUES ($1, $2, $3, 1)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: BotSettingsRevisionInsert :exec
-INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host, spare_after_minutes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, @duty::jsonb, @home_host, @spare_host, @spare_after_minutes);
+INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
+VALUES ($1, $2, $3, $4, $5, $6, $7, @duty::jsonb);
 
 -- name: BotSettingsAdvance :execrows
-UPDATE bot SET revision = revision + 1, host_line = '', host_blocked = false WHERE id = $1 AND revision = $2;
+UPDATE bot SET revision = revision + 1 WHERE id = $1 AND revision = $2;
 
 -- name: BotMemoryRevisionInsert :exec
 INSERT INTO bot_memory_revision(bot_id, revision, memory) VALUES ($1, $2, $3);
@@ -506,17 +505,13 @@ FROM task t
 WHERE t.project_id = $1 AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
 ORDER BY t.seq;
 
--- name: BotPlacementInputs :one
--- What placement reads of a bot: its name and the hosts named in the settings revision the run is pinned to.
-SELECT s.name, s.home_host, s.spare_host, s.spare_after_minutes
-FROM bot_revision s WHERE s.bot_id = @id::text AND s.revision = @revision::int;
+-- name: BotAnsweredModel :one
+-- The bot's last run that reported the model that answered it, with the model it asked for.
+SELECT coalesce(e.model, '')::text AS requested, t.model::text AS answered FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+WHERE e.bot_id= @bot_id::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND t.model<>''
+ORDER BY e.started_at DESC NULLS LAST LIMIT 1;
 
--- name: BotHostLineSet :execrows
--- Why the bot is not on its home host; written only on a change, and only for a run that still waits or starts: the
--- row lock orders this after a concurrent stop of the run.
-UPDATE bot SET host_line = @host_line::text, host_blocked = @host_blocked::boolean
-WHERE id = @id::text AND (host_line, host_blocked) IS DISTINCT FROM (@host_line::text, @host_blocked::boolean)
-  AND EXISTS (SELECT 1 FROM execution e WHERE e.id = @execution_id::text AND e.state = 'preparing' FOR UPDATE);
-
--- name: BotHostWaitClear :execrows
-UPDATE bot SET host_line = '', host_blocked = false WHERE id = @id::text AND host_blocked;
+-- name: ModelLineAnswered :many
+-- The models that answered the runs of a model line's trial.
+SELECT DISTINCT t.model::text FROM experiment x JOIN execution e ON e.experiment_id=x.id JOIN execution_totals t ON t.execution_id=e.id
+WHERE x.lab_group= @lab_group::text AND t.model<>'';

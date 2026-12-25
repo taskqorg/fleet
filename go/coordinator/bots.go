@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -86,8 +85,6 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 	for _, row := range rows {
 		out.Bots = append(out.Bots, contract.BotListItem{
 			Id:             row.ID,
-			HostLine:       nonEmptyPtr(row.HostLine),
-			HostBlocked:    &row.HostBlocked,
 			Code:           row.Code,
 			ProjectId:      row.ProjectID,
 			Name:           row.Name,
@@ -125,8 +122,6 @@ func readBotFull(q *Request, id string) (botFull, error) {
 		Code:           row.Code,
 		ProjectId:      row.ProjectID,
 		Director:       row.Director,
-		HostLine:       nonEmptyPtr(row.HostLine),
-		HostBlocked:    &row.HostBlocked,
 		Revision:       int64(row.Revision),
 		Memory:         row.Memory,
 		MemoryRevision: int64(row.MemoryRevision),
@@ -149,12 +144,7 @@ func readBotFull(q *Request, id string) (botFull, error) {
 			Instructions: row.Instructions,
 			Soul:         row.Soul,
 			Duty:         botDutyOf(row.Duty),
-			HomeHost:     nonEmptyPtr(row.HomeHost),
-			SpareHost:    nonEmptyPtr(row.SpareHost),
 		},
-	}
-	if minutes := int64(row.SpareAfterMinutes); minutes > 0 {
-		rec.Settings.SpareAfterMinutes = &minutes
 	}
 	return botFull{
 		BotRecord:         rec,
@@ -190,6 +180,9 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 	bot, err := readBot(q, r.BotId)
 	canEdit := botDirects(q, bot) == nil && botMayCall(q, "bot_settings_save") == nil
 	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
+	if err == nil {
+		out.Model, err = botModel(q, bot)
+	}
 	if err != nil || !bot.Paused {
 		return out, err
 	}
@@ -227,26 +220,8 @@ func validateBotSettings(q *Request, settings contract.BotSettings) error {
 	if strings.TrimSpace(settings.Name) == "" {
 		return fail(400, "Enter a bot name")
 	}
-	if _, err := readTrustedProfile(q, settings.ProfileId); err != nil {
-		return err
-	}
-	home, spare := deref(settings.HomeHost), deref(settings.SpareHost)
-	if home != "" && home == spare {
-		return fail(400, "Choose a spare host other than the home")
-	}
-	hosts, err := executionHostIDs(q)
-	if err != nil {
-		return err
-	}
-	for _, id := range []string{home, spare} {
-		if id != "" && !slices.Contains(hosts, id) {
-			return fail(400, "No execution host "+id)
-		}
-	}
-	if settings.SpareAfterMinutes != nil && (*settings.SpareAfterMinutes < 1 || *settings.SpareAfterMinutes > 1440) {
-		return fail(400, "Wait for a busy home from 1 to 1440 minutes")
-	}
-	return nil
+	_, err := readTrustedProfile(q, settings.ProfileId)
+	return err
 }
 
 func validateBotSchedule(scheduleTime, scheduleZone string) error {
@@ -337,7 +312,6 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	err = q.db().BotSettingsRevisionInsert(q.ctx(), db.BotSettingsRevisionInsertParams{
 		BotID: r.BotId, Revision: int32(revision), Name: settings.Name, Purpose: settings.Purpose,
 		ProfileID: settings.ProfileId, Instructions: settings.Instructions, Soul: settings.Soul, Duty: botDutyJSON(settings.Duty),
-		HomeHost: deref(settings.HomeHost), SpareHost: deref(settings.SpareHost), SpareAfterMinutes: int32(valueOr(settings.SpareAfterMinutes)),
 	})
 	if err != nil {
 		return out, err

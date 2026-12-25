@@ -439,18 +439,11 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if err != nil || e.BotContext == nil {
 			return out, err
 		}
-		out, err = preferOtherBotHost(q, e.BotContext.BotID, out, func(host string) ([]*candidate, error) {
+		return preferOtherBotHost(q, e.BotContext.BotID, out, func(host string) ([]*candidate, error) {
 			trial := *e
 			trial.avoidBotHost = host
 			return a.rankCandidates(q, &trial, k)
 		})
-		if err != nil || e.Dispatch == nil {
-			return out, err
-		}
-		// The bot's home leads and its spare follows, over the routes of every model.
-		bot, err := botPlacementOf(q, e, e.Dispatch)
-		bot.rank(out, e, nowMs())
-		return out, err
 	}
 	var pipeline *runRecord
 	index := -1

@@ -48,7 +48,6 @@ const (
 	RefusalHostAvoided                     RefusalCode = "host_avoided"
 	RefusalHostPreparation                 RefusalCode = "host_preparation"
 	RefusalHostBotNoOperations             RefusalCode = "host_bot_no_operations"
-	RefusalBotSpareWait                    RefusalCode = "bot_spare_wait"
 	RefusalRouteDown                       RefusalCode = "route_down"
 	RefusalSubscriptionPaused              RefusalCode = "subscription_paused"
 	RefusalSubscriptionLimit               RefusalCode = "subscription_limit"
@@ -74,8 +73,6 @@ const (
 	RefusalPlacementRequestedSubscription RefusalCode = "placement_requested_subscription"
 	RefusalHostRequested                  RefusalCode = "host_requested"
 	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
-	RefusalHostNotBots                    RefusalCode = "host_bot_elsewhere"
-	RefusalSubscriptionBotsOnly           RefusalCode = "subscription_bots_only"
 
 	// Defect causes: something is missing or broken on a resource.
 	RefusalForgePermissionDenied       RefusalCode = "forge_permission_denied"
@@ -121,11 +118,10 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostOverloaded, Class: ClassPassing},
 	{Code: RefusalHostConcurrency, Class: ClassPassing},
 	{Code: RefusalHostPaused, Class: ClassPassing},
-	{Code: RefusalHostAvoided, Class: ClassPassing},         // Request- or task-scoped avoidance, never a global host mark
-	{Code: RefusalHostPreparation, Class: ClassPassing},     // Fleet retries after a start succeeds on the host, or one probe later
-	{Code: RefusalRouteDown, Class: ClassPassing},           // route health: a down route is tested about every 10 minutes
+	{Code: RefusalHostAvoided, Class: ClassPassing},     // Request- or task-scoped avoidance, never a global host mark
+	{Code: RefusalHostPreparation, Class: ClassPassing}, // Fleet retries after a start succeeds on the host, or one probe later
+	{Code: RefusalRouteDown, Class: ClassPassing},       // route health: a down route is tested about every 10 minutes
 	{Code: RefusalHostBotNoOperations, Class: ClassPassing}, // a preference: the bot runs there when no other host can take it
-	{Code: RefusalBotSpareWait, Class: ClassPassing},        // a busy home: the spare takes the bot after its wait
 	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
 	{Code: RefusalBudgetReached, Class: ClassPassing},
@@ -153,8 +149,6 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalPlacementRequestedSubscription, Class: ClassIntendedSetting},
 	{Code: RefusalHostRequested, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementReviewAuthority, Class: ClassIntendedSetting},
-	{Code: RefusalHostNotBots, Class: ClassIntendedSetting},
-	{Code: RefusalSubscriptionBotsOnly, Class: ClassIntendedSetting},
 
 	// Defects
 	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
@@ -495,12 +489,6 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostAvoided, res
 		case rest == "preparation":
 			return RefusalHostPreparation, res
-		case rest == "bots-only":
-			return RefusalSubscriptionBotsOnly, res
-		case rest == "not-bot-host":
-			return RefusalHostNotBots, res
-		case rest == "bot-spare-wait":
-			return RefusalBotSpareWait, res
 		case rest == "no-operations":
 			return RefusalHostBotNoOperations, res
 		case rest == "required-platform":
@@ -575,7 +563,7 @@ func connectionPlacementRefusal(code string) RefusalCode {
 // of the director is bound to the host. No pass clears it without a changed setting.
 func eligibilityRefusal(code RefusalCode) bool {
 	switch code {
-	case RefusalDirectorSubscription, RefusalSubscriptionNotTaken, RefusalHostHolder, RefusalHostSubscriptionHarness, RefusalSubscriptionBotsOnly:
+	case RefusalDirectorSubscription, RefusalSubscriptionNotTaken, RefusalHostHolder, RefusalHostSubscriptionHarness:
 		return true
 	}
 	return false

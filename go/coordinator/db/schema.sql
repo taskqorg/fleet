@@ -313,9 +313,7 @@ CREATE TABLE bot (
   "identity_pattern" text NOT NULL,
   "unpaused_at" timestamp with time zone,
   "failed_wakes" integer NOT NULL,
-  "wakes_failing" boolean NOT NULL,
-  "host_line" text NOT NULL,
-  "host_blocked" boolean NOT NULL
+  "wakes_failing" boolean NOT NULL
 );
 CREATE TABLE bot_automation (
   "id" text NOT NULL,
@@ -351,10 +349,7 @@ CREATE TABLE bot_revision (
   "schedule_zone" text NOT NULL,
   "wake_on_needs_you" boolean NOT NULL,
   "created_at" timestamp with time zone NOT NULL,
-  "duty" jsonb NOT NULL,
-  "home_host" text NOT NULL,
-  "spare_host" text NOT NULL,
-  "spare_after_minutes" integer NOT NULL
+  "duty" jsonb NOT NULL
 );
 CREATE TABLE bot_run (
   "id" text NOT NULL,

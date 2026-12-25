@@ -3,14 +3,14 @@
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
 // gauges, slots in start order), executions_runners (strips, figures, slot details), executions_list (failures in
 // plain words), live_tasks (task codes and projects, done today), live_host_history (intake starts and host
-// resource history), delivery_status, executions_ci, project_list, bot_list (bots no host can take).
+// resource history), delivery_status, executions_ci, project_list.
 import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, ProblemRow, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, zone,
   timeOf, billedText, notBilledText, spendOf, type SpendPair,
@@ -21,7 +21,6 @@ import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { HistoryRows } from './history.tsx';
-import { botPath } from './bots.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
@@ -94,9 +93,6 @@ export function Live(props: { wall: boolean }) {
   const failuresOp = useOp('executions_list', { needsYou: true }, { quiet: 30_000, every: 30_000 });
   const liveTasks = useView('live_tasks', () => ({...scopeIds(), timezone: zone()}), {quiet: 15_000, revalidate: true});
   const projectsOp = useOp('project_list', {});
-  const botsOp = useOp('bot_list', () => scopeIds(), { quiet: 15_000 });
-  // Bots no host can take (their home and spare both refuse): the line the coordinator stored with the last placement.
-  const blockedBots = createMemo(() => (botsOp.data?.bots ?? []).filter(b => b.hostBlocked && !b.paused && b.hostLine));
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds(), { afterCurrent: true });
@@ -652,13 +648,6 @@ export function Live(props: { wall: boolean }) {
         }} />
       <div class="live-cols">
         <div class="live-main">
-          <Show when={blockedBots().length}>
-            <section aria-label="Bots">
-              {head('Bots', blockedBots().length, '/library/bots')}
-              <For each={blockedBots()} keyed={b => b.id}>{bot => <ProblemRow severity="failure" title={bot().name} facts={bot().hostLine!}
-                actions={props.wall ? [] : [{ label: 'Open bot', onClick: () => go(botPath(bot())) }]} />}</For>
-            </section>
-          </Show>
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
           <Show when={work().length || stalledCount() || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
             <section aria-label="In work">
