@@ -262,12 +262,6 @@ func refreshRequestAccess(q *Request) error {
 		p.Grants = []personGrant{{"project", project}}
 		p.MachineProjects = []string{project}
 	}
-	if home := q.botHome; home != "" {
-		if !mayAccessProjectID(p, home) {
-			return fail(403, "The director no longer has access to the bot's project")
-		}
-		p = scopedPerson(p, home)
-	}
 	q.person = p
 	if q.tx != nil {
 		sc := requestDatabaseScope(q)

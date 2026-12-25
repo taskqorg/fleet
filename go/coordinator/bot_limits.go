@@ -117,10 +117,14 @@ func generalBotHome(q *Request, executionID, project string) (string, error) {
 	return bot.ProjectId, nil
 }
 
+// generalBotReads: the reads that their contract does not mark as read, because they run as long operations.
+var generalBotReads = []string{"telemetry_trace", "telemetry_findings", "telemetry_disk", "execution_host_pressure",
+	"ci_job_host_pressure", "gitlab_ci_pipeline", "host_diagnose", "host_read", "host_health", "host_metrics_series"}
+
 // bindGeneralBot sets what a general bot's call reaches. A read reaches every project of the director. A write keeps to
 // the bot's project, rows included, except task_create: a task is how it asks for a change elsewhere.
 func (q *Request) bindGeneralBot(home, name string, args json.RawMessage) error {
-	if contract.Operations[name].Read || name == "project_readiness" && jsonPathString(args, "mode") == "status" {
+	if contract.Operations[name].Read || slices.Contains(generalBotReads, name) || name == "project_readiness" && jsonPathString(args, "mode") == "status" {
 		q.botReads = true
 		return nil
 	}
