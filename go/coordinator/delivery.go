@@ -766,6 +766,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 	}); err != nil {
 		log.Printf("delivery authority reconciliation: %v", err)
 	}
+	if rerr := a.store.Read(ctx, nil, settleCachedPublishingRecords); rerr != nil {
+		log.Printf("delivery publishing records: %v", rerr)
+	}
 	if err == nil {
 		gcCtx, gc := deliverySpan(ctx, "publishing-gc")
 		gcErr := enqueuePublishingGC(gcCtx, a, next, now, publishingGCRead)

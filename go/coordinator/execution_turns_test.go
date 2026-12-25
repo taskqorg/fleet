@@ -1721,6 +1721,78 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// The stored receipts of a pull request end while it waits in the merge queue, and the bounded closed list no
+	// longer holds it: only the retained merge can say it merged (T-FLT-1383, the receipts of fleet#2727).
+	t.Run("merged publishing record", func(t *testing.T) {
+		repos, cached := deliveryLast.repos, pubRecords
+		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
+		const project, merged = "mergedrecord", "2026-12-24T15:38:53Z"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr"},
+			"repos": []doc{{"id": "main", "remote": "git@github.com:taskqorg/fleet.git", "forge": "github", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		for _, c := range []struct {
+			name, table string // where Delivery retained the merge
+			number      int64
+		}{{"queued, merge not retained", "", 9001}, {"delivery history", "delivery_pr", 9002}, {"task delivery proof", "task_delivery_result", 9003}} {
+			task, sid, run, head := newID(), newID(), newID(), strings.Repeat("a", 40)
+			url := fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", c.number)
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			for _, table := range []string{"task", "session", "execution"} {
+				lifecycleSQL(t, e, "UPDATE "+table+" SET project_id=$2 WHERE id=$1", map[string]string{"task": task, "session": sid, "execution": run}[table], project)
+			}
+			receipt := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Kind: "pull_request",
+				Number: c.number, Url: url, Branch: "fleet/" + sid, HeadSha: head, State: "OPEN", AutoMergeEnabled: ptr(true), SourceExecutionId: &run}
+			lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented','publishing:taskqorg/fleet','status',$3,now()-interval '1 day',$2::text::jsonb)",
+				newID(), string(jsonBytes(receipt)), project)
+			switch c.table {
+			case "delivery_pr":
+				lifecycleSQL(t, e, "INSERT INTO delivery_pr(id,project_id,number,payload) VALUES($1,'fleet',$2,$3::text::jsonb)",
+					fmt.Sprintf("delivery-pr:%d", c.number), c.number, string(jsonBytes(doc{"url": url, "headSha": head, "merged": merged})))
+			case "task_delivery_result":
+				lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$3,$2::text::jsonb,$1)",
+					task, string(jsonBytes(doc{"url": url, "headSha": head, "mergedAt": merged})), project)
+			}
+			deliveryMu.Lock()
+			deliveryLast.repos = map[string]*deliveryRepo{}
+			deliveryMu.Unlock()
+			check := func(read string) {
+				code, reply := e.callJSON(t, "POST", "/api/ops/publishing_status", doc{"projectId": project, "taskId": task}, e.ownerHeaders())
+				var got contract.PublishingStatusReply
+				if err := json.Unmarshal(jsonBytes(reply), &got); err != nil || code != 200 || len(got.Records) != 1 || len(got.Items) != 1 {
+					t.Fatalf("%s, %s: %d %v %v", c.name, read, code, reply, err)
+				}
+				want, at := contract.DeliveryStageMqWait, ""
+				if c.table != "" {
+					want, at = contract.DeliveryStageMerged, merged
+				}
+				if got.Records[0].Stage != string(want) || got.Items[0].Stage != want || deref(got.Items[0].Merged) != at {
+					t.Errorf("%s, %s: record %s, item %s merged %q, want %s %q", c.name, read, got.Records[0].Stage, got.Items[0].Stage, deref(got.Items[0].Merged), want, at)
+				}
+			}
+			pubMu.Lock()
+			pubRecords = map[string]cachedPublishingRecord{}
+			pubMu.Unlock()
+			check("rebuilt from receipts after a restart")
+			rec := publishingRecordToContract(&receipt, now.Format(time.RFC3339))
+			key := publishingRecordKey(project, rec)
+			pubMu.Lock()
+			pubRecords = map[string]cachedPublishingRecord{key: {PublishingRecord: rec, observedAt: now.Add(-time.Hour)}}
+			pubMu.Unlock()
+			check("cached")
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, settleCachedPublishingRecords); err != nil {
+				t.Fatal(c.name, err)
+			}
+			pubMu.Lock()
+			stage := pubRecords[key].Stage
+			pubMu.Unlock()
+			if (stage == string(contract.DeliveryStageMerged)) != (c.table != "") {
+				t.Errorf("%s: the cache the tasks' stage reads holds %s", c.name, stage)
+			}
+		}
+	})
+
 	t.Run("activity", func(t *testing.T) {
 		const host = "activity-host"
 		e.registerHost(t, host)

@@ -1127,6 +1127,52 @@ func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRe
 	return i, err
 }
 
+const publishingMergedChanges = `-- name: PublishingMergedChanges :many
+SELECT coalesce(p.payload->>'url','')::text AS url, coalesce(p.payload->>'headSha','')::text AS head_sha,
+  coalesce(p.payload->>'merged','')::text AS merged_at
+FROM delivery_pr p
+WHERE p.number=ANY($1::bigint[]) AND p.payload->>'url'=ANY($2::text[])
+  AND p.payload->>'merged'<>'' AND p.tombstoned_at IS NULL
+UNION ALL
+SELECT coalesce(d.proof->>'url','')::text, coalesce(d.proof->>'headSha','')::text, coalesce(d.proof->>'mergedAt','')::text
+FROM task_delivery_result d
+WHERE d.project_id=ANY($3::text[]) AND d.proof->>'url'=ANY($2::text[])
+  AND d.proof->>'mergedAt'<>''
+`
+
+type PublishingMergedChangesParams struct {
+	Numbers    []int64
+	Urls       []string
+	ProjectIds []string
+}
+
+type PublishingMergedChangesRow struct {
+	Url      string
+	HeadSha  string
+	MergedAt string
+}
+
+// The merges Delivery retained for these pull requests: its history of Fleet's repository and each task's delivery proof.
+func (q *Queries) PublishingMergedChanges(ctx context.Context, arg PublishingMergedChangesParams) ([]PublishingMergedChangesRow, error) {
+	rows, err := q.db.Query(ctx, publishingMergedChanges, arg.Numbers, arg.Urls, arg.ProjectIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PublishingMergedChangesRow
+	for rows.Next() {
+		var i PublishingMergedChangesRow
+		if err := rows.Scan(&i.Url, &i.HeadSha, &i.MergedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskPublishingStatusReceipts = `-- name: TaskPublishingStatusReceipts :many
 WITH task_scope AS MATERIALIZED (
  SELECT id, project_id FROM task

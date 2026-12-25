@@ -20,6 +20,8 @@ GitHub PRs and GitLab MRs (including self-hosted) use `project-publishing` and `
 
   A task-scoped read can recover its managed records after a coordinator restart from successful retained receipts that identify the task's source execution in the same authorized project. Apply the same provider observation ordering and respect durable closes and newer publications. A receipt fenced by a later replay can link a qualifying provider observation for display. This read creates no receipts, commands or publishing authority.
 
+  The provider's merged list is bounded, so it cannot correct an older record. A record whose request URL has a retained merge, in Delivery's history or in a task's delivery proof, reads as merged, both rebuilt from receipts and cached. A merge that left the list without either retained row, and a closure without merge that left it, are not corrected this way.
+
   Task Detail uses one `publishing_status` read for its resolved `projectId` and `taskId`. A taskless delivery change invalidates this read when its ID is exactly `delivery-state:<projectId>` and its touches include `publishing_status`. Changes with a task ID use the usual task scope.
 
   A confirmed cancellation clears the restored merge queue state when its original observation follows the selected receipt for the same project, change and exact head. The source execution must link to the task. An owner cancellation without a source execution can use its verified command and the managed change's existing task binding, including on a renamed branch. This display link leaves the original receipt intact.

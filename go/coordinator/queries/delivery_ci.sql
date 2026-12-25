@@ -615,3 +615,16 @@ WHERE project_id = sqlc.arg(project_id)::text AND split_part(target, ':', 1) = '
  AND lower(value->>'repo') = lower(sqlc.arg(repo)::text) AND value->>'branch' = sqlc.arg(branch)::text
  AND value->>'host' = sqlc.arg(host)::text AND value->>'provider' = sqlc.arg(provider)::text
 ORDER BY seq DESC LIMIT 1;
+
+-- name: PublishingMergedChanges :many
+-- The merges Delivery retained for these pull requests: its history of Fleet's repository and each task's delivery proof.
+SELECT coalesce(p.payload->>'url','')::text AS url, coalesce(p.payload->>'headSha','')::text AS head_sha,
+  coalesce(p.payload->>'merged','')::text AS merged_at
+FROM delivery_pr p
+WHERE p.number=ANY(sqlc.arg(numbers)::bigint[]) AND p.payload->>'url'=ANY(sqlc.arg(urls)::text[])
+  AND p.payload->>'merged'<>'' AND p.tombstoned_at IS NULL
+UNION ALL
+SELECT coalesce(d.proof->>'url','')::text, coalesce(d.proof->>'headSha','')::text, coalesce(d.proof->>'mergedAt','')::text
+FROM task_delivery_result d
+WHERE d.project_id=ANY(sqlc.arg(project_ids)::text[]) AND d.proof->>'url'=ANY(sqlc.arg(urls)::text[])
+  AND d.proof->>'mergedAt'<>'';
