@@ -6092,6 +6092,25 @@ func TestSQLRules(t *testing.T) {
 		write(func(q *Request) error {
 			return runTokenPut(q, runToken{ID: "run-token:own-spend", Sha256: "own-spend", SystemActor: ptr("coordinator"), CreatedAt: jsonBytes(nowMs())})
 		})
+		// Fleet's own read, under the token it really mints (a step token), is written once; a job's key keeps the full record.
+		var system string
+		write(func(q *Request) error {
+			m, err := mintGrantFor(q, mintRun{ExecutionID: ptr("paid-read:one"), ProjectID: ptr(project), Step: true, SystemActor: ptr("coordinator")}, []string{"paid"})
+			system = sha256hex([]byte(deref(m.Token)))
+			return err
+		})
+		for key, want := range map[*string]int{nil: 0, ptr("paid:job"): 1} {
+			id := newID()
+			write(func(q *Request) error {
+				_, err := connRecord(q, contract.CallLine{CallId: id, TokenSha256: &system, ExecutionId: ptr("paid-read:one"), Connection: "paid", Tool: "usage",
+					Status: 200, Outcome: contract.CallOutcomeOk, StartedAt: nowMs(), Ms: 5, UsageKey: key})
+				return err
+			})
+			var full int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM execution WHERE id='call:'||$1", id).Scan(&full); err != nil || full != want {
+				t.Errorf("a system read with usage key %v: %d full records (%v), want %d", deref(key), full, err, want)
+			}
+		}
 		gap := record("own-spend", "web_extract", contract.CallOutcomeOk, nil)
 		lost, free := record("own-spend", "web_extract", contract.CallOutcomeUnknown, nil), record("agent-spend", "usage", contract.CallOutcomeOk, nil)
 		for id, want := range map[string]int64{gap: 1, record("own-spend", "web_extract", contract.CallOutcomeError, nil): 0, lost: 1, free: 0,

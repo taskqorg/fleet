@@ -60,7 +60,6 @@ Not built: delivery (`delivery_create`, `delivery_generate`, `delivery_step`, `d
 - The operator confirms a static-site task with a project question.
 - A research pipeline run, or a retained run, feeds a Codex generation run (gpt-6.1-sol, low effort). That run writes `output/index.html` and CSS with a Sources section.
 - A program worker integrates the bounded HTML/CSS artifacts into the project repo (pull request, then merge after checks) and publishes them.
-- After a verified merge, `base-updated` asks every environment host to fast-forward its clean checkout.
 - `session_deliver` opens and merges the pull request of an agent session's pushed branch `<branchPrefix>/<sessionId>`.
 
 ## Executor and gateway

@@ -63,7 +63,6 @@ Every setting is per project; absent key means the default below. The repository
 | `integration.mergeMethod` | `squash` | `squash` \| `merge` \| `rebase`. |
 | `integration.autoMerge` | `true` | Fleet can request provider auto-merge through required checks and the merge queue when configured. With `false`, the PR or MR stays open for a reviewer or the owner. |
 | `integration.autoAccept` | `null` | Auto-accept and complete a task once its linked PR merges and delivers (`null` follows `integration.mode == "pr" && integration.autoMerge`); `false` keeps an `acceptance` question open for a person. |
-| `integration.syncCheckoutAfterMerge` | `true` | After a verified merge each environment host fast-forwards its clean checkout (`base-updated`); see [Checkout sync](#checkout-sync). |
 | `integration.staleBaseDays` | `7` | Integer `0`–`3650`. Before review or CI (`publish_draft`, detached `reviewHeadSha` checkout, and managed `rerun_failed`), a branch whose merge base is more than this many days older than `origin/<defaultBranch>` is updated from the base branch (or refused for read-only review/rerun). `0` disables the check. |
 | `integration.branchUpdateMethod` | `"rebase"` | `rebase` \| `merge`. Repository policy used when updating a stale PR branch from its base branch (`taskqorg/fleet` requires `rebase`). Conflicts abort cleanly with `rerere` disabled and name the conflicting files without automatic resolution. |
 | `identity` | `null` | `{name, email}` for `GIT_AUTHOR_*`/`GIT_COMMITTER_*` of agent and delivery commits. |
@@ -96,10 +95,6 @@ Example `project.json` (shortened):
 The system helps and never stalls silently. Setup failure, expired credential or binding, teardown failure, unknown effect, merge conflict, dirty checkout: each is recorded as an event on its execution with a reason code and is readable by people and agents through the same API and MCP. Nothing is retried or deleted silently; a kept worktree waits for a later cleanup procedure.
 
 Not built: a single attention view over these failures that an operator, architect or supervisor agent can take and assign. Its model (new entity or existing execution states and events) is decided with the data model.
-
-### Checkout sync
-
-The coordinator never touches host checkouts. After a verified merge it sends `base-updated {sha}` to each environment host of the project. The executor (`go/executor/checkout_sync.go`) fetches and fast-forwards a checkout only if it is clean; otherwise it reports `checkout-dirty`, `fetch-failed` or `not-fast-forward` and leaves it untouched. Known property: these `git fetch` and `git merge` run inside the host checkout under that repository's own `.git/config` (hooks are off, system and global config are not read). A checkout is the operator's, so its config is trusted like the checkout itself; an agent with write access to the checkout's `.git` could set a command there that this sync later runs.
 
 ### Not decided
 

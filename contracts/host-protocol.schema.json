@@ -1082,7 +1082,6 @@
         {"$ref": "#/$defs/ScriptCommand"},
         {"$ref": "#/$defs/ReadinessCommand"},
         {"$ref": "#/$defs/PrepareCheckoutCommand"},
-        {"$ref": "#/$defs/BaseUpdatedCommand"},
         {"$ref": "#/$defs/TeardownCommand"},
         {"$ref": "#/$defs/ArtifactCopyCommand"},
         {"$ref": "#/$defs/ArtifactVerifyCommand"},
@@ -1148,13 +1147,6 @@
         "repo": {"$ref": "#/$defs/ProjectRepo"},
         "checkoutPath": {"type": "string"}
       }
-    },
-    "BaseUpdatedCommand": {
-      "$comment": "kind base-updated: sync the checkout to its new base",
-      "type": "object",
-      "additionalProperties": true,
-      "required": ["id", "kind", "executionId"],
-      "properties": {"id": {"type": "string"}, "kind": {"const": "base-updated"}, "executionId": {"type": "string"}, "sessionId": {"type": "string"}, "hostId": {"type": "string"}, "traceparent": {"type": "string", "$comment": "the validated W3C parent of this durable command; absent on older coordinators"}, "run": {"$ref": "#/$defs/CommandRun"}, "payload": {"$ref": "#/$defs/ProjectPayload"}}
     },
     "TeardownCommand": {
       "$comment": "kind teardown: the session's worktree teardown",
@@ -1419,7 +1411,6 @@
         "stop",
         "script",
         "readiness",
-        "base-updated",
         "prepare-checkout",
         "teardown",
         "artifact-copy",
@@ -1713,7 +1704,7 @@
           "type": "boolean"
         }
       },
-      "$comment": "readiness, base-updated and teardown: the project context plus kind-specific fields"
+      "$comment": "readiness and teardown: the project context plus kind-specific fields"
     },
     "TeardownOutput": {
       "type": "object",
@@ -1914,9 +1905,6 @@
         "autoMerge": {
           "type": "boolean"
         },
-        "syncCheckoutAfterMerge": {
-          "type": "boolean"
-        },
         "staleBaseDays": {
           "type": "integer",
           "minimum": 0
@@ -2039,8 +2027,6 @@
         "setup",
         "readiness",
         "readiness.failed",
-        "checkout.synced",
-        "sync-failed",
         "teardown",
         "script.started",
         "script.timeout",
@@ -3247,59 +3233,6 @@
           }
         }
       }
-    },
-    "CheckoutResult": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "checkoutPath",
-        "status"
-      ],
-      "properties": {
-        "checkoutPath": {
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/CheckoutStatus"
-        },
-        "sha": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        }
-      }
-    },
-    "CheckoutSync": {
-      "$comment": "data of a checkout.synced or sync-failed event",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "hostId",
-        "sha",
-        "checkouts"
-      ],
-      "properties": {
-        "hostId": {
-          "type": "string"
-        },
-        "sha": {
-          "type": "string"
-        },
-        "checkouts": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CheckoutResult"
-          }
-        }
-      }
-    },
-    "CheckoutStatus": {
-      "type": "string",
-      "enum": [
-        "synced",
-        "failed"
-      ]
     },
     "ReadinessFailed": {
       "$comment": "data of a readiness.failed event",
