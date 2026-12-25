@@ -60,7 +60,7 @@ export function LiveRow(p: LiveRowProps) {
       </>
     );
     if (r.kind === 'delivery') return <><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><StageChip stage={r.stage} />{r.facts}</>;
-    if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><Show when={r.fact}><span class="lr-fact mono">{r.fact}</span></Show></>;
+    if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><Show when={r.fact}><span class="lr-fact">{r.fact}</span></Show></>;
     if (r.kind === 'runner') return <>
       <i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span>
       <Show when={r.activity} fallback={<span class="lr-fact mono">{r.fact}</span>}>

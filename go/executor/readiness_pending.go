@@ -76,6 +76,12 @@ func (e *executor) readinessChecks(payload any) contract.Readiness {
 	}
 	data := e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
 	e.recheckProjectSites(payload, project.AgentSiteAccess)
+	if raw, ok := req.Rest[contract.RouteTestPayload]; ok {
+		var test contract.RouteTest
+		_ = json.Unmarshal(raw, &test)
+		data.Checks = append(data.Checks, e.routeChecks(project, test.Repair)...)
+		data.Ok = data.HostPasses()
+	}
 	return data
 }
 

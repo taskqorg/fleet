@@ -1,323 +1,269 @@
 package main
 
 // Route health (docs/designs/fleet-route-health.md): one derived state per route (host, agent kind, account, project)
-// replaces the separate host marks. Run outcomes feed routeObserve; the row in route_health is the derived value.
-// This file is the model: states, transitions and the read. Placement, probes and diagnosis are later slices.
+// replaces the separate host marks. Run outcomes and route tests feed routeNext; the row in route_health is the derived
+// value. This file is the model (states, transitions), the run inputs, the placement skip and the read; routetest.go
+// runs the tests and owns the Problem.
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
-	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
-	RouteHealthy    = "healthy"
-	RouteSuspect    = "suspect"
-	RouteDown       = "down"
-	RouteRecovering = "recovering"
+	RouteHealthy = "healthy"
+	RouteSuspect = "suspect" // one failed run: it takes work while its test runs
+	RouteDown    = "down"    // skipped by placement until a test or a run proves it
 
-	// routeProbeEvery: the first probe is due when a route goes down, then this often (design: 10 minutes).
-	routeProbeEvery = 10 * time.Minute
-	// routeLastStep: recovering steps 1 (25%) and 2 (50%); one success at the last step makes the route healthy.
-	routeLastStep = 2
+	// routeTestEvery: how often a route that stays down is tested (the executor's readiness interval).
+	routeTestEvery = 10 * time.Minute
+	// routeFallSoon: a route that fails this soon after a passing test goes to the duty bot with both facts, and no
+	// test opens it again before this time has passed.
+	routeFallSoon = 30 * time.Minute
+
+	routeByRun  = "run"
+	routeByTest = "test"
+
+	routeTestPassed  = "pass"
+	routeTestFailed  = "fail"
+	routeTestUnknown = "unknown"
+
+	routeCauseLost = "abandoned"
 )
 
-// routeShare: the percent of normal work a route in this state and step takes.
-func routeShare(state string, step int) int {
-	switch state {
-	case RouteSuspect:
-		return 50
-	case RouteDown:
-		return 0
-	case RouteRecovering:
-		return 25 * step
-	}
-	return 100
-}
-
-// routeEvent is one observation of a route. Cause is set for a failure and empty for a success; Started says an
-// outcome that is neither came from a real run that ended after the agent started; Probe says a probe run made it; Trial says
-// it is the outcome of the one run placement admitted to a due down route (routeClaimTrial).
+// routeEvent is one observation of a route: a run that failed before its agent started (Failure), a run that got its
+// agent started (Proof, begun at Began), or the verdict of a route test (Test).
 type routeEvent struct {
-	Failure, Success, Started, Probe, Trial bool
-	NoCheckout                              bool // the run used no checkout (contract.RunsWithoutCheckout)
-	Cause                                   string
-}
-
-// routeState is the stored state of a route; no row is the zero value with State healthy.
-type routeState struct {
-	State         string
-	Step          int
-	Cause         string
-	Failures      int
-	LastSuccessAt *time.Time
-	Since         time.Time
-	NextCheckAt   *time.Time
+	Failure, Proof bool
+	Test           string
+	Began          time.Time
+	Cause          string // registered cause of a failure
+	Detail         string // the real cause in words
+	Fault          string // what failed and on what: routes of a host with one fault share a Problem
+	NoCheckout     bool   // the run used no checkout (contract.RunsWithoutCheckout)
 }
 
 // checkoutCause: a route cause that only a run with a checkout meets. A run without one is neither refused by it nor
 // evidence that it is repaired.
 func checkoutCause(cause string) bool { return cause == "host-checkout" || cause == "host-remote" }
 
-// routeNext applies one event to a route state and reports the new state. It never counts an unknown outcome as a
-// success: an event that is neither a failure, a success nor a started run changes nothing.
-func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
+// routeNext applies one event to a route's row. An event that proves nothing changes nothing.
+func routeNext(s db.RouteHealth, ev routeEvent, now time.Time) db.RouteHealth {
 	if s.State == "" {
-		s.State = RouteHealthy
+		s.State, s.Since = RouteHealthy, now
 	}
-	if ev.NoCheckout && !ev.Failure && s.State != RouteHealthy && checkoutCause(s.Cause) {
+	if ev.NoCheckout && ev.Proof && s.State != RouteHealthy && checkoutCause(s.LastCause) {
 		return s
 	}
-	moved := func(state string, step int) routeState {
+	to := func(state string) {
 		if s.State != state {
 			s.Since = now
 		}
-		s.State, s.Step = state, step
-		s.NextCheckAt = nil
-		if state == RouteDown {
-			s.NextCheckAt = &now // the first probe is due at once; later ones follow routeProbeEvery
-		}
-		return s
+		s.State = state
 	}
-	if s.State == RouteDown && (ev.Probe || ev.Trial) {
-		// The check's outcome. Until the probe run exists (slice 4) the admitted trial run is the check: success leaves
-		// down, anything else keeps it down and moves the next check on; a confirmed host failure names the cause.
-		if ev.Success {
-			s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
-			return moved(RouteRecovering, 1)
-		}
-		if ev.Failure {
-			if s.Cause == ev.Cause {
-				s.Failures++
-			} else {
-				s.Cause, s.Failures = ev.Cause, 1
-			}
-		}
-		next := now.Add(routeProbeEvery)
-		s.NextCheckAt = &next
-		return s
-	}
-	if s.State == RouteDown {
-		return s // an ordinary run settles nothing on a down route: only the check does
+	due := func(in time.Duration) { t := now.Add(in); s.NextCheckAt = &t }
+	healthy := func(by string) {
+		to(RouteHealthy)
+		s.ProvenBy, s.Failures, s.TestFailures, s.UnknownTests = by, 0, 0, 0
+		s.NextCheckAt, s.HeldUntil, s.ProblemCause, s.Fault, s.TestExecutionID = nil, nil, "", "", ""
 	}
 	switch {
+	case ev.Proof:
+		if s.State != RouteHealthy && ev.Began.Before(s.Since) {
+			return s // a run that began before the fall says nothing about the route now
+		}
+		s.LastSuccessAt, s.PassedAt, s.LastCause, s.Detail = &now, nil, "", ""
+		healthy(routeByRun)
 	case ev.Failure:
-		same := s.Cause == ev.Cause && s.State != RouteHealthy
-		switch s.State {
-		case RouteHealthy:
-			s.Cause, s.Failures = ev.Cause, 1
-			return moved(RouteSuspect, 0)
-		case RouteSuspect:
-			if same {
-				s.Failures++
-				return moved(RouteDown, 0)
-			}
-			s.Cause, s.Failures = ev.Cause, 1
+		same := s.State != RouteHealthy && s.LastCause == ev.Cause
+		if same {
+			s.Failures++
+		} else {
+			s.Failures = 1
+		}
+		s.LastCause, s.Detail = ev.Cause, ev.Detail
+		s.TestExecutionID = "" // a test queued before this failure cannot answer it
+		switch {
+		case s.State == RouteDown:
+			due(0)
 			return s
-		case RouteRecovering: // the cause is already confirmed: no second chance
-			s.Cause, s.Failures = ev.Cause, s.Failures+1
-			return moved(RouteDown, 0)
+		case s.PassedAt != nil && now.Sub(*s.PassedAt) < routeFallSoon: // it fell soon after a passing test: no flipping
+			to(RouteDown)
+			held := now.Add(routeFallSoon)
+			s.HeldUntil, s.Fault = &held, "fell after a passing test: "+ev.Cause+" "+ev.Detail
+		case same:
+			to(RouteDown)
+		default:
+			to(RouteSuspect)
 		}
-	case ev.Success:
-		switch s.State {
-		case RouteRecovering:
-			s.LastSuccessAt = &now
-			if s.Step >= routeLastStep {
-				s.Cause, s.Failures = "", 0
-				return moved(RouteHealthy, 0)
+		due(0)
+	case ev.Test != "":
+		s.TestExecutionID = ""
+		if s.State == RouteHealthy {
+			return s
+		}
+		switch ev.Test {
+		case routeTestPassed:
+			s.TestedAt, s.PassedAt, s.UnknownTests, s.TestFailures = &now, &now, 0, 0
+			if s.HeldUntil != nil && now.Before(*s.HeldUntil) {
+				due(routeTestEvery)
+				return s
 			}
-			return moved(RouteRecovering, s.Step+1)
+			healthy(routeByTest)
+		case routeTestFailed:
+			s.TestedAt, s.PassedAt, s.UnknownTests = &now, nil, 0
+			s.TestFailures++
+			s.LastCause, s.Detail = ev.Cause, ev.Detail
+			if s.HeldUntil == nil {
+				s.Fault = ev.Fault
+			}
+			to(RouteDown)
+			if s.TestFailures == 1 {
+				due(0) // the one safe repair, then the test again
+			} else {
+				due(routeTestEvery)
+			}
+		default: // no verdict: the pause grows, so a test that cannot answer never repeats without end (T-FLT-1293)
+			s.UnknownTests++
+			due(max(routeTestEvery, recheckPause(int(s.UnknownTests))))
 		}
-		s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
-		return moved(RouteHealthy, 0)
-	case ev.Started && s.State == RouteSuspect:
-		// A real run that ran the agent and ended another way shows the route works: the streak ends.
-		s.Cause, s.Failures = "", 0
-		return moved(RouteHealthy, 0)
 	}
 	return s
 }
 
-// routeObserveRun folds the terminal outcome of an agent run into its route; any other execution or state is ignored.
-// Both the receipt and the event batch call it, and the seen table makes the second call a no-op.
+// routeObserveRun folds the outcome of an agent run into its route; any other execution is ignored. A run whose agent
+// started proves the route, at its start receipt and again when it ends; a pre-agent host fault is a failure. The
+// receipt and the event batch both call it, and the seen table makes a repeated call a no-op.
 func routeObserveRun(q *Request, e db.Execution) error {
-	if e.Kind != db.ExecutionKindAgentRun || e.HostID == nil ||
-		(e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed && e.State != db.ExecutionStateCancelled) ||
-		e.Observation != db.ObservationConfirmed { // an unconfirmed (abandoned) outcome is not claimed: the restored one is read later
+	if e.Kind != db.ExecutionKindAgentRun || e.HostID == nil {
 		return nil
 	}
-	cause, _ := ClassifyRunOutcome(string(e.State), deref(e.Problem))
-	// A failure input is a pre-agent host fault only: the problem text must name one (invalid input, a busy session or a
-	// forge permission denial also carry the generic "preparation" cause), and the agent must not have started.
-	if e.State == db.ExecutionStateFailed && e.StartedAt == nil {
-		if kind := hostFaultKind(deref(e.Problem)); kind != "" {
-			cause = kind
-		}
+	ended := e.State == db.ExecutionStateSucceeded || e.State == db.ExecutionStateFailed || e.State == db.ExecutionStateCancelled
+	if ended && e.Observation != db.ObservationConfirmed {
+		return nil // an unconfirmed (abandoned) outcome is not claimed: the restored one is read later
 	}
-	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded,
-		Failure: e.State == db.ExecutionStateFailed && e.StartedAt == nil && hostFaultKind(deref(e.Problem)) != "" &&
-			// Placement itself waits on the grant the refusal names (hostLacksBrowserGrant): it says nothing about the route.
-			!(deref(e.Problem) == browserGrantRefusal && projectNeedsBrowserGrant(deref(e.ProjectID), agentView[runSettings](projectSettingsOf(q, deref(e.ProjectID))))), Cause: cause,
-		Started: e.StartedAt != nil}
+	seen := e.ID
+	if !ended {
+		if e.StartedAt == nil {
+			return nil
+		}
+		seen += ":started"
+	}
+	var ev routeEvent
+	switch {
+	case e.StartedAt != nil:
+		ev = routeEvent{Proof: true, Began: *e.StartedAt}
+	case e.State == db.ExecutionStateSucceeded:
+		ev = routeEvent{Proof: true, Began: time.Now()}
+	case e.State == db.ExecutionStateFailed:
+		// A failure input is a pre-agent host fault only: the problem text must name one (invalid input, a busy session
+		// or a forge permission denial also carry the generic "preparation" cause).
+		kind := hostFaultKind(deref(e.Problem))
+		// Placement itself waits on the grant the refusal names (hostLacksBrowserGrant): it says nothing about the route.
+		if kind == "" || deref(e.Problem) == browserGrantRefusal && projectNeedsBrowserGrant(deref(e.ProjectID), agentView[runSettings](projectSettingsOf(q, deref(e.ProjectID)))) {
+			return nil
+		}
+		ev = routeEvent{Failure: true, Cause: kind, Detail: compactProblemDetail(deref(e.Problem), 180)}
+	default:
+		return nil
+	}
 	var data struct {
 		AgentConfig json.RawMessage `json:"agentConfig"`
 	}
 	ev.NoCheckout = json.Unmarshal(e.Data, &data) == nil && contract.RunsWithoutCheckout(deref(e.Harness), data.AgentConfig)
-	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
+	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), seen, ev)
 }
 
-// routeObserve folds one outcome into the route's row in the caller's transaction. It is idempotent per execution
-// and serialized per route by the row lock. Every state change writes an audit entry.
-func routeObserve(q *Request, host, agentKind, account, project, executionID string, ev routeEvent) error {
+// routeObserve folds one run input into the route's row in the caller's transaction. It is idempotent per seen key and
+// serialized per route by the row lock.
+func routeObserve(q *Request, host, agentKind, account, project, seen string, ev routeEvent) error {
 	key := normalizeOutcomeKey(host, agentKind, account, project)
 	if key.Host == "" {
 		return nil // no host ran it: no route
 	}
-	if executionID != "" {
-		if n, err := q.db().RouteHealthSeen(q.ctx(), db.RouteHealthSeenParams{ExecutionID: executionID, ProjectID: key.Project}); err != nil || n == 0 {
+	if seen != "" {
+		if n, err := q.db().RouteHealthSeen(q.ctx(), db.RouteHealthSeenParams{ExecutionID: seen, ProjectID: key.Project}); err != nil || n == 0 {
 			return err
 		}
 	}
-	now := time.Now()
 	if err := q.db().RouteHealthEnsure(q.ctx(), db.RouteHealthEnsureParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project}); err != nil {
 		return err
 	}
 	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // a deleted project's route
+	}
 	if err != nil {
 		return err
 	}
-	cur := routeState{State: row.State, Step: int(row.Step), Cause: row.LastCause, Failures: int(row.Failures),
-		LastSuccessAt: row.LastSuccessAt, Since: row.Since, NextCheckAt: row.NextCheckAt}
-	if cur.State == RouteDown {
-		// Only the admitted trial settles a down route; any other outcome leaves the row, and its claim, as it is.
-		claim := row.LastExecutionID
-		ev.Trial = claim != "" && (executionID == claim || strings.HasPrefix(executionID, claim+":attempt:"))
-		if !ev.Trial && !ev.Probe {
-			return nil
-		}
+	next := routeNext(row, ev, time.Now())
+	if next.State != RouteHealthy && q.app != nil {
+		afterCommit(q, q.app.wakeRouteTest) // the test runs at once
 	}
-	next := routeNext(cur, ev, now)
-	ts := func(t *time.Time) pgtype.Timestamptz {
-		if t == nil {
-			return pgtype.Timestamptz{}
-		}
-		return pgtype.Timestamptz{Time: *t, Valid: true}
-	}
-	if err := q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
-		State: next.State, Step: int32(next.Step), LastCause: next.Cause, Failures: int32(next.Failures), LastSuccessAt: ts(next.LastSuccessAt),
-		Since: pgtype.Timestamptz{Time: next.Since, Valid: true}, NextCheckAt: ts(next.NextCheckAt), LastExecutionID: executionID}); err != nil {
+	return routePut(q, row.State, next)
+}
+
+// routePut stores a route's row; every state change writes an audit entry.
+func routePut(q *Request, was string, r db.RouteHealth) error {
+	if err := q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: r.HostID, AgentKind: r.AgentKind, AccountID: r.AccountID, ProjectID: r.ProjectID,
+		State: r.State, LastCause: r.LastCause, Failures: r.Failures, LastSuccessAt: tsOf(r.LastSuccessAt), Since: tstz(r.Since), NextCheckAt: tsOf(r.NextCheckAt),
+		Detail: r.Detail, Fault: r.Fault, ProvenBy: r.ProvenBy, TestedAt: tsOf(r.TestedAt), PassedAt: tsOf(r.PassedAt), HeldUntil: tsOf(r.HeldUntil),
+		TestExecutionID: r.TestExecutionID, TestFailures: r.TestFailures, UnknownTests: r.UnknownTests, ProblemCause: r.ProblemCause}); err != nil {
 		return err
 	}
-	if next.State != cur.State {
-		return audit(q, fmt.Sprintf("route:%s/%s/%s/%s", key.Host, key.AgentKind, key.Account, key.Project), "state", cur.State, next.State,
-			auditExtra{ProjectID: strPtr(key.Project), Reason: next.Cause})
+	if was == r.State {
+		return nil
 	}
-	return nil
+	return audit(q, fmt.Sprintf("route:%s/%s/%s/%s", r.HostID, r.AgentKind, r.AccountID, r.ProjectID), "state", was, r.State,
+		auditExtra{ProjectID: strPtr(r.ProjectID), Reason: r.LastCause})
 }
 
 // routeKey names a route in placement: the same four parts the outcomes are classified by.
 type routeKey struct{ host, kind, account, project string }
 
 // routeStates reads every stored route; a route with no row is healthy.
-func routeStates(q *Request) (map[routeKey]routeState, error) {
+func routeStates(q *Request) (map[routeKey]db.RouteHealth, error) {
 	rows, err := q.db().RouteHealthList(q.ctx())
-	out := make(map[routeKey]routeState, len(rows))
+	out := make(map[routeKey]db.RouteHealth, len(rows))
 	for _, r := range rows {
-		out[routeKey{r.HostID, r.AgentKind, r.AccountID, r.ProjectID}] = routeState{State: r.State, Step: int(r.Step), Cause: r.LastCause,
-			Failures: int(r.Failures), LastSuccessAt: r.LastSuccessAt, Since: r.Since, NextCheckAt: r.NextCheckAt}
+		out[routeKey{r.HostID, r.AgentKind, r.AccountID, r.ProjectID}] = r
 	}
 	return out, err
 }
 
-// routeShareTurn: whether this work takes the route's turn at its share. The turn is a fixed function of the work and
-// the route (a 0..99 hash against the share percent), so a pass repeated with nothing changed decides the same and the
-// long-run fraction of work is the share. ponytail: stateless hash; a per-route counter if the spread proves uneven.
-func routeShareTurn(s routeState, work string, k routeKey) bool {
-	share := routeShare(s.State, s.Step)
-	if share >= 100 {
-		return true
+// routeSkip: the refusal a down route gives its candidate. A suspect route takes work while its test runs.
+func routeSkip(s db.RouteHealth, k routeKey) (RefusalCode, string, string) {
+	if s.State != RouteDown {
+		return "", "", ""
 	}
-	h := fnv.New32a()
-	fmt.Fprintf(h, "%s|%s|%s|%s|%s", work, k.host, k.kind, k.account, k.project)
-	return int(h.Sum32()%100) < share
-}
-
-// routeSkip: the refusal a route's state gives its candidate for this work, if any. A down route is skipped unless its
-// next check is due (that run is the check, see routeNext); a share skip is lifted by the caller when it would leave
-// nothing to run. continuation work keeps its home on a share, never on a down route.
-func routeSkip(s routeState, work string, k routeKey, now time.Time, continuation bool) (RefusalCode, string, string) {
-	switch s.State {
-	case RouteDown:
-		if s.NextCheckAt != nil && !now.Before(*s.NextCheckAt) {
-			return "", "", ""
-		}
-		return RefusalRouteDown, fmt.Sprintf("%s is down for %s (%s)", k.host, k.kind, s.Cause), "route:" + k.host + ":down"
-	case RouteSuspect, RouteRecovering:
-		if !continuation && !routeShareTurn(s, work, k) {
-			return RefusalRouteShare, fmt.Sprintf("%s is %s for %s: it takes %d%% of work", k.host, s.State, k.kind, routeShare(s.State, s.Step)), "route:" + k.host + ":share"
-		}
-	}
-	return "", "", ""
+	return RefusalRouteDown, fmt.Sprintf("%s is down for %s (%s)", k.host, k.kind, s.LastCause), "route:" + k.host + ":down"
 }
 
 func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.RouteHealthListReply, error) {
-	rows, err := q.db().RouteHealthList(q.ctx())
 	out := contract.RouteHealthListReply{Routes: []contract.RouteHealthRow{}, ServerNow: nowMs()}
-	text := func(t *time.Time) *string {
-		if t == nil {
-			return nil
-		}
-		s := t.Format(time.RFC3339Nano)
-		return &s
+	rows, err := q.db().RouteHealthList(q.ctx())
+	if err != nil {
+		return out, err
+	}
+	sight, err := routeSight(q)
+	if err != nil {
+		return out, err
 	}
 	for _, r := range rows {
-		out.Routes = append(out.Routes, contract.RouteHealthRow{Host: r.HostID, AgentKind: r.AgentKind, Account: r.AccountID, Project: r.ProjectID,
-			State: r.State, Share: int64(routeShare(r.State, int(r.Step))), Step: int64(r.Step), LastCause: r.LastCause, Failures: int64(r.Failures),
-			LastSuccessAt: text(r.LastSuccessAt), Since: r.Since.Format(time.RFC3339Nano), NextCheckAt: text(r.NextCheckAt), Diagnosis: r.Diagnosis})
+		row, err := sight.row(q, r)
+		if err != nil {
+			return out, err
+		}
+		out.Routes = append(out.Routes, row)
 	}
-	return out, err
+	return out, nil
 }
 
 func init() { op("route_health_list", routeHealthList) }
-
-// routeClaimTrial: the run placement chose for a down route whose check is due becomes the check. The claim moves the
-// next check ten minutes on, so no second run is admitted, and names the run, so only its outcome settles the route.
-// It reports false when the locked row shows a down route whose check is not due (another pass claimed it, or the
-// route went down since this pass ranked): the caller ranks again instead of sending a run to a down route.
-func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string, noCheckout bool) (bool, error) {
-	key := normalizeOutcomeKey(host, agentKind, account, project)
-	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if row.State != RouteDown || noCheckout && checkoutCause(row.LastCause) {
-		return true, nil
-	}
-	now := time.Now()
-	if row.NextCheckAt == nil || now.Before(*row.NextCheckAt) {
-		return false, nil
-	}
-	next := now.Add(routeProbeEvery)
-	return true, q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
-		State: row.State, Step: row.Step, LastCause: row.LastCause, Failures: row.Failures, LastSuccessAt: pgtype.Timestamptz{Time: timeOrZero(row.LastSuccessAt), Valid: row.LastSuccessAt != nil},
-		Since: pgtype.Timestamptz{Time: row.Since, Valid: true}, NextCheckAt: pgtype.Timestamptz{Time: next, Valid: true}, LastExecutionID: executionID})
-}
-
-func timeOrZero(t *time.Time) time.Time {
-	if t == nil {
-		return time.Time{}
-	}
-	return *t
-}

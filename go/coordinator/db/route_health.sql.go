@@ -12,6 +12,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const routeBotStranded = `-- name: RouteBotStranded :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE kind = 'agent_run' AND state = 'preparing' AND host_id IS NULL
+ AND data->'botContext'->>'botId' = $1::text AND data->'dispatchPlacementWait'->>'code' = 'route_down')::bool
+`
+
+// A queued run of the bot that no host takes while a route it could use is down.
+func (q *Queries) RouteBotStranded(ctx context.Context, botID string) (bool, error) {
+	row := q.db.QueryRow(ctx, routeBotStranded, botID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const routeHealthDelete = `-- name: RouteHealthDelete :exec
+DELETE FROM route_health WHERE host_id = $1::text AND agent_kind = $2::text AND account_id = $3::text AND project_id = $4::text
+`
+
+type RouteHealthDeleteParams struct {
+	HostID    string
+	AgentKind string
+	AccountID string
+	ProjectID string
+}
+
+func (q *Queries) RouteHealthDelete(ctx context.Context, arg RouteHealthDeleteParams) error {
+	_, err := q.db.Exec(ctx, routeHealthDelete,
+		arg.HostID,
+		arg.AgentKind,
+		arg.AccountID,
+		arg.ProjectID,
+	)
+	return err
+}
+
 const routeHealthEnsure = `-- name: RouteHealthEnsure :exec
 INSERT INTO route_health(host_id, agent_kind, account_id, project_id, state)
 VALUES ($1::text, $2::text, $3::text, $4::text, 'healthy') ON CONFLICT DO NOTHING
@@ -36,47 +70,39 @@ func (q *Queries) RouteHealthEnsure(ctx context.Context, arg RouteHealthEnsurePa
 }
 
 const routeHealthList = `-- name: RouteHealthList :many
-SELECT host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, diagnosis
-FROM route_health ORDER BY host_id, agent_kind, account_id, project_id
+SELECT host_id, agent_kind, account_id, project_id, state, last_cause, failures, last_success_at, since, next_check_at, detail, fault, proven_by, tested_at, passed_at, held_until, test_execution_id, test_failures, unknown_tests, problem_cause FROM route_health ORDER BY host_id, agent_kind, account_id, project_id
 `
 
-type RouteHealthListRow struct {
-	HostID        string
-	AgentKind     string
-	AccountID     string
-	ProjectID     string
-	State         string
-	Step          int32
-	LastCause     string
-	Failures      int32
-	LastSuccessAt *time.Time
-	Since         time.Time
-	NextCheckAt   *time.Time
-	Diagnosis     *string
-}
-
-func (q *Queries) RouteHealthList(ctx context.Context) ([]RouteHealthListRow, error) {
+func (q *Queries) RouteHealthList(ctx context.Context) ([]RouteHealth, error) {
 	rows, err := q.db.Query(ctx, routeHealthList)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []RouteHealthListRow
+	var items []RouteHealth
 	for rows.Next() {
-		var i RouteHealthListRow
+		var i RouteHealth
 		if err := rows.Scan(
 			&i.HostID,
 			&i.AgentKind,
 			&i.AccountID,
 			&i.ProjectID,
 			&i.State,
-			&i.Step,
 			&i.LastCause,
 			&i.Failures,
 			&i.LastSuccessAt,
 			&i.Since,
 			&i.NextCheckAt,
-			&i.Diagnosis,
+			&i.Detail,
+			&i.Fault,
+			&i.ProvenBy,
+			&i.TestedAt,
+			&i.PassedAt,
+			&i.HeldUntil,
+			&i.TestExecutionID,
+			&i.TestFailures,
+			&i.UnknownTests,
+			&i.ProblemCause,
 		); err != nil {
 			return nil, err
 		}
@@ -89,8 +115,7 @@ func (q *Queries) RouteHealthList(ctx context.Context) ([]RouteHealthListRow, er
 }
 
 const routeHealthLock = `-- name: RouteHealthLock :one
-SELECT host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, diagnosis, last_execution_id
-FROM route_health WHERE host_id = $1::text AND agent_kind = $2::text AND account_id = $3::text AND project_id = $4::text
+SELECT host_id, agent_kind, account_id, project_id, state, last_cause, failures, last_success_at, since, next_check_at, detail, fault, proven_by, tested_at, passed_at, held_until, test_execution_id, test_failures, unknown_tests, problem_cause FROM route_health WHERE host_id = $1::text AND agent_kind = $2::text AND account_id = $3::text AND project_id = $4::text
 FOR UPDATE
 `
 
@@ -116,56 +141,127 @@ func (q *Queries) RouteHealthLock(ctx context.Context, arg RouteHealthLockParams
 		&i.AccountID,
 		&i.ProjectID,
 		&i.State,
-		&i.Step,
 		&i.LastCause,
 		&i.Failures,
 		&i.LastSuccessAt,
 		&i.Since,
 		&i.NextCheckAt,
-		&i.Diagnosis,
-		&i.LastExecutionID,
+		&i.Detail,
+		&i.Fault,
+		&i.ProvenBy,
+		&i.TestedAt,
+		&i.PassedAt,
+		&i.HeldUntil,
+		&i.TestExecutionID,
+		&i.TestFailures,
+		&i.UnknownTests,
+		&i.ProblemCause,
 	)
 	return i, err
 }
 
+const routeHealthOpen = `-- name: RouteHealthOpen :many
+SELECT host_id, agent_kind, account_id, project_id, state, last_cause, failures, last_success_at, since, next_check_at, detail, fault, proven_by, tested_at, passed_at, held_until, test_execution_id, test_failures, unknown_tests, problem_cause FROM route_health WHERE state <> 'healthy' OR problem_cause <> ''
+ORDER BY host_id, agent_kind, account_id, project_id
+FOR UPDATE
+`
+
+// The routes the test pass works on: not healthy, or still named by a Problem. Locked in primary key order.
+func (q *Queries) RouteHealthOpen(ctx context.Context) ([]RouteHealth, error) {
+	rows, err := q.db.Query(ctx, routeHealthOpen)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RouteHealth
+	for rows.Next() {
+		var i RouteHealth
+		if err := rows.Scan(
+			&i.HostID,
+			&i.AgentKind,
+			&i.AccountID,
+			&i.ProjectID,
+			&i.State,
+			&i.LastCause,
+			&i.Failures,
+			&i.LastSuccessAt,
+			&i.Since,
+			&i.NextCheckAt,
+			&i.Detail,
+			&i.Fault,
+			&i.ProvenBy,
+			&i.TestedAt,
+			&i.PassedAt,
+			&i.HeldUntil,
+			&i.TestExecutionID,
+			&i.TestFailures,
+			&i.UnknownTests,
+			&i.ProblemCause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const routeHealthPut = `-- name: RouteHealthPut :exec
-INSERT INTO route_health(host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, last_execution_id)
-VALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::int, $7::text, $8::int,
- $9::timestamptz, $10::timestamptz, $11::timestamptz, $12::text)
-ON CONFLICT (host_id, agent_kind, account_id, project_id) DO UPDATE SET state = EXCLUDED.state, step = EXCLUDED.step,
- last_cause = EXCLUDED.last_cause, failures = EXCLUDED.failures, last_success_at = EXCLUDED.last_success_at, since = EXCLUDED.since,
- next_check_at = EXCLUDED.next_check_at, last_execution_id = EXCLUDED.last_execution_id
+UPDATE route_health SET state = $1::text, last_cause = $2::text, failures = $3::int,
+ last_success_at = $4::timestamptz, since = $5::timestamptz, next_check_at = $6::timestamptz,
+ detail = $7::text, fault = $8::text, proven_by = $9::text, tested_at = $10::timestamptz,
+ passed_at = $11::timestamptz, held_until = $12::timestamptz, test_execution_id = $13::text,
+ test_failures = $14::int, unknown_tests = $15::int, problem_cause = $16::text
+WHERE host_id = $17::text AND agent_kind = $18::text AND account_id = $19::text AND project_id = $20::text
 `
 
 type RouteHealthPutParams struct {
-	HostID          string
-	AgentKind       string
-	AccountID       string
-	ProjectID       string
 	State           string
-	Step            int32
 	LastCause       string
 	Failures        int32
 	LastSuccessAt   pgtype.Timestamptz
 	Since           pgtype.Timestamptz
 	NextCheckAt     pgtype.Timestamptz
-	LastExecutionID string
+	Detail          string
+	Fault           string
+	ProvenBy        string
+	TestedAt        pgtype.Timestamptz
+	PassedAt        pgtype.Timestamptz
+	HeldUntil       pgtype.Timestamptz
+	TestExecutionID string
+	TestFailures    int32
+	UnknownTests    int32
+	ProblemCause    string
+	HostID          string
+	AgentKind       string
+	AccountID       string
+	ProjectID       string
 }
 
 func (q *Queries) RouteHealthPut(ctx context.Context, arg RouteHealthPutParams) error {
 	_, err := q.db.Exec(ctx, routeHealthPut,
-		arg.HostID,
-		arg.AgentKind,
-		arg.AccountID,
-		arg.ProjectID,
 		arg.State,
-		arg.Step,
 		arg.LastCause,
 		arg.Failures,
 		arg.LastSuccessAt,
 		arg.Since,
 		arg.NextCheckAt,
-		arg.LastExecutionID,
+		arg.Detail,
+		arg.Fault,
+		arg.ProvenBy,
+		arg.TestedAt,
+		arg.PassedAt,
+		arg.HeldUntil,
+		arg.TestExecutionID,
+		arg.TestFailures,
+		arg.UnknownTests,
+		arg.ProblemCause,
+		arg.HostID,
+		arg.AgentKind,
+		arg.AccountID,
+		arg.ProjectID,
 	)
 	return err
 }
@@ -188,4 +284,53 @@ func (q *Queries) RouteHealthSeen(ctx context.Context, arg RouteHealthSeenParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const routeProblem = `-- name: RouteProblem :one
+SELECT seq, held_at, owner_bot_id FROM problem WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL LIMIT 1
+`
+
+type RouteProblemRow struct {
+	Seq        int64
+	HeldAt     *time.Time
+	OwnerBotID *string
+}
+
+// The open Problem of a route, read without a lock (route_health_list is a read).
+func (q *Queries) RouteProblem(ctx context.Context, cause string) (RouteProblemRow, error) {
+	row := q.db.QueryRow(ctx, routeProblem, cause)
+	var i RouteProblemRow
+	err := row.Scan(&i.Seq, &i.HeldAt, &i.OwnerBotID)
+	return i, err
+}
+
+const routeProblemTriggersDue = `-- name: RouteProblemTriggersDue :exec
+UPDATE trigger SET next_at = now() WHERE bot_id = $1::text AND enabled AND when_kind = 'every' AND 'problem' = ANY(if_changed)
+`
+
+// The bot's problem trigger is due now: a new route Problem wakes it at once, not at its next interval.
+func (q *Queries) RouteProblemTriggersDue(ctx context.Context, botID string) error {
+	_, err := q.db.Exec(ctx, routeProblemTriggersDue, botID)
+	return err
+}
+
+const routeTestResult = `-- name: RouteTestResult :one
+SELECT e.state, coalesce(e.data->>'createdAt', '0')::bigint AS created_ms,
+ (SELECT ev.payload->'data' FROM event ev WHERE NOT ev.delta AND ev.execution_id = e.id AND ev.type = 'readiness'
+   ORDER BY ev.event_seq DESC, ev.seq DESC LIMIT 1)::jsonb AS data
+FROM execution e WHERE e.id = $1::text
+`
+
+type RouteTestResultRow struct {
+	State     ExecutionState
+	CreatedMs int64
+	Data      []byte
+}
+
+// The route test's host job and the readiness report it sent.
+func (q *Queries) RouteTestResult(ctx context.Context, executionID string) (RouteTestResultRow, error) {
+	row := q.db.QueryRow(ctx, routeTestResult, executionID)
+	var i RouteTestResultRow
+	err := row.Scan(&i.State, &i.CreatedMs, &i.Data)
+	return i, err
 }

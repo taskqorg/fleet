@@ -305,7 +305,7 @@ const liveReads = [
   response('history_view', { section: 'work', limit: 5 }, { entries: liveEvents, nextCursor: null, scopeTitle: null }, true),
   response('analytics_live_indices', { triad: true }, liveIndices, true),
   response('route_health_list', {}, { serverNow: clock, routes: hostIds.map(host => ({ host, agentKind: 'claude', account: 'fixture-claude',
-    project: '', state: 'healthy' as const, share: 1, step: 0, lastCause: '', failures: 0, since: iso(liveFrom) })) }, true),
+    project: '', state: 'healthy' as const, lastCause: '', detail: '', failures: 0, since: iso(liveFrom), provenBy: 'run' as const, note: 'working' })) }, true),
   response('balance_summary', {}, { running: activeRuns.length, queued: 2, hostsOut: 0,
     line: { now: '5 runs on 3 hosts.', running: [{ kind: 'claude', account: 'Synthetic Claude', count: activeRuns.length }], out: [], needsOwner: [] },
     groups: [{ kind: 'task', running: activeRuns.length, queued: 2, waits: [{ reason: 'waits for a free slot', count: 2 }] }] }, true),

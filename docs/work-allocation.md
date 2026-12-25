@@ -170,7 +170,7 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 | `balance_undo {change}` | Restores the previous value and wakes dispatch. If that field has changed again, returns a conflict. | Same as the change |
 | `hosts_update {id, intake?, maxConcurrent?, harnesses?, autoUpdate?}` | Updates host settings, including intake, cap and harness placement. | Host holder or owner |
 | `route_decisions {execution}` | Why a run waits or went where it went. | Existing |
-| `route_health_list` | State, share, last cause and next check of each observed route; an unlisted route is healthy ([route health](designs/fleet-route-health.md)). | Existing |
+| `route_health_list` | State, cause, last and next test, what happens now and what proved it, of each observed route; an unlisted route is healthy ([route health](designs/fleet-route-health.md)). | Existing |
 | `definition_*` with kind `model-class` | Read and edit model classes. | Existing definition authority |
 
 Host cap and resource intake use the existing host and subscription settings. Project restrictions are saved as a project revision. An expiry restores the standing setting and adds an audit row. Newer edits take precedence.

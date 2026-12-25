@@ -44,6 +44,7 @@ var (
 	spanDir            string
 	spanOutboxDropped  atomic.Uint64
 	spanStagingDropped atomic.Uint64
+	spanProcessStarted = strconv.FormatInt(time.Now().UnixMilli(), 10)
 )
 
 const (
@@ -808,6 +809,8 @@ func spanUploadHistogram(hb *obs.Span) {
 func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, memoryOnset *hostMemoryOnset, cpu *hostCPUSampler) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	spanUploadHistogram(hb)
+	// The next two counts are this process's own: its start tells them from those of the process before.
+	hb.Set("fleet.process_started", spanProcessStarted)
 	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
 	hb.Set("fleet.span_staging_dropped", strconv.FormatUint(spanStagingDropped.Load(), 10))
 	if lock := lockSpanSpool(spanDir); lock != nil {

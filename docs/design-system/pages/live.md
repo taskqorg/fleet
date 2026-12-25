@@ -63,7 +63,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 | Everything that executes work, per host, with time and resources | Slot tiles and the 24-hour run strip |
 | Spend today and this month | Spend figure tile: the billed figure, with the subscription value, not billed, under it |
 | Delivery stages in flight | Delivery list in the side column |
-| Route health | Routes list in the side column |
+| Route health | "Where agents can work" list in the side column; a host with a route that is not healthy is not shown as good |
 | CI jobs and runners | CI runners list in the side column |
 | Problems that need a look | Status pill, host danger tone, failing slot, failed-starts figure |
 | Balance now, take out and put back, preferences, unused quota (target) | Balance block |
@@ -84,7 +84,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 | Projects now | `live_tasks` project groups and completed tasks from the same snapshot |
 | Stalled tasks | `work_stalls_view`: confirmed count from the scoped list of tasks not finished, with the typed `cause` to group by, the server's `reason`, onset and typed recovery choices for current addressed decisions |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
-| Routes | `route_health_list` (stored state, last cause, next check); account names from `account_list`, read only while a route is not healthy |
+| Where agents can work | `route_health_list` (stored state, cause, last and next test, note, what proved it); account names from `account_list`, read only while a route has its own line |
 | CI | `executions_ci` |
 | Events | the runs of `executions_runners` (started, finished, failed), grouped by task, else session, and state; named by `taskTitle`, else `sessionTitle` |
 | Live updates | `changes_since` and timers: `hosts_list` every 5 s, `executions_runners` every 15 s |

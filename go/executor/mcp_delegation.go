@@ -148,7 +148,7 @@ func argumentsFit(name string, args M) error {
 	for k, v := range args {
 		p, ok := schema.Properties[k]
 		if !ok {
-			return fmt.Errorf("Invalid project request: %s takes no %s", name, k)
+			return fmt.Errorf("Invalid project request: %s takes no %s; it takes %s", name, k, strings.Join(slices.Sorted(maps.Keys(schema.Properties)), ", "))
 		}
 		if p.Type == "integer" {
 			number, _ := v.(json.Number)

@@ -1641,12 +1641,14 @@ func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExec
 
 func acceptanceExecutionArtifacts(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {
 	var result taskAcceptanceResult
+	var evidence []string
 	if needsDesignSelection(task) || minorUITask(task) {
 		var err error
-		result.required, err = visualResultEvidence(q, task, e, head)
+		evidence, err = visualResultEvidence(q, task, e, head)
 		if err != nil {
 			return result, err
 		}
+		result.required = slices.Clone(evidence)
 	}
 	var canonical []Artifact
 	if e.Kind == db.ExecutionKindPipelineRun {
@@ -1681,6 +1683,12 @@ func acceptanceExecutionArtifacts(q *Request, task db.Task, e db.TaskAcceptanceE
 	}
 	originals, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &task.ID, ExecutionID: &result.id})
 	result.artifacts = append(result.artifacts, originals...)
+	// The minor UI evidence that another turn of the conversation stored belongs to the result too.
+	for _, id := range evidence {
+		if !slices.Contains(result.artifacts, id) {
+			result.artifacts = append(result.artifacts, id)
+		}
+	}
 	for _, artifact := range liveEvidence {
 		if artifact.State != "stored" {
 			return taskAcceptanceResult{}, fail(409, "Required live-check originals are unavailable")

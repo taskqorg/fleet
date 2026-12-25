@@ -27,8 +27,6 @@ func TestPlacement(t *testing.T) {
 	}
 
 	// Shares: claude has all of them, codex none.
-	over := route("claude", "route:h:share")
-	over.stopBudget = &budgetStop{"b1", "Budget reached"}
 	for _, c := range []struct {
 		name   string
 		routes []*candidate
@@ -43,8 +41,6 @@ func TestPlacement(t *testing.T) {
 		{"its subscription lacks the model", []*candidate{route("claude", "subscription:s:model:sonnet"), route("codex", "")}, "codex"},
 		{"only busy: it waits", []*candidate{route("claude", "host:h:concurrency"), route("codex", "")}, ""},
 		{"everything paused", []*candidate{route("claude", "subscription:s:paused"), route("codex", "subscription:c:paused")}, ""},
-		{"only a suspect route", []*candidate{route("claude", "route:h:share")}, "claude"},
-		{"a suspect route over its budget", []*candidate{over}, ""},
 	} {
 		best, _, _ := dispatchChoice(orderBalanceDraw("conversation", []int64{0, 0, 10}, c.routes))
 		if best == nil {
