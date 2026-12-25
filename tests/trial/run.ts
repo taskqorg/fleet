@@ -269,6 +269,16 @@ await step('subscription: a conversation whose subscription is paused goes on un
   const decision = await until('the decision to wait', 20_000, async () => (await op('route_decisions', {executionId})).decisions.at(-1));
   assert.equal(decision.winner ?? null, null);
   assert.match(decision.candidates.find((x: any) => x.subscription?.id === other.id)?.skipped, /Project placement excludes/);
+  // Old transcripts (T-FLT-1378): an archived bot conversation keeps an id that only one of its runs still records, and
+  // the id of its folder; without the bot nothing holds them.
+  const ids = ['invented-older-thread', run.sessionId], drop = async () => (await post('inventory', {sessions: [], transcripts: [...ids, 'invented-nobody']})).transcriptsDrop.sort();
+  sql(`UPDATE execution SET data = data || '{"nativeSessionId": "invented-older-thread"}' WHERE id=${lit(run.executionId)}`);
+  sql(`INSERT INTO bot(id, project_id, director, revision, memory_revision, paused) VALUES ('invented-bot', ${lit(project)}, ${lit(OWNER)}, 1, 1, true)`);
+  sql(`UPDATE session SET bot_id='invented-bot', archived_at=now() WHERE id=${lit(run.sessionId)}`);
+  assert.deepEqual(await drop(), ['invented-nobody']);
+  sql(`UPDATE session SET bot_id=NULL WHERE id=${lit(run.sessionId)}`);
+  assert.deepEqual(await drop(), [...ids, 'invented-nobody'].sort());
+  sql(`UPDATE session SET archived_at=NULL WHERE id=${lit(run.sessionId)}; DELETE FROM bot WHERE id='invented-bot'`);
 });
 
 await step('S8 contention: more writers than connections wait on one lock; health and the host poll answer, health also with every connection taken, then all finish', async () => {

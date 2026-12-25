@@ -52,19 +52,20 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 }
 
 const inventoryKeptTranscripts = `-- name: InventoryKeptTranscripts :many
-SELECT DISTINCT v.id::text AS id
+SELECT DISTINCT v.native::text AS id
 FROM session s
 CROSS JOIN LATERAL (
-  SELECT s.payload->>'nativeSessionId' AS id
-  UNION ALL SELECT s.payload->>'forkNativeSessionId'
+  SELECT unnest(ARRAY[s.id, s.payload->>'nativeSessionId', s.payload->>'forkNativeSessionId']) AS native
   UNION ALL SELECT n.value->>'nativeSessionId'
     FROM jsonb_each(CASE WHEN jsonb_typeof(s.payload->'nativeSessions') = 'object' THEN s.payload->'nativeSessions' ELSE '{}'::jsonb END) n
-) v
-WHERE (s.archived_at IS NULL OR s.bot_id IS NOT NULL) AND v.id = ANY($1::text[])
+  UNION ALL SELECT e.data->>'nativeSessionId' FROM execution e WHERE e.session_id = s.id
+) AS v(native)
+WHERE (s.archived_at IS NULL OR s.bot_id IS NOT NULL) AND v.native = ANY($1::text[])
 `
 
-// The native session ids among a host's old transcripts that stay (executor/transcripts.go): those of a conversation
-// that is not archived, a native fork not yet run included, and every one of a bot.
+// Of the ids a host asks about before it deletes old transcripts (executor/transcripts.go), those that stay: a
+// conversation that is not archived, or a bot's, with its own id (it names the session folder), the native ids it holds
+// now (a fork not yet run included) and those its runs recorded.
 func (q *Queries) InventoryKeptTranscripts(ctx context.Context, ids []string) ([]string, error) {
 	rows, err := q.db.Query(ctx, inventoryKeptTranscripts, ids)
 	if err != nil {

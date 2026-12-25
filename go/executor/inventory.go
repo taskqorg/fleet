@@ -315,7 +315,8 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 		}
 	}
 	transcripts := scanTranscripts(transcriptAccounts())
-	req.Transcripts = transcriptCandidates(transcripts, time.Now())
+	old, ask := transcriptCandidates(transcripts, time.Now())
+	req.Transcripts = ask
 	if len(enc(req)) > maxRequestBytes {
 		for i := range req.Sessions {
 			req.Sessions[i].Branches = nil
@@ -327,7 +328,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	report, c := e.reconcileInventory(startedAt, entries, a, diagnostic)
 	var reply contract.HostInventoryReply
 	if a.kind == answerOK && json.Unmarshal(a.value, &reply) == nil {
-		ids := transcriptPlan(transcripts, req.Transcripts, reply.TranscriptsDrop)
+		ids := transcriptPlan(transcripts, old, reply.TranscriptsDrop)
 		c.add(deleteTranscripts(e.baseCtx(), transcripts, ids, filepath.Join(e.root, "codex-instructions")))
 	}
 	e.lastInventory.Store(report)

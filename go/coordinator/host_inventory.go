@@ -301,7 +301,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	return out, err
 }
 
-// transcriptsToDrop: the ids of the host's old transcripts that no open or bot conversation holds.
+// transcriptsToDrop: of the ids a host asks about, those no open or bot conversation holds.
 func transcriptsToDrop(q *Request, ids []string) ([]string, error) {
 	kept, err := q.db().InventoryKeptTranscripts(q.ctx(), ids)
 	if err != nil {
