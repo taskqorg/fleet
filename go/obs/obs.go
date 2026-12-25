@@ -210,6 +210,9 @@ func StartAt(ctx context.Context, name, kind string, t time.Time) (context.Conte
 	}
 	r := RunOf(ctx)
 	s.ProjectID, s.TaskID, s.ExecutionID, s.ExperimentID, s.AccountID = opt(r.ProjectID), opt(r.TaskID), opt(r.ExecutionID), opt(r.ExperimentID), opt(r.AccountID)
+	if p := root.Load(); p != nil && s.ExecutionID == nil {
+		s.ExecutionID = p.ExecutionID
+	}
 	s.Actor = r.Actor
 	if s.Actor == "" {
 		s.Actor = "fleet"

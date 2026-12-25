@@ -181,16 +181,23 @@ var subcommands = map[string]func(args []string) error{
 // childSpans: a subcommand is a child of the executor; its spans join the executor's staged file, which the executor
 // sends. Without that folder (a sandbox, another user) it records nothing. The publisher has its own sink.
 func childSpans(subcommand string) {
+	underRun(os.Getenv(runTraceEnv))
 	if subcommand == "project-publisher" {
 		return // its own service user: it keeps its spans in memory until the executor takes them
 	}
-	dir := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "spans")
+	joinSpool(envOr("FLEET_DATA_DIR", defaultDataDir()))
+}
+
+// joinSpool sends this process's spans to the staged file of the executor whose data folder is data.
+func joinSpool(data string) bool {
+	dir := filepath.Join(data, "spans")
 	host, err := os.ReadFile(filepath.Join(dir, spanHostFile))
 	if err != nil {
-		return
+		return false
 	}
 	spanDir, obs.HostID = dir, strings.TrimSpace(string(host))
 	obs.SetSink(appendSpan)
+	return true
 }
 
 func main() {
