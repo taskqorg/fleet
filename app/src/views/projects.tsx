@@ -91,7 +91,7 @@ function Readiness(p: { setup: Setup }) {
   ].filter(Boolean).join(' · ') || undefined;
   return (
     <>
-      <KvRow label="Project" value={PROJECT_STATE[p.setup.state]} meta={facts()} />
+      <KvRow label="Project" value={p.setup.readyOnlyOn ? `Ready, only on ${p.setup.readyOnlyOn}` : PROJECT_STATE[p.setup.state]} meta={facts()} />
       <For each={p.setup.items.filter(itemMissing)}>{i => <ReadinessRow item={i} />}</For>
       <Show when={proven().length}>
         <Disclosure summary={`Proven items (${proven().length})`} summaryClass="muted">
@@ -392,6 +392,7 @@ function ProjectWork(props: {
           <>
             <FactCounts facts={{ questions: asks(), working: working() }} />
             <Show when={ready()}>{r => <span class="t-attention" data-tip="Fix it in Setup">{r()}</span>}</Show>
+            <Show when={catalogue.data?.setup?.[props.id]?.readyOnlyOn}>{host => <span class="muted">Ready, only on {host()}</span>}</Show>
           </>
         }
       />

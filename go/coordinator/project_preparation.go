@@ -139,7 +139,6 @@ const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 type dueReadiness struct {
 	project, host string
 	asked         bool // someone asked for the check and waits for it
-	changed       bool // the project's settings differ from those of the last check
 }
 
 type readinessQueue struct {
@@ -180,10 +179,10 @@ func dueProjectReadiness(q *Request, now int64, only []string) (out readinessQue
 	for _, pid := range ids {
 		settings := projectSettingsOf(q, pid)
 		var bound []string
-		for _, env := range agentView[preparationSettings](settings).Environments {
-			holder, executes := holders[env.HostID]
-			if _, up := since[env.HostID]; up && executes && hostHolderAllowsProject(q, holder, pid) {
-				bound = appendUnique(bound, env.HostID)
+		for _, host := range readinessCheckHosts(pid, settings) {
+			holder, executes := holders[host]
+			if _, up := since[host]; up && executes && hostHolderAllowsProject(q, holder, pid) {
+				bound = appendUnique(bound, host)
 			}
 		}
 		if len(bound) == 0 {
@@ -199,23 +198,22 @@ func dueProjectReadiness(q *Request, now int64, only []string) (out readinessQue
 		}
 		for _, host := range bound {
 			row, checked := latest[host]
-			due, at, asked, changed := true, int64(0), askedAt > 0, false
+			due, at, asked := true, int64(0), askedAt > 0
 			if checked {
 				if readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs {
 					busy[host] = true
 					continue
 				}
 				asked = row.CreatedAtMs < askedAt
-				changed = readinessCheckStale(readinessCommandProject(row), settings)
 				due = asked || dailyTestDue(pid+"|"+host, row.CreatedAtMs, now) || row.ObservedAtMs < since[host] ||
-					changed
+					readinessCheckStale(readinessCommandProject(row), settings)
 				at = row.CreatedAtMs
 			}
 			if asked {
 				at -= now // before every check nobody waits for
 			}
 			if _, have := next[host]; due && (only == nil || slices.Contains(only, pid)) && (!have || at < age[host]) {
-				next[host], age[host] = dueReadiness{project: pid, host: host, asked: asked, changed: changed}, at
+				next[host], age[host] = dueReadiness{project: pid, host: host, asked: asked}, at
 			}
 		}
 	}
@@ -235,12 +233,6 @@ func queueDueReadiness(q *Request, now int64, callerSession string, only []strin
 		return queue, err
 	}
 	for _, d := range queue.due {
-		if d.changed {
-			// Changed settings: the grant and service tests of the project are due too.
-			if err := markProjectCheck(q, d.project, now); err != nil {
-				return queue, err
-			}
-		}
 		session, marks := callerSession, []rawObject(nil)
 		if !d.asked {
 			session, marks = "", []rawObject{{"daily": jsonBytes(true)}} // nobody asked for it: it opens no owner question

@@ -488,6 +488,21 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				return contract.Readiness{}
 			}
 			store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
+			ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+			if ok && projectpublisher.Required(ref) && host == projectpublisher.Executor && forgeRepoGrantedRef(ref) {
+				checks = append(checks, answerShared(ctx, "app-push", func() []contract.ReadinessCheck {
+					v := projectpublisher.ProbePush(ctx)
+					out := contract.ReadinessCheck{Check: "push", Target: contract.ForgeMergeTarget(str0(repo.Remote), firstStr(str0(repo.DefaultBranch), "main")), Status: contract.CheckStatusOk}
+					switch {
+					case v.PushAccepted == nil: // the publisher is away or older: nothing was tested
+						return nil
+					case !*v.PushAccepted:
+						// git's answer is not passed on: a refusal shows in the merge check, which reads the token's right.
+						out.Status, out.Reason = contract.CheckStatusUnknown, new("push-unconfirmed")
+					}
+					return []contract.ReadinessCheck{out}
+				})...)
+			}
 			key := strings.Join([]string{"merge", host, str0(repo.Remote), str0(repo.DefaultBranch), store, credentialStamp(store)}, "|")
 			checks = append(checks, answerShared(ctx, key, func() []contract.ReadinessCheck { return forgeReadinessChecksContext(ctx, repo, host) })...)
 		}

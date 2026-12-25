@@ -1243,6 +1243,11 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 		}
 		publish(q)
 	}
+	if !slices.Equal(g.People, people) || !slices.Equal(g.Groups, groups) {
+		if err := markProjectCheck(q, g.ProjectID, nowMs()); err != nil {
+			return view, err
+		}
+	}
 	g.People, g.Groups = people, groups
 	return accessGrantAudience(q, g, via)
 }

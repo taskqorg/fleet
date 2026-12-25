@@ -109,6 +109,7 @@ type Readiness struct {
 	ExpiresAt       *time.Time                     `json:"expiresAt,omitempty"`
 	Permissions     map[string]string              `json:"permissions,omitempty"`
 	MergePermission *contract.ForgeMergePermission `json:"mergePermission,omitempty"`
+	PushAccepted    *bool                          `json:"pushAccepted,omitempty"` // asked with ProbePush`
 	IncrementalPack bool                           `json:"incrementalPack,omitempty"`
 }
 
@@ -164,6 +165,11 @@ func Probe(ctx context.Context) Readiness {
 
 func ProbeMerge(ctx context.Context) Readiness {
 	return probe(ctx, "/readiness?merge=main")
+}
+
+// ProbePush also dry-runs a push with the App's token.
+func ProbePush(ctx context.Context) Readiness {
+	return probe(ctx, "/readiness?push=dry-run")
 }
 
 func probe(ctx context.Context, endpoint string) Readiness {

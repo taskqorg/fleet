@@ -39,11 +39,12 @@ func dailyTestDue(subject string, last, now int64) bool {
 	return last < now-(now-offset)%projectReadinessDailyMs
 }
 
-// markProjectCheck: the project's tests older than sharedTestAge are due.
-func markProjectCheck(q *Request, pid string, now int64) error {
+// markProjectCheck: the project's host checks and tests from before the moment are due. A check asked for passes
+// now less sharedTestAge; the writer of a settings or grant change passes now.
+func markProjectCheck(q *Request, pid string, before int64) error {
 	_, err := unscoped(q, func() (struct{}, error) {
 		return struct{}{}, q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: projectCheckAskedKey + pid,
-			Value: jsonBytes(now - sharedTestAge.Milliseconds()), UpdatedBy: "system:readiness"})
+			Value: jsonBytes(before), UpdatedBy: "system:readiness"})
 	})
 	return err
 }
@@ -120,7 +121,7 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 	_, err = unscoped(q, func() (struct{}, error) {
 		var none struct{}
 		for _, pid := range pids {
-			if err := markProjectCheck(q, pid, now); err != nil {
+			if err := markProjectCheck(q, pid, now-sharedTestAge.Milliseconds()); err != nil {
 				return none, err
 			}
 			pending, err := testProjectAccess(q, in, pid, projectSettingsOf(q, pid), true)
@@ -155,11 +156,10 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 				h := contract.ProjectReadinessHost{HostId: hid}
 				online := slices.ContainsFunc(in.online, func(o projectSetupHost) bool { return o.id == hid })
 				row, checked := latest[hid]
-				since := now
 				switch {
 				case checked && !readinessCheckStale(readinessCommandProject(row), project) &&
 					(row.CreatedAtMs > now-sharedTestAge.Milliseconds() || readinessActive(row) && now-row.CreatedAtMs < projectReadinessDailyMs):
-					h.ExecutionId, since = row.ExecutionID, row.CreatedAtMs
+					h.ExecutionId = row.ExecutionID
 					checking = checking || online && readinessActive(row)
 				case online && slices.ContainsFunc(due.busy, func(b string) bool { return b == hid }):
 					h.Problem = ptr("the host runs another check; this one starts after it")
@@ -172,11 +172,6 @@ func checkProjects(q *Request, pids []string, callerSession string) (map[string]
 					h.ExecutionId = &id
 					checking = checking || online
 				}
-				// A host's site probes run beside its check and report later.
-				checking = checking || online && slices.ContainsFunc(readinessSites(q, in, pid, agentView[siteAccessProject](withResolvedRoles(q, project)), hid,
-					&readinessReport{causes: map[string]string{}}), func(i readinessItem) bool {
-					return i.State == itemNotTested && i.TestedAt == nil || i.TestedAt != nil && *i.TestedAt < since
-				})
 				hosts = append(hosts, h)
 			}
 			out[pid] = hosts

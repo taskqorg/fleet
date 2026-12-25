@@ -452,6 +452,12 @@ func appendRevisionWithDraft(q *Request, kind, id string, head int64, text, repo
 	change := definitionChange{Target: "definition:" + kind + "/" + id, Field: "revision", Previous: head, Value: n}
 	if kind == "project" {
 		change.ProjectID = id
+		// A changed project is checked again. A new one has nothing tested yet.
+		if head > 0 {
+			if err := markProjectCheck(q, id, nowMs()); err != nil {
+				return contract.Revision{}, err
+			}
+		}
 	}
 	if err := auditDefinition(q, change); err != nil {
 		return contract.Revision{}, err

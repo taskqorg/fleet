@@ -496,9 +496,7 @@ func mergeTarget(r projectRepo) string {
 func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
 	var proof *contract.ReadinessCheck
-	// The GitHub App's write right is read by its merge check (contents: write of the token); the publisher has no dry
-	// run. Every other repository also needs the dry-run push.
-	test, written := "forge access check", projectpublisher.Required(ref)
+	test, written := "forge access check", false
 	for _, c := range all {
 		switch {
 		case c.Check == "push" && c.Target == target:
@@ -961,21 +959,9 @@ func visibleReadiness(q *Request, withItems bool) ([]contract.ProjectReadinessSu
 }
 
 // projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one
-// for a cause several projects share (a server, a host, a connection) that names them. They list what is known to be
-// missing; an item already listed stays until a real test clears it. It also keeps since when each state holds.
-func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
-	listed := map[string]bool{}
-	for _, row := range open {
-		if strings.HasPrefix(row.Cause, readinessProjectCausePrefix) || strings.HasPrefix(row.Cause, readinessCommonCausePrefix) {
-			var data readinessProblemData
-			if err := json.Unmarshal(row.Data, &data); err != nil {
-				return nil, err
-			}
-			for _, g := range data.Gaps {
-				listed[g.Key] = true
-			}
-		}
-	}
+// for a cause several projects share (a server, a host, a connection) that names them. They list what makes a project
+// not ready, as the answer says it. It also keeps since when each state holds.
+func projectReadinessProblems(q *Request, now int64, _ []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
 	in, err := readReadinessInputs(q, now)
 	if err != nil {
 		return nil, err
@@ -993,8 +979,8 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 		if err := rememberReadinessSince(q, head.id, r, now); err != nil {
 			return nil, err
 		}
-		// The project is judged on one host, so another host's gap is not the project's Problem; an item not tested yet
-		// is Fleet's own work and is tested, not reported.
+		// The Problem says what the answer says: only what makes the project not ready. The project is judged on one host,
+		// so another host's gap is not its Problem, and an item not tested or without an answer is not either.
 		for _, i := range r.setup.Items {
 			// An expired sign-in already has the account's own Problem on its host.
 			if i.Kind == contract.ProjectReadinessItemKindAccount && i.State == itemExpired {
@@ -1009,7 +995,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 				line += ". " + i.Actor + ": " + i.Next
 			}
 			if i.Kind == contract.ProjectReadinessItemKindSite && siteProblemNames(r.access, i) ||
-				!readinessBad(i) && (i.State == itemProven || i.State == itemNotTested || !listed[key]) {
+				!readinessBad(i) {
 				continue
 			}
 			cause := r.causes[readinessItemKey(i)]
