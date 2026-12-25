@@ -111,6 +111,8 @@ type Readiness struct {
 	Permissions     map[string]string              `json:"permissions,omitempty"`
 	MergePermission *contract.ForgeMergePermission `json:"mergePermission,omitempty"`
 	IncrementalPack bool                           `json:"incrementalPack,omitempty"`
+	// Push: the push dry run asked with ProbePush: "ok" or a reason code.
+	Push string `json:"push,omitempty"`
 }
 
 func Identity() Readiness {
@@ -172,6 +174,11 @@ func Probe(ctx context.Context) Readiness {
 
 func ProbeMerge(ctx context.Context) Readiness {
 	return probe(ctx, "/readiness?merge=main")
+}
+
+// ProbePush also dry-runs a push with the App's token; nothing changes on GitHub.
+func ProbePush(ctx context.Context) Readiness {
+	return probe(ctx, "/readiness?push=dry-run")
 }
 
 func probe(ctx context.Context, endpoint string) Readiness {

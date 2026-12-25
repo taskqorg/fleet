@@ -5,7 +5,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"fleet/projectdb"
 )
 
 // accessPlan: one grant's work and everything it needs from the database.
@@ -26,6 +34,7 @@ type accessOutcome struct {
 	Credential string
 	Projects   []youtrackGrantProject // a YouTrack grant's named projects, resolved
 	Gone       bool                   // a cause a retry cannot fix (YouTrack): the grant fails instead of waiting
+	Given      *accessGivenTables     // a new record of the tables of a PostgreSQL grant on "*"
 }
 
 func (p accessPlan) apply(ctx context.Context) any {
@@ -159,6 +168,14 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 			return failed(err)
 		}
 	case "postgres":
+		// Every table Fleet gave is read, before the recipe: it reads one only and names none when all are lost.
+		if err := p.pgTables(ctx, proj, password, &out); err != nil {
+			// A failed provisioning takes the access off: only a refusal may, the recipe decides the rest.
+			if p.Op != "provision" || strings.HasPrefix(err.Error(), tablesRefused) {
+				return failed(err)
+			}
+			out.Steps = append(out.Steps, "tables not read: "+err.Error())
+		}
 		if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
 			return failed(err)
 		}
@@ -193,4 +210,42 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 		out.Steps = append(out.Steps, p.OSUser+" login opens SFTP")
 	}
 	return out
+}
+
+// pgTables reads the tables of a PostgreSQL grant: its named list, or for "*" the list recorded when the rights were
+// given. Giving them records the list anew; a check of a grant without one records what is readable then, and says so.
+func (p accessPlan) pgTables(ctx context.Context, proj ssh.Signer, password string, out *accessOutcome) error {
+	g := p.Grant
+	given, record := g.Scope.Tables, false
+	if strings.HasPrefix(accessPGTables(g.Scope), "*") {
+		given, record = nil, p.Op == "provision" || g.GivenTables == nil
+		if !record {
+			given = append([]string{}, g.GivenTables.Tables...)
+		}
+	}
+	// Its own bound: a locked table must not use up the time of the run.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c, err := accessDial(ctx, p.Hops, p.OSUser, proj, nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	dial := func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return c.client.DialContext(ctx, "tcp", addr)
+	}
+	tables, refused, err := projectdb.Tables(ctx, dial, p.DBUser, password, deref(g.Scope.Database), given)
+	if err != nil {
+		return err
+	}
+	if len(refused) > 0 {
+		return errors.New(tablesRefused + strings.Join(refused, ", "))
+	}
+	if !record {
+		out.Steps = append(out.Steps, fmt.Sprintf("read %d given tables", len(tables)))
+		return nil
+	}
+	out.Given = &accessGivenTables{Tables: tables}
+	out.Steps = append(out.Steps, fmt.Sprintf("recorded the %d tables given", len(tables)))
+	return nil
 }

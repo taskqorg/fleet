@@ -59,6 +59,14 @@ type accessGrantPayload struct {
 	// SiteKey marks the grant of a declared browser target: the hash of the settings the owner approved. It names no
 	// people and no operations, so site_call never serves it.
 	SiteKey string `json:"siteKey,omitempty"`
+	// GivenTables: the tables of a PostgreSQL grant on "*" as Fleet gave them; a named list is its own record.
+	GivenTables *accessGivenTables `json:"givenTables,omitempty"`
+}
+
+// accessGivenTables: recorded when the rights are given, or by the first check of a grant that had no list.
+type accessGivenTables struct {
+	At     int64    `json:"at"`
+	Tables []string `json:"tables"`
 }
 
 // accessServerPayload: access_server.payload.

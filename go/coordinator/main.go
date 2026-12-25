@@ -557,6 +557,7 @@ type errorBody struct {
 
 // Request: the credential check's outcome and the route's transaction.
 type Request struct {
+	keepTools bool // a background access check that must not add its check tool to the connection
 	// limitBudget: the deadline hand-offs this pass may still make (nil: no cap).
 	limitBudget        *int
 	app                *App

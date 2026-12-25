@@ -383,9 +383,15 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 			slug, app = ref.Slug, projectpublisher.Required(ref)
 		}
 		code := readinessNew(contract.ProjectReadinessItemKindCode, "Repository read "+slug, host)
+		read := "git ls-remote"
+		if slices.ContainsFunc(data.Checks, func(c contract.ReadinessCheck) bool {
+			return c.Check == "remote" && c.Target == repo.ID && deref(c.Reason) == contract.CheckFetched
+		}) {
+			read = "git fetch"
+		}
 		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
 			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
-		}), "git ls-remote", at, "Host administrator", func(c contract.ReadinessCheck) string {
+		}), read, at, "Host administrator", func(c contract.ReadinessCheck) string {
 			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
 			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
 			owed(step, actionable)
@@ -516,6 +522,11 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 			if c.Status != contract.CheckStatusOk {
 				got = append(got, c)
 			}
+		// A dry run can refuse; it does not prove the merge right.
+		case c.Check == contract.CheckPush && c.Target == target:
+			if c.Status != contract.CheckStatusOk {
+				got = append(got, c)
+			}
 		// Exactly this repository: one slug can begin another (group/app, group/app-web).
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
@@ -641,8 +652,11 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	if g.Probe != nil {
 		probeAt = g.Probe.At
 	}
-	// A call older than the newest probe says nothing about the access as it is now.
-	if call.HealthStartedAt > probeAt && (g.State != "failed" || call.HealthState == "succeeded") && readinessCall(&i, call, "agent call") {
+	// A refused table stands until a probe reads it: a good call of another table says nothing of it. The names stay with
+	// the grant: this answer has a wider audience.
+	if g.Probe != nil && strings.HasPrefix(deref(g.Probe.Error), tablesRefused) {
+		readinessFail(&i, itemRefused, "access probe", probeAt, "Fleet owner", "Fix the access on the server, then check the grant")
+	} else if call.HealthStartedAt > probeAt && (g.State != "failed" || call.HealthState == "succeeded") && readinessCall(&i, call, "agent call") {
 		// judged by the call
 	} else if g.Probe != nil && g.Probe.Ok && g.State != "failed" {
 		readinessProve(&i, "access probe", probeAt)

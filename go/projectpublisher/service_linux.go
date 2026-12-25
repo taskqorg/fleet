@@ -203,6 +203,9 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				observed := (github{installation: p.installation, token: t}).mergePermission(r.Context(), "main")
 				v.MergePermission = &observed
 			}
+			if r.URL.Query().Get("push") == "dry-run" {
+				v.Push = pushDryRun(r.Context(), t)
+			}
 		}
 		_ = json.NewEncoder(w).Encode(v)
 	case r.Method == http.MethodPost && r.URL.Path == "/operation" && uid == p.coordinator:
@@ -565,6 +568,46 @@ func push(ctx context.Context, op Operation, pack io.Reader, g github) error {
 	return nil
 }
 
+// pushDryRun asks GitHub to accept a push of an empty commit without making it: "ok" or a reason code.
+func pushDryRun(ctx context.Context, t token) string {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "fleet-publisher-")
+	if err != nil {
+		return "" // nothing was tested
+	}
+	defer os.RemoveAll(dir)
+	var head []byte
+	for _, args := range [][]string{{"init", "--bare", "--template=", "--object-format=sha1", "."}, {"mktree"},
+		{"-c", "user.name=fleet", "-c", "user.email=fleet@localhost", "commit-tree", "-m", "readiness"}} {
+		if args[0] == "-c" {
+			args = append(args, strings.TrimSpace(string(head))) // the empty tree
+		}
+		if head, err = git(ctx, dir, nil, "", args...); err != nil {
+			return ""
+		}
+	}
+	_, err = git(ctx, dir, nil, t.value, "push", "--dry-run", "--", gitRemote, strings.TrimSpace(string(head))+":refs/heads/fleet/readiness-check")
+	var failure gitFailure
+	switch {
+	case err == nil:
+		return "ok"
+	case ctx.Err() != nil:
+		return "push-deadline"
+	case errors.As(err, &failure) && contract.GitNetworkFailure(failure.stderr):
+		return "push-network-unreachable"
+	}
+	return "push-refused"
+}
+
+// gitFailure: a failed git command with its stderr, which is read here and never passed on.
+type gitFailure struct {
+	error
+	stderr string
+}
+
+func (f gitFailure) Unwrap() error { return f.error }
+
 func deleteRemoteBranch(ctx context.Context, branch, head string, t token) error {
 	dir, err := os.MkdirTemp("", "fleet-publisher-")
 	if err != nil {
@@ -678,8 +721,8 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+gitRemote+".extraHeader",
 			fmt.Sprintf("GIT_CONFIG_VALUE_0=Authorization: Basic %s", basic))
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, KillLeftovers: true})
 	if err != nil {
 		return nil, err
@@ -689,6 +732,8 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 		proc.Kill()
 	case <-proc.Done():
 	}
-	err = proc.Wait()
+	if err = proc.Wait(); err != nil {
+		err = gitFailure{err, errOut.String()}
+	}
 	return out.Bytes(), err
 }

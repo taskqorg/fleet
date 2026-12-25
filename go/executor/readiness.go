@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fleet/contract"
+	"fleet/projectpublisher"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +37,7 @@ func notOffered(harness, target string) contract.ReadinessCheck {
 func readinessFailure(r contract.Readiness) string {
 	var failed []string
 	for _, c := range r.Checks {
-		if c.Status == contract.CheckStatusOk || c.ProjectPolicy() {
+		if c.Status == contract.CheckStatusOk || c.ReportOnly() {
 			continue
 		}
 		f := c.Check
@@ -90,12 +91,12 @@ func anyIn(s string, xs ...string) bool {
 	return false
 }
 
-// lsRemoteReason classifies git stderr without passing it on.
-func lsRemoteReason(code int, stderr string) string {
+// gitReason classifies the stderr of a git call (verb: ls-remote, push) without passing it on.
+func gitReason(verb string, code int, stderr string) string {
 	e := strings.ToLower(stderr)
 	kind := "unclassified"
 	switch {
-	case anyIn(e, "could not resolve host", "network is unreachable", "connection timed out", "connection refused", "operation timed out", "temporary failure in name resolution"):
+	case contract.GitNetworkFailure(e):
 		kind = "network-unreachable"
 	case anyIn(e, "could not be found or you don't have permission", "could not be found or you do not have permission"):
 		// GitLab's one answer for a missing project and for a key not added to it: the two cannot be told apart.
@@ -107,7 +108,7 @@ func lsRemoteReason(code int, stderr string) string {
 	case code == 2:
 		kind = "head-missing"
 	}
-	return "ls-remote-" + kind + "-exit-" + itoa(code)
+	return verb + "-" + kind + "-exit-" + itoa(code)
 }
 
 // claudePlacement: FLEET_CLAUDE_PLACEMENT is mac, windows-wsl or linux-server and must match the platform (WSL from the kernel release).
@@ -170,7 +171,13 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	} else if project.ContextSources != nil {
 		checks = append(checks, check("instruction-sources", host, ""))
 	}
-	checkRemote := func(r *contract.ProjectRepo) contract.ReadinessCheck {
+	// A repository with a checkout here is fetched into it, as the work does; without one it can only be listed.
+	checkRemote := func(r *contract.ProjectRepo, checkout string) contract.ReadinessCheck {
+		args := []string{"ls-remote", "--exit-code", "--", str0(r.Remote), "HEAD"}
+		if checkout != "" {
+			args = []string{"-C", checkout, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
+				"--recurse-submodules=no", "--", str0(r.Remote), "HEAD"}
+		}
 		remote := str0(r.Remote)
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
@@ -180,7 +187,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		case aerr != nil:
 			failed = aerr.Error()
 		default:
-			g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "ls-remote", "--exit-code", "--", remote, "HEAD")
+			g := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"}, args...)...)
 			gitApply(g.Cmd, access)
 			var stderr tailBuf
 			g.Stderr = &stderr
@@ -188,7 +195,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				var exit *exec.ExitError
 				switch {
 				case errors.As(err, &exit):
-					failed = lsRemoteReason(exit.ExitCode(), stderr.String())
+					failed = gitReason("ls-remote", exit.ExitCode(), stderr.String())
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 					failed = "ls-remote-deadline"
 				default:
@@ -200,7 +207,11 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		if r.Id != nil {
 			target = *r.Id
 		}
-		return check("remote", target, failed)
+		result := check("remote", target, failed)
+		if failed == "" && checkout != "" {
+			result.Reason = new(contract.CheckFetched)
+		}
+		return result
 	}
 	boundHere := false
 	checkedRepos := map[int]bool{}
@@ -227,7 +238,18 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				continue
 			}
 			checkedRepos[i] = true
-			checks = append(checks, checkRemote(r))
+			// The repository this checkout holds: another one is not fetched into it.
+			checkout := ""
+			if resolved, err := canon(path); f == "" && err == nil && !overlaps(resolved, denied) && gitRepo(project, env.Repo) == r {
+				checkout = path
+			}
+			checks = append(checks, checkRemote(r, checkout))
+			ref, parsed := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
+			// The App repository's push goes through the publisher; a repository this host may not publish is refused below.
+			if checkout != "" && parsed && project.Execution != nil && project.Execution.Forge != nil && *project.Execution.Forge &&
+				!projectpublisher.Required(ref) && forgeRepoGrantedRef(ref) {
+				checks = append(checks, pushDryRun(ctx, *r, ref, checkout))
+			}
 		}
 		if project.Scripts != nil && project.Scripts.Setup != nil {
 			first := ""
@@ -249,7 +271,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			return contract.Readiness{}
 		}
 		if !checkedRepos[i] {
-			checks = append(checks, checkRemote(&project.Repos[i]))
+			checks = append(checks, checkRemote(&project.Repos[i], ""))
 		}
 	}
 	for i := range project.Repos {
@@ -378,6 +400,13 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				return contract.Readiness{}
 			}
 			checks = append(checks, forgeReadinessChecksContext(ctx, repo, host)...)
+			ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+			if ok && projectpublisher.Required(ref) && host == projectpublisher.Executor {
+				// An older publisher answers nothing: no check, nothing was tested.
+				if reason := projectpublisher.ProbePush(ctx).Push; reason != "" {
+					checks = append(checks, pushCheck(repo, strings.TrimPrefix(reason, "ok")))
+				}
+			}
 		}
 	}
 	for _, name := range sortedKeysOf(accounts) {

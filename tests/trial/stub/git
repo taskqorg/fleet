@@ -5,7 +5,8 @@ here=$(dirname "$0")
 for a in "$@"; do
   case "$a" in
     push|fetch|ls-remote|clone)
-      [ "$a" = push ] && echo "$*" >> "$here/push.log"
+      # A dry run changes nothing on the remote: only real pushes are counted.
+      [ "$a" = push ] && case " $* " in *" --dry-run "*) ;; *) echo "$*" >> "$here/push.log" ;; esac
       exec "$(cat "$here/real-git")" -c "url.$here/../remote.git.insteadOf=https://github.com/trial/example.git" "$@" ;;
   esac
 done
