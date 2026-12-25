@@ -479,7 +479,7 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 			if reviewErr != nil {
 				return nil, reviewErr
 			}
-			if review.State != "success" || review.Creator.Login != Actor {
+			if review.State != "success" || review.Creator != Actor {
 				return nil, errors.New("record an independent Pass for the current head before marking ready")
 			}
 			err = g.graph(ctx, `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}`, map[string]any{"id": pr.ID}, nil)
@@ -503,49 +503,99 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 }
 
 func (g github) review(ctx context.Context, op Operation, out map[string]any) error {
-	base := map[string]any{"state": "success", "context": "code-review", "description": op.Description}
-	if op.TargetURL != "" {
-		base["target_url"] = op.TargetURL
+	// The target URL names the review artifact: without it the readback could not prove which review it is.
+	if op.TargetURL == "" {
+		return errors.New("publisher-code-review-artifact-url-missing")
 	}
+	base := map[string]any{"state": "success", "context": "code-review", "description": op.Description, "target_url": op.TargetURL}
 	if err := g.rest(ctx, http.MethodPost, repoPath+"/statuses/"+op.Head, base, nil); err != nil {
 		return err
 	}
-	v, err := g.latestCodeReview(ctx, op.Head)
+	v, err := g.readbackCodeReview(ctx, op)
 	if err != nil {
 		return err
 	}
-	if v.State != "success" || v.Description != op.Description || v.Target != op.TargetURL || v.Creator.Login != Actor {
-		return errors.New("publisher-code-review-readback-unconfirmed")
-	}
 	out["action"], out["context"], out["state"] = "code_review", "code-review", "success"
 	out["description"], out["targetUrl"] = op.Description, op.TargetURL
-	out["readbackVerified"], out["statusCreator"], out["updatedAt"] = true, v.Creator.Login, v.Updated
+	out["readbackVerified"], out["statusCreator"], out["updatedAt"] = true, v.Creator, v.Updated
 	return nil
 }
 
-type githubCommitStatus struct {
-	Context     string `json:"context"`
-	State       string `json:"state"`
-	Description string `json:"description"`
-	Target      string `json:"target_url"`
-	Updated     string `json:"updated_at"`
-	Creator     struct {
-		Login string `json:"login"`
-	} `json:"creator"`
-}
+// reviewReadbackTime bounds the wait for GitHub to show the status that was just written.
+const reviewReadbackTime = 10 * time.Second
 
-func (g github) latestCodeReview(ctx context.Context, head string) (githubCommitStatus, error) {
-	var statuses []githubCommitStatus
-	// The list is ordered newest first and supplies creator identity, which the combined status omits.
-	if err := g.rest(ctx, http.MethodGet, repoPath+"/commits/"+head+"/statuses?per_page=100", nil, &statuses); err != nil {
-		return githubCommitStatus{}, err
-	}
-	for _, status := range statuses {
-		if status.Context == "code-review" {
-			return status, nil
+// readbackCodeReview re-reads until the latest code-review status is exactly the one written. The refusal
+// names what the last read found instead.
+func (g github) readbackCodeReview(ctx context.Context, op Operation) (githubCommitStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, reviewReadbackTime)
+	defer cancel()
+	differs := ""
+	for {
+		v, err := g.latestCodeReview(ctx, op.Head)
+		switch {
+		case err != nil && (ctx.Err() == nil || differs == ""):
+			return v, fmt.Errorf("publisher-code-review-readback-unconfirmed: %w", err)
+		case err != nil: // the window closed during a read; keep what the previous one found
+		case v.State == "":
+			differs = "status absent"
+		case v.State != "success":
+			differs = "state is " + v.State
+		case v.Description != op.Description:
+			differs = "description differs"
+		case v.Target != op.TargetURL:
+			differs = "target URL differs"
+		case v.Creator != Actor:
+			differs = "creator is " + v.Creator
+		default:
+			return v, nil
+		}
+		select {
+		case <-ctx.Done():
+			return v, errors.New("publisher-code-review-readback-unconfirmed: " + differs)
+		case <-time.After(readbackPoll):
 		}
 	}
-	return githubCommitStatus{}, nil
+}
+
+type githubCommitStatus struct {
+	State, Description, Target, Updated, Creator string
+}
+
+// latestCodeReview reads through GraphQL, like the pull request's check rollup: GitHub's REST status lists
+// have stayed empty for minutes after a status was written (T-FLT-1385). No status reads as the zero value.
+func (g github) latestCodeReview(ctx context.Context, head string) (githubCommitStatus, error) {
+	const query = `query($head:GitObjectID!){repository(owner:"taskqorg",name:"fleet"){object(oid:$head){
+		... on Commit{oid status{context(name:"code-review"){state description targetUrl createdAt creator{__typename login}}}}}}}`
+	var reply struct {
+		Repository struct {
+			Object struct {
+				OID    string
+				Status struct {
+					Context struct {
+						State, Description, TargetURL, CreatedAt string
+						Creator                                  struct {
+							Type  string `json:"__typename"`
+							Login string
+						}
+					}
+				}
+			}
+		}
+	}
+	if err := g.graph(ctx, query, map[string]any{"head": head}, &reply); err != nil {
+		return githubCommitStatus{}, err
+	}
+	commit := reply.Repository.Object
+	v := commit.Status.Context
+	if commit.OID != head || v.State == "" {
+		return githubCommitStatus{}, nil
+	}
+	login := v.Creator.Login
+	// GraphQL names an App's bot without the suffix that Actor carries.
+	if v.Creator.Type == "Bot" && login != "" && !strings.HasSuffix(login, "[bot]") {
+		login += "[bot]"
+	}
+	return githubCommitStatus{State: strings.ToLower(v.State), Description: v.Description, Target: v.TargetURL, Updated: v.CreatedAt, Creator: login}, nil
 }
 
 // Classify only failures of the merge mutation. Status or policy read failures

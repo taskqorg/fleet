@@ -31,18 +31,12 @@ var coordinatorStart = time.Now()
 // Problem that a rule knows he must act on (ownerAlert). The expiry grants
 // exactly this hand-off; each rung's own controls stay under their usual checks.
 // Each attempt is recorded on the Problem and a failed row is skipped for one
-// limit, never failing the pass. A task's external takeover keeps its Problem off
-// the list (takeoverCoversProblem); an ageing one is read again between two
-// transactions, once per task and pass.
+// limit, never failing the pass.
 func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
-	refreshed, failed := map[string]bool{}, map[string]bool{}
 	for range limitPassCap {
 		var handled bool
-		var ageing string
 		// Each hand-off can take its own bot conversation and session locks.
 		err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			ageing = ""
-			q.handoffRefreshFailed = failed
 			p, err := q.db().ProblemsOwnerDue(q.ctx(), db.ProblemsOwnerDueParams{
 				Before: tstz(now.Add(-problemOwnerLimit)), Started: tstz(coordinatorStart),
 			})
@@ -60,13 +54,8 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 					}
 					return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "answered"})
 				}
-				return handOffDueProblem(q, p, refreshed)
+				return handOffDueProblem(q, p)
 			}); err != nil {
-				var stale *ageingTakeover
-				if errors.As(err, &stale) {
-					ageing = stale.taskID
-					return nil // rolled back: the row stays due until its takeover is read again
-				}
 				log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
 				return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "failed"})
 			}
@@ -75,18 +64,11 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 		if err != nil || !handled {
 			return err
 		}
-		if ageing != "" {
-			refreshed[ageing] = true
-			if err := refreshStallHandoff(ctx, a, ageing); err != nil {
-				failed[ageing] = true
-				log.Printf("problem owner deadline: takeover of task %s: %v", ageing, err)
-			}
-		}
 	}
 	return nil
 }
 
-func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) error {
+func handOffDueProblem(q *Request, p db.Problem) error {
 	if closed, err := reconcileAcceptedReviewEscalation(q, p); err != nil || closed {
 		return err
 	}
@@ -104,30 +86,24 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 			return err
 		}
 	}
-	// What the person who took the work over solves needs no bot turn either.
-	covered, err := takeoverCoversProblem(q, p, refreshed)
-	if err != nil {
-		return err
-	}
-	bot, rung := "", "takeover"
-	if !covered {
-		// A critical Problem of a paused bot keeps its owner bot, a held one its holder: they only take the owner's card.
-		if p.OwnerBotID == nil && p.HeldAt == nil {
-			if bot, rung, err = nextProblemActor(q, p); err != nil {
-				return err
-			}
+	var bot, rung string
+	var err error
+	// A critical Problem of a paused bot keeps its owner bot, a held one its holder: they only take the owner's card.
+	if p.OwnerBotID == nil && p.HeldAt == nil {
+		if bot, rung, err = nextProblemActor(q, p); err != nil {
+			return err
 		}
-		if bot == "" {
-			rung = "coordinator"
-			if linked, err := linkOpenProblemQuestion(q, p, false); err != nil {
+	}
+	if bot == "" {
+		rung = "coordinator"
+		if linked, err := linkOpenProblemQuestion(q, p, false); err != nil {
+			return err
+		} else if linked {
+			rung = "question"
+		} else if ownerAlert(p) != "" {
+			rung = "owner"
+			if err := askProblemOwnerDeadline(q, p); err != nil {
 				return err
-			} else if linked {
-				rung = "question"
-			} else if ownerAlert(p) != "" {
-				rung = "owner"
-				if err := askProblemOwnerDeadline(q, p); err != nil {
-					return err
-				}
 			}
 		}
 	}
@@ -148,157 +124,9 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 		auditExtra{ProjectID: p.ProjectID, Reason: problemOwnerDeadlineReason(p)})
 }
 
-// ageingTakeover: the task's takeover matches, but its provider observation is too old to rely on.
-type ageingTakeover struct{ taskID string }
-
-func (e *ageingTakeover) Error() string {
-	return "the takeover of task " + e.taskID + " needs a fresh observation"
-}
-
 // replacedWithdrawal marks an owner card whose place a question of an agent or a person took. That question is new to the
 // owner, so it is announced although the card was.
 const replacedWithdrawal = "replaced"
-
-// takenOverWork is what the writer of a task recovery Problem records for an external takeover: the state of the pull
-// request or of the run that the person who took it over solves, and the change it belongs to when the writer knows it.
-type takenOverWork struct {
-	State  takenOverState
-	Change string
-}
-
-// takenOverState: a writer that repeats a refusal, or cannot tell what blocks the task, leaves it empty, and the Problem waits on the list.
-type takenOverState string
-
-const (
-	takenOverIdle            takenOverState = "pr-idle"
-	takenOverChecksFailed    takenOverState = "pr-checks-failed"
-	takenOverQueueFailed     takenOverState = "pr-queue-failed"
-	takenOverAmbiguous       takenOverState = "pr-ambiguous"
-	takenOverHeadBlocked     takenOverState = "pr-newer-head-blocked"
-	takenOverHeadUnconfirmed takenOverState = "pr-head-unconfirmed"
-	takenOverStale           takenOverState = "pr-observation-stale"
-	takenOverPrerequisite    takenOverState = "pr-prerequisite"
-	takenOverNoResult        takenOverState = "run-no-result"
-	takenOverRunFailed       takenOverState = "run-failed"
-	takenOverRunLost         takenOverState = "run-lost"
-)
-
-// blockedDeliveryWork: a closed change is no open pull request to work on, so it has no state here.
-func blockedDeliveryWork(pr deliveryMergedPR) takenOverWork {
-	switch pr.Stage {
-	case string(contract.DeliveryStagePrFailed):
-		return takenOverWork{takenOverChecksFailed, pr.changeKey()}
-	case string(contract.DeliveryStageMqFailed):
-		return takenOverWork{takenOverQueueFailed, pr.changeKey()}
-	case "ambiguous":
-		return takenOverWork{State: takenOverAmbiguous} // several changes: the record names only the first
-	}
-	return takenOverWork{}
-}
-
-// changeKey names a retained change as delivery recovery does; the URL stands for a change on another forge.
-func (pr deliveryMergedPR) changeKey() string {
-	if strings.HasPrefix(pr.URL, "https://github.com/") {
-		return fmt.Sprintf("github:github.com/%s#%d", pr.Repo, pr.Number)
-	}
-	return pr.URL
-}
-
-// takeoverProblemWork: the task, run and change of a task recovery Problem that describes what the person who took the
-// pull request over solves; empty task for every other Problem. It reads only recorded codes and states. A Problem
-// without them (a refusal, an unknown cause, a row of an older version) is left out. byRoute: the state is only that no
-// recovery route is left, so the refusals recorded for the change must say why.
-func takeoverProblemWork(p db.Problem) (taskID, executionID, change string, byRoute bool) {
-	taskID = jsonPathString(p.Data, "taskId")
-	if p.Source != "task-recovery" || taskID == "" || p.StallStage != nil || jsonPathString(p.Data, "ownerOnlyReason") != "" {
-		return "", "", "", false
-	}
-	executionID = jsonPathString(p.Data, "executionId")
-	if p.Cause == taskRecoveryCause(taskID, deliveryRecoveryCause) {
-		reason := jsonPathString(p.Data, "reason")
-		covered := false
-		switch deliveryRecoveryCode(jsonPathString(p.Data, "code")) {
-		case deliveryDecision, deliveryExhausted, deliveryCheckCancelled:
-			covered = true
-		case deliveryRoute:
-			covered, byRoute = true, true
-		case deliveryUnread:
-			covered = reason == deliveryHeadUnknownReason || isTransientDeliveryObservationReason(reason)
-		}
-		if covered {
-			return taskID, executionID, jsonPathString(p.Data, "change"), byRoute
-		}
-		return "", "", "", false
-	}
-	switch takenOverState(jsonPathString(p.Data, "takenOverState")) {
-	case takenOverIdle, takenOverChecksFailed, takenOverQueueFailed, takenOverAmbiguous, takenOverHeadBlocked,
-		takenOverHeadUnconfirmed, takenOverStale, takenOverPrerequisite, takenOverNoResult, takenOverRunFailed, takenOverRunLost:
-		return taskID, executionID, jsonPathString(p.Data, "takenOverChange"), false
-	}
-	return "", "", "", false
-}
-
-// takenOverChangeOpen: the Problem is about the pull request taken over (its newest published one), and every refusal
-// recorded for that change is technical. One that can need the owner (access), or an unknown one, gives false.
-func takenOverChangeOpen(q *Request, taskID, change string, byRoute bool) (bool, error) {
-	pub, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
-	if err != nil {
-		return false, err
-	}
-	taken := fmt.Sprintf("%s:%s/%s#%d", pub.Provider, pub.Host, pub.Repo, pub.Number)
-	if change != "" && !strings.EqualFold(change, taken) {
-		return false, nil
-	}
-	refusals, err := q.db().DeliveryRecoveryRefusals(q.ctx(), db.DeliveryRecoveryRefusalsParams{TaskTarget: "task:" + taskID, Change: taken})
-	if err != nil {
-		return false, err
-	}
-	for _, refusal := range refusals {
-		if !technicalDeliveryRefusal(refusal) {
-			return false, nil
-		}
-	}
-	return !byRoute || len(refusals) > 0, nil
-}
-
-// takeoverCoversProblem: a verified external takeover covers the run this Problem names (externalHandoffCoversStall, the
-// check of the work-stall cards), so the Problem waits for nobody. The attempt is recorded as rung "takeover" and the Problem
-// comes due again after one limit. A takeover that only needs a newer observation is an ageingTakeover error, unless
-// this pass has read it already.
-func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) (bool, error) {
-	taskID, executionID, change, byRoute := takeoverProblemWork(p)
-	if taskID == "" || executionID == "" {
-		return false, nil
-	}
-	t, err := taskLoad(q, taskID)
-	if errors.Is(err, errNotFound) || err == nil && deref(t.ProjectID) != deref(p.ProjectID) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	now := time.Now().UTC()
-	covered, err := externalHandoffCoversStall(q, t, executionID, now)
-	if err != nil || !covered && refreshed[taskID] {
-		return false, err
-	}
-	matches := covered
-	if !covered {
-		if matches, err = externalHandoffValid(q, t, executionID, now, false); err != nil {
-			return false, err
-		}
-	}
-	if !matches {
-		return false, nil
-	}
-	if open, err := takenOverChangeOpen(q, taskID, change, byRoute); err != nil || !open {
-		return false, err
-	}
-	if !covered {
-		return false, &ageingTakeover{taskID}
-	}
-	return true, nil
-}
 
 // A deadline handoff admits a turn in the Problem conversation even when the
 // bot has no batch trigger. The director must be able to act in the target project.
@@ -519,60 +347,7 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 	return out, nil
 }
 
-const (
-	waitingListPage = "problems-waiting" // person_visit.page; a project's part is "problems-waiting:<project>"
-	unwatchedCause  = "fleet:unwatched"
-)
-
-// recordWaitingListRead keeps that somebody who can act on Problems has read the waiting list to its end. A run inside
-// Fleet does not count: the list holds what no bot can do. A read in pages counts from its first page, because what came
-// after that page is not on a later one.
-func recordWaitingListRead(q *Request, projectID string, first, last bool) {
-	if !mayEditProject(q) || strings.HasPrefix(q.agent, "execution:") || projectID == "" && !fullAccess(q.person) ||
-		projectID != "" && !mayAccessProjectID(q.person, projectID) {
-		return
-	}
-	suffix := ""
-	if projectID != "" {
-		suffix = ":" + projectID
-	}
-	app, email, at := q.app, q.person.Email, time.Now()
-	afterCommit(q, func() {
-		err := app.store.Write(context.WithoutCancel(q.baseCtx()), nil, nil, func(q *Request) error {
-			started := waitingListPage + "-started" + suffix
-			if first {
-				if _, err := q.db().PersonVisitRecord(q.ctx(), db.PersonVisitRecordParams{Email: email, Page: started, At: tstz(at)}); err != nil {
-					return err
-				}
-			}
-			if !last {
-				return nil
-			}
-			begun, err := q.db().PersonVisitGet(q.ctx(), db.PersonVisitGetParams{Email: email, Page: started})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // a last page without a first one
-			}
-			if err != nil {
-				return err
-			}
-			_, err = q.db().PersonVisitRecord(q.ctx(), db.PersonVisitRecordParams{Email: email, Page: waitingListPage + suffix, At: tstz(begun)})
-			return err
-		})
-		if err != nil {
-			log.Printf("waiting list read: %v", err)
-		}
-	})
-}
-
-func init() {
-	for key, words := range map[string][2]string{
-		"unwatched": {"Nobody is watching Fleet. Problems and questions that wait for a person or the coordinator: %s. Nobody has read their list for more than 30 minutes, and no bot can work on them now. Start the coordinator's session, or answer that this pause is intended. Then Fleet writes again only when something new waits.",
-			"За Fleet никто не следит. Проблем и вопросов, которые ждут человека или координатора: %s. Их список никто не читал больше 30 минут, а боты сейчас заняться ими не могут. Запустите сессию координатора или ответьте, что эта пауза намеренная. Тогда Fleet напишет снова, только когда появится что-то новое."},
-		"unwatched_intended": {"The pause is intended", "Пауза намеренная"},
-	} {
-		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]
-	}
-}
+const unwatchedCause = "fleet:unwatched"
 
 // takeLimitBudget spends one deadline hand-off of this pass; false when the
 // pass cap is spent (the row waits for the next pass).

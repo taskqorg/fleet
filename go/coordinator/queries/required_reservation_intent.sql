@@ -21,7 +21,7 @@ WHERE i.artifact_id=sqlc.arg(artifact_id) AND i.state='pending' AND (NOT i.initi
   AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified');
 
 -- name: RequiredReservationIntentClaim :execrows
-UPDATE required_reservation_intent SET initiating=true, initiation_started_at=now()
+UPDATE required_reservation_intent SET initiating=true, initiation_started_at=now(), initiation_store_id=sqlc.arg(store_id)::text
 WHERE artifact_id=sqlc.arg(artifact_id) AND state='pending' AND NOT initiating;
 
 -- name: RequiredReservationIntentRelease :execrows
@@ -43,7 +43,7 @@ FROM execution WHERE id=$1 FOR UPDATE;
 SELECT (accepted_at IS NOT NULL)::boolean AS accepted FROM task WHERE id=$1;
 
 -- name: ReservationClaimStatusLock :one
-SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE;
+SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue,initiation_store_id FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE;
 
 -- name: ReservationPendingTask :one
 SELECT EXISTS(SELECT 1 FROM required_reservation_intent i JOIN execution e ON e.id=i.execution_id WHERE e.task_id=sqlc.arg(task_id) AND e.id=sqlc.arg(execution_id)::text AND i.identity->>'required'='true' AND (i.state<>'confirmed' OR i.initiating)) AS pending;

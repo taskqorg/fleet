@@ -95,7 +95,7 @@ WITH runs AS (
 ), rates AS MATERIALIZED (
  SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => $2::int) GROUP BY 1
 )
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(b.unpaused_at, now())::timestamptz AS unpaused_at, coalesce(r.recent, 0)::int AS recent,
  coalesce(CASE WHEN r.recent >= $1::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
   SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => $2::int)
    AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
@@ -111,13 +111,14 @@ type BotRunRatesParams struct {
 }
 
 type BotRunRatesRow struct {
-	ID       string
-	Name     string
-	Paused   bool
-	PausedBy string
-	PausedAt *time.Time
-	Recent   int32
-	Median   float64
+	ID         string
+	Name       string
+	Paused     bool
+	PausedBy   string
+	PausedAt   *time.Time
+	UnpausedAt pgtype.Timestamptz
+	Recent     int32
+	Median     float64
 }
 
 // Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
@@ -139,6 +140,7 @@ func (q *Queries) BotRunRates(ctx context.Context, arg BotRunRatesParams) ([]Bot
 			&i.Paused,
 			&i.PausedBy,
 			&i.PausedAt,
+			&i.UnpausedAt,
 			&i.Recent,
 			&i.Median,
 		); err != nil {
@@ -1428,7 +1430,7 @@ const problemReopen = `-- name: ProblemReopen :exec
 UPDATE problem SET
  state = 'open',
  phase = CASE
-   WHEN trim(work) = '' THEN 'new'
+   WHEN $1::text = 'critical' OR trim(work) = '' THEN 'new'
    WHEN (severity = 'info' AND $1::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND $1::text = 'critical')
      OR EXISTS (
@@ -1452,7 +1454,7 @@ UPDATE problem SET
    WHEN source = 'task-recovery' THEN 'working'
    ELSE 'watching'
  END,
- phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0, empty_run_by = NULL,
+ phase_at = now(), woken_at = NULL, closed_at = NULL, close_reason = NULL, misses = 0, empty_run_by = NULL,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = $2, question_id = NULL,
  data = CASE WHEN data ? $3::text
    THEN jsonb_set($4::jsonb, ARRAY[$3::text], data->$3::text)
@@ -1462,7 +1464,7 @@ UPDATE problem SET
  owner_bot_id = CASE WHEN source IN ('reader-watch', 'connection-health') THEN $5 ELSE coalesce(owner_bot_id, $5) END,
  wake_reason = CASE
    WHEN source = 'reader-watch' THEN NULL
-   WHEN trim(work) = '' THEN 'back'
+   WHEN $1::text = 'critical' OR trim(work) = '' THEN 'back'
    WHEN (severity = 'info' AND $1::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND $1::text = 'critical')
      OR EXISTS (
@@ -2282,6 +2284,7 @@ const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -2654,40 +2657,9 @@ func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 	return err
 }
 
-const problemsUnwatched = `-- name: ProblemsUnwatched :one
-SELECT count(*) FROM (
-  SELECT p.project_id, problem_waiting_since(p) AS since FROM problem p WHERE p.state = 'open' AND p.tombstoned_at IS NULL
-  UNION ALL
-  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' OFFSET 0) w
-WHERE GREATEST(w.since, $1::timestamptz) <= $2::timestamptz AND w.since IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM person_visit v WHERE v.page IN ($3::text, $3::text || ':' || w.project_id) AND v.visited_at >= w.since)
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.cause = $4::text AND q.state = 'answered' AND q.answered_at >= w.since)
-`
-
-type ProblemsUnwatchedParams struct {
-	Started pgtype.Timestamptz
-	Before  pgtype.Timestamptz
-	Page    string
-	Cause   string
-}
-
-// Problems and questions that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
-// waiting list since then. A read is a person_visit of the page (recordWaitingListRead): the whole list, or one
-// project's part of it. The answer to an earlier "nobody is watching" message counts as a read.
-func (q *Queries) ProblemsUnwatched(ctx context.Context, arg ProblemsUnwatchedParams) (int64, error) {
-	row := q.db.QueryRow(ctx, problemsUnwatched,
-		arg.Started,
-		arg.Before,
-		arg.Page,
-		arg.Cause,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const problemsWakePending = `-- name: ProblemsWakePending :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL

@@ -37,7 +37,7 @@ type reviewReplan struct {
 	StartedAt    time.Time                `json:"startedAt"`
 	RestartKey   string                   `json:"restartKey,omitempty"`
 	RestartState string                   `json:"restartState,omitempty"`
-	// PersonDecision: a person asked for, answered or restarted this replan, so a takeover outside Fleet does not hold its next step.
+	// PersonDecision: a person asked for, answered or restarted this replan.
 	PersonDecision bool `json:"personDecision,omitempty"`
 	// DecidedBy: who decided it, a machine login, an outside agent or a run too: he starts the writer's next turn (decidedBy).
 	DecidedBy string `json:"decidedBy,omitempty"`
@@ -377,20 +377,6 @@ func reviewReplanRequested(q *Request, taskID string) (reviewConvergenceRefusal,
 		return reviewConvergenceRefusal{}, fail(409, "Review replan refusal is unavailable")
 	}
 	return *event.Replan, nil
-}
-
-// reviewReplanByPerson: the next step of the replan that the task waits for is a person's decision: the request for it, or
-// a later answer or restart.
-func reviewReplanByPerson(q *Request, taskID string) (bool, error) {
-	_, r, err := reviewReplanLoad(q, taskID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.Finished {
-		ref, err := reviewReplanRequested(q, taskID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = nil
-		}
-		return ref.PersonDecision, err
-	}
-	return r.PersonDecision && !r.Escalated, err
 }
 
 // decidesReplan: whether a person makes this decision about the replan, and who makes it, "" for Fleet.

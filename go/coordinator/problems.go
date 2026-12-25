@@ -167,11 +167,6 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	if err := problemHistory(q, seq, optStr(p.ProjectID), "open", nil, "new", p.Text); err != nil {
 		return id, err
 	}
-	if !p.Unowned {
-		if err := recordWakeFilter(q, id, nil); err != nil {
-			return id, err
-		}
-	}
 	if p.Count > 0 {
 		if err := problemTally(q, id, p, nil, nil); err != nil {
 			return id, err
@@ -200,7 +195,10 @@ func problemReopen(q *Request, r db.ProblemReopenParams) error {
 	if err := problemHistory(q, was.Seq, was.ProjectID, "open", was.CloseReason, "back", r.Text); err != nil {
 		return err
 	}
-	return recordWakeFilter(q, was.ID, &was)
+	if r.Severity != string(contract.ProblemSeverityCritical) && sameEvidence(was.Source, was.Data, r.Data) {
+		return q.db().ProblemFilterWait(q.ctx(), was.ID)
+	}
+	return nil
 }
 
 func filterCoveredOwnerQuestions(q *Request, source, problemID string, p Problem) (Problem, []byte, bool, error) {
@@ -497,9 +495,6 @@ func problemsCloseBecause(q *Request, ids []string, reason, note, because string
 			why = p.Note // the evidence, or the Problem it repeats; a later note replaces it in the row
 		}
 		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, why); err != nil {
-			return err
-		}
-		if err := recordWakeFilterResult(q, p.Seq, p.ProjectID, reason); err != nil {
 			return err
 		}
 		if bot, ok := strings.CutPrefix(strings.TrimSuffix(p.Cause, ":down"), "duty:"); ok {
@@ -815,7 +810,7 @@ func init() {
 		every(ctx, "problems-watch", interval, func(ctx context.Context) error {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
 			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()),
-				a.store.Write(ctx, nil, []string{"problems:watch"}, warnUnwatchedProblems), a.reconcileProjectSiteProblems(ctx),
+				a.store.Write(ctx, nil, []string{"problems:watch"}, withdrawUnwatchedCard), a.reconcileProjectSiteProblems(ctx),
 				retireIdleProblemTasks(ctx, a), a.decidePendingFilters(ctx))
 		})
 		every(ctx, "accepted-review-problems", interval, func(ctx context.Context) error {
@@ -997,9 +992,6 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			}
 			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: text, Since: row.Since.Time.UTC().Format(time.RFC3339), Actions: actions})
 		}
-	}
-	if waiting && (state == nil || *state == "open") && r.Phase == nil && r.OwnerBotId == nil && r.MinSeverity == nil && (r.IncludeSnoozed == nil || *r.IncludeSnoozed) {
-		recordWaitingListRead(q, deref(r.ProjectId), r.Before == nil, !out.HasMore)
 	}
 	return out, nil
 }
@@ -1909,13 +1901,25 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 	for _, p := range rows {
 		all = append(all, p.ID)
 	}
+	families, err := problemWakeFamilies(q, all)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	dossiers, err := problemDossiers(q, all)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	var first, rest []batchItem
 	database, most, slow := "", time.Duration(0), map[string]bool{} // what the database does, once for all slowness cards of the batch
+	seen := map[string]bool{}
 	for _, p := range rows {
+		family, allowed := families[p.ID]
+		if !allowed || seen[family.TaskID] {
+			continue
+		}
+		if family.TaskID != "" {
+			seen[family.TaskID] = true
+		}
 		what := "problem " + p.Phase
 		switch p.Reason {
 		case "new":
@@ -1941,7 +1945,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			database, most = below, by
 		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(own, 300)) + dossiers[p.ID]
+			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(own, 300)) + family.Reasons + dossiers[p.ID]
 		item := batchItem{id: p.ID, line: line, since: p.WaitsSince.Time, problem: &p}
 		if p.First {
 			first = append(first, item)
@@ -1950,6 +1954,9 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		}
 	}
 	items := slices.Concat(first, asked, rest)
+	if len(items) == 0 {
+		return nil, nil, nil, nil
+	}
 	oldest := 0
 	for i, x := range items {
 		if x.since.Before(items[oldest].since) {
@@ -2332,46 +2339,16 @@ func problemsWatch(q *Request) error {
 	return nil
 }
 
-// warnUnwatchedProblems tells the owner once that nobody is watching Fleet: a Problem has waited on the list past
-// problemOwnerLimit and nobody has read the list since it came there. The question stays the only one while such Problems
-// wait, ends when they were read or ended, and its answer counts as a read, so only later Problems ask again.
-func warnUnwatchedProblems(q *Request) error {
-	now := time.Now()
-	count := func(before, started time.Time) (int64, error) {
-		return q.db().ProblemsUnwatched(q.ctx(), db.ProblemsUnwatchedParams{
-			Before: tstz(before), Started: tstz(started), Page: waitingListPage, Cause: unwatchedCause})
-	}
+// Withdraw the pre-existing Fleet notice while keeping its question history.
+func withdrawUnwatchedCard(q *Request) error {
 	open, err := q.db().QuestionOpenByCause(q.ctx(), unwatchedCause)
-	if err == nil {
-		if n, err := count(now, time.Time{}); err != nil || n > 0 {
-			return err
-		}
-		return withdrawLifecycleDecision(q, open.ID, nil, "The waiting Problems were read or ended")
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	n, err := count(now.Add(-problemOwnerLimit), coordinatorStart)
-	owner := ownerEmail(q)
-	if err != nil || n == 0 || owner == "" {
-		return err
-	}
-	lang := "en"
-	if person, err := q.db().TelegramPersonGet(q.ctx(), owner); err == nil {
-		lang = person.Language
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: say(lang, "unwatched", strconv.FormatInt(n, 10)),
-		Options: jsonBytes([]string{say(lang, "unwatched_intended", "")}), AskedBy: ptr("fleet"), AddressedTo: &owner,
-		Data: jsonBytes(struct {
-			Escalation string `json:"escalation"`
-			Unwatched  int64  `json:"unwatched"`
-		}{"only-you", n})})
 	if err != nil {
 		return err
 	}
-	return q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: id, Cause: unwatchedCause})
+	return withdrawLifecycleDecision(q, open.ID, nil, "Unattended Problems remain on the waiting list")
 }
 
 const stuckClusterSource = "stuck-cluster"
@@ -2597,6 +2574,12 @@ func botBreaker(q *Request, now time.Time) error {
 			if err := audit(q, "bot:"+b.ID, "paused", true, false, auditExtra{Reason: "burst problem closed"}); err != nil {
 				return err
 			}
+		case held != nil && !b.Paused && st.Probation == "":
+			// A person resumed it: probation from the resume. Before the trip, so the burst it paused for cannot pause it again.
+			st.PausedAt, st.Probation = "", b.UnpausedAt.Time.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
+			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
+				return err
+			}
 		case tripped && !b.Paused:
 			cool := breakerCoolMinutes
 			if held != nil && st.Probation != "" {
@@ -2628,12 +2611,6 @@ func botBreaker(q *Request, now time.Time) error {
 			if err := audit(q, "bot:"+b.ID, "paused", true, false, auditExtra{Reason: "burst probation"}); err != nil {
 				return err
 			}
-			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
-			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
-				return err
-			}
-		case held != nil && !b.Paused && st.Probation == "":
-			// A person resumed it: probation from now.
 			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
 				return err

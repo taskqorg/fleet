@@ -217,12 +217,6 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 				finishing = true
 				return nil // the owner took the work outside Fleet: an idle task is expected
 			}
-			if hold, err := taskTakeoverHold(q, t); err != nil {
-				return err
-			} else if hold != nil {
-				finishing = true // auditForgottenTakeovers watches it
-				return nil
-			}
 			reason := "The task is idle with no execution, pending wake or human decision carrying its work."
 			if _, err := q.db().TaskBotAcceptance(q.ctx(), &id); err == nil {
 				reason = "An acceptance offer remained addressed to a bot after the idle interval. Use problem_recover with offer to return the retained offer to people."

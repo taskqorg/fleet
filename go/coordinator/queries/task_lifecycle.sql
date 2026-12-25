@@ -494,82 +494,6 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='fo
  AND a.value->>'headSha'=sqlc.arg(head_sha)::text
 ORDER BY a.seq DESC LIMIT 1;
 
--- name: TaskPausedIndependentReview :one
--- Select one latest exact managed receipt before validating its independence and artifact.
-WITH receipt AS (
- SELECT a.seq, a.at, a.value FROM audit_log a
- WHERE a.target='forge:'||sqlc.arg(repo)::text||':'||sqlc.arg(head_sha)::text
- AND a.project_id=sqlc.arg(project_id)::text AND a.field='code-review'
- AND a.value->>'taskId'=sqlc.arg(task_id)::text
- AND a.value->>'repo'=sqlc.arg(repo)::text AND a.value->>'host'=sqlc.arg(host)::text
- AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
- ORDER BY a.seq DESC LIMIT 1
-)
-SELECT r.seq,r.at,e.id AS source_execution_id,coalesce(e.session_id,'')::text AS session_id,
- a.id AS artifact_id,a.content_hash,a.execution_id AS reviewer_execution_id
-FROM receipt r JOIN artifact a ON a.id=r.value->>'artifactId'
-JOIN execution e ON e.id=coalesce(nullif(r.value->>'sourceExecutionId',''),r.value->>'executionId','')
-WHERE r.value->>'provider'='github' AND r.value->'independent'='true'::jsonb
- AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND e.task_id=sqlc.arg(task_id)::text
- AND e.project_id=sqlc.arg(project_id)::text AND e.session_id=sqlc.arg(session_id)::text
- AND e.session_id=r.value->>'sessionId'
- AND a.execution_id=r.value->>'reviewExecutionId' AND a.project_id=sqlc.arg(project_id)::text
- AND (a.task_id IS NULL OR a.task_id=sqlc.arg(task_id)::text)
- AND a.content_hash=r.value->>'artifactSha256' AND a.state='stored' AND a.role<>'example'
- AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL;
-
--- name: TaskPausedDetachedReviewActive :one
--- Detached reviews inherit the pause fence through their typed review task.
-SELECT EXISTS (
- SELECT 1 FROM execution e
- WHERE e.review_task_id=sqlc.arg(task_id)::text AND e.task_id IS NULL
- AND e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run'
- AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
- AND NOT (e.data ? 'receiptHistoryOnly')
-)::boolean;
-
--- name: TaskPausedPendingRequiredReservation :one
--- Include initiation before an artifact row is durable and uncertain initiation after receipt confirmation.
-WITH linked AS MATERIALIZED (
- SELECT e.id,e.project_id FROM execution e
- WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
- UNION ALL
- SELECT e.id,e.project_id FROM session s JOIN execution e ON e.session_id=s.id AND e.project_id=s.project_id
- WHERE s.task_id=sqlc.arg(task_id)::text AND s.project_id=sqlc.arg(project_id)::text AND s.tombstoned_at IS NULL
- AND e.task_id IS NULL AND (e.review_task_id IS NULL OR e.review_task_id=sqlc.arg(task_id)::text)
- AND (nullif(s.payload->>'deliveryId','') IS NULL OR s.payload->>'deliveryId'=sqlc.arg(task_id)::text)
-)
-SELECT EXISTS (
- SELECT 1 FROM linked e JOIN required_reservation_intent i ON i.execution_id=e.id
- WHERE i.project_id=e.project_id AND i.identity->>'required'='true'
- AND (i.state<>'confirmed' OR i.initiating)
-)::boolean;
-
--- name: TaskPausedOtherOriginalWork :one
--- An explicitly selected producer cannot discharge another run's owed originals.
-WITH work AS MATERIALIZED (
- SELECT e.id,e.data FROM execution e
- WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
- AND e.kind IN ('agent_run','pipeline_run') AND e.tombstoned_at IS NULL AND task_primary_attempt(e)
-), other_originals AS MATERIALIZED (
- SELECT a.name,a.required FROM work e JOIN artifact a ON a.execution_id=e.id
- WHERE e.id<>sqlc.arg(producer_id)::text AND a.project_id=sqlc.arg(project_id)::text
- AND (a.task_id IS NULL OR a.task_id=sqlc.arg(task_id)::text)
- AND a.role='original' AND a.name NOT LIKE 'mcp-lifecycle-%'
- UNION ALL
- SELECT a.name,a.required FROM artifact a
- WHERE a.task_id=sqlc.arg(task_id)::text AND a.project_id=sqlc.arg(project_id)::text
- AND a.execution_id IS NULL AND a.role='original' AND a.name NOT LIKE 'mcp-lifecycle-%'
-)
-SELECT (
- EXISTS (SELECT 1 FROM other_originals WHERE required)
- OR EXISTS (SELECT 1 FROM work e WHERE e.id<>sqlc.arg(producer_id)::text AND (
-  coalesce(e.data->'requiredArtifacts','[]'::jsonb)<>'[]'::jsonb
-  OR coalesce(e.data->'refusedArtifacts','[]'::jsonb)<>'[]'::jsonb
- ))
-)::boolean AS owed,
- ARRAY(SELECT DISTINCT name FROM other_originals WHERE sqlc.arg(check_names)::boolean)::text[] AS names;
-
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6)
@@ -896,7 +820,7 @@ UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progr
 
 -- name: TaskRecoveryExtend :exec
 -- The recovery turn and the delivery checks of a task get a new window; a check only while no host has it. The wait so far
--- is stored and the clock starts anew (task_recovery_deadline), so the time of a takeover does not count twice.
+-- is stored and the clock starts anew (task_recovery_deadline), so the prior wait is credited once.
 WITH checks AS (
  UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,sqlc.arg(deadline)::timestamptz)
  FROM execution e WHERE v.task_id=sqlc.arg(task_id)::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
@@ -1036,9 +960,6 @@ SELECT e.id FROM (
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
--- A start that a takeover holds waits without a deadline and takes no place here (startHeldByTakeover).
-AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true'
- AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id=e.project_id AND h.task_id=e.task_id AND h.active))
 ORDER BY automatic.deadline,e.id LIMIT $1;
 
 -- name: TaskProblemWake :many
@@ -1378,7 +1299,6 @@ WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
- AND NOT (sqlc.arg(beside_takeover)::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean;
 
 -- name: TaskLatestReworkedDesign :one
