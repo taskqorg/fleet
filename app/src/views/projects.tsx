@@ -74,8 +74,8 @@ function ReadinessRow(p: { item: ReadinessItem }) {
       i.since ? `since ${stamp(i.since, Date.now())}` : '',
       i.testedAt ? `tested ${stamp(i.testedAt, Date.now())} by ${i.test}` : '',
       i.note ?? '',
-      // "Not tested yet" already says that Fleet's next real test is awaited.
-      i.next && !(i.actor === 'Fleet' && i.state === 'not_tested') ? `${i.actor}: ${i.next}` : '',
+      // An untested item's line is the reason it was not checked; nobody owes a step for Fleet's.
+      !i.next ? '' : i.actor === 'Fleet' && i.state === 'not_tested' ? i.next : `${i.actor}: ${i.next}`,
     ].filter(Boolean).join(' · ');
   };
   return <KvRow label={p.item.label} value={itemState(p.item)} meta={facts() || undefined} />;

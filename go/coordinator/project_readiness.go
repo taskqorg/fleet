@@ -160,7 +160,21 @@ func noAnswerText(text string) bool {
 
 func readinessNew(kind contract.ProjectReadinessItemKind, label, host string) readinessItem {
 	return readinessItem{Kind: kind, Label: label, HostId: optStr(host), State: itemNotTested, SetUp: true,
-		Actor: "Fleet", Next: "Waits for the next real test"}
+		Actor: "Fleet", Next: readinessNoResult}
+}
+
+// readinessNoResult: the reason of an item no test has a result for, until its reader names a closer one.
+const readinessNoResult = "Not checked: no test result is stored"
+
+// readinessUnchecked says why a host check left an item untested, when nothing closer did; at is when the check ended.
+func readinessUnchecked(i *readinessItem, host string, at int64) {
+	switch {
+	case i.State != itemNotTested || i.Next != readinessNoResult:
+	case at == 0:
+		i.Next = "Not checked: no finished readiness check of " + host + " counts for its current start and project setup"
+	default:
+		i.Next = "Not checked: the readiness check of " + host + " reported no result for it"
+	}
 }
 
 func readinessProve(i *readinessItem, test string, at int64) {
@@ -296,6 +310,7 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 			found = append(found, *b)
 		}
 	}
+	i.Next = "Not checked: no sign-in check of this account is stored for this host"
 	for _, b := range found {
 		if at, ok := jsonAs[int64](b.ObservedAt); ok && at > 0 && deref(b.Readiness) == "ready" && deref(b.Binding) != "" {
 			readinessProve(&i, "account sign-in check", at)
@@ -320,7 +335,7 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 
 // readinessHostItems: what one host must have for the project.
 func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSettings, prep preparationSettings,
-	host string, jobs *readinessJobs, roles map[string][]string, report *readinessReport) ([]readinessItem, error) {
+	host string, jobs *readinessJobs, roles map[string][]string, site siteAccessProject, report *readinessReport) ([]readinessItem, error) {
 	var data contract.Readiness
 	var at int64
 	if jobs != nil && jobs.done != nil {
@@ -430,7 +445,11 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
 			if tool == "browser" && i.State == itemProven && !started {
 				i = readinessNew(i.Kind, i.Label, host)
-				i.Note = ptr("Installed; no recorded start")
+				i.Note, i.Next = ptr("Installed"), "Not checked: the browser start; the host check recorded none"
+				// The executor only looks for the files then (executor/readiness.go).
+				if site.Config != nil && site.Config.Mode != contract.AgentSiteAccessModeWeb {
+					i.Next = "Not checked: the browser start; the project declares no web site"
+				}
 			}
 			items = append(items, i)
 		}
@@ -459,6 +478,7 @@ func readinessHostItems(q *Request, in *readinessInputs, pid string, cfg runSett
 	offline := !slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
 	for n := range items {
 		i := &items[n]
+		readinessUnchecked(i, host, at)
 		if offline {
 			i.State, i.Actor, i.Next = itemNoAnswer, "Host administrator", "Start the host: it does not answer"
 		}
@@ -489,6 +509,7 @@ func mergeTarget(r projectRepo) string {
 func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
 	var proof *contract.ReadinessCheck
+	undetermined := false
 	for _, c := range all {
 		switch {
 		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
@@ -498,10 +519,12 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 		// Exactly this repository: one slug can begin another (group/app, group/app-web).
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
-				i.Note = ptr("Branch rules cannot be read")
+				// Any other unknown has its own cause (no credential store, no answer): it says nothing of branch rules.
 				if !strings.HasSuffix(deref(c.Reason), ", repository visible to publishing API") {
+					undetermined = true
 					continue
 				}
+				i.Note = ptr("Branch rules cannot be read")
 				c.Status = contract.CheckStatusOk
 			}
 			if c.Status == contract.CheckStatusOk {
@@ -513,6 +536,8 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 	}
 	if proof != nil {
 		got = append(got, *proof)
+	} else if undetermined {
+		i.Next = "Not checked: the right to merge; the merge check could not determine it"
 	}
 	readinessCheckItem(i, got, "forge access check", at, "Fleet owner", func(c contract.ReadinessCheck) string {
 		// The reason's code, never its free detail.
@@ -568,9 +593,13 @@ func readinessGrant(g accessGrant, call db.AccessLastCallsRow, now int64) readin
 	i := readinessNew(map[string]contract.ProjectReadinessItemKind{"mysql": contract.ProjectReadinessItemKindDatabase,
 		"postgres": contract.ProjectReadinessItemKindDatabase, "files": contract.ProjectReadinessItemKindFolder,
 		"server": contract.ProjectReadinessItemKindServer}[g.Kind], label, "")
-	i.Actor, i.Next = "Fleet owner", "Check the access grant"
-	if g.State == "provisioning" {
-		i.Actor, i.Next = "Fleet", "Provisioning is running"
+	switch {
+	case g.State == "provisioning":
+		i.Next = "Not checked: provisioning is running"
+	case g.Kind == "files":
+		i.Next = "Not checked: the project check runs no folder probe, which may remove its own marker file"
+	default:
+		i.Next = "Not checked: no probe of this access is stored"
 	}
 	var probeAt int64
 	if g.Probe != nil {
@@ -643,6 +672,7 @@ func readinessWrite(observed []contract.HostReadinessEntry, pid, host string, pa
 			}
 		}
 	}
+	i.Next = "Not checked: the host has reported no write probe of every bound checkout"
 	if len(paths) > 0 && passed == len(paths) {
 		readinessProve(&i, "worktree write probe", at)
 	}
@@ -698,6 +728,8 @@ func readinessSite(t contract.ProjectSiteAccessTarget) readinessItem {
 			state = itemNoAnswer
 		}
 		readinessFail(&i, state, "site identity probe", at, "Fleet owner", "Repair the site access: "+safeReason(reason))
+	default:
+		i.Next = "Not checked: the site identity; " + firstString(strings.ReplaceAll(reason, "_", " "), "no probe result")
 	}
 	return i
 }
@@ -784,7 +816,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		if !h.executes() || !hostHolderAllowsProject(q, h.holder(), pid) || !bound && jobs[h.ID] == nil {
 			continue
 		}
-		got, err := readinessHostItems(q, in, pid, cfg, prep, h.ID, jobs[h.ID], roles, &report)
+		got, err := readinessHostItems(q, in, pid, cfg, prep, h.ID, jobs[h.ID], roles, site, &report)
 		if err != nil {
 			return report, err
 		}
@@ -809,7 +841,9 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 			continue
 		}
 		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+ref.Slug, "")
+		var at int64
 		if j := jobs[projectpublisher.Executor]; j != nil && j.done != nil && len(j.done.ReadinessData) > 0 {
+			at = j.done.ObservedAtMs
 			readinessPublishing(&i, agentView[contract.Readiness](json.RawMessage(j.done.ReadinessData)).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
 				func(step string, actionable bool) {
 					if actionable {
@@ -817,6 +851,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 					}
 				})
 		}
+		readinessUnchecked(&i, projectpublisher.Executor, at)
 		global(i, "host:"+projectpublisher.Executor)
 	}
 
@@ -845,7 +880,14 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 	for _, c := range readinessServices(q, in, pid, settings, cfg) {
 		i := readinessNew(contract.ProjectReadinessItemKindService, "Service "+c.Name, "")
-		i.Next = "Tested by the next call through it"
+		switch probe := accessGuides[c.Provider].probe; {
+		case probe == "":
+			i.Next = "Not checked: the " + c.Provider + " provider has no test call"
+		case !slices.Contains(c.Tools, probe):
+			i.Next = "Not checked: the connection does not grant the test call " + probe
+		default:
+			i.Next = "Not checked: no result of a call is stored; the daily check calls no service"
+		}
 		readinessCall(&i, in.calls[c.Name], "connection call")
 		global(i, "connection:"+c.Name)
 	}
