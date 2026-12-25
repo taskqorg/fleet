@@ -292,20 +292,31 @@ func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
 	return nil
 }
 
+// problemHold: who handed the open Problem up or took it for the coordinator, since when and why; nil when the
+// coordinator does not hold it. owner is the display name of its owner bot.
+func problemHold(p db.Problem, owner *string) *contract.ProblemHold {
+	if p.State != "open" || p.HeldAt == nil {
+		return nil
+	}
+	by := deref(p.HeldBy)
+	if id, ok := strings.CutPrefix(by, "bot:"); ok {
+		by = firstString(deref(owner), id)
+	}
+	at := p.HeldAt.UTC().Format(time.RFC3339)
+	reason := "Taken by " + by + " at " + at + "."
+	if deref(p.HeldNeed) != "" {
+		reason = "Handed up by " + by + " at " + at + ": " + *p.HeldNeed
+	}
+	return &contract.ProblemHold{By: by, Since: at, Reason: reason}
+}
+
 // problemWaiting: why and since when a Problem of the waiting list has no bot, and the operations that work now for the
 // caller. The recovery actions come from the check of problem_get.
 func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemRow, owner db.ProblemOwnerInfoRow) (*contract.ProblemWaiting, error) {
 	p := listed.Problem
 	out := &contract.ProblemWaiting{Since: listed.WaitingSince.Time.UTC().Format(time.RFC3339), Reason: "No bot owns it.", Actions: []string{}}
-	if p.HeldAt != nil {
-		by := deref(p.HeldBy)
-		if id, ok := strings.CutPrefix(by, "bot:"); ok {
-			by = firstString(deref(row.OwnerName), id)
-		}
-		at := p.HeldAt.UTC().Format(time.RFC3339)
-		if out.Reason = "Taken by " + by + " at " + at + "."; deref(p.HeldNeed) != "" {
-			out.Reason = "Handed up by " + by + " at " + at + ": " + *p.HeldNeed
-		}
+	if row.Held != nil {
+		out.Reason = row.Held.Reason
 	} else if p.OwnerBotID != nil {
 		name := firstString(deref(row.OwnerName), *p.OwnerBotID)
 		switch {

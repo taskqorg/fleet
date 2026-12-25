@@ -387,8 +387,9 @@ WITH pack AS (
  WHERE NOT EXISTS (SELECT 1 FROM command c WHERE c.kind = 'publishing' AND c.status IN ('pending','accepted','started','unknown'))
  GROUP BY h.task_id HAVING bool_and(h.merged) AND bool_or(h.stored)
 )
-SELECT p.id FROM pack p JOIN due USING (task_id) WHERE p.state = 'stored'
-  AND NOT EXISTS (SELECT 1 FROM pack child WHERE child.parent = p.id AND child.state IN ('pending','stored'))
+SELECT p.id FROM pack p WHERE p.state = 'stored' AND p.task_id = ANY(ARRAY(SELECT task_id FROM due))
+  -- due is read once into an array and the parents are hashed: joins over these unindexed CTEs compared every pair.
+  AND p.id NOT IN (SELECT parent FROM pack WHERE parent IS NOT NULL AND state IN ('pending','stored'))
 ORDER BY random() LIMIT 1;
 
 -- name: ArtDesignCaptureBase :one
