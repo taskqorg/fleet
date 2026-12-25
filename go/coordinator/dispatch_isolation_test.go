@@ -624,4 +624,53 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if checked(1) != checked(2) {
 		t.Error("a check that only ran again is a new state of the host")
 	}
+
+	// A host path that a reply or session message quotes places the run on a host without it; the task's own refuses it.
+	code, polled := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: "healthy-host", Platform: contract.PlatformLinux, HostPaths: []string{"/", "/home/other"},
+		Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(200e9)}, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+	}, map[string]string{"Authorization": "Bearer " + secrets["healthy-host"]})
+	if code != 200 {
+		t.Fatalf("poll with host paths: %d %v", code, polled)
+	}
+	// send dispatches one message to the conversation, answers whether the host took it, and ends the run.
+	send := func(session, request, text string) (placed bool, refusal string) {
+		t.Helper()
+		var run string
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: &request, Text: &text}, "", asks(q, fleetWake))
+			if err == nil && sent.execution != nil {
+				run = sent.execution.ID
+			}
+			return err
+		}); err != nil || run == "" {
+			t.Fatalf("send %s: %q %v", request, run, err)
+		}
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("dispatch %s: %v", request, err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,'')='healthy-host', coalesce(wait_reason,'')||coalesce(problem,'')||data::text
+			FROM execution WHERE id=$1`, run).Scan(&placed, &refusal); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "UPDATE command SET status='completed' WHERE execution_id=$1", run)
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", run)
+		return placed, refusal
+	}
+	var empty contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"hostId": "healthy-host", "profileId": "codex-researcher", "requestId": "no-turn"}, e.ownerHeaders(), &empty)
+	convo := empty.SessionId
+	if placed, why := send(convo, "invented-first", `The line has "cwd":"/home/invented/quoted"`); !placed {
+		t.Errorf("a first session message that quotes a path: not placed: %s", why)
+	}
+	reply := questionReplyText("invented", `Why is "/home/invented/asked" missing?`, `The line has "cwd":"/home/invented/quoted"`)
+	if placed, why := send(convo, "reply:invented", reply); !placed {
+		t.Errorf("a reply that quotes a path: not placed: %s", why)
+	}
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,expected_outcome,project_id,state,directed_by,requested_by)
+		VALUES ('needs-path','Invented','Fix /home/invented/needed','desiign','in_progress',$1,$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, "UPDATE session SET task_id='needs-path', project_id='desiign' WHERE id=$1", convo)
+	if placed, why := send(convo, "reply:invented-task", reply); placed || !strings.Contains(why, "/home/invented/needed") {
+		t.Errorf("the task's own path: placed %t: %s", placed, why)
+	}
 }

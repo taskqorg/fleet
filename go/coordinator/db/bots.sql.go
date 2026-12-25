@@ -1423,8 +1423,7 @@ func (q *Queries) BotTurnInputs(ctx context.Context, id string) (BotTurnInputsRo
 }
 
 const botTurnMessage = `-- name: BotTurnMessage :one
-SELECT m.id, m.session_id, m.execution_id, m.project_id, m.request_id, m.text, m.sent_by, m.source, m.payload, m.seq, m.updated_at, m.tombstoned_at, coalesce(e.data->>'traceActor', '')::text AS trace_actor,
-  EXISTS (SELECT 1 FROM message p WHERE p.session_id = m.session_id AND p.seq < m.seq) AS follow_up
+SELECT m.id, m.session_id, m.execution_id, m.project_id, m.request_id, m.text, m.sent_by, m.source, m.payload, m.seq, m.updated_at, m.tombstoned_at, coalesce(e.data->>'traceActor', '')::text AS trace_actor
 FROM message m JOIN execution e ON e.id = m.execution_id
 WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1
 `
@@ -1432,7 +1431,6 @@ WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1
 type BotTurnMessageRow struct {
 	Message    Message
 	TraceActor string
-	FollowUp   bool
 }
 
 func (q *Queries) BotTurnMessage(ctx context.Context, executionID *string) (BotTurnMessageRow, error) {
@@ -1452,7 +1450,6 @@ func (q *Queries) BotTurnMessage(ctx context.Context, executionID *string) (BotT
 		&i.Message.UpdatedAt,
 		&i.Message.TombstonedAt,
 		&i.TraceActor,
-		&i.FollowUp,
 	)
 	return i, err
 }

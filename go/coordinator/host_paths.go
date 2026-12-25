@@ -186,15 +186,15 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string, pre
 	return "", false
 }
 
-// taskPathText is the text placement scans for named paths: the turn message when it opens its conversation or a trigger
-// sent it (a later reply or session message only quotes), without the parts Fleet wrote itself (a duty bot's wake,
-// botWakeProvenance.Generated), and the linked task's title and expected outcome, so a worker launched with "run the
-// linked task" is placed by the task's own paths.
+// taskPathText is the text placement scans for named paths: the turn message when it is a brief (session_start, fork,
+// pipeline step) or a trigger's (a question reply or session message only quotes), without the parts Fleet wrote itself
+// (a duty bot's wake, botWakeProvenance.Generated), and the linked task's title and expected outcome, so a worker
+// launched with "run the linked task" is placed by the task's own paths.
 func taskPathText(q *Request, e *dispatchExecution, input string) string {
 	text := input
 	if q != nil && e.ID != "" {
 		if row, err := q.db().BotTurnMessage(q.ctx(), &e.ID); err == nil {
-			if row.FollowUp && deref(row.Message.Source) != "trigger" {
+			if deref(row.Message.Source) != "trigger" && !briefRequest(deref(row.Message.RequestID)) {
 				text = ""
 			} else if m, err := messageOf(row.Message); err == nil && m.BotWake != nil {
 				for _, generated := range m.BotWake.Generated {
@@ -216,6 +216,11 @@ func taskPathText(q *Request, e *dispatchExecution, input string) string {
 		text += "\n" + t.Title + "\n" + deref(t.ExpectedOutcome)
 	}
 	return text
+}
+
+// briefRequest: the request id of a turn that states its own work: agentStart, sessionFork or a pipeline step.
+func briefRequest(id string) bool {
+	return strings.HasPrefix(id, "start:") || strings.HasPrefix(id, "fork:") || strings.HasPrefix(id, "pipeline:")
 }
 
 // grantedFolders are the folders the project's ready, unexpired file-access grants serve to the run's director: the

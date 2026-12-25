@@ -408,8 +408,7 @@ FROM bot b WHERE b.id = sqlc.arg(bot_id)::text AND b.tombstoned_at IS NULL
 FOR SHARE OF b;
 
 -- name: BotTurnMessage :one
-SELECT sqlc.embed(m), coalesce(e.data->>'traceActor', '')::text AS trace_actor,
-  EXISTS (SELECT 1 FROM message p WHERE p.session_id = m.session_id AND p.seq < m.seq) AS follow_up
+SELECT sqlc.embed(m), coalesce(e.data->>'traceActor', '')::text AS trace_actor
 FROM message m JOIN execution e ON e.id = m.execution_id
 WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1;
 
