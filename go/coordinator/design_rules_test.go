@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"fleet/contract"
 )
 
 var designSQLStarts = []string{"select", "insert", "update", "delete", "with"}
@@ -122,6 +125,82 @@ func TestDesignRules(t *testing.T) {
 		}
 	}
 	designCheckTestLimits(t, designSources(t, true))
+	designCheckWakeCauses(t, designSources(t, false))
+}
+
+// S13: every wake cause of a bot has a row in the table of docs/contracts/persistent-bots.md: the causes that the code
+// gives a botWakeReq and those of the run records (contract.BotRunCauseValues).
+func designCheckWakeCauses(t *testing.T, files []designFile) {
+	t.Helper()
+	causes := map[string]bool{}
+	for _, c := range contract.BotRunCauseValues {
+		causes[string(c)] = true
+	}
+	literal := func(e ast.Expr) (string, bool) {
+		l, ok := e.(*ast.BasicLit)
+		if !ok || l.Kind != token.STRING {
+			return "", false
+		}
+		s, err := strconv.Unquote(l.Value)
+		return s, err == nil
+	}
+	for _, file := range files {
+		for _, decl := range file.ast.Decls {
+			ast.Inspect(decl, func(n ast.Node) bool {
+				x, ok := n.(*ast.CompositeLit)
+				if !ok || designCalleeName(x.Type) != "botWakeReq" {
+					return true
+				}
+				found := false
+				for _, el := range x.Elts {
+					kv, ok := el.(*ast.KeyValueExpr)
+					if !ok || designCalleeName(kv.Key) != "Cause" {
+						continue
+					}
+					if s, ok := literal(kv.Value); ok {
+						causes[s], found = true, true
+						continue
+					}
+					name := designCalleeName(kv.Value) // a variable: every string that its function assigns to it
+					ast.Inspect(decl, func(n ast.Node) bool {
+						if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == len(a.Rhs) {
+							for i := range a.Lhs {
+								if s, ok := literal(a.Rhs[i]); ok && name != "" && designCalleeName(a.Lhs[i]) == name {
+									causes[s], found = true, true
+								}
+							}
+						}
+						return true
+					})
+				}
+				if !found {
+					t.Errorf("%s: S13: give botWakeReq.Cause as a string, or as a variable assigned from strings here", file.name)
+				}
+				return true
+			})
+		}
+	}
+	doc, err := os.ReadFile("../../docs/contracts/persistent-bots.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(doc), "\n## What a bot does\n")
+	if !ok {
+		t.Fatal("S13: docs/contracts/persistent-bots.md has no section \"What a bot does\"")
+	}
+	table, _, _ = strings.Cut(table, "\n## ")
+	var rows []string
+	for _, line := range strings.Split(table, "\n") {
+		if strings.HasPrefix(line, "|") {
+			rows = append(rows, line)
+		}
+	}
+	all := strings.Join(rows, "\n")
+	for _, c := range slices.Sorted(maps.Keys(causes)) {
+		if !strings.Contains(all, "wake `"+c+"`") {
+			t.Errorf("S13: wake cause %q has no row: add \"wake `%s`\" to the table in docs/contracts/persistent-bots.md", c, c)
+		}
+	}
 }
 
 // designPGSeeds: the test helpers that reach the test PostgreSQL (pg_fixture_test.go, lock_poll_concurrency_test.go).

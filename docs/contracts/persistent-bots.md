@@ -2,6 +2,72 @@
 
 Bot memory and session boundaries, wake admission, automation scheduling, and execution attribution. These rules extend the [Fleet contract](../../fleet.md).
 
+## What a bot does
+
+One row per function and per signal that can reach a bot. A harness column names a fixed limit of that harness and its source; `—` means none known. Results are not kept here: they stay with the check. The quick check ("check the bots", [FLT-120](https://youtrack.ufobe.com/issue/FLT-120)) is not built yet; its column names the step that is to cover the row.
+
+A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design rule S13](../../go/coordinator/DESIGN_RULES.md)).
+
+| Function | How to cause it | Fleet record that proves it | Claude | Codex | Antigravity | Quick check, or other proof |
+|---|---|---|---|---|---|---|
+| **Someone reaches the bot** |   |   |   |   |   |   |
+| Message | Write in the bot's conversation on the web, or `message_send`; wake `message` | `message` and the run that it started | — | — | Gets the bot's instructions inside the user message, not as system text (`go/executor/harness_acp.go`) | Quick check: hello |
+| Picture | Attach it to a message | `message` attachments and the run's start | Opens the file with `Read`, so its profile needs that tool (`go/executor/attachments.go`) | — (also given as image input) | Gets only the file's path (`go/executor/harness_acp.go`) | Quick check: hello |
+| File | Attach it to a message, or `artifact_save` then `message_send` | `message` attachments and the run's start | — | — | Gets only the file's path | Quick check: hello |
+| Run now | Press Run now, or `bot_run`; wake `manual` | Run history: cause `manual` | — | — | — | Quick check: new conversation |
+| Talk about a Problem | Open the Problem and talk to the bot, or `problem_talk`; wake `manual` | Run history and the Problem's conversation | — | — | — | Not in it: same path as Run now |
+| Message from another bot or agent | `message_send` to the bot's conversation | `message` with the sending run | — | — | — | Quick check: pause |
+| Mention in a room | `board_post` that names the bot | `board_message` mentions, then a `board-wake:` message | — | — | — | Quick check: helpers |
+| Telegram message | not built for saved bots | none | not built | not built | not built | Not in it |
+| Voice | not built | none | not built | not built | not built | Not in it |
+| Photo or file from Telegram | not built | none | not built | not built | not built | Not in it |
+| **Fleet wakes the bot** |   |   |   |   |   |   |
+| Rule on a change | A duty, or an automation on questions or Problems; wake `needs_you`, or wake `trigger` where a skipped rule wake names no cause | Run history cause, or `trigger_log` | — | — | — | Quick check: rule |
+| Schedule | A daily automation; wake `schedule` | Run history: cause `schedule` | — | — | — | Not in it: the [nightly check](../designs/fleet-triggers.md) proves it |
+| Problem | A Problem that the bot owns or diagnoses; wake `needs_you` | Run history and the Problem's history | — | — | — | Quick check: Problem |
+| Stalled work | A task or Problem stall; wake `work-stall` | Run history and the stall's record | — | — | — | Not in it: real stalls |
+| Owner deadline | A Problem's owner lets its deadline pass; wake `owner-deadline` | Run history and the Problem's history | — | — | — | Not in it: real deadlines |
+| Decision recommendation | A decision waits for a recommendation; wake `decision-recommendation` | The question's recommendation | — | — | — | Not in it: real decisions |
+| CI, delivery and recovery news | A published change or a recovery changes state | A `wake` or `reply:` message in the conversation | — | — | — | Not in it: task delivery |
+| **The bot acts** |   |   |   |   |   |   |
+| Memory | Ask it to remember; `bot_memory_save`, `bot_get` | New `bot_memory_revision` with the text | — | A compacted thread can drop the body; it reads `bot_get` again | — | Quick check: hello, new conversation |
+| Tool, connection, Code Mode | Ask for a fact that only a tool gives | The tool call in the run's transcript | — | — | — | Quick check: hello, and the working bots' tool list |
+| Files and shell in its workspace | Ask it to write a file | The tool call in the run's transcript | Only the profile's native `tools` | Its sandbox | Its sandbox, `accept-edits` (`config/agents/bot-antigravity.json`) | Not in it: by hand in its `fleet-canary` folder |
+| Read another project | Ask about it: the reading operations take its `projectId` ([general bots](#general-bots)) | The tool call with that `projectId` | — | — | — | Not in it: by hand |
+| Refused act | Ask it to change its own settings (`bot_settings_save`) | The call answers 403 and no new bot revision appears | — | — | — | Quick check: hello |
+| Question to a person | `question_ask` | `question` with the run | — | — | — | Quick check: hello |
+| Answer | Answer it on the web or in Telegram | `question` answer, then a `reply:` message in the same conversation | — | — | — | Quick check: answer |
+| Task | `task_create`, in its own or another project | Task with the creating run | — | — | — | Quick check: answer |
+| Helpers | `session_start` | `session` rows with the creating run | — | — | — | Quick check: answer |
+| Helper results | A helper ends | A `wake:<execution>` message, once per result | — | — | — | Quick check: results |
+| Swarm | The `swarm-coordinator` profile | Board plan and its posts | No shipped coordinator or worker role; verifier only (`config/agents/swarm-verifier-claude.json`) | Coordinator and worker roles (`config/agents/swarm-*.json`) | No shipped role | Not in it: a later swarm check |
+| **Its life** |   |   |   |   |   |   |
+| Message during a run | Send with Steer while it works | `queued_message` state: `steered` reached the turn, `started` waited | No: waits for the next turn, no protocol session (`go/executor/harness_codex.go`) | Yes | No: waits for the next turn (`go/executor/harness_acp.go`) | Quick check: interrupt |
+| Stop | Stop the run, or `bot_stop` | `command` of kind `stop` and the run `cancelled` | — | — | — | Quick check: stop |
+| Pause and resume | Pause the bot, let a wake come, resume | `trigger_log` skip while paused, then one `bot-resume:` message | — | — | — | Quick check: pause |
+| New conversation | Run now, or start a conversation | A new conversation with its own native thread | — | — | — | Quick check: new conversation |
+| Same thread goes on | Write again in the conversation | The run's native session id | — | — | — | Quick check: answer |
+| Branch a conversation | `session_fork` | Fork record | — | — | No native branch: gets a summary (`go/coordinator/agent_context.go`) | Not in it: by hand |
+| Long conversation: fresh thread | PM profile only, after 100 turns | Handoff with strategy `pm_rollover` | not built for other profiles | not built for other profiles | not built for other profiles | Not in it: [PM rollover](../execution-continuity.md#pm-rollover) |
+| Compaction | The harness does it in a long thread; Fleet has no owner | A harness event in the transcript, where one is sent | — | May drop the memory body (see Memory) | No event known | Not in it: read a real case |
+| Lost host | The host stops or restarts | Execution observation and state; the replacement run | — | — | — | Not in it: smoke restart step (`tests/trial/run.ts`, stub Codex) |
+| Account at its limit | The account's quota runs out | The run's placement record and wait reason | — | — | — | Not in it: smoke subscription step and placement tests |
+| Change of model or harness | Change the profile's model, or pick another for the conversation | The next run's model, and a handoff when the harness changes | — | — | — | Not in it: by hand |
+
+## General bots
+
+`bot-claude`, `bot-codex` and `bot-antigravity` (`config/agents/`) are one bot per harness, with the same instructions, connections and rights and no duty or schedule. They live in project `fleet-canary`. Each keeps its files in its own folder there: `bots/claude/`, `bots/codex/` or `bots/antigravity/`, which that project's rules must allow.
+
+A general bot's run is a run in its own project that works for it, a task's worker excepted (`generalBotHome`, `go/coordinator/bot_limits.go`).
+
+- **Reads** reach every project that the director may read, also without a focus. They include the operations that are bound to the run's own project for other runs: `project_context`, `project_readiness` with `mode: status`, `project_detail`, `project_resources`, `project_resource_items`, `session_presets`, `service_grant_status`, `execution_status` with a `sessionId`, and `publishing_capabilities`, `publishing_status` and `publishing_ci_recovery`. They also include the reads that run as long operations: `telemetry_trace`, `telemetry_findings`, `telemetry_disk`, `execution_host_pressure`, `ci_job_host_pressure`, `gitlab_ci_pipeline`, `host_diagnose`, `host_read`, `host_health` and `host_metrics_series`. `analytics_query` and `spend_summary` are not narrowed to the project.
+- **Writes** keep to the bot's project, also after `focus_set`: `project_update`, `project_prepare_checkout`, `question_ask`, `service_grant_ask`, `session_start`, `session_task_attach`, the publishing writes and every other write. Fleet narrows the database scope of the call to that project, so an object of another project is not found.
+- **One exception:** `task_create` reaches another project. A task created there is how the bot asks for a change.
+
+Other bots keep their focus and their director's rights.
+
+## Rules
+
 A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
 
 A bot's run controls no bot and needs the owner's grant to merge, deploy or delete (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do. `go/coordinator/bot_limits.go` holds the lists.
