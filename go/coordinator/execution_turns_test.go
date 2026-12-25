@@ -1600,6 +1600,24 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("stop of %s: %v, allowed should be %v", target, err, may)
 			}
 		}
+		// A message's turn pins the bot's hosts as its settings revision stores them.
+		hosted, session, pinned := newID(), "", ""
+		e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": hosted, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
+		lifecycleSQL(t, e, `UPDATE bot_revision SET home_host='invented-home', spare_host='invented-spare' WHERE bot_id=$1`, hosted)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM session WHERE bot_id=$1`, hosted).Scan(&session); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
+			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", fleetFor(q, fleetWake))
+			if err == nil && (sent.execution == nil || sent.execution.BotContext == nil) {
+				t.Errorf("the bot's turn: %+v", sent)
+			} else if err == nil {
+				pinned = sent.execution.BotContext.HomeHost + " " + sent.execution.BotContext.SpareHost
+			}
+			return err
+		}); err != nil || pinned != "invented-home invented-spare" {
+			t.Errorf("the hosts of the bot's turn: %q, %v", pinned, err)
+		}
 	})
 
 	t.Run("server changes", func(t *testing.T) {

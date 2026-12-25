@@ -36,7 +36,7 @@ WHERE b.id = $1;
 
 -- name: BotTurnInputs :one
 SELECT b.id, b.project_id, b.director, b.revision, b.memory_revision,
-       s.profile_id, s.name, s.purpose, s.instructions, s.soul, s.duty,
+       s.profile_id, s.name, s.purpose, s.instructions, s.soul, s.duty, s.home_host, s.spare_host,
        coalesce(m.memory, '')::text AS memory
 FROM bot b
 JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision

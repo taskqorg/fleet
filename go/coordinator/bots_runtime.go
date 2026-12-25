@@ -371,6 +371,8 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool) (*botE
 			Instructions: row.Instructions,
 			Soul:         row.Soul,
 			Duty:         botDutyOf(row.Duty),
+			HomeHost:     nonEmptyPtr(row.HomeHost),
+			SpareHost:    nonEmptyPtr(row.SpareHost),
 		},
 	}}
 	if err := botAuthorityCheck(q, &b); err != nil {
