@@ -146,7 +146,8 @@ type cleanupLedger struct {
 	bytes                                    int64
 	registrationsReleased, registrationsKept int
 	byCategory                               map[string]int64 // bytes freed per bounded directory (cache_sweep.go)
-	fstrim                                   string           // "", "ok", "refused" or "failed": WSL volume trim after freeing bytes
+	fstrim                                   string           // "", "ok", "missing", "refused" or "failed": WSL volume trim after freeing bytes
+	fstrimReason                             string           // why fstrim is not "ok"
 }
 
 // freed adds bytes freed from one category.
@@ -173,6 +174,9 @@ func (c cleanupLedger) record(trigger string) {
 	}
 	if c.fstrim != "" {
 		s.Set("fleet.cleanup.fstrim", c.fstrim)
+	}
+	if c.fstrimReason != "" {
+		s.Set("fleet.cleanup.fstrim_reason", c.fstrimReason)
 	}
 	if trigger == "sweep" {
 		s.Set("fleet.cleanup.registrations_released", strconv.Itoa(c.registrationsReleased))
@@ -664,7 +668,7 @@ func (c *cleanupLedger) add(o cleanupLedger) {
 		c.byCategory[category] += n
 	}
 	if o.fstrim != "" {
-		c.fstrim = o.fstrim
+		c.fstrim, c.fstrimReason = o.fstrim, o.fstrimReason
 	}
 }
 
