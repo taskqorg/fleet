@@ -1301,8 +1301,11 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 					}
 				}
 			}
-			allowSwarmWorker := callerProfile == "swarm-coordinator" && (id == "swarm-worker" || id == "swarm-verifier-claude")
-			if !allowSwarmWorker && !profileInRoles(projectSettingsOf(q, p), id) {
+			allowSwarmDelegate := callerProfile == "swarm-coordinator" && id == "swarm-worker"
+			if q.botHome == p && slices.Contains(generalBotProfiles, callerProfile) {
+				allowSwarmDelegate = id == "swarm-worker" || slices.Contains(generalBotProfiles, id)
+			}
+			if !allowSwarmDelegate && !profileInRoles(projectSettingsOf(q, p), id) {
 				return nil, fail(403, "Profile not in project roles")
 			}
 		}

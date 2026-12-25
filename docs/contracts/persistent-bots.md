@@ -40,7 +40,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Task | `task_create`, in its own or another project | Task with the creating run | — | — | — | Quick check: answer |
 | Helpers | `session_start` | `session` rows with the creating run | — | — | — | Quick check: answer |
 | Helper results | A helper ends | A `wake:<execution>` message, once per result | — | — | — | Quick check: results |
-| Swarm | The `swarm-coordinator` profile | Board plan and its posts | No shipped coordinator or worker role; verifier only (`config/agents/swarm-verifier-claude.json`) | Coordinator and worker roles (`config/agents/swarm-*.json`) | No shipped role | Not in it: a later swarm check |
+| Swarm | Ask a general bot to lead a [Swarm](../designs/fleet-swarm.md#independent-verification) | Board plan, linked coordinator and child executions with actual harnesses, and verification posts | — | — | — | Separate on-demand [swarm check](../../config/skills/check-bots/SKILL.md#check-the-swarm) |
 | **Its life** |   |   |   |   |   |   |
 | Message during a run | Send with Steer while it works | `queued_message` state: `steered` reached the turn, `started` waited | No: waits for the next turn, no protocol session (`go/executor/harness_codex.go`) | Yes | No: waits for the next turn (`go/executor/harness_acp.go`) | Quick check: interrupt |
 | Stop | Stop the run, or `bot_stop` | `command` of kind `stop` and the run `cancelled` | — | — | — | Quick check: stop |
