@@ -116,7 +116,7 @@ Two additional findings use the same five most recent heartbeats. Each adjacent 
 
 ### 7. Cleanup ledger
 
-Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `pnpm-store`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `refused` or `failed`). A pass that removed nothing writes no span.
+Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `pnpm-store`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `missing`, `refused` or `failed`) with `fleet.cleanup.fstrim_reason` when it is not `ok`. A pass that removed nothing writes no span.
 
 ### Bounded directories and the free-space reserve
 
@@ -132,7 +132,7 @@ The bound is a free-space reserve, not a size: the cleanup floor (`contract.Host
 
 The urgent sweep runs on every host-volume pass while pressure lasts, unless a sweep is still running. The first pass of an episode runs tier 0; each later pass may raise the tier by one (build, then path, then modules) at most once an hour. The tier resets when pressure ends.
 
-On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so the Windows volume gets the space back. A refusal (not permitted) is recorded as `fleet.cleanup.fstrim=refused`; the sweep does not fail.
+On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so the Windows volume gets the space back. The program is looked up on `PATH`, then in `/usr/sbin` and `/sbin`. No call is started when the program is missing (`missing`), when the executor has no `CAP_SYS_ADMIN` (`refused`), or after a call that the kernel refused or did not support, until the executor restarts. The ledger records the state and reason; the sweep does not fail. The executor gets no privilege for this: the host's user unit has `NoNewPrivileges=true`, so on such a host the record is `refused`.
 
 ### 8. Test PostgreSQL
 

@@ -4,12 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -182,27 +184,76 @@ func bodyHasProject(v any, hash string) bool {
 	return false
 }
 
-func runFstrim(path string) error {
-	out, err := obs.Command("fstrim", "-v", path).CombinedOutput()
-	if err != nil {
-		return errors.New(strings.TrimSpace(string(out)))
-	}
-	return nil
+// volumeTrim: fstrim on this host. A call that is bound to fail is not started: the program is missing, the process has
+// no CAP_SYS_ADMIN (the FITRIM ioctl needs it), or an earlier call got an answer that holds for the life of the process.
+type volumeTrim struct {
+	places []string               // where the program may be: a user unit's PATH can lack the sbin folders
+	status string                 // the process status file that names its effective capabilities
+	bound  atomic.Pointer[string] // the output of a call that was refused or not supported
 }
 
-// trimVolume: on a WSL host, a sweep that freed bytes runs fstrim so the Windows volume gets the space back. A refusal
-// (not permitted) is reported in the ledger as "refused"; any other failure as "failed"; neither fails the sweep.
+var hostTrim = &volumeTrim{places: []string{"fstrim", "/usr/sbin/fstrim", "/sbin/fstrim"}, status: "/proc/self/status"}
+
+// run trims the volume of path and answers the ledger state ("ok", "missing", "refused" or "failed") and its reason.
+func (t *volumeTrim) run(path string) (state, reason string) {
+	program := ""
+	for _, place := range t.places {
+		if found, err := exec.LookPath(place); err == nil {
+			program = found
+			break
+		}
+	}
+	if program == "" {
+		return "missing", "no fstrim program in " + strings.Join(t.places, ", ")
+	}
+	if lacksSysAdmin(t.status) {
+		return "refused", "the executor has no CAP_SYS_ADMIN"
+	}
+	if earlier := t.bound.Load(); earlier != nil {
+		return trimFailure(*earlier), *earlier
+	}
+	out, err := obs.Command(program, "-v", path).CombinedOutput()
+	if err == nil {
+		return "ok", ""
+	}
+	if reason = strings.TrimSpace(string(out)); reason == "" {
+		reason = err.Error()
+	}
+	state = trimFailure(reason)
+	if state == "refused" || strings.Contains(reason, "not supported") {
+		t.bound.Store(&reason)
+	}
+	return state, reason
+}
+
+func trimFailure(output string) string {
+	if low := strings.ToLower(output); strings.Contains(low, "not permitted") || strings.Contains(low, "permission denied") {
+		return "refused"
+	}
+	return "failed"
+}
+
+// lacksSysAdmin: the status file shows effective capabilities without CAP_SYS_ADMIN. Unknown is false: the call answers.
+func lacksSysAdmin(status string) bool {
+	const capSysAdmin = 21
+	raw, err := os.ReadFile(status)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if value, ok := strings.CutPrefix(line, "CapEff:"); ok {
+			caps, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+			return err == nil && caps&(1<<capSysAdmin) == 0
+		}
+	}
+	return false
+}
+
+// trimVolume: on a WSL host, a sweep that freed bytes runs fstrim so the Windows volume gets the space back. The ledger
+// names the state and, unless it is "ok", the reason; no state fails the sweep.
 func (c *cleanupLedger) trimVolume(root string) {
 	if c.bytes == 0 || platform() != string(contract.PlatformWin32) {
 		return
 	}
-	err := runFstrim(root)
-	switch {
-	case err == nil:
-		c.fstrim = "ok"
-	case strings.Contains(strings.ToLower(err.Error()), "not permitted"), strings.Contains(strings.ToLower(err.Error()), "permission denied"):
-		c.fstrim = "refused"
-	default:
-		c.fstrim = "failed"
-	}
+	c.fstrim, c.fstrimReason = hostTrim.run(root)
 }
