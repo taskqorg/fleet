@@ -435,7 +435,15 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		e.environmentBlockers = blockers
 	}
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
-		return a.rankCandidates(q, e, k)
+		out, err := a.rankCandidates(q, e, k)
+		if err != nil || e.BotContext == nil {
+			return out, err
+		}
+		return preferOtherBotHost(q, e.BotContext.BotID, out, func(host string) ([]*candidate, error) {
+			trial := *e
+			trial.avoidBotHost = host
+			return a.rankCandidates(q, &trial, k)
+		})
 	}
 	var pipeline *runRecord
 	index := -1

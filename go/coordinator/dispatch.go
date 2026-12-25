@@ -1108,6 +1108,7 @@ type dispatchExecution struct {
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
 	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
+	avoidBotHost        string                          // preferOtherBotHost's second ranking
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -2117,6 +2118,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
+	skipAvoidedBotHost(out, e.avoidBotHost)
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
@@ -4277,6 +4279,34 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 		}
 		if code, reason, cause := routeSkip(s, e.ID, k, now, home != "" && c.Host == home && balanceCandidateAccount(c) == homeAccount); code != "" {
 			skipCandidate(c, code, cause, reason)
+		}
+	}
+}
+
+// preferOtherBotHost: the host where the bot's last run had no Fleet operations is left out while another host can take this
+// one; with no other it stays, and its routes say so. The question is asked of the routes of every model (out); without
+// ranks them again with that host skipped, so a conversation home there moves by the rules of every other move.
+func preferOtherBotHost(q *Request, bot string, out []*candidate, without func(host string) ([]*candidate, error)) ([]*candidate, error) {
+	host, err := unscoped(q, func() (string, error) { return q.db().BotHostWithoutOperations(q.ctx(), bot) })
+	if err != nil || host == "" {
+		return out, err
+	}
+	if slices.ContainsFunc(out, func(c *candidate) bool { return c.Host != host && (c.Skipped == "" || routeShareLiftable(c)) }) {
+		return without(host)
+	}
+	for _, c := range out {
+		if c.Host == host && c.Skipped == "" {
+			c.Warnings = append(c.Warnings, "No other allowed host can take this bot: its last wake on "+host+" had no Fleet operations")
+		}
+	}
+	return out, nil
+}
+
+// skipAvoidedBotHost gives the routes on the host that preferOtherBotHost leaves out their refusal.
+func skipAvoidedBotHost(out []*candidate, host string) {
+	for _, c := range out {
+		if host != "" && c.Host == host && (c.Skipped == "" || routeShareSkipped(c)) {
+			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
 		}
 	}
 }
