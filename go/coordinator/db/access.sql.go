@@ -761,6 +761,45 @@ func (q *Queries) AccessServerList(ctx context.Context) ([]AccessServerListRow, 
 	return items, nil
 }
 
+const accessServerMove = `-- name: AccessServerMove :exec
+UPDATE access_server SET address = $1, via = $2, host_key = $3, enrolled_at = NULL, payload = $4,
+ updated_at = clock_timestamp() WHERE id = $5
+`
+
+type AccessServerMoveParams struct {
+	Address string
+	Via     *string
+	HostKey *string
+	Payload []byte
+	ID      string
+}
+
+// A moved server is not enrolled and has no check: the payload is replaced.
+func (q *Queries) AccessServerMove(ctx context.Context, arg AccessServerMoveParams) error {
+	_, err := q.db.Exec(ctx, accessServerMove,
+		arg.Address,
+		arg.Via,
+		arg.HostKey,
+		arg.Payload,
+		arg.ID,
+	)
+	return err
+}
+
+const accessServerNote = `-- name: AccessServerNote :exec
+UPDATE access_server SET payload = jsonb_set(payload, '{move}', $1::jsonb), updated_at = clock_timestamp() WHERE id = $2
+`
+
+type AccessServerNoteParams struct {
+	Move []byte
+	ID   string
+}
+
+func (q *Queries) AccessServerNote(ctx context.Context, arg AccessServerNoteParams) error {
+	_, err := q.db.Exec(ctx, accessServerNote, arg.Move, arg.ID)
+	return err
+}
+
 const accessWorkDelete = `-- name: AccessWorkDelete :exec
 DELETE FROM access_work WHERE grant_id = $1 AND op = $2
 `

@@ -9,6 +9,14 @@ SELECT id, address, via, host_key, enrolled_at, payload FROM access_server WHERE
 -- name: AccessServerInsert :exec
 INSERT INTO access_server (id, address, via, host_key) VALUES (@id, @address, @via, @host_key);
 
+-- name: AccessServerMove :exec
+-- A moved server is not enrolled and has no check: the payload is replaced.
+UPDATE access_server SET address = @address, via = @via, host_key = @host_key, enrolled_at = NULL, payload = @payload,
+ updated_at = clock_timestamp() WHERE id = @id;
+
+-- name: AccessServerNote :exec
+UPDATE access_server SET payload = jsonb_set(payload, '{move}', @move::jsonb), updated_at = clock_timestamp() WHERE id = @id;
+
 -- name: AccessServerChecked :exec
 -- Keep the last observed version for legacy bootstrap eligibility when the latest check has no version.
 UPDATE access_server SET payload = jsonb_set(payload, '{checked}', @checked::jsonb)

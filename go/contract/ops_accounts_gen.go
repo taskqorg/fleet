@@ -707,6 +707,7 @@ type AccessServerAddReply = AccessServerView
 type AccessServerAddRequest struct {
 	Address string  `json:"address"`
 	Id      string  `json:"id"`
+	Moved   *bool   `json:"moved,omitempty"`
 	Via     *string `json:"via,omitempty"`
 }
 
@@ -726,16 +727,42 @@ func (v *AccessServerCheckRequest) Validate() error {
 	return nil
 }
 
+type AccessServerMoveAskReply struct {
+	Id         string  `json:"id"`
+	QuestionId *string `json:"questionId,omitempty"`
+	State      string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessServerMoveAskReply) Validate() error {
+	return nil
+}
+
+type AccessServerMoveAskRequest struct {
+	Address   string  `json:"address"`
+	Id        string  `json:"id"`
+	ProjectId string  `json:"projectId"`
+	Reason    string  `json:"reason"`
+	RequestId string  `json:"requestId"`
+	Via       *string `json:"via,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessServerMoveAskRequest) Validate() error {
+	return nil
+}
+
 // AccessServerRead: access_grants only (docs/designs/fleet-project-access.md, Who reads connection details). Full-access callers get address, via, hostKey, enroll and the whole check; everyone else gets id, enrolledAt, the check's at and ok, and redacted true.
 type AccessServerRead struct {
-	Address    *string            `json:"address,omitempty"`
-	Checked    *AccessCheckResult `json:"checked,omitempty"`
-	Enroll     *string            `json:"enroll,omitempty"`
-	EnrolledAt *int64             `json:"enrolledAt,omitempty"`
-	HostKey    *string            `json:"hostKey,omitempty"`
-	Id         string             `json:"id"`
-	Redacted   *bool              `json:"redacted,omitempty"`
-	Via        *string            `json:"via,omitempty"`
+	Address         *string            `json:"address,omitempty"`
+	Checked         *AccessCheckResult `json:"checked,omitempty"`
+	Enroll          *string            `json:"enroll,omitempty"`
+	EnrolledAt      *int64             `json:"enrolledAt,omitempty"`
+	FormerAddresses []string           `json:"formerAddresses,omitempty"`
+	HostKey         *string            `json:"hostKey,omitempty"`
+	Id              string             `json:"id"`
+	Redacted        *bool              `json:"redacted,omitempty"`
+	Via             *string            `json:"via,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -749,13 +776,14 @@ func (v *AccessServerRead) Validate() error {
 }
 
 type AccessServerView struct {
-	Address    string             `json:"address"`
-	Checked    *AccessCheckResult `json:"checked,omitempty"`
-	Enroll     *string            `json:"enroll,omitempty"`
-	EnrolledAt *int64             `json:"enrolledAt,omitempty"`
-	HostKey    *string            `json:"hostKey,omitempty"`
-	Id         string             `json:"id"`
-	Via        *string            `json:"via,omitempty"`
+	Address         string             `json:"address"`
+	Checked         *AccessCheckResult `json:"checked,omitempty"`
+	Enroll          *string            `json:"enroll,omitempty"`
+	EnrolledAt      *int64             `json:"enrolledAt,omitempty"`
+	FormerAddresses []string           `json:"formerAddresses,omitempty"`
+	HostKey         *string            `json:"hostKey,omitempty"`
+	Id              string             `json:"id"`
+	Via             *string            `json:"via,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -3011,8 +3039,9 @@ func init() {
 		"access_grant_revoke":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revokes a grant (grant: its id): an asked grant is withdrawn with its card; a provisioned one has its database user, OS user and keys removed on the server and on PDS18, then is revoked. YouTrack grants revoke immediately. Closed to agents.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grants":               {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "The project resource grants the caller may use and their access servers (projectId optional): kind, level, scope, state (asked, provisioning, ready, failed, declined, withdrawn, revoking) and whether the last probe passed. A full-access caller reads every grant (also revoked) and server with address, host key, recipe, OS user, credential fingerprint, probe steps and error. Never a credential value.", Changes: []string{"access-grant", "access-server", "api-connection", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"access_onboard":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Starts adding access. kind key: provider (and connection, default the provider's name); creates the connection when missing (owner) and answers where the key comes from; with projectId and requestId it asks the owner for the key under Needs you (the agent path). kind login: accountId, hostId, binding; answers the host login steps and, with projectId and requestId, asks the owner to sign in under Needs you. kind limit: connection and limit {amount, unit, period}: the monthly limit Fleet counts the connection's spend against (a warn budget). Browser-only code submission (owner or holder): code and optional startedAt identify the active login.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"code\":{\"$comment\":\"One-time OAuth authorization code. Browser only. Never retained.\",\"type\":\"string\"},\"connection\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"key\",\"login\",\"limit\"],\"type\":\"string\"},\"limit\":{\"additionalProperties\":false,\"properties\":{\"amount\":{\"type\":\"number\"},\"period\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"amount\",\"unit\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"provider\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"second\":{\"$comment\":\"kind key: a second connection of the provider by the given name, though one of that provider has no key yet.\",\"type\":\"boolean\"},\"start\":{\"$comment\":\"kind login: start the login on the host now (holder or owner, never an agent); the sign-in link and code appear on the host in access_status.\",\"type\":\"boolean\"},\"startedAt\":{\"$comment\":\"The waiting prompt’s start time, to fence an authorization code submission.\",\"type\":\"integer\"}},\"required\":[\"kind\"],\"type\":\"object\"}")},
-		"access_server_add":           {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Records a project server Fleet's provisioner may reach (docs/designs/fleet-project-access.md): id (a name such as pds9), address (host or host:port), via (the id of an enrolled jump server, optional). Learns and pins the server's SSH host key (a different key for a known id is 409) and answers enroll: the one command the owner runs as root on that server to install fleet-provision. Grants nothing.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"address\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"via\":{\"type\":\"string\"}},\"required\":[\"id\",\"address\"],\"type\":\"object\"}")},
+		"access_server_add":           {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Records a project server Fleet's provisioner may reach (docs/designs/fleet-project-access.md): id (a name such as pds9), address (host or host:port), via (the id of an enrolled jump server, optional). Learns and pins the server's SSH host key and answers enroll: the one command the owner runs as root on that server to install fleet-provision. A known id with another address, jump server or key is 409 unless moved is true: the record takes them, is not enrolled again, and its grants wait for access_server_check, which gives them again without a new approval. Grants nothing new.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"address\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"moved\":{\"description\":\"The server exists and has moved: take this address, jump server and the host key presented there.\",\"type\":\"boolean\"},\"via\":{\"type\":\"string\"}},\"required\":[\"id\",\"address\"],\"type\":\"object\"}")},
 		"access_server_check":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks the installed fleet-provision version and lists MySQL and PostgreSQL database names. Updates older versions that support self-update and reads back the installed version. The first success marks the server enrolled.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
+		"access_server_move_ask":      {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "A server has moved (a new address, jump server or host key): asks the owner on one approval card with the old and new address and both key fingerprints. Nothing changes before Approve. id: the server (access_grants servers); via: the jump server it is behind now, omitted when none; projectId: the project the card is filed under; requestId: the same id reads the answer (state asked, moved, declined, withdrawn or stale). After moved: a person runs the enroll command on the server as root, then call access_server_check, which gives the approved grants again. Full access only.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"address\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"via\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"id\",\"address\",\"reason\"],\"type\":\"object\"}")},
 		"access_status":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Every subscription, model API key and service key Fleet has or offers, one item each: kind, state in plain words (works, failing, needs login on a host, needs a key, not added), limit or credits where known, hosts and users, the last check and the next step with its link. Never key values.", Changes: []string{"access-grant:machine:", "api-connection", "connection-key", "managed-account", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"account_connect":             {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "holder:account", Agent: "tool", Description: "Inspects one native login. hostId: default the caller's host; binding: the native login name.", InputSchema: json.RawMessage("{\"$comment\":\"Inspects one native login. hostId: default the caller's host; binding: the native login name.\",\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"binding\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"account_create":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "harness codex, claude, antigravity or acp; holder: the owner may create one for another person.", InputSchema: json.RawMessage("{\"$comment\":\"harness codex, claude, antigravity or acp; holder: the owner may create one for another person.\",\"additionalProperties\":false,\"properties\":{\"comment\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"plan\":{\"type\":\"string\"}},\"required\":[\"name\",\"harness\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

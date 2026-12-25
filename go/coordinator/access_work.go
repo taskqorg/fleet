@@ -130,6 +130,11 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 	if err := note("error", out.Error); err != nil {
 		return err
 	}
+	if res.Ok && g.Moved != "" && op != "revoke" { // given on the new server
+		if err := note("moved", ""); err != nil {
+			return err
+		}
+	}
 	if res.Ok && out.Given != nil {
 		out.Given.At = res.At
 		if err := note("givenTables", out.Given); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -362,10 +363,10 @@ func hostRefusalMap(cs []*candidate) map[string]string {
 	return out
 }
 
-// hostRefusalDetail: the diagnostic appendix of a placement wait, one line per refusing host with every distinct reason.
-// It is added whenever it tells more than the wait's own reason: refusals that all repeat the reason add nothing, while a
-// single refusal the reason does not already name (a summary such as a harness mismatch or the checkout-origin wait) is
-// listed.
+// hostRefusalDetail: the diagnostic appendix of a placement wait: every distinct refusal once, with the hosts it
+// concerns. It is added whenever it tells more than the wait's own reason: refusals that all repeat the reason add
+// nothing, while a single refusal the reason does not already name (a summary such as a harness mismatch or the
+// checkout-origin wait) is listed. A held project's reason names no host, so its hosts follow it.
 func hostRefusalDetail(cs []*candidate, reason string) string {
 	byHost := map[string][]string{}
 	repeats := true
@@ -375,16 +376,30 @@ func hostRefusalDetail(cs []*candidate, reason string) string {
 			repeats = repeats && reasonNames(reason, c.Skipped)
 		}
 	}
-	if repeats {
+	held := strings.HasPrefix(reason, readinessNotReady)
+	if repeats && !held {
 		return ""
 	}
+	byText := map[string][]string{}
+	for _, host := range slices.Sorted(maps.Keys(byHost)) {
+		slices.Sort(byHost[host])
+		text := strings.Join(byHost[host], ", ")
+		byText[text] = append(byText[text], host)
+	}
+	out := ""
+	if held && len(byText[reason]) > 0 {
+		out = " · " + strings.Join(byText[reason], ", ")
+		delete(byText, reason)
+	}
 	var reasons []string
-	for host, refused := range byHost {
-		slices.Sort(refused)
-		reasons = append(reasons, host+": "+strings.Join(refused, ", "))
+	for text, hosts := range byText {
+		reasons = append(reasons, strings.Join(hosts, ", ")+": "+text)
+	}
+	if len(reasons) == 0 {
+		return out
 	}
 	slices.Sort(reasons)
-	return hostRefusalSeparator + strings.Join(reasons, " · ")
+	return out + hostRefusalSeparator + strings.Join(reasons, " · ")
 }
 
 // reasonNames: the reason holds the refusal as a whole phrase, not inside a longer host name on either side
