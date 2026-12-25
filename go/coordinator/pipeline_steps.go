@@ -690,6 +690,62 @@ func wakeWaitingScripts(q *Request) error {
 	})
 }
 
+// pipelineScriptRefused writes a failed pass of a script step that has not started on the step, in the transaction that
+// records the retry: the pass rolled back, so the run would otherwise show nothing. A refusal no retry can change ends
+// the step. It never fails that transaction, which holds the retry pause.
+func pipelineScriptRefused(q *Request, c *kitClaim, cause error) error {
+	if err := exec(q, "SAVEPOINT pipeline_refused"); err != nil {
+		return err
+	}
+	err := func() error {
+		if err := kitLock(q, GLOBAL); err != nil {
+			return err
+		}
+		if _, err := q.db().PipelineRunLock(q.ctx(), c.Key); err != nil {
+			return err
+		}
+		run, err := getRun(q, c.Key)
+		if err != nil || run == nil || run.State != "running" {
+			return err
+		}
+		for i := range run.entries() {
+			if run.entry(i).Activation == contract.PipelineActivationNotSelected || run.Steps[i].State == "succeeded" {
+				continue
+			}
+			if run.entry(i).Activation != contract.PipelineActivationSelected || run.Steps[i].State != "preparing" || run.def(i).Kind != "script" {
+				return nil
+			}
+			msg := compactProblemDetail(cause.Error(), 500)
+			if permanentRefusal(cause) {
+				return run.failStep(q, i, stepProblemWithDetail("step:start", msg), msg)
+			}
+			run.Steps[i].PlacementWait = "Script not started, Fleet retries: " + compactProblemDetail(msg, stepProblemDetailMax)
+			return run.put(q)
+		}
+		return nil
+	}()
+	if err == nil {
+		return exec(q, "RELEASE SAVEPOINT pipeline_refused")
+	}
+	if !errors.Is(err, errKitSkip) { // a busy lock: the next failure writes it
+		log.Printf("pipeline %s: refusal not written: %v", c.Key, err)
+	}
+	return exec(q, "ROLLBACK TO SAVEPOINT pipeline_refused")
+}
+
+// permanentRefusal: the same stored run fails the same way again: a record that cannot be encoded or decoded, or a
+// refusal of the request itself. A conflict, a throttle and everything unknown are retried.
+func permanentRefusal(err error) bool {
+	var syntax *json.SyntaxError // also under a *json.MarshalerError
+	var kind *json.UnmarshalTypeError
+	var value *json.UnsupportedValueError
+	if errors.As(err, &syntax) || errors.As(err, &kind) || errors.As(err, &value) {
+		return true
+	}
+	var refused *HTTPError
+	return errors.As(err, &refused) && slices.Contains([]int{400, 403, 404, 410, 422}, refused.Code)
+}
+
 // pipelineSubmit hands an api step's call off (claimPipelineAPI, committed with this step) and leaves the call.
 func pipelineSubmit(q *Request, c *kitClaim, run *runRecord, i int, resolved json.RawMessage, submitTool *contract.GatewayTool) error {
 	a := q.app

@@ -24,6 +24,8 @@ Pipeline lineage, history and response bounds, activation, persistence, and reru
 
 Independent steps run concurrently within resource limits. A failed step blocks its dependants; others finish before the run fails. Reruns use current definitions and repeat failed or changed steps and affected dependants. Reuse requires unchanged inputs, definitions and effective configuration, including instructions and skills; operators may force a full rerun.
 
+A script step that has not started keeps Fleet's reason as its wait while passes retry. A refusal that a retry cannot change (stored data that does not encode or decode, or a refused request) fails the step with `step:start`.
+
 Runs retain their caller and result route under [orchestration](../orchestration.md); the caller need not remain active. Recovery follows permissions and project rules; needed decisions become questions. Definitions may express branches and bounded review/rework loops. Laboratory and project runs use one run mechanism.
 
 An explicitly requested [Lab local-suffix retry](../designs/fleet-lab.md#local-suffix-retry) creates a new attempt from a confirmed unchanged prefix under ordinary project grants; the unknown original remains history.
