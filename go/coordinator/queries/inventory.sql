@@ -126,3 +126,16 @@ WHERE c.host_id = @host_id AND c.kind = 'teardown' AND c.status = 'failed'
  AND ev.reason IN ('branch-release-failed','workspace-release-unverified')
  AND NOT EXISTS (SELECT 1 FROM command later
    WHERE later.execution_id = c.execution_id AND later.kind = 'teardown' AND later.seq > c.seq);
+
+-- name: InventoryKeptTranscripts :many
+-- The native session ids among a host's old transcripts that stay (executor/transcripts.go): those of a conversation
+-- that is not archived, a native fork not yet run included, and every one of a bot.
+SELECT DISTINCT v.id::text AS id
+FROM session s
+CROSS JOIN LATERAL (
+  SELECT s.payload->>'nativeSessionId' AS id
+  UNION ALL SELECT s.payload->>'forkNativeSessionId'
+  UNION ALL SELECT n.value->>'nativeSessionId'
+    FROM jsonb_each(CASE WHEN jsonb_typeof(s.payload->'nativeSessions') = 'object' THEN s.payload->'nativeSessions' ELSE '{}'::jsonb END) n
+) v
+WHERE (s.archived_at IS NULL OR s.bot_id IS NOT NULL) AND v.id = ANY(@ids::text[]);

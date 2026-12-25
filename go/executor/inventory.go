@@ -314,6 +314,8 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 			req.PersonalOutputKeys = nil
 		}
 	}
+	transcripts := scanTranscripts(transcriptAccounts())
+	req.Transcripts = transcriptCandidates(transcripts, time.Now())
 	if len(enc(req)) > maxRequestBytes {
 		for i := range req.Sessions {
 			req.Sessions[i].Branches = nil
@@ -323,6 +325,11 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	defer cancel()
 	a := sendWithClient(ctx, httpClient(time.Minute), e.url, e.token, contract.RouteInventory.Path, contract.RouteInventory.Path, req)
 	report, c := e.reconcileInventory(startedAt, entries, a, diagnostic)
+	var reply contract.HostInventoryReply
+	if a.kind == answerOK && json.Unmarshal(a.value, &reply) == nil {
+		ids := transcriptPlan(transcripts, req.Transcripts, reply.TranscriptsDrop)
+		c.add(deleteTranscripts(e.baseCtx(), transcripts, ids, filepath.Join(e.root, "codex-instructions")))
+	}
 	e.lastInventory.Store(report)
 	return c
 }

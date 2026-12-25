@@ -938,6 +938,8 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 		reason = "source_execution_open"
 	case native == "":
 		reason = "native_context_missing"
+	case source.ArchivedAt != nil: // its transcript may be deleted (executor/transcripts.go)
+		reason = "source_archived"
 	case forkArgv(source.harness(), native) == nil:
 		reason = "harness_fork_unsupported"
 	default:

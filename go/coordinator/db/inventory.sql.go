@@ -51,6 +51,40 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 	return result.RowsAffected(), nil
 }
 
+const inventoryKeptTranscripts = `-- name: InventoryKeptTranscripts :many
+SELECT DISTINCT v.id::text AS id
+FROM session s
+CROSS JOIN LATERAL (
+  SELECT s.payload->>'nativeSessionId' AS id
+  UNION ALL SELECT s.payload->>'forkNativeSessionId'
+  UNION ALL SELECT n.value->>'nativeSessionId'
+    FROM jsonb_each(CASE WHEN jsonb_typeof(s.payload->'nativeSessions') = 'object' THEN s.payload->'nativeSessions' ELSE '{}'::jsonb END) n
+) v
+WHERE (s.archived_at IS NULL OR s.bot_id IS NOT NULL) AND v.id = ANY($1::text[])
+`
+
+// The native session ids among a host's old transcripts that stay (executor/transcripts.go): those of a conversation
+// that is not archived, a native fork not yet run included, and every one of a bot.
+func (q *Queries) InventoryKeptTranscripts(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, inventoryKeptTranscripts, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const inventoryReleaseRetrySessions = `-- name: InventoryReleaseRetrySessions :many
 SELECT DISTINCT c.session_id::text AS id FROM command c
 JOIN LATERAL (

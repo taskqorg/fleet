@@ -750,6 +750,7 @@
         "sessions": { "type": "array", "items": { "$ref": "#/$defs/HostInventorySession" } },
         "disk": { "$ref": "#/$defs/HostDisk" },
         "retentionTeardown": { "type": "boolean" },
+        "transcripts": { "$comment": "native session ids whose transcripts in Fleet's accounts nothing used for 14 days", "type": "array", "items": { "type": "string" } },
         "personalOutputKeys": { "$comment": "optional diagnostic map from reported session and output workspace directory to opaque trace key, decoded independently of the inventory" }
       }
     },
@@ -792,7 +793,8 @@
         "keep": { "type": "integer" },
         "deferred": { "$comment": "settled execution state with a pending command, question or artifact", "type": "integer" },
         "teardown": { "$comment": "sessions whose teardown the coordinator queued; the host gets the commands on its next poll", "type": "array", "items": { "type": "string" } },
-        "unknown": { "$comment": "sessions the coordinator has no live row for: the host tears their worktrees down itself", "type": "array", "items": { "type": "string" } }
+        "unknown": { "$comment": "sessions the coordinator has no live row for: the host tears their worktrees down itself", "type": "array", "items": { "type": "string" } },
+        "transcriptsDrop": { "$comment": "of the request's transcripts, those no open or bot conversation holds: the host may delete them; absent on older coordinators", "type": "array", "items": { "type": "string" } }
       }
     },
     "HostDisk": {

@@ -292,7 +292,22 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		// Old executors blindly discard output on orphan cleanup.
 		out.Unknown = []string{}
 	}
+	if err == nil && len(b.Transcripts) > 0 {
+		err = q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
+			out.TranscriptsDrop, err = transcriptsToDrop(q, b.Transcripts)
+			return err
+		})
+	}
 	return out, err
+}
+
+// transcriptsToDrop: the ids of the host's old transcripts that no open or bot conversation holds.
+func transcriptsToDrop(q *Request, ids []string) ([]string, error) {
+	kept, err := q.db().InventoryKeptTranscripts(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(kept, id) }), nil
 }
 
 type personalOutputScan struct {
