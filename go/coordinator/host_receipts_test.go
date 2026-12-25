@@ -186,6 +186,24 @@ func checkDispatchWakeBurstDuringTerminalReceipt(t *testing.T, e *testCoordEnv) 
 	if resp := <-settled; resp.Code != http.StatusOK {
 		t.Fatalf("terminal receipt: %d %s", resp.Code, resp.Body)
 	}
+
+	// A command the host never answers goes out at once a few times, in case a reply was lost, then ends no held poll.
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,session_id)
+		VALUES ('finishing-run:attempt:one','agent_run','failed','receipts-burst','finishing-session');
+		INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
+		VALUES ('unanswered','finishing-run:attempt:one','finishing-session','receipts-burst','teardown','pending','{"payload":{}}')`)
+	for i := range pollPromptSends + 1 {
+		wait := time.Minute
+		if i == pollPromptSends {
+			wait = 300 * time.Millisecond
+		}
+		start, poll := time.Now(), httptest.NewRecorder()
+		serve.ServeHTTP(poll, request("/api/hosts/poll?wait="+wait.String(), doc{"hostId": host}))
+		took := time.Since(start)
+		if poll.Code != http.StatusOK || !strings.Contains(poll.Body.String(), `"unanswered"`) || (took >= wait) != (i == pollPromptSends) {
+			t.Fatalf("poll %d with an unanswered command: %d after %s of %s: %s", i, poll.Code, took, wait, poll.Body)
+		}
+	}
 }
 
 // A receipt plans its locks before its transaction. When what decided the plan changed meanwhile (the session's creator,

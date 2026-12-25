@@ -88,6 +88,8 @@ First start hand-out checks the selected account's live grant under a shared row
 
 Stop and first hand-out use the same execution lock. Stop settles a preparing execution locally when its start is confirmed never handed out, including a start the coordinator refused. When a poll has committed a hand-out, stop uses the host receipt path even if the response may have been lost. No host takes a stop of a run that ended without one: the request settles it as `stopped` at once, and the lost-run pass settles one that is still pending.
 
+A pending command goes out in every poll reply until its receipt, because a reply can be lost. After three replies at the same stored revision it no longer ends a held poll: it goes along with new work, or when the hold is over. The executor answers every teardown with a receipt. That includes the teardown of an attempt (`<execution>:attempt:<id>`, a start that failed on this host and moved to another one). A command with an identity it does not accept ends `failed` with the reason.
+
 A review replan uses the stopped writer as its evidence source and the inputs retained at replan admission. It has no delegated inputs to bind and is not held to the writer's harness: placement ranks every harness of its model class. The first hand-out rechecks the replan deadline when the poll is ready to commit.
 
 A delegated child binds its delegated inputs before hand-out, after its parent succeeds. A stop and a teardown never wait for that binding. On an ended execution only a command that would deliver work (start, steer, input) still waits; the others go out. No command of a review replan waits, since a review replan has no delegation record. The child's workspace is then cleaned even when its inputs were never bound.

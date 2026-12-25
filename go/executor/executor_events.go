@@ -29,7 +29,7 @@ func cmdID(v any, k string) (string, error) {
 	if !ok || s == "" {
 		return "", errMissingIdentity
 	}
-	return checkedID(s)
+	return checkedField(k, s)
 }
 
 // errMissingIdentity: the command names no such identity (absent or empty).
@@ -68,7 +68,7 @@ func idOf(c contract.Command, k string) (string, error) {
 			s = c.SessionId()
 		}
 		if s != nil && *s != "" {
-			return checkedID(*s)
+			return checkedField(k, *s)
 		}
 	}
 	raw := c.Raw
@@ -79,12 +79,30 @@ func idOf(c contract.Command, k string) (string, error) {
 	if !ok || s == "" {
 		return "", errMissingIdentity
 	}
+	return checkedField(k, s)
+}
+
+// checkedField checks a command's identity field k. The executionId of a start that failed on this host and moved to
+// another one is the coordinator's attempt, "<execution>:attempt:<id>" (hostfault.go): its teardown names it.
+func checkedField(k, s string) (string, error) {
+	if execution, attempt, ok := strings.Cut(s, ":attempt:"); ok && k == "executionId" {
+		if _, err := checkedID(execution); err != nil {
+			return "", err
+		}
+		if _, err := checkedID(attempt); err != nil {
+			return "", err
+		}
+		return s, nil
+	}
 	return checkedID(s)
 }
 
+// errInvalidIdentity: the command carries an identity that this executor does not accept.
+var errInvalidIdentity = errors.New("invalid identity")
+
 func checkedID(s string) (string, error) {
 	if s == "" || !onlyBytes(s, func(b byte) bool { return alnum(b) || b == '_' || b == '-' }) {
-		return "", errors.New("invalid identity")
+		return "", errInvalidIdentity
 	}
 	return s, nil
 }
