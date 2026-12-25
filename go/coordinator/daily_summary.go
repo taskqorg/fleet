@@ -279,6 +279,13 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 			project == "" && excludeOutside {
 			continue
 		}
+		if row.Field == remainderField { // told once, not asked
+			var told taskRemainder
+			if json.Unmarshal(row.Value, &told) == nil {
+				stopped = append(stopped, told.lines()...)
+			}
+			continue
+		}
 		var replan reviewReplanAudit
 		if row.PendingTask != "" {
 			var pending reviewReplan

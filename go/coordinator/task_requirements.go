@@ -39,30 +39,40 @@ type requirementClosure struct {
 
 var (
 	reqListLine    = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
-	reqControlLine = regexp.MustCompile(`(?i)^(landing|stop condition|time box)\b\s*[:—-]`)
+	reqControlLine = regexp.MustCompile(`(?i)^(landing|stop condition|time box|limits|background|context|facts)\b\s*[:—-]`)
+	reqBackground  = regexp.MustCompile(`(?i)^(facts|background|context|limits|observed|problem|evidence)\b`)
+	// One sentence that names the decision and its item, such as "Owner decision of 2 May (YouTrack X-1), item 7."
+	reqCitation = regexp.MustCompile(`(?i)^owner (decision|request)\b[^.:]*\bitems? \d[^.:]*\.$`)
 )
 
 func requirementID(text string) string {
 	return sha256hex([]byte(strings.ToLower(strings.Join(strings.Fields(text), " "))))[:12]
 }
 
-// requirementTexts: one item per list line, else per paragraph; delivery controls are not requirements.
+// requirementTexts: one item per list line, else per paragraph. Headings, delivery controls, limits, background and a
+// line that only cites the owner decision are not requirements: a paragraph or list that names one of those, and a
+// section under such a capital or # heading.
 func requirementTexts(outcome string) []string {
 	var items []string
 	var cur []string
-	item := false // inside a list item
+	item := false                            // inside a list item
+	background := false                      // inside a background section
+	under := -1                              // a skipped line ending in a colon, such as "Limits:", covers list items indented this far
+	list, skip, blank := false, false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	flush := func() {
-		item = false
-		if s := strings.TrimSpace(strings.Join(cur, " ")); s != "" {
+		s := strings.TrimSpace(strings.Join(cur, " "))
+		// A paragraph that ends with a colon introduces what follows; it asks for nothing itself.
+		if s != "" && !background && (item || !strings.HasSuffix(s, ":") && !reqCitation.MatchString(s)) {
 			items = append(items, s)
 		}
-		cur = nil
+		item, cur = false, nil
 	}
-	skip, blank := false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	for _, line := range strings.Split(outcome, "\n") {
-		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
-		list := reqListLine.MatchString(line)
-		if strings.TrimSpace(line) == "" {
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		indented := indent > 0
+		list = reqListLine.MatchString(line)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
 			blank = true
 			continue
 		}
@@ -71,21 +81,59 @@ func requirementTexts(outcome string) []string {
 			skip = false
 		}
 		blank = false
+		bare := strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))
 		switch {
-		case reqControlLine.MatchString(strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))):
+		case !list && reqHeading(trimmed):
+			flush()
+			skip, under = false, -1
+			background = reqBackground.MatchString(strings.TrimLeft(trimmed, "# "))
+		case list && under >= 0 && indent >= under:
 			flush()
 			skip = true
+		case reqControlLine.MatchString(bare):
+			flush()
+			skip, under = true, -1
+			if strings.HasSuffix(bare, ":") {
+				under = indent
+				if list { // an item covers what is nested in it, not its siblings
+					under++
+				}
+			}
 		case list:
 			flush()
-			skip, item = false, true
+			skip, item, under = false, true, -1
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
 		case skip:
 		default:
-			cur = append(cur, strings.TrimSpace(line))
+			under = -1
+			cur = append(cur, trimmed)
 		}
 	}
 	flush()
 	return items
+}
+
+// reqHeading: a # line, or a short line in capitals such as FACTS or RESULT.
+func reqHeading(s string) bool {
+	return strings.HasPrefix(s, "#") ||
+		len(strings.Fields(s)) <= 4 && strings.ToUpper(s) == s && strings.ToLower(s) != s && !strings.HasSuffix(s, ".")
+}
+
+// obligations: the task's rows without those an earlier split made of a heading, a limit or background of the present
+// text. A row of an edited or replanned text stays: an edit never removes a requirement. Fleet's own reader-watch
+// tasks carry a generated list of Problems, not an agreed plan.
+func obligations(t db.Task) []contract.TaskRequirement {
+	if deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
+		return nil
+	}
+	outcome := strings.Join(strings.Fields(deref(t.ExpectedOutcome)), " ")
+	current := map[string]bool{}
+	for _, text := range requirementTexts(deref(t.ExpectedOutcome)) {
+		current[requirementID(text)] = true
+	}
+	return slices.DeleteFunc(taskRequirementRowsOf(t), func(r contract.TaskRequirement) bool {
+		return !current[r.Id] && strings.Contains(outcome, strings.Join(strings.Fields(r.Text), " "))
+	})
 }
 
 func taskRequirementRowsOf(t db.Task) []contract.TaskRequirement {

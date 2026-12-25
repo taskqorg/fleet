@@ -275,7 +275,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if r := e.Report; r != nil {
 		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) &&
 			deref(r.LiveCheck) == deref(b.LiveCheck) && valueOr(r.LiveCheckGap) == valueOr(b.LiveCheckGap) &&
-			sameBlockedConnection(r.BlockedConnection, b.BlockedConnection) {
+			sameBlockedConnection(r.BlockedConnection, b.BlockedConnection) && slices.EqualFunc(r.Requirements, b.Requirements, func(x, y contract.WorkerRequirement) bool { return string(jsonBytes(x)) == string(jsonBytes(y)) }) {
 			report, yes := *r, true
 			return contract.WorkerDoneReply{Action: "accepted", ExecutionId: eid, Report: &report, Duplicate: &yes}, nil
 		}
@@ -354,9 +354,19 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		}
 	}
 
+	if outcome == "succeeded" && b.LiveCheck == nil && !lateReport {
+		refusal, err := writerRequirementsUnstated(q, e.SessionID, eid, b.Requirements)
+		if err != nil {
+			return none, err
+		}
+		if refusal != "" {
+			return reject(requirementAccountCode, refusal)
+		}
+	}
+
 	report := contract.WorkerReport{
 		Outcome: outcome, Summary: summary, At: nowMs(),
-		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection,
+		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection, Requirements: b.Requirements,
 	}
 	e.Report = &report
 	if err := executionPut(q, &e); err != nil {

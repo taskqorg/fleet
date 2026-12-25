@@ -132,7 +132,7 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 		}
 		claimed.Verified = &facts
 		external = &claimed
-		gaps := externalDeliveryGaps(*pr, publication, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+		gaps := externalDeliveryGaps(*pr, publication, reviewFound, claimed, facts)
 		if len(gaps) > 0 {
 			return result, basis, fail(409, "External delivery is not proven: "+strings.Join(gaps, "; "))
 		}
@@ -358,25 +358,17 @@ func settlePausedTaskResult(q *Request, t db.Task, r *contract.TaskSettleResultR
 	return taskDetail(q, t.ID)
 }
 
+// checkPausedRequirements: a named row exists, and naming an open one proves it, which takes a person. A row nobody
+// names refuses nothing: the closure carries it on (task_remainder.go).
 func checkPausedRequirements(t db.Task, named []string, human bool) error {
 	rows := taskRequirementRowsOf(t)
 	for _, id := range named {
-		if !slices.ContainsFunc(rows, func(row contract.TaskRequirement) bool { return row.Id == id }) {
+		i := slices.IndexFunc(rows, func(row contract.TaskRequirement) bool { return row.Id == id })
+		if i < 0 {
 			return fail(400, "Unknown requirement row "+id)
 		}
-	}
-	for _, row := range rows {
-		if row.Disposition != reqSatisfied && row.Disposition != reqWaived &&
-			(row.Disposition != reqOpen || !slices.Contains(named, row.Id)) {
-			return fail(409, "The task has an unsettled requirement "+row.Id)
-		}
-		if row.Disposition == reqOpen && !human {
+		if rows[i].Disposition == reqOpen && !human {
 			return fail(403, "An unproven requirement needs human acceptance")
-		}
-	}
-	for _, requirement := range requirementTexts(deref(t.ExpectedOutcome)) {
-		if !slices.ContainsFunc(rows, func(row contract.TaskRequirement) bool { return row.Id == requirementID(requirement) }) {
-			return fail(409, "The task has an unrecorded requirement")
 		}
 	}
 	return nil
@@ -440,7 +432,7 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 	if err != nil {
 		return err
 	}
-	gaps := externalDeliveryGaps(*pr, pub, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+	gaps := externalDeliveryGaps(*pr, pub, reviewFound, claimed, facts)
 	if missingProof != "" {
 		gaps = append([]string{missingProof}, gaps...)
 	}
