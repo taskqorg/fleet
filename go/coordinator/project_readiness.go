@@ -310,6 +310,7 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 			found = append(found, *b)
 		}
 	}
+	i.Next = "Not checked: no sign-in check of this account is stored for this host"
 	for _, b := range found {
 		if at, ok := jsonAs[int64](b.ObservedAt); ok && at > 0 && deref(b.Readiness) == "ready" && deref(b.Binding) != "" {
 			readinessProve(&i, "account sign-in check", at)
@@ -326,7 +327,6 @@ func readinessAccount(q *Request, in *readinessInputs, pid, host, harness string
 			readinessFail(&i, itemRefused, "account sign-in check", at, "Subscription holder", "Sign in to the account on the host")
 		}
 	}
-	i.Next = "Not checked: no sign-in check of this account is stored for this host"
 	if len(found) == 0 {
 		readinessMissing(&i, "Fleet owner", "Add a "+readinessHarnessLabel(harness)+" account on this host")
 	}
@@ -509,6 +509,7 @@ func mergeTarget(r projectRepo) string {
 func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref contract.RepoRef, target string, at int64, owed func(string, bool)) {
 	var got []contract.ReadinessCheck
 	var proof *contract.ReadinessCheck
+	undetermined := false
 	for _, c := range all {
 		switch {
 		case c.Check == "forge" || c.Check == "forge-repo" && strings.HasSuffix(c.Target, ref.Slug):
@@ -518,10 +519,12 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 		// Exactly this repository: one slug can begin another (group/app, group/app-web).
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
-				i.Note = ptr("Branch rules cannot be read")
+				// Any other unknown has its own cause (no credential store, no answer): it says nothing of branch rules.
 				if !strings.HasSuffix(deref(c.Reason), ", repository visible to publishing API") {
+					undetermined = true
 					continue
 				}
+				i.Note = ptr("Branch rules cannot be read")
 				c.Status = contract.CheckStatusOk
 			}
 			if c.Status == contract.CheckStatusOk {
@@ -533,8 +536,8 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 	}
 	if proof != nil {
 		got = append(got, *proof)
-	} else if i.Note != nil {
-		i.Next = "Not checked: the right to merge; branch rules cannot be read"
+	} else if undetermined {
+		i.Next = "Not checked: the right to merge; the merge check could not determine it"
 	}
 	readinessCheckItem(i, got, "forge access check", at, "Fleet owner", func(c contract.ReadinessCheck) string {
 		// The reason's code, never its free detail.
