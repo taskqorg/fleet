@@ -47,10 +47,8 @@ const (
 	RefusalHostPaused                      RefusalCode = "host_paused"
 	RefusalHostAvoided                     RefusalCode = "host_avoided"
 	RefusalHostPreparation                 RefusalCode = "host_preparation"
-	RefusalHostLost                        RefusalCode = "host_lost"
 	RefusalHostBotNoOperations             RefusalCode = "host_bot_no_operations"
 	RefusalRouteDown                       RefusalCode = "route_down"
-	RefusalRouteShare                      RefusalCode = "route_share"
 	RefusalSubscriptionPaused              RefusalCode = "subscription_paused"
 	RefusalSubscriptionLimit               RefusalCode = "subscription_limit"
 	RefusalBudgetReached                   RefusalCode = "budget_reached"
@@ -120,12 +118,10 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostOverloaded, Class: ClassPassing},
 	{Code: RefusalHostConcurrency, Class: ClassPassing},
 	{Code: RefusalHostPaused, Class: ClassPassing},
-	{Code: RefusalHostAvoided, Class: ClassPassing},         // Request- or task-scoped avoidance, never a global host mark
-	{Code: RefusalHostPreparation, Class: ClassPassing},     // Fleet retries after a start succeeds on the host, or one probe later
-	{Code: RefusalHostLost, Class: ClassPassing},            // Fleet retries after a later run succeeds on the host
-	{Code: RefusalRouteDown, Class: ClassPassing},           // route health: the next check is due in at most one probe interval
+	{Code: RefusalHostAvoided, Class: ClassPassing},     // Request- or task-scoped avoidance, never a global host mark
+	{Code: RefusalHostPreparation, Class: ClassPassing}, // Fleet retries after a start succeeds on the host, or one probe later
+	{Code: RefusalRouteDown, Class: ClassPassing},       // route health: a down route is tested about every 10 minutes
 	{Code: RefusalHostBotNoOperations, Class: ClassPassing}, // a preference: the bot runs there when no other host can take it
-	{Code: RefusalRouteShare, Class: ClassPassing},          // route health: a suspect or recovering route takes part of the work
 	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
 	{Code: RefusalBudgetReached, Class: ClassPassing},
@@ -464,9 +460,6 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalSubscriptionModel, "subscription:" + subID
 		}
 	case strings.HasPrefix(cause, "route:"):
-		if strings.HasSuffix(cause, ":share") {
-			return RefusalRouteShare, strings.TrimSuffix(cause, ":share")
-		}
 		return RefusalRouteDown, strings.TrimSuffix(cause, ":down")
 	case strings.HasPrefix(cause, "host:"):
 		parts := strings.SplitN(cause, ":", 3)
@@ -496,8 +489,6 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostAvoided, res
 		case rest == "preparation":
 			return RefusalHostPreparation, res
-		case rest == "lost":
-			return RefusalHostLost, res
 		case rest == "no-operations":
 			return RefusalHostBotNoOperations, res
 		case rest == "required-platform":
@@ -582,7 +573,7 @@ func eligibilityRefusal(code RefusalCode) bool {
 // Distinct refusals on the same eligible host still explain the wait.
 func eligibilityDetailCandidates(cs []*candidate) []*candidate {
 	return slices.DeleteFunc(slices.Clone(cs), func(c *candidate) bool {
-		return c.noShare && (routeShareSkipped(c) || c.Skipped == balanceSharesReason)
+		return c.noShare && c.Skipped == balanceSharesReason
 	})
 }
 

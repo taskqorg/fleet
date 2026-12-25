@@ -3642,17 +3642,19 @@ type RouteHealthListRequest = map[string]json.RawMessage
 type RouteHealthRow struct {
 	Account       string  `json:"account"`
 	AgentKind     string  `json:"agentKind"`
-	Diagnosis     *string `json:"diagnosis,omitempty"`
+	Detail        string  `json:"detail"`
 	Failures      int64   `json:"failures"`
 	Host          string  `json:"host"`
 	LastCause     string  `json:"lastCause"`
 	LastSuccessAt *string `json:"lastSuccessAt,omitempty"`
-	NextCheckAt   *string `json:"nextCheckAt,omitempty"`
+	LastTestAt    *string `json:"lastTestAt,omitempty"`
+	NextTestAt    *string `json:"nextTestAt,omitempty"`
+	Note          string  `json:"note"`
+	Problem       *string `json:"problem,omitempty"`
 	Project       string  `json:"project"`
-	Share         int64   `json:"share"`
+	ProvenBy      string  `json:"provenBy"`
 	Since         string  `json:"since"`
 	State         string  `json:"state"`
-	Step          int64   `json:"step"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4271,7 +4273,7 @@ func init() {
 		"queue_list":            {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "bound:session", Description: "List queued messages. Host agents should call queue_list {} to read the current session. Supply sessionId only for the current session or a session it started. A bot can also read sessions owned by that bot and sessions for tasks it created or manages. Seeing a session in a project or task listing gives no queue access. Visible sessions outside the allowed scope return 403 Session belongs to another agent. Missing or hidden sessions return 404. Fleet designer previews cannot use this tool.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"queue_withdraw":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Withdraw your own queued message with no active assignment or pending steering, retaining its text and audit. A prior terminal run does not prove message delivery. Requires current project write access.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"messageId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"messageId\",\"reason\"],\"type\":\"object\"}")},
 		"route_decisions":       {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Why an execution (executionId) was routed to its host and account; or, with subscriptionId, the newest 50 decisions since since (epoch ms, default the last 24 h) that skipped that subscription somewhere (J5 model skips carry cause subscription:<id>:model:<model>)", InputSchema: json.RawMessage("{\"$comment\":\"executionId, or subscriptionId with an optional since (epoch ms).\",\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"},\"since\":{\"type\":\"integer\"},\"subscriptionId\":{\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}")},
-		"route_health_list":     {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The health of each route (host, agent kind, account, project) Fleet has observed: state (healthy, suspect, down, recovering), share of work, last cause, time of the next check. A route not listed is healthy.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{},\"required\":[],\"type\":\"object\"}")},
+		"route_health_list":     {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The routes (host, agent kind, account, project) Fleet has observed: state (healthy, suspect, down), the real cause, the last and next test, what happens now (note), and whether a run or only a test proved it. A route not listed has not been observed.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{},\"required\":[],\"type\":\"object\"}")},
 		"system_changes":        {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Drift across repository, active store and hosts: repository-changed and store-only definitions, release version alignment, harness CLI pin drift, and the release-managed components by kind (agent CLIs, host tools): pinned version, the open pin proposal with its stage and Lab trials, and each host's state; the agent environment: connection grants drift, key pools and the sandbox by profile", Changes: []string{"definition", "host", "api-connection", "connection-key", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"system_purge":          {Read: false, Long: true, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner only: remove tombstoned objects nothing live references (preview, kinds host|project|experiment|task|session, default all): rows, then store objects and spans. Call preview: true first; removed and kept list ids per kind, rows the counts that go with them, retryLater the store/span deletions still pending. A purged project keeps its id reserved", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. Removes tombstoned objects (kinds, default all) that no live row references, with every row that goes with them (the reference map in go/coordinator/cleanup.go): a removed host with no execution, session, command, store or artifact copy naming it; a deleted experiment or project whose rows no row outside it names. A purged project keeps its definition row, so its id is never reused. preview true counts them and changes nothing; the confirm recomputes with the same queries, deletes the rows, then the store objects no remaining artifact shares and the ClickHouse spans of the removed executions.\",\"properties\":{\"kinds\":{\"items\":{\"$comment\":\"Tombstoned objects system_purge removes: hosts removed by hosts_remove, projects, experiments, tasks and sessions deleted by object_delete.\",\"enum\":[\"host\",\"project\",\"experiment\",\"task\",\"session\"],\"type\":\"string\"},\"type\":\"array\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"preview\"],\"type\":\"object\"}")},
 		"system_versions":       {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Versions of the coordinator, the app and every host's executor", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},

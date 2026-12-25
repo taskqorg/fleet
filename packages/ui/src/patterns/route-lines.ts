@@ -1,28 +1,39 @@
-// Route health lines on Live (docs/designs/fleet-route-health.md, Fleet home line; T-FLT-1039 amendment): one line per
-// route that is not healthy, `host · kind · account · project` with `state · last cause · next check in`, and one count
-// line for the healthy routes. State, cause and next check come from route_health_list's stored rows, not from the client.
-import { countdown } from '../format.ts';
+// "Where agents can work" on Live (docs/designs/fleet-route-health.md, The page): one line per route that is not healthy or
+// has only passed its test, `host · kind · account · project` with `state · cause · tested · next test · what happens now`,
+// and count lines for the routes a run proved and the routes nothing proved yet. Every fact is route_health_list's stored
+// row: only a route proven by a run or a passing test is shown as healthy, and only a run's proof is shown as good.
+import { causeText, clock } from '../format.ts';
 import type { Tone } from '../states.ts';
 
-export type RouteRow = { host: string; agentKind: string; account: string; project: string; state: string; share: number; lastCause: string; nextCheckAt?: string | null };
+export type RouteRow = { host: string; agentKind: string; account: string; project: string; state: string; lastCause: string; provenBy: string; note: string; lastTestAt?: string | null; nextTestAt?: string | null };
 export type RouteLine = { key: string; name: string; fact: string; tone: Tone; trouble: boolean };
+export type RouteNames = { account?: (id: string) => string | undefined; project?: (id: string) => string | undefined };
 
-const ORDER: Record<string, number> = { down: 0, suspect: 1, recovering: 2 };
-const TONE: Record<string, Tone> = { down: 'danger', suspect: 'attention', recovering: 'attention', healthy: 'success' };
+const ORDER: Record<string, number> = { down: 0, suspect: 1, healthy: 2 };
 
-/** The lines: unhealthy routes first (down, suspect, recovering), then "N routes healthy"; empty when Fleet observed no route. */
-export function routeLines(rows: readonly RouteRow[], now: number, names: { account?: (id: string) => string | undefined; project?: (id: string) => string | undefined } = {}): RouteLine[] {
-  const bad = rows.filter(r => r.state !== 'healthy').sort((a, b) => (ORDER[a.state] ?? 3) - (ORDER[b.state] ?? 3) || a.host.localeCompare(b.host));
-  const out: RouteLine[] = bad.map(r => {
-    const account = r.account ? names.account?.(r.account) ?? 'unnamed account' : 'no account';
-    const project = r.project ? names.project?.(r.project) ?? r.project : 'no project';
-    const next = r.nextCheckAt ? Date.parse(r.nextCheckAt) : NaN;
-    const state = r.state === 'recovering' ? `recovering ${r.share}%` : r.state;
-    const fact = [state, r.lastCause || 'cause unknown', Number.isFinite(next) ? (next <= now ? 'check due' : `next check ${countdown(next, now).text}`) : r.state === 'down' ? 'no check scheduled' : '']
-      .filter(Boolean).join(' · ');
-    return { key: [r.host, r.agentKind, r.account, r.project].join('|'), name: [r.host, r.agentKind, account, project].join(' · '), fact, tone: TONE[r.state] ?? 'neutral', trouble: r.state === 'down' };
+const routeName = (r: RouteRow, names: RouteNames): string => [r.host, r.agentKind,
+  r.account ? names.account?.(r.account) ?? 'unnamed account' : 'no account',
+  r.project ? names.project?.(r.project) ?? r.project : 'no project'].join(' · ');
+
+/** What the host's tile says about a route that is not healthy; the tile already names the host. */
+export const routeTrouble = (r: RouteRow, names: RouteNames = {}): string =>
+  [`${[r.agentKind, r.account && (names.account?.(r.account) ?? 'unnamed account'), r.project && (names.project?.(r.project) ?? r.project)].filter(Boolean).join(' · ')} is ${r.state}`, causeText(r.lastCause)].filter(Boolean).join(': ');
+
+/** The lines: down, suspect, passed a test only, then the counts; empty when Fleet observed no route.
+ *  offset: the coordinator's clock minus the viewer's, so the times read on the viewer's clock. */
+export function routeLines(rows: readonly RouteRow[], now: number, offset: number, names: RouteNames = {}): RouteLine[] {
+  const at = (t: string) => clock(Date.parse(t) - offset).slice(0, 5);
+  const shown = rows.filter(r => r.state !== 'healthy' || r.provenBy === 'test')
+    .sort((a, b) => (ORDER[a.state] ?? 3) - (ORDER[b.state] ?? 3) || a.host.localeCompare(b.host));
+  const out: RouteLine[] = shown.map(r => {
+    const next = r.nextTestAt ? Date.parse(r.nextTestAt) - offset : NaN;
+    const fact = [r.state, r.state === 'healthy' ? '' : causeText(r.lastCause), r.lastTestAt ? `tested ${at(r.lastTestAt)}` : '',
+      Number.isFinite(next) ? (next <= now ? 'next test due' : `next test ${at(r.nextTestAt!)}`) : '', r.note].filter(Boolean).join(' · ');
+    return { key: [r.host, r.agentKind, r.account, r.project].join('|'), name: routeName(r, names), fact,
+      tone: r.state === 'down' ? 'danger' : r.state === 'suspect' ? 'attention' : 'neutral', trouble: r.state === 'down' };
   });
-  const healthy = rows.length - bad.length;
-  if (healthy > 0) out.push({ key: 'healthy', name: `${healthy} ${healthy === 1 ? 'route' : 'routes'} healthy`, fact: 'all work', tone: 'success', trouble: false });
+  const count = (n: number, key: string, text: string, tone: Tone) => { if (n > 0) out.push({ key, name: `${n} ${n === 1 ? 'route' : 'routes'} ${text}`, fact: '', tone, trouble: false }); };
+  count(rows.filter(r => r.state === 'healthy' && r.provenBy === 'run').length, 'working', 'working', 'success');
+  count(rows.filter(r => r.state === 'healthy' && r.provenBy !== 'run' && r.provenBy !== 'test').length, 'untried', 'not tried yet', 'neutral');
   return out;
 }

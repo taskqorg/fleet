@@ -183,7 +183,7 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 		}
 		c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
 		c.shareless = true
-		if takeOver && (c.Skipped == "" || routeShareSkipped(c)) {
+		if takeOver && c.Skipped == "" {
 			c.shareOverride = true // a ready route of a zero-share kind takes the start: nothing with a share can
 			continue
 		}
@@ -219,7 +219,7 @@ func shareOverride(candidates []*candidate, weight map[string]int64) bool {
 	ready := false
 	for _, c := range candidates {
 		if weight[c.Harness] == 0 {
-			ready = ready || c.Skipped == "" || routeShareSkipped(c) // a route-share skip never blocks: the fallback lifts it
+			ready = ready || c.Skipped == ""
 		} else if !shareUnusable(c) {
 			return false
 		}
@@ -260,7 +260,7 @@ func newConversationStart(e *dispatchExecution) bool {
 // refusal, a reached stop budget and any other skip keep their own disposition and reason.
 // A route-share skip (route health) waits on the owner share too: its own fallback never starts a zero-share kind.
 func shareExcludable(c *candidate) bool {
-	return c.Skipped == "" || isBackpressureCause(c.Cause) || routeShareSkipped(c)
+	return c.Skipped == "" || isBackpressureCause(c.Cause)
 }
 
 // excludeShare marks a route whose kind has no share. A saturated route that also reached a stop budget keeps

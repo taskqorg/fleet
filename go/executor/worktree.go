@@ -291,6 +291,10 @@ func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.P
 // read every local ref. With def set, fetchIsolated then brings the default branch in through a scratch repository and
 // answers its commit hash. Nothing local is deleted, rewritten or force-updated.
 func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
+	return gitFetchBaseContext(context.Background(), top, project, boundRepo, explicit, def)
+}
+
+func gitFetchBaseContext(ctx context.Context, top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
 	fetchRepo := boundRepo
 	if fetchRepo == nil {
 		if explicit && len(project.Repos) > 0 {
@@ -304,7 +308,7 @@ func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contra
 	if err != nil {
 		return "", false
 	}
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-prune", "origin") // a failing fetch must never prune refs
+	c := cleanCmdContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-prune", "origin") // a failing fetch must never prune refs
 	gitApply(c, access)
 	if c.Run() == nil {
 		return "origin/" + def, true

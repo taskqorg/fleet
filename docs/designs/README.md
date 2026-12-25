@@ -28,7 +28,7 @@ Technical designs, briefs and their reviews. A design here is accepted direction
 * `fleet-stack-trial.md`: the language trial slice and measurement protocol (L1).
 * `fleet-docs-governance.md`: document kinds and their life, what an agent may add, EGM outputs outside the tree, the docs report run on request, the proposed specq rule, and the docs rework plan.
 * `fleet-executor-delivery.md`: executor release files built in CI and how a host fetches them.
-* `fleet-route-health.md`: route health states, probe, share, work continuity, safe self-repair, drill.
+* `fleet-route-health.md`: route health states, the route test, one repair, the duty bot, the Live lines.
 * `fleet-self-update.md`: releases by tag on GitHub Releases with provenance, the `fleet-update` timer on every host, PDS18 order, rollback, `autoUpdate`, versions in `hosts_list`.
 * `fleet-delivery-pipeline.md`: merge queue and ruleset, stacked and flaky rules, automatic release per green `main` batch, faster host pickup, smoke in the host health probe.
 * `fleet-host-updates.md`: one update procedure for every component a host runs, and release pacing: hosts install only changed parts, by urgency class, idle or in a daily window.

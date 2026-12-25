@@ -10,10 +10,7 @@ package main
 // The failed start is an input of route health (routehealth.go), not a mark of its own: one failure makes the route
 // suspect (half its share of work), two with one cause in a row make it down.
 //
-// Lost runs (T-FLT-1003): a run abandoned on its host (unknown:abandoned: the host lost track of it, stopped reporting
-// it or went away) marks that host for the same work too, from data.hostLostSeq written at abandonment. The agent may
-// have started there, so a start proves nothing: the mark clears only when a run whose start command was created after
-// the loss succeeds on that host. Abandonment does not change; only the next placement of the work is affected.
+// Lost runs (abandoned on their host) are a failure input of route health too (executions.go).
 
 import (
 	"fmt"
@@ -46,25 +43,6 @@ func hostFaultKind(problem string) string {
 		return f.Cause
 	}
 	return ""
-}
-
-func hostLostPlacementCause(host string) string { return "host:" + host + ":lost" }
-
-// markHostLoss: e, an agent run being abandoned on its host, takes its place in the sequence so placement can tell
-// a later start on that host from an earlier one.
-func markHostLoss(q *Request, e *agentExecution) error {
-	if deref(e.HostID) == "" {
-		return nil
-	}
-	seq, err := q.db().HostLostSeq(q.ctx())
-	if err != nil {
-		return err
-	}
-	if e.rest == nil {
-		e.rest = recordRest{}
-	}
-	e.rest["hostLostSeq"] = jsonBytes(seq)
-	return nil
 }
 
 // requeueHostFault: the failed start of e (command c) becomes an attempt and e goes back to the queue. It reports
@@ -131,49 +109,6 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	}
 	afterCommit(q, a.wakeDispatch)
 	return true, nil
-}
-
-type hostFaultMark struct {
-	Host, Cause string
-	Lost        bool // the host lost a run of this work; otherwise it failed preparing it
-}
-
-// placementSkip: the refusal, reason and cause the mark gives its host in placement.
-func (m hostFaultMark) placementSkip() (RefusalCode, string, string) {
-	if m.Lost {
-		return RefusalHostLost, m.Host + " lost the last run of this work", hostLostPlacementCause(m.Host)
-	}
-	return RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", m.Host, m.Cause), "host:" + m.Host + ":preparation"
-}
-
-// hostFaultMarks: the hosts that lost a run of a queued execution's work and on which no later run succeeded; the mark
-// skips the host in placement. A pre-agent preparation failure is no mark: it is an input of route health (routehealth.go).
-func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
-	lost, err := hostLostMarks(q, executionID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]hostFaultMark, 0, len(lost))
-	for _, h := range lost {
-		out = append(out, hostFaultMark{Host: h, Cause: "lost", Lost: true})
-	}
-	return out, nil
-}
-
-// hostLostMarks reads with deleted rows shown, for this lookup only: a run that succeeded clears a loss whether or not
-// its project was deleted since, while a preparation mark keeps its ordinary visibility.
-func hostLostMarks(q *Request, executionID string) ([]string, error) {
-	vis, err := q.db().TxVisibility(q.ctx())
-	if err != nil {
-		return nil, err
-	}
-	if vis.Deleted != "on" {
-		if err := q.db().TxShowDeleted(q.ctx(), "on"); err != nil {
-			return nil, err
-		}
-		defer func() { _ = q.db().TxShowDeleted(q.ctx(), vis.Deleted) }()
-	}
-	return q.db().HostLostMarks(q.ctx(), executionID)
 }
 
 // hostFaultReplay: a replay of the failed receipt of a start that a host fault moved to an attempt. The execution no
