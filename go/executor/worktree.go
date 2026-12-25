@@ -383,7 +383,13 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 	if err != nil {
 		return "", false
 	}
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-prune", "origin") // a failing fetch must never prune refs
+	args := []string{"-c", "core.hooksPath=/dev/null"}
+	if def != "" {
+		// Added to the configured refspecs: the fetch fails when origin no longer has the branch, instead of leaving the
+		// last copy of origin/<def> in place as the base.
+		args = append(args, "-c", "remote.origin.fetch=+refs/heads/"+def+":refs/remotes/origin/"+def)
+	}
+	c := cleanCmd("git", append(args, "-C", top, "fetch", "--quiet", "--no-prune", "origin")...) // a failing fetch must never prune refs
 	gitApply(c, access)
 	if run(c) == nil {
 		return "origin/" + def, true
@@ -419,7 +425,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	}
 	access, err := gitEnv(project, primary, connectionsDir())
 	if err != nil {
-		return err
+		return errors.New(remoteReadinessFailure + "git access for origin/" + branch + ": " + err.Error())
 	}
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
 	var se bytes.Buffer
