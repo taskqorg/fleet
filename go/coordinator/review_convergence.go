@@ -82,7 +82,7 @@ type reviewConvergenceRefusal struct {
 	PRBaseBranch         string
 	PRHead               string
 	PRURL                string
-	PersonDecision       bool // a person asked for the replan: a takeover outside Fleet does not hold it
+	PersonDecision       bool // a person asked for the replan
 	DecidedBy            string
 }
 

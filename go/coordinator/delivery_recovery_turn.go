@@ -104,16 +104,6 @@ func deliveryUnavailableRoute(rung deliveryRecoveryRung) string {
 	}
 }
 
-// technicalDeliveryRefusal: a refusal that names only the missing recovery route or a pending replan, nothing the owner must grant.
-func technicalDeliveryRefusal(reason string) bool {
-	switch reason {
-	case deliveryUnavailableRoute(deliveryOtherHost), deliveryUnavailableRoute(deliveryStrongerClass),
-		deliveryUnavailableRoute(deliveryOtherAgent), errTaskWaitingReviewReplan.Msg:
-		return true
-	}
-	return false
-}
-
 func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecution, rung deliveryRecoveryRung) (*candidate, error) {
 	e, err := executionGetAs[dispatchExecution](q, previous.ID)
 	if err != nil || e.Dispatch == nil {

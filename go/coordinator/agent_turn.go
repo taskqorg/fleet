@@ -254,11 +254,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
 	automaticStart := q.reviewReplanParent == nil && automaticTaskStart(s, turnTaskID, prov)
-	if automaticStart {
-		if err := checkTakeoverStart(q, turnTaskID); err != nil {
-			return none, err
-		}
-	}
 	if s.DirectedBy == "" {
 		d := ""
 		for _, id := range []string{s.CreatedByExecutionID, s.ParentExecutionID} {
@@ -933,8 +928,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	// A person's message can pass automation requests held by Pause.
 	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
 		(strings.HasPrefix(requestID, "review-replan:continue:") || strings.HasPrefix(requestID, "review-replan:continue-branch:"))
-	// A message that a takeover holds does not hold the ones after it: a person can still start a run.
-	waitingAhead := !resumingReplan && slices.ContainsFunc(waiting, func(m agentQueued) bool { return !takeoverHeld(m.Error) })
+	waitingAhead := !resumingReplan && len(waiting) != 0
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()
@@ -1246,7 +1240,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		earlier := false
 		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && !takeoverHeld(x.Error) {
+			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
 				earlier = true
 			}
 		}
@@ -1393,12 +1387,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				continue
 			}
-			held := takeoverHeld(err.Error())
-			if errors.Is(err, errBotAutomationsPaused) || held {
+			if errors.Is(err, errBotAutomationsPaused) {
 				queued[i].Error = err.Error()
 			}
 			var wait *botPermissionWait
-			if held || errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
+			if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
 				errors.Is(err, errBotPendingTransition) {
 				// Keep work queued while an ordinary turn waits for access or a transition.
 				if m.Error != err.Error() {

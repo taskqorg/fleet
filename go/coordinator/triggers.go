@@ -1216,16 +1216,6 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
 		}
-		// A timed wake that a takeover already holds stands for the next ones, so the end of the takeover starts one run.
-		if len(parts) == 0 && !manual {
-			waiting, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &target.sessionID, State: ptr("queued")})
-			if err != nil {
-				return false, err
-			}
-			if slices.ContainsFunc(waiting, func(m agentQueued) bool { return m.TriggerID == t.ID && takeoverHeld(m.Error) }) {
-				return false, nil
-			}
-		}
 		var wake *botWakeProvenance
 		if pmChange != nil || (target.session != nil && deref(target.session.BotID) != "") {
 			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}

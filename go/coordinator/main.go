@@ -558,46 +558,44 @@ type errorBody struct {
 // Request: the credential check's outcome and the route's transaction.
 type Request struct {
 	// limitBudget: the deadline hand-offs this pass may still make (nil: no cap).
-	handoffRefreshFailed map[string]bool // fail closed for this transaction only
-	limitBudget          *int
-	app                  *App
-	r                    *http.Request
-	person               *Person
-	peopleView           *peopleSnapshot
-	host                 *authHost
-	agent                string    // execution:<id> when a host agent calls on behalf of its director
-	toolKey              string    // the host agent call's journaled identity: a resent call carries the same one
-	agentRunProject      string    // set only after proving the project execution and its conversation match
-	agentRunTask         string    // the task of that proven execution, set with agentRunProject
-	reviewReplanWake     *kitClaim // external evidence for the current task wake
-	avoidHost            string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
-	reviewReplanTask     string    // coordinator-owned writer continuation after an applied replan
-	reviewReplanParent   *string   // replan admission and its stopped writer, when one exists
-	personDecision       bool      // the message sent now carries a person's own decision (sendsPersonDecision)
-	decided              bool      // Fleet carries out what somebody else decided, a machine login or an outside agent too (fleetFor)
-	borrowedPerson       bool      // person is a name Fleet acts in, not the one who asks (borrowsPerson)
-	asker                string    // the actor whose act Fleet carries out here, when it is not the caller (asks)
-	hubFleet             *hubFleetCall
-	hubProject           string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
-	hubSpanProjects      []string // an outside agent's span reads: the projects the hub allows it (spanFilter)
-	botHome              string   // a general bot's write: the one project whose rows it reaches (requestDatabaseScope)
-	botReads             bool     // a general bot's read: any project of its director, whatever project the run is in
+	limitBudget        *int
+	app                *App
+	r                  *http.Request
+	person             *Person
+	peopleView         *peopleSnapshot
+	host               *authHost
+	agent              string    // execution:<id> when a host agent calls on behalf of its director
+	toolKey            string    // the host agent call's journaled identity: a resent call carries the same one
+	agentRunProject    string    // set only after proving the project execution and its conversation match
+	agentRunTask       string    // the task of that proven execution, set with agentRunProject
+	reviewReplanWake   *kitClaim // external evidence for the current task wake
+	avoidHost          string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
+	reviewReplanTask   string    // coordinator-owned writer continuation after an applied replan
+	reviewReplanParent *string   // replan admission and its stopped writer, when one exists
+	personDecision     bool      // the message sent now carries a person's own decision (sendsPersonDecision)
+	decided            bool      // Fleet carries out what somebody else decided, a machine login or an outside agent too (fleetFor)
+	borrowedPerson     bool      // person is a name Fleet acts in, not the one who asks (borrowsPerson)
+	asker              string    // the actor whose act Fleet carries out here, when it is not the caller (asks)
+	hubFleet           *hubFleetCall
+	hubProject         string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	hubSpanProjects    []string // an outside agent's span reads: the projects the hub allows it (spanFilter)
+	botHome            string   // a general bot's write: the one project whose rows it reaches (requestDatabaseScope)
+	botReads           bool     // a general bot's read: any project of its director, whatever project the run is in
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool
 	caller       *appCaller // a project app on /api/apps (apps.go): person is its approver narrowed to the app's project
 	// unknownEmail: the email Access signed in for a person Fleet does not know, set only for boot (bootUnknownAllowed).
-	unknownEmail  string
-	body          json.RawMessage
-	accessSplit   bool                          // live gateway confirmation sampled before the Access read transaction
-	taskYoutrack  *taskYoutrackLink             // verified before the task_create write transaction
-	reviewLive    *reviewLiveHead               // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
-	externalForge map[string]externalForgeReply // external-delivery forge reads taken before the lock (task_external_delivery.go)
-	reviewQuota   *reviewQuotaSnapshot          // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
-	tx            pgx.Tx
-	streams       map[string]streamResult // read-only memo of streamText, set by thread_blocks only
-	accessTx      pgx.Tx                  // tx on which refreshRequestAccess already ran
-	stallsRead    *workStallsRead
+	unknownEmail string
+	body         json.RawMessage
+	accessSplit  bool                 // live gateway confirmation sampled before the Access read transaction
+	taskYoutrack *taskYoutrackLink    // verified before the task_create write transaction
+	reviewLive   *reviewLiveHead      // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
+	reviewQuota  *reviewQuotaSnapshot // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
+	tx           pgx.Tx
+	streams      map[string]streamResult // read-only memo of streamText, set by thread_blocks only
+	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
+	stallsRead   *workStallsRead
 
 	questionPublication    *questionPublicationRead // Scoped to one read-only eligibility calculation.
 	questionListTiming     *questionListTiming      // Owned by a traced questions_list request.

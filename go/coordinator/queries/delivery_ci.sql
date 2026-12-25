@@ -134,12 +134,6 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-route-unavailab
  AND value->>'change' = sqlc.arg(change)::text AND value->>'rung' = sqlc.arg(rung)::text
 ORDER BY seq DESC LIMIT 1), '')::text;
 
--- name: DeliveryRecoveryRefusals :many
--- Every reason ever recorded for a recovery route that the change did not get.
-SELECT DISTINCT coalesce(value->>'reason', '')::text AS reason FROM audit_log
-WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-route-unavailable'
- AND lower(value->>'change') = lower(sqlc.arg(change)::text);
-
 -- name: DeliveryRecoveryReviewed :one
 SELECT EXISTS (
  SELECT FROM audit_log WHERE target = sqlc.arg(forge_target)::text AND field = 'code-review'
