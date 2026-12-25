@@ -55,13 +55,13 @@ func hasPrefixFold(rs []rune, prefix string) bool {
 // taskNamedPaths is the one tokenizer. A path starts at a host-only prefix (/home/, /root, /Users/, X:\ or X:/, also
 // inside a file:// URI) at a boundary (pathBoundary). Inside an opener it runs to the matching closer on the same line,
 // spaces included; otherwise to the next separator (pathSep) or CJK mark (cjkStops). Trailing punctuation is dropped (trimPathEnd), a file URI
-// is percent-decoded. A record's cwd field is sample data (cwdFieldBefore). Paths a files grant serves are omitted;
+// is percent-decoded. A JSON record's cwd is sample data (recordCwdBefore). Paths a files grant serves are omitted;
 // other paths are returned once, in order.
 func taskNamedPaths(text string, granted ...string) []string {
 	rs := []rune(text)
 	var out []string
 	for i := 0; i < len(rs); i++ {
-		if !pathBoundary(rs, i) || cwdFieldBefore.MatchString(string(rs[max(0, i-24):i])) {
+		if !pathBoundary(rs, i) || recordCwdBefore.MatchString(string(rs[max(0, i-24):i])) {
 			continue
 		}
 		start, uri := i, false
@@ -117,9 +117,10 @@ func taskNamedPaths(text string, granted ...string) []string {
 	return out
 }
 
-// cwdFieldBefore: the text just before a path makes it the cwd field of a quoted record: JSON ("cwd":"…", also escaped
-// inside another string) or a log line's cwd=…. It tells where something ran, not a path the run is asked to open.
-var cwdFieldBefore = regexp.MustCompile(`(?:"cwd\\*"\s*:\s*\\*"|(?:^|\s)cwd=["']?)$`)
+// recordCwdBefore: the text just before a path makes it the "cwd" member of a JSON record, also one escaped inside
+// another string: it tells where something ran. It is the one form read as sample data. Prose around a path cannot tell a
+// sample from a path the run needs, so every other form places the run, and a refusal names the path.
+var recordCwdBefore = regexp.MustCompile(`"cwd\\*"\s*:\s*\\*"$`)
 
 // usersPath: p is under /Users/ in any case (/users/ is the same folder on macOS).
 func usersPath(p string) bool { return len(p) >= 7 && strings.EqualFold(p[:7], "/Users/") }
