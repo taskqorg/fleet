@@ -96,7 +96,8 @@ func gitReason(verb string, code int, stderr string) string {
 	e := strings.ToLower(stderr)
 	kind := "unclassified"
 	switch {
-	case anyIn(e, "could not resolve host", "network is unreachable", "connection timed out", "connection refused", "operation timed out", "temporary failure in name resolution"):
+	case anyIn(e, "could not resolve host", "network is unreachable", "connection timed out", "connection refused", "operation timed out", "temporary failure in name resolution",
+		"failed to connect to", "connection reset", "connection closed by", "returned error: 429", "returned error: 5"):
 		kind = "network-unreachable"
 	case anyIn(e, "could not be found or you don't have permission", "could not be found or you do not have permission"):
 		// GitLab's one answer for a missing project and for a key not added to it: the two cannot be told apart.
