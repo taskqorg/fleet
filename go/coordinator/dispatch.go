@@ -1252,6 +1252,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	projectID := x.ProjectID
 	harness := x.Harness
 	x.selectHarness(harness)
+	home, spare := botHosts(e)
+	if home != "" { // the bot's hosts decide, not a host the run names or its last turn used
+		x.Host, x.Last, x.LastAccount, x.LastBinding = nil, nil, nil, nil
+	}
 	prof, _ := profileOf(e.AgentConfig)
 	named := func(v string) func(*dispatchAccountRec) bool {
 		return func(s *dispatchAccountRec) bool {
@@ -1623,12 +1627,20 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalPlacementOnlySubscription, "Project placement excludes this subscription", "placement:only:subscription")
 				continue
 			}
+			if home != "" && id != home && id != spare {
+				skip(RefusalPlacementOnlyHost, "This bot runs on "+home+" or its spare", "placement:only:host")
+				continue
+			}
 			if id == deref(x.AvoidHost) {
 				skip(RefusalHostAvoided, "This retry avoids "+id, "host:"+id+":avoided")
 				continue
 			}
 			if !ok {
 				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
+				continue
+			}
+			if harness == "claude" && hv.Platform == string(contract.PlatformLinux) && !botOwnRun(e) {
+				skip(RefusalPlacementOnlyHost, "Claude on "+id+" is for bots only", "placement:only:host")
 				continue
 			}
 			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
@@ -2069,6 +2081,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		rankBusyHostsLast(out, k.loads, limitNow)
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Host == home && out[j].Host != home }) // no-op without a bot
 	live := []*candidate{}
 	for _, c := range out {
 		if c.Subscription != nil && c.Skipped == "" {

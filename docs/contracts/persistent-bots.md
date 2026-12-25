@@ -66,6 +66,10 @@ A general bot's run is a run in its own project that works for it, a task's work
 
 Other bots keep their focus and their director's rights.
 
+## Home and spare host
+
+A turn of the bot's own conversation runs on `homeHost` (absent: the Fleet server, as `pds18-state.json` records it) or, when the home cannot take it, on `spareHost`, and on no other host. Both are settings of `bot_settings_save`, pinned to the turn with its other settings. An installation without that record and without a named host limits nothing. Only such a turn may use Claude on a Linux server ([R3.8](../designs/fleet-lab.md#where-claude-runs-r38)).
+
 ## Model lines
 
 A profile can name a line in `modelLine`; `model` then holds the line's current model, and Fleet changes it. A profile saved without `model` starts from the line's seed (`contract.ModelLines`); a shipped file names its model. The general bots follow one each. Code: `go/coordinator/model_lines.go`.

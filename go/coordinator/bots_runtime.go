@@ -30,7 +30,7 @@ func (a *App) wakeBots() {
 }
 
 // botExecutionContext is pinned onto each execution in a bot's conversations so dispatch uses the exact settings
-// revision, memory revision and execution project of that turn. The execution is the bot run: Cause is the wake that
+// revision, memory revision, hosts and execution project of that turn. The execution is the bot run: Cause is the wake that
 // started it (manual, schedule, needs_you; empty: a message).
 type botExecutionContext struct {
 	BotID          string `json:"botId"`
@@ -43,6 +43,8 @@ type botExecutionContext struct {
 	Soul           string `json:"soul,omitempty"`
 	Memory         string `json:"memory,omitempty"`
 	Cause          string `json:"cause,omitempty"`
+	HomeHost       string `json:"homeHost,omitempty"`
+	SpareHost      string `json:"spareHost,omitempty"`
 	ProblemsDuty   bool   `json:"problemsDuty,omitempty"`
 	LegacyQuiet    *bool  `json:"quiet,omitempty"` // retained verdicts from before automationQuiet
 }
@@ -53,7 +55,10 @@ func botContextOf(b *botFull, cause string) *botExecutionContext {
 	if problemsDuty {
 		instructions += "\n\n" + problemRecoveryDuty
 	}
+	spare := deref(b.Settings.SpareHost) // the home not named is the Fleet server
 	return &botExecutionContext{
+		HomeHost:       firstString(deref(b.Settings.HomeHost), pds18Host(), spare),
+		SpareHost:      spare,
 		BotID:          b.Id,
 		BotRevision:    b.Revision,
 		MemoryRevision: b.MemoryRevision,

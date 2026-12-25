@@ -754,6 +754,8 @@ type BotRevision struct {
 	WakeOnNeedsYou bool
 	CreatedAt      time.Time
 	Duty           []byte
+	HomeHost       string
+	SpareHost      string
 }
 
 type BotRun struct {
