@@ -1576,6 +1576,20 @@ func (q *Queries) DispStalledTurnShutdowns(ctx context.Context, arg DispStalledT
 	return items, nil
 }
 
+const dispStartNamedCheckout = `-- name: DispStartNamedCheckout :one
+SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind='start'
+ AND (coalesce(payload::jsonb->'payload'->'project'->'environments', '[]') NOT IN ('[]', 'null')
+  OR coalesce(payload::jsonb->'payload'->>'workingDirectory', '')<>''))::boolean
+`
+
+// The execution was started with a host checkout, so its native session began in a worktree.
+func (q *Queries) DispStartNamedCheckout(ctx context.Context, executionID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, dispStartNamedCheckout, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispStartNeverHandedOut = `-- name: DispStartNeverHandedOut :one
 SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
 FROM command WHERE execution_id=$1 AND kind IN ('start','script')

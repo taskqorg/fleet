@@ -3919,7 +3919,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	// Removing the working area also removes the native resume binding.
 	// The next turn rebuilds the checkout and gets the retained transcript.
-	worktreeGone, overfull := false, false
+	worktreeGone, overfull, leftWorktree := false, false, false
 	if reporter := nativeReporter(&liveSession); p.NativeSessionId != nil && reporter != "" {
 		// A native session whose first turn, with the handoff, was refused as too long holds nothing else and is refused
 		// again. A longer session that fills up is Claude's own to compact.
@@ -3938,9 +3938,16 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			SessionID: liveSession.ID, HostID: host, WorkspaceKey: deref(d.WorkspaceKey), ReportedBy: reporter}); err != nil {
 			return none, err
 		}
+		// A harness stores a session by its folder: one that began in a worktree does not resume in the session
+		// folder of a run without a checkout. Decided here, so that every executor gets a start it can run.
+		if noCheckout {
+			if leftWorktree, err = q.db().DispStartNamedCheckout(q.ctx(), &reporter); err != nil {
+				return none, err
+			}
+		}
 	}
 	nativeReset := e.NativeResumeOf != ""
-	if d.NativeStale || accountChange || worktreeGone || overfull || nativeReset || e.FreshContext {
+	if d.NativeStale || accountChange || worktreeGone || leftWorktree || overfull || nativeReset || e.FreshContext {
 		p.NativeSessionId = nil
 	}
 	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
@@ -4038,6 +4045,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
 		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
+		} else if leftWorktree && !hostMoved && !accountChange && !d.NativeStale {
+			strategy, source = "native_reset", "session "+sess.ID+", which goes on without its worktree"
 		} else if overfull && !hostMoved && !accountChange && !d.NativeStale {
 			strategy, source = "native_reset", fmt.Sprintf(`session %s, whose last native session began with more than the model reads (if you have the operation thread_entries, key {"session": %q} reads its older turns)`, sess.ID, sess.ID)
 		}

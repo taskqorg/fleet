@@ -191,6 +191,12 @@ SELECT EXISTS(SELECT 1 FROM event ev JOIN execution e ON e.id=ev.execution_id
   AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
   AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=sqlc.arg(reported_by)::text))::boolean;
 
+-- name: DispStartNamedCheckout :one
+-- The execution was started with a host checkout, so its native session began in a worktree.
+SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind='start'
+ AND (coalesce(payload::jsonb->'payload'->'project'->'environments', '[]') NOT IN ('[]', 'null')
+  OR coalesce(payload::jsonb->'payload'->>'workingDirectory', '')<>''))::boolean;
+
 -- name: DispLatestReconciliation :one
 SELECT jsonb_build_object('id', id, 'at', (extract(epoch FROM at) * 1000)::bigint, 'items', payload)::jsonb FROM reconciliation ORDER BY seq DESC LIMIT 1;
 
