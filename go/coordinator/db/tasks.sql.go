@@ -2335,19 +2335,26 @@ func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiv
 
 const taskReportedRequirements = `-- name: TaskReportedRequirements :many
 SELECT id, (data->'report'->'requirements')::jsonb AS requirements FROM execution
-WHERE task_id = $1::text AND kind = 'agent_run' AND tombstoned_at IS NULL
+WHERE task_id = $1::text AND kind = 'agent_run' AND tombstoned_at IS NULL AND data->'report'->>'outcome' = 'succeeded'
+ AND ($2::text = '' OR seq <= coalesce((SELECT a.seq FROM execution a WHERE a.id = $2::text), seq))
  AND jsonb_typeof(data->'report'->'requirements') = 'array'
 ORDER BY seq
 `
+
+type TaskReportedRequirementsParams struct {
+	TaskID string
+	UpTo   string
+}
 
 type TaskReportedRequirementsRow struct {
 	ID           string
 	Requirements []byte
 }
 
-// The requirement accounts of the task's accepted work reports, failed ones included, oldest first: a later entry of a row replaces an earlier one.
-func (q *Queries) TaskReportedRequirements(ctx context.Context, taskID string) ([]TaskReportedRequirementsRow, error) {
-	rows, err := q.db.Query(ctx, taskReportedRequirements, taskID)
+// The requirement accounts of the task's succeeded work reports, oldest first: a later entry of a row replaces an
+// earlier one. up_to names the accepted run: a later attempt says nothing about what was accepted.
+func (q *Queries) TaskReportedRequirements(ctx context.Context, arg TaskReportedRequirementsParams) ([]TaskReportedRequirementsRow, error) {
+	rows, err := q.db.Query(ctx, taskReportedRequirements, arg.TaskID, arg.UpTo)
 	if err != nil {
 		return nil, err
 	}

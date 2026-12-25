@@ -132,7 +132,11 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 		}
 		claimed.Verified = &facts
 		external = &claimed
-		gaps := externalDeliveryGaps(*pr, publication, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+		accounted, err := accountedTask(q, t, publication.SourceExecutionID)
+		if err != nil {
+			return result, basis, err
+		}
+		gaps := externalDeliveryGaps(*pr, publication, reviewFound, taskRequirementRowsOf(accounted), claimed, facts)
 		if len(gaps) > 0 {
 			return result, basis, fail(409, "External delivery is not proven: "+strings.Join(gaps, "; "))
 		}
@@ -339,7 +343,11 @@ func settlePausedTaskResult(q *Request, t db.Task, r *contract.TaskSettleResultR
 			return empty, fail(409, "Acceptance must select offered originals and retain required artifacts")
 		}
 	}
-	if err := checkPausedRequirements(t, r.RequirementIds, maySettleDeliveredResult(q, t, true)); err != nil {
+	accounted, err := accountedTask(q, t, basis.executionID)
+	if err != nil {
+		return empty, err
+	}
+	if err := checkPausedRequirements(accounted, r.RequirementIds, maySettleDeliveredResult(q, t, true)); err != nil {
 		return empty, err
 	}
 	basis.resultID, basis.named = offer.ResultID, r.RequirementIds
@@ -440,7 +448,11 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 	if err != nil {
 		return err
 	}
-	gaps := externalDeliveryGaps(*pr, pub, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+	accounted, err := accountedTask(q, t, pub.SourceExecutionID)
+	if err != nil {
+		return err
+	}
+	gaps := externalDeliveryGaps(*pr, pub, reviewFound, taskRequirementRowsOf(accounted), claimed, facts)
 	if missingProof != "" {
 		gaps = append([]string{missingProof}, gaps...)
 	}

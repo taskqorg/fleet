@@ -37,20 +37,21 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The closer names what was built (task_accept requirementIds); the rest is the remainder.
 		task := db.Task{ID: "t", ExpectedOutcome: ptr(string(text))}
-		rows, _, _, err := applyRequirementClosure(task, requirementClosure{Trigger: "record"}, "", nil)
+		unbuilt := []string{"Fleet checks a down route", "Work does not stop", "Fleet diagnoses a down route", "Verify with a drill"}
+		named := map[string][]contract.TaskRequirementEvidence{}
+		for _, s := range requirementTexts(string(text)) {
+			if !slices.ContainsFunc(unbuilt, func(p string) bool { return strings.HasPrefix(s, p) }) {
+				named[requirementID(s)] = []contract.TaskRequirementEvidence{{Ref: "named by the closer"}}
+			}
+		}
+		rows, _, _, err := applyRequirementClosure(task, requirementClosure{Trigger: "accepted", Settle: named}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		task.RequirementRows = jsonBytes(rows)
-		unbuilt := []string{"Fleet checks a down route", "Work does not stop", "Fleet diagnoses a down route", "Verify with a drill"}
-		account := map[string]requirementStated{}
-		for _, r := range rows {
-			if !slices.ContainsFunc(unbuilt, func(p string) bool { return strings.HasPrefix(r.Text, p) }) {
-				account[r.Id] = stated("run", contract.WorkerRequirement{Id: r.Id, Evidence: ptr("built")})
-			}
-		}
-		rest := remainderRows(task, account)
+		rest := remainderRows(task)
 		if len(rest) != len(unbuilt) {
 			t.Fatalf("remainder %+v", rest)
 		}
@@ -63,9 +64,11 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 			t.Errorf("a part named missing counted as built: %+v", s)
 		}
 		// Headings, limits and background are no requirements, also in rows an earlier split recorded.
-		const planned = "Owner decision of 25 December.\n\nFACTS\nIt was closed.\n\nRESULT\n1. Name it.\n\nLimits: no second mechanism."
-		if got := requirementTexts(planned); !slices.Equal(got, []string{"Name it."}) {
-			t.Errorf("split: %q", got)
+		const planned = "Owner decision of 2 May, item 7.\n\nFACTS\nIt was closed.\n\nRESULT\n1. Name it.\n\nLimits:\n- No second mechanism."
+		for outcome, want := range map[string]string{planned: "Name it.", "Deploy it.\n\nLIMITS\nNo schema change.": "Deploy it."} {
+			if got := requirementTexts(outcome); !slices.Equal(got, []string{want}) {
+				t.Errorf("split of %q: %q", outcome, got)
+			}
 		}
 		old := db.Task{ExpectedOutcome: ptr(planned), RequirementRows: jsonBytes([]contract.TaskRequirement{
 			{Id: requirementID("RESULT"), Text: "RESULT"}, {Id: requirementID("Name it."), Text: "Name it."}, {Id: "edited", Text: "Since removed."}})}

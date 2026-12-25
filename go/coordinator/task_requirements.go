@@ -41,31 +41,29 @@ var (
 	reqListLine    = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
 	reqControlLine = regexp.MustCompile(`(?i)^(landing|stop condition|time box|limits|background|context|facts)\b\s*[:—-]`)
 	reqBackground  = regexp.MustCompile(`(?i)^(facts|background|context|limits|observed|problem|evidence)\b`)
+	// One sentence that names the decision and its item, such as "Owner decision of 2 May (YouTrack X-1), item 7."
+	reqCitation = regexp.MustCompile(`(?i)^owner (decision|request)\b[^.:]*\bitems? \d[^.:]*\.$`)
 )
 
 func requirementID(text string) string {
 	return sha256hex([]byte(strings.ToLower(strings.Join(strings.Fields(text), " "))))[:12]
 }
 
-// requirementTexts: one item per list line, else per paragraph. Headings, delivery controls, limits and background are
-// not requirements: a line that names one of those, a section under such a capital or # heading, and in a text with
-// such a section the preamble before its first heading.
+// requirementTexts: one item per list line, else per paragraph. Headings, delivery controls, limits, background and a
+// line that only cites the owner decision are not requirements: a paragraph or list that names one of those, and a
+// section under such a capital or # heading.
 func requirementTexts(outcome string) []string {
-	var items, preamble []string
+	var items []string
 	var cur []string
-	item := false       // inside a list item
-	background := false // inside a background section
-	headed, sectioned := false, false
+	item := false                            // inside a list item
+	background := false                      // inside a background section
+	intro := false                           // the list under a line such as "Limits:" is background too
 	list, skip, blank := false, false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	flush := func() {
 		s := strings.TrimSpace(strings.Join(cur, " "))
 		// A paragraph that ends with a colon introduces what follows; it asks for nothing itself.
-		if s != "" && !background && (item || !strings.HasSuffix(s, ":")) {
-			if headed {
-				items = append(items, s)
-			} else {
-				preamble = append(preamble, s)
-			}
+		if s != "" && !background && (item || !strings.HasSuffix(s, ":") && !reqCitation.MatchString(s)) {
+			items = append(items, s)
 		}
 		item, cur = false, nil
 	}
@@ -82,13 +80,17 @@ func requirementTexts(outcome string) []string {
 			skip = false
 		}
 		blank = false
+		bare := strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))
 		switch {
 		case !list && reqHeading(trimmed):
 			flush()
-			headed, skip = true, false
+			skip, intro = false, false
 			background = reqBackground.MatchString(strings.TrimLeft(trimmed, "# "))
-			sectioned = sectioned || background
-		case reqControlLine.MatchString(strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))):
+		case reqControlLine.MatchString(bare):
+			flush()
+			skip = true
+			intro = strings.HasSuffix(bare, ":") && reqBackground.MatchString(bare)
+		case list && intro:
 			flush()
 			skip = true
 		case list:
@@ -97,14 +99,12 @@ func requirementTexts(outcome string) []string {
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
 		case skip:
 		default:
+			intro = false
 			cur = append(cur, trimmed)
 		}
 	}
 	flush()
-	if sectioned {
-		return items
-	}
-	return append(preamble, items...)
+	return items
 }
 
 // reqHeading: a # line, or a short line in capitals such as FACTS or RESULT.

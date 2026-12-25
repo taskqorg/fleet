@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -24,11 +23,11 @@ const (
 // requirementStated: what a work report said of one row.
 type requirementStated struct{ evidence, missing, taskID string }
 
-// requirementAccount: per row what the task's work reports last said; said is false when none ever spoke of a row.
-func requirementAccount(q *Request, taskID string) (map[string]requirementStated, bool, error) {
-	reports, err := q.db().TaskReportedRequirements(q.ctx(), taskID)
+// requirementAccount: per row what the task's succeeded work reports last said, up to the accepted run upTo ("": all).
+func requirementAccount(q *Request, taskID, upTo string) (map[string]requirementStated, error) {
+	reports, err := q.db().TaskReportedRequirements(q.ctx(), db.TaskReportedRequirementsParams{TaskID: taskID, UpTo: upTo})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	out := map[string]requirementStated{}
 	for _, report := range reports {
@@ -40,7 +39,25 @@ func requirementAccount(q *Request, taskID string) (map[string]requirementStated
 			out[e.Id] = stated(report.ID, e)
 		}
 	}
-	return out, len(out) > 0, nil
+	return out, nil
+}
+
+// accountedTask is t as an acceptance of run upTo will find it, for the checks that precede one: a row a report speaks
+// of needs no other proof there, it settles on its evidence or moves to a carrying task.
+func accountedTask(q *Request, t db.Task, upTo string) (db.Task, error) {
+	account, err := requirementAccount(q, t.ID, upTo)
+	if err != nil {
+		return t, err
+	}
+	rows := obligations(t)
+	for i := range rows {
+		if s := account[rows[i].Id]; rows[i].Disposition == reqOpen && (s.evidence != "" || s.missing != "") {
+			rows[i].Disposition = reqSatisfied
+			rows[i].Evidence = append(rows[i].Evidence, contract.TaskRequirementEvidence{Ref: firstString(s.evidence, "named missing: "+s.missing)})
+		}
+	}
+	t.RequirementRows = jsonBytes(rows)
+	return t, nil
 }
 
 // stated: one report entry; an entry that names something missing is never proof.
@@ -52,16 +69,9 @@ func stated(executionID string, e contract.WorkerRequirement) requirementStated 
 	return s
 }
 
-// remainderRows: the closing task's open obligations that no report states as built. A built row whose live proof is
-// still missing stays open under its recorded gap; it is not unbuilt. The only requirement of a task is what its
-// accepted result is: it needs no account, and moves only when a report names it missing.
-func remainderRows(t db.Task, account map[string]requirementStated) []contract.TaskRequirement {
-	rows := obligations(t)
-	only := len(rows) == 1
-	return slices.DeleteFunc(rows, func(r contract.TaskRequirement) bool {
-		s, said := account[r.Id]
-		return r.Disposition != reqOpen || s.evidence != "" || only && !said
-	})
+// remainderRows: every obligation the closure left open, whether unbuilt or built without its proof.
+func remainderRows(t db.Task) []contract.TaskRequirement {
+	return slices.DeleteFunc(obligations(t), func(r contract.TaskRequirement) bool { return r.Disposition != reqOpen })
 }
 
 // writerRequirementsUnstated asks the task's writer once for the rows its report leaves without a word. A second report
@@ -94,7 +104,7 @@ func requirementsUnstated(q *Request, taskID string, incoming []contract.WorkerR
 	if err != nil {
 		return "", err
 	}
-	account, _, err := requirementAccount(q, taskID)
+	account, err := requirementAccount(q, taskID, "")
 	if err != nil {
 		return "", err
 	}
@@ -134,33 +144,46 @@ func requirementBrief(t db.Task) string {
 		" {id, missing} when not (with taskId when an open task already carries it).\nRows: " + strings.Join(rows, "; ") + "\n"
 }
 
-// taskRemainder is what the owner is told: the closed task, the parts it closed without and who carries them.
+// taskRemainder is what the owner is told: the closed task, the parts it closed without and who carries each.
 type taskRemainder struct {
-	Task     string   `json:"task"`
-	Parts    []string `json:"parts"`
-	Carriers []string `json:"carriers"`
-	Unstated bool     `json:"unstated,omitempty"` // no run ever said what was built: told together, in one line
+	Task  string          `json:"task"`
+	Parts []remainderPart `json:"parts"`
 }
 
-func (r taskRemainder) line() string {
-	return fmt.Sprintf("Closed without %d agreed part(s), now in %s: %s", len(r.Parts), strings.Join(r.Carriers, ", "), strings.Join(r.Parts, "; "))
+type remainderPart struct {
+	Text    string `json:"text"`
+	Carrier string `json:"carrier"`
+}
+
+// lines: one daily summary line per part, so a long part never pushes another out.
+func (r taskRemainder) lines() []contract.DailySummaryStopped {
+	out := make([]contract.DailySummaryStopped, len(r.Parts))
+	for i, p := range r.Parts {
+		out[i] = contract.DailySummaryStopped{Title: dailySummaryCleanLine(r.Task),
+			Reason: dailySummaryCleanLine("Closed without proof of this part, now in " + p.Carrier + ": " + p.Text)}
+	}
+	return out
 }
 
 // carryRemainder runs in the transaction that completes the task, after its rows were reconciled: it links the task a
 // report named or creates one follow-up, marks the rows transferred and records what the owner is told. The follow-up
-// of a task whose runs never spoke of its rows is held: someone has to look at what was built before a run starts.
-func carryRemainder(q *Request, id string) error {
+// starts by itself only when a report named a part missing; otherwise it is held, because someone has to look at what
+// was built before a run starts.
+func carryRemainder(q *Request, id, upTo string) error {
 	t, err := taskLoad(q, id)
 	if err != nil {
 		return err
 	}
-	account, said, err := requirementAccount(q, id)
+	rest := remainderRows(t)
+	if len(rest) == 0 {
+		return nil
+	}
+	account, err := requirementAccount(q, id, upTo)
 	if err != nil {
 		return err
 	}
-	rest := remainderRows(t, account)
-	if len(rest) == 0 {
-		return nil
+	why := func(r contract.TaskRequirement) string {
+		return firstString(account[r.Id].missing, deref(r.Note), "no work report states that it was built")
 	}
 	carriers := map[string]db.Task{} // row id -> the named open task that carries it
 	var unnamed []contract.TaskRequirement
@@ -178,7 +201,12 @@ func carryRemainder(q *Request, id string) error {
 		unnamed = append(unnamed, r)
 	}
 	if len(unnamed) > 0 {
-		follow, err := remainderFollowUp(q, t, unnamed, !said)
+		missing := slices.ContainsFunc(unnamed, func(r contract.TaskRequirement) bool { return account[r.Id].missing != "" })
+		reasons := make([]string, len(unnamed))
+		for i, r := range unnamed {
+			reasons[i] = truncateRunes(r.Text, 40) + " — " + truncateRunes(strings.Join(strings.Fields(why(r)), " "), 200)
+		}
+		follow, err := remainderFollowUp(q, t, unnamed, reasons, !missing)
 		if err != nil {
 			return err
 		}
@@ -186,7 +214,7 @@ func carryRemainder(q *Request, id string) error {
 			carriers[r.Id] = follow
 		}
 	}
-	told := taskRemainder{Task: firstString(deref(t.Code), t.ID) + " " + t.Title, Unstated: !said}
+	told := taskRemainder{Task: firstString(deref(t.Code), t.ID) + " " + t.Title}
 	rows := taskRequirementRowsOf(t)
 	for i := range rows {
 		r := &rows[i]
@@ -204,11 +232,8 @@ func carryRemainder(q *Request, id string) error {
 		}
 		r.Disposition, r.Successor = reqTransferred, strPtr(successor.ID)
 		r.Assignee, r.Readback = strPtr(requirementAssignee(successor)), strPtr(requirementReadback(successor, r.Id))
-		r.Note = strPtr(firstString(account[r.Id].missing, "no work report states that it was built"))
-		told.Parts = append(told.Parts, truncateRunes(r.Text, 80))
-		if code := firstString(deref(successor.Code), successor.ID); !slices.Contains(told.Carriers, code) {
-			told.Carriers = append(told.Carriers, code)
-		}
+		r.Note = strPtr(why(*r))
+		told.Parts = append(told.Parts, remainderPart{Text: truncateRunes(r.Text, 80), Carrier: firstString(deref(successor.Code), successor.ID)})
 	}
 	if err := q.db().TaskSetRequirementRows(q.ctx(), db.TaskSetRequirementRowsParams{ID: t.ID, Rows: jsonBytes(rows)}); err != nil {
 		return err
@@ -239,12 +264,31 @@ func remainderCarrier(q *Request, t db.Task, ref string) (*db.Task, error) {
 	if successor.ID == t.ID || deref(successor.ProjectID) != deref(t.ProjectID) || !openTask[string(successor.State)] {
 		return nil, nil
 	}
+	if held, err := holdYoutrackIssue(q, t.ID, successor.ID); err != nil || !held {
+		return nil, err
+	}
 	return &successor, nil
 }
 
-func remainderFollowUp(q *Request, t db.Task, rows []contract.TaskRequirement, held bool) (db.Task, error) {
+// holdYoutrackIssue keeps the closed task's issue open on the carrier: false when the carrier belongs to another issue.
+func holdYoutrackIssue(q *Request, closed, carrier string) (bool, error) {
+	link, err := q.db().YoutrackTaskByID(q.ctx(), closed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	own, err := q.db().YoutrackTaskByID(q.ctx(), carrier)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, q.db().YoutrackFollowUpInsert(q.ctx(), db.YoutrackFollowUpInsertParams{TaskID: carrier, BindingID: link.BindingID, IssueID: link.IssueID, ProjectID: link.ProjectID})
+	}
+	return err == nil && own.BindingID == link.BindingID && own.IssueID == link.IssueID, err
+}
+
+func remainderFollowUp(q *Request, t db.Task, rows []contract.TaskRequirement, reasons []string, held bool) (db.Task, error) {
 	name := firstString(deref(t.Code), t.ID)
-	outcome := "Background: agreed in " + name + ", which closed without these parts.\n\n"
+	outcome := "Background: agreed in " + name + ", which closed without these parts. Why: " + strings.Join(reasons, "; ") + "\n\n"
 	for _, r := range rows {
 		outcome += "- " + r.Text + "\n"
 	}
@@ -252,18 +296,20 @@ func remainderFollowUp(q *Request, t db.Task, rows []contract.TaskRequirement, h
 	if impact := designImpactOf(t.CompletionRequirements); impact != "" {
 		requirements["visualImpact"] = jsonBytes(impact)
 	}
+	// Nothing here may refuse the closure: a repository since removed gives way to the primary one, and a project that
+	// cannot run the task now still keeps it, held.
+	repository := t.RepositoryID
+	if _, err := validTaskRepository(q, t.ProjectID, deref(repository)); err != nil {
+		repository = nil
+	}
 	id, err := insertTask(q, newTask{ProjectID: t.ProjectID, Title: truncateRunes("Remainder of "+name+": "+t.Title, 500), ExpectedOutcome: &outcome,
-		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: t.RepositoryID,
-		CreatedBy: "fleet", DirectedBy: deref(t.DirectedBy), Held: held})
+		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: repository,
+		CreatedBy: "fleet", DirectedBy: deref(t.DirectedBy), Held: held, Carries: true})
 	if err != nil {
 		return db.Task{}, err
 	}
 	// The YouTrack issue of the closed task stays open until the follow-up closes too.
-	link, err := q.db().YoutrackTaskByID(q.ctx(), t.ID)
-	if err == nil {
-		err = q.db().YoutrackFollowUpInsert(q.ctx(), db.YoutrackFollowUpInsertParams{TaskID: id, BindingID: link.BindingID, IssueID: link.IssueID, ProjectID: link.ProjectID})
-	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := holdYoutrackIssue(q, t.ID, id); err != nil {
 		return db.Task{}, err
 	}
 	return taskLoad(q, id)

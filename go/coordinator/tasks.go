@@ -497,7 +497,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			}
 		}
 		if trigger == "delivered_with_gap" {
-			if err := carryRemainder(q, id); err != nil {
+			if err := carryRemainder(q, id, ""); err != nil {
 				return "", err
 			}
 		}
@@ -2531,7 +2531,7 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
 		return err
 	}
-	if err := carryRemainder(q, id); err != nil {
+	if err := carryRemainder(q, id, basis.executionID); err != nil {
 		return err
 	}
 	evidence := basis.record(q, by)
@@ -2712,6 +2712,9 @@ type newTask struct {
 	RepositoryID                                            *string    // project repository of the work; nil is the primary one
 	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
+	// Carries: Fleet's own follow-up of a closing task (task_remainder.go). What the project can run is no reason to
+	// refuse it: the closure would fail with it.
+	Carries bool
 }
 
 func createTask(q *Request, v newTask) (string, error) {
@@ -2806,7 +2809,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 			}
 		}
 	}
-	if pid := deref(v.ProjectID); pid != "" {
+	if pid := deref(v.ProjectID); pid != "" && !v.Carries {
 		if retired, err := projectRetired(q, pid); err != nil || retired {
 			if err == nil {
 				err = fail(404, "Unknown project")
@@ -2815,11 +2818,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		}
 	}
 	// A project that blocks the worker role (roles.worker "none") never runs a task: refuse it here, not in the queue.
-	if pid := deref(v.ProjectID); pid != "" && linkKind != string(contract.BotTaskLinkKindManaged) && roleBlocked(projectSettingsOf(q, pid), "worker") {
+	if pid := deref(v.ProjectID); pid != "" && !v.Carries && linkKind != string(contract.BotTaskLinkKindManaged) && roleBlocked(projectSettingsOf(q, pid), "worker") {
 		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
 	}
 	// Fleet's visual tasks also need the designer role (autostart waits on "no designer role" otherwise).
-	if pid := deref(v.ProjectID); pid == "fleet" && linkKind != string(contract.BotTaskLinkKindManaged) {
+	if pid := deref(v.ProjectID); pid == "fleet" && !v.Carries && linkKind != string(contract.BotTaskLinkKindManaged) {
 		var req struct {
 			VisualImpact string `json:"visualImpact"`
 		}
@@ -2847,6 +2850,9 @@ func insertTask(q *Request, v newTask) (string, error) {
 		if err := requireReadableDependency(q, v.ProjectID, d); err != nil {
 			return "", err
 		}
+	}
+	if pid := deref(v.ProjectID); v.Carries && pid != "" && roleBlocked(projectSettingsOf(q, pid), "worker") {
+		v.Held = true
 	}
 	var heldBy, heldByName *string
 	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
