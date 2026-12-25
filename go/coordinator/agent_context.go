@@ -1059,12 +1059,27 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 		return none, fail(403, "A viewer may only read")
 	}
 	pid := deref(r.ProjectId)
-	if pid == "" && valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
-		projects, err := visibleReadiness(q)
-		return contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}, Projects: projects}, err
-	}
 	if pid == "" {
-		return none, fail(400, "Expected projectId")
+		all := contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}}
+		if valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
+			ids, err := projectIDs(q)
+			if err != nil {
+				return none, err
+			}
+			for _, id := range ids {
+				if !mayAccessProjectID(q.person, id) {
+					continue
+				}
+				one, err := projectReadiness(q, &contract.ProjectReadinessRequest{ProjectId: &id, Mode: r.Mode, CallerSessionId: r.CallerSessionId})
+				if err != nil {
+					return none, err
+				}
+				all.Hosts = append(all.Hosts, one.Hosts...)
+			}
+		}
+		var err error
+		all.Projects, err = visibleReadiness(q)
+		return all, err
 	}
 	project := projectSettingsOf(q, pid)
 	if project == nil {
@@ -1077,6 +1092,9 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}, Setup: &setup, SiteAccess: &access}
 	if valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
 		return out, nil
+	}
+	if err := checkAccess(q, pid, project, true); err != nil {
+		return none, err
 	}
 	settings := agentView[struct {
 		Environments []struct {
@@ -1113,6 +1131,29 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 		out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
 	}
 	return out, nil
+}
+
+// checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
+// right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and, when asked, the connection's access_check (some of those are paid calls, so not daily).
+func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
+	in, err := readReadinessInputs(q, nowMs())
+	if err != nil {
+		return err
+	}
+	for _, g := range in.grants[pid] {
+		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "server"}, g.Kind) {
+			if err := accessQueue(q, g.ID, "", "probe"); err != nil {
+				return err
+			}
+		}
+	}
+	settings := withResolvedRoles(q, project)
+	for _, c := range readinessServices(q, in, pid, settings, agentView[runSettings](settings)) {
+		if asked && slices.Contains(c.Tools, accessGuides[c.Provider].probe) { // a check never grants the connection a tool
+			accessKeyAdded(q, c)
+		}
+	}
+	return nil
 }
 
 // A host job has no conversation. The caller's session can read its result.
