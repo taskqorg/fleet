@@ -503,11 +503,14 @@ WHERE t.project_id = $1 AND t.tombstoned_at IS NULL AND t.state NOT IN ('complet
 ORDER BY t.seq;
 
 -- name: BotPlacementInputs :one
--- What placement reads of a bot: its name and named hosts.
+-- What placement reads of a bot: its name and the hosts named in the settings revision the run is pinned to.
 SELECT s.name, s.home_host, s.spare_host, s.spare_after_minutes
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
+FROM bot_revision s WHERE s.bot_id = @id::text AND s.revision = @revision::int;
 
 -- name: BotHostLineSet :execrows
 -- Why the bot is not on its home host; written only on a change.
 UPDATE bot SET host_line = @host_line::text, host_blocked = @host_blocked::boolean
 WHERE id = @id::text AND (host_line, host_blocked) IS DISTINCT FROM (@host_line::text, @host_blocked::boolean);
+
+-- name: BotHostWaitClear :execrows
+UPDATE bot SET host_line = '', host_blocked = false WHERE id = @id::text AND host_blocked;

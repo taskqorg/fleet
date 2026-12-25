@@ -192,21 +192,31 @@ func adoptRoleProfile(q *Request, e *dispatchExecution) error {
 }
 
 // takeBackStaleStart: a placed start no host has taken goes back to the queue when the project changed since its run
-// froze it. The caller holds the execution row (stop's lock); the queued path then places it under the current revision.
+// froze it, or its host is no longer one it may go to (bot_hosts.go). The caller holds the execution row (stop's lock); the queued path then places it under the current revision.
 // What the first start moved off the session comes back: a handoff it carried is pending again, and the workspace
 // snapshot it wrote is dropped, so the next start records the workspace under the revision it is created with.
 func takeBackStaleStart(q *Request, e *dispatchExecution) (bool, error) {
-	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) || !followsCurrentProject(e) {
+	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) {
 		return false, nil
 	}
-	if _, _, stale, err := currentProjectOf(q, e); err != nil || !stale {
+	reason, err := botStartForbidden(q, e)
+	if err != nil {
 		return false, err
+	}
+	if reason == "" {
+		if !followsCurrentProject(e) {
+			return false, nil
+		}
+		if _, _, stale, err := currentProjectOf(q, e); err != nil || !stale {
+			return false, err
+		}
+		reason = "project definition changed"
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil || deref(s.PipelineRunID) != "" {
 		return false, err
 	}
-	return takeBackUnhandedPlacement(q, e, &s, "project definition changed")
+	return takeBackUnhandedPlacement(q, e, &s, reason)
 }
 
 func takeBackUnhandedPlacement(q *Request, e *dispatchExecution, s *dispatchSession, reason string) (bool, error) {

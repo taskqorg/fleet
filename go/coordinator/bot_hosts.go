@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -31,7 +30,7 @@ func botPlacementOf(q *Request, e *dispatchExecution, x *dispatchSpec) (*botPlac
 	if e.BotContext == nil || e.TaskID != nil || e.PipelineRunID != nil || e.ExperimentID != nil || x.Reviewer != "" {
 		return nil, nil
 	}
-	row, err := q.db().BotPlacementInputs(q.ctx(), e.BotContext.BotID)
+	row, err := q.db().BotPlacementInputs(q.ctx(), db.BotPlacementInputsParams{ID: e.BotContext.BotID, Revision: int32(e.BotContext.BotRevision)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -39,6 +38,9 @@ func botPlacementOf(q *Request, e *dispatchExecution, x *dispatchSpec) (*botPlac
 		return nil, err
 	}
 	b := &botPlacement{id: e.BotContext.BotID, name: row.Name, home: firstString(row.HomeHost, pds18Host()), spare: row.SpareHost, after: botSpareAfter}
+	if b.home == "" { // the Fleet server is unknown: the named spare is then the one named host
+		b.home, b.spare = b.spare, ""
+	}
 	if b.spare == b.home {
 		b.spare = ""
 	}
@@ -46,6 +48,53 @@ func botPlacementOf(q *Request, e *dispatchExecution, x *dispatchSpec) (*botPlac
 		b.after = time.Duration(row.SpareAfterMinutes) * time.Minute
 	}
 	return b, nil
+}
+
+// botStartForbidden: why a start already placed on its host may no longer go there: not a host of the bot, or a
+// "bots only" mark that a run which is no bot's own now meets.
+func botStartForbidden(q *Request, e *dispatchExecution) (string, error) {
+	bot, err := botPlacementOf(q, e, e.Dispatch)
+	if err != nil {
+		return "", err
+	}
+	if bot != nil {
+		if bot.refuses(*e.HostID) {
+			return bot.refusal(*e.HostID), nil
+		}
+		return "", nil
+	}
+	accounts, err := accountRecs(q)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range accounts {
+		if a.Harness == e.Dispatch.Harness && slices.Contains(a.BotsOnlyHosts, *e.HostID) {
+			return botsOnlyReason(a.Harness, *e.HostID), nil
+		}
+	}
+	return "", nil
+}
+
+func botsOnlyReason(harness, host string) string {
+	return readinessHarnessLabel(harness) + " on " + host + " is for bots only"
+}
+
+// botsOnly: one subscription's mark closes the host to people and tasks for its agent kind, so no other login of
+// that kind on the host, a second subscription's or the host's own, is open to them.
+func botsOnly(accounts []dispatchAccountRec, harness, host string) bool {
+	return slices.ContainsFunc(accounts, func(a dispatchAccountRec) bool {
+		return deref(a.Harness) == harness && slices.Contains(a.BotsOnlyHosts, host)
+	})
+}
+
+// botHostRunEnded: a line that says work waits ends with a run; the next placement of a still waiting one writes it
+// again.
+func botHostRunEnded(q *Request, botID string) error {
+	n, err := q.db().BotHostWaitClear(q.ctx(), botID)
+	if err != nil || n == 0 {
+		return err
+	}
+	return problemClose(q, "bot-host:"+botID)
 }
 
 // limit: the bot's hosts decide where its run goes, so neither a host the run names nor the host of its last turn does.
@@ -89,12 +138,20 @@ func (b *botPlacement) rank(cs []*candidate, e *dispatchExecution, now int64) {
 	}
 	slices.SortStableFunc(cs, func(x, y *candidate) int { return place(x) - place(y) })
 	free, busy := false, false
+	var shared *candidate
 	for _, c := range cs {
 		if c.Host == b.home {
 			code, _ := ClassifyCauseString(c.Cause)
-			free = free || c.Skipped == "" || routeShareLiftable(c)
+			free = free || c.Skipped == ""
 			busy = busy || botHostBusy(code)
+			if shared == nil && routeShareLiftable(c) {
+				shared = c
+			}
 		}
+	}
+	if !free && shared != nil { // the named home outranks a route's share, so the spare is not taken for one
+		shared.Skipped, shared.Cause = "", ""
+		return
 	}
 	if free || !busy {
 		return
@@ -111,17 +168,28 @@ func (b *botPlacement) rank(cs []*candidate, e *dispatchExecution, now int64) {
 	}
 }
 
+// botSignedIn: a subscription of the agent kind has a ready login on host; a kind with no subscription is not judged.
+func botSignedIn(accounts []dispatchAccountRec, harness, host string) bool {
+	managed := false
+	for _, a := range accounts {
+		if deref(a.Harness) == harness {
+			if managed = true; deref(bindingOn(&a, host).Readiness) == "ready" {
+				return true
+			}
+		}
+	}
+	return !managed
+}
+
 // botHostState: why a host does not take the bot, as a phrase after the host's name; login is a missing sign-in and
 // passing a state that ends by itself.
-func botHostState(cs []*candidate, host, harness string) (why string, login, passing bool) {
+func botHostState(cs []*candidate, accounts []dispatchAccountRec, host, harness string) (why string, login, passing bool) {
 	var first *candidate
 	for _, c := range cs {
 		if c.Host != host || c.Skipped == "" {
 			continue
 		}
 		switch code, _ := ClassifyCauseString(c.Cause); code {
-		case RefusalDirectorSubscription, RefusalHostSubscriptionHarness, RefusalSubscriptionNotReady,
-			RefusalReadinessSignInExpired, RefusalSubscriptionRefused:
 		case RefusalHostOverloaded, RefusalHostConcurrency:
 			return "is busy", false, true
 		case RefusalHostUpdating:
@@ -130,50 +198,48 @@ func botHostState(cs []*candidate, host, harness string) (why string, login, pas
 			return "is offline", false, false
 		case RefusalHostPaused:
 			return "is Paused", false, false
-		default:
-			if first == nil {
-				first = c
-			}
+		}
+		if first == nil {
+			first = c
 		}
 	}
-	if first != nil {
-		return "cannot take it (" + strings.TrimSuffix(first.Skipped, ".") + ")", false, false
+	if !botSignedIn(accounts, harness, host) {
+		return "has no " + readinessHarnessLabel(harness) + " login", true, false
 	}
-	label := harness
-	for _, h := range contract.Vocabulary.Harnesses {
-		if h.ID == harness {
-			label = h.Label
-		}
+	if first == nil {
+		return "cannot take it", false, false
 	}
-	return "has no " + label + " login", true, false
+	return "cannot take it (" + strings.TrimSuffix(first.Skipped, ".") + ")", false, false
 }
 
 // report keeps the line the bot's page and Live show and, when neither host takes the bot for a reason that does not
 // end by itself, the Problem on the coordinator's list. best is the route the run starts on, nil while it waits.
-func (b *botPlacement) report(q *Request, cs []*candidate, best *candidate, projectID, harness string) error {
+func (b *botPlacement) report(q *Request, accounts []dispatchAccountRec, cs []*candidate, best *candidate, projectID, harness string) error {
 	if b == nil || b.home == "" {
 		return nil
 	}
 	cause := "bot-host:" + b.id
-	line, blocked, passing := "", false, true
+	line, blocked, waiting := "", false, false
 	switch {
 	case best != nil && best.Host == b.home:
 	case best != nil:
-		why, _, _ := botHostState(cs, b.home, harness)
+		why, _, _ := botHostState(cs, accounts, b.home, harness)
 		line = fmt.Sprintf("%s %s. %s works on the spare %s.", b.home, why, b.name, b.spare)
 	case slices.ContainsFunc(cs, func(c *candidate) bool {
 		code, _ := ClassifyCauseString(c.Cause)
 		return code == RefusalBotSpareWait
 	}):
-		// The home is only busy and the spare's turn has not come: nothing to report yet.
+		blocked, waiting = true, true
+		line = fmt.Sprintf("%s is busy. %s's work waits; the spare %s takes it after %d min. Nobody needs to act.",
+			b.home, b.name, b.spare, int(b.after.Minutes()))
 	default:
 		blocked = true
-		why, login, homePassing := botHostState(cs, b.home, harness)
-		line, passing = b.home+" "+why, homePassing
+		why, login, passing := botHostState(cs, accounts, b.home, harness)
+		line = b.home + " " + why
 		if b.spare == "" {
 			line += "; no spare is named"
 		} else {
-			spareWhy, spareLogin, sparePassing := botHostState(cs, b.spare, harness)
+			spareWhy, spareLogin, sparePassing := botHostState(cs, accounts, b.spare, harness)
 			line += "; the spare " + b.spare + " " + spareWhy
 			passing = passing && sparePassing
 			login = login || spareLogin
@@ -194,7 +260,7 @@ func (b *botPlacement) report(q *Request, cs []*candidate, best *candidate, proj
 	if best != nil {
 		return problemClose(q, cause)
 	}
-	if n == 0 || !blocked || passing {
+	if n == 0 || !blocked || waiting {
 		return nil
 	}
 	id, err := problemRaiseID(q, "bot-host", Problem{Cause: cause, ProjectID: projectID, Unowned: true, RefreshText: true,

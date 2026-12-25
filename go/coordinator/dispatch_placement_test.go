@@ -139,7 +139,7 @@ func TestContinuationPlace(t *testing.T) {
 				t.Errorf("home %q after %d ms: %q takes it, want %q", c.cause, c.waited, got, c.want)
 			}
 		}
-		if why, login, _ := botHostState(nil, "home", "claude"); why != "has no Claude login" || !login {
+		if why, login, _ := botHostState(nil, []dispatchAccountRec{{Harness: ptr("claude")}}, "home", "claude"); why != "has no Claude login" || !login {
 			t.Errorf("a home without a login reads %q", why)
 		}
 	})

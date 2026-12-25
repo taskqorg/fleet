@@ -344,8 +344,8 @@ func (c *hostReadinessCache) observeAll(
 	c.browser = grants
 	c.mu.Unlock()
 
-	// 4. Claude login credential presence where Claude keeps it in a file (on a Mac it is in the keychain).
-	if pl, err := claudePlacementHere(); err == nil && pl != "mac" {
+	// 4. Claude login credential presence on windows-wsl.
+	if pl, err := claudePlacementHere(); err == nil && pl == "windows-wsl" {
 		for _, name := range accounts {
 			b := registry[name]
 			if b.Harness != "claude" || b.NativeHome == "" {

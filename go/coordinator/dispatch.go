@@ -1636,8 +1636,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostNotBots, bot.refusal(id), "host:"+id+":not-bot-host")
 				continue
 			}
-			if bot == nil && s != nil && slices.Contains(s.BotsOnlyHosts, id) {
-				skip(RefusalSubscriptionBotsOnly, deref(s.Name)+" on "+id+" is for bots only", "subscription:"+s.ID+":bots-only")
+			if bot == nil && botsOnly(k.accounts, harness, id) {
+				skip(RefusalSubscriptionBotsOnly, botsOnlyReason(harness, id), "host:"+id+":bots-only")
 				continue
 			}
 			if id == deref(x.AvoidHost) {
@@ -2696,9 +2696,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		if err := bot.report(q, cs, best, deref(e.projectID()), botX.Harness); err != nil {
-			return err
-		}
 		if best != nil {
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) {
 				afterCommit(q, func() {
@@ -2866,10 +2863,16 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
 			}
+			if err := bot.report(q, k.accounts, cs, best, deref(e.projectID()), botX.Harness); err != nil {
+				return err
+			}
 			if deref(e.TaskID) != "" {
 				return closeResolvedTaskBrowserWait(q, *e.TaskID, id)
 			}
 			return nil
+		}
+		if err := bot.report(q, k.accounts, cs, nil, deref(e.projectID()), botX.Harness); err != nil {
+			return err
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
 		if first != nil {

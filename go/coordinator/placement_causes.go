@@ -452,8 +452,6 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			rest = parts[2]
 		}
 		switch {
-		case rest == "bots-only":
-			return RefusalSubscriptionBotsOnly, "subscription:" + subID
 		case rest == "not-taken":
 			return RefusalSubscriptionNotTaken, "subscription:" + subID
 		case rest == "paused":
@@ -506,6 +504,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostPreparation, res
 		case rest == "lost":
 			return RefusalHostLost, res
+		case rest == "bots-only":
+			return RefusalSubscriptionBotsOnly, res
 		case rest == "not-bot-host":
 			return RefusalHostNotBots, res
 		case rest == "bot-spare-wait":

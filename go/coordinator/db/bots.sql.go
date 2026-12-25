@@ -366,6 +366,18 @@ func (q *Queries) BotHostLineSet(ctx context.Context, arg BotHostLineSetParams) 
 	return result.RowsAffected(), nil
 }
 
+const botHostWaitClear = `-- name: BotHostWaitClear :execrows
+UPDATE bot SET host_line = '', host_blocked = false WHERE id = $1::text AND host_blocked
+`
+
+func (q *Queries) BotHostWaitClear(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, botHostWaitClear, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const botIdentitySet = `-- name: BotIdentitySet :execrows
 UPDATE bot SET identity_color = $1, identity_pattern = $2
 WHERE id = $3 AND tombstoned_at IS NULL
@@ -611,8 +623,13 @@ func (q *Queries) BotNativeWorkspaceSession(ctx context.Context, arg BotNativeWo
 
 const botPlacementInputs = `-- name: BotPlacementInputs :one
 SELECT s.name, s.home_host, s.spare_host, s.spare_after_minutes
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1
+FROM bot_revision s WHERE s.bot_id = $1::text AND s.revision = $2::int
 `
+
+type BotPlacementInputsParams struct {
+	ID       string
+	Revision int32
+}
 
 type BotPlacementInputsRow struct {
 	Name              string
@@ -621,9 +638,9 @@ type BotPlacementInputsRow struct {
 	SpareAfterMinutes int32
 }
 
-// What placement reads of a bot: its name and named hosts.
-func (q *Queries) BotPlacementInputs(ctx context.Context, id string) (BotPlacementInputsRow, error) {
-	row := q.db.QueryRow(ctx, botPlacementInputs, id)
+// What placement reads of a bot: its name and the hosts named in the settings revision the run is pinned to.
+func (q *Queries) BotPlacementInputs(ctx context.Context, arg BotPlacementInputsParams) (BotPlacementInputsRow, error) {
+	row := q.db.QueryRow(ctx, botPlacementInputs, arg.ID, arg.Revision)
 	var i BotPlacementInputsRow
 	err := row.Scan(
 		&i.Name,

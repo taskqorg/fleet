@@ -303,11 +303,11 @@ The draft screen saves the person's goal and hypothesis through existing experim
 
 ## Where Claude runs (R3.8)
 
-Host setting `FLEET_CLAUDE_PLACEMENT` (`mac | windows-wsl | linux-server`, [configuration.md](../configuration.md#host-settings-claude-placement)) decides where Claude may run; the executor verifies it against the platform (WSL detected from the kernel release) and checks the login file under Fleet's config directory. The delivery worker (not built) applies the same rule.
+Host setting `FLEET_CLAUDE_PLACEMENT` (`mac | windows-wsl | linux-server`, [configuration.md](../configuration.md#host-settings-claude-placement)) decides where Claude may run; the executor verifies it against the platform (WSL detected from the kernel release). On WSL readiness also checks the login file under Fleet's config directory. The delivery worker (not built) applies the same rule.
 
 `linux-server` names one Linux server for Claude: `pds18-native`, the Fleet server. Claude serves bots only there:
 
-- The subscription's binding on that host is marked "bots only" (`account_update {accountId, botsOnlyHosts}`). The mark is stored on the subscription by host, so it holds before any login exists. Placement never gives a marked binding to a task, a pipeline, Lab or review run, or a person's own conversation; only a bot's run in its own conversation gets it ([persistent bots](../contracts/persistent-bots.md#home-and-spare-host)).
+- The subscription's binding on that host is marked "bots only" (`account_update {accountId, botsOnlyHosts}`). The mark is stored on the subscription by host, so it holds before any login exists, and it covers the agent kind on that host: another subscription's login or the host's own login there is closed too. Placement never gives it to a task, a pipeline, Lab or review run, or a person's own conversation; only a bot's run in its own conversation gets it. A start already placed and not yet handed out is taken back ([persistent bots](../contracts/persistent-bots.md#home-and-spare-host)).
 - Project readiness on that host does not check or wait for Claude, so a missing Claude login never holds other work there.
 
 Not protected: every agent that runs on that server as the executor's user can read the login file, as it can read the Codex logins there today. The mark limits what Fleet places, not what a process on the host can read.
