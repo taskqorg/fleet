@@ -514,10 +514,13 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (NOT @problem::boolean OR problem IS NOT NULL)
  -- home_since (home_view): only runs last seen (else started) since then, or with neither time, and without the report
  -- and run work, which Home does not read: unpacking them for every run of all time was most of the read (P-4921).
- -- A run with neither time stays. Plain columns, so that execution_problem_seen serves it (row security allows no
- -- COALESCE as an index condition).
- AND (sqlc.narg(home_since)::timestamptz IS NULL OR last_seen_at >= sqlc.narg(home_since)::timestamptz
-  OR (last_seen_at IS NULL AND (started_at >= sqlc.narg(home_since)::timestamptz OR started_at IS NULL)))
+ -- A run with neither time stays, and so does one whose time is in the first millisecond of 1970 or before: that is no
+ -- known time. Plain columns, so that execution_problem_seen serves it (row security allows no COALESCE as an index
+ -- condition).
+ AND (sqlc.narg(home_since)::timestamptz IS NULL
+  OR last_seen_at >= sqlc.narg(home_since)::timestamptz OR last_seen_at < '1970-01-01 00:00:00.001+00'::timestamptz
+  OR (last_seen_at IS NULL AND (started_at >= sqlc.narg(home_since)::timestamptz OR started_at < '1970-01-01 00:00:00.001+00'::timestamptz
+   OR started_at IS NULL)))
  -- Needs you: tool calls are per-call gateway records (a dead key asks its own question). A step shows through its run
  -- when the run carries a problem. A binding problem holds only while the execution is open.
  AND (NOT @needs_you::boolean OR (problem IS NOT NULL AND problem NOT IN ('unknown:abandoned','cancelled') AND kind<>'tool_run'
