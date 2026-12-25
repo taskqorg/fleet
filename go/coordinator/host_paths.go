@@ -218,7 +218,8 @@ func taskPathText(q *Request, e *dispatchExecution, input string) string {
 	return text
 }
 
-// briefRequest: the request id of a turn that states its own work: agentStart, sessionFork or a pipeline step.
+// briefRequest: the request id of a turn that states its own work: agentStart, sessionFork or a pipeline step. Only
+// Fleet makes these ids: message_send refuses them.
 func briefRequest(id string) bool {
 	return strings.HasPrefix(id, "start:") || strings.HasPrefix(id, "fork:") || strings.HasPrefix(id, "pipeline:")
 }
