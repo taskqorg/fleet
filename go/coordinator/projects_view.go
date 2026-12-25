@@ -81,26 +81,14 @@ func projectsView(q *Request, r *contract.ProjectsViewRequest) (contract.Project
 	}
 	out.Catalogue = projectCounts(catalogue)
 	out.Lines = projectCounts(lines)
-	// Projects with no active work still have setup state.
-	heads, err := headTexts(q, "project")
+	// Projects with no active work still have a readiness answer.
+	ready, err := visibleReadiness(q)
 	if err != nil {
 		return out, err
 	}
-	out.Setup, err = memoReads(q, func(q *Request) (map[string]contract.ProjectSetupState, error) {
-		states := map[string]contract.ProjectSetupState{}
-		now := nowMs()
-		hosts, _ := projectSetupHosts(q, now)
-		for _, head := range heads {
-			if !mayAccessProjectID(q.person, head.id) {
-				continue
-			}
-			setup, _ := projectSetupFor(q, head.id, projectHeadSettings(head.id, head.text), hosts, now)
-			states[head.id] = setup.State
-		}
-		return states, nil
-	})
-	if err != nil {
-		return out, err
+	out.Setup = map[string]contract.ProjectReadinessSummary{}
+	for _, r := range ready {
+		out.Setup[r.ProjectId] = r
 	}
 
 	// Pull requests in flight in the focus: publishing_status's items, without the projects' capabilities.

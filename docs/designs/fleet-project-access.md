@@ -21,11 +21,10 @@ Host observations are scoped to the project, target and authority generation. Ro
 or a changed binding invalidates its older observations. A run must be eligible on its own host. Browser permissions
 are checked again when used.
 
-`project_context`, `project_detail`, `project_view` and `project_readiness` share a setup projection.
+`project_context`, `project_detail`, `project_view` and `project_readiness` share the [project readiness](../contracts/execution-and-dispatch.md#project-readiness) answer.
 `project_readiness {mode: "status"}` reads stored evidence and starts no jobs. Its default mode still queues the
 environment checks. `projects_view` exposes a summary. Credential values, credential paths and raw probe responses
-stay private. Setup reports repository and publishing grants from current host evidence and the PM's observed
-profile and account binding when configured. Declared site gaps use one passive Problem per target until the
+stay private. Declared site gaps use one passive Problem per target until the
 target recovers or ceases to apply. Project setup readiness does not substitute for live task verification.
 
 See [configuration and cutover](../configuration.md#agent-site-access-configuration) for the owner-managed store.

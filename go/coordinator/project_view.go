@@ -39,7 +39,10 @@ func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectVi
 	if err != nil {
 		return out, err
 	}
-	setup, access := readProjectSetup(q, id, recOf(pc["settings"]))
+	setup, access, err := readProjectSetup(q, id, recOf(pc["settings"]))
+	if err != nil {
+		return out, err
+	}
 	out.Setup, out.SiteAccess = &setup, &access
 	for k, dst := range map[string]**string{"description": &out.Description, "domain": &out.Domain} {
 		if s, _ := jsonString(pc[k]); strings.TrimSpace(s) != "" {

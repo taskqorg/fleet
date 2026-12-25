@@ -151,6 +151,81 @@ func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectID st
 	return items, nil
 }
 
+const projectHostReadinessDone = `-- name: ProjectHostReadinessDone :many
+SELECT DISTINCT ON (c.host_id, c.kind)
+  c.host_id,
+  c.kind,
+  c.execution_id,
+  c.status AS command_status,
+  c.payload AS command_payload,
+  e.state AS execution_state,
+  coalesce(e.problem, '') AS execution_error,
+  (extract(epoch FROM coalesce(e.ended_at, e.updated_at)) * 1000)::bigint AS observed_at_ms,
+  (extract(epoch FROM coalesce(e.started_at, e.updated_at)) * 1000)::bigint AS created_at_ms,
+  (
+    SELECT ev.payload->'data'
+    FROM event ev
+    WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    ORDER BY ev.event_seq DESC, ev.seq DESC
+    LIMIT 1
+  )::jsonb AS readiness_data
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+WHERE c.project_id = $1::text
+  AND c.kind = 'readiness'
+  AND e.state IN ('succeeded', 'failed')
+  AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+  AND c.host_id IS NOT NULL
+  AND c.tombstoned_at IS NULL
+  AND e.tombstoned_at IS NULL
+ORDER BY c.host_id, c.kind, c.seq DESC
+`
+
+type ProjectHostReadinessDoneRow struct {
+	HostID         *string
+	Kind           string
+	ExecutionID    *string
+	CommandStatus  CommandStatus
+	CommandPayload []byte
+	ExecutionState ExecutionState
+	ExecutionError string
+	ObservedAtMs   int64
+	CreatedAtMs    int64
+	ReadinessData  []byte
+}
+
+// The latest finished readiness check per host of a project: a check in flight does not hide what the last one found.
+func (q *Queries) ProjectHostReadinessDone(ctx context.Context, projectID string) ([]ProjectHostReadinessDoneRow, error) {
+	rows, err := q.db.Query(ctx, projectHostReadinessDone, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectHostReadinessDoneRow
+	for rows.Next() {
+		var i ProjectHostReadinessDoneRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.Kind,
+			&i.ExecutionID,
+			&i.CommandStatus,
+			&i.CommandPayload,
+			&i.ExecutionState,
+			&i.ExecutionError,
+			&i.ObservedAtMs,
+			&i.CreatedAtMs,
+			&i.ReadinessData,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectPreparationAsked = `-- name: ProjectPreparationAsked :one
 SELECT EXISTS (SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
  WHERE c.project_id = $1::text AND c.kind IN ('prepare-checkout', 'readiness')

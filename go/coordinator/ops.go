@@ -283,7 +283,7 @@ func declaredAuth(q *Request, name string) error {
 	}
 	// host_read is refused to a viewer's own calls by hostReadAuthority; an execution a viewer directs may call it.
 	// site_call gives a viewer read grants only (hubSiteGrants).
-	if isViewer(p) && !contract.Operations[name].Read && name != "host_read" && name != siteCallTool {
+	if isViewer(p) && !contract.Operations[name].Read && name != "host_read" && name != siteCallTool && name != projectReadinessTool {
 		return fail(403, "A viewer may only read")
 	}
 	if fullAccess(p) {

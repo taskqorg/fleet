@@ -8,9 +8,9 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import { closeWork, useLocation, useSearch, workParent } from '../router.ts';
 import {
   Button, ConfigurationFacts, ConfigurationSource, DetailHead, DetailSection, DiffRow, Empty, ErrorBanner, FilterBar, InheritedRows, KvRow, Preview, ListDetail, ListFrame,
-  PolicyObservation, ShellActions, Skeleton, StateBadge, TabBar, Totals, VirtualList,
+  Disclosure, PolicyObservation, ShellActions, Skeleton, StateBadge, TabBar, Totals, VirtualList,
   ROW2, matchSearch, statesOf, type IconName,
-  EntityCode, FactCounts, ProjectTile, ProjectRoleSummary,
+  EntityCode, FactCounts, ProjectTile, ProjectRoleSummary, stamp,
 } from '../../../packages/ui/src/index.ts';
 import { useOp, useView } from '../store.ts';
 import { formatView } from '../../../packages/view-url/view-url.ts';
@@ -52,11 +52,58 @@ function isRec(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** Readiness of a project from its list row: whether an environment is configured (projects live in the store, no repository state). */
-function readiness(p: Record<string, unknown>): { state: 'ready' | 'missing' | 'changed' | 'draft' | 'unchecked'; reason?: string } {
-  const settings = isRec(p.settings) ? p.settings : null;
-  const envs = Array.isArray(settings?.environments) ? settings.environments : [];
-  return envs.length > 0 ? { state: 'ready' } : { state: 'unchecked', reason: 'No environment configured' };
+type Setup = NonNullable<ProjectDetailData['setup']>;
+type ReadinessItem = Setup['items'][number];
+const PROJECT_STATE = { ready: 'Ready', not_ready: 'Not ready', not_proven: 'Not proven' };
+const ITEM_STATE = { proven: 'Proven', refused: 'Refused', no_answer: 'No answer', expired: 'Expired', not_tested: 'Not tested yet' };
+const itemState = (i: ReadinessItem) => (i.setUp ? ITEM_STATE[i.state] : 'Not set up');
+const itemMissing = (i: ReadinessItem) => !i.setUp || i.state !== 'proven';
+const itemWhere = (i: ReadinessItem) => (i.hostId ? `${i.label} on ${i.hostId}` : i.label);
+
+/** The one line of a project that is not ready: its state and the first missing item, a known gap before an untested one. */
+function readinessHeadline(state: Setup['state'] | undefined, missing: readonly ReadinessItem[]): string | undefined {
+  if (!state || state === 'ready') return;
+  const first = missing.find(i => !i.setUp || i.state === 'refused' || i.state === 'expired') ?? missing[0];
+  return PROJECT_STATE[state] + (first ? `: ${itemWhere(first)}, ${itemState(first).toLowerCase()}` : '');
+}
+
+function ReadinessRow(p: { item: ReadinessItem }) {
+  const facts = () => {
+    const i = p.item;
+    return [
+      i.since ? `since ${stamp(i.since, Date.now())}` : '',
+      i.testedAt ? `tested ${stamp(i.testedAt, Date.now())} by ${i.test}` : '',
+      i.note ?? '',
+      // "Not tested yet" already says that Fleet's next real test is awaited.
+      i.next && !(i.actor === 'Fleet' && i.state === 'not_tested') ? `${i.actor}: ${i.next}` : '',
+    ].filter(Boolean).join(' · ');
+  };
+  return <KvRow label={p.item.label} value={itemState(p.item)} meta={facts() || undefined} />;
+}
+
+/** Project readiness as the coordinator answers it: what is missing first, the proven items folded, then the other hosts. */
+function Readiness(p: { setup: Setup }) {
+  const proven = () => p.setup.items.filter(i => !itemMissing(i));
+  // The items of a host are all of the judged one, so it is named once.
+  const facts = () => [
+    p.setup.since ? `since ${stamp(p.setup.since, Date.now())}` : '',
+    p.setup.hosts.filter(h => h.judged).map(h => `judged on ${h.hostId}`).join(''),
+  ].filter(Boolean).join(' · ') || undefined;
+  return (
+    <>
+      <KvRow label="Project" value={PROJECT_STATE[p.setup.state]} meta={facts()} />
+      <For each={p.setup.items.filter(itemMissing)}>{i => <ReadinessRow item={i} />}</For>
+      <Show when={proven().length}>
+        <Disclosure summary={`Proven items (${proven().length})`} summaryClass="muted">
+          <For each={proven()}>{i => <ReadinessRow item={i} />}</For>
+        </Disclosure>
+      </Show>
+      <For each={p.setup.hosts.filter(h => !h.judged)}>
+        {h => <KvRow label={`Other host ${h.hostId}`} value={PROJECT_STATE[h.state]}
+          meta={h.items.filter(itemMissing).map(i => `${i.label}: ${itemState(i).toLowerCase()}`).join(' · ') || undefined} />}
+      </For>
+    </>
+  );
 }
 
 /** The facet path of a project (the router writes the project's code in the address bar). */
@@ -168,7 +215,8 @@ function Catalogue(props: {
                 columns="var(--size-row) minmax(0,1fr) auto"
                 rowClass={p => (p.id === props.selected ? 'sel pcat' : 'pcat')}
                 render={p => {
-                  const r = readiness(p.raw);
+                  const answer = () => view.data?.setup?.[p.id];
+                  const headline = () => readinessHeadline(answer()?.state, answer()?.missing ?? []);
                   const desc = [str(p.raw.description).trim(), str(p.raw.domain).trim()].filter(Boolean).join(' · ');
                   return (
                     <>
@@ -179,11 +227,11 @@ function Catalogue(props: {
                       </span>
                       <span class="rz">
                         <FactCounts facts={{
-                          setup: r.state === 'ready' ? undefined : true,
+                          setup: headline() ? true : undefined,
                           questions: asks().get(p.id),
                           working: working().get(p.id),
                           inFlight: inFlight().get(p.id),
-                        }} tips={{ setup: r.reason }} />
+                        }} tips={{ setup: headline() }} />
                       </span>
                     </>
                   );
@@ -312,7 +360,10 @@ function ProjectWork(props: {
   const overview = useProjectView(() => props.id);
   const asks = () => counts()?.questions ?? 0;
   const working = () => counts()?.working ?? 0;
-  const ready = createMemo(() => (props.p ? readiness(props.p.raw) : null));
+  const ready = createMemo(() => {
+    const answer = catalogue.data?.setup?.[props.id];
+    return readinessHeadline(answer?.state, answer?.missing ?? []);
+  });
   const pmProfile = createMemo(() => {
     const settings = isRec(props.p?.raw.settings) ? props.p!.raw.settings : {};
     const roles = isRec(settings.roles) ? settings.roles : {};
@@ -340,7 +391,7 @@ function ProjectWork(props: {
         state={
           <>
             <FactCounts facts={{ questions: asks(), working: working() }} />
-            <Show when={ready()?.reason}>{r => <span class="t-attention" data-tip="Fix it in Setup">{r()}</span>}</Show>
+            <Show when={ready()}>{r => <span class="t-attention" data-tip="Fix it in Setup">{r()}</span>}</Show>
           </>
         }
       />
@@ -417,7 +468,6 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const doc = useOp('project_context', () => ({ projectId: props.projectId }));
   const view = useProjectView(() => props.projectId);
   const settings = createMemo<Record<string, unknown>>(() => (isRec(doc.data?.settings) ? doc.data.settings : {}));
-  const ready = createMemo(() => (props.raw ? readiness(props.raw) : null));
   const about = createMemo(() => {
     const files = Array.isArray(doc.data?.context) ? doc.data.context : [];
     const file = files.find(f => isRec(f) && f.path === 'rules.md') ?? files[0];
@@ -484,7 +534,6 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
         </Show>
         <Show when={doc.data && !doc.data.canEdit && !editing()}><p role="status" class="muted">Read-only configuration</p></Show>
         <Show when={doc.data && !current()}><p class="muted" role="status">Showing the last project settings. Current readiness and access are unknown.</p></Show>
-        <Show when={ready()?.reason}>{r => <p class="t-attention pw-tone pw-setup-alert">{r()}</p>}</Show>
         <Switch>
           <Match when={doc.error && !doc.data}><ErrorBanner text={`Setup did not load: ${doc.error}`} onRetry={doc.reload} /></Match>
           <Match when={!doc.data}><Skeleton rows={6} /></Match>
@@ -500,16 +549,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                     ? <EntityCode kind="conversation" id={view.data.pm.id} code={view.data.pm.code} />
                     : 'No project PM conversation observed' },
                 ]} />
-                <For each={doc.data?.setup?.checks.filter(c => c.state !== 'not_applicable')}>{c =>
-                  <KvRow label={setupCheckLabel[c.kind]} value={setupStateLabel[c.state]} meta={c.nextAction ?? undefined} />
-                }</For>
-                <For each={doc.data?.setup?.hosts ?? []}>{h =>
-                  <KvRow
-                    label={`Host ${h.hostId}`}
-                    value={h.reasonCode === 'host_offline' ? 'Offline' : setupStateLabel[h.state]}
-                    meta={h.missing.length ? h.missing.join(' · ') : h.checkoutPath ?? undefined}
-                  />
-                }</For>
+                <Show when={doc.data?.setup}>{setup => <Readiness setup={setup()} />}</Show>
               </DetailSection>
               <DetailSection title="Placement">
                 <Button label="Balancing" icon="sliders-horizontal" kind="quiet" returnKey="setup-balancing"
@@ -615,14 +655,6 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   );
 }
 
-const setupCheckLabel = {
-  git_forge: 'Git forge', connections: 'Connections', ci_publishing: 'CI and publishing',
-  agent_site_access: 'Agent site access', pm: 'Project PM',
-};
-const setupStateLabel = {
-  ready: 'Ready', missing: 'Missing', checking: 'Checking', blocked: 'Blocked',
-  unknown: 'Unknown', not_applicable: 'Not applicable',
-};
 /* ---------- Setup's last block: settings as differences from the shared defaults (OR-45) ---------- */
 
 type DiffField = {

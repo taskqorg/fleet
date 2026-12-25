@@ -12,31 +12,6 @@ import (
 	"fleet/contract"
 )
 
-func siteCheck(state contract.ProjectSetupCheckState, reason, action string, at *int64) contract.ProjectSetupCheck {
-	return setupCheck(contract.ProjectSetupCheckKindAgentSiteAccess, state, reason, action, at)
-}
-
-func summarizeProjectSetup(checks []contract.ProjectSetupCheck) contract.ProjectSetupState {
-	state := contract.ProjectSetupStateNotApplicable
-	for _, check := range checks {
-		switch check.State {
-		case contract.ProjectSetupCheckStateMissing, contract.ProjectSetupCheckStateBlocked:
-			return contract.ProjectSetupStateAttention
-		case contract.ProjectSetupCheckStateChecking:
-			state = contract.ProjectSetupStateChecking
-		case contract.ProjectSetupCheckStateUnknown:
-			if state != contract.ProjectSetupStateChecking {
-				state = contract.ProjectSetupStateUnknown
-			}
-		case contract.ProjectSetupCheckStateReady:
-			if state == contract.ProjectSetupStateNotApplicable {
-				state = contract.ProjectSetupStateReady
-			}
-		}
-	}
-	return state
-}
-
 type projectSetupHost struct {
 	id, holder   string
 	browser      []contract.BrowserTargetObservation
@@ -203,24 +178,7 @@ func projectSiteTarget(pid string, target contract.AgentSiteTarget, grant siteGr
 	return set(contract.ProjectSetupCheckStateUnknown, "target_unverified", "recheck")
 }
 
-func summarizeSiteTargets(targets []contract.ProjectSiteAccessTarget) contract.ProjectSetupCheck {
-	best := siteCheck(contract.ProjectSetupCheckStateReady, "verified", "use_project_browser", nil)
-	for _, target := range targets {
-		// Confirmed gaps take precedence over unverified targets.
-		if target.State == contract.ProjectSetupCheckStateBlocked || target.State == contract.ProjectSetupCheckStateMissing {
-			return siteCheck(target.State, target.ReasonCode, deref(target.NextAction), target.CheckedAt)
-		}
-		if target.State != contract.ProjectSetupCheckStateReady {
-			best = siteCheck(target.State, target.ReasonCode, deref(target.NextAction), target.CheckedAt)
-		} else if best.State == contract.ProjectSetupCheckStateReady && (best.ObservedAt == nil ||
-			target.CheckedAt != nil && *target.CheckedAt < *best.ObservedAt) {
-			best.ObservedAt = target.CheckedAt
-		}
-	}
-	return best
-}
-
-func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts []projectSetupHost, now int64) (contract.ProjectSetupCheck, contract.ProjectSiteAccess) {
+func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts []projectSetupHost, now int64) contract.ProjectSiteAccess {
 	out := contract.ProjectSiteAccess{Targets: []contract.ProjectSiteAccessTarget{}}
 	agent := strings.TrimPrefix(q.agent, "execution:")
 	var caller *contract.ProjectSiteAccessCaller
@@ -229,20 +187,20 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 		out.ForCaller = caller
 	}
 	if project.Config == nil {
-		return siteCheck(contract.ProjectSetupCheckStateUnknown, "applicability_unknown", "", nil), out
+		return out
 	}
 	out.Mode = &project.Config.Mode
 	if project.Config.Mode == contract.AgentSiteAccessModeNotAWebApp {
 		if caller != nil {
 			caller.Availability, caller.ReasonCode = contract.ProjectSiteAccessAvailabilityNotApplicable, "not_a_web_app"
 		}
-		return siteCheck(contract.ProjectSetupCheckStateNotApplicable, "not_a_web_app", "", nil), out
+		return out
 	}
 	if len(project.Config.Targets) == 0 {
 		if caller != nil {
 			caller.Availability, caller.ReasonCode, caller.NextAction = contract.ProjectSiteAccessAvailabilityUnavailable, "target_missing", ptr("configure")
 		}
-		return siteCheck(contract.ProjectSetupCheckStateMissing, "target_missing", "configure", nil), out
+		return out
 	}
 
 	eligible := make([]projectSetupHost, 0, len(hosts))
@@ -276,7 +234,7 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 			projectSiteCaller(caller, pid, view, grant, eligible, run, now)
 		}
 	}
-	return summarizeSiteTargets(out.Targets), out
+	return out
 }
 
 func projectSiteCaller(caller *contract.ProjectSiteAccessCaller, pid string, view contract.ProjectSiteAccessTarget, grant siteGrantStatus,
@@ -312,43 +270,17 @@ func projectSiteCaller(caller *contract.ProjectSiteAccessCaller, pid string, vie
 	caller.ReasonCode, caller.NextAction = "host_unverified", ptr("use_eligible_host")
 }
 
-func projectSetupFor(q *Request, pid string, settings rawObject, hosts []projectSetupHost, now int64) (contract.ProjectSetup, contract.ProjectSiteAccess) {
-	settings = withResolvedRoles(q, settings) // grants and the PM check read the effective roles
-	project := agentView[siteAccessProject](settings)
-	site, access := projectSiteSetup(q, pid, project, hosts, now)
-	checks := projectRepositorySetup(q, pid, agentView[runSettings](settings), hosts)
-	checks = append(checks, site, projectPMSetup(q, pid, settings, hosts))
-	prepHosts := projectPreparationHosts(q, pid, settings, hosts, now)
-	state := summarizeProjectSetup(checks)
-	if len(prepHosts) > 0 {
-		state = combineProjectSetupWithHosts(state, prepHosts)
-	}
-	return contract.ProjectSetup{Checks: checks, Hosts: prepHosts, State: state}, access
-}
-
-func readProjectSetup(q *Request, pid string, settings rawObject) (contract.ProjectSetup, contract.ProjectSiteAccess) {
-	now := nowMs()
-	hosts, err := projectSetupHosts(q, now)
-	setup, access := projectSetupFor(q, pid, settings, hosts, now)
+func readProjectSetup(q *Request, pid string, settings rawObject) (contract.ProjectSetup, contract.ProjectSiteAccess, error) {
+	in, err := readReadinessInputs(q, nowMs())
 	if err != nil {
-		for i := range setup.Checks {
-			if setup.Checks[i].ReasonCode == "target_unverified" {
-				setup.Checks[i].ReasonCode = "host_observation_unavailable"
-			}
-		}
-		for i := range access.Targets {
-			if access.Targets[i].ReasonCode == "target_unverified" {
-				access.Targets[i].ReasonCode = "host_observation_unavailable"
-			}
-		}
-		if access.ForCaller != nil && access.ForCaller.ReasonCode == "host_unverified" {
-			access.ForCaller.Availability, access.ForCaller.ReasonCode = contract.ProjectSiteAccessAvailabilityUnknown, "host_observation_unavailable"
-		}
+		return contract.ProjectSetup{}, contract.ProjectSiteAccess{}, err
 	}
-	return setup, access
+	r, err := projectReadinessOf(q, in, pid, settings)
+	return r.setup, r.access, err
 }
 
-func attachProjectSetup(q *Request, id string, context rawObject) {
-	setup, access := readProjectSetup(q, id, recOf(context["settings"]))
+func attachProjectSetup(q *Request, id string, context rawObject) error {
+	setup, access, err := readProjectSetup(q, id, recOf(context["settings"]))
 	context["setup"], context["siteAccess"] = jsonBytes(setup), jsonBytes(access)
+	return err
 }

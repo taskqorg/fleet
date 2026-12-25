@@ -814,7 +814,9 @@ func init() {
 		if err != nil {
 			return contract.ProjectContextReply{}, err
 		}
-		attachProjectSetup(q, r.ProjectId, p)
+		if err := attachProjectSetup(q, r.ProjectId, p); err != nil {
+			return contract.ProjectContextReply{}, err
+		}
 		source, err := recordedProjectSource(q, r.ProjectId, p)
 		if err != nil {
 			return contract.ProjectContextReply{}, err
@@ -1409,7 +1411,9 @@ func projectDetail(q *Request, r *contract.ProjectDetailRequest) (contract.Proje
 	if err != nil {
 		return contract.ProjectDetailReply{}, err
 	}
-	attachProjectSetup(q, r.ProjectId, p)
+	if err := attachProjectSetup(q, r.ProjectId, p); err != nil {
+		return contract.ProjectDetailReply{}, err
+	}
 	source, err := recordedProjectSource(q, r.ProjectId, p)
 	if err != nil {
 		return contract.ProjectDetailReply{}, err

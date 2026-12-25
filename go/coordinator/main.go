@@ -829,7 +829,7 @@ func viewerMay(r *http.Request) bool {
 		return true
 	}
 	name, ok := strings.CutPrefix(r.URL.Path, "/api/ops/")
-	return ok && r.Method == http.MethodPost && contract.Operations[name].Read
+	return ok && r.Method == http.MethodPost && (contract.Operations[name].Read || name == projectReadinessTool)
 }
 
 // removedHostSecret: the secret belongs to a removed host.

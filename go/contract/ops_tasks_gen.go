@@ -1606,6 +1606,84 @@ func (v *ProjectReadinessHost) Validate() error {
 	return nil
 }
 
+type ProjectReadinessItem struct {
+	Actor    string                    `json:"actor"`
+	HostId   *string                   `json:"hostId"`
+	Kind     ProjectReadinessItemKind  `json:"kind"`
+	Label    string                    `json:"label"`
+	Next     string                    `json:"next"`
+	Note     *string                   `json:"note,omitempty"`
+	SetUp    bool                      `json:"setUp"`
+	Since    *int64                    `json:"since"`
+	State    ProjectReadinessItemState `json:"state"`
+	Test     string                    `json:"test"`
+	TestedAt *int64                    `json:"testedAt"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectReadinessItem) Validate() error {
+	if err := Check(&v.Kind, "kind"); err != nil {
+		return err
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ProjectReadinessItemKind string
+
+const (
+	ProjectReadinessItemKindCode       ProjectReadinessItemKind = "code"
+	ProjectReadinessItemKindCheckout   ProjectReadinessItemKind = "checkout"
+	ProjectReadinessItemKindWrite      ProjectReadinessItemKind = "write"
+	ProjectReadinessItemKindPublishing ProjectReadinessItemKind = "publishing"
+	ProjectReadinessItemKindDatabase   ProjectReadinessItemKind = "database"
+	ProjectReadinessItemKindFolder     ProjectReadinessItemKind = "folder"
+	ProjectReadinessItemKindServer     ProjectReadinessItemKind = "server"
+	ProjectReadinessItemKindSite       ProjectReadinessItemKind = "site"
+	ProjectReadinessItemKindService    ProjectReadinessItemKind = "service"
+	ProjectReadinessItemKindTool       ProjectReadinessItemKind = "tool"
+	ProjectReadinessItemKindAccount    ProjectReadinessItemKind = "account"
+	ProjectReadinessItemKindHost       ProjectReadinessItemKind = "host"
+)
+
+// ProjectReadinessItemKindValues lists every ProjectReadinessItemKind in schema order.
+var ProjectReadinessItemKindValues = []ProjectReadinessItemKind{ProjectReadinessItemKindCode, ProjectReadinessItemKindCheckout, ProjectReadinessItemKindWrite, ProjectReadinessItemKindPublishing, ProjectReadinessItemKindDatabase, ProjectReadinessItemKindFolder, ProjectReadinessItemKindServer, ProjectReadinessItemKindSite, ProjectReadinessItemKindService, ProjectReadinessItemKindTool, ProjectReadinessItemKindAccount, ProjectReadinessItemKindHost}
+
+// Valid: v is one of the schema's values.
+func (v ProjectReadinessItemKind) Valid() bool {
+	for _, x := range ProjectReadinessItemKindValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type ProjectReadinessItemState string
+
+const (
+	ProjectReadinessItemStateProven    ProjectReadinessItemState = "proven"
+	ProjectReadinessItemStateRefused   ProjectReadinessItemState = "refused"
+	ProjectReadinessItemStateNoAnswer  ProjectReadinessItemState = "no_answer"
+	ProjectReadinessItemStateExpired   ProjectReadinessItemState = "expired"
+	ProjectReadinessItemStateNotTested ProjectReadinessItemState = "not_tested"
+)
+
+// ProjectReadinessItemStateValues lists every ProjectReadinessItemState in schema order.
+var ProjectReadinessItemStateValues = []ProjectReadinessItemState{ProjectReadinessItemStateProven, ProjectReadinessItemStateRefused, ProjectReadinessItemStateNoAnswer, ProjectReadinessItemStateExpired, ProjectReadinessItemStateNotTested}
+
+// Valid: v is one of the schema's values.
+func (v ProjectReadinessItemState) Valid() bool {
+	for _, x := range ProjectReadinessItemStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type ProjectReadinessMode string
 
 const (
@@ -1627,10 +1705,11 @@ func (v ProjectReadinessMode) Valid() bool {
 }
 
 type ProjectReadinessReply struct {
-	Hosts      []ProjectReadinessHost `json:"hosts"`
-	ProjectId  string                 `json:"projectId"`
-	Setup      *ProjectSetup          `json:"setup,omitempty"`
-	SiteAccess *ProjectSiteAccess     `json:"siteAccess,omitempty"`
+	Hosts      []ProjectReadinessHost    `json:"hosts"`
+	ProjectId  string                    `json:"projectId"`
+	Projects   []ProjectReadinessSummary `json:"projects,omitempty"`
+	Setup      *ProjectSetup             `json:"setup,omitempty"`
+	SiteAccess *ProjectSiteAccess        `json:"siteAccess,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1640,6 +1719,11 @@ func (v *ProjectReadinessReply) Validate() error {
 	}
 	for i := range v.Hosts {
 		if err := Check(&v.Hosts[i], "hosts"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Projects {
+		if err := Check(&v.Projects[i], "projects"); err != nil {
 			return err
 		}
 	}
@@ -1685,6 +1769,29 @@ func (v *ProjectReadinessRequest) Validate() error {
 		if err := Check(v.Mode, "mode"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+type ProjectReadinessSummary struct {
+	Missing   []ProjectReadinessItem `json:"missing"`
+	ProjectId string                 `json:"projectId"`
+	Since     *int64                 `json:"since"`
+	State     ProjectSetupState      `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectReadinessSummary) Validate() error {
+	if v.Missing == nil {
+		return Missing("missing")
+	}
+	for i := range v.Missing {
+		if err := Check(&v.Missing[i], "missing"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1773,72 +1880,34 @@ func (v ProjectRetentionState) Valid() bool {
 }
 
 type ProjectSetup struct {
-	Checks []ProjectSetupCheck `json:"checks"`
-	Hosts  []ProjectSetupHost  `json:"hosts,omitempty"`
-	State  ProjectSetupState   `json:"state"`
+	Hosts []ProjectSetupHost     `json:"hosts"`
+	Items []ProjectReadinessItem `json:"items"`
+	Since *int64                 `json:"since"`
+	State ProjectSetupState      `json:"state"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectSetup) Validate() error {
-	if v.Checks == nil {
-		return Missing("checks")
-	}
-	for i := range v.Checks {
-		if err := Check(&v.Checks[i], "checks"); err != nil {
-			return err
-		}
+	if v.Hosts == nil {
+		return Missing("hosts")
 	}
 	for i := range v.Hosts {
 		if err := Check(&v.Hosts[i], "hosts"); err != nil {
 			return err
 		}
 	}
-	if err := Check(&v.State, "state"); err != nil {
-		return err
+	if v.Items == nil {
+		return Missing("items")
 	}
-	return nil
-}
-
-type ProjectSetupCheck struct {
-	Kind       ProjectSetupCheckKind  `json:"kind"`
-	NextAction *string                `json:"nextAction"`
-	ObservedAt *int64                 `json:"observedAt"`
-	ReasonCode string                 `json:"reasonCode"`
-	State      ProjectSetupCheckState `json:"state"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *ProjectSetupCheck) Validate() error {
-	if err := Check(&v.Kind, "kind"); err != nil {
-		return err
-	}
-	if err := Check(&v.State, "state"); err != nil {
-		return err
-	}
-	return nil
-}
-
-type ProjectSetupCheckKind string
-
-const (
-	ProjectSetupCheckKindGitForge        ProjectSetupCheckKind = "git_forge"
-	ProjectSetupCheckKindConnections     ProjectSetupCheckKind = "connections"
-	ProjectSetupCheckKindCiPublishing    ProjectSetupCheckKind = "ci_publishing"
-	ProjectSetupCheckKindAgentSiteAccess ProjectSetupCheckKind = "agent_site_access"
-	ProjectSetupCheckKindPm              ProjectSetupCheckKind = "pm"
-)
-
-// ProjectSetupCheckKindValues lists every ProjectSetupCheckKind in schema order.
-var ProjectSetupCheckKindValues = []ProjectSetupCheckKind{ProjectSetupCheckKindGitForge, ProjectSetupCheckKindConnections, ProjectSetupCheckKindCiPublishing, ProjectSetupCheckKindAgentSiteAccess, ProjectSetupCheckKindPm}
-
-// Valid: v is one of the schema's values.
-func (v ProjectSetupCheckKind) Valid() bool {
-	for _, x := range ProjectSetupCheckKindValues {
-		if v == x {
-			return true
+	for i := range v.Items {
+		if err := Check(&v.Items[i], "items"); err != nil {
+			return err
 		}
 	}
-	return false
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
 }
 
 type ProjectSetupCheckState string
@@ -1866,31 +1935,21 @@ func (v ProjectSetupCheckState) Valid() bool {
 }
 
 type ProjectSetupHost struct {
-	Access       ProjectSetupCheckState `json:"access"`
-	Checkout     ProjectSetupCheckState `json:"checkout"`
-	CheckoutPath *string                `json:"checkoutPath,omitempty"`
-	ExecutionId  *string                `json:"executionId"`
-	ForgeRepo    ProjectSetupCheckState `json:"forgeRepo"`
-	HostId       string                 `json:"hostId"`
-	Missing      []string               `json:"missing"`
-	ObservedAt   *int64                 `json:"observedAt"`
-	ReasonCode   string                 `json:"reasonCode"`
-	State        ProjectSetupCheckState `json:"state"`
+	HostId string                 `json:"hostId"`
+	Items  []ProjectReadinessItem `json:"items"`
+	Judged bool                   `json:"judged"`
+	State  ProjectSetupState      `json:"state"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectSetupHost) Validate() error {
-	if err := Check(&v.Access, "access"); err != nil {
-		return err
+	if v.Items == nil {
+		return Missing("items")
 	}
-	if err := Check(&v.Checkout, "checkout"); err != nil {
-		return err
-	}
-	if err := Check(&v.ForgeRepo, "forgeRepo"); err != nil {
-		return err
-	}
-	if v.Missing == nil {
-		return Missing("missing")
+	for i := range v.Items {
+		if err := Check(&v.Items[i], "items"); err != nil {
+			return err
+		}
 	}
 	if err := Check(&v.State, "state"); err != nil {
 		return err
@@ -1901,15 +1960,13 @@ func (v *ProjectSetupHost) Validate() error {
 type ProjectSetupState string
 
 const (
-	ProjectSetupStateReady         ProjectSetupState = "ready"
-	ProjectSetupStateAttention     ProjectSetupState = "attention"
-	ProjectSetupStateChecking      ProjectSetupState = "checking"
-	ProjectSetupStateUnknown       ProjectSetupState = "unknown"
-	ProjectSetupStateNotApplicable ProjectSetupState = "not_applicable"
+	ProjectSetupStateReady     ProjectSetupState = "ready"
+	ProjectSetupStateNotReady  ProjectSetupState = "not_ready"
+	ProjectSetupStateNotProven ProjectSetupState = "not_proven"
 )
 
 // ProjectSetupStateValues lists every ProjectSetupState in schema order.
-var ProjectSetupStateValues = []ProjectSetupState{ProjectSetupStateReady, ProjectSetupStateAttention, ProjectSetupStateChecking, ProjectSetupStateUnknown, ProjectSetupStateNotApplicable}
+var ProjectSetupStateValues = []ProjectSetupState{ProjectSetupStateReady, ProjectSetupStateNotReady, ProjectSetupStateNotProven}
 
 // Valid: v is one of the schema's values.
 func (v ProjectSetupState) Valid() bool {
@@ -2139,12 +2196,12 @@ func (v *ProjectWorkCounts) Validate() error {
 }
 
 type ProjectsViewReply struct {
-	Catalogue    []ProjectWorkCounts          `json:"catalogue"`
-	Delivery     []DeliveryItem               `json:"delivery"`
-	Lines        []ProjectWorkCounts          `json:"lines"`
-	Setup        map[string]ProjectSetupState `json:"setup,omitempty"`
-	Waiting      []QuestionRow                `json:"waiting"`
-	WaitingTotal int64                        `json:"waitingTotal"`
+	Catalogue    []ProjectWorkCounts                `json:"catalogue"`
+	Delivery     []DeliveryItem                     `json:"delivery"`
+	Lines        []ProjectWorkCounts                `json:"lines"`
+	Setup        map[string]ProjectReadinessSummary `json:"setup,omitempty"`
+	Waiting      []QuestionRow                      `json:"waiting"`
+	WaitingTotal int64                              `json:"waitingTotal"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4540,7 +4597,7 @@ func init() {
 		"project_detail":                {Read: true, Long: false, Errors: []int{400, 404, 409, 503}, Auth: "project:projectId", Agent: "bound:project", Description: "Read a project's definition and revision independently of resource statistics (projectId). In a Fleet agent session, an explicit projectId must name a granted project in the session focus. With \"*\" focus, any granted project is in focus. When focus is unset, only the granted checkout project is eligible. Use project_list to discover granted project IDs. If a granted target returns 403 Project outside the session focus, call focus_set with projectIds containing the granted target and any projects you intend to keep in focus, then retry project_detail with the target projectId.", Changes: []string{"definition", "task", "execution", "resource_summary", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"project_list":                  {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Projects you can reach with their codes", Changes: []string{"definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"project_pipeline_view":         {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "One pipeline as a project uses it, in one read (the pipeline page, docs/design-system/pages/projects.md): what it does (description, input, output), its steps as the plain-text outline, its catalogue method and whether it is the one in use, the comparison on the project's sample (every variant of the pipelines its experiments ran for the same job, best first, 90 days) the project's experiments that ran it, newest first, and who ran it over 30 days outside Lab (each app, then agents and people: runs, failed runs, leaf cost).", View: true, Changes: []string{"definition", "experiment", "score", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"pipelineId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"pipelineId\"],\"type\":\"object\"}")},
-		"project_readiness":             {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Read project setup and agent site access with mode status, or queue environment checks by default and read their results with execution_status", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"callerSessionId\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"check\",\"status\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"project_readiness":             {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "bound:session", Description: "With mode status, read whether a project is ready and what is missing (without projectId: every project you may see), with its agent site access; by default queue environment checks and read their results with execution_status", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"callerSessionId\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"check\",\"status\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"project_resource_items":        {Read: true, Long: false, Errors: []int{400, 404, 409, 503}, Auth: "project:projectId", Agent: "bound:project", Description: "Read a bounded prepared tools/costs/prices window with an epoch-bound cursor or surviving anchor; requires projectId", Changes: []string{"resource_summary"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"anchor\":{\"enum\":[\"start\",\"end\"],\"type\":\"string\"},\"around\":{\"additionalProperties\":false,\"properties\":{\"direction\":{\"enum\":[\"atOrAfter\",\"atOrBefore\"],\"type\":\"string\"},\"key\":{\"oneOf\":[{\"$comment\":\"Preserve full admitted native tool names/connections, including values longer than 200 characters; positions remain subject to the HTTP body bound.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":[\"string\",\"null\"]},\"kind\":{\"const\":\"tool\"},\"name\":{\"type\":\"string\"}},\"required\":[\"kind\",\"name\",\"connection\"],\"type\":\"object\"},{\"$comment\":\"tp1. plus base64url of one complete zlib stream containing {schemaVersion:1,key:ResourceToolKey}; a position, never authority.\",\"additionalProperties\":false,\"properties\":{\"encoded\":{\"type\":\"string\"},\"kind\":{\"const\":\"tool-position\"}},\"required\":[\"kind\",\"encoded\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"basis\":{\"enum\":[\"measured\",\"estimated\",\"subscription\",\"unavailable\"],\"type\":\"string\"},\"currency\":{\"type\":[\"string\",\"null\"]},\"kind\":{\"const\":\"cost\"}},\"required\":[\"kind\",\"currency\",\"basis\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"kind\":{\"const\":\"price\"},\"observedAt\":{\"type\":\"integer\"},\"priceId\":{\"type\":\"string\"}},\"required\":[\"kind\",\"priceId\",\"observedAt\"],\"type\":\"object\"}]}},\"required\":[\"key\",\"direction\"],\"type\":\"object\"},\"category\":{\"enum\":[\"tools\",\"costs\",\"prices\"],\"type\":\"string\"},\"cursor\":{\"type\":\"string\"},\"group\":{\"additionalProperties\":false,\"properties\":{\"basis\":{\"enum\":[\"measured\",\"estimated\",\"subscription\",\"unavailable\"],\"type\":\"string\"},\"currency\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"currency\",\"basis\"],\"type\":\"object\"},\"knownVersion\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"category\"],\"type\":\"object\"}")},
 		"project_resources":             {Read: true, Long: false, Errors: []int{400, 404, 409, 503}, Auth: "project:projectId", Agent: "bound:project", Description: "Read prepared project resource figures/version and current progress; requires projectId", Changes: []string{"resource_summary"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"knownVersion\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"project_view":                  {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "One project's Overview in one read (docs/design-system/pages/projects.md): its open questions and the Lab decisions waiting for you (finished experiments without a decision, each variant with its score, trials, failures, median time and cost), tasks in flight, the pipelines it uses grouped by job (catalogue methods in use or scoped to it and the pipelines its Lab experiments ran, each with its best result on the project's sample), the latest results and conversations, and delivery (pull requests in flight, merged count, the last merge). Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "experiment", "artifact", "delivery:delivery-state:", "definition", "host", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},

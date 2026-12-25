@@ -55,7 +55,7 @@ One read for the catalogue and the Summary: `projects_view` (a view operation, [
 
 ### States
 
-* **Not ready:** the project head shows readiness reasons in the attention tone, with the fix action named; the project still opens.
+* **Not ready:** the project head shows the state and the first missing item of [project readiness](../../contracts/execution-and-dispatch.md#project-readiness) in the attention tone, pointing at Setup, which names each next step; the project still opens.
 * **Phone (390 px):** project list; an opened project shows its facets as a scrollable tab bar inside the work area; a task opens full screen.
 
 ### Owner decision (target)
@@ -88,7 +88,7 @@ Canvas [screens/projects.bl](../board/screens/projects.bl): idle, a task open in
 
 **App routes:** the Target routes above, served by one view (`app/src/views/projects.tsx`) for the four internal screens `projects`, `tasks`, `results` and `delivery` (`app/src/routes.ts` maps `/projects/FLT/tasks/T-FLT-42` to the Tasks view filtered to the project, `/tasks/T-FLT-42?project=<id>`). Check: a live check on the deployed site.
 
-* **Control column:** one row per project, every project including those with no work: the tile (settings `color`, `pattern`), the bold name and `description · domain`, then the fact counts (needs setup when the readiness check fails, with its reason as the tooltip; open questions, sessions working, tasks in flight); a project with nothing shows no facts. Search by name, id or code. Ignored projects are left out (OR-34). New project is the shell action.
+* **Control column:** one row per project, every project including those with no work: the tile (settings `color`, `pattern`), the bold name and `description · domain`, then the fact counts (needs setup unless [project readiness](../../contracts/execution-and-dispatch.md#project-readiness) is ready, with its state and first missing item as the tooltip; open questions, sessions working, tasks in flight); a project with nothing shows no facts. Search by name, id or code. Ignored projects are left out (OR-34). New project is the shell action.
 * **Idle:** the tab bar Summary · Tasks · Delivery · Results over the projects in focus. Summary: open questions as question cards, each project's tile, name and its sessions working and tasks in flight as fact counts, delivery in flight.
 * **A project open:** detail head (close, the project tile, name with its muted `description · domain` from `project_list`, questions and sessions working from `projects_view` as fact counts, readiness reason; Talk to PM opens the project's PM conversation from `project_view`, else `/conversations/new?in=<project>&role=pm`), then the facets:
   * **Overview, Pipelines, a pipeline page, History:** as the Target describes (`app/src/views/project-overview.tsx`); a Lab decision's choices link to the experiment and write nothing here.
