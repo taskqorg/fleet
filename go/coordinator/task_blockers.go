@@ -134,17 +134,18 @@ func workOfTask(q *Request, run, task string) bool {
 // personalDecision: the fields of a question that a signed-in person decides in person (fleet-people-access.md#question-answer-authority).
 type personalDecision struct {
 	SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`
+	ModelLine      json.RawMessage `json:"modelLine"` // the cost of a model line's new model
 }
 
 func personalDecisionOf(row db.Question) (d personalDecision, err error) {
 	return d, lenientDecode(row.Data, &d)
 }
 
-func (d personalDecision) any() bool { return jsonGiven(d.SiteAccessKeys) }
+func (d personalDecision) any() bool { return jsonGiven(d.SiteAccessKeys) || jsonGiven(d.ModelLine) }
 
-// mayDecide: site access needs the owner, in person.
+// mayDecide: site access and a model's cost need the owner, in person.
 func (d personalDecision) mayDecide(q *Request) bool {
-	return designChoiceAuthority(q) && (!jsonGiven(d.SiteAccessKeys) || q.person.Owner) && answersInPerson(q)
+	return designChoiceAuthority(q) && (!d.any() || q.person.Owner) && answersInPerson(q)
 }
 
 func questionAnswerAuthority(q *Request, row db.Question) error {
@@ -205,6 +206,9 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	}
 	if jsonGiven(personal.SiteAccessKeys) && !personal.mayDecide(q) {
 		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
+	}
+	if jsonGiven(personal.ModelLine) && !personal.mayDecide(q) {
+		return fail(403, "Only the Fleet owner accepts the cost of a new model")
 	}
 	if jsonGiven(data["designOffer"]) && !designChoiceAuthority(q) {
 		return fail(403, "Fleet design approval requires Fleet owner authority")

@@ -1632,10 +1632,16 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	case previous != nil:
 		binding.Models, binding.ModelsObservedAt, binding.RejectedModels = previous.Models, previous.ModelsObservedAt, previous.RejectedModels
 	}
-	if b.Models != nil && previous != nil && previous.Models != nil {
-		modelOffersChanged(q, contract.ProfileHarness(a.Harness), previous.Models, binding.Models)
-	} else if b.Models != nil {
-		modelOffersChanged(q, contract.ProfileHarness(a.Harness), binding.Models, binding.Models)
+	if b.Models != nil {
+		before := previous
+		if before == nil { // a new slot takes over the host's login
+			before = a.binding(host, nil, false)
+		}
+		offered := binding.Models
+		if before != nil && before.Models != nil {
+			offered = before.Models
+		}
+		modelOffersChanged(q, contract.ProfileHarness(a.Harness), offered, binding.Models)
 	}
 	check := accountCheckRec{ID: checkID, AccountID: a.ID, HostID: host, Binding: b.Binding,
 		accountCheckPayload: accountCheckPayload{Readiness: b.Readiness, Roots: roots, Reason: jsonBytes(reason), NativeLoginObserved: b.NativeLoginObserved,

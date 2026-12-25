@@ -496,7 +496,7 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 			s.markInstructions(thread, instructions)
 		}
 		started := M{"type": "thread.started", "thread_id": thread, "harnessVersion": s.version, "native": v}
-		if held == "" && r.Model != "" { // a resumed thread answers with the model it was opened with
+		if r.Model != "" { // start, resume and fork all answer with the model applied to this run
 			started["model"] = r.Model
 		}
 		return next, started, false, nil

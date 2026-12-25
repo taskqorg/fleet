@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,7 +145,7 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 			return err
 		}
 	}
-	if candidate == "" {
+	if candidate == "" || !slices.Contains(offered, candidate) { // a tried model can be gone again
 		return nil
 	}
 	// A model the profile once had is not taken again: a person stepped back from it.
@@ -250,34 +251,53 @@ func modelLineTrial(q *Request, group string, line contract.ModelLineInfo, harne
 	return expLaunch(q, v.Id)
 }
 
-// modelCostsMore: why the owner decides before the move, "" when the new model's input and output prices are both known
-// and not above the current model's.
+// modelCostsMore: why the owner decides before the move, "" when both models have input and output prices, the same
+// token units in the same currencies, and none of the new model's is higher.
 func modelCostsMore(q *Request, current, next string) (string, error) {
-	price := func(model, unit string) (float64, bool, error) {
+	rates := func(model string) (map[string]db.PriceEntry, error) {
 		rows, err := q.db().PricesList(q.ctx(), model)
-		for _, r := range rows {
-			if r.Unit == unit && !r.EffectiveFrom.After(time.Now()) {
-				v, perr := strconv.ParseFloat(r.Price, 64)
-				return v, perr == nil, perr
+		out := map[string]db.PriceEntry{}
+		for _, r := range rows { // newest first per unit
+			if _, seen := out[r.Unit]; !seen && !r.EffectiveFrom.After(time.Now()) {
+				out[r.Unit] = r
 			}
 		}
-		return 0, false, err
+		return out, err
+	}
+	old, err := rates(current)
+	if err != nil {
+		return "", err
+	}
+	now, err := rates(next)
+	if err != nil {
+		return "", err
 	}
 	for _, unit := range []string{"input_tokens", "output_tokens"} {
-		old, haveOld, err := price(current, unit)
+		if _, ok := now[unit]; !ok {
+			return next + " has no price in Fleet", nil
+		}
+		if _, ok := old[unit]; !ok {
+			return current + " has no price in Fleet, so the two cannot be compared", nil
+		}
+	}
+	units := slices.Concat(slices.Collect(maps.Keys(old)), slices.Collect(maps.Keys(now)))
+	slices.Sort(units)
+	for _, unit := range slices.Compact(units) {
+		a, haveOld := old[unit]
+		b, haveNew := now[unit]
+		if !haveOld || !haveNew || a.Currency != b.Currency {
+			return "the prices of " + current + " and " + next + " cannot be compared for " + unit, nil
+		}
+		was, err := strconv.ParseFloat(a.Price, 64)
 		if err != nil {
 			return "", err
 		}
-		new, haveNew, err := price(next, unit)
-		switch {
-		case err != nil:
+		is, err := strconv.ParseFloat(b.Price, 64)
+		if err != nil {
 			return "", err
-		case !haveNew:
-			return next + " has no price in Fleet", nil
-		case !haveOld:
-			return current + " has no price in Fleet, so the two cannot be compared", nil
-		case new > old:
-			return fmt.Sprintf("%s costs more per %s: $%g per million against $%g", next, strings.TrimSuffix(unit, "s"), new*1e6, old*1e6), nil
+		}
+		if is > was {
+			return fmt.Sprintf("%s costs more per %s: %g %s per million against %g", next, strings.TrimSuffix(unit, "s"), is*1e6, b.Currency, was*1e6), nil
 		}
 	}
 	return "", nil
@@ -333,7 +353,8 @@ func modelLineMove(q *Request, id string, line contract.ModelLineInfo, model str
 	q.person = nil // the revision is Fleet's own, not the owner's
 	defer func() { q.person = owner }()
 	message := fmt.Sprintf("%s moved from %s to %s after its trial", line.Name, current, model)
-	if _, err := appendRevision(q, "agent", id, head.Head, &text, head.RepoSha, "editor", message); err != nil {
+	// A person's unsaved draft of the profile stays.
+	if _, err := appendRevisionWithDraft(q, "agent", id, head.Head, &text, head.RepoSha, "editor", message, true); err != nil {
 		return err
 	}
 	if err := publishAfterSave(q, contract.DefinitionKey{Kind: contract.DefinitionKindAgent, Id: id}); err != nil {
