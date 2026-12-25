@@ -116,6 +116,35 @@ func (q *Queries) AgentQuestions(ctx context.Context, arg AgentQuestionsParams) 
 	return items, nil
 }
 
+const modelLineOpenQuestions = `-- name: ModelLineOpenQuestions :many
+SELECT id, request_id FROM question WHERE state='open' AND tombstoned_at IS NULL AND starts_with(request_id, $1::text)
+`
+
+type ModelLineOpenQuestionsRow struct {
+	ID        string
+	RequestID *string
+}
+
+func (q *Queries) ModelLineOpenQuestions(ctx context.Context, prefix string) ([]ModelLineOpenQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, modelLineOpenQuestions, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ModelLineOpenQuestionsRow
+	for rows.Next() {
+		var i ModelLineOpenQuestionsRow
+		if err := rows.Scan(&i.ID, &i.RequestID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const questionAnswer = `-- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=$1,answered_by=$2,
  answered_at=CASE WHEN $3::boolean THEN clock_timestamp() ELSE $4 END WHERE id=$5

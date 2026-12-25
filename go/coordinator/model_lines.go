@@ -141,7 +141,10 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 			had[old.text("model")] = true
 		}
 	}
-	// One candidate at a time: one with a trial or an open question is finished before another starts.
+	if waits, err := modelLineCard(q, id, current, offered); err != nil || waits {
+		return err
+	}
+	// One candidate at a time: a trial is finished before another starts.
 	next := ""
 	for _, candidate := range lineCandidates(line, current, offered, had) {
 		group := modelLineGroup + id + ":" + candidate
@@ -188,6 +191,27 @@ func modelLineStep(q *Request, p rawObject, harness contract.ProfileHarness, acc
 		return nil
 	}
 	return modelLineTrial(q, modelLineGroup+id+":"+next, line, harness, next, accounts)
+}
+
+// modelLineCard: whether the profile waits for the owner. A profile has at most one open question, and it stands only
+// while Fleet can make its move: from the current model, to one still offered. Any other is withdrawn.
+func modelLineCard(q *Request, id, current string, offered []string) (bool, error) {
+	prefix := modelLineGroup + id + ":"
+	open, err := q.db().ModelLineOpenQuestions(q.ctx(), prefix)
+	if err != nil {
+		return false, err
+	}
+	waits := false
+	var stale []string
+	for _, c := range open {
+		next, from, _ := strings.Cut(strings.TrimPrefix(deref(c.RequestID), prefix), " from ")
+		if from == current && slices.Contains(offered, next) {
+			waits = true
+		} else {
+			stale = append(stale, c.ID)
+		}
+	}
+	return waits, questionsWithdrawReason(q, stale, "Fleet can no longer make this move")
 }
 
 // modelLineOtherAnswered: why a passed trial does not count: a run of it was answered by another model.
@@ -307,12 +331,15 @@ func modelCostsMore(q *Request, current, next string) (string, error) {
 	return "", nil
 }
 
-// modelLineAsk asks the owner once and returns the answer, "" while there is none.
+// modelLineAsk asks the owner once and returns the answer, "" while there is none; a withdrawn question keeps the model.
 func modelLineAsk(q *Request, request, profile string, line contract.ModelLineInfo, current, next, why string) (string, error) {
 	asked, err := q.db().QuestionByRequest(q.ctx(), request)
 	if err == nil {
-		if string(asked.State) != "answered" {
+		switch string(asked.State) {
+		case "open":
 			return "", nil
+		case "withdrawn":
+			return modelLineKeep, nil
 		}
 		return deref(asked.Answer), nil
 	}

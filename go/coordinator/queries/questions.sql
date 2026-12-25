@@ -103,3 +103,6 @@ LEFT JOIN LATERAL (
  AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) qm ON true;
+
+-- name: ModelLineOpenQuestions :many
+SELECT id, request_id FROM question WHERE state='open' AND tombstoned_at IS NULL AND starts_with(request_id, @prefix::text);
