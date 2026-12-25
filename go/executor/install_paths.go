@@ -185,8 +185,19 @@ func bwrapReady() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
-	bwrap, err := exec.LookPath("bwrap")
+	bwrap, err := bwrapPath()
 	return err == nil && bwrapStarts(bwrap) == nil
+}
+
+// bwrapPath finds bwrap in PATH, then in the standard folders: a worker's PATH holds only the pinned host tools.
+func bwrapPath() (string, error) {
+	bwrap, err := exec.LookPath("bwrap")
+	for _, p := range []string{"/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"} {
+		if err != nil {
+			bwrap, err = exec.LookPath(p)
+		}
+	}
+	return bwrap, err
 }
 
 // verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made
@@ -278,7 +289,7 @@ func shellGuardCLI(args []string) error {
 		fmt.Fprintln(os.Stderr, "Bash refused:", err)
 		os.Exit(126)
 	}
-	bwrap, err := exec.LookPath("bwrap")
+	bwrap, err := bwrapPath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Bash refused: bwrap is missing")
 		os.Exit(126)
@@ -334,13 +345,7 @@ func guardHarnessCommand(cmd *exec.Cmd) error {
 	if err != nil {
 		return err
 	}
-	// The worker has an empty environment (no PATH): look in the standard places too.
-	bwrap, err := exec.LookPath("bwrap")
-	for _, d := range []string{"/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"} {
-		if err != nil {
-			bwrap, err = exec.LookPath(d)
-		}
-	}
+	bwrap, err := bwrapPath()
 	if err != nil {
 		return errors.New("bwrap is missing, so the trusted install paths cannot be guarded")
 	}

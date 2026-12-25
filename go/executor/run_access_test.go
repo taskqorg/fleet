@@ -474,6 +474,9 @@ func codeModePrefixInWorker(t *testing.T, home, env string, claudeEnv []string) 
 	claude := exec.Command("claude", "--tools", "Read", "--settings", "{}")
 	claude.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
 	noErr(t, claudeBindLaunches(claude, servers, nil))
+	if b, err := os.ReadFile(wrapper); err != nil || strings.Contains(string(b), " mcp code ") {
+		t.Errorf("a launch leaves the Linux guard: %v %s", err, b)
+	}
 	for script, starts := range map[string]bool{
 		"echo ok": true,
 		"bwrap --unshare-net --dev-bind / / /bin/true":          true, // Code Mode's own sandbox starts inside the guard

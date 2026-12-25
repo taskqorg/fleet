@@ -330,7 +330,8 @@ func writePrivateShell(dir, executor, spec string, folders []string, launches ..
 		for i, a := range argv {
 			argv[i] = shQuote(a)
 		}
-		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" "+shQuote(shellPath())+" -c \"$cmd\"\n")), 0o700)
+		// No launch leaves this guard: bwrap nests, so Code Mode's server starts its own sandbox inside it.
+		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec("", "", "exec "+strings.Join(argv, " ")+" "+shQuote(shellPath())+" -c \"$cmd\"\n")), 0o700)
 	}
 	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec", launches...)), 0o700)
 }
