@@ -10,7 +10,7 @@ Run only when a person asks. A bot cannot start another bot, and the hub offers 
 Work on the three general bots (project `fleet-canary`, profiles `bot-claude`, `bot-codex`, `bot-antigravity`; `bot_list`) side by side.
 
 1. Cases: the rows marked "Quick check" in [What a bot does](../../../docs/contracts/persistent-bots.md#what-a-bot-does). "How to cause it" says what to do, "Fleet record that proves it" says what to read.
-2. Fleet pauses a bot that reaches 20 runs in an hour, far above its usual: put several cases into one `bot_run` text where the records still tell them apart, and keep each bot well below that, counting the runs it already had (`bot_runs`).
+2. Fleet pauses a bot that reaches 20 runs in an hour, far above its usual: put several cases into one `bot_run` text where the records still tell them apart, and keep each bot well below that, counting the runs it already had (`bot_runs`) and its helpers' runs, which count too and are not listed there.
    Run cases with `bot_run` {botId, text}, one message at a time per bot. It goes into the bot's one standing conversation; you cannot ask for a new one: what needs one is `cannot`.
 3. Put a fresh random word into every case. Judge only by Fleet's records (`bot_runs`, `execution_events`, `bot_get`, `task_get`, `session_get`), never by what the bot says.
 4. The bot did not try: repeat the case once. Then it is `not checked`.
