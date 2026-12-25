@@ -1419,16 +1419,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	out := []*candidate{}
-	// Hosts this work failed preparing on and that nothing started on since (hostfault.go): one rank step, like the
-	// subscription skips, so a paused, exhausted or ended subscription and a failed host follow one placement rule.
-	faultMarks, err := hostFaultMarks(q, e.ID)
-	if err != nil {
-		return nil, err
-	}
-	faulty := map[string]hostFaultMark{}
-	for _, m := range faultMarks {
-		faulty[m.Host] = m
-	}
 	routes, err := routeStates(q)
 	if err != nil {
 		return nil, err
@@ -1646,10 +1636,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if !ok {
 				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
-				continue
-			}
-			if m, bad := faulty[id]; bad {
-				skip(m.placementSkip())
 				continue
 			}
 			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
@@ -2133,7 +2119,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
+	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig))
 	skipAvoidedBotHost(out, e.avoidBotHost)
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
@@ -2747,17 +2733,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
 				return nil
 			}
-			account := ""
-			if best.binding != nil {
-				account = best.binding.AccountID
-			}
-			noCheckout := contract.RunsWithoutCheckout(best.Harness, e.AgentConfig)
-			if ok, err := routeClaimTrial(q, best.Host, best.Harness, account, deref(e.projectID()), e.ID, noCheckout); err != nil {
-				return err
-			} else if !ok {
-				wakeDispatchAfter(q) // another pass took the down route's check since this one ranked: rank again
-				return nil
-			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
 			claimed.BotHomeBusySince = nil
 			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait, claimed.HostRefusals = nil, nil, nil, nil
@@ -3167,7 +3142,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			})
 		}
 		if (bot == nil || bot.home == "") && (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
-			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
+			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) &&
+			!strings.HasPrefix(cause, "route:") { // route health owns that wait and its Problem (routetest.go)
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {
 				s.fix = unprobedModelFix
@@ -4247,12 +4223,6 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 			return c, nil, nil
 		}
 	}
-	for _, c := range cs { // a share never blocks work: with nothing else to run, the first-ranked route that lost its turn runs
-		if routeShareLiftable(c) {
-			c.Skipped, c.Cause = "", ""
-			return c, nil, nil
-		}
-	}
 	if len(cs) > 0 {
 		wait = cs[0]
 		// A host the project's placement excludes is no route: its refusal never hides the browser wait either (T-FLT-1142).
@@ -4264,8 +4234,8 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 				}
 			}
 		}
-		for _, c := range cs { // a losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
-			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
+		for _, c := range cs { // an avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":avoided") {
 				wait = c
 				break
 			}
@@ -4277,16 +4247,6 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	return nil, wait, nil
 }
 
-func routeShareSkipped(c *candidate) bool {
-	return strings.HasPrefix(c.Cause, "route:") && strings.HasSuffix(c.Cause, ":share")
-}
-
-// routeShareLiftable: a route-share skip the fallback may lift. A kind with no owner share is never started by it
-// (only the zero share override does that), nor is a route whose stop budget is reached.
-func routeShareLiftable(c *candidate) bool {
-	return routeShareSkipped(c) && c.stopBudget == nil && !c.Stop && (!c.noShare && !c.zeroShare || c.shareOverride)
-}
-
 func stopped(cs []*candidate) bool {
 	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.Stop })
 }
@@ -4294,10 +4254,8 @@ func stopped(cs []*candidate) bool {
 // budgetStop: a reached stop budget noted on a candidate whose skip it did not replace.
 type budgetStop struct{ id, reason string }
 
-// applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go). Share skips never
-// block work: dispatchChoice lifts the first-ranked share skip when nothing else can run, across every candidate group;
-// a continuation is exempt on its home route only (host and account).
-func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes map[routeKey]routeState, harness, project, home, homeAccount string, now time.Time) {
+// applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go).
+func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout bool) {
 	for _, c := range out {
 		if c.Skipped != "" {
 			continue
@@ -4306,14 +4264,10 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 		if c.binding != nil {
 			k.account = c.binding.AccountID
 		}
-		s, ok := routes[k]
-		if !ok {
+		if noCheckout && checkoutCause(routes[k].LastCause) {
 			continue
 		}
-		if checkoutCause(s.Cause) && contract.RunsWithoutCheckout(harness, e.AgentConfig) {
-			continue
-		}
-		if code, reason, cause := routeSkip(s, e.ID, k, now, home != "" && c.Host == home && balanceCandidateAccount(c) == homeAccount); code != "" {
+		if code, reason, cause := routeSkip(routes[k], k); code != "" {
 			skipCandidate(c, code, cause, reason)
 		}
 	}
@@ -4327,7 +4281,7 @@ func preferOtherBotHost(q *Request, bot string, out []*candidate, without func(h
 	if err != nil || host == "" {
 		return out, err
 	}
-	if slices.ContainsFunc(out, func(c *candidate) bool { return c.Host != host && (c.Skipped == "" || routeShareLiftable(c)) }) {
+	if slices.ContainsFunc(out, func(c *candidate) bool { return c.Host != host && c.Skipped == "" }) {
 		return without(host)
 	}
 	for _, c := range out {
@@ -4341,7 +4295,7 @@ func preferOtherBotHost(q *Request, bot string, out []*candidate, without func(h
 // skipAvoidedBotHost gives the routes on the host that preferOtherBotHost leaves out their refusal.
 func skipAvoidedBotHost(out []*candidate, host string) {
 	for _, c := range out {
-		if host != "" && c.Host == host && (c.Skipped == "" || routeShareSkipped(c)) {
+		if host != "" && c.Host == host && c.Skipped == "" {
 			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
 		}
 	}

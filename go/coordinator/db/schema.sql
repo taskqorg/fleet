@@ -1629,14 +1629,21 @@ CREATE TABLE route_health (
   "account_id" text NOT NULL,
   "project_id" text NOT NULL,
   "state" text NOT NULL,
-  "step" integer NOT NULL,
   "last_cause" text NOT NULL,
   "failures" integer NOT NULL,
   "last_success_at" timestamp with time zone,
   "since" timestamp with time zone NOT NULL,
   "next_check_at" timestamp with time zone,
-  "diagnosis" text,
-  "last_execution_id" text NOT NULL
+  "detail" text NOT NULL,
+  "fault" text NOT NULL,
+  "proven_by" text NOT NULL,
+  "tested_at" timestamp with time zone,
+  "passed_at" timestamp with time zone,
+  "held_until" timestamp with time zone,
+  "test_execution_id" text NOT NULL,
+  "test_failures" integer NOT NULL,
+  "unknown_tests" integer NOT NULL,
+  "problem_cause" text NOT NULL
 );
 CREATE TABLE route_health_seen (
   "execution_id" text NOT NULL,

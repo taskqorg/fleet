@@ -38,7 +38,6 @@ func TestContinuationPlace(t *testing.T) {
 		{name: "checkout gone", cause: cause("path-missing"), change: func(e *dispatchExecution, _ *dispatchContext) { e.TaskID = ptr("t") }},
 		{name: "checkout gone, no other route", cause: cause("path-missing"), change: func(e *dispatchExecution, _ *dispatchContext) { e.TaskID = ptr("t") }, noOther: true},
 		{name: "tool gone", cause: cause("tool:codex"), change: func(e *dispatchExecution, _ *dispatchContext) { e.TaskID = ptr("t") }},
-		{name: "lost its last run", cause: hostLostPlacementCause(host)},
 		{name: "the bot's last wake had no Fleet operations", cause: cause("no-operations")},
 		{name: "host removed", cause: cause("offline"), change: func(_ *dispatchExecution, k *dispatchContext) { delete(k.hosts, host) }},
 	} {

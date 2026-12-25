@@ -1,15 +1,16 @@
 package main
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
-// Requirement: docs/designs/fleet-route-health.md: a route that fails before the agent starts takes less work, then none,
-// and returns through a check. Risk: a broken route takes and fails every run, or never opens again and its queue stops.
+// Requirement: docs/designs/fleet-route-health.md: a route that fails before the agent starts is tested, closes when a
+// test or a second run fails, and opens again only on a passing test or a started run. Risk: a broken route takes and
+// fails every run, a flapping route opens and closes without end, or a route stays closed and its queue stops.
 func TestRouteState(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 
@@ -35,78 +36,66 @@ func TestRouteState(t *testing.T) {
 	})
 
 	t.Run("transitions", func(t *testing.T) {
-		later := now.Add(routeProbeEvery)
+		ago, soon := now.Add(-time.Minute), now.Add(time.Minute)
 		fail := routeEvent{Failure: true, Cause: "host-remote"}
-		suspect := routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}
-		down := routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &later}
+		pass, failed := routeEvent{Test: routeTestPassed}, routeEvent{Test: routeTestFailed, Cause: "host-files"}
+		suspect := db.RouteHealth{State: RouteSuspect, LastCause: "host-remote", Failures: 1, Since: ago}
+		down := db.RouteHealth{State: RouteDown, LastCause: "host-remote", Since: ago, TestFailures: 1}
+		held := db.RouteHealth{State: RouteDown, Since: ago, HeldUntil: &soon}
 		for _, c := range []struct {
 			name  string
-			from  routeState
+			from  db.RouteHealth
 			ev    routeEvent
 			state string
-			share int
 		}{
-			{"first failure", routeState{}, fail, RouteSuspect, 50},
-			{"another cause", suspect, routeEvent{Failure: true, Cause: "host-files"}, RouteSuspect, 50},
-			{"the same cause again", suspect, fail, RouteDown, 0},
-			{"suspect, then a run that started", suspect, routeEvent{Started: true}, RouteHealthy, 100},
-			{"down, an ordinary success", down, routeEvent{Success: true}, RouteDown, 0},
-			{"down, the check fails", down, routeEvent{Failure: true, Trial: true, Cause: "host-files"}, RouteDown, 0},
-			{"down, the check passes", down, routeEvent{Success: true, Trial: true}, RouteRecovering, 25},
-			{"recovering, a success", routeState{State: RouteRecovering, Step: 1}, routeEvent{Success: true}, RouteRecovering, 50},
-			{"recovering, the last success", routeState{State: RouteRecovering, Step: 2}, routeEvent{Success: true}, RouteHealthy, 100},
-			{"recovering, a failure", routeState{State: RouteRecovering, Step: 1}, fail, RouteDown, 0},
+			{"first failure", db.RouteHealth{}, fail, RouteSuspect},
+			{"the same cause again", suspect, fail, RouteDown},
+			{"soon after a passing test", db.RouteHealth{State: RouteHealthy, PassedAt: &ago}, fail, RouteDown},
+			{"suspect, a run started", suspect, routeEvent{Proof: true, Began: now}, RouteHealthy},
+			{"suspect, a run from before the fall", suspect, routeEvent{Proof: true, Began: now.Add(-time.Hour)}, RouteSuspect},
+			{"suspect, the test passes", suspect, pass, RouteHealthy},
+			{"suspect, the test fails", suspect, failed, RouteDown},
+			{"down, the test passes", down, pass, RouteHealthy},
+			{"held, the test passes", held, pass, RouteDown},
+			{"down, the test fails again", down, failed, RouteDown},
+			{"down, no verdict", down, routeEvent{Test: routeTestUnknown}, RouteDown},
 		} {
 			got := routeNext(c.from, c.ev, now)
-			if got.State != c.state || routeShare(got.State, got.Step) != c.share {
-				t.Errorf("%s: %s at %d%%, want %s at %d%%", c.name, got.State, routeShare(got.State, got.Step), c.state, c.share)
+			if got.State != c.state {
+				t.Errorf("%s: %s, want %s", c.name, got.State, c.state)
 			}
-			if (got.State == RouteDown) != (got.NextCheckAt != nil) {
-				t.Errorf("%s: next check %v with state %s: a down route needs one to open again", c.name, got.NextCheckAt, got.State)
+			if (got.State != RouteHealthy) != (got.NextCheckAt != nil) && c.ev.Test != "" {
+				t.Errorf("%s: next test %v with state %s: a route that is not healthy needs one", c.name, got.NextCheckAt, got.State)
+			}
+		}
+	})
+
+	t.Run("verdict", func(t *testing.T) {
+		ok := func(check string) contract.ReadinessCheck {
+			return contract.ReadinessCheck{Check: check, Status: contract.CheckStatusOk}
+		}
+		bad := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed}
+		for name, c := range map[string]struct {
+			checks []contract.ReadinessCheck
+			want   string
+		}{
+			"pass":            {[]contract.ReadinessCheck{ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestPassed},
+			"an old executor": {[]contract.ReadinessCheck{ok("remote")}, routeTestUnknown},
+			"the fetch fails": {[]contract.ReadinessCheck{bad, ok(contract.RouteCheckWorktree)}, routeTestFailed},
+		} {
+			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})).Test; got != c.want {
+				t.Errorf("%s: %q, want %q", name, got, c.want)
 			}
 		}
 	})
 
 	t.Run("placement", func(t *testing.T) {
 		k := routeKey{host: "a", kind: "claude", project: "app"}
-		later, due := now.Add(time.Minute), now.Add(-time.Minute)
-		loses := "" // a run that loses the suspect route's turn
-		taken := 0
-		for i := range 1000 {
-			if id := fmt.Sprintf("run-%d", i); routeShareTurn(routeState{State: RouteSuspect}, id, k) {
-				taken++
-			} else {
-				loses = id
-			}
-		}
-		if taken < 440 || taken > 560 {
-			t.Fatalf("a suspect route takes %d of 1000 runs, want about half", taken)
-		}
-		for _, c := range []struct {
-			name  string
-			state routeState
-			home  string
-			other bool   // a healthy route beside it
-			want  string // the host that runs it
-		}{
-			{"down", routeState{State: RouteDown, NextCheckAt: &later}, "", true, "b"},
-			{"down, nothing else", routeState{State: RouteDown, NextCheckAt: &later}, "", false, ""},
-			{"down, its check is due", routeState{State: RouteDown, NextCheckAt: &due}, "", true, "a"},
-			{"suspect", routeState{State: RouteSuspect}, "", true, "b"},
-			{"suspect, nothing else", routeState{State: RouteSuspect}, "", false, "a"},
-			{"suspect, the run's home", routeState{State: RouteSuspect}, "a", true, "a"},
-		} {
-			out := []*candidate{{Host: "a", Harness: "claude"}}
-			if c.other {
-				out = append(out, &candidate{Host: "b", Harness: "claude"})
-			}
-			(&App{}).applyRouteHealth(&dispatchExecution{ID: loses}, out, map[routeKey]routeState{k: c.state}, "claude", "app", c.home, "", now)
-			got := ""
-			if best, _, _ := dispatchChoice(out); best != nil {
-				got = best.Host
-			}
-			if got != c.want {
-				t.Errorf("%s: runs on %q, want %q", c.name, got, c.want)
+		for state, want := range map[string]string{RouteSuspect: "a", RouteDown: "b"} {
+			out := []*candidate{{Host: "a", Harness: "claude"}, {Host: "b", Harness: "claude"}}
+			applyRouteHealth(out, map[routeKey]db.RouteHealth{k: {State: state}}, "claude", "app", false)
+			if best, _, _ := dispatchChoice(out); best == nil || best.Host != want {
+				t.Errorf("%s: runs on %v, want %q", state, best, want)
 			}
 		}
 	})

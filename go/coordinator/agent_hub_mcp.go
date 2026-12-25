@@ -1116,6 +1116,10 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
 	}
+	// projectIds has its own answer below.
+	if err := refuseUnknownFields(name, rawArgs, "projectId", "projectIds"); err != nil {
+		return hubToolOutcome{}, err
+	}
 	pid := strings.TrimSpace(args.text("projectId"))
 	if pid == "" {
 		return hubToolOutcome{}, fail(400, "projectId is required")
@@ -1166,6 +1170,9 @@ func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hu
 	if _, ok := args["executionId"]; ok && name == "telemetry_trace" {
 		return hubToolOutcome{}, fail(400, "Use traceId; telemetry_query with executionId returns it")
 	}
+	if err := refuseUnknownFields(name, rawArgs, "projectId"); err != nil {
+		return hubToolOutcome{}, err
+	}
 	var projects []agentHubProject
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
@@ -1183,6 +1190,10 @@ func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hu
 		return hubToolOutcome{}, fail(403, "Project "+pid+" is not accessible to your outside agent")
 	}
 	q := &Request{app: a, r: r.WithContext(ctx), person: auth.person, hubSpanProjects: allowed}
+	if name == "telemetry_trace" {
+		delete(args, "projectId") // the hub's own field: a trace is not read by project
+		rawArgs = jsonBytes(args)
+	}
 	res, err := a.runOp(q, name, rawArgs, nil)
 	if trace, ok := res.(contract.TelemetryTraceReply); ok {
 		res = boundedHubTrace(trace)

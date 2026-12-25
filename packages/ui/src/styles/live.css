@@ -600,6 +600,10 @@
   .live-main .lrow[data-kind=task] .lr-in { min-block-size: 2.125rem; }
   .live .lr-in > .lr-main { white-space: normal; overflow-wrap: anywhere; }
   .live .lr-fact { flex: 0 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+  /* A route's fact is a sentence: it takes its own line under the route's name. */
+  .live .lrow[data-kind=route] .lr-in { flex-wrap: wrap; }
+  .live .lrow[data-kind=route] .lr-in > .lr-main { flex: 1 1 calc(100% - 2rem); }
+  .live .lrow[data-kind=route] .lr-in > .lr-fact { flex: 1 1 100%; }
 
   .li[data-composition] .li-top .li-toolbar { column-gap: var(--space-2); justify-content: end; max-inline-size: 25rem; }
   .li[data-composition] .li-when { min-block-size: 1.5rem; }

@@ -138,20 +138,12 @@ func (b *botPlacement) rank(cs []*candidate, e *dispatchExecution, now int64) {
 	}
 	slices.SortStableFunc(cs, func(x, y *candidate) int { return place(x) - place(y) })
 	free, busy := false, false
-	var shared *candidate
 	for _, c := range cs {
 		if c.Host == b.home {
 			code, _ := ClassifyCauseString(c.Cause)
 			free = free || c.Skipped == ""
 			busy = busy || botHostBusy(code)
-			if shared == nil && routeShareLiftable(c) {
-				shared = c
-			}
 		}
-	}
-	if !free && shared != nil { // the named home outranks a route's share, so the spare is not taken for one
-		shared.Skipped, shared.Cause = "", ""
-		return
 	}
 	if free || !busy {
 		return
@@ -161,7 +153,7 @@ func (b *botPlacement) rank(cs []*candidate, e *dispatchExecution, now int64) {
 		return
 	}
 	for _, c := range cs {
-		if c.Host == b.spare && (c.Skipped == "" || routeShareSkipped(c)) {
+		if c.Host == b.spare && c.Skipped == "" {
 			skipCandidate(c, RefusalBotSpareWait, "host:"+b.spare+":bot-spare-wait",
 				fmt.Sprintf("%s is busy; the spare %s takes %s after %s", b.home, b.spare, b.name, b.after))
 		}

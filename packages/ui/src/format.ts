@@ -358,6 +358,13 @@ export function cause(code: string): Cause {
   return { id: c.id, text: c.text, long: code };
 }
 
+/** A stored vocabulary cause id (a route's last cause) as its first sentence; "" without one. */
+export function causeText(id: string): string {
+  if (!id) return '';
+  const all = vocabulary.causes;
+  return (all.find(x => x.id === id) ?? all[all.length - 1]).text.split(/(?<=\.) /)[0].replace(/\.$/, '');
+}
+
 /** A row's cause: its served `failure` when there is one, else its stored `problem` code mapped here; nothing when neither. */
 export function causeOf(failure: FailureLike | null | undefined, code?: string | null): Cause | undefined {
   if (failure) return { id: failure.cause, text: failure.text, long: failure.code };

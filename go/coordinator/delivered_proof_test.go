@@ -15,6 +15,24 @@ import (
 // expected stage is proved. Risk: the task closes although another change was merged, or the deployment failed, is
 // missing or was rolled back.
 func TestDeliveredProof(t *testing.T) {
+	// The turns after a published result, as TaskTurnsAfter reads them (T-FLT-1323): the admitted check could not be
+	// done, and a later message turn of the same conversation, not admitted, did it.
+	turn := func(outcome string, passed, exemptible bool) db.TaskTurnsAfterRow {
+		return db.TaskTurnsAfterRow{SessionID: "publisher", State: "succeeded", Observation: "confirmed",
+			Outcome: outcome, PassedCheck: passed, Exemptible: exemptible}
+	}
+	failed, passed := turn("failed", false, true), turn("succeeded", true, false)
+	for name, c := range map[string]struct {
+		tail []db.TaskTurnsAfterRow
+		want bool
+	}{
+		"failed then proven": {[]db.TaskTurnsAfterRow{failed, turn("", false, false), passed}, false},
+		"proven then failed": {[]db.TaskTurnsAfterRow{passed, failed}, true},
+	} {
+		if got := contradictedAfterCheck(c.tail, "publisher"); got != c.want {
+			t.Errorf("%s: contradicted = %v", name, got)
+		}
+	}
 	merge, head, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 
 	// Two merge requests of one branch that may both be the task's change: a person decides.

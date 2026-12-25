@@ -635,7 +635,7 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 	}
 	for _, k := range names {
 		if !slices.Contains(known, k) {
-			return f, fail(400, "Unknown filter field "+k)
+			return f, fail(400, "Unknown filter field "+k+"; this list takes "+strings.Join(known, ", "))
 		}
 		v, ok := fields[k], false
 		switch k {

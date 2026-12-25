@@ -309,12 +309,8 @@ func placementStallLabel(code RefusalCode) string {
 		return "Eligible hosts are paused"
 	case RefusalHostPreparation:
 		return "Eligible hosts failed preparing this work"
-	case RefusalHostLost:
-		return "Eligible hosts lost this work's last run"
 	case RefusalRouteDown:
 		return "Eligible routes are down"
-	case RefusalRouteShare:
-		return "Eligible routes are recovering"
 	case RefusalSubscriptionPaused:
 		return "Eligible accounts are paused"
 	case RefusalSubscriptionLimit:
@@ -923,13 +919,16 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	evidence := workStallEvidence{
 		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
 		QuestionID:   s.QuestionID,
-		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240), Blocker: s.Blocker,
+		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: strings.Join(strings.Fields(s.Reason), " "), Blocker: s.Blocker,
 	}
 	if s.Blocker == missingCapabilityBlocker {
 		// Another turn, a bot's included, cannot add a tool the placement lacks: the project owner fixes the setting.
 		evidence.OwnerOnlyReason = ownerOnlyAccess
 	}
-	if s.StallKind == deliveryProofStall {
+	if s.StallKind != deliveryProofStall {
+		evidence.Reason = cutRunes(evidence.Reason, 240)
+	} else {
+		// The reason quotes the delivery Problem in full: the person who handles it needs the exact refusal.
 		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
 		evidence.RecoveryKind = deliveryProofStall
 	}

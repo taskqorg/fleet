@@ -2137,14 +2137,21 @@ type RouteHealth struct {
 	AccountID       string
 	ProjectID       string
 	State           string
-	Step            int32
 	LastCause       string
 	Failures        int32
 	LastSuccessAt   *time.Time
 	Since           time.Time
 	NextCheckAt     *time.Time
-	Diagnosis       *string
-	LastExecutionID string
+	Detail          string
+	Fault           string
+	ProvenBy        string
+	TestedAt        *time.Time
+	PassedAt        *time.Time
+	HeldUntil       *time.Time
+	TestExecutionID string
+	TestFailures    int32
+	UnknownTests    int32
+	ProblemCause    string
 }
 
 type RouteHealthSeen struct {
