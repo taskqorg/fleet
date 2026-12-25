@@ -174,13 +174,18 @@ func s3EncodeSegment(s string) string {
 	return b.String()
 }
 
-// probeStore: any HTTP answer from the loopback endpoint means the store process is up.
+// probeStore: any HTTP answer from the loopback endpoint means the store process is up; Garage answers this anonymous
+// GET with 403. store.probe records the result, so the GET has no client span: it would read as a failed coordinator call.
 func probeStore(cfg *storeFile) string {
 	u := str0(cfg.LocalEndpoint)
 	if u == "" {
 		return "missing_endpoint"
 	}
-	r, err := httpClient(2 * time.Second).Get(u)
+	req, err := http.NewRequestWithContext(obs.Unrecorded(context.Background()), http.MethodGet, u, nil)
+	if err != nil {
+		return "transport_error"
+	}
+	r, err := httpClient(2 * time.Second).Do(req)
 	if err != nil {
 		if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 			return "timeout"
