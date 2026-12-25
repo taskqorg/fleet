@@ -5,11 +5,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -335,6 +338,25 @@ func spanBatchRefused(a answer) bool {
 	return a.kind == answerReject && json.Unmarshal([]byte(a.text), &e) == nil && e.StatusCode == a.status &&
 		(a.status == http.StatusRequestEntityTooLarge && e.Message == "Body over 1 MiB" ||
 			(a.status == http.StatusBadRequest || a.status == http.StatusUnprocessableEntity) && strings.Contains(e.Message, "batchId"))
+}
+
+// spansPlain: the next span batch goes uncompressed. A coordinator from before gzip answers 400 to a compressed one, so
+// after a rollback each batch fails once and then goes through.
+var spansPlain atomic.Bool
+
+// postSpans sends a span batch gzip-compressed: the wait for the body was most of a far host's upload.
+func postSpans(ctx context.Context, c *http.Client, url, token string, v any) answer {
+	if spansPlain.Swap(false) {
+		return postHost(ctx, c, url, token, v)
+	}
+	var body bytes.Buffer
+	w := gzip.NewWriter(&body)
+	_, _ = io.WriteString(w, enc(v)) // into memory: neither call fails
+	_ = w.Close()
+	r, err := postBody(ctx, c, url, token, "gzip", &body)
+	a := hostAnswer(ctx, r, err)
+	spansPlain.Store(a.kind == answerReject && a.status == http.StatusBadRequest && !spanBatchRefused(a))
+	return a
 }
 
 // nextSpanBatch: the oldest batch, except that one of the last minute goes before a backlog on its first try. So a host
