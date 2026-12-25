@@ -77,9 +77,10 @@ UPDATE access_grant SET credential = @credential, updated_at = clock_timestamp()
 UPDATE access_grant SET payload = jsonb_set(payload, ARRAY[@field::text], @value::jsonb), updated_at = clock_timestamp() WHERE id = @id;
 
 -- name: AccessWorkPut :exec
--- Queue an operation for a grant; a newer operation replaces a pending one (kitSchedule makes it due at once).
+-- Queue an operation for a grant; a newer operation replaces a pending one (kitSchedule makes it due at once). A probe
+-- only reads, so it never takes the place of one.
 INSERT INTO access_work (grant_id, op) VALUES (@grant_id, @op)
-ON CONFLICT (grant_id) DO UPDATE SET op = excluded.op;
+ON CONFLICT (grant_id) DO UPDATE SET op = excluded.op WHERE excluded.op <> 'probe';
 
 -- name: AccessWorkDue :many
 SELECT grant_id, op, attempts FROM access_work WHERE next_attempt_at <= @now ORDER BY next_attempt_at LIMIT @lim;

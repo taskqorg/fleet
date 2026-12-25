@@ -815,7 +815,7 @@ func (q *Queries) AccessWorkGet(ctx context.Context, grantID string) (AccessWork
 
 const accessWorkPut = `-- name: AccessWorkPut :exec
 INSERT INTO access_work (grant_id, op) VALUES ($1, $2)
-ON CONFLICT (grant_id) DO UPDATE SET op = excluded.op
+ON CONFLICT (grant_id) DO UPDATE SET op = excluded.op WHERE excluded.op <> 'probe'
 `
 
 type AccessWorkPutParams struct {
@@ -823,7 +823,8 @@ type AccessWorkPutParams struct {
 	Op      string
 }
 
-// Queue an operation for a grant; a newer operation replaces a pending one (kitSchedule makes it due at once).
+// Queue an operation for a grant; a newer operation replaces a pending one (kitSchedule makes it due at once). A probe
+// only reads, so it never takes the place of one.
 func (q *Queries) AccessWorkPut(ctx context.Context, arg AccessWorkPutParams) error {
 	_, err := q.db.Exec(ctx, accessWorkPut, arg.GrantID, arg.Op)
 	return err

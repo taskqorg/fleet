@@ -155,7 +155,8 @@ func safeReason(reason string) string {
 func noAnswerText(text string) bool {
 	text = strings.ToLower(text)
 	return strings.Contains(text, "timeout") || strings.Contains(text, "timed out") || strings.Contains(text, "unreachable") ||
-		strings.Contains(text, "connection refused") || strings.Contains(text, "no route")
+		strings.Contains(text, "connection refused") || strings.Contains(text, "no route") ||
+		strings.HasSuffix(text, "eof") || strings.Contains(text, "no such host")
 }
 
 func readinessNew(kind contract.ProjectReadinessItemKind, label, host string) readinessItem {

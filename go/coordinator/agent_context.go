@@ -1060,6 +1060,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	}
 	pid := deref(r.ProjectId)
 	if pid == "" {
+		all := contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}}
 		if valueOr(r.Mode) != contract.ProjectReadinessModeStatus {
 			ids, err := projectIDs(q)
 			if err != nil {
@@ -1069,13 +1070,16 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 				if !mayAccessProjectID(q.person, id) {
 					continue
 				}
-				if _, err := projectReadiness(q, &contract.ProjectReadinessRequest{ProjectId: &id, Mode: r.Mode, CallerSessionId: r.CallerSessionId}); err != nil {
+				one, err := projectReadiness(q, &contract.ProjectReadinessRequest{ProjectId: &id, Mode: r.Mode, CallerSessionId: r.CallerSessionId})
+				if err != nil {
 					return none, err
 				}
+				all.Hosts = append(all.Hosts, one.Hosts...)
 			}
 		}
-		projects, err := visibleReadiness(q)
-		return contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}, Projects: projects}, err
+		var err error
+		all.Projects, err = visibleReadiness(q)
+		return all, err
 	}
 	project := projectSettingsOf(q, pid)
 	if project == nil {
@@ -1130,14 +1134,14 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 }
 
 // checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
-// right, and, when asked, the connection's access_check (some of those are paid calls, so not daily).
+// right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and, when asked, the connection's access_check (some of those are paid calls, so not daily).
 func checkAccess(q *Request, pid string, project rawObject, asked bool) error {
 	in, err := readReadinessInputs(q, nowMs())
 	if err != nil {
 		return err
 	}
 	for _, g := range in.grants[pid] {
-		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "files", "server"}, g.Kind) {
+		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "server"}, g.Kind) {
 			if err := accessQueue(q, g.ID, "", "probe"); err != nil {
 				return err
 			}
