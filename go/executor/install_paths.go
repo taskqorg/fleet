@@ -179,13 +179,15 @@ func ensureInstallPaths() error {
 }
 
 // bwrapGuardOK is whether bwrap starts here (user namespaces allowed): Linux's only shell guard.
-var bwrapGuardOK = sync.OnceValue(func() bool {
+var bwrapGuardOK = sync.OnceValue(bwrapReady)
+
+func bwrapReady() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
 	bwrap, err := exec.LookPath("bwrap")
 	return err == nil && bwrapStarts(bwrap) == nil
-})
+}
 
 // verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made
 // the folders): it fails when the set holds an alias, when a path now resolves elsewhere (it became a link after the
