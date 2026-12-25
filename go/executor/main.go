@@ -166,7 +166,6 @@ var subcommands = map[string]func(args []string) error{
 	"project-publisher":     func([]string) error { return projectpublisher.Serve() },
 
 	"mcp":            func(args []string) error { return runMCP(args) }, // part E2
-	"qualify-mcp":    qualifyMCP,
 	"mcp-guardian":   mcpGuardian,
 	"code-shell":     codeShellGuardian,
 	"shell-guard":    shellGuardCLI,

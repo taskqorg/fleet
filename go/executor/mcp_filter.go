@@ -61,7 +61,7 @@ func plainJSON(raw json.RawMessage) any {
 	return v
 }
 
-func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io.Reader, root string, tools []any, policy string, browserTools *browserToolTelemetry) error {
+func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io.Reader, root string, tools []any, policy string, browserTools *browserToolTelemetry, markListed func()) error {
 	from := json.NewDecoder(input)
 	to := json.NewEncoder(output)
 	server := json.NewDecoder(replies)
@@ -111,6 +111,7 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 				return errors.New("MCP response identity mismatch")
 			}
 			var out any = reply
+			listedTools := false
 			if str0(request.Method) == "initialize" {
 				if result := typedRaw[M](reply["result"]); result != nil {
 					result["capabilities"] = M{"tools": M{}}
@@ -143,10 +144,15 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 				if result := typedRaw[M](reply["result"]); result != nil && !missing {
 					result["tools"] = advertised
 					reply["result"] = json.RawMessage(enc(result))
+					listedTools = len(advertised) > 0 && len(reply["error"]) == 0
 				}
 			}
 			if err := to.Encode(out); err != nil {
 				return err
+			}
+			if listedTools && markListed != nil {
+				markListed()
+				markListed = nil
 			}
 			if browserTools != nil && str0(request.Method) == "tools/call" {
 				payload, failed := reply["error"]

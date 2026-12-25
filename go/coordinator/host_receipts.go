@@ -622,8 +622,8 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			e.Observation, lost = "unconfirmed", true
 		}
 	}
-	deaf := false // a bot run without its Fleet operations: a failed wake, whatever its harness reports
-	if confirmed && kind == "start" && e.BotContext != nil {
+	deaf := false // a run without its Fleet operations fails even if its harness reports completion
+	if confirmed && kind == "start" && e.terminal() {
 		operations, err := runOperations(q, e.ID)
 		if err != nil {
 			return nil, "", err
@@ -661,7 +661,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
-	if (kind == "start" || kind == "script") && status == "completed" && (!wasFinal || restore) {
+	if (kind == "start" || kind == "script") && status == "completed" && (!wasFinal || restore) && !deaf {
 		// Every declaration reaches the gate: a dropped one would let a required output go unwaited.
 		gate, err := artifactGate(q, e.ID, b.Artifacts)
 		if err != nil {

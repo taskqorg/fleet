@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "mcp", "mcp-guardian", "qualify-mcp", "code-shell", "shell-guard", "run-worker", "scene-chromium":
+		case "mcp", "mcp-guardian", "code-shell", "shell-guard", "run-worker", "scene-chromium":
 			if os.Args[1] == "run-worker" {
 				// The grace only bounds a wait for an exit that the fixtures never make: shorten it, keep its order.
 				workerShutdownGrace = 750 * time.Millisecond

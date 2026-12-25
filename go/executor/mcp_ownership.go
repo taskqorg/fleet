@@ -582,12 +582,14 @@ func (c *mcpChild) close() {
 func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, policy string, parentLease ...io.ReadCloser) (resultErr error) {
 	phase, status := "socket", safeMCPStatus(nil)
 	s := typed[mcpLaunchSpec](spec)
+	var markListed func()
 	if prefix := s.ReceiptPath; prefix != "" {
 		f, err := openMCPReceipt(prefix)
 		if err == nil {
 			// An interrupted sidecar leaves explicit unknown, never a fabricated exit.
-			json.NewEncoder(f).Encode(M{"phase": phase, "returnedError": nil, "status": status, "provenance": "runtime-sidecar-observation"})
+			json.NewEncoder(f).Encode(M{"phase": phase, "returnedError": nil, "status": status, "provenance": "runtime-sidecar-observation", "listed": false})
 			f.Sync()
+			markListed = func() { json.NewEncoder(f).Encode(M{"listed": true}) }
 			defer func() {
 				json.NewEncoder(f).Encode(M{"phase": phase, "returnedError": resultErr != nil, "status": safeMCPStatus(status), "provenance": "runtime-sidecar-observation"})
 				f.Sync()
@@ -716,7 +718,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 		}
 	}()
 	phase = "forward"
-	err = filterMCP(queued, ownedOutput, child.in, child.out, root, s.Tools, policy, browserTools)
+	err = filterMCP(queued, ownedOutput, child.in, child.out, root, s.Tools, policy, browserTools, markListed)
 	if unexpectedExit.Load() {
 		return errors.Join(err, errors.New("MCP server exited or status was lost; outcome unknown; no replay"))
 	}

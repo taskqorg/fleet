@@ -1834,6 +1834,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		return false, err
 	}
 	dir := e.commandDir(sid, workspaceKey(l.command))
+	closed.McpListed = mcpListedAtClose(dir, execution, ex.Status == "completed")
 	output := []string{"output"}
 	if st, err := os.Lstat(filepath.Join(dir, "worktree", "output")); err == nil && st.IsDir() {
 		output = []string{"worktree", "output"}
@@ -1869,6 +1870,58 @@ func (e *executor) workerDiagnostics(dir, execution string, c contract.Command, 
 	var diagnostics []string
 	if err := e.artifacts(dir, []string{execution + ".mcp"}, execution, &diagnostics); err != nil {
 		_ = e.event(c, seq, "mcp.diagnostics_unavailable", M{"reason": "safe receipt collection failed"})
+	}
+}
+
+func mcpListedAtClose(dir, execution string, completed bool) map[string]bool {
+	folder := execution + ".mcp"
+	entries, err := os.ReadDir(filepath.Join(dir, folder))
+	if err != nil {
+		return nil
+	}
+	listed := map[string]bool{}
+	unknown := map[string]bool{}
+	servers := map[string]string{sha([]byte("fleet")): "fleet", sha([]byte("code")): "code"}
+	for _, entry := range entries {
+		suffix, receipt := strings.CutPrefix(entry.Name(), "mcp-lifecycle-")
+		hash, _, _ := strings.Cut(suffix, "-")
+		server := servers[hash]
+		if !receipt || server == "" || listed[server] {
+			continue
+		}
+		if status := readMCPListing(dir, folder, entry); status == nil {
+			unknown[server] = true
+			delete(listed, server)
+		} else if *status || completed && !unknown[server] {
+			listed[server] = *status
+		}
+	}
+	return listed
+}
+
+func readMCPListing(dir, folder string, entry os.DirEntry) *bool {
+	if !entry.Type().IsRegular() {
+		return nil
+	}
+	f, err := openInside(dir, []string{folder, entry.Name()})
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	var listed *bool
+	for {
+		var record M
+		switch err := d.Decode(&record); err {
+		case io.EOF:
+			return listed
+		case nil:
+			if value, ok := record["listed"].(bool); ok {
+				listed = &value
+			}
+		default:
+			return nil
+		}
 	}
 }
 
