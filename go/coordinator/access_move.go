@@ -110,8 +110,8 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 	no := contract.AccessServerMoveAskReply{}
 	reason := strings.TrimSpace(r.Reason)
 	switch {
-	case reason == "" || len([]rune(reason)) > 1000 || !accessAddress.MatchString(r.Address) || (r.Via != nil && !accessServerID.MatchString(*r.Via)):
-		return no, fail(400, "Expected address (host or host:port), an optional via (a server id) and a reason of at most 1000 characters")
+	case reason == "" || len([]rune(reason)) > 1000 || !accessAddress.MatchString(r.Address) || (r.Via != nil && (*r.Via == r.Id || !accessServerID.MatchString(*r.Via))):
+		return no, fail(400, "Expected address (host or host:port), an optional via (another server id) and a reason of at most 1000 characters")
 	case !fullAccess(q.person): // the card names addresses, which only full access reads
 		return no, fail(403, "A server is moved for a person with full access")
 	}
@@ -137,16 +137,13 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 	}); err != nil {
 		return no, err
 	}
-	signer, err := accessKey("mover/" + r.Id) // reads the key only: sshd takes the first jump rule of a key
+	signer, err := accessKey("provisioner")
 	if err != nil {
 		return no, err
 	}
 	ctx, cancel := context.WithTimeout(q.ctx(), accessCallBudget)
 	defer cancel()
-	key, err := accessLearnKey(ctx, r.Id, r.Address, via, "moving@"+r.Id, signer)
-	if via != nil { // a rule left behind lets only that key through, and the next ask replaces it
-		_ = accessOnJump(ctx, via.hop(), "jump-deny", "moving@"+r.Id)
-	}
+	key, err := accessLearnKey(ctx, r.Id, r.Address, via, signer)
 	if err != nil {
 		return no, fail(409, err.Error())
 	}
@@ -157,8 +154,8 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 			return err
 		}
 		if len(card) > 0 { // a repeated ask answers the open card
-			if m := accessMoveOf(card[0].Data); m == nil || m.To.Address != r.Address || m.To.Via != through {
-				return fail(409, "A card for another address of "+r.Id+" is open: answer or withdraw it first")
+			if m := accessMoveOf(card[0].Data); m == nil || m.To != (accessSpot{Address: r.Address, Via: through, HostKey: key}) {
+				return fail(409, "A card for another address or host key of "+r.Id+" is open: answer or withdraw it first")
 			}
 			out = reply("asked", card[0].ID)
 			return nil
@@ -184,6 +181,9 @@ func accessServerMoveAsk(q *Request, r *contract.AccessServerMoveAskRequest) (co
 		detail := "Old: " + line(m.From) + "\nNew: " + line(m.To) +
 			"\nAfter Approve: access from " + r.Id + " stops until a person runs the enroll command as root on the new server and access_server_check passes. " +
 			"Fleet then gives the approved grants again with the same scope. The old server is not touched."
+		if through != "" {
+			detail += "\nThe jump server " + through + " already lets Fleet's own key reach the new address."
+		}
 		qid, err := accessSendQuestion(q, scope, detail, r.ProjectId, actor(q, "operator"), "access:move:"+r.Id+":"+newID(), struct {
 			Approval   approvalScope  `json:"approval"`
 			ServerMove accessMoveCard `json:"serverMove"`
