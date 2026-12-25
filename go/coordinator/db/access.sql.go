@@ -56,17 +56,6 @@ func (q *Queries) AccessGrantByConnection(ctx context.Context, connection string
 	return i, err
 }
 
-const accessGrantByQuestion = `-- name: AccessGrantByQuestion :one
-SELECT id FROM access_grant WHERE question_id = $1 AND deleted_at IS NULL
-`
-
-func (q *Queries) AccessGrantByQuestion(ctx context.Context, questionID *string) (string, error) {
-	row := q.db.QueryRow(ctx, accessGrantByQuestion, questionID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
-}
-
 const accessGrantByRequest = `-- name: AccessGrantByRequest :one
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE project_id = $1 AND request_id = $2 AND deleted_at IS NULL
@@ -536,6 +525,31 @@ type AccessGrantSetQuestionParams struct {
 func (q *Queries) AccessGrantSetQuestion(ctx context.Context, arg AccessGrantSetQuestionParams) error {
 	_, err := q.db.Exec(ctx, accessGrantSetQuestion, arg.QuestionID, arg.Payload, arg.ID)
 	return err
+}
+
+const accessGrantsByQuestion = `-- name: AccessGrantsByQuestion :many
+SELECT id FROM access_grant WHERE question_id = $1 AND deleted_at IS NULL ORDER BY created_at, id
+`
+
+// The lines of one approval card.
+func (q *Queries) AccessGrantsByQuestion(ctx context.Context, questionID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, accessGrantsByQuestion, questionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const accessGrantsForConnectionRepair = `-- name: AccessGrantsForConnectionRepair :many

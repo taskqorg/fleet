@@ -30,8 +30,9 @@ FROM access_grant WHERE project_id = @project_id AND request_id = @request_id AN
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE id = $1 AND deleted_at IS NULL;
 
--- name: AccessGrantByQuestion :one
-SELECT id FROM access_grant WHERE question_id = $1 AND deleted_at IS NULL;
+-- name: AccessGrantsByQuestion :many
+-- The lines of one approval card.
+SELECT id FROM access_grant WHERE question_id = $1 AND deleted_at IS NULL ORDER BY created_at, id;
 
 -- name: AccessGrantOfSite :one
 -- The live grant of a project's declared browser target (payload.siteKey: the approved settings); at most one is ready.

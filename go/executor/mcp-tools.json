@@ -392,7 +392,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Ask the owner for access to one resource of this project on an access server: a MySQL or PostgreSQL database's tables (kind mysql or postgres, scope {database, tables}; postgres may exclude tables from [\"*\"]) folders (kind files, scope {paths}), or the state, logs and timers of named services (kind server, scope {services}; level write also restarts and releases them, and names people), level read (write only when the work needs it). The owner gets an approval card with the exact recipe; after Approve Fleet provisions it, probes that reading works and writing is refused, and opens a connection whose tools you get on your next turn. Read the state with access_grants by requestId. For kind youtrack or site, omit server and name people or groups. The level is read, comment or write. When several YouTrack projects are bound, set scope.youtrackProject to the bound project key. Reuse requestId on retry. Ask only for what the task needs.",
+    "description": "Ask the owner for access to one resource of this project on an access server: a MySQL or PostgreSQL database's tables (kind mysql or postgres, scope {database, tables}; postgres may exclude tables from [\"*\"]) folders (kind files, scope {paths}), or the state, logs and timers of named services (kind server, scope {services}; level write also restarts and releases them, and names people), level read (write only when the work needs it). The owner gets an approval card with the exact recipe; after Approve Fleet provisions it, probes that reading works and writing is refused, and opens a connection whose tools you get on your next turn. Read the state with access_grants by requestId. For kind youtrack or site, omit server and name people or groups. The level is read, comment or write. When several YouTrack projects are bound, set scope.youtrackProject to the bound project key. For several lines send one card: ask all but the last with later true, then the last with with [their requestIds]; the owner approves all or strikes lines. Reuse requestId on retry. Ask only for what the task needs.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -543,6 +543,17 @@
             "type": "string"
           },
           "description": "Roster emails whose outside agents may use a database grant. A write grant serves only the people it names."
+        },
+        "later": {
+          "type": "boolean",
+          "description": "Store this line without a card; a later call names it in with."
+        },
+        "with": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "requestIds of your lines stored with later: they and this one go on one card."
         },
         "reason": {
           "type": "string",

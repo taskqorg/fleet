@@ -457,13 +457,19 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 		}
 		// An approval card takes Approve or Not now; free text maps onto them ("go live", "not now").
 		if isApprovalCard(qr.Options) && answer != approvalYes && answer != approvalNo {
+			// A card of several lines takes a strike answer as typed; other free text never approves all its lines.
+			several := len(accessCardOf(qr.Data).Grants) > 0
 			switch {
-			case isApprovalText(answer):
+			case several && accessStrike.MatchString(answer):
+			case isApprovalText(answer) && (!several || approvalShort.MatchString(approvalCore(answer))):
 				answer = approvalYes
 			case isDeclineText(answer):
 				answer = approvalNo
 			default:
 				out.err = fail(400, "tap Approve or Not now")
+				if several {
+					out.err = fail(400, "tap Approve or Not now, or reply: Approve except <line numbers>")
+				}
 				return out
 			}
 		}
@@ -1093,10 +1099,19 @@ func telegramApprovalText(q *Request, c *kitClaim, row *db.TelegramUpdate, room 
 		}
 		cards = append(cards, ids...)
 	}
-	switch len(cards) {
-	case 0:
+	// Words in a room never answer a card of several lines ("approve except 2" would read as all): it is shown instead.
+	several := false
+	if len(cards) == 1 {
+		qr, err := q.db().TelegramQuestionGet(q.ctx(), cards[0])
+		if err != nil {
+			return false, err
+		}
+		several = len(accessCardOf(qr.Data).Grants) > 0
+	}
+	switch {
+	case len(cards) == 0:
 		return false, nil
-	case 1:
+	case len(cards) == 1 && !several:
 		telegramAnswer(q, c, p, cards[0], approvalYes, tgAnswerAt{chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, roomID: room.ID, email: tp.Email})
 		return true, nil
 	}

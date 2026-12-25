@@ -659,7 +659,11 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if blocked, err := openDependency(q, taskID); err != nil || blocked {
 			return "task dependency", now.Add(5 * time.Second), err
 		}
-		if grantID := jsonPathString(question.Data, "access.grant"); grantID != "" {
+		grantIDs := accessCardOf(question.Data).Grants
+		if grantID := jsonPathString(question.Data, "access.grant"); grantID != "" && len(grantIDs) == 0 {
+			grantIDs = []string{grantID}
+		}
+		for _, grantID := range grantIDs {
 			grant, err := q.db().AccessGrantGet(q.ctx(), grantID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return "", time.Time{}, err
