@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // sitePassKeepsTheKey: a host gets a site's session and never its key, the key reaches the declared origin only, and a
@@ -119,14 +121,51 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		return reply.Pass.Cookie
 	}
 
+	// A trace of the call tells its database work from each outside sign-in request, all under the route's server span,
+	// which obs.Handler installs as in main.go.
+	plain := e.server
+	e.server = httptest.NewServer(obs.Handler(plain.Config.Handler, spanName))
+	defer func() { e.server.Close(); e.server = plain }()
+	var mu sync.Mutex
+	var spans []obs.Span
+	obs.SetSink(func(s *obs.Span) {
+		if strings.HasPrefix(s.Name, "site_access.") || s.Name == "POST "+contract.RouteBrowserAccess.Path {
+			mu.Lock()
+			defer mu.Unlock()
+			spans = append(spans, *s)
+		}
+	})
+	defer obs.SetSink(nil)
+	traced := func(call string, want ...string) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		var parts []string
+		if n := len(spans); n > 0 {
+			route := spans[n-1] // it ends last
+			for _, s := range spans[:n-1] {
+				if s.TraceID == route.TraceID && s.ParentSpanID == route.SpanID {
+					parts = append(parts, strings.TrimPrefix(s.Name, "site_access."))
+				}
+			}
+		}
+		if !slices.Equal(parts, want) {
+			t.Errorf("child spans of %s: %v, want %v", call, parts, want)
+		}
+		spans = nil
+	}
+
 	// The executor's own check learns the outcome only.
 	for _, id := range []string{"dev", "header"} {
 		if code, reply, message := ask(id, nil); code != 200 || deref(reply.ReasonCode) != "verified" || reply.Production != nil {
 			t.Errorf("check of %s: %d %v %s", id, code, deref(reply.ReasonCode), message)
 		}
 	}
-	signIns = nil
+	signIns, spans = nil, nil
 	first := pass(nil)
+	traced("a new pass", "database", "sign_in", "database")
+	pass(nil)
+	traced("a kept pass", "database", "database")
 	if pass(nil) != first || pass(doc{"renew": true}) != first || len(signIns) != 1 {
 		t.Errorf("a new pass was not kept: %d sign-ins", len(signIns))
 	}
@@ -163,7 +202,9 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 			t.Errorf("check of %s with an open readiness page: %d %q %s, want %s", id, code, deref(reply.ReasonCode), message, want)
 		}
 	}
+	spans = nil
 	checks("dev", "verified")
+	traced("a check with an open readiness page", "database", "sign_in", "sign_in_root")
 	rootStatus = http.StatusForbidden
 	checks("dev", "auth_rejected")
 	checks("header", "verified")

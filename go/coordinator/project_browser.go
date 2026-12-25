@@ -28,7 +28,11 @@ func productionBrowserAccess(q *Request, request *contract.BrowserAccessRequest)
 	if !filepath.IsLocal(projectID) || strings.ContainsAny(projectID, `/\`) || projectID == "." {
 		return empty, nil
 	}
-	granted, err := productionBrowserGranted(q, projectID)
+	var granted bool
+	err := siteDatabase(q.ctx(), func() (err error) {
+		granted, err = productionBrowserGranted(q, projectID)
+		return err
+	})
 	if err != nil || !granted {
 		return empty, err
 	}
