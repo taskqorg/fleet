@@ -132,14 +132,6 @@ func TestAuthority(t *testing.T) {
 	check("machine review with the project's reviewer", profile("reviewer", claudeReviewProfile, reviewer, true), true)
 	check("machine review with another reviewer", profile("reviewer", codexReviewProfile, reviewer, true), false)
 
-	// A person who lost the project starts nothing, but the run can still be ended.
-	for _, c := range []struct {
-		kind, state string
-		want        bool
-	}{{"start", "preparing", true}, {"input", "failed", true}, {"stop", "running", false}, {"teardown", "running", false}, {"script", "cancelled", false}} {
-		check(c.kind+" of a "+c.state+" run waits for the person's access", delegationGated(c.kind, pollExecutionView{State: c.state}, false), c.want)
-	}
-
 	// Nobody edits the owner, and a grant of every project is not full access.
 	roster := []byte(`[{"email":"owner@example.test","roles":["architect"],"owner":true}]`)
 	var refused *HTTPError

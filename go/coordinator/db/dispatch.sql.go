@@ -963,8 +963,7 @@ func (q *Queries) DispMarkPausedStarts(ctx context.Context, taskID string) error
 
 const dispNeedsSweep = `-- name: DispNeedsSweep :one
 WITH unfinished AS MATERIALIZED (SELECT seq FROM execution WHERE state IN ('preparing','running','waiting') ORDER BY seq LIMIT 1)
-SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce(delegation->>'continuationExecutionId','')='' AND coalesce(delegation->>'state','')<>'suppressed')
- OR EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ $1::text)
+SELECT (EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ $1::text)
  OR EXISTS(SELECT 1 FROM unfinished)
  OR EXISTS(SELECT 1 FROM task t WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
   AND coalesce(t.wait_reason,'') NOT IN ('no worker role','no designer role','worker start refused')
@@ -975,7 +974,7 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
   AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))))::boolean
 `
 
-// Open delegations, open stall problems (causes matching the pattern), unfinished executions or a queued task nothing
+// Open stall problems (causes matching the pattern), unfinished executions or a queued task nothing
 // has started (one waiting for a worker role is rechecked on the next explicit pass). A task scheduled ahead
 // (task_scheduled) needs no sweep until its time: the fallback pass sees it once it is due.
 // unfinished: read in seq order (walkingIndex) from execution_active_seq; with none, every execution was read.
@@ -984,31 +983,6 @@ func (q *Queries) DispNeedsSweep(ctx context.Context, pattern string) (bool, err
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const dispOpenDelegations = `-- name: DispOpenDelegations :many
-SELECT delegation::jsonb FROM execution WHERE delegation IS NOT NULL AND coalesce(delegation->>'continuationExecutionId','')=''
- AND coalesce(delegation->>'state','')<>'suppressed' ORDER BY seq
-`
-
-func (q *Queries) DispOpenDelegations(ctx context.Context) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, dispOpenDelegations)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items [][]byte
-	for rows.Next() {
-		var delegation []byte
-		if err := rows.Scan(&delegation); err != nil {
-			return nil, err
-		}
-		items = append(items, delegation)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const dispOpenQuestions = `-- name: DispOpenQuestions :many
@@ -1820,6 +1794,19 @@ func (q *Queries) HostOfflineFacts(ctx context.Context, id string) (HostOfflineF
 	var i HostOfflineFactsRow
 	err := row.Scan(&i.LastSeen, &i.Name)
 	return i, err
+}
+
+const reviewParentTaskCancelled = `-- name: ReviewParentTaskCancelled :one
+SELECT EXISTS(SELECT 1 FROM execution p LEFT JOIN session s ON s.id=p.session_id JOIN task t ON t.id=coalesce(p.task_id,s.task_id)
+ WHERE p.id=$1 AND t.state='cancelled')::boolean AS cancelled
+`
+
+// Whether the task of a reviewer's parent execution (its own, else its session's) is cancelled.
+func (q *Queries) ReviewParentTaskCancelled(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, reviewParentTaskCancelled, id)
+	var cancelled bool
+	err := row.Scan(&cancelled)
+	return cancelled, err
 }
 
 const taskStartPauseBlocked = `-- name: TaskStartPauseBlocked :one

@@ -4,9 +4,6 @@
     "gitlab",
     "project-access"
   ],
-  "delegationProfiles": [
-    "claude-reviewer"
-  ],
   "effort": null,
   "harness": "claude",
   "id": "claude-worker",

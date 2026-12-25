@@ -365,14 +365,6 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if err := executionPut(q, &e); err != nil {
 		return none, err
 	}
-	if ds, err := delegationsList(q, nil, &eid); err != nil {
-		return none, err
-	} else if len(ds) > 0 {
-		ds[0].Report = &report
-		if err := delegationPut(q, &ds[0]); err != nil {
-			return none, err
-		}
-	}
 	if outcome == "failed" && q.app != nil {
 		afterCommit(q, q.app.wakeTaskStalls)
 	}

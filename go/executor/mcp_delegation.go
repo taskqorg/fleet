@@ -49,7 +49,6 @@ type delegationContext struct {
 	CaptureDir          *string          `json:"captureDir"` // the browser's pictures (browserCaptureDir), saved the same way
 	InputDir            jsonValue        `json:"inputDir"`
 	Spool               *string          `json:"spool"`
-	Profiles            jsonValue        `json:"profiles"` // read through profiles()
 	Operations          []fleetOperation `json:"operations"`
 	FleetDesigner       bool             `json:"fleetDesigner"`
 	HideQueueList       bool             `json:"hideQueueList"`
@@ -59,31 +58,6 @@ type delegationContext struct {
 
 // execution: the context's execution id, and whether it is a string.
 func (c *delegationContext) execution() (string, bool) { return valStr(c.ExecutionId) }
-
-// profiles: the delegation profiles when the context names a list of strings, else none (a list with any other item
-// counts as no list).
-func (c *delegationContext) profiles() []string {
-	items, ok := c.Profiles.V.([]any)
-	if !ok {
-		return nil
-	}
-	out := []string{}
-	for _, it := range items {
-		s, ok := it.(string)
-		if !ok {
-			return nil
-		}
-		out = append(out, s)
-	}
-	if str0(c.ProjectId) != "" && slices.Contains(out, "claude-reviewer") {
-		for _, id := range []string{"review-auto", "codex-reviewer"} {
-			if !slices.Contains(out, id) {
-				out = append(out, id)
-			}
-		}
-	}
-	return out
-}
 
 // fleetOperation: one of the director's operations (the start command's fleetOperations).
 type fleetOperation struct {
@@ -241,12 +215,7 @@ func mcpTools(ctx any) M {
 			continue
 		}
 		entry := decM(t.raw)
-		if t.Name == "request_child" {
-			if len(c.profiles()) == 0 {
-				continue
-			}
-			jAt(entry, "inputSchema", "properties", "profileId").(M)["enum"] = c.profiles() // the static entry's own shape
-		} else if (slices.Contains(projectTools, t.Name) || t.Name == "publishing_report_blocker") && str0(c.ProjectId) == "" || slices.Contains(artifactTools, t.Name) && str0(c.Workdir) == "" {
+		if (slices.Contains(projectTools, t.Name) || t.Name == "publishing_report_blocker") && str0(c.ProjectId) == "" || slices.Contains(artifactTools, t.Name) && str0(c.Workdir) == "" {
 			continue
 		}
 		if _, ok := entry["description"]; !ok {
@@ -357,10 +326,9 @@ func dbe(err error) error {
 type hostReply struct {
 	Value any
 	Keys  struct {
-		Result           jsonValue `json:"result"`
-		Error            jsonValue `json:"error"`
-		ArtifactId       jsonValue `json:"artifactId"`
-		ChildExecutionId jsonValue `json:"childExecutionId"`
+		Result     jsonValue `json:"result"`
+		Error      jsonValue `json:"error"`
+		ArtifactId jsonValue `json:"artifactId"`
 	}
 }
 
@@ -380,10 +348,9 @@ func readReply(raw string) (*hostReply, error) {
 	}
 	r := &hostReply{Value: v}
 	r.Keys = typed[struct {
-		Result           jsonValue `json:"result"`
-		Error            jsonValue `json:"error"`
-		ArtifactId       jsonValue `json:"artifactId"`
-		ChildExecutionId jsonValue `json:"childExecutionId"`
+		Result     jsonValue `json:"result"`
+		Error      jsonValue `json:"error"`
+		ArtifactId jsonValue `json:"artifactId"`
 	}](v) // a reply that is no object has none of the keys
 	return r, nil
 }
@@ -434,7 +401,7 @@ func reply(db *sql.DB, table, key string, artifact bool) (*hostReply, bool, erro
 	return nil, false, nil
 }
 
-// journaledRequest: the members of a journaled delegation_requests body (AgentToolsRequest, ChildReceipt or
+// journaledRequest: the members of a journaled delegation_requests body (AgentToolsRequest or
 // ProjectReceipt) that agent_tool_result checks.
 type journaledRequest struct {
 	CommandId   string    `json:"commandId"`
@@ -479,13 +446,6 @@ func (r journaledRequest) call() (string, any) {
 		return call.Params.Name, call.Params.Arguments
 	}
 	return "", nil
-}
-
-// childArgs: request_child's arguments (mcp-tools.json).
-type childArgs struct {
-	RequestId *string `json:"requestId"`
-	ProfileId *string `json:"profileId"`
-	Input     *string `json:"input"`
 }
 
 // delegationCall answers one tools/call of the delegation server.
@@ -640,50 +600,27 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 		body = contract.AgentToolsRequest{HostId: str0(c.HostId), CommandId: cmd, ExecutionId: execution, AgentToolKey: &key,
 			Request: json.RawMessage(enc(M{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": M{"name": name, "arguments": q}}))}
 	} else {
-		child := name == "request_child"
-		route = map[bool]string{true: contract.RouteDelegations.Path, false: contract.RouteProjectOperations.Path}[child]
-		if !child && !(str0(c.ProjectId) != "" && slices.Contains(projectTools, name)) {
+		if str0(c.ProjectId) == "" || !slices.Contains(projectTools, name) {
 			return nil, errors.New("Unsupported method")
 		}
-		q = jClone(q)           // the arguments in JSON form: what is checked here is what is sent
-		args, isObject := q.(M) // the arguments by key
-		var rid string
-		var ca childArgs
-		if child {
-			ca = typed[childArgs](q)
-			_, hasRequest := args["requestId"]
-			_, hasProfile := args["profileId"]
-			_, hasInput := args["input"]
-			bad := !isObject || len(args) != 3 || !hasRequest || !hasProfile || !hasInput || ca.ProfileId == nil || !slices.Contains(c.profiles(), *ca.ProfileId)
-			for _, f := range []struct {
-				v *string
-				n int
-			}{{ca.RequestId, 200}, {ca.Input, 32000}} {
-				bad = bad || f.v == nil || *f.v == "" || utf8.RuneCountInString(*f.v) > f.n
-			}
-			if bad {
-				return nil, errors.New("Invalid child request")
-			}
-			rid = *ca.RequestId
-		} else {
-			if !isObject {
-				return nil, errors.New("Invalid project request")
-			}
-			if err := argumentsFit(name, args); err != nil {
-				return nil, err
-			}
-			// An effect (its schema requires requestId) keeps the caller's requestId, so a retry is the same request.
-			rid = name + "-" + newID()
-			if slices.Contains(toolSchemas[name].Required, "requestId") {
-				rid, _ = args["requestId"].(string) // argumentsFit: a non-blank string
-			}
+		route = contract.RouteProjectOperations.Path
+		args, ok := jClone(q).(M)
+		if !ok {
+			return nil, errors.New("Invalid project request")
+		}
+		if err := argumentsFit(name, args); err != nil {
+			return nil, err
+		}
+		// An effect keeps the caller's requestId, so a retry is the same request.
+		rid := name + "-" + newID()
+		if slices.Contains(toolSchemas[name].Required, "requestId") {
+			rid, _ = args["requestId"].(string) // argumentsFit: a non-blank string
 		}
 		cmd, err := need("commandId", c.CommandId)
 		if err != nil {
 			return nil, err
 		}
 		key = cmd + ":" + rid
-		// The typed receipt (contracts ChildReceipt / ProjectReceipt): every identity must be a string.
 		host, err := need("hostId", c.HostId)
 		if err != nil {
 			return nil, err
@@ -692,17 +629,8 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("'%s'", "executionId")
 		}
-		if child {
-			body = contract.ChildReceipt{HostId: host, CommandId: cmd, ExecutionId: execution,
-				Delegation: contract.ChildRequest{RequestId: rid, ProfileId: *ca.ProfileId, Input: *ca.Input}}
-		} else {
-			project, err := need("projectId", c.ProjectId)
-			if err != nil {
-				return nil, err
-			}
-			body = contract.ProjectReceipt{HostId: host, CommandId: cmd, ExecutionId: execution,
-				Delegation: contract.ProjectRequest{Operation: contract.ProjectOperation(name), Arguments: projectArguments(args), RequestId: rid, ProjectId: project}}
-		}
+		body = contract.ProjectReceipt{HostId: host, CommandId: cmd, ExecutionId: execution,
+			Delegation: contract.ProjectRequest{Operation: contract.ProjectOperation(name), Arguments: projectArguments(args), RequestId: rid, ProjectId: *c.ProjectId}}
 	}
 	raw := enc(body)
 	// Acquire the writer before reading: a deferred WAL read cannot upgrade after a concurrent host reply.
@@ -724,7 +652,7 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r == nil && name != "request_child" {
+	if r == nil {
 		recordToolPending(db, str0(c.HostId), str0(c.CommandId), execution, route, name, key, waitStart)
 		if read {
 			return retryableReadError(), nil
@@ -737,19 +665,8 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 		}
 		return mcpText(r.Value, &yes), nil
 	}
-	var value any
-	isErr := false
-	if r != nil {
-		value, isErr = r.Value, r.Keys.Error.Set
-	}
-	if name == "request_child" {
-		status := "pending-or-rejected"
-		if r != nil && r.Keys.ChildExecutionId.Set {
-			status = "accepted"
-		}
-		value = M{"status": status, "response": value, "instruction": "Finish this turn. Child work runs after your completed receipt. Retry only with the same requestId; submission is not completion."}
-	}
-	return mcpText(value, &isErr), nil
+	isErr := r.Keys.Error.Set
+	return mcpText(r.Value, &isErr), nil
 }
 
 // journalOnce records the request and its outbox row in one immediate transaction; a repeat with the same body is a no-op.

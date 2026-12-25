@@ -245,9 +245,6 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 			return err
 		}
 		return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-			if err := a.delegationReconcile(q); err != nil {
-				return err
-			}
 			return detectProblems(q, ids, envs)
 		})
 	}); err != nil {
@@ -2430,8 +2427,7 @@ func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
 	return true, takeBackStart(q, e, row, "earlier owner input")
 }
 
-// takeBackStart ends a start that no host has and returns its work to its source: a child's result to its delegation,
-// another message to the queue at its own place with the reason. Each starts once more from there.
+// takeBackStart ends a start that no host has and returns its message to the queue.
 func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, reason string) error {
 	m, err := messageOf(row.Message)
 	if err != nil {
@@ -2450,20 +2446,7 @@ func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, r
 	if _, err := requestExecutionStopWithPolicy(q, e.ID, false, "superseded"); err != nil {
 		return err
 	}
-	if id, child := strings.CutPrefix(m.RequestID, "child-result:"); child && e.AutomationSource == "builtin:child-result" {
-		raw, err := q.db().DelegationByID(q.ctx(), id)
-		if err != nil {
-			return err
-		}
-		var d delegationRec
-		if err := json.Unmarshal(raw, &d); err != nil {
-			return err
-		}
-		d.State, d.ContinuationExecutionID = "result-retained", ""
-		if err := delegationPut(q, &d); err != nil {
-			return err
-		}
-	} else if !recorded {
+	if !recorded {
 		// A replan's writer turn spent its decision at admission: its context and host go with the message.
 		var back *takenBackTurn
 		if strings.HasPrefix(m.RequestID, "review-replan:continue") {
@@ -2515,6 +2498,16 @@ func dispatchBotTurn(q *Request, e *dispatchExecution) (bool, error) {
 	return true, q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{
 		ID: e.ID, WaitReason: ptr(botPausedWaitReason), WaitDetail: ptr(refusal.Error()),
 	})
+}
+
+// reviewParentReady keeps parented reviewer placement behind its successful parent.
+func reviewParentReady(q *Request, id string) (bool, error) {
+	parent, err := executionGetAs[agentExecution](q, id)
+	if err != nil || parent.State != "succeeded" {
+		return false, err
+	}
+	cancelled, err := q.db().ReviewParentTaskCancelled(q.ctx(), parent.ID)
+	return !cancelled, err
 }
 
 // dispatchOne places one queued execution, or records why it waits, in q's transaction (dispatchRun).
@@ -2642,7 +2635,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			})
 		}
 		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.ParentExecutionID != nil {
-			if _, ready, err := delegationParentReady(q, *e.ParentExecutionID); err != nil || !ready {
+			if ready, err := reviewParentReady(q, *e.ParentExecutionID); err != nil || !ready {
 				return err
 			}
 		}

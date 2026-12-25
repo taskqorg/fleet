@@ -1103,18 +1103,10 @@ func mcpValue(r any) (any, *codeCallError) {
 			v = text
 		}
 	}
-	// open JSON: v is the tool's own reply; only its status and response are read.
+	// open JSON: v is the tool's own reply; only its status is read.
 	reply := typed[struct {
-		Status   string    `json:"status"`
-		Response jsonValue `json:"response"`
+		Status string `json:"status"`
 	}](v)
-	if reply.Status == "pending-or-rejected" {
-		if reply.Response.V == nil {
-			// request_child without a host answer: unknown; a retry with the same requestId is the same request.
-			return nil, callError("unknown", "pending", v)
-		}
-		return nil, callError("error", "tool-error", v) // the host answered and refused it
-	}
 	if result.IsError {
 		if reply.Status == "pending" {
 			// Preserve the pending guidance and original request key supplied by Fleet.

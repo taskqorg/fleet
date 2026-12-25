@@ -192,9 +192,6 @@ func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) error {
 		for _, t := range []string{"session_presets", "session_transition", "session_fork", "session_resume", "session_rename", "message_send", "ask", "reply", "questions", "worker_done", "execution_status", "artifact_save", "artifact_list", "artifact_get"} {
 			allowed = append(allowed, "mcp__fleet__"+t)
 		}
-		if d, _ := jAt(profile, "delegationProfiles").([]any); len(d) > 0 {
-			allowed = append(allowed, "mcp__fleet__request_child")
-		}
 		var ctx any
 		if args, _ := jAt(servers, "fleet", "args").([]any); len(args) > 0 {
 			if s, ok := args[len(args)-1].(string); ok {

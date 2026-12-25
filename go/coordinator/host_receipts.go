@@ -2,7 +2,7 @@ package main
 
 // Host receipts (SL6), one route per envelope of contracts/host-protocol.schema.json: the status receipt that moves a
 // command and its execution forward only (Receipt), an account inspection result (AccountReceipt), a project tool call
-// of a native agent (ProjectReceipt) and a child agent request (ChildReceipt). Each body is type-checked against its
+// of a native agent (ProjectReceipt) and retired child requests (ChildReceipt). Each body is type-checked against its
 // struct first; unknown fields are refused.
 
 import (
@@ -44,8 +44,8 @@ func init() {
 		return receiptTx(q, true, []string{GLOBAL}, func() (any, string, error) { r, err := accountReceiptIn(q, b); return r, "", err })
 	})
 	hostRoute(contract.RouteProjectOperations, projectReceiptRoute)
-	hostRoute(contract.RouteDelegations, func(q *Request, b *contract.ChildReceipt) (any, error) {
-		return receiptTx(q, true, []string{GLOBAL}, func() (any, string, error) { r, err := q.app.childReceiptIn(q, b); return r, "", err })
+	hostRoute(contract.RouteDelegations, func(*Request, *contract.ChildReceipt) (any, error) {
+		return nil, fail(http.StatusGone, "Child requests are retired. Use session_start.")
 	})
 }
 
@@ -407,15 +407,6 @@ func projectReceiptIn(q *Request, b *contract.ProjectReceipt) (any, error) {
 	args := recOf(d.Arguments)
 	args["projectId"] = jsonBytes(s.ProjectID)
 	return projectReceipt(q, string(d.Operation), args, b.ExecutionId, s)
-}
-
-// childReceiptIn: POST /api/hosts/delegations (contract.ChildReceipt), a child agent request.
-func (a *App) childReceiptIn(q *Request, b *contract.ChildReceipt) (any, error) {
-	c, err := commandOf(q, b.HostId, b.ExecutionId, b.CommandId, "Command rejected")
-	if err != nil {
-		return nil, err
-	}
-	return a.delegationChild(q, &b.Delegation, c)
 }
 
 // statusReceiptIn: POST /api/hosts/receipts (contract.Receipt), a command's status.

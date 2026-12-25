@@ -3175,25 +3175,11 @@ func TestSQLRules(t *testing.T) {
 				return err
 			})
 		}
-		child := newID()
-		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,data,delegation) VALUES ($1,'child_agent','succeeded',$2,'{}',
-			jsonb_build_object('id',$1::text,'childExecutionId',$1::text,'parentExecutionId',$3::text,'state','delivered','continuationExecutionId','invented'))`, child, project, held.run)
 		lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,deadline) VALUES ($1,now()) ON CONFLICT (task_id) DO NOTHING", held.task)
 		total := 3
-		for _, request := range []string{"reply:invented", "review-replan:continue:invented", "child-result:" + child} {
-			fromQueue := 1
-			if request == "child-result:"+child {
-				fromQueue = 0 // its delegation keeps it
-			}
+		for _, request := range []string{"reply:invented", "review-replan:continue:invented"} {
 			inTask(request, func(q *Request) error {
-				if fromQueue == 1 {
-					_, err := send(q, request, "wake")
-					return err
-				}
-				s, err := sessionByID(q, held.session)
-				if err == nil {
-					_, err = agentEnqueue(q, &s, "Invented", request, nil, nil, "", &agentProvenance{AutomationSource: "child-result"}, asks(q, fleetWake))
-				}
+				_, err := send(q, request, "wake")
 				return err
 			})
 			total++
@@ -3213,7 +3199,7 @@ func TestSQLRules(t *testing.T) {
 			placement(request+" behind a person's message", true)
 			inTask(request+": the person's run", promote)
 			total++
-			runs(request+": the person's run", total, fromQueue)
+			runs(request+": the person's run", total, 1)
 			var first string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT m.request_id FROM message m JOIN execution x ON x.id=m.execution_id
 				WHERE x.session_id=$1 AND x.state='preparing'`, held.session).Scan(&first); err != nil || first != "invented-before-"+request {
@@ -3221,7 +3207,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			finish()
 			inTask(request+": still held", promote)
-			runs(request+": still held", total, fromQueue)
+			runs(request+": still held", total, 1)
 			// The merge is seen: the pass for forgotten takeovers and the task wake both end the takeover.
 			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
 				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
@@ -3242,12 +3228,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			inTask(request+": given back", promote)
 			inTask(request+": once", promote)
-			if total += fromQueue; fromQueue == 0 {
-				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT delegation->>'state' || (delegation->>'continuationExecutionId' IS NULL)::text FROM execution WHERE id=$1", child).
-					Scan(&state); err != nil || state != "result-retainedtrue" {
-					t.Errorf("the child's result is %q, %v, want it kept for one delivery", state, err)
-				}
-			}
+			total++
 			runs(request+": given back", total, 0)
 			finish()
 		}

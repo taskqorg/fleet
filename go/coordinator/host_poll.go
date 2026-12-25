@@ -1012,23 +1012,6 @@ type pollExecutionView struct {
 	DirectedBy          json.RawMessage `json:"directedBy"`
 }
 
-// delegationGated: whether a command waits for its execution's delegated inputs (docs/contracts/execution-and-dispatch.md,
-// Handoff and turn recovery). Stop and teardown never wait; an ended execution's commands wait only when they would
-// deliver work. A review replan's stopped writer supplies evidence, not delegated inputs, and it has no delegation
-// record, so none of its commands binds.
-func delegationGated(kind string, ev pollExecutionView, fixedCapture bool) bool {
-	switch {
-	case kind == string(contract.CommandKindStop) || kind == string(contract.CommandKindTeardown) || fixedCapture || ev.ReviewReplan:
-		return false
-	case executionEnds(ev.State):
-		return inList(delegatedWorkKinds, kind)
-	}
-	return true
-}
-
-// delegatedWorkKinds: the command kinds that deliver work to the harness.
-var delegatedWorkKinds = []string{string(contract.CommandKindStart), string(contract.CommandKindSteer), string(contract.CommandKindInput)}
-
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
 const handoutAccountWaitPrefix = "Waiting for the account row lock on account "
 
@@ -1191,8 +1174,7 @@ func legacyStartNeedsBrowser(q *Request, row db.Execution) (bool, error) {
 	return taskBrowserNeed(task, sites), nil
 }
 
-// pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
-// command (delegation inputs), so the reply is the command as stored after it.
+// pollReadyCommand returns the stored command after its handout checks, or nil while it is not ready.
 func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, batch *pollCommandBatch, caps []string, fixedCapture bool, needs contract.StartNeeds) (*contract.Command, error) {
 	ok, err := agentReady(wq, cv.Kind, cv.ExecutionID)
 	if err != nil || !ok {
@@ -1246,7 +1228,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if err != nil {
 		return nil, err
 	}
-	e, err := executionRawOf(row) // open: the delegation and handoff gates may rewrite it
+	e, err := executionRawOf(row) // open: the handoff gate may rewrite it
 	if err != nil {
 		return nil, err
 	}
@@ -1399,15 +1381,6 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		if !allowed {
 			return nil, setStartHandoutWait(wq, cv, "permission", handoutPermissionWait)
-		}
-	}
-	if delegationGated(cv.Kind, ev, fixedCapture) {
-		ok, err := a.delegationReady(wq, e)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, setStartHandoutWait(wq, cv, handoffStall, "Waiting for delegated inputs or the parent execution.")
 		}
 	}
 	if ok, err := handoffPipelineCommand(wq, e, cv.gate()); err != nil || !ok {
