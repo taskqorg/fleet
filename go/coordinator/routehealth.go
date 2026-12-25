@@ -47,11 +47,11 @@ type routeEvent struct {
 	Cause          string // registered cause of a failure
 	Detail         string // the real cause in words
 	Fault          string // what failed and on what: routes of a host with one fault share a Problem
-	NoCheckout     bool   // the run used no checkout (contract.RunsWithoutCheckout)
+	NoCheckout     bool   // the run needed no fetched checkout (contract.RunsWithoutCheckout, or it only reads)
 }
 
-// checkoutCause: a route cause that only a run with a checkout meets. A run without one is neither refused by it nor
-// evidence that it is repaired.
+// checkoutCause: a route cause that a run without a checkout does not meet. It is neither refused by it nor evidence
+// that it is repaired; a run that only reads may start on the local copy, so it is no evidence either.
 func checkoutCause(cause string) bool { return cause == "host-checkout" || cause == "host-remote" }
 
 // routeNext applies one event to a route's row. An event that proves nothing changes nothing.
@@ -178,6 +178,18 @@ func routeObserveRun(q *Request, e db.Execution) error {
 		AgentConfig json.RawMessage `json:"agentConfig"`
 	}
 	ev.NoCheckout = json.Unmarshal(e.Data, &data) == nil && contract.RunsWithoutCheckout(deref(e.Harness), data.AgentConfig)
+	if ev.Proof && !ev.NoCheckout {
+		start, err := q.db().AccountAuthCommand(q.ctx(), db.AccountAuthCommandParams{ExecutionID: &e.ID, HostID: e.HostID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var command struct {
+			Payload struct {
+				ReadOnly bool `json:"readOnly"`
+			} `json:"payload"`
+		}
+		ev.NoCheckout = err == nil && json.Unmarshal(start.Payload, &command) == nil && command.Payload.ReadOnly
+	}
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), seen, ev)
 }
 

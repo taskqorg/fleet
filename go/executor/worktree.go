@@ -281,9 +281,19 @@ func overlaps(p string, forbidden []string) bool {
 	return false
 }
 
-func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool) bool {
-	_, ok := gitFetchBase(top, project, boundRepo, explicit, "")
-	return ok
+// remoteReadinessFailure: a run that could not fetch its code ends with the host cause host-remote before its agent
+// starts, so the coordinator requeues it, tries another host and tests the route (docs/designs/fleet-route-health.md).
+const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
+
+// fetchRetryPause: a failed fetch for a run is tried once more after it, so a short outage does not refuse the start.
+var fetchRetryPause = func() { time.Sleep(5 * time.Second) }
+
+// fetchRefusal is the failure of a step that needed err's work: a failed fetch keeps its host cause in front.
+func fetchRefusal(step string, err error) string {
+	if rest, ok := strings.CutPrefix(err.Error(), remoteReadinessFailure); ok {
+		return remoteReadinessFailure + step + ": " + rest
+	}
+	return step + ": " + err.Error()
 }
 
 // startBranch: the branch a run starting from origin begins at; the route test asks the same.
@@ -300,8 +310,62 @@ func startBranch(project contract.ProjectContext, boundRepo *contract.ProjectRep
 // has a missing object ("bad object", "did not send all necessary objects"): its negotiation and connectivity check
 // read every local ref. With def set, fetchIsolated then brings the default branch in through a scratch repository and
 // answers its commit hash. Nothing local is deleted, rewritten or force-updated.
-func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
-	return gitFetchBaseWith((*exec.Cmd).Run, top, project, boundRepo, explicit, def)
+// A failed fetch is tried once more; the error is git's own reason.
+func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, error) {
+	reason, ran := "no repository access for this checkout", false
+	run := func(c *exec.Cmd) error {
+		ran = true
+		var se bytes.Buffer
+		c.Stderr = &se
+		err := c.Run()
+		if err != nil {
+			reason = gitFailureReason(err, se.String())
+		}
+		return err
+	}
+	base, ok := gitFetchBaseWith(run, top, project, boundRepo, explicit, def)
+	if !ok && ran { // with no access nothing was asked, and asking again changes nothing
+		fetchRetryPause()
+		base, ok = gitFetchBaseWith(run, top, project, boundRepo, explicit, def)
+	}
+	if !ok {
+		return "", errors.New(reason)
+	}
+	return base, nil
+}
+
+// noOrigin: neither the project nor the checkout names a remote, so no forge could answer and HEAD is the code.
+func noOrigin(top string, project contract.ProjectContext) bool {
+	for _, r := range project.Repos {
+		if str0(r.Remote) != "" {
+			return false
+		}
+	}
+	out, err := hardenedGit("-C", top, "remote").Output()
+	return err == nil && !contains(strings.Fields(string(out)), "origin")
+}
+
+// localCopyNotice: what a run that only reads is told when it goes on with the local copy at ref.
+func localCopyNotice(top, ref string) (string, error) {
+	sha, err := teardownGit(top, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	ts, err := gitCommitTimestamp(top, sha)
+	if err != nil {
+		return "", err
+	}
+	age, n, unit := time.Since(time.Unix(ts, 0)), 0, "minutes"
+	switch {
+	case age >= 48*time.Hour:
+		n, unit = int(age.Hours()/24), "days"
+	case age >= 2*time.Hour:
+		n, unit = int(age.Hours()), "hours"
+	default:
+		n = max(int(age.Minutes()), 0)
+	}
+	return fmt.Sprintf("Fetching origin failed, so this conversation reads the host's local copy: commit %s, committed %d %s ago (%s). It may be behind origin.",
+		sha, n, unit, time.Unix(ts, 0).UTC().Format("2006-01-02 15:04 UTC")), nil
 }
 
 // gitFetchBaseWith: gitFetchBase with each of its git commands run by run (the route test bounds them).
@@ -319,7 +383,13 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 	if err != nil {
 		return "", false
 	}
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-prune", "origin") // a failing fetch must never prune refs
+	args := []string{"-c", "core.hooksPath=/dev/null"}
+	if def != "" {
+		// Added to the configured refspecs: the fetch fails when origin no longer has the branch, instead of leaving the
+		// last copy of origin/<def> in place as the base.
+		args = append(args, "-c", "remote.origin.fetch=+refs/heads/"+def+":refs/remotes/origin/"+def)
+	}
+	c := cleanCmd("git", append(args, "-C", top, "fetch", "--quiet", "--no-prune", "origin")...) // a failing fetch must never prune refs
 	gitApply(c, access)
 	if run(c) == nil {
 		return "origin/" + def, true
@@ -355,16 +425,25 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	}
 	access, err := gitEnv(project, primary, connectionsDir())
 	if err != nil {
-		return err
+		return errors.New(remoteReadinessFailure + "git access for origin/" + branch + ": " + err.Error())
 	}
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
-	gitApply(c, access)
 	var se bytes.Buffer
-	c.Stderr = &se
-	if err := c.Run(); err != nil {
+	fetch := func() error {
+		c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
+		gitApply(c, access)
+		se.Reset()
+		c.Stderr = &se
+		return c.Run()
+	}
+	err = fetch()
+	if err != nil && !gitObjectDamage(se.String()) {
+		fetchRetryPause()
+		err = fetch()
+	}
+	if err != nil {
 		if !gitObjectDamage(se.String()) {
-			return errors.New("git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
+			return errors.New(remoteReadinessFailure + "git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
 		}
 		// A local ref names a missing or corrupt object: bring the branch in through a scratch repository that reads
 		// neither, then set only its remote-tracking ref, as the plain fetch would have.
@@ -419,12 +498,12 @@ func gitFailureReason(err error, stderr string) string {
 // fetchCommit makes the commit available in the checkout: fetch origin, then require the commit. A review of a head
 // that was never pushed fails here, before any agent turn, instead of reviewing the base.
 func fetchCommit(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, sha, ceiling string) error {
-	fetched := gitFetch(top, project, boundRepo, explicit)
+	_, fetchErr := gitFetchBase(top, project, boundRepo, explicit, "")
 	c := hardenedGit("-C", top, "cat-file", "-e", sha+"^{commit}")
 	c.Env = append(c.Env, ceiling)
 	if c.Run() != nil {
-		if !fetched {
-			return errors.New("review-head-unreachable: fetching origin failed and commit " + sha + " is not in the checkout")
+		if fetchErr != nil {
+			return errors.New(remoteReadinessFailure + "review-head-unreachable: fetching origin failed and commit " + sha + " is not in the checkout: " + fetchErr.Error())
 		}
 		return errors.New("review-head-unreachable: commit " + sha + " is not on origin; push it before requesting the review")
 	}
@@ -602,10 +681,10 @@ func verifyRetainedReviewHead(work, want string) error {
 // payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
 // Returns (worktree, checkout toplevel, created); ok false means no worktree.
 func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached, private bool) (w, top string, created, ok bool, err error) {
-	return worktreeWithCheckoutOrigin(dir, session, repo, hasRepo, roots, forbidden, project, host, explicit, detached, private, nil)
+	return worktreeWithCheckoutOrigin(dir, session, repo, hasRepo, roots, forbidden, project, host, explicit, detached, private, nil, nil)
 }
 
-func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached, private bool, wantOrigin *contract.RepoRef) (w, top string, created, ok bool, err error) {
+func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached, private bool, wantOrigin *contract.RepoRef, localCopy *string) (w, top string, created, ok bool, err error) {
 	reviewRepo, scopedReview := scopedReviewRepo(project, detached)
 	sourceOrigin := wantOrigin
 	if sourceOrigin == nil && scopedReview {
@@ -750,8 +829,10 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 		} else {
 			args = append(args, "--no-track", "-b", branch, w)
 		}
-		// Base: explicit baseRef, else fresh origin/<defaultBranch> when startFromOrigin, else HEAD. A baseRef that is a
-		// full commit SHA (a reviewer's pushed head) is fetched first with the host's Git access, outside the sandbox.
+		// Base: explicit baseRef, else fresh origin/<defaultBranch> when startFromOrigin, else HEAD. A new worktree that is
+		// to start from origin and cannot fetch is refused; with localCopy set (the run only reads) it takes the local copy
+		// and *localCopy says which. A baseRef that
+		// is a full commit SHA (a reviewer's pushed head) is fetched first with the host's Git access, outside the sandbox.
 		_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
 		if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
 			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
@@ -767,15 +848,32 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			baseRef := *wt.BaseRef
 			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(baseRef, "origin/") {
 				branch := strings.TrimPrefix(baseRef, "origin/")
-				if err = fetchOriginBranch(top, project, branch); err != nil {
-					return
-				}
 				baseRef = "refs/remotes/origin/" + branch
+				if err = fetchOriginBranch(top, project, branch); err != nil {
+					if localCopy == nil || !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+						return
+					}
+					notice, e := localCopyNotice(top, baseRef)
+					if e != nil {
+						return
+					}
+					*localCopy, err = notice, nil
+				}
 			}
 			base = baseRef
-		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin {
-			if b, ok := gitFetchBase(top, project, boundRepo, explicit, startBranch(project, boundRepo)); ok {
+		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && !existing && !noOrigin(top, project) {
+			if b, e := gitFetchBase(top, project, boundRepo, explicit, startBranch(project, boundRepo)); e == nil {
 				base = b
+			} else {
+				refused := errors.New(remoteReadinessFailure + e.Error())
+				if localCopy == nil {
+					err = refused
+					return
+				}
+				if *localCopy, err = localCopyNotice(top, base); err != nil {
+					err = refused
+					return
+				}
 			}
 		}
 		args = append(args, base)
