@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,8 +52,8 @@ func resolveStartAttemptContext(project contract.ProjectContext, bindings *contr
 	return resolveAttemptContext(project, host, projectRootsFor(project, host), forbidden, inputDir)
 }
 
-// resolveAttemptContext never fetches, reads working-tree rule files, or executes source hooks/filters.
-// Empty inputDir checks the same sources for readiness without materializing files.
+// resolveAttemptContext never reads working-tree rule files or executes source hooks/filters.
+// Empty inputDir checks the same sources for readiness: it materializes no files and fetches nothing.
 func resolveAttemptContext(project contract.ProjectContext, host string, roots, forbidden []string, inputDir string) (attemptContext, error) {
 	return resolveAttemptContextWithContext(nil, project, host, roots, forbidden, inputDir)
 }
@@ -194,8 +195,25 @@ func resolveAttemptContextWithContext(ctx context.Context, project contract.Proj
 			return fail("source origin identity mismatch")
 		}
 		kind, err := git("cat-file", "-t", source.Revision)
+		fetchFailed := ""
+		if err != nil && inputDir != "" { // a start fetches once; readiness (no inputDir) only looks
+			reason := "no repository access for this checkout"
+			run := func(c *exec.Cmd) error {
+				var se tailBuf
+				c.Stderr = &se
+				e := boundedRunContext(context.Background(), c, probeWait)
+				if e != nil {
+					reason = gitFailureReason(e, se.String())
+				}
+				return e
+			}
+			if _, ok := gitFetchBaseWith(run, root, project, repo, true, ""); !ok {
+				fetchFailed = "; git fetch origin failed: " + reason
+			}
+			kind, err = git("cat-file", "-t", source.Revision)
+		}
 		if err != nil || strings.TrimSpace(string(kind)) != "commit" {
-			return fail("exact commit missing; stage declared revision before launch")
+			return fail("exact commit missing; stage declared revision before launch" + fetchFailed)
 		}
 		for group, files := range [][]contract.ContextSourceFile{source.Core, source.Linked} {
 			for _, file := range files {
