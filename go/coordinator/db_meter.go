@@ -27,6 +27,7 @@ const (
 	// time it covers, so a minute without a statement differs from a minute without a meter.
 	statementSpan      = "db.statement."
 	statementMeterSpan = "db.meter"
+	meterDroppedAttr   = "fleet.span_dropped"
 	// statementLockWait: this statement waits for a lock and does no work of its own.
 	statementLockWait = "AdvisoryXactLock"
 )
@@ -189,7 +190,12 @@ func (m *statementMeter) writeOut() {
 		}
 		span.EndReading()
 	}
-	row(statementMeterSpan, uint64(len(uses)), now.Sub(since)).EndReading()
+	meter := row(statementMeterSpan, uint64(len(uses)), now.Sub(since))
+	if spanWriter != nil {
+		// The coordinator's own lost spans so far, as a host's heartbeat counts its own (telemetry_summary droppedSpans).
+		meter.Set(meterDroppedAttr, strconv.FormatInt(spanWriter.Loss().Dropped(), 10))
+	}
+	meter.EndReading()
 }
 
 // statementRise is a statement and its time in a window. A nil or empty field is unknown.
