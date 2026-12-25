@@ -408,7 +408,7 @@ The rules below were revised after the Phase 3 review (`docs/designs/fleet-data-
     *   `execution_id`, `task_id`;
     *   `required`, `previous_artifact_id`;
     *   `derived_from_artifact_id` and `role` (`original`, `thumbnail` or `poster`). A preview is an ordinary artifact that points to its original;
-    *   role `diagnostic`: executor run evidence such as MCP lifecycle receipts. The existing placement pass deletes diagnostic bytes when their task closes, or when their execution is settled if there is no task. Facts needed after close belong in spans. Publishing packs are internal delivery results. Keep their bytes, including legacy packs stored with the diagnostic role, since a pack can be the sole recoverable copy of a delivery;
+    *   role `diagnostic`: executor run evidence such as MCP lifecycle receipts. The existing placement pass deletes diagnostic bytes when their task closes, or when their execution is settled if there is no task. Facts needed after close belong in spans. Publishing packs are internal delivery results, stored with the diagnostic role. A pack can be the sole recoverable copy of unmerged work, so the pass deletes packs only once [the code is merged](../contracts/fleet-operations.md#pds18-database-backup) and keeps them otherwise;
     *   `state`: `pending`, `stored`, `failed` or `deleted` (who sets each: Write protocol and Forced purge below);
     *   `lease_expires_at` while `pending`;
     *   `deleted_at` and `deleted_by`, which form the tombstone;

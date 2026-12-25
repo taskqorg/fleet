@@ -301,8 +301,12 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 	if err != nil {
 		return 0, 0, err
 	}
-	closed := make(map[string]bool, len(closedDiagnostics))
-	for _, id := range closedDiagnostics {
+	closedPacks, err := connDB(ctx, a).ClosedPublishingPacks(ctx, projectpublisher.PackMediaType)
+	if err != nil {
+		return 0, 0, err
+	}
+	closed := make(map[string]bool, len(closedDiagnostics)+len(closedPacks))
+	for _, id := range append(closedDiagnostics, closedPacks...) {
 		closed[id] = true
 	}
 	start = time.Now()

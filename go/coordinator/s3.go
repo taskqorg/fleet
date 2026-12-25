@@ -12,7 +12,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"html"
@@ -333,50 +332,6 @@ func ctype(t string) map[string]string {
 
 func (s *S3) Put(bucket, key string, body []byte, contentType string) error {
 	return drain(s.send("PUT", s.path(bucket, key), nil, ctype(contentType), body))
-}
-
-type s3InventoryObject struct {
-	Key  string
-	Size int64
-}
-
-func (s *S3) listInventory(ctx context.Context, bucket, prefix string, visit func(s3InventoryObject)) error {
-	q := map[string]string{"list-type": "2", "prefix": prefix}
-	var lastKey string
-	for {
-		res, err := s.sendContext(ctx, "GET", s.path(bucket, ""), q, nil, nil)
-		if err != nil {
-			return err
-		}
-		var page struct {
-			XMLName               xml.Name `xml:"ListBucketResult"`
-			Truncated             *bool    `xml:"IsTruncated"`
-			NextContinuationToken string   `xml:"NextContinuationToken"`
-			Objects               []struct {
-				Key  string
-				Size *int64
-			} `xml:"Contents"`
-		}
-		err = xml.NewDecoder(res.Body).Decode(&page)
-		res.Body.Close()
-		if err != nil || page.Truncated == nil {
-			return errors.New("Garage inventory response is incomplete")
-		}
-		for _, item := range page.Objects {
-			if !strings.HasPrefix(item.Key, prefix) || item.Size == nil || *item.Size < 0 || item.Key <= lastKey {
-				return errors.New("Garage inventory item is invalid or out of order")
-			}
-			lastKey = item.Key
-			visit(s3InventoryObject{Key: item.Key, Size: *item.Size})
-		}
-		if !*page.Truncated {
-			return nil
-		}
-		if page.NextContinuationToken == "" || page.NextContinuationToken == q["continuation-token"] {
-			return errors.New("Garage inventory pagination is incomplete")
-		}
-		q["continuation-token"] = page.NextContinuationToken
-	}
 }
 
 func (s *S3) objectSize(ctx context.Context, bucket, key string, send func(context.Context, string, string, map[string]string, map[string]string, []byte) (*http.Response, error)) (int64, error) {

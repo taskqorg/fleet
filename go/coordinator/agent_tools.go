@@ -611,9 +611,6 @@ func init() {
 			if a == nil {
 				a = map[string]json.RawMessage{}
 			}
-			if name == "fleet_pack_retention_preview" {
-				a["executionId"] = jsonBytes(executionID)
-			}
 			if name == "queue_withdraw" { // the run may withdraw only in sessions it owns or may manage
 				var err error
 				if a, err = agentBoundArguments(q, name, a, executionID); err != nil {

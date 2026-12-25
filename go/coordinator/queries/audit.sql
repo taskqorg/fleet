@@ -53,13 +53,6 @@ WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publi
   AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1;
 
--- name: FleetGarageRestoreProofs :many
-SELECT value FROM audit_log
-WHERE target LIKE 'backup:%' AND field='garage-restore' AND value->>'status'='ok'
-  AND at > sqlc.arg(since)
-ORDER BY seq DESC;
-
-
 -- name: AuditFleetRepublishOwned :one
 -- Bind an existing App publication to the same task, repository, branch and PR. Two proofs:
 --  * a publish_draft receipt of the task's own execution (rebase and review recovery);

@@ -1810,55 +1810,45 @@ func (q *Queries) ClosedDiagnosticArtifacts(ctx context.Context, packMediaType s
 	return items, nil
 }
 
-const fleetPackRetentionRoots = `-- name: FleetPackRetentionRoots :many
-SELECT p.content_hash,
-  bool_or(p.deleted_at IS NULL OR p.state <> 'deleted'
-    OR p.task_id IS NOT NULL AND (t.id IS NULL OR t.tombstoned_at IS NULL)
-    OR p.execution_id IS NULL OR e.id IS NULL OR e.tombstoned_at IS NULL
-    OR e.session_id IS NOT NULL AND (s.id IS NULL OR s.tombstoned_at IS NULL)
-    OR EXISTS (SELECT 1 FROM artifact a WHERE a.project_id=p.project_id AND a.scope=p.scope
-               AND a.content_hash=p.content_hash AND a.state <> 'deleted')
-    OR EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy copy ON copy.artifact_id=a.id
-               WHERE a.project_id=p.project_id AND a.scope=p.scope AND a.content_hash=p.content_hash AND copy.state <> 'deleted')
-    OR EXISTS (SELECT 1 FROM artifact a WHERE (a.derived_from_artifact_id=p.id OR a.previous_artifact_id=p.id)
-               AND a.tombstoned_at IS NULL)
-    OR EXISTS (SELECT 1 FROM command c WHERE c.tombstoned_at IS NULL AND
-               (c.payload#>>'{payload,packArtifactId}'=p.id OR c.payload#>>'{payload,artifactId}'=p.id
-                OR (c.payload#>'{payload,files}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
-                OR (c.payload#>'{payload,inputs}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
-                OR c.kind='publishing' AND c.execution_id=p.execution_id))
-    OR EXISTS (SELECT 1 FROM task keep WHERE keep.tombstoned_at IS NULL AND
-               (p.id = ANY(keep.accepted_artifact_ids) OR (keep.delivered_result->'artifactIds') ? p.id))
-    )::boolean AS retained,
-  coalesce(max(p.deleted_at), 'epoch'::timestamptz)::timestamptz AS deleted_at
-FROM artifact p
-LEFT JOIN execution e ON e.id=p.execution_id LEFT JOIN session s ON s.id=e.session_id
-LEFT JOIN task t ON t.id=p.task_id
-WHERE p.project_id='fleet' AND p.scope='prod' AND p.media_type=$1
-  AND p.name ~ '^publishing-[0-9a-f]{40}\.pack$'
-GROUP BY p.content_hash
+const closedPublishingPacks = `-- name: ClosedPublishingPacks :many
+WITH busy AS MATERIALIZED (
+ SELECT used.task_id AS pack_task, source.task_id AS source_task, sn.task_id AS session_task FROM command c
+ LEFT JOIN artifact used ON used.id = c.payload#>>'{payload,packArtifactId}'
+ LEFT JOIN execution source ON source.id = c.payload#>>'{payload,sourceExecutionId}'
+ LEFT JOIN session sn ON sn.id = source.session_id
+ WHERE c.kind = 'publishing' AND c.status IN ('pending','accepted','started','unknown')
+), pack AS (
+ SELECT a.id, a.state, a.seq, substr(a.name, 12, 40) AS head, coalesce(a.task_id, e.task_id) AS task_id
+ FROM artifact a LEFT JOIN execution e ON e.id = a.execution_id
+ WHERE a.project_id = 'fleet' AND a.role = 'diagnostic' AND a.media_type = $1::text
+   AND a.name ~ '^publishing-[0-9a-f]{40}\.pack$' AND a.state <> 'failed' AND a.tombstoned_at IS NULL
+), due AS (
+ SELECT p.task_id FROM pack p JOIN task t ON t.id = p.task_id AND t.state = 'completed' AND t.tombstoned_at IS NULL
+ GROUP BY p.task_id
+ HAVING bool_or(p.state = 'stored')
+   AND (array_agg(p.head ORDER BY p.seq DESC))[1] IN (SELECT d.payload->>'headSha' FROM delivery_pr d
+     WHERE d.project_id = 'fleet' AND d.payload->>'merged' <> '' AND d.tombstoned_at IS NULL)
+   AND NOT EXISTS (SELECT 1 FROM busy b WHERE p.task_id IN (b.pack_task, b.source_task, b.session_task))
+ ORDER BY random() LIMIT 5
+)
+SELECT pack.id FROM pack JOIN due USING (task_id) WHERE pack.state = 'stored'
 `
 
-type FleetPackRetentionRootsRow struct {
-	ContentHash string
-	Retained    bool
-	DeletedAt   pgtype.Timestamptz
-}
-
-// Keep live owners even if the old artifact was deleted. Same-content artifacts and derived packs are roots as well.
-func (q *Queries) FleetPackRetentionRoots(ctx context.Context, mediaType string) ([]FleetPackRetentionRootsRow, error) {
-	rows, err := q.db.Query(ctx, fleetPackRetentionRoots, mediaType)
+// Every stored pack of up to 5 completed tasks whose newest pack is a merged head. A deleted pack still counts as
+// the newest, so a later pass finishes a partly deleted task. Random order: a stuck task must not block the rest.
+func (q *Queries) ClosedPublishingPacks(ctx context.Context, packMediaType string) ([]string, error) {
+	rows, err := q.db.Query(ctx, closedPublishingPacks, packMediaType)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []FleetPackRetentionRootsRow
+	var items []string
 	for rows.Next() {
-		var i FleetPackRetentionRootsRow
-		if err := rows.Scan(&i.ContentHash, &i.Retained, &i.DeletedAt); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
