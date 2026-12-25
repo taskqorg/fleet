@@ -11,7 +11,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/user"
@@ -39,7 +38,7 @@ var (
 	codexSubagent = regexp.MustCompile(`"source":\{"subagent"|"thread_source":"subagent"`)
 	antigravityDB = regexp.MustCompile(`^(` + transcriptIDForm + `)\.db$`)
 	folderIDs     = regexp.MustCompile(transcriptIDForm)
-	// sessionFolders: a Fleet session folder in a workspace URI, the only thing that names an Antigravity owner.
+	// sessionFolders: a Fleet session folder in a workspace URI; account probes run outside one.
 	sessionFolders = regexp.MustCompile(`/sessions/(` + transcriptIDForm + `)/`)
 )
 
@@ -215,18 +214,12 @@ func antigravitySummaries(path string) map[string]antigravitySummary {
 	return all
 }
 
-// readSummary is readRollout for Antigravity: a database that does not read as one, or a conversation the index does
-// not place in a Fleet session folder (an account probe among them), stays.
+// readSummary is readRollout for Antigravity: an old database that SQLite cannot read, or a conversation the index
+// does not place in a Fleet session folder (an account probe among them), stays.
 func readSummary(t *transcript, path string, listed map[string]antigravitySummary, own string) {
-	head := make([]byte, 16)
-	f, err := os.Open(path)
-	if err == nil {
-		defer f.Close()
-		_, err = io.ReadFull(f, head)
-	}
 	s := listed[own]
 	folders := sessionFolders.FindAllStringSubmatch(s.workspaces, -1)
-	if err != nil || string(head) != "SQLite format 3\x00" || len(folders) == 0 {
+	if len(folders) == 0 || time.Since(t.last) > transcriptKeep && !sqliteReads(path) {
 		t.keep = true
 		return
 	}
@@ -239,6 +232,17 @@ func readSummary(t *transcript, path string, listed map[string]antigravitySummar
 		t.folders = append(t.folders, m[1])
 	}
 	t.subagent = t.subagent || s.nonTop || len(t.parents) > 0
+}
+
+// sqliteReads: the database file passes SQLite's check. immutable: nothing is created or touched by looking.
+func sqliteReads(path string) bool {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var answer string
+	return db.QueryRow(`PRAGMA quick_check(1)`).Scan(&answer) == nil && answer == "ok"
 }
 
 // transcriptUse: the newest change and the size of a transcript file or folder.
@@ -292,8 +296,8 @@ func readRollout(t *transcript, path, own string) {
 }
 
 // transcriptCandidates: the ids nothing used for transcriptKeep, the oldest first, and what to ask the coordinator:
-// those ids and their folder ids.
-func transcriptCandidates(all map[string]*transcript, now time.Time) (ids, ask []string) {
+// those ids and their folder ids. held: the Antigravity ids, which go only when a known conversation holds them.
+func transcriptCandidates(all map[string]*transcript, now time.Time) (ids, ask, held []string) {
 	for id, t := range all {
 		if !t.keep && now.Sub(t.last) > transcriptKeep {
 			ids = append(ids, id)
@@ -301,12 +305,16 @@ func transcriptCandidates(all map[string]*transcript, now time.Time) (ids, ask [
 	}
 	slices.SortFunc(ids, func(a, b string) int { return all[a].last.Compare(all[b].last) })
 	ids = ids[:min(len(ids), transcriptAsk)]
-	ask = slices.Clone(ids)
 	for _, id := range ids {
+		if all[id].harness == "antigravity" {
+			held = append(held, id)
+		} else {
+			ask = append(ask, id)
+		}
 		ask = append(ask, all[id].folders...)
 	}
 	slices.Sort(ask)
-	return ids, slices.Compact(ask)
+	return ids, slices.Compact(ask), held
 }
 
 // transcriptPlan: of the old ids, those the coordinator lets go together with every folder id of theirs, without the

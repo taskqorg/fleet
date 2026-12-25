@@ -2060,6 +2060,7 @@ type HostInventoryRequest struct {
 	RetentionTeardown  *bool                  `json:"retentionTeardown,omitempty"`
 	Sessions           []HostInventorySession `json:"sessions"`
 	Transcripts        []string               `json:"transcripts,omitempty"`
+	TranscriptsHeld    []string               `json:"transcriptsHeld,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

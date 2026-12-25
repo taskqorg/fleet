@@ -272,12 +272,16 @@ await step('subscription: a conversation whose subscription is paused goes on un
   // Old transcripts (T-FLT-1378): an archived bot conversation keeps an id that only one of its runs still records, and
   // the id of its folder; without the bot nothing holds them.
   const ids = ['invented-older-thread', run.sessionId], drop = async () => (await post('inventory', {sessions: [], transcripts: [...ids, 'invented-nobody']})).transcriptsDrop.sort();
+  // Held ids (Antigravity, T-FLT-1410) go only when an archived conversation is known to hold them.
+  const held = async () => ((await post('inventory', {sessions: [], transcriptsHeld: [...ids, 'invented-nobody']})).transcriptsDrop ?? []).sort();
   sql(`UPDATE execution SET data = data || '{"nativeSessionId": "invented-older-thread"}' WHERE id=${lit(run.executionId)}`);
   sql(`INSERT INTO bot(id, project_id, director, revision, memory_revision, paused) VALUES ('invented-bot', ${lit(project)}, ${lit(OWNER)}, 1, 1, true)`);
   sql(`UPDATE session SET bot_id='invented-bot', archived_at=now() WHERE id=${lit(run.sessionId)}`);
   assert.deepEqual(await drop(), ['invented-nobody']);
+  assert.deepEqual(await held(), []);
   sql(`UPDATE session SET bot_id=NULL WHERE id=${lit(run.sessionId)}`);
   assert.deepEqual(await drop(), [...ids, 'invented-nobody'].sort());
+  assert.deepEqual(await held(), [...ids].sort());
   sql(`UPDATE session SET archived_at=NULL WHERE id=${lit(run.sessionId)}; DELETE FROM bot WHERE id='invented-bot'`);
 });
 

@@ -315,8 +315,8 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 		}
 	}
 	transcripts := scanTranscripts(transcriptAccounts())
-	old, ask := transcriptCandidates(transcripts, time.Now())
-	req.Transcripts = ask
+	old, ask, held := transcriptCandidates(transcripts, time.Now())
+	req.Transcripts, req.TranscriptsHeld = ask, held
 	if len(enc(req)) > maxRequestBytes {
 		for i := range req.Sessions {
 			req.Sessions[i].Branches = nil

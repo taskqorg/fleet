@@ -51,41 +51,6 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 	return result.RowsAffected(), nil
 }
 
-const inventoryKeptTranscripts = `-- name: InventoryKeptTranscripts :many
-SELECT DISTINCT v.native::text AS id
-FROM session s
-CROSS JOIN LATERAL (
-  SELECT unnest(ARRAY[s.id, s.payload->>'nativeSessionId', s.payload->>'forkNativeSessionId']) AS native
-  UNION ALL SELECT n.value->>'nativeSessionId'
-    FROM jsonb_each(CASE WHEN jsonb_typeof(s.payload->'nativeSessions') = 'object' THEN s.payload->'nativeSessions' ELSE '{}'::jsonb END) n
-  UNION ALL SELECT e.data->>'nativeSessionId' FROM execution e WHERE e.session_id = s.id
-) AS v(native)
-WHERE (s.archived_at IS NULL OR s.bot_id IS NOT NULL) AND v.native = ANY($1::text[])
-`
-
-// Of the ids a host asks about before it deletes old transcripts (executor/transcripts.go), those that stay: a
-// conversation that is not archived, or a bot's, with its own id (it names the session folder), the native ids it holds
-// now (a fork not yet run included) and those its runs recorded.
-func (q *Queries) InventoryKeptTranscripts(ctx context.Context, ids []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, inventoryKeptTranscripts, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const inventoryReleaseRetrySessions = `-- name: InventoryReleaseRetrySessions :many
 SELECT DISTINCT c.session_id::text AS id FROM command c
 JOIN LATERAL (
@@ -238,6 +203,47 @@ func (q *Queries) InventorySessions(ctx context.Context, ids []string) ([]Invent
 			&i.Uploading,
 			&i.OutputsStored,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const inventoryTranscriptHolders = `-- name: InventoryTranscriptHolders :many
+SELECT v.native::text AS id, bool_or(s.archived_at IS NULL OR s.bot_id IS NOT NULL)::boolean AS kept
+FROM session s
+CROSS JOIN LATERAL (
+  SELECT unnest(ARRAY[s.id, s.payload->>'nativeSessionId', s.payload->>'forkNativeSessionId']) AS native
+  UNION ALL SELECT n.value->>'nativeSessionId'
+    FROM jsonb_each(CASE WHEN jsonb_typeof(s.payload->'nativeSessions') = 'object' THEN s.payload->'nativeSessions' ELSE '{}'::jsonb END) n
+  UNION ALL SELECT e.data->>'nativeSessionId' FROM execution e WHERE e.session_id = s.id
+) AS v(native)
+WHERE v.native = ANY($1::text[])
+GROUP BY v.native
+`
+
+type InventoryTranscriptHoldersRow struct {
+	ID   string
+	Kept bool
+}
+
+// Of the ids a host asks about before it deletes old transcripts (executor/transcripts.go), those a conversation holds:
+// its own id (it names the session folder), the native ids it holds now (a fork not yet run included) and those its runs
+// recorded. kept: one of those conversations is not archived, or is a bot's.
+func (q *Queries) InventoryTranscriptHolders(ctx context.Context, ids []string) ([]InventoryTranscriptHoldersRow, error) {
+	rows, err := q.db.Query(ctx, inventoryTranscriptHolders, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InventoryTranscriptHoldersRow
+	for rows.Next() {
+		var i InventoryTranscriptHoldersRow
+		if err := rows.Scan(&i.ID, &i.Kept); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

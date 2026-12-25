@@ -292,22 +292,33 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		// Old executors blindly discard output on orphan cleanup.
 		out.Unknown = []string{}
 	}
-	if err == nil && len(b.Transcripts) > 0 {
+	if err == nil && len(b.Transcripts)+len(b.TranscriptsHeld) > 0 {
 		err = q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
-			out.TranscriptsDrop, err = transcriptsToDrop(q, b.Transcripts)
+			out.TranscriptsDrop, err = transcriptsToDrop(q, b.Transcripts, b.TranscriptsHeld)
 			return err
 		})
 	}
 	return out, err
 }
 
-// transcriptsToDrop: of the ids a host asks about, those no open or bot conversation holds.
-func transcriptsToDrop(q *Request, ids []string) ([]string, error) {
-	kept, err := q.db().InventoryKeptTranscripts(q.ctx(), ids)
+// transcriptsToDrop: of the ids a host asks about, those no open or bot conversation holds; of the held ones, only
+// those a conversation is known to hold, all of them archived.
+func transcriptsToDrop(q *Request, ids, held []string) ([]string, error) {
+	rows, err := q.db().InventoryTranscriptHolders(q.ctx(), slices.Concat(ids, held))
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(kept, id) }), nil
+	kept := map[string]bool{}
+	for _, r := range rows {
+		kept[r.ID] = r.Kept
+	}
+	drop := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return kept[id] })
+	for _, id := range held {
+		if k, known := kept[id]; known && !k {
+			drop = append(drop, id)
+		}
+	}
+	return drop, nil
 }
 
 type personalOutputScan struct {
