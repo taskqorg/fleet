@@ -2271,14 +2271,18 @@ func (v *HostProjectCleanupCommand) Validate() error {
 }
 
 type HostProjectCleanupPayload struct {
-	CheckoutPaths []string `json:"checkoutPaths"`
-	ProjectId     string   `json:"projectId"`
+	CheckoutPaths          []string `json:"checkoutPaths"`
+	ProjectId              string   `json:"projectId"`
+	ProtectedCheckoutPaths []string `json:"protectedCheckoutPaths"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostProjectCleanupPayload) Validate() error {
 	if v.CheckoutPaths == nil {
 		return Missing("checkoutPaths")
+	}
+	if v.ProtectedCheckoutPaths == nil {
+		return Missing("protectedCheckoutPaths")
 	}
 	return nil
 }

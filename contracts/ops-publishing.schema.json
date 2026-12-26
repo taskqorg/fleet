@@ -76,7 +76,7 @@
       "errors": [400, 403, 404, 409, 502],
       "auth": "project:projectId",
       "agent": "bound:project",
-      "description": "Preview and confirm an exact-head close or managed fleet branch cleanup through the granted forge."
+      "description": "Preview and confirm an exact-head close or managed Fleet branch cleanup. Only people can confirm branch deletion."
     },
     "publishing_close_pr": {
       "read": false,
@@ -84,7 +84,7 @@
       "errors": [400, 403, 404, 409, 502],
       "auth": "person",
       "agent": "tool",
-      "description": "Close an unmerged GitHub pull request or GitLab merge request and delete its managed remote head branch. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Closed to agents."
+      "description": "Close an unmerged GitHub pull request or GitLab merge request. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Closed to agents."
     },
     "publishing_cancel_merge_request": {
       "read": false,

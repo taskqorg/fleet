@@ -67,7 +67,7 @@ func blockedHostProjects(q *Request, project string, hosts []string) (map[string
 			return nil, err
 		}
 		switch state.State {
-		case "draining", "cleaning", "failed", "removed":
+		case "draining", "cleaning", "unconfirmed", "failed", "removed":
 			out[byKey[row.Key]] = state.State
 		}
 	}
@@ -172,11 +172,11 @@ func hostProjectRemove(q *Request, r *contract.HostProjectRemoveRequest) (contra
 			default:
 				return fail(409, "Host cleanup has already been dispatched")
 			}
-		} else if !isTrue(r.Preview) && state.State == "preview" {
+		} else if !isTrue(r.Preview) && (state.State == "preview" || state.State == "unconfirmed") {
 			if _, _, err := checkHostProjectDrainBinding(q, state); err != nil {
 				return err
 			}
-			state.State = "draining"
+			state.State, state.Reason = "draining", nil
 			err = saveHostProjectDrain(q, state)
 			if err == nil {
 				err = audit(q, "project:"+state.ProjectId, "hostProjectDraining", nil, state, auditExtra{ProjectID: &state.ProjectId})
@@ -238,9 +238,35 @@ func (a *App) reconcileHostProjectDrains(ctx context.Context) error {
 	return failures
 }
 
-// Another project's binding always keeps a checkout, even when Fleet
-// originally cloned it for the project being removed.
-func unsharedHostCheckoutPaths(q *Request, state hostProjectDrain) ([]string, error) {
+// Definition saves and cleanup dispatch share GLOBAL. Keep the host's binding
+// paths stable once the executor has authority to remove a checkout.
+func checkHostProjectCleanupBindings(q *Request, next, previous rawObject) error {
+	hosts, err := q.db().HostProjectCleanupHosts(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, host := range hosts {
+		now, _, err := projectHostEnvironments(next, host)
+		if err != nil {
+			return err
+		}
+		if len(now) == 0 {
+			continue
+		}
+		was, _, err := projectHostEnvironments(previous, host)
+		if err != nil {
+			return err
+		}
+		for _, binding := range now {
+			if !slices.ContainsFunc(was, func(prior json.RawMessage) bool { return sameJSON(prior, binding) }) {
+				return fail(409, "Host "+host+" has project cleanup in progress; retry the binding after cleanup settles")
+			}
+		}
+	}
+	return nil
+}
+
+func otherHostCheckoutPaths(q *Request, state hostProjectDrain) ([]string, error) {
 	var shared = make(map[string]bool)
 	err := unscopedNoVal(q, func() error {
 		heads, err := headTexts(q, "project")
@@ -251,23 +277,24 @@ func unsharedHostCheckoutPaths(q *Request, state hostProjectDrain) ([]string, er
 			if head.id == state.ProjectId {
 				continue
 			}
-			settings := projectHeadSettings(head.id, head.text)
+			settings := rawObject(recOf(recOf(json.RawMessage(head.text))["settings"]))
 			envs, _, err := projectHostEnvironments(settings, state.HostId)
 			if err != nil {
 				return err
 			}
 			for _, binding := range envs {
-				shared[rawObject(recOf(binding)).text("checkoutPath")] = true
+				if path := rawObject(recOf(binding)).text("checkoutPath"); path != "" {
+					shared[path] = true
+				}
 			}
 		}
 		return nil
 	})
 	out := []string{}
-	for _, checkout := range state.CheckoutPaths {
-		if !shared[checkout] {
-			out = append(out, checkout)
-		}
+	for checkout := range shared {
+		out = append(out, checkout)
 	}
+	slices.Sort(out)
 	return out, err
 }
 
@@ -294,7 +321,7 @@ func startHostProjectCleanup(q *Request, state hostProjectDrain) error {
 	if err != nil || person == nil || !fullAccess(person) {
 		return err
 	}
-	checkoutPaths, err := unsharedHostCheckoutPaths(q, state)
+	protectedPaths, err := otherHostCheckoutPaths(q, state)
 	if err != nil {
 		return err
 	}
@@ -306,7 +333,9 @@ func startHostProjectCleanup(q *Request, state hostProjectDrain) error {
 	}
 	cmd := agentCommand{ID: newID(), ExecutionID: id, HostID: state.HostId, ProjectID: state.ProjectId,
 		Kind: string(contract.CommandKindHostProjectCleanup), Status: "pending", HandedOut: ptr(false),
-		Payload: jsonBytes(contract.HostProjectCleanupPayload{ProjectId: state.ProjectId, CheckoutPaths: checkoutPaths})}
+		Payload: jsonBytes(contract.HostProjectCleanupPayload{
+			ProjectId: state.ProjectId, CheckoutPaths: state.CheckoutPaths, ProtectedCheckoutPaths: protectedPaths,
+		})}
 	if err := commandPut(q, &cmd); err != nil {
 		return err
 	}
@@ -315,13 +344,18 @@ func startHostProjectCleanup(q *Request, state hostProjectDrain) error {
 	return saveHostProjectDrain(q, state)
 }
 
-func settleHostProjectCleanup(q *Request, run agentExecution, cmd agentCommand, baseline bool, reason string) (string, error) {
+func settleHostProjectCleanup(q *Request, run agentExecution, cmd agentCommand, unconfirmed, baseline bool, reason string) (string, error) {
 	state, err := loadHostProjectDrain(q, run.ProjectID, cmd.HostID)
 	if err != nil {
 		return "", err
 	}
 	if state.State != "cleaning" || deref(state.ExecutionId) != run.ID {
 		return "Host project cleanup is not current", nil
+	}
+	if unconfirmed {
+		reason = "Executor cleanup outcome is unconfirmed. Confirm again to retry while placement stays fenced."
+		state.State, state.Reason = "unconfirmed", &reason
+		return reason, saveHostProjectDrain(q, state)
 	}
 	failDrain := func(reason string) (string, error) {
 		state.State, state.Reason = "failed", ptr(reason)

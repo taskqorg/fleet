@@ -454,6 +454,13 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if c.ExecutionID != b.ExecutionId || c.HostID != b.HostId {
 		return nil, "", fail(403, "Command rejected")
 	}
+	cleanup := c.Kind == string(contract.CommandKindHostProjectCleanup)
+	cleanupUnconfirmed := cleanup && status == "unknown"
+	if cleanupUnconfirmed {
+		// Startup's unknown receipt closes the local journal entry.
+		// A fresh, fenced attempt is possible without claiming a baseline.
+		status = "failed"
+	}
 	if c.Status == "stopped" && c.StopDetail == checkoutHolderRevoked {
 		// An already delivered command can report after revocation. Retain
 		// the access refusal and avoid applying or retrying the stale receipt.
@@ -547,8 +554,8 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if b.CleanProjectBaseline != nil && (kind != string(contract.CommandKindHostProjectCleanup) || status != "completed") {
 		return nil, "", fail(400, "Invalid host project cleanup receipt")
 	}
-	if !wasFinal && kind == string(contract.CommandKindHostProjectCleanup) && (status == "completed" || status == "failed") {
-		checkoutProblem, err = settleHostProjectCleanup(q, e, c, isTrue(b.CleanProjectBaseline), deref(b.Error))
+	if cleanup && (status == "completed" || status == "failed") {
+		checkoutProblem, err = settleHostProjectCleanup(q, e, c, cleanupUnconfirmed, isTrue(b.CleanProjectBaseline), deref(b.Error))
 		if err != nil {
 			return nil, "", err
 		}

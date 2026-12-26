@@ -267,6 +267,10 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 			return "", err
 		}
 		if _, err := appendRevisionWithDraft(&sub, "project", pid, head.Head, &text, head.RepoSha, "editor", "Prepare checkout on "+c.HostID, true); err != nil {
+			var conflict *HTTPError
+			if asHTTP(err, &conflict) && conflict.Code == 409 {
+				return conflict.Msg, nil
+			}
 			return "", err
 		}
 	}

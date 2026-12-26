@@ -802,8 +802,8 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	}
 	restoreBase := ""
 	if dehydrated != nil {
-		if existing || dehydrated.Repo != top {
-			return "", "", false, false, errors.New("dehydrated worktree recovery has an incomplete checkout or a different source")
+		if dehydrated.Repo != top {
+			return "", "", false, false, errors.New("dehydrated worktree belongs to a different source")
 		}
 		ref := "refs/fleet-kept/" + session
 		snapshot, readErr := teardownGit(top, "rev-parse", "--verify", ref+"^{commit}")
@@ -834,6 +834,35 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 		}
 		if err = verifyCheckoutOrigin(w, *wantOrigin); err != nil {
 			return "", "", false, false, fmt.Errorf("existing worktree: %w", err)
+		}
+	}
+	if existing && dehydrated != nil {
+		owner := top
+		if retainedPrivate {
+			if err = verifyPrivateGitSource(w, top); err != nil {
+				return "", "", false, false, err
+			}
+			owner, err = privateWorktreeGit(w)
+		}
+		head, headErr := teardownGit(w, "rev-parse", "HEAD")
+		if err != nil || headErr != nil || head != restoreBase || !ownsTeardownWorktree(owner, w) {
+			return "", "", false, false, errors.New("existing dehydrated checkout ownership or head changed")
+		}
+		if dehydrated.Restoring {
+			if private != retainedPrivate {
+				return "", "", false, false, errors.New("restoring checkout isolation changed")
+			}
+			if err := restoreDehydratedWorktree(top, w, session, dehydrated, private); err != nil {
+				return "", "", false, false, fmt.Errorf("resume interrupted worktree restore: %w", err)
+			}
+			if err := linkWorktreePaths(top, w, project.Worktree); err != nil {
+				return "", "", false, false, err
+			}
+		}
+		// Without the restore marker the original worktree survived
+		// dehydration. Keep its live files and index exactly as they are.
+		if err := os.Remove(filepath.Join(dir, dehydratedWorktreeFile)); err != nil {
+			return "", "", false, false, err
 		}
 	}
 	if existing && (!private || retainedPrivate) {
@@ -877,6 +906,12 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
+	}
+	if dehydrated != nil && !dehydrated.Restoring {
+		dehydrated.Restoring = true
+		if err = writeDehydratedMarker(dir, filepath.Join(dir, dehydratedWorktreeFile), *dehydrated); err != nil {
+			return
+		}
 	}
 	v := hardenedGit("-C", top, "rev-parse", "--verify", "--quiet", branch)
 	v.Env = append(v.Env, ceil)
@@ -981,6 +1016,21 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			return "", "", false, false, fmt.Errorf("restore dehydrated worktree: %w", err)
 		}
 	}
+	if err = linkWorktreePaths(top, w, project.Worktree); err != nil {
+		return
+	}
+	if dehydrated != nil {
+		if err = os.Remove(filepath.Join(dir, dehydratedWorktreeFile)); err != nil {
+			return
+		}
+	}
+	return w, top, true, true, nil
+}
+
+func linkWorktreePaths(top, w string, wt *contract.ProjectWorktree) error {
+	if wt == nil {
+		return nil
+	}
 	// linkPaths and sharedDirectories: symlinks into the main checkout; only existing, relative, non-escaping paths.
 	for _, list := range [][]json.RawMessage{wt.LinkPaths, wt.SharedDirectories} {
 		for _, rel := range stringsOf(list) {
@@ -993,8 +1043,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			}
 			d := filepath.Dir(dst)
 			if e := os.MkdirAll(d, 0o755); e != nil {
-				err = e
-				return
+				return e
 			}
 			cd, e1 := canon(d)
 			cw, e2 := canon(w)
@@ -1003,12 +1052,11 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 				continue
 			}
 			if e := os.Symlink(src, dst); e != nil {
-				err = e
-				return
+				return e
 			}
 		}
 	}
-	return w, top, true, true, nil
+	return nil
 }
 
 func isHex(s string) bool {

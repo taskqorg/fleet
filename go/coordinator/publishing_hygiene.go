@@ -55,6 +55,13 @@ func requireBranchCleanupReceipt(q *Request, project, prefix, branch, head strin
 
 func publishingForgeHygiene(q *Request, r *contract.PublishingForgeHygieneRequest) (contract.PublishingForgeHygieneReply, error) {
 	var out contract.PublishingForgeHygieneReply
+	preview := strings.TrimSpace(string(recOf(q.body)["preview"]))
+	if preview != "true" && preview != "false" {
+		return out, fail(400, "Expected preview: true for preview or preview: false for confirmation")
+	}
+	if !r.Preview && r.Operation == "fleet_branches_cleanup" && byAgent(q) {
+		return out, closed("remove anything for good")
+	}
 	if q.person == nil || !fullAccess(q.person) || !mayAccessProjectID(q.person, r.ProjectId) {
 		return out, fail(403, "Forge hygiene requires a Fleet operator with full access to the project")
 	}

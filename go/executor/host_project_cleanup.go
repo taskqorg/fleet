@@ -6,6 +6,7 @@ import (
 
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -139,11 +140,60 @@ func (e *executor) cleanHostProject(cmd contract.Command) string {
 		return "host-project-cleanup-cache-unverified"
 	}
 	for _, checkout := range p.CheckoutPaths {
+		shared, err := protectedHostCheckout(checkout, p.ProtectedCheckoutPaths)
+		if err != nil {
+			return "host-project-cleanup-shared-checkout-unverified"
+		}
+		if shared {
+			continue
+		}
 		if err := e.cleanOwnedBaseCheckout(checkout, p.ProjectId, &ledger); err != nil {
 			return "host-project-cleanup-base-checkout-unverified"
 		}
 	}
 	return ""
+}
+
+func protectedHostCheckout(checkout string, paths []string) (bool, error) {
+	for _, path := range paths {
+		if checkout == path {
+			return true, nil
+		}
+	}
+	target, err := canon(checkout)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		return false, err
+	}
+	for _, path := range paths {
+		other, err := canon(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		info, err := os.Stat(other)
+		if err != nil {
+			return false, err
+		}
+		if os.SameFile(targetInfo, info) {
+			return true, nil
+		}
+		if runtime.GOOS == "darwin" {
+			other, target = strings.ToLower(other), strings.ToLower(target)
+		}
+		if under(other, target) || under(target, other) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (e *executor) cleanProjectWorkspace(dir string, workspace hostCleanupWorkspace) error {
@@ -225,7 +275,7 @@ func (e *executor) cleanProjectWorkspace(dir string, workspace hostCleanupWorksp
 }
 
 func projectCleanupTreeIsClean(w string) error {
-	status, err := hardenedGit("-C", w, "status", "--porcelain=v1", "--untracked-files=all", "-z", "--ignored=matching").Output()
+	status, err := dehydrateStatus(w, []string{"-C", w, "status", "--porcelain=v1", "--untracked-files=all", "-z", "--ignored=matching"})
 	if err != nil {
 		return err
 	}
@@ -266,8 +316,30 @@ func removeProjectOwnedDirectory(root, path string, ledger *cleanupLedger) error
 }
 
 func (e *executor) cleanOwnedBaseCheckout(checkout, project string, ledger *cleanupLedger) error {
-	// A missing marker on an existing checkout means it is a shared or
-	// pre-existing checkout. It is never an eligible deletion target.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	home, err = canon(home)
+	if err != nil {
+		return err
+	}
+	standard := filepath.Join(projectCheckoutRoot(home), project)
+	// Other bindings are outside Fleet's clone installation directory.
+	// Only the standard path can be a Fleet-owned base checkout.
+	if checkout != standard {
+		real, err := canon(checkout)
+		if errors.Is(err, os.ErrNotExist) || err == nil && real != standard && (runtime.GOOS != "darwin" || !strings.EqualFold(real, standard)) {
+			return nil
+		}
+		return errors.New("checkout aliases the standard project path")
+	}
+	parent := filepath.Dir(standard)
+	if actual, err := canon(parent); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil || actual != parent {
+		return errors.New("standard project root is unverified")
+	}
 	st, err := os.Lstat(checkout)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -276,12 +348,12 @@ func (e *executor) cleanOwnedBaseCheckout(checkout, project string, ledger *clea
 		return errors.New("checkout path unverified")
 	}
 	if real, err := canon(checkout); err != nil || real != checkout || !realDirectory(filepath.Join(checkout, ".git")) {
-		return nil
+		return errors.New("standard checkout is redirected or its Git directory is unverified")
 	}
 	markerPath := filepath.Join(checkout, ".git", checkoutOwnershipFile)
 	raw, err := readRegular(markerPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return errors.New("standard checkout has no Fleet ownership proof")
 	}
 	var marker checkoutOwnership
 	id := st.Sys().(*syscall.Stat_t)
@@ -299,9 +371,6 @@ func (e *executor) cleanOwnedBaseCheckout(checkout, project string, ledger *clea
 		original.PrepareCheckout.Payload.ProjectId != project || existingCheckout(checkout, original.PrepareCheckout.Payload.Repo, e.forbidden()) != "" {
 		return errors.New("checkout ownership differs from its preparation")
 	}
-	if !slices.Contains([]string{"projects", "Projects"}, filepath.Base(filepath.Dir(checkout))) || filepath.Base(checkout) != project {
-		return errors.New("checkout is outside the standard project path")
-	}
 	locations, err := teardownGit(checkout, "worktree", "list", "--porcelain")
 	if err != nil || strings.Count(locations, "worktree ") != 1 || !strings.HasPrefix(locations, "worktree "+checkout+"\n") {
 		return errors.New("checkout has registered worktrees")
@@ -312,7 +381,7 @@ func (e *executor) cleanOwnedBaseCheckout(checkout, project string, ledger *clea
 	if err := cleanFleetBaseRefs(checkout, original.PrepareCheckout.Payload.Repo); err != nil {
 		return err
 	}
-	return removeProjectOwnedDirectory(filepath.Dir(checkout), checkout, ledger)
+	return removeProjectOwnedDirectory(parent, checkout, ledger)
 }
 
 func cleanFleetBaseRefs(checkout string, repo contract.ProjectRepo) error {

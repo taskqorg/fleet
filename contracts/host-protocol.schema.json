@@ -1158,11 +1158,12 @@
     },
     "HostProjectCleanupPayload": {
       "type": "object",
-      "required": ["projectId", "checkoutPaths"],
+      "required": ["projectId", "checkoutPaths", "protectedCheckoutPaths"],
       "additionalProperties": false,
       "properties": {
         "projectId": {"type": "string"},
-        "checkoutPaths": {"type": "array", "items": {"type": "string"}}
+        "checkoutPaths": {"type": "array", "items": {"type": "string"}},
+        "protectedCheckoutPaths": {"type": "array", "items": {"type": "string"}}
       }
     },
     "TeardownCommand": {

@@ -186,6 +186,16 @@ func reconcileDefinitions(q *Request, files []definitionFile, broken map[string]
 		blob, csha := gitBlobSha(f.raw), sha256Text(text)
 		st, err := q.db().DefRepoState(q.ctx(), db.DefRepoStateParams{Kind: f.kind, ID: f.id})
 		if errors.Is(err, pgx.ErrNoRows) {
+			if f.kind == "project" {
+				if err := checkHostProjectCleanupBindings(q, rawObject(recOf(recOf(json.RawMessage(text))["settings"])), nil); err != nil {
+					var conflict *HTTPError
+					if asHTTP(err, &conflict) && conflict.Code == 409 {
+						log.Printf("definitions: defer project %s: %v", f.id, err)
+						continue
+					}
+					return err
+				}
+			}
 			if err := q.db().DefInsertShipped(q.ctx(), db.DefInsertShippedParams{Kind: f.kind, ID: f.id, Path: f.path, RepoSha: &blob, RepoContent: &text, RepoContentSha: &csha}); err != nil {
 				return err
 			}

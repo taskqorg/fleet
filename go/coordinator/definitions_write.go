@@ -416,6 +416,21 @@ func appendRevision(q *Request, kind, id string, head int64, text, repoBase *str
 }
 
 func appendRevisionWithDraft(q *Request, kind, id string, head int64, text, repoBase *string, source, message string, preserveDraft bool) (contract.Revision, error) {
+	if kind == "project" && text != nil {
+		var previous rawObject
+		if head > 0 {
+			current, err := headOf(q, kind, id, false)
+			if err != nil {
+				return contract.Revision{}, err
+			}
+			if current != nil {
+				previous = rawObject(recOf(recOf(current.Content)["settings"]))
+			}
+		}
+		if err := checkHostProjectCleanupBindings(q, rawObject(recOf(recOf(json.RawMessage(*text))["settings"])), previous); err != nil {
+			return contract.Revision{}, err
+		}
+	}
 	if kind == "agent" && text != nil {
 		text = ptr(lineSeeded(*text))
 	}

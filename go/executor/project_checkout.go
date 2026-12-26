@@ -57,11 +57,7 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		}
 		return "", checkoutFileReason("checkout-home-unavailable", err)
 	}
-	dir := "projects"
-	if runtime.GOOS == "darwin" {
-		dir = "Projects"
-	}
-	root := filepath.Join(home, dir)
+	root := projectCheckoutRoot(home)
 	target := filepath.Join(root, payload.ProjectId)
 	if bound != "" && target != bound {
 		// Existing bindings may be repaired in the standard location only.
@@ -141,6 +137,13 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		return "", checkoutFileReason("checkout-install-failed", err)
 	}
 	return target, ""
+}
+
+func projectCheckoutRoot(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Projects")
+	}
+	return filepath.Join(home, "projects")
 }
 
 func existingCheckout(target string, repo contract.ProjectRepo, forbidden []string) string {

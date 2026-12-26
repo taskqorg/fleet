@@ -2,8 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +22,9 @@ import (
 const dehydratedWorktreeFile = "worktree.fleet-dehydrated"
 
 type dehydratedWorktree struct {
-	Repo   string `json:"repo"`
-	Commit string `json:"commit"`
+	Repo      string `json:"repo"`
+	Commit    string `json:"commit"`
+	Restoring bool   `json:"restoring,omitempty"`
 }
 
 func readDehydratedWorktree(dir string) (*dehydratedWorktree, error) {
@@ -89,7 +96,7 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 		}
 	}
 	status := append([]string{"-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", "."}, ignores...)
-	dirty, err := hardenedGit(status...).Output()
+	dirty, err := dehydrateStatus(w, status)
 	if err != nil {
 		return refusedTeardown("source-unverified")
 	}
@@ -119,7 +126,7 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 	}
 	// A second status read also detects changes since the snapshot. The local
 	// executor holds the cleanup lock, and admission is fenced by the command.
-	again, err := hardenedGit(status...).Output()
+	again, err := dehydrateStatus(w, status)
 	head, tree, staged, verifyErr := captureWorktreeTrees(dir, w, again)
 	verified, readErr := teardownGit(top, "rev-parse", ref+"^1", ref+"^{tree}", ref+"^2^{tree}")
 	if err != nil || verifyErr != nil || readErr != nil || !bytes.Equal(dirty, again) ||
@@ -145,6 +152,102 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 	return contract.Teardown{Removed: true, KeptRef: &ref, Dehydrated: new(true)}
 }
 
+func dehydrateStatus(w string, command []string) ([]byte, error) {
+	status, err := hardenedGit(command...).Output()
+	if err != nil {
+		return nil, err
+	}
+	return appendRawTrackedChanges(w, status)
+}
+
+// Git can hide edits through index flags, stat caching or checkout
+// conversions. Preserve raw bytes even when status reports the path clean.
+func appendRawTrackedChanges(w string, status []byte) ([]byte, error) {
+	entries, err := hardenedGit("-C", w, "ls-files", "-v", "--stage", "-z").Output()
+	if err != nil {
+		return nil, err
+	}
+	changed := map[string]bool{}
+	for entry := range bytes.SplitSeq(status, []byte{0}) {
+		if len(entry) >= 4 {
+			changed[string(entry[3:])] = true
+		}
+	}
+	root, err := os.OpenRoot(w)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	for entry := range bytes.SplitSeq(entries, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, path, ok := strings.Cut(string(entry), "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 4 || fields[0] != "H" || fields[3] != "0" ||
+			(fields[1] != "100644" && fields[1] != "100755" && fields[1] != "120000") {
+			return nil, errors.New("Git index has special flags, entries or submodules")
+		}
+		if changed[path] {
+			continue
+		}
+		matches, err := matchesRawTrackedBlob(root, path, fields[1], fields[2])
+		if err != nil {
+			return nil, err
+		}
+		if !matches {
+			status = append(status, " M "...)
+			status = append(status, path...)
+			status = append(status, 0)
+		}
+	}
+	return status, nil
+}
+
+func matchesRawTrackedBlob(root *os.Root, path, mode, oid string) (bool, error) {
+	info, err := root.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var digest hash.Hash
+	switch len(oid) {
+	case sha1.Size * 2:
+		digest = sha1.New()
+	case sha256.Size * 2:
+		digest = sha256.New()
+	default:
+		return false, errors.New("unknown Git object format")
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := root.Readlink(path)
+		if err != nil {
+			return false, err
+		}
+		fmt.Fprintf(digest, "blob %d\x00%s", len(target), target)
+		return mode == "120000" && hex.EncodeToString(digest.Sum(nil)) == oid, nil
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	file, err := root.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	fmt.Fprintf(digest, "blob %d\x00", info.Size())
+	if _, err := io.Copy(digest, file); err != nil {
+		return false, err
+	}
+	fileMode := "100644"
+	if info.Mode().Perm()&0100 != 0 {
+		fileMode = "100755"
+	}
+	return mode == fileMode && hex.EncodeToString(digest.Sum(nil)) == oid, nil
+}
+
 func writeDehydratedMarker(dir, path string, marker dehydratedWorktree) error {
 	file, err := os.CreateTemp(dir, ".dehydrate-")
 	if err != nil {
@@ -157,8 +260,13 @@ func writeDehydratedMarker(dir, path string, marker dehydratedWorktree) error {
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return err
 	}
-	// Link, rather than replace, so a prior unconsumed snapshot cannot be overwritten.
-	if err := os.Link(file.Name(), path); err != nil {
+	if marker.Restoring {
+		err = os.Rename(file.Name(), path)
+	} else {
+		// Keep any prior unconsumed snapshot.
+		err = os.Link(file.Name(), path)
+	}
+	if err != nil {
 		return err
 	}
 	folder, err := os.Open(dir)
@@ -201,7 +309,7 @@ func restoreDehydratedWorktree(top, w, session string, marker *dehydratedWorktre
 	if got, err := teardownGit(w, "write-tree"); err != nil || got != staged {
 		return errors.New("restored staging area differs from retained worktree")
 	}
-	return os.Remove(filepath.Join(filepath.Dir(w), dehydratedWorktreeFile))
+	return nil
 }
 
 func verifyDehydratedBytes(w, snapshot string) error {
@@ -230,8 +338,13 @@ func verifyDehydratedBytes(w, snapshot string) error {
 		if statErr != nil {
 			return statErr
 		}
-		mode, hash, err := keepSourceBlob(w, root, path, st)
-		if err != nil || !strings.HasPrefix(entry, mode+" blob "+hash+"\t") {
+		meta, _, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || fields[1] != "blob" {
+			return errors.New("retained worktree entry is not a Git blob")
+		}
+		matches, err := matchesRawTrackedBlob(root, path, fields[0], fields[2])
+		if err != nil || !matches {
 			return errors.New("restored file differs from retained worktree")
 		}
 	}
@@ -288,7 +401,8 @@ func (e *executor) expireDehydratedSnapshot(x dehydratedSnapshot) {
 	}
 	dir := e.commandDir(x.session, x.key)
 	marker, err := readDehydratedWorktree(dir)
-	if err != nil || marker != nil && (!e.ownsWorkspaceDirectory(dir) || *marker != current || exists(filepath.Join(dir, "worktree"))) {
+	if err != nil || marker != nil && (!e.ownsWorkspaceDirectory(dir) || marker.Repo != current.Repo ||
+		marker.Commit != current.Commit || exists(filepath.Join(dir, "worktree"))) {
 		return
 	}
 	ref := "refs/fleet-kept/" + workspaceSession(x.session, x.key)

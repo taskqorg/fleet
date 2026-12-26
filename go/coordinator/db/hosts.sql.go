@@ -523,6 +523,31 @@ func (q *Queries) HostPatch(ctx context.Context, arg HostPatchParams) error {
 	return err
 }
 
+const hostProjectCleanupHosts = `-- name: HostProjectCleanupHosts :many
+SELECT coalesce(value->>'hostId', '')::text AS host_id FROM system_setting
+WHERE starts_with(key, 'host_project_drain:') AND value->>'state' IN ('cleaning', 'unconfirmed')
+`
+
+func (q *Queries) HostProjectCleanupHosts(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, hostProjectCleanupHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hostProjectDrainCounts = `-- name: HostProjectDrainCounts :one
 SELECT
  (SELECT count(*) FROM execution e WHERE e.host_id=$1::text AND e.project_id=$2::text
