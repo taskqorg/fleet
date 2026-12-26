@@ -23,10 +23,10 @@ INSERT INTO delivery_check(id, payload, project_id) VALUES (@id, @payload::jsonb
 ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now() WHERE delivery_check.payload IS DISTINCT FROM EXCLUDED.payload;
 
 -- name: DeliveryPrPayloads :many
-SELECT payload FROM delivery_pr ORDER BY id;
+SELECT payload FROM delivery_pr WHERE project_id = @project_id ORDER BY id;
 
 -- name: DeliveryRunPayloads :many
-SELECT payload FROM delivery_run ORDER BY id;
+SELECT payload FROM delivery_run WHERE project_id = @project_id ORDER BY id;
 
 -- name: DeliveryReleasePayloads :many
 SELECT payload FROM delivery_release ORDER BY id;
@@ -135,6 +135,11 @@ SELECT coalesce(backfilled_from, '')::text AS backfilled_from, backfilled, coale
   coalesce(refreshed_at, '')::text AS refreshed_at, coalesce(problem, '')::text AS problem,
   coalesce(checked_release, '')::text AS checked_release, coalesce(checked_at, '')::text AS checked_at
 FROM delivery_history_state LIMIT 1;
+
+-- name: LiveDeliveryHistoryCoverage :one
+SELECT coalesce(backfilled_from, '')::text AS backfilled_from, coalesce(installs_from, '')::text AS installs_from,
+  coalesce(refreshed_at, '')::text AS refreshed_at, coalesce(problem, '')::text AS problem
+FROM delivery_history_state WHERE project_id = @project_id AND id = 'delivery-history';
 
 -- name: DeliveryUISeen :many
 SELECT version, seen_at FROM delivery_ui_seen;
