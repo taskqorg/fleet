@@ -417,7 +417,8 @@ func browserRelease(ev map[string]json.RawMessage) string {
 var browserRouteName = regexp.MustCompile(`^[a-z-]{1,30}(/:id)?$`)
 
 // recordBrowserWait records what a person waited for in the browser: the page's load or an action until its reply. The
-// span names the route and nobody.
+// span names the route, an action's operation and nobody. An action's ids are the ones its request named as parent, so
+// the server span hangs under it; a page load names the traces of its requests as fleet.request_trace.<n>.
 func recordBrowserWait(ev, tags map[string]json.RawMessage) {
 	route, kind := tagString(tags, "route"), tagString(tags, "wait_kind")
 	name := map[string]string{"page": "browser.page.load", "action": "browser.action.wait"}[kind]
@@ -427,6 +428,23 @@ func recordBrowserWait(ev, tags map[string]json.RawMessage) {
 	}
 	_, span := obs.StartAt(context.Background(), name, obs.KindInternal, time.Now().Add(-time.Duration(ms)*time.Millisecond))
 	span.Set("fleet.route", route)
+	if trace, id, ok := obs.ParseTraceparent("00-" + tagString(tags, "trace_id") + "-" + tagString(tags, "span_id") + "-01"); ok {
+		span.TraceID, span.SpanID = trace, id
+	}
+	if traces := tagString(tags, "requests"); kind == "page" {
+		n := 0
+		for trace := range strings.SplitSeq(traces, ",") {
+			if obs.ValidTraceID(trace) {
+				n++
+				span.Set("fleet.request_trace."+strconv.Itoa(n), trace)
+			}
+		}
+	}
+	if op := tagString(tags, "operation"); kind == "action" {
+		if _, known := operations[op]; known {
+			span.Set("fleet.operation", op)
+		}
+	}
 	if kind == "action" && tagString(tags, "ok") != "true" {
 		span.Fail("error")
 	}

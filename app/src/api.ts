@@ -7,7 +7,7 @@ export { AccessChanged } from './access.ts';
 import type { Ops } from '../../contracts/generated/ops.ts';
 import { readOps } from '../../contracts/read-ops.ts';
 import { setDraftBackend } from '../../packages/ui/src/drafts.ts';
-import { fleetFetch, objectReply, reportFleetReply, reportWait } from './errors.ts';
+import { fleetFetch, objectReply, reportFleetReply, reportWait, waitLink, type TraceLink } from './errors.ts';
 
 export const online = cell(typeof navigator === 'undefined' ? true : navigator.onLine);
 export const signedOut = cell(false);
@@ -37,15 +37,16 @@ export const opReceipts = new Set<(name: OpName, body: unknown, reply: unknown) 
 export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opts: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<Ops[K]['reply']> {
   // A write sent while the person's click or key press is fresh is an action they wait for.
   const asked = !readOps.has(name) && !opts.keepalive && globalThis.navigator?.userActivation?.isActive ? performance.now() : undefined;
+  const link = asked === undefined ? undefined : waitLink();
   const generation = accessGeneration();
   await ensureAccessGeneration(); assertAccessGeneration(generation);
   const signal = opts.signal ? AbortSignal.any([opts.signal, accessSignal(generation)]) : accessSignal(generation);
   let reply: Ops[K]['reply'] | undefined, ok = false;
   try {
-    reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive);
+    reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive, link);
     ok = true;
   } finally {
-    if (asked !== undefined && !signal.aborted) reportWait({ kind: 'action', ok, ms: performance.now() - asked });
+    if (asked !== undefined && !signal.aborted) reportWait({ kind: 'action', ok, ms: performance.now() - asked, operation: name, link });
   }
   assertAccessGeneration(generation);
   for (const receive of opReceipts) receive(name, body, reply);
@@ -61,13 +62,13 @@ export function accessControlOp<K extends 'me' | 'boot' | 'changes_since'>(name:
 let inFlight = 0, activeWriteOnce = 0;
 /** Operation requests sent and not yet answered, including active writeOnce retry loops; the app update waits for them (version.ts). A keepalive request outlives the page anyway. */
 export const requestsInFlight = () => inFlight + activeWriteOnce;
-async function request<K extends OpName>(name: K, body: unknown, signal: AbortSignal | undefined, fence: () => void, path = '/api/ops/' + name, keepalive = false): Promise<Ops[K]['reply']> {
+async function request<K extends OpName>(name: K, body: unknown, signal: AbortSignal | undefined, fence: () => void, path = '/api/ops/' + name, keepalive = false, link?: TraceLink): Promise<Ops[K]['reply']> {
   const target = path === '/api/tools' ? 'POST /api/tools' : name;
   if (keepalive) return send<Ops[K]['reply']>(target, body, signal, fence, path, true);
   inFlight++;
-  try { return await send<Ops[K]['reply']>(target, body, signal, fence, path, false); } finally { inFlight--; }
+  try { return await send<Ops[K]['reply']>(target, body, signal, fence, path, false, link); } finally { inFlight--; }
 }
-async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal: AbortSignal | undefined, fence: () => void, path: string, keepalive: boolean): Promise<R> {
+async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal: AbortSignal | undefined, fence: () => void, path: string, keepalive: boolean, link?: TraceLink): Promise<R> {
   fence();
   let r: Response, decoded: unknown, rejection: { error: unknown } | undefined;
   // A function, so the compiler does not narrow `rejection` to what the loop assigned before the test.
@@ -75,7 +76,7 @@ async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal
   // A read whose 200 reply is cut while its body is read (cause not established, T-FLT-1265) is sent
   // once more: a read changes nothing, and only the second failure is an error worth reporting.
   for (let attempt = 0; ; attempt++) {
-    try { r = await fleetFetch(target, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
+    try { r = await fleetFetch(target, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }, link); }
     catch { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
     fence(); online.value = true;
     if (r.type === 'opaqueredirect' || r.status === 401) { signedOut.value = true; throw new OpError('signed out', r.status); }
