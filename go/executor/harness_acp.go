@@ -424,11 +424,19 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		id := f.ID.V
 		reply := M{"jsonrpc": "2.0", "id": id, "error": M{"code": -32601, "message": "Fleet does not grant client file/terminal operations"}}
 		if f.method() == "session/request_permission" {
-			if option := s.permission(typed[acpParams](f.Params)); option != "" {
+			params := typed[acpParams](f.Params)
+			if option := s.permission(params); option != "" {
 				reply = M{"jsonrpc": "2.0", "id": id, "result": M{"outcome": M{"outcome": "selected", "optionId": option}}}
 				return []M{reply}, M{"type": "permission.granted", "native": v}, false, nil
 			}
-			reply = M{"jsonrpc": "2.0", "id": id, "result": M{"outcome": M{"outcome": "cancelled"}}}
+			// "cancelled" ends Antigravity's whole turn; reject_once refuses this one action and the turn goes on.
+			outcome := M{"outcome": "cancelled"}
+			for _, opt := range params.Options {
+				if opt.OptionID != "" && opt.Kind == "reject_once" && s.session != "" && params.SessionID == s.session {
+					outcome = M{"outcome": "selected", "optionId": opt.OptionID}
+				}
+			}
+			reply = M{"jsonrpc": "2.0", "id": id, "result": M{"outcome": outcome}}
 		}
 		return []M{reply}, M{"type": "permission.refused", "native": v}, false, nil
 	}
