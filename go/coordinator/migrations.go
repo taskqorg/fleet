@@ -307,6 +307,14 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 					return err
 				}
 			} else {
+				if m.id == inventoryTranscriptMigration {
+					// Production's execution JSON scan alone approached the default
+					// statement timeout. Give this backfill room for writes and index
+					// builds while keeping the standard lock and run timeouts.
+					if err := q.LiveStatementTimeout(ctx, "60s"); err != nil {
+						return err
+					}
+				}
 				// Simple protocol runs the whole migration in one query inside the transaction.
 				if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
 					return err
@@ -428,7 +436,10 @@ func migrationSaveFunctions() (string, error) {
 	return out.String(), nil
 }
 
-const taskSiteReleaseMigration = "20261202T1049Z_task_site_releases"
+const (
+	taskSiteReleaseMigration     = "20261202T1049Z_task_site_releases"
+	inventoryTranscriptMigration = "20261226T0611Z_inventory_transcript_refs"
+)
 
 // Install write-through triggers and policies atomically with their tables.
 func installMigrationSchema(ctx context.Context, tx pgx.Tx, id string) error {
@@ -441,7 +452,7 @@ func installMigrationSchema(ctx context.Context, tx pgx.Tx, id string) error {
 			{"triggers.sql", "CREATE OR REPLACE TRIGGER task_site_release_retain ", ";\n"},
 			{"policies.sql", "-- task_site_release\n", "\n\n"},
 		}
-	case "20261226T0611Z_inventory_transcript_refs":
+	case inventoryTranscriptMigration:
 		parts = []schemaPart{
 			{"functions.sql", "CREATE OR REPLACE FUNCTION public.inventory_session_native_ids(", "$function$;"},
 			{"functions.sql", "CREATE OR REPLACE FUNCTION public.inventory_transcript_ref_sync()", "REVOKE ALL ON FUNCTION inventory_transcript_ref_sync() FROM PUBLIC;"},

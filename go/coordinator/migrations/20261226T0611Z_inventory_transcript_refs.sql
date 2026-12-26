@@ -22,10 +22,12 @@ CROSS JOIN LATERAL (
 ) v
 WHERE v.native_id IS NOT NULL;
 
+-- Extract once, including for matching runs whose data may be TOASTed.
+WITH captured AS MATERIALIZED (
+  SELECT e.id, e.data->>'nativeSessionId' AS native_id FROM execution e
+)
 INSERT INTO inventory_transcript_ref (execution_id, native_id)
-SELECT e.id, e.data->>'nativeSessionId'
-FROM execution e
-WHERE e.data->>'nativeSessionId' IS NOT NULL;
+SELECT id, native_id FROM captured WHERE native_id IS NOT NULL;
 
 -- The hash index supports exact equality even on long legacy IDs. The
 -- partial indexes serve refreshes and foreign-key cascades.
