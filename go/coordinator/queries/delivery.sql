@@ -282,16 +282,21 @@ SELECT fleet_enqueue_wake('fleet_change', '') FROM recorded;
 -- name: LiveDeliveryTaskLinks :many
 -- A successful publication of this repository and PR identifies its task through the recorded source execution.
 -- Later commits on the same PR keep that identity. Conflicting task associations are not an established link.
-WITH sources AS (
- SELECT DISTINCT a.publishing_number AS number, coalesce(e.task_id,s.task_id)::text AS task_id
+-- Resolve the JSON key before the join so RLS allows an execution primary-key lookup.
+WITH publications AS MATERIALIZED (
+ SELECT a.publishing_number, a.project_id,
+   coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId') AS execution_id
  FROM audit_log a
- JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')
-   AND e.project_id=a.project_id AND e.tombstoned_at IS NULL
- LEFT JOIN session s ON s.id=e.session_id AND s.project_id=a.project_id AND s.tombstoned_at IS NULL
  WHERE a.project_id = @project_id::text AND a.publishing_target = @publishing_target::text
    AND a.publishing_number=ANY(@numbers::text[]) AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
    AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'outcome','completed')='completed'
-   AND coalesce(a.value->>'error','')='' AND coalesce(e.task_id,s.task_id) IS NOT NULL
+   AND coalesce(a.value->>'error','')=''
+), sources AS (
+ SELECT DISTINCT a.publishing_number AS number, coalesce(e.task_id,s.task_id)::text AS task_id
+ FROM publications a
+ JOIN execution e ON e.id=a.execution_id AND e.project_id=a.project_id AND e.tombstoned_at IS NULL
+ LEFT JOIN session s ON s.id=e.session_id AND s.project_id=a.project_id AND s.tombstoned_at IS NULL
+ WHERE coalesce(e.task_id,s.task_id) IS NOT NULL
 ), links AS (
  SELECT number,min(task_id) AS task_id FROM sources GROUP BY number HAVING count(*)=1
 )
