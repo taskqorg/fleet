@@ -2257,11 +2257,23 @@ func artListParams(f listFilter) (db.ArtListParams, bool) {
 	return p, paged
 }
 
+// artifactFilterQueries asks pgx for an unnamed statement, so PostgreSQL can plan
+// for the supplied filters and use the project, execution or task index.
+type artifactFilterQueries struct{ db.DBTX }
+
+func (d artifactFilterQueries) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return d.DBTX.Query(ctx, sql, append([]any{pgx.QueryExecModeExec}, args...)...)
+}
+
+func artifactFilterDB(ctx context.Context, a *App) *db.Queries {
+	return db.New(artifactFilterQueries{conn(ctx, a).(db.DBTX)})
+}
+
 // artifactList: mediaType ending in '/' matches a family, newest-first pages by seq when limit is given (one row more
 // than the page, so the caller knows another follows).
 func artifactList(ctx context.Context, a *App, f listFilter) ([]contract.ArtifactRow, error) {
 	p, paged := artListParams(f)
-	rows, err := connDB(ctx, a).ArtList(ctx, p)
+	rows, err := artifactFilterDB(ctx, a).ArtList(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -2331,7 +2343,7 @@ func artifactWorkFacts(ctx context.Context, a *App, rows []contract.ArtifactRow)
 // artifactCounts: rows per state matching f without states, before or limit.
 func artifactCounts(ctx context.Context, a *App, f listFilter) (map[string]int64, error) {
 	p, _ := artListParams(f)
-	rows, err := connDB(ctx, a).ArtStateCounts(ctx, db.ArtStateCountsParams{
+	rows, err := artifactFilterDB(ctx, a).ArtStateCounts(ctx, db.ArtStateCountsParams{
 		ExecutionID: p.ExecutionID, TaskID: p.TaskID, ProjectID: p.ProjectID,
 		MediaType: p.MediaType, MediaLike: p.MediaLike,
 		ProjectIds: p.ProjectIds, ProjectIdsNull: p.ProjectIdsNull,
