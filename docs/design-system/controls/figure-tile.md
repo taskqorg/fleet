@@ -10,6 +10,10 @@
 * one sub-line in `font-size-xs`, `fg-muted` ("of 8 slots", "month $812");
 * on the right a sparkline of the same figure, bars in `data-1`; the latest bar is the current value.
 
+**Live summary target.** Align the regular label and primary value on the same baseline. The figure’s history takes the full tile width below them. Use the [Live type scale](../pages/live.md#visual-hierarchy) and keep the history at narrow widths.
+
+Not built: the full-width history layout above.
+
 **States.**
 * *Normal:* value in `fg`.
 * *Alert:* the value and the latest bars turn `danger-fg` when the figure means trouble (failed starts), and the sub-line names the cause ([OR-18](../owner-rules.md), [OR-56](../owner-rules.md)).

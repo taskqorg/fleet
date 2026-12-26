@@ -5,6 +5,10 @@ description: Design visible Fleet UI changes in isolated scene previews before p
 
 # Design-first UI
 
+## Intake
+
+Run `node scripts/ui-context.ts <page>` and read the principles card and linked specifications before design or production work. For Live the command is `node scripts/ui-context.ts live`. Read the [person preference contract](../../../docs/design-system/patterns/app-shell.md#person-preferences) when controls keep personal choices. The handoff gives the reviewer this page context and the comparison evidence below.
+
 ## Browser for Fleet visual QA
 
 In Fleet, use managed Linux Chromium through `project-browser` for visual QA. Never launch or fall back to user-installed macOS Chrome, including Playwright `channel: "chrome"`. If the required Linux browser is unavailable, record the affected check as unverified. This rule also applies outside native design admission.
@@ -27,7 +31,7 @@ for the evidence and close each browser after the check.
 
 Apply [Owner Rules](../../../docs/design-system/owner-rules.md) to previews and implementation reviews, including small changes.
 
-1. List equivalent items across the whole surface and adjacent views. Record their shared control and every exception with its reason (OR-49). Check additions against existing siblings. For host resources verify CPU, RAM and disk all retain history, units, time alignment, severity and gaps.
+1. Designer and reviewer apply [OR-49](../../../docs/design-system/owner-rules.md#rules) to each repeated block. The reviewer checks the closest screen and component, field and action mapping, matched-data measurements, exceptions and unchanged consumers against the retained evidence. For host resources verify CPU, RAM and disk all retain history, units, time alignment, severity and gaps.
 2. Scan repeated words in every group (OR-68). Try omission, then a shared heading, redundant colour, a named registry icon with hover, focus and touch labels, then concise text. Check without colour and after reflow.
    - Enumerate the rendered regions in reading order. For each, inspect sibling rows, nested lists, collapsed and expanded disclosures, and warning states. Record repeated labels, the treatment applied and why each retained repeat is necessary. Mark unexercised regions explicitly. A count of rows does not verify their labels.
    - Compare words and equivalent meanings, including a heading repeated in each row. Preserve identifiers, content, units and independently meaningful states. For shared columns verify zeros, missing values, alignment and accessible names after wrapping.
@@ -49,7 +53,7 @@ For a [restoration](../../../docs/design-system/README.md#restore-an-approved-de
 
 ## Native design workflow
 
-Follow these steps only for Fleet visual work in the [Design-First workflow](../../../docs/design-system/README.md#design-first). The project contract records the rollout state. The designer and implementer run `node scripts/ui-context.ts <page>` and read the owner principles first. The designer follows steps 1–4; the admitted implementer uses the owner's selection that Fleet names in the turn text and follows step 5 without requesting a second choice. A reviewer reads the supplied page context, checks the evidence required by the relevant stage and reports gaps, without designing or deciding.
+Follow these steps only for Fleet visual work in the [Design-First workflow](../../../docs/design-system/README.md#design-first). The project contract records the rollout state. The designer and implementer follow [intake](#intake). The designer follows steps 1–4; the admitted implementer uses the owner's selection that Fleet names in the turn text and follows step 5 without requesting a second choice. A reviewer reads the supplied page context, checks the evidence required by the relevant stage and reports gaps, without designing or deciding.
 
 1. In managed Chromium, walk the live section and navigation neighbours with real data in dark and light at 1440×900 and 390×844. Record deployed version, routes, observed cases, and code, data and missing-field differences. Call out unobserved cells. Map the operator job, its entry points and returns, affected surfaces and states, and the owner of each reusable composition or control.
 2. In a private copy of the pinned source, build one to three meaningfully different options from Fleet’s UI package at canonical scene paths. Keep production changes outside the design stage. Before rendering, pin the comparison scope, normal route and state, viewport and theme, and deterministic synthetic responses at the coordinator operation boundary for all options. For whole-viewport approval, render the actual application shell on the normal route before showing the options to the owner. Demo wrappers with substitute navigation cannot qualify production chrome. Bring any proposed change to the agreed comparison contract to the owner. A restoration still needs an explicit rendered option and selection. Use the same shared component in scene and product, with fixture or live data and actions supplied by the caller. Identify its owner and any part still separate. For control changes, consult official SDK and Solid guides matching the installed versions in the lock and record the versions, relevant guidance and unavailable sources.

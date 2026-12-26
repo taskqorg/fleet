@@ -15,6 +15,14 @@
 | Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |
 | Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and the agent, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
 
+### Work and event rows
+
+The target for In work and Just now shares `LiveRow`, [`StateDot`](state-badge.md#dot-and-word), [`WorkFacts`](work-facts.md) and [`AgeChip`](number.md#rules-kept-here). Place state first (OR-22), followed by the quiet entity code when available and the subject title. Keep attempts or repeats and the harness mark before the trailing tabular time. Align the trailing time to the right across rows (OR-64). The task time is elapsed work or waiting time, while the event time is age since the event. Keep their distinct accessible names and the state, count and harness labels.
+
+Use the same left edge as the title for detail, action and actor beneath it. Create the second line only when it has content. Keep the action or event verb out of the title. Wrap long titles within their own space so facts stay aligned. When the row as a whole reflows at narrow widths, keep the order and time alignment within its facts line (OR-66).
+
+Not built: consistent title, detail and fact alignment in both Live lists.
+
 ### Cause heading
 
 A task row's variant for grouped stalls: the existing list subheading (`live-h`) in the cause's tone, not a new component. It holds the cause once in words, `×N` when more than one task shares it (OR-58) and the newest age, with the server's main reason beside it as passive text and the per-host refusals of a start in a disclosure (passive text in wall mode); the task rows follow with attempts and age only. [Live](../pages/live.md#task-and-host-diagnostics) uses it.
@@ -25,12 +33,12 @@ A task row's variant for grouped stalls: the existing list subheading (`live-h`)
 * The whole row opens its item ([OR-26](../patterns/app-shell.md#rules-kept-here)): a project in Projects, a runner in System, an event in its session. A Delivery row opens inline, with a link to its project's delivery facet and any recorded forge link. In wall mode nothing opens.
 * Delivery shows five rows, with failures first and oldest stage first within each group. Recent events show their latest five. The other Live lists follow the [page specification](../pages/live.md#layout). A list heading with a destination and count opens its full list ([OR-30](../patterns/infinite-list.md#rules-kept-here), [OR-65](../patterns/infinite-list.md#rules-kept-here)); in wall mode the heading is plain text. A new event enters at the top without moving a row being hovered ([OR-6](../owner-rules.md)).
 * Repeats aggregate ([OR-58](../owner-rules.md)): runs of one subject (a task, else a conversation) in one state are one event with `×N` and the newest time; failed and started runs also by host.
-* With work facts the title keeps at least 60% of the row; facts that do not fit wrap under it ([OR-60](../patterns/app-shell.md#rules-kept-here)). A task’s worktree status uses a separate line below the title and work facts.
+* With work facts the title keeps at least 60% of the row; facts that do not fit wrap under it ([OR-60](../patterns/app-shell.md#rules-kept-here)). A task’s worktree status follows the [detail placement](#work-and-event-rows).
 
 **Board.** The task row and work facts are drawn in [screens/live.bl](../board/screens/live.bl), frame `Work facts · Live rows`; the master `Live row` in blocks.bl keeps its four earlier kinds.
 
 **Accessibility.** Rows are list items named by their full text; a sparkline is `role="img"` named by its range.
 
-**Do.** Keep one line per row at desktop width. **Don't.** Add row buttons ([OR-37](../patterns/list-view.md#rules-kept-here)).
+**Do.** Keep a single line for a short title and its facts when the row carries no detail, action or actor. **Don't.** Add row buttons ([OR-37](../patterns/list-view.md#rules-kept-here)).
 
 **Used in.** [Live](../pages/live.md) side column.
