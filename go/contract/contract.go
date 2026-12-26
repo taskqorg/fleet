@@ -97,6 +97,24 @@ func Touches(kind, id string) []string {
 // ops-<domain> file fills it.
 var Operations = map[string]Operation{}
 
+// DbExplainAcceptsView identifies the operations db_explain can run in its read transaction.
+func DbExplainAcceptsView(name string) bool {
+	o := Operations[name]
+	return o.Read && !o.Long && (o.View || name == "questions_list" || name == "nav_counts")
+}
+
+// DbExplainViewHelp is shared by MCP discovery and the handler's invalid-view refusal.
+func DbExplainViewHelp() string {
+	var views []string
+	for name := range Operations {
+		if DbExplainAcceptsView(name) {
+			views = append(views, name)
+		}
+	}
+	slices.Sort(views)
+	return "Accepted view values are " + strings.Join(views, ", ") + "."
+}
+
 func addOperation(group, name string, o Operation) {
 	if _, ok := Operations[name]; ok {
 		panic("contract: operation " + name + " is in two ops-<domain>.schema.json files")

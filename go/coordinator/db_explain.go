@@ -71,12 +71,9 @@ func (t *recordingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn
 
 func dbExplain(q *Request, r *contract.DbExplainRequest) (contract.DbExplainReply, error) {
 	out := contract.DbExplainReply{View: r.View, Statements: []contract.DbExplainStatement{}}
-	if !contract.Operations[r.View].View && r.View != "questions_list" && r.View != "nav_counts" {
-		return out, fail(400, "view: a view operation, questions_list or nav_counts")
-	}
 	reg, ok := operations[r.View]
-	if !ok || !reg.read {
-		return out, fail(400, "view: a view operation, questions_list or nav_counts")
+	if !ok || !reg.read || !contract.DbExplainAcceptsView(r.View) {
+		return out, fail(400, "Invalid view. "+contract.DbExplainViewHelp())
 	}
 	body := json.RawMessage("{}")
 	if r.Args != nil {

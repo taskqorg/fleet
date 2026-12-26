@@ -113,7 +113,11 @@ func List(names []string, agentBound bool) []Tool {
 		if agentBound {
 			input = o.AgentSchema()
 		}
-		out = append(out, Tool{Name: n, Description: o.Description, InputSchema: input})
+		description := o.Description
+		if n == "db_explain" {
+			description += " " + contract.DbExplainViewHelp()
+		}
+		out = append(out, Tool{Name: n, Description: description, InputSchema: input})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
