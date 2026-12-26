@@ -60,6 +60,7 @@ const LabMethod = lazy(() => import('./views/lab-method.tsx'), { export: 'LabMet
 const Lab = lazy(() => import('./views/lab.tsx'), { export: 'Lab' });
 const Library = lazy(() => import('./views/agents.tsx'), { export: 'Library' });
 const Live = lazy(() => import('./views/live.tsx'), { export: 'Live' });
+const Time = lazy(() => import('./views/time.tsx'), { export: 'Time' });
 const History = lazy(() => import('./views/history.tsx'), { export: 'History' });
 
 // Not reported: an operation's own failure (OpError) is in the coordinator's spans, and an access change aborts reads on
@@ -568,6 +569,7 @@ function PrivateRoutes() {
         <Match when={run()} keyed>{id => <ProducingRun id={decodeSegment(id)} />}</Match>
         <Match when={labMethod()}>{m => <LabMethod projectId={decodeSegment(m()[1])} capability={decodeSegment(m()[2])} />}</Match>
         <Match when={loc() === '/balancing' || loc() === '/balancing/'}><Balancing /></Match>
+        <Match when={/^\/history\/time\/?$/.test(loc())}><Time /></Match>
         <Match when={loc() === '/spend' || loc() === '/spend/'}><Spend /></Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}
