@@ -185,17 +185,25 @@ func teardownGit(w string, args ...string) (string, error) {
 // keepWorktreeSource records the raw working bytes and deletions in a commit
 // whose parents preserve the original HEAD and the staged tree respectively.
 func keepWorktreeSource(dir, w, session string, status []byte) (string, error) {
-	head, err := teardownGit(w, "rev-parse", "HEAD")
+	head, tree, staged, err := captureWorktreeTrees(dir, w, status)
 	if err != nil {
 		return "", err
+	}
+	return retainWorktreeTrees(func(args ...string) (string, error) { return teardownGit(w, args...) }, session, head, tree, staged, nil)
+}
+
+func captureWorktreeTrees(dir, w string, status []byte) (string, string, string, error) {
+	head, err := teardownGit(w, "rev-parse", "HEAD")
+	if err != nil {
+		return "", "", "", err
 	}
 	staged, err := teardownGit(w, "write-tree")
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	scratch, err := os.MkdirTemp(dir, ".keep-index-")
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	defer os.RemoveAll(scratch)
 	index := func(args ...string) (string, error) {
@@ -205,11 +213,11 @@ func keepWorktreeSource(dir, w, session string, status []byte) (string, error) {
 		return strings.TrimSpace(string(b)), err
 	}
 	if _, err := index("read-tree", head); err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	root, err := os.OpenRoot(w)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	defer root.Close()
 	for entry := range bytes.SplitSeq(bytes.TrimSuffix(status, []byte{0}), []byte{0}) {
@@ -217,32 +225,32 @@ func keepWorktreeSource(dir, w, session string, status []byte) (string, error) {
 			break
 		}
 		if len(entry) < 4 || entry[2] != ' ' {
-			return "", errors.New("unrecognized Git status")
+			return "", "", "", errors.New("unrecognized Git status")
 		}
 		path := string(entry[3:])
 		st, err := root.Lstat(path)
 		if os.IsNotExist(err) {
 			if _, err := index("update-index", "--force-remove", "--", path); err != nil {
-				return "", err
+				return "", "", "", err
 			}
 			continue
 		}
 		if err != nil {
-			return "", err
+			return "", "", "", err
 		}
 		mode, oid, err := keepSourceBlob(w, root, path, st)
 		if err != nil {
-			return "", err
+			return "", "", "", err
 		}
 		if _, err := index("update-index", "--add", "--cacheinfo", mode, oid, path); err != nil {
-			return "", err
+			return "", "", "", err
 		}
 	}
 	tree, err := index("write-tree")
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
-	return retainWorktreeTrees(func(args ...string) (string, error) { return teardownGit(w, args...) }, session, head, tree, staged, nil)
+	return head, tree, staged, nil
 }
 
 func retainWorktreeTrees(git func(...string) (string, error), session, head, tree, staged string, history []string) (string, error) {

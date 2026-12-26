@@ -179,8 +179,9 @@ WHERE id = @id;
 -- name: SessionReleasePending :one
 -- A turn waits for the working-area release and its observed result.
 SELECT EXISTS(SELECT 1 FROM command
- WHERE session_id = @session_id AND kind = 'teardown' AND status IN ('pending','accepted','started')
- AND payload #>> '{payload,releaseWorkspace}' = 'true')::bool;
+ WHERE session_id = @session_id AND kind = 'teardown'
+ AND ((status IN ('pending','accepted','started') AND payload #>> '{payload,releaseWorkspace}' = 'true')
+   OR (status IN ('pending','accepted','started','unknown') AND payload #>> '{payload,dehydrate}' = 'true')))::bool;
 
 -- name: BotSubjectSessionIDs :many
 SELECT id FROM session WHERE subject = ANY(@subjects::text[]) AND bot_id IS NOT NULL AND tombstoned_at IS NULL;

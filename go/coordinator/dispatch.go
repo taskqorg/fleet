@@ -1618,6 +1618,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		publishingAppLoginAvailable(k.forgeLogins[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
+	drains, err := blockedHostProjects(q, deref(projectID), order)
+	if err != nil {
+		return nil, err
+	}
 	trusted := map[string]bool{}
 	for _, s := range subs {
 		for _, id := range order {
@@ -1659,6 +1663,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
+			if state := drains[id]; state != "" {
+				skip(RefusalHostPreparation, "Project host binding is "+state+" on "+id, "host:"+id+":project-drain")
+				continue
+			}
 			if !placementHostAllowed(only, id) {
 				skip(RefusalPlacementOnlyHost, "Project placement excludes "+id, "placement:only:host")
 				continue

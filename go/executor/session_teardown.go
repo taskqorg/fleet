@@ -21,6 +21,11 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 		return refusedTeardown("cleanup-context-unknown")
 	}
 	p := cmd.Teardown.Payload
+	dehydrate := p.Dehydrate != nil && *p.Dehydrate
+	if dehydrate {
+		e.cleanupMu.Lock()
+		defer e.cleanupMu.Unlock()
+	}
 	probeOutput := false
 	if e.url != "" && projectPersonal(p.Project) {
 		dir := e.commandDir(session, workspaceKey(cmd))
@@ -125,6 +130,16 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	var proof []contract.TeardownOutput
 	if p.OutputsStored != nil && *p.OutputsStored {
 		proof = p.OutputProof
+	}
+	if dehydrate {
+		if !inventorySessionID.MatchString(session) || !hasGit || !e.ownsWorkspaceDirectory(dir) || exists(filepath.Join(w, "output")) {
+			return refusedTeardown("dehydrate-workspace-unverified")
+		}
+		return dehydrateWorkspace(dir, w, top, workspaceSession(session, key), project, detached, func(mark dehydratedWorktree) error {
+			_, err := e.db.ExecContext(e.baseCtx(), `INSERT INTO dehydrated_workspaces(session,workspace,repo,snapshot) VALUES(?,?,?,?)
+				ON CONFLICT(session,workspace) DO UPDATE SET repo=excluded.repo,snapshot=excluded.snapshot`, session, key, mark.Repo, mark.Commit)
+			return err
+		})
 	}
 	probeOutput = true
 	data := teardownWith(dir, workspaceSession(session, key), top, project, teardownOptions{

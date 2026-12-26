@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fleet/contract"
 	"fleet/obs"
@@ -69,6 +70,30 @@ func projectCheck(ctx context.Context, command, dir string) string {
 		return "project-check-deadline"
 	}
 	return "project-check-not-run"
+}
+
+func cleanupReadiness(ctx context.Context, project contract.ProjectContext, host string) contract.ReadinessCheck {
+	if project.Cleanup != nil {
+		for _, raw := range project.Cleanup.KeepWhen {
+			var reason string
+			if json.Unmarshal(raw, &reason) != nil || !slices.Contains(worktreeKeepReasons, reason) {
+				return check(contract.CheckHostCleanup, host, "invalid-cleanup-keep-reason")
+			}
+		}
+	}
+	result := check(contract.CheckHostCleanup, host, "")
+	if project.Scripts == nil || project.Scripts.Teardown == nil {
+		return result
+	}
+	command := cleanCmd("sh", "-n", "-c", *project.Scripts.Teardown)
+	if err := boundedRunContext(ctx, command.Cmd, probeWait); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return check(contract.CheckHostCleanup, host, "invalid-teardown-script")
+		}
+		result.Status = contract.CheckStatusUnknown
+	}
+	return result
 }
 
 func validRemote(r string) bool {
@@ -166,7 +191,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		}
 		return contract.Readiness{HostId: host, Ok: false, Checks: []contract.ReadinessCheck{check("project", host, reason)}}
 	}
-	checks := []contract.ReadinessCheck{}
+	checks := []contract.ReadinessCheck{cleanupReadiness(ctx, project, host)}
 	if _, err := resolveAttemptContextWithContext(ctx, project, host, projectRootsFor(project, host), denied, ""); err != nil {
 		checks = append(checks, check("instruction-sources", host, err.Error()))
 	} else if project.ContextSources != nil {

@@ -129,6 +129,7 @@ type Operation struct {
 	CI                   *contract.PublishingCommandPayload `json:",omitempty"`
 	TaskID               string                             `json:",omitempty"`
 	RetirementStep       string                             `json:",omitempty"`
+	HygieneRequestState  string                             `json:",omitempty"`
 	ProviderRepositoryID int64                              `json:",omitempty"`
 	ClosedAt             string                             `json:",omitempty"`
 	ClosedBy             string                             `json:",omitempty"`

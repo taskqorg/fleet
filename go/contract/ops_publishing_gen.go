@@ -542,6 +542,42 @@ func (v *PublishingClosePrRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*PublishingClosePrRequest) Closed() bool { return true }
 
+type PublishingForgeHygieneReply struct {
+	Branch               string `json:"branch"`
+	BranchAbsent         bool   `json:"branchAbsent"`
+	HeadSha              string `json:"headSha"`
+	Host                 string `json:"host"`
+	Number               int64  `json:"number"`
+	Provider             string `json:"provider"`
+	ProviderRepositoryId int64  `json:"providerRepositoryId"`
+	Repo                 string `json:"repo"`
+	RequestId            string `json:"requestId"`
+	RequestState         string `json:"requestState"`
+	State                string `json:"state"`
+	Url                  string `json:"url"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PublishingForgeHygieneReply) Validate() error {
+	return nil
+}
+
+type PublishingForgeHygieneRequest struct {
+	Branch          string  `json:"branch"`
+	ExpectedHeadSha string  `json:"expectedHeadSha"`
+	Number          int64   `json:"number"`
+	Operation       string  `json:"operation"`
+	Preview         bool    `json:"preview"`
+	ProjectId       string  `json:"projectId"`
+	RepoId          *string `json:"repoId,omitempty"`
+	RequestId       string  `json:"requestId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PublishingForgeHygieneRequest) Validate() error {
+	return nil
+}
+
 type PublishingKind string
 
 const (
@@ -983,6 +1019,7 @@ func init() {
 		"publishing_capabilities":         {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Inspect publishing capabilities per bound repository, including provider, host, repository slug, branch and integration policy, eligible hosts, provider facts readiness and publication support. In agent MCP, an explicit projectId must be in the session focus, or match the checkout project when no focus is set. If omitted, a single-project focus or the checkout project with no focus supplies the default. With several projects in focus, pass projectId to select one. If Fleet returns 403 Project outside the session focus, use focus_set with the projectIds you want to keep in focus, including the already-granted target, then retry. Director grants still apply.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"publishing_ci_recovery":          {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "bound:session", Description: "Read durable PR-head CI recovery records for a visible project, without invoking the provider.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"publishing_close_pr":             {Read: false, Long: true, Errors: []int{400, 403, 404, 409, 502}, Auth: "person", Agent: "tool", Description: "Close an unmerged GitHub pull request or GitLab merge request and delete its managed remote head branch. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Closed to agents.", InputSchema: json.RawMessage("{\"properties\":{\"branch\":{\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"number\":{\"minimum\":1,\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"projectId\",\"number\",\"branch\",\"expectedHeadSha\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"publishing_forge_hygiene":        {Read: false, Long: true, Errors: []int{400, 403, 404, 409, 502}, Auth: "project:projectId", Agent: "bound:project", Description: "Preview and confirm an exact-head close or managed fleet branch cleanup through the granted forge.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"branch\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"number\":{\"minimum\":1,\"type\":\"integer\"},\"operation\":{\"enum\":[\"close_pr\",\"close_mr\",\"fleet_branches_cleanup\"],\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"projectId\",\"operation\",\"preview\",\"number\",\"branch\",\"expectedHeadSha\"],\"type\":\"object\"}")},
 		"publishing_mark_ready":           {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Mark a draft pull request or merge request ready for review idempotently, fenced by optional expectedHeadSha.", InputSchema: json.RawMessage("{\"properties\":{\"branch\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"number\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"sourceExecutionId\":{\"type\":\"string\"}},\"required\":[\"requestId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"publishing_publish_draft":        {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Push the bound execution branch and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). Enforces repository, branch, host and profile authority plus optional expectedHeadSha fencing.", InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"sourceExecutionId\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"title\",\"body\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"publishing_record_code_review":   {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Verify stored Fleet review evidence referencing expectedHeadSha, write an audit row, and post and read back the code-review commit status on the provider (GitHub or GitLab).", InputSchema: json.RawMessage("{\"properties\":{\"artifactId\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"sourceExecutionId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"expectedHeadSha\",\"artifactId\",\"description\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

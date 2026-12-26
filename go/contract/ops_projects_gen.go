@@ -227,6 +227,39 @@ func (v *AppsPingReply) Validate() error {
 
 type AppsPingRequest = map[string]json.RawMessage
 
+type HostProjectRemoveReply struct {
+	ActiveCommands int64    `json:"activeCommands"`
+	ActiveRuns     int64    `json:"activeRuns"`
+	CheckoutPaths  []string `json:"checkoutPaths"`
+	ExecutionId    *string  `json:"executionId,omitempty"`
+	HostId         string   `json:"hostId"`
+	ProjectId      string   `json:"projectId"`
+	Reason         *string  `json:"reason,omitempty"`
+	RequestId      string   `json:"requestId"`
+	State          string   `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostProjectRemoveReply) Validate() error {
+	if v.CheckoutPaths == nil {
+		return Missing("checkoutPaths")
+	}
+	return nil
+}
+
+type HostProjectRemoveRequest struct {
+	Cancel    *bool  `json:"cancel,omitempty"`
+	HostId    string `json:"hostId"`
+	Preview   *bool  `json:"preview,omitempty"`
+	ProjectId string `json:"projectId"`
+	RequestId string `json:"requestId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostProjectRemoveRequest) Validate() error {
+	return nil
+}
+
 type MachineEnrollmentCard struct {
 	Authority string `json:"authority"`
 	Reason    string `json:"reason"`
@@ -826,6 +859,7 @@ func init() {
 		"apps_edge_setup":               {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Asks the owner (one approval card) to let Fleet create the Cloudflare service token fleet-apps and the Access application for fleet.ufobe.com/api/apps/* through the Cloudflare API, then probes it. requestId; rotate true refreshes the token's secret instead. Read the state with apps_edge_status.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"requestId\":{\"type\":\"string\"},\"rotate\":{\"type\":\"boolean\"}},\"required\":[\"requestId\"],\"type\":\"object\"}")},
 		"apps_edge_status":              {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The Cloudflare edge for project apps (docs/designs/fleet-project-apps.md, Edge setup): ready, missing, asked, working or failed; the Access application and service token ids, the token's expiry, the last error and any missing Cloudflare permission.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"apps_ping":                     {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The calling app and its project: the probe of the /api/apps route.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
+		"host_project_remove":           {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Preview or confirm removal of a project from one capable host. Confirmation drains placement before cleanup and removal of the exact binding. Reuse the same requestId to read progress.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"cancel\":{\"type\":\"boolean\"},\"hostId\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"hostId\",\"requestId\"],\"type\":\"object\"}")},
 		"project_app_ask":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Asks for a project app (docs/designs/fleet-project-apps.md): the project's own application calling its pipelines. projectId, requestId (the same id reads the app), id (a name such as dam-site), name, pipelines (default [\"*\"]), callbackOrigins, limits, reason. Creates the owner's approval card; once approved the app is active and project_app_key_take answers its key once.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"callbackOrigins\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"id\":{\"type\":\"string\"},\"limits\":{\"$comment\":\"Empty or absent: no limit.\",\"additionalProperties\":false,\"properties\":{\"concurrentRuns\":{\"minimum\":1,\"type\":\"integer\"},\"runsPerDay\":{\"minimum\":1,\"type\":\"integer\"},\"spendPerMonth\":{\"additionalProperties\":false,\"properties\":{\"amount\":{\"type\":\"number\"},\"currency\":{\"type\":\"string\"}},\"required\":[\"amount\",\"currency\"],\"type\":\"object\"}},\"type\":\"object\"},\"name\":{\"type\":\"string\"},\"pipelines\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"id\",\"name\",\"reason\"],\"type\":\"object\"}")},
 		"project_app_key_take":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Answers an active app's newest key once, with the Cloudflare edge token (clientId and secret) the app sends with it; a second call is 409. Store both in the app's own secret store; never print them.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"appId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"appId\"],\"type\":\"object\"}")},
 		"project_app_revoke":            {Read: false, Long: false, Errors: []int{403, 404}, Auth: "owner", Agent: "tool", Description: "Owner or full access: retires every key of an app at once and revokes it (an asked app's card is withdrawn).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"appId\":{\"type\":\"string\"}},\"required\":[\"appId\"],\"type\":\"object\"}")},

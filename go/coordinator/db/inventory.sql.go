@@ -28,6 +28,43 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 	return result.RowsAffected(), nil
 }
 
+const inventoryExpiredWorktreeSnapshots = `-- name: InventoryExpiredWorktreeSnapshots :many
+SELECT DISTINCT s.id::text
+FROM session s
+JOIN execution e ON e.session_id=s.id AND e.host_id=$1::text
+JOIN task t ON t.id=coalesce(s.task_id, e.task_id,
+  CASE WHEN starts_with(s.subject,'task:') THEN substr(s.subject,6) END)
+WHERE s.id=ANY($2::text[]) AND s.project_id=t.project_id AND s.project_id=e.project_id
+  AND t.state IN ('completed','failed','cancelled') AND t.state_at<=now()-interval '60 days'
+  AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.session_id=s.id AND x.state IN ('preparing','running','waiting'))
+  AND NOT EXISTS (SELECT 1 FROM command c WHERE c.session_id=s.id AND c.status IN ('pending','accepted','started','unknown'))
+`
+
+type InventoryExpiredWorktreeSnapshotsParams struct {
+	HostID   string
+	Sessions []string
+}
+
+func (q *Queries) InventoryExpiredWorktreeSnapshots(ctx context.Context, arg InventoryExpiredWorktreeSnapshotsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, inventoryExpiredWorktreeSnapshots, arg.HostID, arg.Sessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var s_id string
+		if err := rows.Scan(&s_id); err != nil {
+			return nil, err
+		}
+		items = append(items, s_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const inventoryKeptTranscripts = `-- name: InventoryKeptTranscripts :many
 SELECT r.id::text AS id
 FROM (SELECT DISTINCT unnest($1::text[]) AS id) r

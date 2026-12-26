@@ -523,6 +523,59 @@ func (q *Queries) HostPatch(ctx context.Context, arg HostPatchParams) error {
 	return err
 }
 
+const hostProjectDrainCounts = `-- name: HostProjectDrainCounts :one
+SELECT
+ (SELECT count(*) FROM execution e WHERE e.host_id=$1::text AND e.project_id=$2::text
+   AND e.state IN ('preparing','running','waiting') AND e.id<>$3::text)::bigint AS active_runs,
+ (SELECT count(*) FROM command c WHERE c.host_id=$1::text AND c.project_id=$2::text
+   AND c.status IN ('pending','accepted','started','unknown')
+   AND c.execution_id IS DISTINCT FROM $3::text)::bigint AS active_commands
+`
+
+type HostProjectDrainCountsParams struct {
+	HostID           string
+	ProjectID        string
+	CleanupExecution string
+}
+
+type HostProjectDrainCountsRow struct {
+	ActiveRuns     int64
+	ActiveCommands int64
+}
+
+func (q *Queries) HostProjectDrainCounts(ctx context.Context, arg HostProjectDrainCountsParams) (HostProjectDrainCountsRow, error) {
+	row := q.db.QueryRow(ctx, hostProjectDrainCounts, arg.HostID, arg.ProjectID, arg.CleanupExecution)
+	var i HostProjectDrainCountsRow
+	err := row.Scan(&i.ActiveRuns, &i.ActiveCommands)
+	return i, err
+}
+
+const hostProjectDrainWork = `-- name: HostProjectDrainWork :many
+SELECT value FROM system_setting
+WHERE starts_with(key, 'host_project_drain:') AND value->>'state' IN ('draining', 'cleaning')
+ORDER BY key
+`
+
+func (q *Queries) HostProjectDrainWork(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, hostProjectDrainWork)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var value []byte
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		items = append(items, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hostRecordOf = `-- name: HostRecordOf :one
 SELECT host_id, holder, state, intake, secret_hash, removed_secret_hash, project_id, payload FROM host WHERE id=$1
 `

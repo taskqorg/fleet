@@ -79,7 +79,9 @@ func shouldAutoPrepareProject(create bool, beforeSettings, afterSettings rawObje
 }
 
 func projectReadinessInputsChanged(before, after rawObject) bool {
-	return !sameJSON(before["repos"], after["repos"]) || !sameJSON(before["environments"], after["environments"])
+	return !sameJSON(before["repos"], after["repos"]) || !sameJSON(before["environments"], after["environments"]) ||
+		!sameJSON(before["cleanup"], after["cleanup"]) ||
+		!sameJSON(recOf(before["scripts"])["teardown"], recOf(after["scripts"])["teardown"])
 }
 
 func reverifyProjectReadiness(q *Request, projectID, sessionID string, settings rawObject) error {
@@ -362,6 +364,13 @@ func startProjectPreparation(q *Request, projectID string, settings rawObject, c
 			continue
 		}
 		if settled[host.ID] {
+			continue
+		}
+		blocked, err := blockedHostProjects(q, projectID, []string{host.ID})
+		if err != nil {
+			return err
+		}
+		if blocked[host.ID] != "" {
 			continue
 		}
 		if _, err := queueProjectCheckout(q, projectID, host.ID, callerSession, checkoutCfg); err != nil {

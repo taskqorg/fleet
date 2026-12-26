@@ -28,6 +28,7 @@ func init() {
 	op("publishing_request_merge", publishingRequestMerge)
 	op("publishing_cancel_merge_request", publishingCancelMergeRequest)
 	op("publishing_close_pr", publishingClosePR)
+	op("publishing_forge_hygiene", publishingForgeHygiene)
 	hostRoute(contract.RoutePublishingRecord, publishingRecordRoute)
 }
 
@@ -1308,7 +1309,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 					}
 					pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime, base: baseObs}
 				}
-			} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
+			} else if cached := pubRecords[key]; b.State == "CLOSED" && deref(cached.HeadSha) == b.HeadSha {
 				// The audit retains the close receipt. Delivery's open list comes from the forge.
 				delete(pubRecords, key)
 			}
@@ -1354,7 +1355,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 					if action != payload.Action || b.Number != valueOr(payload.Number) ||
 						b.Branch != deref(payload.Branch) || deref(b.RequestId) != payload.RequestId ||
 						b.Repo != payload.Repo || b.Provider != payload.Provider || b.Host != payload.Host || rec.ProjectId != payload.ProjectId ||
-						(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha))) {
+						(outcome == "completed" && (!matchesPublishingCloseState(deref(payload.HygieneStep), b.State) || b.HeadSha != deref(payload.ExpectedHeadSha))) {
 						return fail(403, "Publishing close receipt does not match its command")
 					}
 				}
@@ -1570,6 +1571,10 @@ type publishingMutationParams struct {
 	requireLocalHost  bool
 	requireAutoMerge  bool
 	keepBranch        bool
+	hygieneStep       string
+	hygieneOperation  string
+	hygieneRepoID     int64
+	hygieneState      string
 	taskStop          bool // cancel_merge_request for a stopped task (queueMergeStop): no veto
 	excludeHosts      map[string]bool
 }
@@ -1706,6 +1711,9 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	if chosen == nil {
 		return "", "", "", fail(404, "Repository is not granted by project")
 	}
+	if repo := deref(p.repo); p.hygieneOperation != "" && repo != "" && !strings.EqualFold(repo, chosenRef.Host+"/"+chosenRef.Slug) {
+		return "", "", "", fail(409, "Granted repository changed after preview")
+	}
 
 	if p.action == "request_merge" {
 		target := mergePermissionTarget(chosenRef, firstString(chosen.DefaultBranch, "main"))
@@ -1807,11 +1815,19 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 
 	if p.action == projectpublisher.ClosePR {
+		if p.hygieneOperation == "close_pr" && chosenRef.Provider != "github" || p.hygieneOperation == "close_mr" && chosenRef.Provider != "gitlab" {
+			return "", "", "", fail(409, "Close operation differs from the granted forge provider")
+		}
 		if !validForgeBranch(branch) || !projectpublisher.ManagedCloseBranch(branch, prefix, firstString(chosen.DefaultBranch, "main")) {
 			return "", "", "", fail(403, "Close requires a non-default branch inside the project branchPrefix")
 		}
 		if err := checkPublishingRetirementOwner(q, projectID, prefix, branch, chosenRef, p.requestID); err != nil {
 			return "", "", "", err
+		}
+		if p.hygieneOperation == "fleet_branches_cleanup" {
+			if err := requireBranchCleanupReceipt(q, projectID, prefix, branch, deref(p.expectedHeadSha), chosenRef, valueOr(p.number)); err != nil {
+				return "", "", "", err
+			}
 		}
 	}
 
@@ -1834,13 +1850,25 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	if app && (projectID != "fleet" || (requireHost != "" && requireHost != projectpublisher.Executor)) {
 		return "", "", "", fail(409, "Repository GitHub App publishing requires an eligible PDS18 execution")
 	}
+	hostIDs := make([]string, 0, len(online))
+	for _, host := range online {
+		hostIDs = append(hostIDs, host.id)
+	}
+	draining, err := blockedHostProjects(q, projectID, hostIDs)
+	if err != nil {
+		return "", "", "", err
+	}
 	targetHost = selectPublishingMediator(online, chosenRef, func(h publishingHostView) bool {
+		if draining[h.id] != "" {
+			return false
+		}
 		return !p.excludeHosts[h.id] &&
 			(requireHost == "" || h.id == requireHost) &&
 			(len(envHosts) == 0 || envHosts[h.id]) &&
 			(p.action != "request_merge" || app || contract.HasCapability(h.caps, string(contract.CapabilityPublishingMergeAdmissionV1))) &&
 			(p.action != projectpublisher.ClosePR || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrV2))) &&
 			(p.action != projectpublisher.ClosePR || !p.keepBranch || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrKeepBranchV1))) &&
+			(p.hygieneOperation == "" || contract.HasCapability(h.caps, string(contract.CapabilityPublishingHygieneV1))) &&
 			hostHolderAllowsProject(q, h.holder, projectID)
 	})
 	if targetHost == "" {
@@ -1888,6 +1916,10 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 	if p.keepBranch {
 		payload.KeepBranch = ptr(true)
+	}
+	payload.HygieneStep, payload.HygieneRequestState = optStr(p.hygieneStep), optStr(p.hygieneState)
+	if p.hygieneRepoID != 0 {
+		payload.HygieneRepositoryId = ptr(p.hygieneRepoID)
 	}
 	if settings.Integration != nil {
 		if settings.Integration.StaleBaseDays != nil {
@@ -2094,7 +2126,7 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 					pid = se.ProjectID
 				}
 			}
-			if p.action != projectpublisher.ClosePR && pid != "" {
+			if (p.action != projectpublisher.ClosePR || projectpublisher.IsHygieneStep(p.hygieneStep)) && pid != "" {
 				done, err := wq.db().PublishingRequestResult(wq.ctx(), db.PublishingRequestResultParams{
 					ProjectID: pid, Action: p.action, RequestID: p.requestID, SourceExecutionID: deref(p.sourceExecutionID),
 				})
@@ -2301,8 +2333,8 @@ func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contra
 	if q.person == nil || !fullAccess(q.person) {
 		return contract.PublishingClosePrReply{}, fail(403, "Closing a request requires a Fleet operator with full access")
 	}
-	if strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingGCRequestPrefix) {
-		return contract.PublishingClosePrReply{}, fail(400, "Publishing GC request IDs are reserved for the coordinator")
+	if strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingGCRequestPrefix) || strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingHygienePrefix) {
+		return contract.PublishingClosePrReply{}, fail(400, "Reserved publishing request ID")
 	}
 	if strings.HasPrefix(strings.TrimSpace(r.RequestId), retiredReviewClosePrefix) {
 		return contract.PublishingClosePrReply{}, fail(400, "Review convergence close requests are retired")
@@ -2311,7 +2343,7 @@ func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contra
 }
 
 func runPublishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
-	return runPublishingClosePRKeep(q, r, false)
+	return runPublishingClosePRKeep(q, r, true)
 }
 
 // keepBranch retires the request and leaves its source ref untouched.

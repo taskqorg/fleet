@@ -1203,7 +1203,11 @@ func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession stri
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
+		if id == "" {
+			out = append(out, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("Project host binding is draining or withdrawn")})
+		} else {
+			out = append(out, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
+		}
 	}
 	return out, nil
 }
@@ -1255,6 +1259,10 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 
 // queueReadinessJob is queueProjectReadiness for a caller that already read the placement waits.
 func queueReadinessJob(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string, verifyBeforePlacement bool, marks ...rawObject) (string, error) {
+	blocked, err := blockedHostProjects(q, projectID, []string{hostID})
+	if err != nil || blocked[hostID] != "" {
+		return "", err
+	}
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,

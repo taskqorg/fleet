@@ -1,0 +1,307 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"fleet/contract"
+)
+
+const dehydratedWorktreeFile = "worktree.fleet-dehydrated"
+
+type dehydratedWorktree struct {
+	Repo   string `json:"repo"`
+	Commit string `json:"commit"`
+}
+
+func readDehydratedWorktree(dir string) (*dehydratedWorktree, error) {
+	content, err := readRegular(filepath.Join(dir, dehydratedWorktreeFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var marker dehydratedWorktree
+	if err != nil || json.Unmarshal([]byte(content), &marker) != nil || !filepath.IsAbs(marker.Repo) ||
+		(len(marker.Commit) != 40 && len(marker.Commit) != 64) || !isHex(marker.Commit) {
+		return nil, errors.New("dehydrated worktree marker could not be verified")
+	}
+	return &marker, nil
+}
+
+func (e *executor) ownsWorkspaceDirectory(dir string) bool {
+	real, err := canon(dir)
+	return err == nil && real == dir && e.insideDirs(dir)
+}
+
+func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectContext, detached bool, remember func(dehydratedWorktree) error) contract.Teardown {
+	worktreeRepo := top
+	ref := "refs/fleet-kept/" + session
+	private := privateGitPathExists(dir)
+	branch := "refs/heads/" + contract.SessionBranch(project, session)
+	if private {
+		var err error
+		worktreeRepo, err = privateWorktreeGit(w)
+		if err != nil || verifyPrivateGitSource(w, top) != nil ||
+			privateGitHasAdditionalWork(w, top, branch, ref, false) {
+			return refusedTeardown("dehydrate-private-source-unverified")
+		}
+	}
+	if !ownsTeardownWorktree(worktreeRepo, w) {
+		return unownedTeardown("dehydrate-ownership-unverified")
+	}
+	// An unfinished Git operation carries work in its registration as well as its trees.
+	for _, name := range []string{"rebase-apply", "rebase-merge", "sequencer", "BISECT_LOG", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+		path, err := teardownGit(w, "rev-parse", "--path-format=absolute", "--git-path", name)
+		if err != nil {
+			return refusedTeardown("dehydrate-git-state-unverified")
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return refusedTeardown("dehydrate-git-operation-in-progress")
+		}
+	}
+	// Only exclude Fleet-created links that still resolve to their original target.
+	var ignores []string
+	if wt := project.Worktree; wt != nil {
+		for _, links := range [][]json.RawMessage{wt.LinkPaths, wt.SharedDirectories} {
+			for _, rel := range stringsOf(links) {
+				if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
+					continue
+				}
+				if path, err := os.Readlink(filepath.Join(w, rel)); err == nil && path == filepath.Join(top, rel) {
+					ignores = append(ignores, ":(exclude,literal)"+rel)
+				}
+			}
+		}
+	}
+	ignored := append([]string{"-C", w, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--", "."}, ignores...)
+	ignoredPaths, err := hardenedGit(ignored...).Output()
+	if err != nil {
+		return refusedTeardown("dehydrate-ignored-files-unverified")
+	}
+	for entry := range bytes.SplitSeq(ignoredPaths, []byte{0}) {
+		if len(entry) > 0 && !slices.Contains(rebuildable, filepath.Base(string(entry))) {
+			return refusedTeardown("dehydrate-ignored-files")
+		}
+	}
+	status := append([]string{"-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", "."}, ignores...)
+	dirty, err := hardenedGit(status...).Output()
+	if err != nil {
+		return refusedTeardown("source-unverified")
+	}
+	if private {
+		_, ownerErr := teardownGit(top, "rev-parse", "--verify", "--quiet", ref)
+		_, localErr := teardownGit(worktreeRepo, "rev-parse", "--verify", "--quiet", ref)
+		if ownerErr == nil && localErr != nil && retainPrivateGitRef(worktreeRepo, top, ref) != nil {
+			return refusedTeardown("source-unverified")
+		}
+	}
+	kept, err := keepWorktreeSource(dir, w, session, dirty)
+	if err != nil || kept != ref {
+		return refusedTeardown("source-unverified")
+	}
+	if private && (retainPrivateGitRef(top, worktreeRepo, kept) != nil || !detached && retainPrivateGitRef(top, worktreeRepo, branch) != nil) {
+		return refusedTeardown("source-unverified")
+	}
+	commit, err := teardownGit(top, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return refusedTeardown("source-unverified")
+	}
+	// The marker must survive interruption after Git removes the worktree.
+	path := filepath.Join(dir, dehydratedWorktreeFile)
+	marker := dehydratedWorktree{Repo: top, Commit: commit}
+	if err := writeDehydratedMarker(dir, path, marker); err != nil {
+		return refusedTeardown("dehydrate-marker-unverified")
+	}
+	// A second status read also detects changes since the snapshot. The local
+	// executor holds the cleanup lock, and admission is fenced by the command.
+	again, err := hardenedGit(status...).Output()
+	head, tree, staged, verifyErr := captureWorktreeTrees(dir, w, again)
+	verified, readErr := teardownGit(top, "rev-parse", ref+"^1", ref+"^{tree}", ref+"^2^{tree}")
+	if err != nil || verifyErr != nil || readErr != nil || !bytes.Equal(dirty, again) ||
+		verified != strings.Join([]string{head, tree, staged}, "\n") {
+		_ = os.Remove(path)
+		return refusedTeardown("dehydrate-worktree-changed")
+	}
+	if err := remember(marker); err != nil {
+		_ = os.Remove(path)
+		return refusedTeardown("dehydrate-journal-unverified")
+	}
+	size := treeSize(w)
+	if hardenedGit("-C", worktreeRepo, "worktree", "remove", "--force", "--", w).Run() != nil {
+		return refusedTeardown("worktree-remove-failed")
+	}
+	ledger := cleanupLedger{dirs: 1, bytes: size}
+	defer ledger.record("dehydrate")
+	if private {
+		if ledger.removeDir(worktreeRepo) != nil || os.Remove(privateGitSourcePath(w)) != nil {
+			return refusedTeardown("worktree-remove-failed")
+		}
+	}
+	return contract.Teardown{Removed: true, KeptRef: &ref, Dehydrated: new(true)}
+}
+
+func writeDehydratedMarker(dir, path string, marker dehydratedWorktree) error {
+	file, err := os.CreateTemp(dir, ".dehydrate-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	writeErr := json.NewEncoder(file).Encode(marker)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		return err
+	}
+	// Link, rather than replace, so a prior unconsumed snapshot cannot be overwritten.
+	if err := os.Link(file.Name(), path); err != nil {
+		return err
+	}
+	folder, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	return folder.Sync()
+}
+
+func restoreDehydratedWorktree(top, w, session string, marker *dehydratedWorktree, private bool) error {
+	ref := "refs/fleet-kept/" + session
+	if private {
+		privateRepo, err := privateWorktreeGit(w)
+		if err != nil || retainPrivateGitRef(privateRepo, top, ref) != nil {
+			return errors.New("could not import retained worktree snapshot")
+		}
+	}
+	snapshot, err := teardownGit(w, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil || snapshot != marker.Commit {
+		return errors.New("retained worktree snapshot changed")
+	}
+	// Establish the working bytes using the snapshot tree, then restore the
+	// saved staging area without changing the restored files or branch.
+	if _, err := teardownGit(w, "read-tree", "--reset", "-u", snapshot+"^{tree}"); err != nil {
+		return err
+	}
+	// read-tree can run checkout conversions. Never consume the snapshot if
+	// they change the raw Git blob bytes written by the retention routine.
+	if err := verifyDehydratedBytes(w, snapshot); err != nil {
+		return err
+	}
+	staged, err := teardownGit(w, "rev-parse", snapshot+"^2^{tree}")
+	if err != nil {
+		return err
+	}
+	if _, err = teardownGit(w, "read-tree", staged); err != nil {
+		return err
+	}
+	if got, err := teardownGit(w, "write-tree"); err != nil || got != staged {
+		return errors.New("restored staging area differs from retained worktree")
+	}
+	return os.Remove(filepath.Join(filepath.Dir(w), dehydratedWorktreeFile))
+}
+
+func verifyDehydratedBytes(w, snapshot string) error {
+	cmd := hardenedGit("-C", w, "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-z", "-r", snapshot+"^1", snapshot)
+	paths, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(w)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for path := range strings.SplitSeq(string(paths), "\x00") {
+		if path == "" {
+			continue
+		}
+		entry, err := teardownGit(w, "ls-tree", snapshot, "--", ":(literal)"+path)
+		if err != nil {
+			return err
+		}
+		st, statErr := root.Lstat(path)
+		if entry == "" && (errors.Is(statErr, os.ErrNotExist) || statErr == nil && st.IsDir()) {
+			continue
+		}
+		if statErr != nil {
+			return statErr
+		}
+		mode, hash, err := keepSourceBlob(w, root, path, st)
+		if err != nil || !strings.HasPrefix(entry, mode+" blob "+hash+"\t") {
+			return errors.New("restored file differs from retained worktree")
+		}
+	}
+	return nil
+}
+
+type dehydratedSnapshot struct {
+	session, key string
+	dehydratedWorktree
+}
+
+func (e *executor) dehydratedSnapshots() []dehydratedSnapshot {
+	rows, err := e.db.QueryContext(e.baseCtx(), "SELECT session,workspace,repo,snapshot FROM dehydrated_workspaces ORDER BY session,workspace")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []dehydratedSnapshot
+	for rows.Next() {
+		var x dehydratedSnapshot
+		if rows.Scan(&x.session, &x.key, &x.Repo, &x.Commit) != nil || !inventorySessionID.MatchString(x.session) {
+			return nil
+		}
+		out = append(out, x)
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return out
+}
+
+func (e *executor) expireDehydratedSnapshots(candidates []dehydratedSnapshot, expired []string) {
+	for _, x := range candidates {
+		if slices.Contains(expired, x.session) {
+			e.cleanupMu.Lock()
+			e.expireDehydratedSnapshot(x)
+			e.cleanupMu.Unlock()
+		}
+	}
+}
+
+func (e *executor) expireDehydratedSnapshot(x dehydratedSnapshot) {
+	if e.sessionCleanupBlock(x.session) != "" || overlaps(x.Repo, e.forbidden()) {
+		return
+	}
+	var current dehydratedWorktree
+	err := e.db.QueryRowContext(e.baseCtx(), "SELECT repo,snapshot FROM dehydrated_workspaces WHERE session=? AND workspace=?", x.session, x.key).
+		Scan(&current.Repo, &current.Commit)
+	if err != nil || current != x.dehydratedWorktree {
+		return
+	}
+	if top, err := teardownGit(x.Repo, "rev-parse", "--show-toplevel"); err != nil || top != x.Repo {
+		return
+	}
+	dir := e.commandDir(x.session, x.key)
+	marker, err := readDehydratedWorktree(dir)
+	if err != nil || marker != nil && (!e.ownsWorkspaceDirectory(dir) || *marker != current || exists(filepath.Join(dir, "worktree"))) {
+		return
+	}
+	ref := "refs/fleet-kept/" + workspaceSession(x.session, x.key)
+	if _, err := teardownGit(x.Repo, "update-ref", "--no-deref", "-d", ref, current.Commit); err != nil {
+		// A previous GC could have removed the ref before the journal commit.
+		probe := hardenedGit("-C", x.Repo, "show-ref", "--exists", ref).Run()
+		var exit *exec.ExitError
+		if !errors.As(probe, &exit) || exit.ExitCode() != 2 {
+			return
+		}
+	}
+	if marker != nil && os.Remove(filepath.Join(dir, dehydratedWorktreeFile)) != nil {
+		return
+	}
+	_, _ = e.db.ExecContext(e.baseCtx(), "DELETE FROM dehydrated_workspaces WHERE session=? AND workspace=? AND snapshot=?", x.session, x.key, current.Commit)
+}

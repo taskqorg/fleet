@@ -70,6 +70,14 @@
       "agent": "bound:session",
       "description": "Enable provider auto-merge / merge-when-pipeline-succeeds (or enqueue in merge queue) using project mergeMethod and autoMerge authority without admin bypass, fenced by optional expectedHeadSha."
     },
+    "publishing_forge_hygiene": {
+      "read": false,
+      "long": true,
+      "errors": [400, 403, 404, 409, 502],
+      "auth": "project:projectId",
+      "agent": "bound:project",
+      "description": "Preview and confirm an exact-head close or managed fleet branch cleanup through the granted forge."
+    },
     "publishing_close_pr": {
       "read": false,
       "long": true,
@@ -577,6 +585,32 @@
         "autoMergeEnabled": {"type": "boolean"},
         "mergeMethod": {"type": "string"},
         "note": {"type": "string"}
+      }
+    },
+    "PublishingForgeHygieneRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "projectId", "operation", "preview", "number", "branch", "expectedHeadSha"],
+      "properties": {
+        "requestId": {"type": "string"}, "projectId": {"type": "string"},
+        "operation": {"type": "string", "enum": ["close_pr", "close_mr", "fleet_branches_cleanup"]},
+        "preview": {"type": "boolean"},
+        "repoId": {"type": "string"},
+        "number": {"type": "integer", "minimum": 1},
+        "branch": {"type": "string"},
+        "expectedHeadSha": {"type": "string"}
+      }
+    },
+    "PublishingForgeHygieneReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "provider", "host", "repo", "branch", "number", "headSha", "url", "state", "branchAbsent", "requestState", "providerRepositoryId"],
+      "properties": {
+        "requestId": {"type": "string"}, "provider": {"type": "string"},
+        "host": {"type": "string"}, "repo": {"type": "string"}, "branch": {"type": "string"},
+        "number": {"type": "integer"}, "headSha": {"type": "string"}, "url": {"type": "string"},
+        "state": {"type": "string"}, "branchAbsent": {"type": "boolean"},
+        "requestState": {"type": "string"}, "providerRepositoryId": {"type": "integer"}
       }
     },
     "PublishingClosePrRequest": {

@@ -417,7 +417,7 @@ func validOperation(op Operation) bool {
 		return validSHA(op.Head) && validSHA(op.Lease) && op.Head != op.Lease && op.Number > 0
 	case ClosePR:
 		return op.Prefix == "fleet" && ManagedCloseBranch(op.Branch, op.Prefix, op.Base) && op.Number > 0 && validSHA(op.Head) &&
-			(op.RetirementStep == RetireInspect || op.RetirementStep == RetireClose || op.RetirementStep == RetireDelete || op.RetirementStep == RetireComment)
+			(op.RetirementStep == RetireInspect || op.RetirementStep == RetireClose || op.RetirementStep == RetireDelete || op.RetirementStep == RetireComment || IsHygieneStep(op.RetirementStep))
 	case "mark_ready":
 		return true
 	case "record_code_review":

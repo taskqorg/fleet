@@ -18,6 +18,7 @@ type ForgeMergePermission struct {
 	CanMerge             *bool  `json:"canMerge,omitempty"`
 	RequireGreenPipeline *bool  `json:"requireGreenPipeline,omitempty"`
 	AllowSkippedPipeline *bool  `json:"allowSkippedPipeline,omitempty"`
+	DeleteSourceBranch   *bool  `json:"deleteSourceBranch,omitempty"`
 }
 
 func (p ForgeMergePermission) Detail() string {

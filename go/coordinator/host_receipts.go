@@ -544,6 +544,15 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		return nil, "", fail(400, "Invalid prepared checkout receipt")
 	}
 	checkoutProblem := ""
+	if b.CleanProjectBaseline != nil && (kind != string(contract.CommandKindHostProjectCleanup) || status != "completed") {
+		return nil, "", fail(400, "Invalid host project cleanup receipt")
+	}
+	if !wasFinal && kind == string(contract.CommandKindHostProjectCleanup) && (status == "completed" || status == "failed") {
+		checkoutProblem, err = settleHostProjectCleanup(q, e, c, isTrue(b.CleanProjectBaseline), deref(b.Error))
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	if !wasFinal && kind == string(contract.CommandKindPrepareCheckout) && status == "completed" {
 		checkoutProblem, err = settleProjectCheckout(q, &e, c, deref(b.PreparedCheckout))
 		if err != nil {

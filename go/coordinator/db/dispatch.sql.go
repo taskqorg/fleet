@@ -1773,6 +1773,7 @@ SELECT EXISTS(SELECT 1 FROM event ev JOIN execution e ON e.id=ev.execution_id
  WHERE e.session_id=$1::text AND e.host_id=$2::text
   AND coalesce(e.data->'dispatch'->>'workspaceKey','')=$3::text
   AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+  AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
   AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=$4::text))::boolean
 `
 

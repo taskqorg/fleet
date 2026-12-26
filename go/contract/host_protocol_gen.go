@@ -797,9 +797,12 @@ const (
 	CapabilityPublishingMergeAdmissionV1    Capability = "publishing-merge-admission-v1"
 	CapabilityPublishingClosePrV2           Capability = "publishing-close-pr-v2"
 	CapabilityPublishingClosePrKeepBranchV1 Capability = "publishing-close-pr-keep-branch-v1"
+	CapabilityPublishingHygieneV1           Capability = "publishing-hygiene-v1"
 	CapabilityAgentSiteAccessV1             Capability = "agent-site-access-v1"
 	CapabilityRetentionTeardownV1           Capability = "retention-teardown-v1"
 	CapabilityWorkspaceReleaseV1            Capability = "workspace-release-v1"
+	CapabilityHostProjectCleanupV1          Capability = "host-project-cleanup-v1"
+	CapabilityWorktreeDehydrateV1           Capability = "worktree-dehydrate-v1"
 	CapabilityWorktreeObservationV1         Capability = "worktree-observation-v1"
 	CapabilityReviewBundleCheckoutV1        Capability = "review-bundle-checkout-v1"
 	CapabilityCodexHomeProvisionV1          Capability = "codex-home-provision-v1"
@@ -809,7 +812,7 @@ const (
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityPublishingHygieneV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityHostProjectCleanupV1, CapabilityWorktreeDehydrateV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -873,19 +876,20 @@ func (v *ChildRequest) Validate() error {
 
 // Command: One command of a poll reply, by kind (CommandKind). Every member has the same envelope (id, kind, executionId, sessionId, hostId, traceparent, run) and its kind's payload; an executor keeps a kind it does not know as unknown and fails it.
 type Command struct {
-	Start            *StartCommand
-	Input            *InputCommand
-	Steer            *SteerCommand
-	Stop             *StopCommand
-	Script           *ScriptCommand
-	Readiness        *ReadinessCommand
-	PrepareCheckout  *PrepareCheckoutCommand
-	Teardown         *TeardownCommand
-	ArtifactCopy     *ArtifactCopyCommand
-	ArtifactVerify   *ArtifactVerifyCommand
-	AccountInspect   *AccountInspectCommand
-	ConnectionRemove *ConnectionRemoveCommand
-	Publishing       *PublishingCommand
+	Start              *StartCommand
+	Input              *InputCommand
+	Steer              *SteerCommand
+	Stop               *StopCommand
+	Script             *ScriptCommand
+	Readiness          *ReadinessCommand
+	PrepareCheckout    *PrepareCheckoutCommand
+	Teardown           *TeardownCommand
+	HostProjectCleanup *HostProjectCleanupCommand
+	ArtifactCopy       *ArtifactCopyCommand
+	ArtifactVerify     *ArtifactVerifyCommand
+	AccountInspect     *AccountInspectCommand
+	ConnectionRemove   *ConnectionRemoveCommand
+	Publishing         *PublishingCommand
 	// Raw: the JSON this value was decoded from, written back unchanged (clear it after changing a member); alone when its kind is no member's.
 	Raw json.RawMessage
 }
@@ -910,6 +914,8 @@ func (v Command) MarshalJSON() ([]byte, error) {
 		return json.Marshal(v.PrepareCheckout)
 	case v.Teardown != nil:
 		return json.Marshal(v.Teardown)
+	case v.HostProjectCleanup != nil:
+		return json.Marshal(v.HostProjectCleanup)
 	case v.ArtifactCopy != nil:
 		return json.Marshal(v.ArtifactCopy)
 	case v.ArtifactVerify != nil:
@@ -945,6 +951,9 @@ func (v *Command) UnmarshalJSON(b []byte) error {
 	case "connection-remove":
 		v.ConnectionRemove = new(ConnectionRemoveCommand)
 		return json.Unmarshal(b, v.ConnectionRemove)
+	case "host-project-cleanup":
+		v.HostProjectCleanup = new(HostProjectCleanupCommand)
+		return json.Unmarshal(b, v.HostProjectCleanup)
 	case "input":
 		v.Input = new(InputCommand)
 		return json.Unmarshal(b, v.Input)
@@ -995,6 +1004,8 @@ func (v *Command) Value() interface{ Validate() error } {
 		return v.PrepareCheckout
 	case v.Teardown != nil:
 		return v.Teardown
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy
 	case v.ArtifactVerify != nil:
@@ -1039,6 +1050,8 @@ func (v Command) ExecutionId() (out string) {
 		return v.PrepareCheckout.ExecutionId
 	case v.Teardown != nil:
 		return v.Teardown.ExecutionId
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.ExecutionId
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.ExecutionId
 	case v.ArtifactVerify != nil:
@@ -1072,6 +1085,8 @@ func (v Command) HostId() (out *string) {
 		return v.PrepareCheckout.HostId
 	case v.Teardown != nil:
 		return v.Teardown.HostId
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.HostId
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.HostId
 	case v.ArtifactVerify != nil:
@@ -1105,6 +1120,8 @@ func (v Command) Id() (out string) {
 		return v.PrepareCheckout.Id
 	case v.Teardown != nil:
 		return v.Teardown.Id
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.Id
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.Id
 	case v.ArtifactVerify != nil:
@@ -1138,6 +1155,8 @@ func (v Command) Kind() (out string) {
 		return v.PrepareCheckout.Kind
 	case v.Teardown != nil:
 		return v.Teardown.Kind
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.Kind
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.Kind
 	case v.ArtifactVerify != nil:
@@ -1171,6 +1190,8 @@ func (v Command) Run() (out *CommandRun) {
 		return v.PrepareCheckout.Run
 	case v.Teardown != nil:
 		return v.Teardown.Run
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.Run
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.Run
 	case v.ArtifactVerify != nil:
@@ -1204,6 +1225,8 @@ func (v Command) SessionId() (out *string) {
 		return v.PrepareCheckout.SessionId
 	case v.Teardown != nil:
 		return v.Teardown.SessionId
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.SessionId
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.SessionId
 	case v.ArtifactVerify != nil:
@@ -1237,6 +1260,8 @@ func (v Command) Traceparent() (out *string) {
 		return v.PrepareCheckout.Traceparent
 	case v.Teardown != nil:
 		return v.Teardown.Traceparent
+	case v.HostProjectCleanup != nil:
+		return v.HostProjectCleanup.Traceparent
 	case v.ArtifactCopy != nil:
 		return v.ArtifactCopy.Traceparent
 	case v.ArtifactVerify != nil:
@@ -1254,23 +1279,24 @@ func (v Command) Traceparent() (out *string) {
 type CommandKind string
 
 const (
-	CommandKindStart            CommandKind = "start"
-	CommandKindInput            CommandKind = "input"
-	CommandKindSteer            CommandKind = "steer"
-	CommandKindStop             CommandKind = "stop"
-	CommandKindScript           CommandKind = "script"
-	CommandKindReadiness        CommandKind = "readiness"
-	CommandKindPrepareCheckout  CommandKind = "prepare-checkout"
-	CommandKindTeardown         CommandKind = "teardown"
-	CommandKindArtifactCopy     CommandKind = "artifact-copy"
-	CommandKindArtifactVerify   CommandKind = "artifact-verify"
-	CommandKindAccountInspect   CommandKind = "account-inspect"
-	CommandKindConnectionRemove CommandKind = "connection-remove"
-	CommandKindPublishing       CommandKind = "publishing"
+	CommandKindStart              CommandKind = "start"
+	CommandKindInput              CommandKind = "input"
+	CommandKindSteer              CommandKind = "steer"
+	CommandKindStop               CommandKind = "stop"
+	CommandKindScript             CommandKind = "script"
+	CommandKindReadiness          CommandKind = "readiness"
+	CommandKindPrepareCheckout    CommandKind = "prepare-checkout"
+	CommandKindHostProjectCleanup CommandKind = "host-project-cleanup"
+	CommandKindTeardown           CommandKind = "teardown"
+	CommandKindArtifactCopy       CommandKind = "artifact-copy"
+	CommandKindArtifactVerify     CommandKind = "artifact-verify"
+	CommandKindAccountInspect     CommandKind = "account-inspect"
+	CommandKindConnectionRemove   CommandKind = "connection-remove"
+	CommandKindPublishing         CommandKind = "publishing"
 )
 
 // CommandKindValues lists every CommandKind in schema order.
-var CommandKindValues = []CommandKind{CommandKindStart, CommandKindInput, CommandKindSteer, CommandKindStop, CommandKindScript, CommandKindReadiness, CommandKindPrepareCheckout, CommandKindTeardown, CommandKindArtifactCopy, CommandKindArtifactVerify, CommandKindAccountInspect, CommandKindConnectionRemove, CommandKindPublishing}
+var CommandKindValues = []CommandKind{CommandKindStart, CommandKindInput, CommandKindSteer, CommandKindStop, CommandKindScript, CommandKindReadiness, CommandKindPrepareCheckout, CommandKindHostProjectCleanup, CommandKindTeardown, CommandKindArtifactCopy, CommandKindArtifactVerify, CommandKindAccountInspect, CommandKindConnectionRemove, CommandKindPublishing}
 
 // Valid: v is one of the schema's values.
 func (v CommandKind) Valid() bool {
@@ -2097,6 +2123,7 @@ func (v *HostEvents) Validate() error {
 type HostInventoryReply struct {
 	BudgetSweepBytes *int64   `json:"budgetSweepBytes,omitempty"`
 	Deferred         *int64   `json:"deferred,omitempty"`
+	DehydratedDrop   []string `json:"dehydratedDrop,omitempty"`
 	InventoryAt      *int64   `json:"inventoryAt,omitempty"`
 	Keep             int64    `json:"keep"`
 	Teardown         []string `json:"teardown"`
@@ -2118,6 +2145,7 @@ func (v *HostInventoryReply) Validate() error {
 type HostInventoryRequest struct {
 	AllocatedBytes     *int64                           `json:"allocatedBytes,omitempty"`
 	BudgetSwept        *bool                            `json:"budgetSwept,omitempty"`
+	DehydratedSessions []string                         `json:"dehydratedSessions,omitempty"`
 	Disk               *HostDisk                        `json:"disk,omitempty"`
 	DiskProjects       map[string]DiskProjectAllocation `json:"diskProjects,omitempty"`
 	DiskSessionBytes   map[string]int64                 `json:"diskSessionBytes,omitempty"`
@@ -2197,6 +2225,60 @@ func (v *HostLoad) Validate() error {
 		if err := Check(&v.TopCpu[i], "topCpu"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+type HostProjectCleanupCommand struct {
+	ExecutionId string                    `json:"executionId"`
+	HostId      *string                   `json:"hostId,omitempty"`
+	Id          string                    `json:"id"`
+	Kind        string                    `json:"kind"`
+	Payload     HostProjectCleanupPayload `json:"payload"`
+	Run         *CommandRun               `json:"run,omitempty"`
+	SessionId   *string                   `json:"sessionId,omitempty"`
+	Traceparent *string                   `json:"traceparent,omitempty"`
+	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
+	Rest map[string]json.RawMessage `json:"-"`
+}
+
+func (v HostProjectCleanupCommand) MarshalJSON() ([]byte, error) {
+	type plain HostProjectCleanupCommand
+	return marshalRest(plain(v), v.Rest)
+}
+
+func (v *HostProjectCleanupCommand) UnmarshalJSON(b []byte) error {
+	type plain HostProjectCleanupCommand
+	var rest map[string]json.RawMessage
+	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
+		return err
+	}
+	v.Rest = rest
+	return nil
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostProjectCleanupCommand) Validate() error {
+	if err := Check(&v.Payload, "payload"); err != nil {
+		return err
+	}
+	if v.Run != nil {
+		if err := Check(v.Run, "run"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostProjectCleanupPayload struct {
+	CheckoutPaths []string `json:"checkoutPaths"`
+	ProjectId     string   `json:"projectId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostProjectCleanupPayload) Validate() error {
+	if v.CheckoutPaths == nil {
+		return Missing("checkoutPaths")
 	}
 	return nil
 }
@@ -3355,6 +3437,7 @@ func (v ProjectOperation) Valid() bool {
 type ProjectPayload struct {
 	BotConversation   *bool                      `json:"botConversation,omitempty"`
 	Branch            *bool                      `json:"branch,omitempty"`
+	Dehydrate         *bool                      `json:"dehydrate,omitempty"`
 	DeleteBranch      *bool                      `json:"deleteBranch,omitempty"`
 	DiscardSource     *bool                      `json:"discardSource,omitempty"`
 	KeepBranch        *bool                      `json:"keepBranch,omitempty"`
@@ -3717,33 +3800,36 @@ func (v *PublishingCommand) Validate() error {
 
 // PublishingCommandPayload: Payload for kind=publishing host commands dispatched by publishing_* operations.
 type PublishingCommandPayload struct {
-	Action             string               `json:"action"`
-	ArtifactId         *string              `json:"artifactId,omitempty"`
-	AutoMerge          bool                 `json:"autoMerge"`
-	BaseBranch         string               `json:"baseBranch"`
-	Body               *string              `json:"body,omitempty"`
-	Branch             *string              `json:"branch,omitempty"`
-	BranchUpdateMethod *string              `json:"branchUpdateMethod,omitempty"`
-	CiRecovery         *PublishingCICommand `json:"ciRecovery,omitempty"`
-	Description        *string              `json:"description,omitempty"`
-	ExpectedHeadSha    *string              `json:"expectedHeadSha,omitempty"`
-	Host               string               `json:"host"`
-	KeepBranch         *bool                `json:"keepBranch,omitempty"`
-	Lease              *string              `json:"lease,omitempty"`
-	MergeMethod        string               `json:"mergeMethod"`
-	Number             *int64               `json:"number,omitempty"`
-	OperatorVetoSeq    *int64               `json:"operatorVetoSeq,omitempty"`
-	PackArtifactId     *string              `json:"packArtifactId,omitempty"`
-	Prefix             *string              `json:"prefix,omitempty"`
-	ProjectId          string               `json:"projectId"`
-	Provider           string               `json:"provider"`
-	Remote             *string              `json:"remote,omitempty"`
-	Repo               string               `json:"repo"`
-	RepoId             *string              `json:"repoId,omitempty"`
-	RequestId          string               `json:"requestId"`
-	SourceExecutionId  *string              `json:"sourceExecutionId,omitempty"`
-	StaleBaseDays      *int64               `json:"staleBaseDays,omitempty"`
-	Title              *string              `json:"title,omitempty"`
+	Action              string               `json:"action"`
+	ArtifactId          *string              `json:"artifactId,omitempty"`
+	AutoMerge           bool                 `json:"autoMerge"`
+	BaseBranch          string               `json:"baseBranch"`
+	Body                *string              `json:"body,omitempty"`
+	Branch              *string              `json:"branch,omitempty"`
+	BranchUpdateMethod  *string              `json:"branchUpdateMethod,omitempty"`
+	CiRecovery          *PublishingCICommand `json:"ciRecovery,omitempty"`
+	Description         *string              `json:"description,omitempty"`
+	ExpectedHeadSha     *string              `json:"expectedHeadSha,omitempty"`
+	Host                string               `json:"host"`
+	HygieneRepositoryId *int64               `json:"hygieneRepositoryId,omitempty"`
+	HygieneRequestState *string              `json:"hygieneRequestState,omitempty"`
+	HygieneStep         *string              `json:"hygieneStep,omitempty"`
+	KeepBranch          *bool                `json:"keepBranch,omitempty"`
+	Lease               *string              `json:"lease,omitempty"`
+	MergeMethod         string               `json:"mergeMethod"`
+	Number              *int64               `json:"number,omitempty"`
+	OperatorVetoSeq     *int64               `json:"operatorVetoSeq,omitempty"`
+	PackArtifactId      *string              `json:"packArtifactId,omitempty"`
+	Prefix              *string              `json:"prefix,omitempty"`
+	ProjectId           string               `json:"projectId"`
+	Provider            string               `json:"provider"`
+	Remote              *string              `json:"remote,omitempty"`
+	Repo                string               `json:"repo"`
+	RepoId              *string              `json:"repoId,omitempty"`
+	RequestId           string               `json:"requestId"`
+	SourceExecutionId   *string              `json:"sourceExecutionId,omitempty"`
+	StaleBaseDays       *int64               `json:"staleBaseDays,omitempty"`
+	Title               *string              `json:"title,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -3953,16 +4039,17 @@ func (v ReadinessProbeState) Valid() bool {
 
 // Receipt: Execution status receipt; delegation and account envelopes have their own generated types.
 type Receipt struct {
-	Artifacts        []string             `json:"artifacts,omitempty"`
-	CommandId        string               `json:"commandId"`
-	Error            *string              `json:"error,omitempty"`
-	ExecutionId      string               `json:"executionId"`
-	HostId           string               `json:"hostId"`
-	NativeSessionId  *string              `json:"nativeSessionId,omitempty"`
-	NativeSpawn      *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
-	PreparedCheckout *string              `json:"preparedCheckout,omitempty"`
-	ProcessClosed    *HostEvent           `json:"processClosed,omitempty"`
-	Status           ReceiptStatus        `json:"status"`
+	Artifacts            []string             `json:"artifacts,omitempty"`
+	CleanProjectBaseline *bool                `json:"cleanProjectBaseline,omitempty"`
+	CommandId            string               `json:"commandId"`
+	Error                *string              `json:"error,omitempty"`
+	ExecutionId          string               `json:"executionId"`
+	HostId               string               `json:"hostId"`
+	NativeSessionId      *string              `json:"nativeSessionId,omitempty"`
+	NativeSpawn          *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
+	PreparedCheckout     *string              `json:"preparedCheckout,omitempty"`
+	ProcessClosed        *HostEvent           `json:"processClosed,omitempty"`
+	Status               ReceiptStatus        `json:"status"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4541,6 +4628,7 @@ func (v *StoresRequest) Validate() error {
 // Teardown: data of a teardown event
 type Teardown struct {
 	BranchDeleted *bool                `json:"branchDeleted,omitempty"`
+	Dehydrated    *bool                `json:"dehydrated,omitempty"`
 	Detail        *string              `json:"detail,omitempty"`
 	Evidence      *string              `json:"evidence,omitempty"`
 	KeptRef       *string              `json:"keptRef,omitempty"`

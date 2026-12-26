@@ -796,6 +796,25 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	}
 	w = filepath.Join(dir, "worktree")
 	existing := exists(filepath.Join(w, ".git"))
+	dehydrated, err := readDehydratedWorktree(dir)
+	if err != nil {
+		return "", "", false, false, err
+	}
+	restoreBase := ""
+	if dehydrated != nil {
+		if existing || dehydrated.Repo != top {
+			return "", "", false, false, errors.New("dehydrated worktree recovery has an incomplete checkout or a different source")
+		}
+		ref := "refs/fleet-kept/" + session
+		snapshot, readErr := teardownGit(top, "rev-parse", "--verify", ref+"^{commit}")
+		if readErr != nil || snapshot != dehydrated.Commit {
+			return "", "", false, false, errors.New("retained worktree snapshot changed")
+		}
+		restoreBase, err = teardownGit(top, "rev-parse", snapshot+"^1")
+		if err != nil {
+			return "", "", false, false, err
+		}
+	}
 	retainedPrivate := privateGitPathExists(dir)
 	if !existing && retainedPrivate {
 		err = errors.New("private Git repository retained without a verified worktree")
@@ -866,6 +885,12 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	if !detached && v.Run() == nil {
 		args = append(args, w, branch)
 		base = branchRef
+		if restoreBase != "" {
+			head, err := teardownGit(top, "rev-parse", "--verify", base)
+			if err != nil || head != restoreBase {
+				return "", "", false, false, errors.New("session branch changed since the worktree was dehydrated")
+			}
+		}
 	} else {
 		if detached {
 			args = append(args, "--detach", w)
@@ -877,7 +902,9 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 		// and *localCopy says which. A baseRef that
 		// is a full commit SHA (a reviewer's pushed head) is fetched first with the host's Git access, outside the sandbox.
 		_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
-		if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
+		if restoreBase != "" {
+			base = restoreBase
+		} else if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
 			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
 				return
 			}
@@ -947,6 +974,11 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	if wantOrigin != nil {
 		if err = verifyCheckoutOrigin(w, *wantOrigin); err != nil {
 			return "", "", false, false, fmt.Errorf("new worktree: %w", err)
+		}
+	}
+	if dehydrated != nil {
+		if err = restoreDehydratedWorktree(top, w, session, dehydrated, private); err != nil {
+			return "", "", false, false, fmt.Errorf("restore dehydrated worktree: %w", err)
 		}
 	}
 	// linkPaths and sharedDirectories: symlinks into the main checkout; only existing, relative, non-escaping paths.
@@ -1096,10 +1128,12 @@ func projectScript(name, cmd, top, w, session string) contract.ProjectScriptResu
 	return contract.ProjectScriptResult{Script: name, ExitCode: code, Ok: c.ProcessState.Success(), Stdout: &stdout, Stderr: &stderr}
 }
 
+var worktreeKeepReasons = []string{"uncommitted", "unpushed", "teardown-failed"}
+
 // keepReasons: the project's cleanup.keepWhen (default uncommitted, unpushed, teardown-failed).
 func keepReasons(project contract.ProjectContext) map[string]bool {
 	keep := map[string]bool{}
-	list := []string{"uncommitted", "unpushed", "teardown-failed"}
+	list := worktreeKeepReasons
 	if project.Cleanup != nil && project.Cleanup.KeepWhen != nil {
 		list = stringsOf(project.Cleanup.KeepWhen)
 	}

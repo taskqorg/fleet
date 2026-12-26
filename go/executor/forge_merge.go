@@ -92,9 +92,10 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		p.Actor = user.Login
 	}
 	var repo struct {
-		FullName    string `json:"full_name"`
-		Private     *bool
-		Permissions struct{ Push *bool }
+		FullName           string `json:"full_name"`
+		DeleteSourceBranch *bool  `json:"delete_branch_on_merge"`
+		Private            *bool
+		Permissions        struct{ Push *bool }
 	}
 	if err := forgeRead(ctx, "gh", a.ghHost(), "repos/"+ctx.Repo, &repo); err != nil {
 		p.Reason = "repository visibility unavailable: " + err.Error()
@@ -105,6 +106,7 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		return p
 	}
 	p.Repository = true
+	p.DeleteSourceBranch = repo.DeleteSourceBranch
 	p = projectpublisher.ObserveGitHubMerge(ctx.Repo, base, p, func(query string, vars map[string]any, out any) error {
 		var reply struct {
 			Data   json.RawMessage
@@ -169,6 +171,7 @@ func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.F
 	}
 	var repo struct {
 		PathWithNamespace    string `json:"path_with_namespace"`
+		DeleteSourceBranch   *bool  `json:"remove_source_branch_after_merge"`
 		RequireGreenPipeline *bool  `json:"only_allow_merge_if_pipeline_succeeds"`
 		AllowSkippedPipeline *bool  `json:"allow_merge_on_skipped_pipeline"`
 		Permissions          *struct {
@@ -186,6 +189,7 @@ func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.F
 	}
 	p.Repository = true
 	p.RequireGreenPipeline, p.AllowSkippedPipeline = repo.RequireGreenPipeline, repo.AllowSkippedPipeline
+	p.DeleteSourceBranch = repo.DeleteSourceBranch
 	var level *int
 	if repo.Permissions != nil {
 		access := 0
@@ -376,7 +380,14 @@ func forgeReadinessChecksContext(ctx context.Context, repo contract.ProjectRepo,
 	}
 	p := observeForgeMergeContext(ctx, repo, host)
 	merge := forgeMergeReadinessCheck(repo, p)
-	checks := []contract.ReadinessCheck{merge}
+	hygiene := check(contract.CheckForgeHygiene, merge.Target, "")
+	switch {
+	case p.DeleteSourceBranch == nil:
+		hygiene.Status = contract.CheckStatusUnknown
+	case !*p.DeleteSourceBranch:
+		hygiene = check(contract.CheckForgeHygiene, merge.Target, "source-branch-removal-disabled")
+	}
+	checks := []contract.ReadinessCheck{merge, hygiene}
 	if ok && ref.Provider == "gitlab" {
 		checks = append(checks, forgePipelineReadinessCheck(merge.Target, p))
 	}

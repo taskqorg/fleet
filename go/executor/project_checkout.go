@@ -131,6 +131,9 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 			return "", "checkout-clone-" + strings.TrimPrefix(gitReason("ls-remote", exit.ExitCode(), diagnostic.String()), "ls-remote-")
 		}
 	}
+	if err := markFleetCheckout(checkout, payload.ProjectId, commandID); err != nil {
+		return "", "checkout-ownership-marker-failed"
+	}
 	if err := installCheckout(checkout, target); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return target, existingCheckout(target, payload.Repo, forbidden)

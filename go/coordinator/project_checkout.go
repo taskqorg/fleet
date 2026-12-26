@@ -132,7 +132,14 @@ func projectPrepareCheckout(q *Request, r *contract.ProjectPrepareCheckoutReques
 			return out, err
 		}
 		target := contract.ProjectReadinessHost{HostId: host.ID}
+		blocked, err := blockedHostProjects(q, r.ProjectId, []string{host.ID})
+		if err != nil {
+			return out, err
+		}
+		drain := blocked[host.ID]
 		switch {
+		case drain != "" && !(drain == "removed" && r.HostId != nil):
+			target.Problem = ptr("Project host binding is " + drain)
 		case !trusted:
 			target.Problem = ptr("Host holder lacks access to the project")
 		case !host.executes():
@@ -260,6 +267,16 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 			return "", err
 		}
 		if _, err := appendRevisionWithDraft(&sub, "project", pid, head.Head, &text, head.RepoSha, "editor", "Prepare checkout on "+c.HostID, true); err != nil {
+			return "", err
+		}
+	}
+	drain, err := loadHostProjectDrain(q, pid, c.HostID)
+	if err != nil {
+		return "", err
+	}
+	if drain.State == "removed" {
+		drain.State = "rebound"
+		if err := saveHostProjectDrain(q, drain); err != nil {
 			return "", err
 		}
 	}

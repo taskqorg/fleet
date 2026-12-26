@@ -1817,10 +1817,11 @@ const (
 	ProjectReadinessItemKindTool       ProjectReadinessItemKind = "tool"
 	ProjectReadinessItemKindAccount    ProjectReadinessItemKind = "account"
 	ProjectReadinessItemKindHost       ProjectReadinessItemKind = "host"
+	ProjectReadinessItemKindHygiene    ProjectReadinessItemKind = "hygiene"
 )
 
 // ProjectReadinessItemKindValues lists every ProjectReadinessItemKind in schema order.
-var ProjectReadinessItemKindValues = []ProjectReadinessItemKind{ProjectReadinessItemKindCode, ProjectReadinessItemKindCheckout, ProjectReadinessItemKindWrite, ProjectReadinessItemKindPublishing, ProjectReadinessItemKindDatabase, ProjectReadinessItemKindFolder, ProjectReadinessItemKindServer, ProjectReadinessItemKindSite, ProjectReadinessItemKindService, ProjectReadinessItemKindTool, ProjectReadinessItemKindAccount, ProjectReadinessItemKindHost}
+var ProjectReadinessItemKindValues = []ProjectReadinessItemKind{ProjectReadinessItemKindCode, ProjectReadinessItemKindCheckout, ProjectReadinessItemKindWrite, ProjectReadinessItemKindPublishing, ProjectReadinessItemKindDatabase, ProjectReadinessItemKindFolder, ProjectReadinessItemKindServer, ProjectReadinessItemKindSite, ProjectReadinessItemKindService, ProjectReadinessItemKindTool, ProjectReadinessItemKindAccount, ProjectReadinessItemKindHost, ProjectReadinessItemKindHygiene}
 
 // Valid: v is one of the schema's values.
 func (v ProjectReadinessItemKind) Valid() bool {
