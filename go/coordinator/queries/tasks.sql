@@ -786,12 +786,16 @@ ORDER BY created_at;
 
 -- name: TaskDeliverySessions :many
 -- Sessions bound to candidate tasks, with all distinct task IDs of their executions.
+-- Start from the task indexes. A correlated OR over session probes unrelated execution history.
+WITH bound_sessions AS MATERIALIZED (
+ SELECT id FROM session WHERE task_id=ANY(@task_ids::text[]) AND tombstoned_at IS NULL
+ UNION
+ SELECT session_id FROM execution WHERE task_id=ANY(@task_ids::text[]) AND session_id IS NOT NULL
+)
 SELECT s.id AS session_id,coalesce(s.task_id,'')::text AS task_id,
  coalesce((SELECT array_agg(DISTINCT e.task_id) FROM execution e WHERE e.session_id=s.id AND e.task_id IS NOT NULL),'{}')::text[] AS exec_task_ids
-FROM session s
-WHERE s.tombstoned_at IS NULL
- AND (s.task_id = ANY( @task_ids::text[])
-  OR EXISTS (SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.task_id = ANY( @task_ids::text[])));
+FROM bound_sessions b JOIN session s ON s.id=b.id
+WHERE s.tombstoned_at IS NULL;
 
 -- name: TaskDeliveryForgeRefs :many
 -- Forge code-review audit entries recording PR repo/branch/headSha for candidate tasks.

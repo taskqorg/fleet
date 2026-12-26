@@ -256,6 +256,10 @@ INSERT INTO delivery_snapshot(id, state) VALUES ('last', @state) ON CONFLICT (id
 -- name: DeliverySnapshotGet :one
 SELECT state FROM delivery_snapshot WHERE id = 'last';
 
+-- name: DeliverySnapshotRepos :one
+-- Replaying task delivery only needs repository observations, without the chart history.
+SELECT (state->'repos')::jsonb FROM delivery_snapshot WHERE id = 'last';
+
 -- name: RecordSessionMerges :exec
 -- Merge evidence only changes when a newer verified merge matches this project's session.
 WITH incoming AS (

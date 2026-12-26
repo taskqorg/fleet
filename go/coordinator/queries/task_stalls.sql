@@ -46,8 +46,24 @@ WITH signals AS (
       OR d.wait_reason IN ('awaiting result','awaiting recovery') AND blocker.reason IS NOT NULL
       AND EXISTS (SELECT 1 FROM task_delivery_result p WHERE p.task_id=d.id AND p.proof->>'delivered'='true'))
   ) dp ON true
+  -- Failure and age signals use the same latest primary run. Pick it once
+  -- before reading command or event history.
   LEFT JOIN LATERAL (
-    SELECT ex.id, CASE WHEN ex.data->>'missingCapability' IS NOT NULL THEN 'blocked: missing capability '||(ex.data->>'missingCapability') WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
+    SELECT ex.id, ex.state, ex.observation, ex.host_id, ex.started_at, ex.ended_at, ex.updated_at, ex.data
+    FROM execution ex
+    WHERE ex.task_id=t.id AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
+      AND task_primary_attempt(ex)
+      -- Legacy detached reviews may have no parent. Require recorded review purpose and checkout.
+      AND NOT EXISTS (
+        SELECT 1 FROM session s WHERE s.id=ex.session_id
+          AND s.payload @> '{"access":"read","branch":false}'
+          AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
+            OR coalesce(s.payload->>'reviewChoice','')<>'')
+      )
+    ORDER BY ex.seq DESC LIMIT 1
+  ) ex ON true
+  LEFT JOIN LATERAL (
+    SELECT ex.id::text AS id, CASE WHEN ex.data->>'missingCapability' IS NOT NULL THEN 'blocked: missing capability '||(ex.data->>'missingCapability') WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
         CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
              WHEN ex.state='failed' THEN 'The last worker execution failed'
              ELSE 'The worker reported that the task is incomplete' END) END AS summary,
@@ -67,17 +83,6 @@ WITH signals AS (
           JOIN task_delivery_result p ON p.task_id=v.task_id AND p.verification_key=v.verification_key
           WHERE v.execution_id=ex.id AND p.proof->>'delivered'='true'
         ) AS blocked
-    FROM execution ex
-    WHERE ex.task_id=t.id AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
-      AND task_primary_attempt(ex)
-      -- Legacy detached reviews may have no parent. Require recorded review purpose and checkout.
-      AND NOT EXISTS (
-        SELECT 1 FROM session s WHERE s.id=ex.session_id
-          AND s.payload @> '{"access":"read","branch":false}'
-          AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
-            OR coalesce(s.payload->>'reviewChoice','')<>'')
-      )
-    ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked AND dp.refused IS NOT TRUE
   LEFT JOIN LATERAL (
     SELECT qq.id, qq.asked_at FROM question qq
@@ -113,47 +118,39 @@ WITH signals AS (
       AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
         WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   ) lease ON true
+  -- Legacy commands predate this coordinator's placement recording. Their
+  -- mutable command timestamp cannot restart the clock after this boot.
+  LEFT JOIN LATERAL (SELECT coalesce(
+    CASE WHEN ex.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
+      THEN to_timestamp((ex.data->>'handoffPlacedAt')::float8 / 1000) END,
+    LEAST(c.updated_at, sqlc.arg(started)::timestamptz)) AS at, c.handed_out FROM command c
+    WHERE ex.state IN ('preparing','cancelled') AND c.execution_id=ex.id
+      AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq DESC LIMIT 1) placed ON true
+  LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
+    WHERE ex.state IN ('preparing','cancelled','running') AND ev.execution_id=ex.id
+    ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
   LEFT JOIN LATERAL (
     -- Execution age (state deadlines, S3): the latest primary agent run, live or cancelled at its handoff limit.
     -- A placed run with no event past the handoff limit, or one cancelled there, is a handoff stall; a running
     -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
-    SELECT ax.id,
-      CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
-             AND ax.data->>'pausedBeforeHandoff' IS DISTINCT FROM 'true'
+    SELECT ex.id::text AS id,
+      CASE WHEN ex.state='preparing' AND ex.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
+             AND ex.data->>'pausedBeforeHandoff' IS DISTINCT FROM 'true'
              AND GREATEST(placed.at, sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(handoff_secs)::float8) THEN 'handoff'
-           WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
+           WHEN ex.state='cancelled' AND ex.observation='confirmed' AND ex.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
-           WHEN ax.state='running'
-             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(silent_secs)::float8) THEN 'silent'
+           WHEN ex.state='running'
+             AND GREATEST(coalesce(last_ev.at, ex.started_at, ex.updated_at), sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(silent_secs)::float8) THEN 'silent'
            ELSE '' END::text AS kind,
-      CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
-           WHEN nullif(ax.data->>'waitDetail','') IS NOT NULL THEN ax.data->>'waitDetail'
-           WHEN placed.handed_out = false THEN 'Start command was never handed out on ' || ax.host_id
+      CASE WHEN ex.state='running' THEN 'The run sent no progress for an hour'
+           WHEN nullif(ex.data->>'waitDetail','') IS NOT NULL THEN ex.data->>'waitDetail'
+           WHEN placed.handed_out = false THEN 'Start command was never handed out on ' || ex.host_id
                || '. Fleet has no recorded hand-out blocker.'
-           WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
+           WHEN ex.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
            ELSE 'The run was placed on a host and sent no event within its handoff limit' END::text AS reason,
-      CASE WHEN ax.state='running' THEN coalesce(last_ev.at, ax.started_at, ax.updated_at)
-           WHEN ax.state='cancelled' THEN placed.at
+      CASE WHEN ex.state='running' THEN coalesce(last_ev.at, ex.started_at, ex.updated_at)
+           WHEN ex.state='cancelled' THEN placed.at
            ELSE placed.at END::timestamptz AS since
-    FROM execution ax
-    -- Legacy commands predate this coordinator's placement recording. Their
-    -- mutable command timestamp cannot restart the clock after this boot.
-    LEFT JOIN LATERAL (SELECT coalesce(
-      CASE WHEN ax.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
-        THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000) END,
-      LEAST(c.updated_at, sqlc.arg(started)::timestamptz)) AS at, c.handed_out FROM command c
-      WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq DESC LIMIT 1) placed ON true
-    LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
-      WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
-    WHERE ax.task_id=t.id AND ax.kind='agent_run' AND ax.tombstoned_at IS NULL
-      AND task_primary_attempt(ax)
-      AND NOT EXISTS (
-        SELECT 1 FROM session s WHERE s.id=ax.session_id
-          AND s.payload @> '{"access":"read","branch":false}'
-          AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
-            OR coalesce(s.payload->>'reviewChoice','')<>'')
-      )
-    ORDER BY ax.seq DESC LIMIT 1
   ) age ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL

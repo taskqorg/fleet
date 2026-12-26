@@ -175,16 +175,19 @@ func deliverySaveWithNotificationRetry(q *Request, s deliveryState, pending *del
 
 // restoreMissedTaskDeliveries uses the durable snapshot when the independent audit finds unowned work.
 func restoreMissedTaskDeliveries(q *Request) error {
-	raw, err := q.db().DeliverySnapshotGet(q.ctx())
+	raw, err := q.db().DeliverySnapshotRepos(q.ctx())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var snapshot deliverySnapshot
-	if err := json.Unmarshal(raw, &snapshot); err != nil {
+	var repos map[string]deliverySnapRepo
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, &repos); err != nil {
 		return err
 	}
-	return observeTaskDeliveries(q, snapshot.state().repos)
+	return observeTaskDeliveries(q, deliverySnapshot{Repos: repos}.state().repos)
 }
