@@ -816,7 +816,7 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}
 			wake.ChangeCursor = cursor
-			parts, _, _, err := triggerChanges(q, wake, target, e.app.peopleSnapshot().person(testOwnerEmail), time.Now(), false)
+			parts, _, _, err := triggerChanges(q, wake, target, e.app.peopleSnapshot().person(testOwnerEmail), nil, time.Now(), false)
 			if err == nil && (len(parts) != 1 || parts[0] != threadPart{Thread: problemsSubject}) {
 				t.Errorf("wakes for a new question: %v", parts)
 			}
@@ -1742,6 +1742,43 @@ func TestSQLRules(t *testing.T) {
 			restored := call("", "trigger_save", contract.TriggerSaveRequest{Id: trigger, BaseRevision: 2, RestoreRevision: ptr(int64(1))}, 200).(contract.TriggerSaveReply)
 			if restored.Trigger.Revision != 3 || restored.Trigger.Settings.Text != "" {
 				t.Fatalf("trigger rollback failed: %+v", restored)
+			}
+
+			watcher := seed("", "", "", "")
+			watchSession := sessionOf(watcher)
+			call("", "focus_set", doc{"sessionId": watchSession, "projectIds": []string{"specq", "desiign"}}, 200)
+			agentWatch, humanWatch := newID(), newID()
+			watchInput := doc{"name": "Invented watch", "when": "every", "everyMs": 3600000,
+				"ifChanged": []string{"task"}, "shadow": true, "enabled": true}
+			call(watcher, "trigger_save", doc{"id": agentWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
+			call("", "trigger_save", doc{"id": humanWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
+			inProject := call("", "task_create", doc{"projectId": "specq", "title": "Invented local change", "held": true}, 200).(taskCreateReply).Id
+			outsideProject := call("", "task_create", doc{"projectId": "desiign", "title": "Invented foreign change", "held": true}, 200).(taskCreateReply).Id
+			for _, id := range []string{agentWatch, humanWatch} {
+				if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+					watch, err := q.db().TriggerGet(q.ctx(), id)
+					if err != nil {
+						return err
+					}
+					target, err := triggerTargetOfRow(q, watch)
+					if err != nil {
+						return err
+					}
+					_, err = triggerCheck(q, watch, target, time.Now(), false)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var local, foreign bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					coalesce(bool_or(cause::jsonb @> jsonb_build_array(jsonb_build_object('thread','task:' || $2::text))), false),
+					coalesce(bool_or(cause::jsonb @> jsonb_build_array(jsonb_build_object('thread','task:' || $3::text))), false)
+					FROM trigger_log WHERE trigger_id=$1 AND reason='shadow'`, id, inProject, outsideProject).Scan(&local, &foreign); err != nil {
+					t.Fatal(err)
+				}
+				if !local || foreign != (id == humanWatch) {
+					t.Errorf("shadow watch (agent=%v): local=%v foreign=%v", id == agentWatch, local, foreign)
+				}
 			}
 		})
 		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.

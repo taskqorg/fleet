@@ -870,14 +870,26 @@ func triggerBusy(q *Request, t db.Trigger) (bool, error) {
 }
 
 type triggerAuthor struct {
-	person  *Person
-	project string
+	person       *Person
+	project      string
+	watchProject *string // nil keeps the conversation focus; an empty project scopes to private changes
 }
 
 // A stored trigger revision acts within the grants of the actor who configured it.
 func triggerSendAuthority(q *Request, t db.Trigger, target triggerTarget, manual bool) (triggerAuthor, bool, error) {
 	var author triggerAuthor
-	if target.session == nil || deref(target.session.BotID) != "" {
+	if target.session == nil {
+		return author, true, nil
+	}
+	saved, err := q.db().AuditTriggerAuthor(q.ctx(), db.AuditTriggerAuthorParams{TriggerID: t.ID, Revision: t.Revision, CreatedAt: tsOf(&t.CreatedAt)})
+	missing := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !missing {
+		return author, false, err
+	}
+	if saved.AgentSaved {
+		author.watchProject = &saved.ProjectID
+	}
+	if deref(target.session.BotID) != "" {
 		return author, true, nil
 	}
 	s, err := sessionByID(q, target.sessionID)
@@ -891,12 +903,8 @@ func triggerSendAuthority(q *Request, t db.Trigger, target triggerTarget, manual
 		author.person, author.project = q.person, q.agentRunProject
 		return author, true, nil // triggerManaged checked the caller's current grants.
 	}
-	saved, err := q.db().AuditTriggerAuthor(q.ctx(), db.AuditTriggerAuthorParams{TriggerID: t.ID, Revision: t.Revision, CreatedAt: tsOf(&t.CreatedAt)})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && saved.Author == "fleet" {
+	if missing || saved.Author == "fleet" {
 		return author, true, nil // Legacy and coordinator triggers were admitted as work of the target.
-	}
-	if err != nil {
-		return author, false, err
 	}
 	author.person, err = resolvePersonLive(q, saved.Author)
 	if err != nil {
@@ -963,7 +971,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var parts []threadPart
 	if len(t.IfChanged) > 0 {
 		var err error
-		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, now, manual); err != nil {
+		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, sender.watchProject, now, manual); err != nil {
 			return false, err
 		}
 	}
@@ -1000,14 +1008,14 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	if len(t.IfChanged) > 0 {
 		// The message lists every change the target's change triggers watch, from the earliest of their cursors, so
 		// they all start after it: no change is reported twice or lost (fleet-triggers.md, Pass step 4).
-		all, sources, err := triggerTargetChanges(q, t, target)
+		all, sources, err := triggerTargetChanges(q, t, target, sender.watchProject)
 		if err != nil {
 			return false, err
 		}
 		if all.IfChanged != nil {
 			sharedScan = true
 			shared = sources[1:]
-			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, now, manual, sources...); err != nil {
+			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, sender.watchProject, now, manual, sources...); err != nil {
 				return false, err
 			}
 			if st.LimitsSignaled == nil {
@@ -1067,7 +1075,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 
 // triggerTargetChanges: t widened to every enabled change trigger of its target: the union of their kinds from the
 // earliest of their cursors. IfChanged stays nil when t is the target's only change trigger.
-func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Trigger, []db.Trigger, error) {
+func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget, watchProject *string) (db.Trigger, []db.Trigger, error) {
 	sessionID, botID := target.ref()
 	rows, err := q.db().TriggerList(q.ctx(), db.TriggerListParams{SessionID: sessionID, BotID: botID})
 	if err != nil {
@@ -1079,11 +1087,12 @@ func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Tr
 		if o.ID == t.ID || !o.Enabled || o.Shadow || len(o.IfChanged) == 0 {
 			continue
 		}
-		_, allowed, err := triggerSendAuthority(q, o, target, false)
+		author, allowed, err := triggerSendAuthority(q, o, target, false)
 		if err != nil {
 			return all, nil, err
 		}
-		if !allowed {
+		// A narrower scan must never advance a broader trigger's cursor or inherit its changes.
+		if !allowed || (watchProject == nil) != (author.watchProject == nil) || deref(watchProject) != deref(author.watchProject) {
 			continue
 		}
 		sources = append(sources, o)
@@ -1381,7 +1390,7 @@ func triggerChangeText(project string, parts []string) string {
 
 // triggerChanges: the changes after the trigger's cursor that its condition names, classified by trigger_focus.go,
 // and the cursor and sent limits keys after them.
-func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, now time.Time, manual bool, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
+func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, watchProject *string, now time.Time, manual bool, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
 	var focus []string
 	var self, botID string
 	if target.bot != nil {
@@ -1470,6 +1479,9 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		}
 		for _, c := range page {
 			p := deref(c.ProjectID)
+			if watchProject != nil && p != *watchProject {
+				continue
+			}
 			if c.Kind != "delivery" && subjectTasks != nil && (c.TaskId == nil || !subjectTasks[*c.TaskId]) {
 				continue
 			}

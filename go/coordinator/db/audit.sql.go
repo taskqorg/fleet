@@ -831,7 +831,8 @@ func (q *Queries) AuditReviewBranchHeadPublished(ctx context.Context, arg AuditR
 }
 
 const auditTriggerAuthor = `-- name: AuditTriggerAuthor :one
-SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated
+SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated,
+       (actor LIKE 'execution:%')::boolean AS agent_saved, coalesce(project_id, '')::text AS project_id
 FROM audit_log
 WHERE target = 'trigger:' || $1::text AND field = 'revision' AND value = to_jsonb($2::int)
   AND at >= $3::timestamptz
@@ -845,15 +846,22 @@ type AuditTriggerAuthorParams struct {
 }
 
 type AuditTriggerAuthorRow struct {
-	Author    string
-	Delegated bool
+	Author     string
+	Delegated  bool
+	AgentSaved bool
+	ProjectID  string
 }
 
 // Read the author of this trigger revision from its retained settings record.
 func (q *Queries) AuditTriggerAuthor(ctx context.Context, arg AuditTriggerAuthorParams) (AuditTriggerAuthorRow, error) {
 	row := q.db.QueryRow(ctx, auditTriggerAuthor, arg.TriggerID, arg.Revision, arg.CreatedAt)
 	var i AuditTriggerAuthorRow
-	err := row.Scan(&i.Author, &i.Delegated)
+	err := row.Scan(
+		&i.Author,
+		&i.Delegated,
+		&i.AgentSaved,
+		&i.ProjectID,
+	)
 	return i, err
 }
 
