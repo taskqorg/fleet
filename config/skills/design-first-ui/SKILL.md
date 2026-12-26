@@ -31,6 +31,10 @@ For an authorized Lab trial on a pinned loopback preview, use `capture_matrix` f
 
 Open every required original PNG at actual size and record its critique in both arms. In each arm, exercise the affected actions and verify the return route, restored focus and scroll separately through the browser. Record these outcomes for every affected surface. Use the same accepted frame set and interaction coverage for each paired run, and retain the source executions for usage and elapsed-time comparison.
 
+## Selected-design handoff
+
+On Fleet, use the [selected-design handoff](../../../docs/design-system/README.md#reproduce-a-selected-design) on the already chosen revision. Designers retain draft inputs as they go and verify the reference replay. Writers run `scripts/fdesign-check.mjs` against that handoff and the exact candidate, attach the comparison, and pass the original artifacts and observations to the independent reviewer. Reviewers check the exact head and the retained hash, and require each mandatory difference to be fixed or linked to an explicit owner decision. Missing evidence is a gap. For an existing selection, attach supplemental evidence without replacing the stored decision.
+
 ## Native design workflow
 
 Follow these steps only for Fleet visual work in the [Design-First workflow](../../../docs/design-system/README.md#design-first). The project contract records the rollout state. The designer and implementer run `node scripts/ui-context.ts <page>` and read the owner principles first. The designer follows steps 1–4; the admitted implementer uses the owner's selection that Fleet names in the turn text and follows step 5 without requesting a second choice. A reviewer reads the supplied page context, checks the evidence required by the relevant stage and reports gaps, without designing or deciding.

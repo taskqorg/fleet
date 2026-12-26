@@ -45,5 +45,7 @@ Omit `--fixture` for read-only production probes. Source the Access service toke
 
 ## Verification
 
+Selected design evidence: [handoff checker and Queue/Hosts replay](../docs/design-system/README.md#run-the-handoff-check).
+
 Documentation changes: `node scripts/docs-report.ts --base origin/main` and `git diff --check`.
 Every change: `scripts/check.sh` (about a minute; [fleet.md](../fleet.md#verification)).
