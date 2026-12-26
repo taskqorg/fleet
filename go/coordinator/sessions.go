@@ -978,6 +978,7 @@ type teardownPayload struct {
 	OutputProof       []contract.TeardownOutput `json:"outputProof,omitempty"`
 	RetentionTeardown bool                      `json:"retentionTeardown"`
 	ReleaseWorkspace  bool                      `json:"releaseWorkspace,omitempty"`
+	Dehydrate         bool                      `json:"dehydrate,omitempty"`
 	KeepBranch        bool                      `json:"keepBranch,omitempty"`
 	DiscardSource     bool                      `json:"discardSource,omitempty"`
 	PreserveSource    bool                      `json:"preserveSource,omitempty"`
@@ -1005,7 +1006,7 @@ type teardownFlags struct {
 	merges                                            map[string]sessionMergeEvidence
 	release, keepBranch, discardSource, keepBot       bool
 	priorKeep                                         db.KeptTeardownWorkspacesRow
-	outputAbsent                                      bool
+	outputAbsent, dehydrate                           bool
 	branchScan                                        *contract.InventoryBranchScan
 }
 
@@ -1058,7 +1059,7 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 		}
 	}
 	payload := teardownPayload{RetentionTeardown: true, BotConversation: f.keepBot || !f.release && s.BotID != "", PreserveSource: f.preserveSource,
-		ReleaseWorkspace: f.release, KeepBranch: f.keepBranch, DiscardSource: f.discardSource}
+		ReleaseWorkspace: f.release, KeepBranch: f.keepBranch, DiscardSource: f.discardSource, Dehydrate: f.dehydrate}
 	missingWorkspace := teardownSkipped{SessionID: sid, Cleanup: "unknown", Reason: "cleanup_context_unknown: original workspace settings unavailable"}
 	if last.Dispatch == nil && last.ProjectID != "" {
 		if found, err := legacyTeardownWorkspace(q, last, &payload); err != nil || !found {

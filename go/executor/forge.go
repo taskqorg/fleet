@@ -39,39 +39,42 @@ func forgeRepo(remote string) string {
 
 // forgeContext is the project-publishing / project-forge server context built by the executor at launch.
 type forgeContext struct {
-	Repositories       string `json:"repositories"`
-	CredentialHome     string `json:"credentialHome"`
-	Provider           string `json:"provider,omitempty"`
-	Host               string `json:"host,omitempty"`
-	Repo               string `json:"repo"`
-	Remote             string `json:"remote,omitempty"`
-	Connection         string `json:"connection,omitempty"`
-	ConnectionsDir     string `json:"connectionsDir,omitempty"`
-	Base               string `json:"base"`
-	Branch             string `json:"branch"`
-	SessionBranch      string `json:"sessionBranch,omitempty"`
-	Prefix             string `json:"prefix"`
-	Number             int64  `json:"number,omitempty"`
-	AutoMerge          bool   `json:"autoMerge"`
-	MergeMethod        string `json:"mergeMethod"`
-	StaleBaseDays      *int64 `json:"staleBaseDays,omitempty"`
-	BranchUpdateMethod string `json:"branchUpdateMethod,omitempty"`
-	AuthorName         string `json:"authorName,omitempty"`
-	AuthorEmail        string `json:"authorEmail,omitempty"`
-	Workdir            string `json:"workdir"`
-	Home               string `json:"home"`
-	Store              string `json:"store"`
-	GlabStore          string `json:"glabStore,omitempty"`
-	HostId             string `json:"hostId,omitempty"`
-	CommandId          string `json:"commandId,omitempty"`
-	ExecutionId        string `json:"executionId,omitempty"`
-	ProjectId          string `json:"projectId,omitempty"`
-	RepoId             string `json:"repoId,omitempty"`
-	Journal            string `json:"journal,omitempty"`
-	ReadOnly           bool   `json:"readOnly,omitempty"`
-	SkipWorktreeHead   bool   `json:"skipWorktreeHead,omitempty"`
-	KeepBranch         bool   `json:"keepBranch,omitempty"`
-	ReportPublishing   bool   `json:"reportPublishing,omitempty"`
+	Repositories        string `json:"repositories"`
+	CredentialHome      string `json:"credentialHome"`
+	Provider            string `json:"provider,omitempty"`
+	Host                string `json:"host,omitempty"`
+	Repo                string `json:"repo"`
+	Remote              string `json:"remote,omitempty"`
+	Connection          string `json:"connection,omitempty"`
+	ConnectionsDir      string `json:"connectionsDir,omitempty"`
+	Base                string `json:"base"`
+	Branch              string `json:"branch"`
+	SessionBranch       string `json:"sessionBranch,omitempty"`
+	Prefix              string `json:"prefix"`
+	Number              int64  `json:"number,omitempty"`
+	AutoMerge           bool   `json:"autoMerge"`
+	MergeMethod         string `json:"mergeMethod"`
+	StaleBaseDays       *int64 `json:"staleBaseDays,omitempty"`
+	BranchUpdateMethod  string `json:"branchUpdateMethod,omitempty"`
+	AuthorName          string `json:"authorName,omitempty"`
+	AuthorEmail         string `json:"authorEmail,omitempty"`
+	Workdir             string `json:"workdir"`
+	Home                string `json:"home"`
+	Store               string `json:"store"`
+	GlabStore           string `json:"glabStore,omitempty"`
+	HostId              string `json:"hostId,omitempty"`
+	CommandId           string `json:"commandId,omitempty"`
+	ExecutionId         string `json:"executionId,omitempty"`
+	ProjectId           string `json:"projectId,omitempty"`
+	RepoId              string `json:"repoId,omitempty"`
+	Journal             string `json:"journal,omitempty"`
+	ReadOnly            bool   `json:"readOnly,omitempty"`
+	SkipWorktreeHead    bool   `json:"skipWorktreeHead,omitempty"`
+	KeepBranch          bool   `json:"keepBranch,omitempty"`
+	HygieneStep         string
+	HygieneRequestState string
+	HygieneRepositoryID int64
+	ReportPublishing    bool `json:"reportPublishing,omitempty"`
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
 	checkpointRetirement func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error)
@@ -343,7 +346,25 @@ var ciRecoveryTool = M{
 	"annotations": M{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true},
 }
 
+func hygienePublishingTool(name, description string) M {
+	return M{
+		"name": name, "description": description,
+		"inputSchema": M{
+			"type": "object", "additionalProperties": false,
+			"required": []string{"requestId", "preview", "number", "branch", "expectedHeadSha"},
+			"properties": M{
+				"requestId": M{"type": "string"}, "preview": M{"type": "boolean"},
+				"number": M{"type": "integer", "minimum": 1}, "branch": M{"type": "string"},
+				"expectedHeadSha": M{"type": "string", "pattern": "^[0-9a-f]{40}$"},
+			},
+		},
+	}
+}
+
 var publishingTools = []any{
+	hygienePublishingTool("close_pr", "Preview and confirm closing an exact-head GitHub pull request. Closing keeps its branch."),
+	hygienePublishingTool("close_mr", "Preview and confirm closing an exact-head GitLab merge request. Closing keeps its branch."),
+	hygienePublishingTool("fleet_branches_cleanup", "Preview and confirm CAS removal of one published fleet/* branch after its request ends."),
 	ciLogsTool, ciRerunTool, ciRecoveryTool,
 	M{
 		"name":        "capabilities",
@@ -2206,6 +2227,13 @@ func publishingCapabilitiesReply(ctx forgeContext, ref contract.RepoRef, adapter
 	actions := []string{"capabilities", "status", "ci_logs"}
 	if !ctx.ReadOnly {
 		actions = append(actions, "publish_draft", "record_code_review", "mark_ready")
+		if ctx.ProjectId != "" && ctx.CommandId != "" {
+			closeAction := "close_pr"
+			if ref.Provider == "gitlab" {
+				closeAction = "close_mr"
+			}
+			actions = append(actions, closeAction, "fleet_branches_cleanup")
+		}
 		if ctx.AutoMerge {
 			actions = append(actions, "request_merge", "cancel_merge_request")
 		} else {
@@ -2672,6 +2700,9 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 
 // publishingCall answers one tools/call of the unified project-publishing MCP server.
 func publishingCall(name string, arguments, context any) (any, error) {
+	if name == "close_pr" || name == "close_mr" || name == "fleet_branches_cleanup" {
+		return publishingHygieneCall(name, arguments, typed[forgeContext](context))
+	}
 	if name == "ci_logs" {
 		return ciLogsCall(arguments, typed[forgeContext](context))
 	}
@@ -2720,6 +2751,40 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		return nil, err
 	}
 	return mcpText(out, &no), nil
+}
+
+func publishingHygieneCall(name string, arguments any, ctx forgeContext) (any, error) {
+	if ctx.ReadOnly || ctx.Journal == "" || ctx.ProjectId == "" || ctx.CommandId == "" {
+		return nil, errors.New("Publishing hygiene requires a granted write execution")
+	}
+	args, ok := jClone(arguments).(M)
+	if !ok {
+		return nil, errors.New("Invalid publishing hygiene arguments")
+	}
+	for key := range args {
+		switch key {
+		case "requestId", "preview", "number", "branch", "expectedHeadSha":
+		default:
+			return nil, fmt.Errorf("Invalid publishing hygiene argument %s", key)
+		}
+	}
+	if _, ok := args["preview"].(bool); !ok {
+		return nil, errors.New("Expected preview: true for preview or preview: false for confirmation")
+	}
+	args["operation"] = name
+	if ctx.RepoId != "" {
+		args["repoId"] = ctx.RepoId
+	}
+	const operation = "publishing_forge_hygiene"
+	db, err := openJournal(ctx.Journal)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return delegationCall(operation, args, &delegationContext{
+		HostId: &ctx.HostId, CommandId: &ctx.CommandId, ProjectId: &ctx.ProjectId,
+		ExecutionId: jsonValue{Set: true, V: ctx.ExecutionId}, Operations: []fleetOperation{{Name: operation}},
+	}, db)
 }
 
 // forgeCall answers one tools/call of the legacy project-forge MCP server (additive compatibility alias).
@@ -2903,7 +2968,10 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		return e.runCIRerunCommand(cmd, execution, cid)
 	}
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
-	var num int64
+	var num, hygieneRepoID int64
+	if p.HygieneRepositoryId != nil {
+		hygieneRepoID = *p.HygieneRepositoryId
+	}
 	if p.Number != nil {
 		num = *p.Number
 	}
@@ -2943,6 +3011,8 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		Journal:            filepath.Join(e.root, "journal.sqlite"),
 		SkipWorktreeHead:   skipHead,
 		KeepBranch:         p.KeepBranch != nil && *p.KeepBranch,
+		HygieneStep:        str0(p.HygieneStep), HygieneRequestState: str0(p.HygieneRequestState),
+		HygieneRepositoryID: hygieneRepoID,
 		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)

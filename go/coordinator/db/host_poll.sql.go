@@ -72,13 +72,14 @@ func (q *Queries) HostPollLockExecution(ctx context.Context, id string) (bool, e
 }
 
 const hostPollPending = `-- name: HostPollPending :many
-SELECT id, kind, execution_id, status::text AS status, handed_out,
+SELECT id, kind, execution_id, status::text AS status, handed_out, coalesce(project_id, x.p->>'projectId', '')::text AS project_id,
  coalesce(x.p->'readOnly', 'null'::jsonb)::jsonb AS read_only, coalesce(x.p->'branch', 'null'::jsonb)::jsonb AS branch,
  coalesce(x.p->'projectId', 'null'::jsonb)::jsonb AS payload_project_id, coalesce(x.p->>'workspaceKey', '')::text AS workspace_key,
  coalesce(jsonb_typeof(x.p->'attachments') = 'array' AND jsonb_array_length(x.p->'attachments') > 0, false)::boolean AS has_attachments,
  coalesce(jsonb_typeof(x.p->'reviewBundle') = 'object', false)::boolean AS review_bundle,
  coalesce(x.p->'verifyCheckoutOrigin' = 'true'::jsonb, false)::boolean AS verify_checkout_origin,
  coalesce(x.p->'retentionTeardown' = 'true'::jsonb, false)::boolean AS retention_teardown,
+ coalesce(x.p->'dehydrate' = 'true'::jsonb, false)::boolean AS dehydrate,
  coalesce(x.p->'releaseWorkspace' = 'true'::jsonb, false)::boolean AS release_workspace,
  CASE WHEN kind = 'start' AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}') = 'antigravity'
  THEN jsonb_build_object('settings', x.p #> '{agentConfig,settings}',
@@ -101,6 +102,7 @@ type HostPollPendingRow struct {
 	ExecutionID          *string
 	Status               string
 	HandedOut            *bool
+	ProjectID            string
 	ReadOnly             []byte
 	Branch               []byte
 	PayloadProjectID     []byte
@@ -109,6 +111,7 @@ type HostPollPendingRow struct {
 	ReviewBundle         bool
 	VerifyCheckoutOrigin bool
 	RetentionTeardown    bool
+	Dehydrate            bool
 	ReleaseWorkspace     bool
 	AntigravityConfig    []byte
 	CodexConfig          []byte
@@ -131,6 +134,7 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 			&i.ExecutionID,
 			&i.Status,
 			&i.HandedOut,
+			&i.ProjectID,
 			&i.ReadOnly,
 			&i.Branch,
 			&i.PayloadProjectID,
@@ -139,6 +143,7 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 			&i.ReviewBundle,
 			&i.VerifyCheckoutOrigin,
 			&i.RetentionTeardown,
+			&i.Dehydrate,
 			&i.ReleaseWorkspace,
 			&i.AntigravityConfig,
 			&i.CodexConfig,

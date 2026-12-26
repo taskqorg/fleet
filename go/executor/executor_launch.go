@@ -148,6 +148,11 @@ func (e *executor) run(c M) error {
 			}
 		}
 		return e.finish(cmd, "failed", "")
+	case contract.CommandKindHostProjectCleanup:
+		if cmd.HostProjectCleanup == nil {
+			return e.finishReceipt(cmd, "failed", "", nil, nil, "invalid host project cleanup command")
+		}
+		return e.runHostProjectCleanup(cmd)
 	case contract.CommandKindPrepareCheckout:
 		if typedErr != nil {
 			return e.finishReceipt(cmd, "failed", "", nil, nil, "invalid checkout preparation command")
@@ -641,7 +646,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			ReadOnly:           sp.ReadOnly != nil && *sp.ReadOnly,
 			ReportPublishing:   true,
 		}
-		servers["project-publishing"] = M{"command": exe(), "args": []any{"mcp", "project-publishing", enc(context)}, "tools": []any{"capabilities", "publish_draft", "status", "ci_logs", "rerun_failed", "ci_recovery", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}}
+		servers["project-publishing"] = M{"command": exe(), "args": []any{"mcp", "project-publishing", enc(context)}, "tools": []any{"capabilities", "publish_draft", "status", "ci_logs", "rerun_failed", "ci_recovery", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request", "close_pr", "close_mr", "fleet_branches_cleanup"}}
 		servers["project-forge"] = M{"command": exe(), "args": []any{"mcp", "project-forge", enc(context)}, "tools": []any{"publish_draft", "delivery", "ci_logs"}}
 		if projectpublisher.Required(ref) && e.host != projectpublisher.Executor {
 			// The native call covers packing, stored artifact upload and journaled relay readback.

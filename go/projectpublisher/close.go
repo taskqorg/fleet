@@ -21,6 +21,10 @@ const (
 	RetireClose   = "close"
 	RetireDelete  = "delete"
 	RetireComment = "comment"
+
+	PreviewClose         = "preview-close"
+	PreviewBranchCleanup = "preview-branch-cleanup"
+	ConfirmBranchCleanup = "confirm-branch-cleanup"
 )
 
 const RetirementFence = "close_pr fence: "
@@ -445,6 +449,47 @@ func ManagedRetirementStep(ctx context.Context, ref contract.RepoRef, op Operati
 	}
 	t.githubApp = appActor != ""
 	switch op.RetirementStep {
+	case PreviewClose, PreviewBranchCleanup, ConfirmBranchCleanup:
+		request, err := t.request(ctx, false)
+		if err != nil {
+			return out, err
+		}
+		if op.RetirementStep == PreviewClose {
+			if request.state != "open" && request.state != "closed" {
+				return out, refusedRetirement("close preview requires an unmerged request")
+			}
+		} else if request.state != "merged" && request.state != "closed" {
+			return out, refusedRetirement("branch cleanup requires a merged or closed request")
+		}
+		if op.RetirementStep == ConfirmBranchCleanup &&
+			(op.ProviderRepositoryID <= 0 || request.state != op.HygieneRequestState) {
+			return out, refusedRetirement("branch cleanup state or repository changed since preview")
+		}
+		absent, err := t.branchAbsent(true)
+		if err != nil {
+			return out, err
+		}
+		if request.state == "open" && absent {
+			return out, refusedRetirement("open request source branch is absent")
+		}
+		if op.RetirementStep == ConfirmBranchCleanup && !absent {
+			fresh, err := t.request(ctx, false)
+			if err != nil {
+				return out, err
+			}
+			if fresh.state != request.state || fresh.node != request.node || !fresh.closedAt.Equal(request.closedAt) {
+				return out, refusedRetirement("request changed before branch cleanup")
+			}
+			deleteErr := deleteBranch(op.Branch, op.Head)
+			absent, err = t.branchAbsent(true)
+			if err != nil {
+				return out, err
+			}
+			if !absent {
+				return out, fmt.Errorf("leased branch removal is unconfirmed: %v", deleteErr)
+			}
+		}
+		return RetirementObservation{State: request.state, URL: request.url, ProviderRepositoryID: t.repo.ID, BranchAbsent: absent}, nil
 	case RetireInspect:
 		request, err := t.request(t.ctx, false)
 		if err != nil {
@@ -480,6 +525,28 @@ func ManagedRetirementStep(ctx context.Context, ref contract.RepoRef, op Operati
 	}
 }
 
+// RunPublishingHygiene performs a read-only preview or a branch-only cleanup.
+func RunPublishingHygiene(ref contract.RepoRef, op Operation, provider func(Operation) (RetirementObservation, error)) (map[string]any, error) {
+	observation, err := provider(op)
+	if err != nil {
+		return nil, err
+	}
+	state := "PREVIEW"
+	if op.RetirementStep == ConfirmBranchCleanup {
+		state = "BRANCH_ABSENT"
+	}
+	return map[string]any{
+		"action": ClosePR, "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
+		"number": op.Number, "branch": op.Branch, "headSha": op.Head, "url": observation.URL,
+		"state": state, "branchAbsent": observation.BranchAbsent, "requestState": observation.State,
+		"providerRepositoryId": observation.ProviderRepositoryID,
+	}, nil
+}
+
+func IsHygieneStep(step string) bool {
+	return step == PreviewClose || step == PreviewBranchCleanup || step == ConfirmBranchCleanup
+}
+
 // RunRetirement orders provider operations around committed coordinator checkpoints. A closing
 // intent alone authorizes no replay. Only a durable, positively attributed closure permits deletion.
 func RunRetirement(
@@ -511,7 +578,7 @@ func RunRetirement(
 		if retirement.Reason != nil {
 			return nil, errors.New(*retirement.Reason)
 		}
-		return result(retirementURL(ref, op.Number), true, true), nil
+		return result(retirementURL(ref, op.Number), true, !op.KeepBranch), nil
 	case "closing":
 		return nil, refusedRetirement("recorded close is unconfirmed; branch left intact")
 	case "blocked":
@@ -528,7 +595,7 @@ func RunRetirement(
 		if observation.State == "closed" {
 			return result(observation.URL, true, observation.BranchAbsent), nil
 		}
-		if observation.State != "open" || observation.ProviderRepositoryID <= 0 {
+		if observation.State != "open" || observation.ProviderRepositoryID <= 0 || op.HygieneRequestState == "closed" {
 			return nil, refusedRetirement("open request preflight is unconfirmed")
 		}
 		op.ProviderRepositoryID = observation.ProviderRepositoryID

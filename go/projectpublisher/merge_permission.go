@@ -108,6 +108,13 @@ func (g github) mergePermission(ctx context.Context, branch string) contract.For
 	}, func(path string, out any) error {
 		return g.rest(ctx, http.MethodGet, path, nil, out)
 	})
+	var repo struct {
+		FullName           string `json:"full_name"`
+		DeleteSourceBranch *bool  `json:"delete_branch_on_merge"`
+	}
+	if err := g.rest(ctx, http.MethodGet, "/repos/"+Repo, nil, &repo); err == nil && strings.EqualFold(repo.FullName, Repo) {
+		p.DeleteSourceBranch = repo.DeleteSourceBranch
+	}
 	if g.token.permissions["contents"] != "write" || g.token.permissions["pull_requests"] != "write" {
 		p.Reason, p.CanMerge = "App requires contents and pull requests write", new(false)
 	}

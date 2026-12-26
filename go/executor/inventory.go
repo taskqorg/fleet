@@ -348,6 +348,12 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRep
 	transcripts := scanTranscripts(transcriptAccounts(), e.sessions, filepath.Join(e.root, "sessions"))
 	old, ask := transcriptCandidates(transcripts, time.Now())
 	req.Transcripts = ask
+	dehydrated := e.dehydratedSnapshots()
+	for _, entry := range dehydrated {
+		if !slices.Contains(req.DehydratedSessions, entry.session) {
+			req.DehydratedSessions = append(req.DehydratedSessions, entry.session)
+		}
+	}
 	if len(enc(req)) > maxRequestBytes {
 		for i := range req.Sessions {
 			req.Sessions[i].Branches = nil
@@ -365,6 +371,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRep
 	if a.kind == answerOK && json.Unmarshal(a.value, &reply) == nil {
 		ids := transcriptPlan(transcripts, old, reply.TranscriptsDrop)
 		c.add(deleteTranscripts(e.baseCtx(), transcripts, ids, filepath.Join(e.root, "codex-instructions")))
+		e.expireDehydratedSnapshots(dehydrated, reply.DehydratedDrop)
 	}
 	e.lastInventory.Store(report)
 	if a.kind != answerOK || reply.Validate() != nil {

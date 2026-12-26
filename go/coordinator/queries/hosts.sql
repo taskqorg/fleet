@@ -251,3 +251,20 @@ ORDER BY e.seq LIMIT 100;
 INSERT INTO host_diagnosis(host_id, requested_at)
 SELECT id, now() FROM host_observation WHERE last_seen_at > now() - interval '2 minutes' AND tombstoned_at IS NULL
 ON CONFLICT (host_id) DO UPDATE SET requested_at = now();
+
+-- name: HostProjectDrainCounts :one
+SELECT
+ (SELECT count(*) FROM execution e WHERE e.host_id=sqlc.arg(host_id)::text AND e.project_id=sqlc.arg(project_id)::text
+   AND e.state IN ('preparing','running','waiting') AND e.id<>sqlc.arg(cleanup_execution)::text)::bigint AS active_runs,
+ (SELECT count(*) FROM command c WHERE c.host_id=sqlc.arg(host_id)::text AND c.project_id=sqlc.arg(project_id)::text
+   AND c.status IN ('pending','accepted','started','unknown')
+   AND c.execution_id IS DISTINCT FROM sqlc.arg(cleanup_execution)::text)::bigint AS active_commands;
+
+-- name: HostProjectDrainWork :many
+SELECT value FROM system_setting
+WHERE starts_with(key, 'host_project_drain:') AND value->>'state' = 'draining'
+ORDER BY key;
+
+-- name: HostProjectCleanupHosts :many
+SELECT coalesce(value->>'hostId', '')::text AS host_id FROM system_setting
+WHERE starts_with(key, 'host_project_drain:') AND value->>'state' IN ('cleaning', 'unconfirmed');

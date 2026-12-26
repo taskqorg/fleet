@@ -88,6 +88,8 @@ Only the owner or full access takes a needed item away: `access_grant_revoke` is
 
 Publishing that is not turned on, a missing repository and a project with no bound host are items that are not set up. A saved `execution.forge: false` is the decision that a project never publishes: it has no publishing item and no `Connection for` item (reading its code is still proven), and a queued pipeline step that publishes, or publishing profile with write access, does not start there and says why; a missing value is still a gap. Project policy (a merge that needs no green pipeline) and branch rules that cannot be read are shown and do not make a project unready.
 
+Publishing hygiene checks the repository's default source branch removal and the host's effective cleanup policy and teardown syntax. The project's answer and readiness Problems include these checks, with [remediation by provider](../configuration.md#repository-hygiene). Unreadable provider settings remain unproved. Hygiene checks do not hold placement: they report setup and cleanup work that can proceed independently of agent starts.
+
 The project is judged on its best bound host that `placement.only.hosts` allows: the fewest missing items, then the fewest unproven ones. Every known-missing item makes it `not_ready`; otherwise any unproven item makes it `not_proven`.
 
 `project_readiness {mode: "status", projectId}`, `project_context`, `project_detail`, `project_view`, the project page and list (`projects_view`) and the preparation question read this function. `project_readiness {mode: "status"}` without `projectId` answers for every project the caller may see, a viewer too; an agent run reads its own project.

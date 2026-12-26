@@ -355,9 +355,19 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	}
 	// Transcript retention needs current committed references, independent of
 	// the inventory write and its GLOBAL queue.
-	if err == nil && len(b.Transcripts) > 0 {
+	if err == nil && (len(b.Transcripts) > 0 || len(b.DehydratedSessions) > 0) {
 		err = q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
-			out.TranscriptsDrop, err = transcriptsToDrop(q, b.Transcripts)
+			if len(b.Transcripts) > 0 {
+				out.TranscriptsDrop, err = transcriptsToDrop(q, b.Transcripts)
+				if err != nil {
+					return err
+				}
+			}
+			if len(b.DehydratedSessions) > 0 {
+				out.DehydratedDrop, err = q.db().InventoryExpiredWorktreeSnapshots(q.ctx(), db.InventoryExpiredWorktreeSnapshotsParams{
+					HostID: host, Sessions: b.DehydratedSessions,
+				})
+			}
 			return err
 		})
 	}
@@ -455,7 +465,18 @@ func (s personalOutputScan) record(host string, at int64) {
 // inventoryTeardownOf uses the most recent launch for each workspace the
 // reporting host still holds. The delivery path visits the same launch set.
 func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan) (inventoryVerdict, error) {
-	if verdict := classifyInventory(r); verdict != inventoryTeardown {
+	verdict := classifyInventory(r)
+	dehydrate := (verdict == inventoryRetained || verdict == inventoryDeferred && !r.Busy && !r.Uploading) &&
+		host != "" && !r.Bot && !r.Taskless && !r.Review && !r.Pipeline && !r.Archived && !r.TaskTerminal && !r.Accepted &&
+		len(workspaceDirs) > 0
+	if dehydrate {
+		ready, err := capable(q, host, string(contract.CapabilityWorktreeDehydrateV1))
+		if err != nil {
+			return inventoryDeferred, err
+		}
+		dehydrate = ready
+	}
+	if verdict != inventoryTeardown && !dehydrate {
 		return verdict, nil
 	}
 	// A new turn uses this same lock before reading its release fence.
@@ -493,8 +514,9 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 			return inventoryKeep, err
 		}
 		r = current[0]
-		if verdict := classifyInventory(r); verdict != inventoryTeardown {
-			return verdict, nil
+		fresh := classifyInventory(r)
+		if fresh != verdict {
+			return inventoryDeferred, nil
 		}
 	}
 	subStarted = time.Now()
@@ -531,7 +553,10 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	if err := json.Unmarshal(r.Merges, &merges); err != nil {
 		return inventoryKeep, err
 	}
-	verdict := inventoryKept
+	verdict = inventoryKept
+	if dehydrate {
+		verdict = inventoryRetained
+	}
 	keepBot := r.Bot && !(r.TaskTerminal || r.BotSubjectClosed || r.Archived)
 	if keepBot {
 		verdict = inventoryRetained
@@ -556,7 +581,7 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		subStarted = time.Now()
 		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{
 			preserveSource: true, deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline,
-			release: !keepBot, keepBranch: r.TaskFailed || (!r.Archived && !r.Bot && r.Taskless && !r.Review && !r.Pipeline),
+			release: !keepBot && !dehydrate, dehydrate: dehydrate, keepBranch: r.TaskFailed || (!r.Archived && !r.Bot && r.Taskless && !r.Review && !r.Pipeline),
 			discardSource: r.TaskCancelled, keepBot: keepBot, merges: merges, priorKeep: result,
 			outputAbsent: outputAbsent, branchScan: branchScan,
 		})
@@ -568,7 +593,7 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		if err != nil {
 			return inventoryKeep, err
 		}
-		if _, queued := cmd.(agentCommand); queued {
+		if _, queued := cmd.(agentCommand); queued && !dehydrate {
 			verdict = inventoryTeardown
 		}
 	}

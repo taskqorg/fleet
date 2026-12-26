@@ -57,11 +57,7 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		}
 		return "", checkoutFileReason("checkout-home-unavailable", err)
 	}
-	dir := "projects"
-	if runtime.GOOS == "darwin" {
-		dir = "Projects"
-	}
-	root := filepath.Join(home, dir)
+	root := projectCheckoutRoot(home)
 	target := filepath.Join(root, payload.ProjectId)
 	if bound != "" && target != bound {
 		// Existing bindings may be repaired in the standard location only.
@@ -131,6 +127,9 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 			return "", "checkout-clone-" + strings.TrimPrefix(gitReason("ls-remote", exit.ExitCode(), diagnostic.String()), "ls-remote-")
 		}
 	}
+	if err := markFleetCheckout(checkout, payload.ProjectId, commandID); err != nil {
+		return "", "checkout-ownership-marker-failed"
+	}
 	if err := installCheckout(checkout, target); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return target, existingCheckout(target, payload.Repo, forbidden)
@@ -138,6 +137,13 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		return "", checkoutFileReason("checkout-install-failed", err)
 	}
 	return target, ""
+}
+
+func projectCheckoutRoot(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Projects")
+	}
+	return filepath.Join(home, "projects")
 }
 
 func existingCheckout(target string, repo contract.ProjectRepo, forbidden []string) string {

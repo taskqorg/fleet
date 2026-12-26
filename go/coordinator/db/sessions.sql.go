@@ -616,8 +616,9 @@ func (q *Queries) SessionPut(ctx context.Context, arg SessionPutParams) error {
 
 const sessionReleasePending = `-- name: SessionReleasePending :one
 SELECT EXISTS(SELECT 1 FROM command
- WHERE session_id = $1 AND kind = 'teardown' AND status IN ('pending','accepted','started')
- AND payload #>> '{payload,releaseWorkspace}' = 'true')::bool
+ WHERE session_id = $1 AND kind = 'teardown'
+ AND ((status IN ('pending','accepted','started') AND payload #>> '{payload,releaseWorkspace}' = 'true')
+   OR (status IN ('pending','accepted','started','unknown') AND payload #>> '{payload,dehydrate}' = 'true')))::bool
 `
 
 // A turn waits for the working-area release and its observed result.

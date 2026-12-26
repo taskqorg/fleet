@@ -500,6 +500,9 @@ func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep p
 		publish := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+slug, host)
 		readinessPublishing(&publish, data.Checks, ref, mergeTarget(repo), at, owed)
 		items = append(items, publish)
+		if parsed {
+			items = append(items, readinessForgeHygiene(repo, ref, host, data.Checks, at))
+		}
 	}
 	if bound := len(paths) > 0 || env >= 0; bound || len(checks(func(c contract.ReadinessCheck) bool { return c.Check == "checkout" })) > 0 {
 		checkout := readinessNew(contract.ProjectReadinessItemKindCheckout, "Checkout", host)
@@ -526,6 +529,16 @@ func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep p
 		items = append(items, checkout)
 		if bound {
 			items = append(items, readinessWrite(in.observed[host], pid, host, paths))
+			cleanup := readinessNew(contract.ProjectReadinessItemKindHygiene, "Host cleanup", host)
+			readinessCheckItem(&cleanup, checks(func(c contract.ReadinessCheck) bool {
+				return c.Check == contract.CheckHostCleanup && c.Target == host
+			}), "cleanup policy and teardown syntax check", at, "Host administrator", func(c contract.ReadinessCheck) string {
+				if deref(c.Reason) == "invalid-teardown-script" {
+					return "Correct the shell syntax of scripts.teardown in Projects › Setup"
+				}
+				return "Use documented cleanup.keepWhen values in Projects › Setup"
+			})
+			items = append(items, cleanup)
 		}
 	}
 	if cfg.Execution != nil {
@@ -603,6 +616,23 @@ func safeStep(step, reason string) string {
 
 func mergeTarget(r projectRepo) string {
 	return contract.ForgeMergeTarget(r.Remote, firstString(r.DefaultBranch, "main"))
+}
+
+func readinessForgeHygiene(repo projectRepo, ref contract.RepoRef, host string, checks []contract.ReadinessCheck, at int64) readinessItem {
+	item := readinessNew(contract.ProjectReadinessItemKindHygiene, "Source branch cleanup "+ref.Slug, host)
+	next := "Enable Automatically delete head branches under Settings › General › Pull Requests for " + ref.Slug
+	if ref.Provider == "gitlab" {
+		next = "Enable Delete source branch when merge request is accepted under Settings › Merge requests for " + ref.Slug
+	}
+	target := mergeTarget(repo)
+	checks = slices.DeleteFunc(slices.Clone(checks), func(c contract.ReadinessCheck) bool {
+		return c.Check != contract.CheckForgeHygiene || c.Target != target
+	})
+	readinessCheckItem(&item, checks, "repository settings read", at, "Repository owner", func(contract.ReadinessCheck) string { return next })
+	if item.State == itemNoAnswer {
+		item.Actor, item.Next = "Repository owner", "Verify the setting in the forge. If disabled, "+strings.ToLower(next[:1])+next[1:]
+	}
+	return item
 }
 
 // readinessPublishing: publishing to one repository is proven only by a host's merge check of that repository: allowed,
@@ -1053,9 +1083,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		}
 		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing "+ref.Slug, "")
 		var at int64
+		var appChecks []contract.ReadinessCheck
 		if j := jobs[projectpublisher.Executor]; j != nil && j.done != nil && len(j.done.ReadinessData) > 0 {
 			at = j.done.ObservedAtMs
-			readinessPublishing(&i, readinessAnswers(j.done.ReadinessData).Checks, ref, mergeTarget(repo), j.done.ObservedAtMs,
+			appChecks = readinessAnswers(j.done.ReadinessData).Checks
+			readinessPublishing(&i, appChecks, ref, mergeTarget(repo), at,
 				func(step string, actionable bool) {
 					if actionable {
 						report.ownerMissing[projectpublisher.Executor] = appendUnique(report.ownerMissing[projectpublisher.Executor], step)
@@ -1064,6 +1096,9 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		}
 		readinessUnchecked(&i, projectpublisher.Executor, at)
 		global(i, "host:"+projectpublisher.Executor)
+		hygiene := readinessForgeHygiene(repo, ref, "", appChecks, at)
+		readinessUnchecked(&hygiene, projectpublisher.Executor, at)
+		global(hygiene, "")
 	}
 
 	for _, g := range in.grants[pid] {

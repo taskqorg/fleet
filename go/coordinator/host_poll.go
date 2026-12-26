@@ -606,7 +606,7 @@ func hostProblems(list []contract.EdgeProblem) []hostProblem {
 	return out
 }
 
-var rolloutStartKinds = []string{"start", "script", "delivery-step", string(contract.CommandKindPublishing), string(contract.CommandKindPrepareCheckout)}
+var rolloutStartKinds = []string{"start", "script", "delivery-step", string(contract.CommandKindHostProjectCleanup), string(contract.CommandKindPublishing), string(contract.CommandKindPrepareCheckout)}
 
 func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string, executorVersion string) ([]contract.Command, bool, error) {
 	pt := pollTraceFrom(ctx)
@@ -691,8 +691,27 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string,
 		prepared := batch.prepared
 		afterCommit(wq, func() { pollPrepared.keep(host, prepared, time.Now()) })
 		incompatible := hostDoc.intermittent() && olderVersion(executorVersion, intermittentExecutorFloor())
+		drains := map[string]string{}
 		for _, row := range pending {
 			cv := pollCommandOf(row, host)
+			if cv.Kind == string(contract.CommandKindHostProjectCleanup) && !contract.HasCapability(caps, string(contract.CapabilityHostProjectCleanupV1)) ||
+				row.Dehydrate && !contract.HasCapability(caps, string(contract.CapabilityWorktreeDehydrateV1)) {
+				continue
+			}
+			if row.ProjectID != "" {
+				state, ok := drains[row.ProjectID]
+				if !ok {
+					drain, err := loadHostProjectDrain(wq, row.ProjectID, host)
+					if err != nil {
+						return err
+					}
+					state, drains[row.ProjectID] = drain.State, drain.State
+				}
+				if state == "cleaning" && cv.Kind != string(contract.CommandKindHostProjectCleanup) ||
+					(state == "removed" || state == "failed") && cv.Kind != string(contract.CommandKindPrepareCheckout) {
+					continue
+				}
+			}
 			// A committed handout can still be pending because the reply never reached the executor.
 			if incompatible && inList(rolloutStartKinds, cv.Kind) {
 				continue
@@ -1377,7 +1396,8 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		if (p.Action == "request_merge" && !contract.HasCapability(caps, string(contract.CapabilityPublishingMergeAdmissionV1)) &&
 			!projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo})) ||
 			(p.Action == projectpublisher.ClosePR && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrV2))) ||
-			(p.Action == projectpublisher.ClosePR && isTrue(p.KeepBranch) && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrKeepBranchV1))) {
+			(p.Action == projectpublisher.ClosePR && isTrue(p.KeepBranch) && !contract.HasCapability(caps, string(contract.CapabilityPublishingClosePrKeepBranchV1))) ||
+			(strings.HasPrefix(p.RequestId, publishingHygienePrefix) && !contract.HasCapability(caps, string(contract.CapabilityPublishingHygieneV1))) {
 			return nil, nil
 		}
 		if p.Action == projectpublisher.ClosePR {

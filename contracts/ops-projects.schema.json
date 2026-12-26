@@ -32,6 +32,14 @@
       "agent": "bound:project",
       "description": "Prepare the primary repository checkout on hostId or all online executor hosts in scope using their existing credentials. Requires project_update authority. Reuse requestId to retrieve the original dispatch. Read each executionId with execution_status for failure reasons or the linked readinessExecutionId."
     },
+    "host_project_remove": {
+      "read": false,
+      "long": true,
+      "errors": [400, 403, 404, 409],
+      "auth": "owner",
+      "agent": "tool",
+      "description": "Preview or confirm removal of a project from one capable host. Confirmation drains placement before cleanup and removal of the exact binding. Reuse the same requestId to read progress."
+    },
     "project_initial_access_revoke": {
       "read": false,
       "errors": [
@@ -72,6 +80,26 @@
     "apps_ping": {"read": true, "errors": [], "auth": "person", "agent": "tool", "description": "The calling app and its project: the probe of the /api/apps route."}
   },
   "$defs": {
+    "HostProjectRemoveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "hostId", "requestId"],
+      "properties": {
+        "projectId": {"type": "string"}, "hostId": {"type": "string"}, "requestId": {"type": "string"},
+        "preview": {"type": "boolean"}, "cancel": {"type": "boolean"}
+      }
+    },
+    "HostProjectRemoveReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "hostId", "requestId", "state", "activeRuns", "activeCommands", "checkoutPaths"],
+      "properties": {
+        "projectId": {"type": "string"}, "hostId": {"type": "string"}, "requestId": {"type": "string"},
+        "state": {"type": "string"}, "activeRuns": {"type": "integer"}, "activeCommands": {"type": "integer"},
+        "checkoutPaths": {"type": "array", "items": {"type": "string"}}, "executionId": {"type": "string"}, "reason": {"type": "string"}
+      }
+    },
+
     "ServiceGrantStatusRequest": {"type": "object", "additionalProperties": false, "required": ["projectId", "name"], "properties": {"projectId": {"type": "string", "description": "Project that anchors the grant approval."}, "name": {"type": "string", "description": "Exact grant name from service_grant_ask or the Fleet owner’s machine grants list."}, "requestId": {"type": "string", "description": "Exact renewal request ID. Omit for the latest attempt."}}},
     "ServiceGrantAskRequest": {"type": "object", "unevaluatedProperties": false, "required": ["projectId", "name", "requestId", "reason"], "properties": {"projectId": {"type": "string"}, "name": {"type": "string"}, "requestId": {"type": "string"}, "reason": {"type": "string"}, "role": {"type": "string", "enum": ["viewer", "operator"]}, "projectIds": {"type": "array", "items": {"type": "string"}}, "allProjects": {"type": "boolean"}}},
     "MachineEnrollmentCard": {"type": "object", "required": ["title", "scope", "authority", "reason"], "properties": {"title": {"type": "string"}, "scope": {"type": "string"}, "authority": {"type": "string"}, "reason": {"type": "string"}}},

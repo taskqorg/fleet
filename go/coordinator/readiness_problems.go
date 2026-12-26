@@ -32,6 +32,7 @@ const (
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
+		every(ctx, "host-project-drains", time.Minute, a.reconcileHostProjectDrains)
 		every(ctx, readinessProblemSource, time.Minute, func(ctx context.Context) error {
 			if err := a.recheckDailyReadiness(ctx); err != nil {
 				return err

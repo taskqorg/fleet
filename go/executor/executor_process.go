@@ -1015,6 +1015,12 @@ func (e *executor) reconcile() error {
 			}
 			continue
 		}
+		if cmd.HostProjectCleanup != nil {
+			if err := e.runHostProjectCleanup(cmd); err != nil {
+				return err
+			}
+			continue
+		}
 		if personalScriptJob(cmd) {
 			var launched bool
 			cid, err := idOf(cmd, "id")

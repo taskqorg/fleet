@@ -109,3 +109,13 @@ CREATE INDEX commands_cleanup_hold ON commands(coalesce(nullif(json_extract(body
   WHERE terminal=0 OR script_staging_held=1;
 CREATE INDEX launches_by_session ON launches(session);
 CREATE INDEX uploads_by_execution ON transfers(json_extract(body,'$.executionId')) WHERE kind='upload';
+
+-- version 16
+-- The original command-owned repository and exact ref tip outlive a resumed worktree.
+CREATE TABLE dehydrated_workspaces (
+  session TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  PRIMARY KEY(session, workspace)
+);

@@ -98,10 +98,10 @@ const retiredReviewClosePrefix = "review-convergence:close:"
 // General PR retirement requires full access.
 func mayRetirePublishingBranch(q *Request, operator *Person, p contract.PublishingCommandPayload) (bool, error) {
 	projectID, requestID := p.ProjectId, p.RequestId
-	if isViewer(operator) || !mayAccessProjectID(operator, projectID) {
+	if operator == nil || isViewer(operator) || !mayAccessProjectID(operator, projectID) {
 		return false, nil
 	}
-	if strings.HasPrefix(requestID, retiredReviewClosePrefix) {
+	if strings.HasPrefix(requestID, retiredReviewClosePrefix) || !isTrue(p.KeepBranch) {
 		return false, nil
 	}
 	return fullAccess(operator), nil
@@ -148,6 +148,18 @@ func publishingRetirementCheckpoint(q *Request, b *contract.PublishingRetirement
 		}
 		if err := verifyRetirementGrant(wq, p); err != nil {
 			return err
+		}
+		if b.Checkpoint == "hygiene-delete" {
+			if deref(p.HygieneStep) != projectpublisher.ConfirmBranchCleanup ||
+				!strings.HasPrefix(p.RequestId, publishingHygienePrefix+"confirm:") ||
+				valueOr(p.HygieneRepositoryId) <= 0 {
+				return fail(403, "Branch cleanup has no exact confirmed preview")
+			}
+			if err := requireBranchCleanupReceipt(wq, p.ProjectId, deref(p.Prefix), deref(p.Branch), deref(p.ExpectedHeadSha), retirementRef(p), *p.Number); err != nil {
+				return err
+			}
+			reply.State = "authorized"
+			return nil
 		}
 		reply, err = applyRetirementCheckpoint(wq, b, p, operator.Email)
 		return err
@@ -436,7 +448,7 @@ func publishAppRetirement(
 ) (contract.PublishingAppReply, error) {
 	var reply contract.PublishingAppReply
 	ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-	result, err := projectpublisher.RunRetirement(ref, g.op, func(op projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
+	provider := func(op projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
 		var observation projectpublisher.RetirementObservation
 		ctx, cancel := context.WithTimeout(q.ctx(), 30*time.Second)
 		defer cancel()
@@ -446,10 +458,17 @@ func publishAppRetirement(
 		}
 		err = json.Unmarshal(out.Result, &observation)
 		return observation, err
-	}, func(next contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
-		next.HostId, next.ExecutionId, next.CommandId = b.HostId, b.ExecutionId, b.CommandId
-		return publishingRetirementCheckpoint(q, &next, true)
-	})
+	}
+	var result map[string]any
+	var err error
+	if projectpublisher.IsHygieneStep(g.op.RetirementStep) {
+		result, err = projectpublisher.RunPublishingHygiene(ref, g.op, provider)
+	} else {
+		result, err = projectpublisher.RunRetirement(ref, g.op, provider, func(next contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
+			next.HostId, next.ExecutionId, next.CommandId = b.HostId, b.ExecutionId, b.CommandId
+			return publishingRetirementCheckpoint(q, &next, true)
+		})
+	}
 	if err != nil {
 		reply.Error = ptr(err.Error())
 		return reply, nil

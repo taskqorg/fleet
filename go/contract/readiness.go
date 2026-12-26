@@ -12,11 +12,18 @@ func (c ReadinessCheck) ProjectPolicy() bool { return c.Check == "forge-pipeline
 // CheckPush: the push dry run of one repository from a host's checkout.
 const CheckPush = "push"
 
+const (
+	CheckForgeHygiene = "forge-hygiene"
+	CheckHostCleanup  = "host-cleanup"
+)
+
 // ReadinessCheckWorkerScope reports available worker isolation controls.
 const ReadinessCheckWorkerScope = "worker-scope"
 
 // ReportOnly: the check is read by the project's readiness answer alone: it never makes a host unready or a route down.
-func (c ReadinessCheck) ReportOnly() bool { return c.ProjectPolicy() || c.Check == CheckPush }
+func (c ReadinessCheck) ReportOnly() bool {
+	return c.ProjectPolicy() || c.Check == CheckPush || c.Check == CheckForgeHygiene || c.Check == CheckHostCleanup
+}
 
 // GitNetworkFailure: git's stderr says it got no answer, not a refusal.
 func GitNetworkFailure(stderr string) bool {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -102,7 +103,9 @@ func keepProof(i *readinessItem, old readinessProof, now int64) readinessProof {
 // gateOf: the gate that follows from a report's items. global are the items that are no host's.
 func gateOf(g readinessGate, r readinessReport, global []readinessItem, now int64) readinessGate {
 	first := func(items []readinessItem) string {
-		n := slices.IndexFunc(items, func(i readinessItem) bool { return readinessBad(i) || readinessUnsure(i) })
+		n := slices.IndexFunc(items, func(i readinessItem) bool {
+			return i.Kind != contract.ProjectReadinessItemKindHygiene && (readinessBad(i) || readinessUnsure(i))
+		})
 		if n < 0 {
 			return ""
 		}
@@ -116,7 +119,7 @@ func gateOf(g readinessGate, r readinessReport, global []readinessItem, now int6
 	for _, p := range g.Items {
 		g.Recheck = g.Recheck || p.Proven && p.Refusals > 0
 	}
-	if g.ReadyAt == 0 && r.setup.State == "ready" {
+	if g.ReadyAt == 0 && first(r.setup.Items) == "" && len(r.setup.Hosts) > 0 {
 		g.ReadyAt = now
 	}
 	return g

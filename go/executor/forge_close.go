@@ -51,12 +51,26 @@ func closeForgeRequest(ctx forgeContext, ref contract.RepoRef, head, requestID, 
 	op := projectpublisher.Operation{
 		Action: projectpublisher.ClosePR, Number: ctx.Number, Branch: ctx.Branch, Prefix: ctx.Prefix,
 		Base: ctx.Base, Head: head, Body: comment, KeepBranch: ctx.KeepBranch,
+		RetirementStep: ctx.HygieneStep, ProviderRepositoryID: ctx.HygieneRepositoryID, HygieneRequestState: ctx.HygieneRequestState,
 	}
-	result, err := projectpublisher.RunRetirement(ref, op, func(step projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
+	provider := func(step projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
 		return projectpublisher.ManagedRetirementStep(context.Background(), ref, step, api, "", func(branch, head string) error {
+			if step.RetirementStep == projectpublisher.ConfirmBranchCleanup {
+				_, err := ctx.checkpointRetirement(contract.PublishingRetirementRequest{Checkpoint: "hygiene-delete"})
+				if err != nil {
+					return err
+				}
+			}
 			return deleteForgeBranch(ctx, ref, cli, branch, head)
 		})
-	}, ctx.checkpointRetirement)
+	}
+	var result map[string]any
+	var err error
+	if projectpublisher.IsHygieneStep(op.RetirementStep) {
+		result, err = projectpublisher.RunPublishingHygiene(ref, op, provider)
+	} else {
+		result, err = projectpublisher.RunRetirement(ref, op, provider, ctx.checkpointRetirement)
+	}
 	if err != nil {
 		return nil, err
 	}

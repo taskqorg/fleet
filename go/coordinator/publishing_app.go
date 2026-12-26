@@ -465,6 +465,13 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, err
 		}
 		op.Prefix = prefix
+		op.RetirementStep, op.ProviderRepositoryID, op.HygieneRequestState =
+			deref(payload.HygieneStep), valueOr(payload.HygieneRepositoryId), deref(payload.HygieneRequestState)
+		if op.RetirementStep == projectpublisher.ConfirmBranchCleanup {
+			if err := requireBranchCleanupReceipt(q, projectID, prefix, op.Branch, op.Head, ref, op.Number); err != nil {
+				return g, err
+			}
+		}
 		return g, nil
 	}
 
