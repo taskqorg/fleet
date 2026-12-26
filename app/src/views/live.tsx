@@ -120,15 +120,8 @@ export function Live(props: { wall: boolean }) {
 
   const me = useOp('me', {});
   const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');
-  const checks = useOp('problems_list', () => canShowChecks()
-    ? { state: 'open', includeImpact: true } : null);
-  const scopedProblems = createMemo(() => {
-    const { projectIds, excludeProjectIds } = scopeIds();
-    return (checks.data?.problems ?? []).filter(p => {
-      const project = p.projectId ?? '-';
-      return projectIds ? projectIds.includes(project) : !excludeProjectIds?.includes(project);
-    });
-  });
+  const checks = useOp('problems_list', () => canShowChecks() && prefsRead.value
+    ? { state: 'open', includeImpact: true, ...scopeIds() } : null);
   const signalMedia = matchMedia('(max-width: 1000px)');
   const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
   const updateSignalPlacement = () => setCompactSignals(signalMedia.matches);
@@ -139,7 +132,7 @@ export function Live(props: { wall: boolean }) {
     ? inbox.data?.questions.find(q => q.cause && !prefs.value.ignored.includes(q.projectId ?? '-')) : undefined);
   const pausedCheck = createMemo(() => {
     if (checks.error || checks.stale) return;
-    return scopedProblems().find(p => {
+    return checks.data?.problems.find(p => {
       const taskId = (p.data as { taskId?: unknown } | null)?.taskId;
       return p.phase !== 'snoozed' && p.ownerPaused && p.severity === 'critical' && !p.questionId
         && !p.source.startsWith('host-') && !stalls.data?.stalls.some(stall => stall.taskId === taskId);
@@ -217,7 +210,7 @@ export function Live(props: { wall: boolean }) {
 
   let view!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
-  const fromStalledRow = (history.state?.stallReturn?.key as string | undefined)?.startsWith('row:');
+  const fromStalledRow = (window.history.state?.stallReturn?.key as string | undefined)?.startsWith('row:');
   const stallReturn = useStallReturn(() => view, () => (!!stalls.data && !stalls.restored || !!stalls.error) && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);
 
   const nav = window.navigation;
@@ -476,7 +469,13 @@ export function Live(props: { wall: boolean }) {
   };
   const openStalls = () => {
     const details = view.querySelector<HTMLDetailsElement>('.live-stalls > details');
-    if (!details) return;
+    if (!details) {
+      const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
+      section?.scrollIntoView({ block: 'start' });
+      const target = section?.querySelector<HTMLElement>('.live-stall-error button') ?? section?.querySelector<HTMLElement>('.live-open');
+      target?.focus({ preventScroll: true });
+      return;
+    }
     rememberExpanded('stalled-tasks', true);
     details.open = true;
     details.scrollIntoView({ block: 'start' });
@@ -795,9 +794,9 @@ export function Live(props: { wall: boolean }) {
     }
     return result;
   });
-  const signals = () => <Signals rows={scopedProblems()} tasks={signalTasks()} offset={offset()}
+  const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
     loaded={!!checks.data} failed={!!checks.error || checks.state === 'offline' || checks.state === 'signed-out'}
-    kept={!!checks.data && (kept(checks) || checks.state === 'offline' || checks.state === 'signed-out')}
+    kept={!!checks.data && (kept(checks) || checks.stale || checks.state === 'offline' || checks.state === 'signed-out')}
     partial={!!checks.data?.hasMore}
     expanded={expanded} onToggle={rememberExpanded} />;
   const stallRows = () => <div class="stall-groups" aria-label="Stalled">
@@ -828,12 +827,12 @@ export function Live(props: { wall: boolean }) {
             <header class="live-bar">
               <Show when={props.wall}><b class="brand">Fleet live</b></Show>
               <StatusPill state={pill().state} text={pill().text} at={pill().at}
-                onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall || !stalledCount() ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
+                onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
               <Show when={pill().state === 'problem' || !props.wall && stalledCount()}
                 fallback={<Show when={props.wall && stallsConfirmed()}><LiveStallCount count={stalledCount()} tone={dangerCount() ? 'danger' : 'attention'} /></Show>}>
                 <Show when={stallText() || hostTroubleText()}>
                   <span class="live-trouble muted">
-                    <Show when={!props.wall && stalledCount()} fallback={stallText()}>
+                    <Show when={!props.wall && (stalledCount() || stalls.error)} fallback={stallText()}>
                       <Button cls="live-stall-open" kind="quiet" label={stallText()} onClick={openStalls} />
                     </Show>
                     <Show when={stallText() && hostTroubleText()}> · </Show>{hostTroubleText()}
@@ -865,7 +864,9 @@ export function Live(props: { wall: boolean }) {
                   ready={prefsRead.value && stalls.state === 'current' && !stalls.error && !stalls.restored} reload={stalls.reload}
                   page={recovery} />
               </Show>
-              <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
+              <Show when={stalls.error}>
+                <div class="live-stall-error"><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></div>
+              </Show>
               <Show when={liveTasks.error}>
                 <ErrorBanner text="In work could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
               </Show>

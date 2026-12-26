@@ -2179,9 +2179,11 @@ WHERE ($2::text IS NULL OR state = $2::text)
   ELSE true END
  AND ($6::text IS NULL OR owner_bot_id = $6::text)
  AND ($7::text IS NULL OR project_id = $7::text)
- AND ($8::bigint IS NULL OR seq < $8::bigint)
+ AND (cardinality($8::text[])=0 OR coalesce(project_id,'-')=ANY($8::text[]))
+ AND NOT (coalesce(project_id,'-')=ANY($9::text[]))
+ AND ($10::bigint IS NULL OR seq < $10::bigint)
  AND (NOT $1::bool OR w.since IS NOT NULL)
-ORDER BY seq DESC LIMIT NULLIF($9::int, 0)
+ORDER BY seq DESC LIMIT NULLIF($11::int, 0)
 `
 
 type ProblemsListParams struct {
@@ -2192,6 +2194,8 @@ type ProblemsListParams struct {
 	MinSeverity    *string
 	OwnerBotID     *string
 	ProjectID      *string
+	Include        []string
+	Exclude        []string
 	Before         *int64
 	Lim            int32
 }
@@ -2215,6 +2219,8 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 		arg.MinSeverity,
 		arg.OwnerBotID,
 		arg.ProjectID,
+		arg.Include,
+		arg.Exclude,
 		arg.Before,
 		arg.Lim,
 	)

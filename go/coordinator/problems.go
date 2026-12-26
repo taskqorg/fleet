@@ -968,7 +968,8 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	err := requestPhase(q, "problems_list.query", func(q *Request) (err error) {
 		rows, err = q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
 			ProjectID: r.ProjectId, Before: before, Lim: queryLimit, IncludeSnoozed: r.IncludeSnoozed,
-			MinSeverity: minSeverity, Waiting: waiting})
+			MinSeverity: minSeverity, Waiting: waiting,
+			Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...)})
 		return err
 	})
 	if err != nil {
@@ -978,11 +979,18 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 		rows, out.HasMore = rows[:lim], true
 	}
 	related := map[string]db.BalanceTaskCodesRow{}
+	tracked := map[string]contract.EntityCode{}
 	if includeImpact && len(rows) != 0 {
-		var ids []string
+		var ids, codes []string
 		for _, row := range rows {
 			if id := jsonPathString(row.Problem.Data, "taskId"); id != "" {
 				ids = append(ids, id)
+			}
+			work := strings.TrimSpace(row.Problem.Work)
+			if taskCodeRef.MatchString(work) {
+				codes = append(codes, strings.ToUpper(work))
+			} else if len(work) == 36 && uuidRe.FindString(work) == work {
+				ids = append(ids, work)
 			}
 		}
 		if len(ids) != 0 {
@@ -992,6 +1000,12 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			}
 			for _, task := range tasks {
 				related[task.ID] = task
+			}
+		}
+		if len(codes) != 0 {
+			tracked, err = resolveCodes(q, codes)
+			if err != nil {
+				return out, err
 			}
 		}
 	}
@@ -1004,6 +1018,12 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 				task, ok := related[jsonPathString(row.Data, "taskId")]
 				if ok && deref(task.ProjectID) == deref(row.ProjectId) {
 					row.RelatedTaskCode = task.Code
+				}
+				work := strings.TrimSpace(row.Work)
+				if ref := tracked[strings.ToUpper(work)]; ref.Type == "T" {
+					row.TrackedTaskCode = optStr(ref.CurrentCode)
+				} else if task, ok := related[work]; ok {
+					row.TrackedTaskCode = task.Code
 				}
 			}
 			out.Problems = append(out.Problems, row)
@@ -1034,7 +1054,11 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 		if err != nil {
 			return err
 		}
+		inFocus := projectFocus(r.ProjectIds, r.ExcludeProjectIds)
 		for _, row := range questions {
+			if !inFocus(row.ProjectID) {
+				continue
+			}
 			text, actions := row.Text, []string{"question_answer"}
 			if row.PersonAccepts {
 				text += "\nA person's own login must accept this result."

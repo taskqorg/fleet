@@ -52,6 +52,9 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
             <Show when={row().task} keyed>{task =>
               <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key() + ':task'}>{task.title === task.code ? task.code : `${task.code} · ${task.title}`}</SignalLink>
             }</Show>
+            <Show when={problem().trackedTaskCode !== row().task?.code && problem().trackedTaskCode} keyed>{code =>
+              <SignalLink href={'/tasks/' + encodeURIComponent(code)} returnKey={key() + ':tracked-task'}>Tracked by {code}</SignalLink>
+            }</Show>
             <SignalLink href={problemPath(problem().code)} returnKey={key() + ':problem'}>Open {problem().code}</SignalLink>
           </div>
           <Show when={row().impact && subject()}><p>{row().impact?.symptom}</p></Show>
@@ -107,7 +110,7 @@ export function Signals(p: DisclosureMemory & {
     const kindIndex = (group: ImpactGroup) => impacts.findIndex(([kind]) => kind === group.kind);
     return { impact: [...impact.values()].sort((a, b) => kindIndex(a) - kindIndex(b)), background, count: seen.size };
   });
-  const status = () => p.kept ? 'Last known problems · stale'
+  const status = () => p.kept ? (p.partial ? 'Last known problems · stale · partial' : 'Last known problems · stale')
     : p.failed ? 'Problems unavailable' : !p.loaded ? 'Loading problems…'
     : p.partial ? 'Partial list' : undefined;
 

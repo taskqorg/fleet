@@ -232,6 +232,8 @@ WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
   ELSE true END
  AND (sqlc.narg(owner_bot_id)::text IS NULL OR owner_bot_id = sqlc.narg(owner_bot_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
+ AND (cardinality(@include::text[])=0 OR coalesce(project_id,'-')=ANY(@include::text[]))
+ AND NOT (coalesce(project_id,'-')=ANY(@exclude::text[]))
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
  AND (NOT @waiting::bool OR w.since IS NOT NULL)
 ORDER BY seq DESC LIMIT NULLIF(@lim::int, 0);
