@@ -53,13 +53,23 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 	def := startBranch(project, repo)
 	ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
 	defer cancel()
-	run := func(c *exec.Cmd) error { return boundedRunContext(ctx, c, routeFetchWait) }
+	reason := ""
+	run := func(c *exec.Cmd) error {
+		var stderr tailBuf
+		c.Stderr = &stderr
+		err := boundedRunContext(ctx, c, routeFetchWait)
+		if err != nil && reason == "" {
+			reason = gitFailureReason(err, stderr.String())
+		}
+		return err
+	}
 	// The worktree is added at what was fetched, as a run's is.
-	fetch, ref := "", "HEAD"
-	if base, ok := gitFetchBaseWith(run, top, project, repo, false, def); !ok {
-		fetch = "fetch-failed"
-	} else {
-		ref = base
+	ref, fetch := routeFetch(run, top, project, repo, def)
+	if fetch != "" {
+		if reason != "" {
+			fetch = reason
+		}
+		fetch = contract.RouteFetchFailed + ": " + fetch
 	}
 	tree := routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait)
 	out := routeReport(top, fetch, tree)
@@ -68,6 +78,21 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 		out[1].Target = e.host
 	}
 	return out
+}
+
+func routeFetch(run func(*exec.Cmd) error, top string, project contract.ProjectContext, repo *contract.ProjectRepo, branch string) (string, string) {
+	if repo == nil {
+		return "HEAD", "checkout repository binding is missing"
+	}
+	if want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); ok {
+		if err := verifyCheckoutOriginWith(run, top, want); err != nil {
+			return "HEAD", err.Error()
+		}
+	}
+	if base, ok := gitFetchBaseWith(run, top, project, repo, false, branch); ok {
+		return base, ""
+	}
+	return "HEAD", "no repository access for this checkout"
 }
 
 // routeWorktree adds a detached worktree of the checkout where runs get theirs and removes it; "" when both worked.

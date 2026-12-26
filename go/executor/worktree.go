@@ -437,11 +437,17 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 }
 
 func verifyCheckoutOrigin(top string, want contract.RepoRef) error {
-	out, err := hardenedGit("-C", top, "remote", "get-url", "origin").Output()
-	if err != nil {
+	return verifyCheckoutOriginWith(obs.RunCmd, top, want)
+}
+
+func verifyCheckoutOriginWith(run func(*exec.Cmd) error, top string, want contract.RepoRef) error {
+	c := hardenedGit("-C", top, "remote", "get-url", "origin")
+	var out bytes.Buffer
+	c.Stdout = &out
+	if err := run(c.Cmd); err != nil {
 		return errors.New("could not read checkout origin remote")
 	}
-	got, ok := contract.ParseRepoRemote(strings.TrimSpace(string(out)), want.Provider, want.Host)
+	got, ok := contract.ParseRepoRemote(strings.TrimSpace(out.String()), want.Provider, want.Host)
 	if !ok || !strings.EqualFold(got.Slug, want.Slug) {
 		return errors.New("checkout origin does not match requested repository " + want.Provider + ":" + want.Host + "/" + want.Slug)
 	}
@@ -506,10 +512,10 @@ func gitObjectDamage(stderr string) bool {
 	return false
 }
 
-var urlUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
+var urlUserinfo = regexp.MustCompile(`((?:https?|ssh)://)[^/\s@]+@`)
 var urlQuery = regexp.MustCompile(`(https?://[^\s?#]*)[?#]\S*`)
 
-// gitFailureReason: the last lines of git's stderr, redacted and bounded, or the process error when it printed none.
+// gitFailureReason keeps the first and last lines of stderr, or the process error when Git printed none.
 func gitFailureReason(err error, stderr string) string {
 	var lines []string
 	for _, l := range strings.Split(stderr, "\n") {
@@ -518,13 +524,14 @@ func gitFailureReason(err error, stderr string) string {
 		}
 	}
 	if len(lines) > 3 {
-		lines = lines[len(lines)-3:]
+		lines = append(lines[:1], lines[len(lines)-2:]...)
 	}
-	r := urlQuery.ReplaceAllString(redactLine(strings.Join(lines, "; ")), "${1}?[REDACTED]")
-	r = urlUserinfo.ReplaceAllString(r, "${1}[REDACTED]@")
+	r := strings.Join(lines, "; ")
 	if r == "" {
 		r = err.Error()
 	}
+	r = urlQuery.ReplaceAllString(redactLine(r), "${1}?[REDACTED]")
+	r = urlUserinfo.ReplaceAllString(r, "${1}[REDACTED]@")
 	if len(r) > 400 {
 		r = r[:400]
 	}

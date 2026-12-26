@@ -38,7 +38,7 @@ A run that is to begin from origin and cannot fetch does not start (FLT-118: no 
 
 The coordinator pass `route-test` (a named pass, so its absence is reported like any other) tests each route that is not healthy: at once, then about every 10 minutes. The test is the project's readiness host job on the route's host, for the route's agent kind, with two more checks on the executor:
 
-*   `route-fetch`: a real fetch of the default branch in every checkout of the project on the host, bounded in time.
+*   `route-fetch`: a bounded check of the checkout's origin against the declared repository, followed by the same default-branch fetch and isolated fallback as a run. A failure records the origin mismatch or a redacted Git diagnostic.
 *   `route-worktree`: in each checkout a detached worktree of what was fetched is added and removed again.
 
 There is no AI call and no push. A test passes only when both checks ran and nothing failed; a host whose executor does not run them yet gives no verdict. Account checks are left out: **a test cannot prove the AI account or the sandbox**. The state says so (`provenBy: test`) until a run proves the route.
