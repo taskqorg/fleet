@@ -9,7 +9,7 @@ import { RunStrip, type RunStripProps } from './run-strip.tsx';
 
 export type HostBandProps = {
   name: string;
-  state: 'normal' | 'problem' | 'offline' | 'unknown' | 'loading';
+  state: 'normal' | 'problem' | 'offline' | 'offline-expected' | 'unknown' | 'loading';
   /** Platform and free disk, in words: "darwin · 318 GB free". */
   facts?: string;
   gauges?: readonly GaugeProps[];

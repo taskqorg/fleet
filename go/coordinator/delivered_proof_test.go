@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -175,6 +176,63 @@ func TestDeliveredProof(t *testing.T) {
 				t.Errorf("rollback on %+v: %v, want %v", observed, got, want)
 			}
 		}
+
+		// A legacy receipt may name a host that is now intermittent.
+		for _, c := range []struct {
+			name string
+			seen float64
+			age  time.Duration
+		}{
+			{"offline", 0, 2 * time.Hour},
+			{"waking", float64(now.UnixMilli()), 0},
+			{"online but behind", float64(now.Add(-time.Minute).UnixMilli()), time.Minute},
+		} {
+			workstation := hostRecord{ID: "host", hostPayload: hostPayload{Availability: contract.HostAvailabilityIntermittent}}
+			rollout := taskDeliveryRollout{coordinator: target, coordinatorHealthy: true}
+			rollout.observeExecutor(workstation, db.DeliveryHostsSeenRow{ID: workstation.ID, Version: "1.261127.60", LastSeenMs: c.seen}, c.age, now)
+			if rollout.unknown || len(rollout.observed()) != 1 || rollout.displayedInstallation("v"+target) ||
+				len(rollout.installation("v"+target)) != 0 || confirmedRolloutRollback(installed, rollout.observed()) {
+				t.Errorf("%s: intermittent host affected rollout: %+v", c.name, rollout)
+			}
+			server := hostRecord{ID: "server"}
+			rollout.observeExecutor(server, db.DeliveryHostsSeenRow{ID: server.ID, Version: target, LastSeenMs: float64(now.UnixMilli())}, 0, now)
+			proof := rollout.installation("v" + target)
+			if len(proof) != 2 || proof[1].Target != server.ID || !rollout.displayedInstallation("v"+target) {
+				t.Errorf("%s: expected coordinator and server proof, got %+v", c.name, proof)
+			}
+			rollout.observeExecutor(hostRecord{ID: "unseen"}, db.DeliveryHostsSeenRow{}, 2*time.Hour, now)
+			if !rollout.unknown || len(rollout.installation("v"+target)) != 0 {
+				t.Errorf("%s: unseen always-on host did not block proof", c.name)
+			}
+		}
+	})
+
+	t.Run("host availability", func(t *testing.T) {
+		workstation := hostRecord{ID: "desk", hostPayload: hostPayload{Availability: contract.HostAvailabilityIntermittent}}
+		server := hostRecord{ID: "server"} // legacy rows have no availability field
+		removed := hostRecord{ID: "gone", State: "removed"}
+		if otherAlwaysOnHost([]hostRecord{workstation, server, removed}, server.ID) ||
+			!otherAlwaysOnHost([]hostRecord{workstation, server}, workstation.ID) {
+			t.Fatal("availability update must leave another active always-on host")
+		}
+		const now int64 = 2 * hostStaleMs
+		for _, c := range []struct {
+			host    hostRecord
+			running bool
+			seen    float64
+			want    bool
+		}{
+			{workstation, false, 0, true},
+			{workstation, false, 1, true},
+			{workstation, true, 1, false},
+			{workstation, false, float64(now), false},
+			{server, false, 1, false},
+		} {
+			if got := quietHostSilence(c.host, c.running, c.seen, now); got != c.want {
+				t.Errorf("host %s, running %v, seen %v: suppress absence-host = %v, want %v", c.host.ID, c.running, c.seen, got, c.want)
+			}
+		}
+
 	})
 
 	// A later change that replaces a task's own counts only when it is itself installed.

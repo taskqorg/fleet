@@ -76,6 +76,10 @@ export function hostFailures(runs: readonly RunnerRun[], now: number): Map<strin
 }
 
 /** Readiness observations without a producer in the Problem ledger. */
+export function expectedHostOffline(host: HostRow, fresh: boolean): boolean {
+  return !fresh && host.availability === 'intermittent' && host.running === 0;
+}
+
 function readiness(input: {
   hosts: readonly HostRow[]; fresh: (h: HostRow) => boolean;
   subs: Ops['subscription_limits']['reply']['subscriptions']; accounts: readonly Record<string, unknown>[];
@@ -84,7 +88,7 @@ function readiness(input: {
   const out: ReadinessCheck[] = [];
   for (const h of input.hosts) {
     const open = { label: 'Open host', path: hostPath(h.id) };
-    if (!h.lastSeenAt) out.push({ severity: 'warning', count: 1, open,
+    if (!h.lastSeenAt && !expectedHostOffline(h, false)) out.push({ severity: 'warning', count: 1, open,
       title: `${h.id}: not seen`, facts: 'never polled' });
     if (!input.fresh(h)) continue;
     for (const p of h.problems) out.push({ severity: 'failure', count: 1, open,
@@ -184,7 +188,10 @@ export function SystemIdle(props: {
 }) {
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const problems = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
-  const attention = createMemo(() => needsAttention(problems.data?.problems ?? []).filter(p => !readinessFinding(p)));
+  const attention = createMemo(() => {
+    const quiet = new Set(props.hosts.filter(h => expectedHostOffline(h, props.fresh(h))).map(h => `problem:host:${h.id}:silent`));
+    return needsAttention(problems.data?.problems ?? []).filter(p => !quiet.has(p.cause) && !readinessFinding(p));
+  });
   let panel: HTMLElement | undefined;
   const limits = useAccountLimits();
   const accounts = useOp('account_list', {});

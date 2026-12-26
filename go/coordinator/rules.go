@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -178,6 +179,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	if err != nil {
 		return err
 	}
+	fs = slices.DeleteFunc(fs, func(f contract.Finding) bool { return history.quietHostSilence[f.Cause] })
 	fs = groupFindings(append(append(fs, more...), stalled...), active, waits)
 	rulesMu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -192,6 +194,9 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	rulesSince = since
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
+		if history.quietHostSilence[cause] {
+			return false
+		}
 		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
 			spanErr != nil && spanProblemHeld(cause, spanEvaluated, active) ||
 			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix) ||
@@ -564,7 +569,7 @@ func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, e
 	}
 	for _, h := range hosts {
 		if h.Age-lag.Seconds() >= ruleHostSilent.Seconds() {
-			f := contract.Finding{Rule: "absence-host", Subject: h.HostID, Value: h.Age, Cause: "problem:host:" + h.HostID + ":silent", HostId: ptr(h.HostID), Exemplars: []string{}}
+			f := contract.Finding{Rule: "absence-host", Subject: h.HostID, Value: h.Age, Cause: hostSilenceCause(h.HostID), HostId: ptr(h.HostID), Exemplars: []string{}}
 			text(&f, fmt.Sprintf("Host %s has sent no heartbeat for %d minutes.", h.HostID, int(h.Age/60)))
 			out = append(out, f)
 		}
@@ -785,6 +790,12 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 	return findings, evaluated, nil
 }
 
+func hostSilenceCause(id string) string { return "problem:host:" + id + ":silent" }
+
+func quietHostSilence(host hostRecord, running bool, seen float64, now int64) bool {
+	return host.intermittent() && !running && (seen == 0 || float64(now)-seen >= hostStaleMs)
+}
+
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
 // It also fills history for spanRules.
 func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, history *passHistory) ([]contract.Finding, map[string]bool, error) {
@@ -893,6 +904,31 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, histor
 		observations, err := q.db().RulesHostOutboxes(q.ctx())
 		if err != nil {
 			return err
+		}
+		configured, err := hostsLive(q)
+		if err != nil {
+			return err
+		}
+		history.quietHostSilence = map[string]bool{}
+		if slices.ContainsFunc(configured, hostRecord.intermittent) {
+			rows, err := q.db().RunningByHostHarness(q.ctx())
+			if err != nil {
+				return err
+			}
+			running := make(map[string]bool, len(rows))
+			for _, row := range rows {
+				running[row.HostID] = running[row.HostID] || row.N > 0
+			}
+			seen := make(map[string]float64, len(observations))
+			for _, row := range observations {
+				seen[row.ID] = timeMs(row.LastSeenAt)
+			}
+			now := nowMs()
+			for _, host := range configured {
+				if quietHostSilence(host, running[host.ID], q.app.effectiveHostSeen(host.ID, seen[host.ID]), now) {
+					history.quietHostSilence[hostSilenceCause(host.ID)] = true
+				}
+			}
 		}
 		for _, row := range observations {
 			var outbox contract.OutboxSnapshot
@@ -1054,6 +1090,7 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 // passHistory: the longest run that each open absence-pass Problem was opened against, by cause, and when each such Problem
 // of the last 7 days was open (Unix microseconds, one entry per opening in the three lists).
 type passHistory struct {
+	quietHostSilence       map[string]bool
 	usual                  map[string]float64
 	passes, opened, closed []string
 	err                    error // the longest runs could not be read: absence-pass judges by the interval, the other rules as usual

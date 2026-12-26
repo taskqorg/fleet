@@ -1561,6 +1561,27 @@ func (v *GatewayVersion) Validate() error {
 	return nil
 }
 
+// HostAvailability: Defaults to always_on when absent.
+type HostAvailability string
+
+const (
+	HostAvailabilityAlwaysOn     HostAvailability = "always_on"
+	HostAvailabilityIntermittent HostAvailability = "intermittent"
+)
+
+// HostAvailabilityValues lists every HostAvailability in schema order.
+var HostAvailabilityValues = []HostAvailability{HostAvailabilityAlwaysOn, HostAvailabilityIntermittent}
+
+// Valid: v is one of the schema's values.
+func (v HostAvailability) Valid() bool {
+	for _, x := range HostAvailabilityValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type HostDiagnoseCommand struct {
 	ExecutionId *string `json:"executionId,omitempty"`
 	Id          string  `json:"id"`
@@ -1948,21 +1969,27 @@ func (*HostReadRequest) Closed() bool { return true }
 
 // HostRecord: A registered host (without its secret hash). harnesses: per harness name whether it is allowed; autoUpdate on, off or an RFC 3339 time; maxConcurrent: owner-configured concurrency limit (null when unset).
 type HostRecord struct {
-	AutoUpdate    json.RawMessage `json:"autoUpdate,omitempty"`
-	CreatedAt     float64         `json:"createdAt"`
-	Harnesses     json.RawMessage `json:"harnesses"`
-	Holder        *string         `json:"holder,omitempty"`
-	HostId        *string         `json:"hostId,omitempty"`
-	Id            string          `json:"id"`
-	Intake        string          `json:"intake"`
-	MaxConcurrent *int64          `json:"maxConcurrent,omitempty"`
-	Name          *string         `json:"name,omitempty"`
-	Platform      *string         `json:"platform,omitempty"`
-	Roles         []string        `json:"roles,omitempty"`
+	AutoUpdate    json.RawMessage   `json:"autoUpdate,omitempty"`
+	Availability  *HostAvailability `json:"availability,omitempty"`
+	CreatedAt     float64           `json:"createdAt"`
+	Harnesses     json.RawMessage   `json:"harnesses"`
+	Holder        *string           `json:"holder,omitempty"`
+	HostId        *string           `json:"hostId,omitempty"`
+	Id            string            `json:"id"`
+	Intake        string            `json:"intake"`
+	MaxConcurrent *int64            `json:"maxConcurrent,omitempty"`
+	Name          *string           `json:"name,omitempty"`
+	Platform      *string           `json:"platform,omitempty"`
+	Roles         []string          `json:"roles,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostRecord) Validate() error {
+	if v.Availability != nil {
+		if err := Check(v.Availability, "availability"); err != nil {
+			return err
+		}
+	}
 	if v.Harnesses == nil {
 		return Missing("harnesses")
 	}
@@ -1972,6 +1999,7 @@ func (v *HostRecord) Validate() error {
 // HostRow: One host as the Hosts screen shows it: configured, observed, or both; problems only while it polls; pollError only while its polls fail.
 type HostRow struct {
 	AutoUpdate        json.RawMessage      `json:"autoUpdate"`
+	Availability      *HostAvailability    `json:"availability,omitempty"`
 	Capabilities      []string             `json:"capabilities"`
 	ConcurrencyCap    *int64               `json:"concurrencyCap,omitempty"`
 	Configured        bool                 `json:"configured"`
@@ -2007,6 +2035,11 @@ type HostRow struct {
 func (v *HostRow) Validate() error {
 	if v.AutoUpdate == nil {
 		return Missing("autoUpdate")
+	}
+	if v.Availability != nil {
+		if err := Check(v.Availability, "availability"); err != nil {
+			return err
+		}
 	}
 	if v.Capabilities == nil {
 		return Missing("capabilities")
@@ -2182,20 +2215,26 @@ func (v *HostUpdatePacing) Validate() error {
 }
 
 type HostVersion struct {
-	AutoUpdate  json.RawMessage `json:"autoUpdate"`
-	Behind      *bool           `json:"behind"`
-	Id          string          `json:"id"`
-	LastSeenAt  *float64        `json:"lastSeenAt"`
-	PollError   *HostPollError  `json:"pollError,omitempty"`
-	PollProblem *bool           `json:"pollProblem,omitempty"`
-	Update      json.RawMessage `json:"update"`
-	Version     *string         `json:"version"`
+	AutoUpdate   json.RawMessage   `json:"autoUpdate"`
+	Availability *HostAvailability `json:"availability,omitempty"`
+	Behind       *bool             `json:"behind"`
+	Id           string            `json:"id"`
+	LastSeenAt   *float64          `json:"lastSeenAt"`
+	PollError    *HostPollError    `json:"pollError,omitempty"`
+	PollProblem  *bool             `json:"pollProblem,omitempty"`
+	Update       json.RawMessage   `json:"update"`
+	Version      *string           `json:"version"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostVersion) Validate() error {
 	if v.AutoUpdate == nil {
 		return Missing("autoUpdate")
+	}
+	if v.Availability != nil {
+		if err := Check(v.Availability, "availability"); err != nil {
+			return err
+		}
 	}
 	if v.PollError != nil {
 		if err := Check(v.PollError, "pollError"); err != nil {
@@ -2273,14 +2312,15 @@ type HostsRegisterReply = HostWriteReply
 
 // HostsRegisterRequest: Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.
 type HostsRegisterRequest struct {
-	Harnesses     json.RawMessage `json:"harnesses,omitempty"`
-	Holder        *string         `json:"holder,omitempty"`
-	Id            string          `json:"id"`
-	MaxConcurrent *int64          `json:"maxConcurrent,omitempty"`
-	Name          *string         `json:"name,omitempty"`
-	Platform      *string         `json:"platform,omitempty"`
-	Roles         []string        `json:"roles,omitempty"`
-	SecretSha256  *string         `json:"secretSha256,omitempty"`
+	Availability  *HostAvailability `json:"availability,omitempty"`
+	Harnesses     json.RawMessage   `json:"harnesses,omitempty"`
+	Holder        *string           `json:"holder,omitempty"`
+	Id            string            `json:"id"`
+	MaxConcurrent *int64            `json:"maxConcurrent,omitempty"`
+	Name          *string           `json:"name,omitempty"`
+	Platform      *string           `json:"platform,omitempty"`
+	Roles         []string          `json:"roles,omitempty"`
+	SecretSha256  *string           `json:"secretSha256,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -2302,6 +2342,11 @@ func (v *HostsRegisterRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostsRegisterRequest) Validate() error {
+	if v.Availability != nil {
+		if err := Check(v.Availability, "availability"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -2374,11 +2419,12 @@ func (v *HostsUpdateReply) Validate() error {
 
 // HostsUpdateRequest: Owner, or the holder for their own host.
 type HostsUpdateRequest struct {
-	AutoUpdate    json.RawMessage `json:"autoUpdate,omitempty"`
-	Harnesses     json.RawMessage `json:"harnesses,omitempty"`
-	Id            string          `json:"id"`
-	Intake        *string         `json:"intake,omitempty"`
-	MaxConcurrent json.RawMessage `json:"maxConcurrent,omitempty"`
+	AutoUpdate    json.RawMessage   `json:"autoUpdate,omitempty"`
+	Availability  *HostAvailability `json:"availability,omitempty"`
+	Harnesses     json.RawMessage   `json:"harnesses,omitempty"`
+	Id            string            `json:"id"`
+	Intake        *string           `json:"intake,omitempty"`
+	MaxConcurrent json.RawMessage   `json:"maxConcurrent,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -2400,6 +2446,11 @@ func (v *HostsUpdateRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostsUpdateRequest) Validate() error {
+	if v.Availability != nil {
+		if err := Check(v.Availability, "availability"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -4368,10 +4419,10 @@ func init() {
 		"host_read":             {Read: false, Long: true, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Counts from the coordinator's own host, never log or query text (owner, or a run of project fleet; every call is audited). recipe journal-counts: lines of the coordinator's journal that contain the fixed pattern (pattern id) between from and to (epoch ms, UTC; to defaults to now and is not in the future; at most 24 h): the first and last journal timestamp seen, lines, matches and both per 10-minute bucket. recipe db-activity: one sample of the coordinator role's PostgreSQL sessions: sessions, active sessions, and per fixed query matcher the active queries and the age in seconds of the oldest. state unavailable with a reason means nothing was counted (no readable journal, or no journal line in the window); it is never a zero count.", InputSchema: json.RawMessage("{\"properties\":{\"from\":{\"$comment\":\"journal-counts: window start, epoch milliseconds\",\"type\":\"integer\"},\"pattern\":{\"$comment\":\"journal-counts: an id of the fixed list (go/coordinator/host_read.go hostReadPatterns); a free string is refused\",\"enum\":[\"context-deadline-exceeded\",\"managed-account-row-lock\"],\"type\":\"string\"},\"recipe\":{\"enum\":[\"journal-counts\",\"db-activity\"],\"type\":\"string\"},\"to\":{\"$comment\":\"journal-counts: window end, epoch milliseconds; absent: now. Never in the future, at most 24 h after from\",\"type\":\"integer\"}},\"required\":[\"recipe\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"host_update_history":   {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "A host's update history, newest first, one page per request (before: the previous reply's nextCursor): each change of the update result the host reported (version, state, reason, when), the component versions that release pins for the host (cli/codex, tool/node) and those it changed against the release the host last switched to.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"limit\":{\"$comment\":\"Entries per page (default 30, at most 100).\",\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"hosts_list":            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "List hosts, current readings and the Fleet data volume free-space trend, burn rate and time to full when observed. includeRemoved also lists removed hosts.", Changes: []string{"host", "execution", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"includeRemoved: also hosts removed by hosts_remove (state removed).\",\"additionalProperties\":true,\"properties\":{\"includeRemoved\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
-		"hosts_register":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "no", Description: "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.\",\"additionalProperties\":true,\"properties\":{\"harnesses\":{},\"holder\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"maxConcurrent\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"name\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
+		"hosts_register":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "no", Description: "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.\",\"additionalProperties\":true,\"properties\":{\"availability\":{\"$comment\":\"Defaults to always_on when absent.\",\"enum\":[\"always_on\",\"intermittent\"],\"type\":\"string\"},\"harnesses\":{},\"holder\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"maxConcurrent\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"name\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"hosts_remove":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder of the host: remove a host (id, preview). Preview first: running executions, open sessions, artifacts with no other copy; confirm cancels its running work and drops its secret and settings; the record stays for history until system_purge", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host (fleet-system-management.md, Hosts). preview true changes nothing and returns the counts; false removes: running work is cancelled, the secret and settings are dropped, the host record stays as a tombstone (state removed) for history.\",\"properties\":{\"id\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"preview\"],\"type\":\"object\"}")},
 		"hosts_rotate_secret":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
-		"hosts_update":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder for their own host.", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host.\",\"additionalProperties\":true,\"properties\":{\"autoUpdate\":{},\"harnesses\":{},\"id\":{\"type\":\"string\"},\"intake\":{\"type\":\"string\"},\"maxConcurrent\":{}},\"required\":[\"id\"],\"type\":\"object\"}")},
+		"hosts_update":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder for their own host.", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host.\",\"additionalProperties\":true,\"properties\":{\"autoUpdate\":{},\"availability\":{\"$comment\":\"Defaults to always_on when absent.\",\"enum\":[\"always_on\",\"intermittent\"],\"type\":\"string\"},\"harnesses\":{},\"id\":{\"type\":\"string\"},\"intake\":{\"type\":\"string\"},\"maxConcurrent\":{}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"live_delivery_history": {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Six-hour aggregates of the authorized Fleet delivery history", Changes: []string{"delivery:delivery-pr:", "delivery:delivery-run:", "delivery:delivery-release:", "delivery:delivery-check:"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"object_delete":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner only: delete a test project, a Lab experiment, a task or a session with everything that goes with it (kind project|experiment|task|session, id, preview); a task or session a live one depends on is refused with Kept by <reason>. Call preview: true first and read affected (counts per kind, artifact bytes) and running; preview: false stops its running work (stopDetail deleted), revokes run tokens, withdraws open questions, sends worktree teardowns and tombstones it: it leaves every list, detail, search, queue, dispatch and analytics read. One audit row; system_purge removes the rows later", InputSchema: json.RawMessage("{\"$comment\":\"A task another live task depends on (task_dependency), whose artifacts a live task accepted, or that a live session or task names as its creator stays (409 Kept by); a session that a live session forked or was created from, that created a live task, or whose executions belong to a live task stays too (delete the task first). Owner only (fleet-system-management.md, Archive, delete, purge). preview true changes nothing and returns what goes with the object; both refuse (409) while a live row outside the object keeps one of its objects (another experiment's score citing a trial). false tombstones it with its tasks, executions (and their child runs), sessions, experiments, questions and artifacts: running work is stopped (pipeline runs cancelled, agent runs stopped with stopDetail deleted), run tokens revoked, open questions withdrawn, worktrees of its sessions get a teardown; a project's connections no other project uses are removed as project_archive does. Deleted objects leave every list, detail, search, queue, dispatch and analytics read; system_purge removes their rows later.\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"$comment\":\"Kinds object_delete deletes. A task takes its executions (with their child runs), questions and artifacts; a session takes its executions, messages and questions.\",\"enum\":[\"project\",\"experiment\",\"task\",\"session\"],\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"id\",\"preview\"],\"type\":\"object\"}")},
 		"pipeline_get":          {Read: true, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Read a visible pipeline run by runId. To inspect a pipeline step, pass its parent run's ID as runId and find the step in plan.entries. If provided, projectId must match the run's project. Use pipeline_history to find run IDs by project.", Changes: []string{"experiment", "score", "question", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"required\":[\"runId\"],\"type\":\"object\"}")},

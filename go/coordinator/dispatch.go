@@ -580,18 +580,26 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		return nil, err
 	}
 	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
+	intermittent := map[string]bool{}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
 		}
 		v := dispatchHost{ID: h.ID, ProjectID: h.ProjectID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent}
 		_ = lenientDecode(h.Harnesses, &v.Harnesses)
+		if h.intermittent() {
+			intermittent[h.ID] = true
+		}
 		k.hostIDs = append(k.hostIDs, v.ID)
 		k.hosts[v.ID] = v
 	}
 	hostObservations, err := q.db().HostObservations(q.ctx())
 	if err != nil {
 		return nil, err
+	}
+	var floor string
+	if len(intermittent) > 0 {
+		floor = intermittentExecutorFloor()
 	}
 	for _, r := range hostObservations {
 		var o hostSeen
@@ -635,6 +643,8 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		}
 		if v := hostUpdatingTarget(o.Version, o.Drain, o.Update); v != "" {
 			k.updating[r.ID] = v
+		} else if intermittent[r.ID] && olderVersion(deref(o.Version), floor) {
+			k.updating[r.ID] = floor
 		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)

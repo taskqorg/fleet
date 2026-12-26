@@ -76,7 +76,7 @@
   .hb-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; }
   .hb-name { --tone-fg: var(--success-fg); display: inline-flex; align-items: center; gap: var(--space-3); padding: 0; font-size: var(--font-size-lg); }
   .hb-name b { font-weight: var(--font-weight-bold); }
-  .hband[data-state=unknown] .hb-name { --tone-fg: var(--fg-muted); }
+  .hband:is([data-state=unknown], [data-state=offline-expected]) .hb-name { --tone-fg: var(--fg-muted); }
   .hband:is([data-state=problem], [data-state=offline]) .hb-name { --tone-fg: var(--danger-fg); }
   .hb-facts { min-width: 0; color: var(--fg-muted); font-size: var(--font-size-sm); }
   .hb-right { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5); margin-left: auto; }

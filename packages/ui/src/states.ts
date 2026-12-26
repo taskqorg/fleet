@@ -194,6 +194,7 @@ export const states = {
   host: {
     online: { label: 'Online', tone: 'success', icon: 'circle-check' },
     offline: { label: 'Offline', tone: 'danger', icon: 'circle-slash' },
+    'offline-expected': { label: 'Offline as expected', tone: 'neutral', icon: 'circle-slash' },
     /** It polls, but the coordinator answers its polls with an error: no commands, no update target. */
     failing: { label: 'Polls failing', tone: 'danger', icon: 'octagon-x' },
   },

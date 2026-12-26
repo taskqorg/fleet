@@ -8,7 +8,7 @@ import { HostHealth } from './host-health.tsx';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type Accessor } from 'solid-js';
 import { useLocation } from '../router.ts';
 import {
-  AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
+  AgeChip, Button, CatalogueTree, Choice, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
   actions, billedText, copyText, duration, harnesses, matchSearch, money, sandboxWriteText, spendOf, spendText,
   type CatalogueTreeNode, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
@@ -19,7 +19,7 @@ import { op, type Ops } from '../api.ts';
 import { closedGroups, flipGroup } from '../lists.ts';
 import { listGroups, setListGroups, usePins, prefsRead } from '../prefs.ts';
 import { useOp } from '../store.ts';
-import type { HostRow, HostReading, ProblemRow as ProblemRecord, ProcessReading, RunnerRun } from '../../../contracts/generated/ops.ts';
+import type { HostAvailability, HostRow, HostReading, ProblemRow as ProblemRecord, ProcessReading, RunnerRun } from '../../../contracts/generated/ops.ts';
 import { problemPausedOwnerLabel, problemWaitingOnYou } from './problem-signals.ts';
 import { Limits } from './limits.tsx';
 import { AccountDetail, accountHarness, accountName, nearLimit, tightest, useAccountLimits } from './accounts.tsx';
@@ -32,9 +32,9 @@ import { AgentGaps } from './agent-gaps.tsx';
 import { Problems } from './problems.tsx';
 import { Triggers } from './triggers.tsx';
 import { restorePane } from '../route-return.ts';
-import { FINDING, SystemIdle, SystemReadiness, hostFailures, hostProblemFacts, hostProblemTitle } from './system-idle.tsx';
+import { FINDING, SystemIdle, SystemReadiness, expectedHostOffline, hostFailures, hostProblemFacts, hostProblemTitle } from './system-idle.tsx';
 import { modelsText, useCompatProfiles } from './accounts.tsx';
-import { ConnectionAdd, HostAdd } from './system-add.tsx';
+import { ConnectionAdd, HostAdd, hostAvailabilityOptions } from './system-add.tsx';
 import { HostUpdates } from './host-updates.tsx';
 import { HostDiagnosis } from './host-diagnosis.tsx';
 import { HostDiagnostics } from './host-diagnostics.tsx';
@@ -224,6 +224,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
     const openProblems = problemsOp.data?.problems ?? [];
     const hostLeaves: CatalogueTreeNode[] = hostRows().map(h => {
       const isFresh = fresh(h);
+      const expectedOffline = expectedHostOffline(h, isFresh);
       const limit = h.slotLimit ?? (typeof h.slots === 'number' ? h.slots : null);
       const nodeId = `host:${h.id}`;
       const subParts = isFresh ? [
@@ -234,10 +235,10 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       return {
         id: nodeId,
         label: h.id,
-        sub: subParts.length ? subParts.join(' · ') : undefined,
+        sub: expectedOffline ? 'Offline · expected' : subParts.length ? subParts.join(' · ') : undefined,
         state: {
           family: 'host',
-          state: !isFresh ? 'offline' : h.pollError ? 'failing' : 'online',
+          state: expectedOffline ? 'offline-expected' : !isFresh ? 'offline' : h.pollError ? 'failing' : 'online',
           reason: h.pollError?.reason,
         },
         right: (
@@ -246,14 +247,14 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
               : <FactCount kind="working" n={h.running} tip={limit != null ? `${h.running} of ${limit} slots busy` : `${h.running} busy`} />}
             <Fact tip="Last seen">
               {h.lastSeenAt
-                ? <AgeChip t={h.lastSeenAt} alertAfter={15 * 60} tone="attention" alertLabel="not seen for a while" clockOffsetMs={curOffset} />
+                ? <AgeChip t={h.lastSeenAt} alertAfter={expectedOffline ? undefined : 15 * 60} tone="attention" alertLabel="not seen for a while" clockOffsetMs={curOffset} />
                 : <span class="muted">—</span>}
             </Fact>
           </RowFacts>
         ),
         pinned: pins.has(nodeId),
         href: `/hosts/${encodeURIComponent(h.id)}`,
-        problem: !isFresh || !!h.pollError || h.problems.length > 0 || hasReadinessFailure,
+        problem: (!isFresh && !expectedOffline) || (isFresh && (!!h.pollError || h.problems.length > 0 || hasReadinessFailure)),
         searchText: [h.id, h.platform, h.version, ...h.capabilities].filter(Boolean).join(' '),
       };
     });
@@ -497,7 +498,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
                   </Show>
                 </article>
               }>{_hostId => (
-                <HostDetail host={selHost()!} live={fresh(selHost()!)} now={now()} clockOffsetMs={clockOffsetMs()} fullAccess={!!(me.data?.owner || me.data?.managesPeople)} onGone={() => go('/hosts')} onOpen={go} />
+                <HostDetail host={selHost()!} live={fresh(selHost()!)} now={now()} clockOffsetMs={clockOffsetMs()} fullAccess={fullAccess()} onPolicySaved={hostsOp.refresh} onGone={() => go('/hosts')} onOpen={go} />
               )}</Show>
             </Match>
           </Switch>
@@ -536,7 +537,53 @@ function hostSlots(h: HostRow, runs: readonly RunnerRun[], onOpen: (path: string
   return free > 0 ? [...busy, { slot: busy.length + 1, state: 'idle' }] : busy;
 }
 
-function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOffsetMs: number; fullAccess: boolean; onGone: () => void; onOpen: (path: string) => void }) {
+function HostPolicy(props: { host: HostRow; canEdit: boolean; onSaved: () => void }) {
+  const [draft, setDraft] = createSignal<HostAvailability>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const availability = () => props.host.availability ?? 'always_on';
+  let editButton: HTMLElement | undefined;
+  const cancel = () => { setError(''); setDraft(undefined); editButton?.focus(); };
+  const save = () => {
+    const value = draft();
+    if (!value || busy()) return;
+    setBusy(true); setError('');
+    void op('hosts_update', { id: props.host.id, availability: value }).then(() => {
+      cancel();
+      props.onSaved();
+    }, e => setError(String(e.message ?? e))).finally(() => setBusy(false));
+  };
+  const intake = () => props.host.intake === 'out' ? 'Paused' : props.host.intake === 'spare' ? 'Reserve' :
+    props.host.intake === 'in' ? 'Accepting work' : 'Unavailable';
+  const autoUpdate = () => {
+    const setting = props.host.autoUpdate;
+    if (setting === 'on') return 'On';
+    if (setting === 'off') return 'Off';
+    return typeof setting === 'string' ? `Held until ${setting}` : 'Unavailable';
+  };
+  return <DetailSection title="Host policy" action={props.canEdit
+    ? <Button kind="quiet" label="Edit availability" expanded={!!draft()} controls="host-availability-editor"
+      disabledReason={busy() ? 'Saving' : undefined} onClick={e => {
+        if (e.currentTarget instanceof HTMLElement) editButton = e.currentTarget;
+        if (draft()) cancel();
+        else setDraft(availability());
+      }} /> : undefined}>
+    <KvRow label="Intake" value={intake()} />
+    <KvRow label="Auto-update" value={autoUpdate()} />
+    <KvRow label="Availability" value={hostAvailabilityOptions.find(o => o.id === availability())?.label} />
+    <div id="host-availability-editor"><Show when={props.canEdit && draft()}>
+      <Choice label="Availability" options={hostAvailabilityOptions} value={draft()!}
+        onChange={id => { if (!busy()) setDraft(id as HostAvailability); }} />
+      <Show when={error()}>{message => <ErrorBanner text={message()} />}</Show>
+      <div class="res-bar">
+        <Button kind="primary" label="Save" onClick={save} disabledReason={busy() ? 'Saving' : undefined} />
+        <Button kind="quiet" label="Cancel" onClick={cancel} disabledReason={busy() ? 'Saving' : undefined} />
+      </div>
+    </Show></div>
+  </DetailSection>;
+}
+
+function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOffsetMs: number; fullAccess: boolean; onPolicySaved: () => void; onGone: () => void; onOpen: (path: string) => void }) {
   // Spans change without change rows: readings and processes are re-read every 30 s; the day's runs on a timer, like Runners.
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const found = useOp('telemetry_findings', {}, { every: 30000 });
@@ -546,12 +593,13 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
   const [removing, setRemoving] = createSignal<string | undefined>();
   const [err, setErr] = createSignal('');
   const h = () => props.host;
+  const expectedOffline = () => expectedHostOffline(h(), props.live);
   const reading = createMemo<HostReading | undefined>(() => (tele.data?.hosts ?? []).find(r => r.hostId === h().id));
   const processes = createMemo<ProcessReading[]>(() => (tele.data?.processes ?? []).filter(p => p.hostId === h().id));
   // Tool-call rows (one per caller) are not runs of this host's slots.
   const dayRuns = createMemo(() => (runners.data?.runs ?? []).filter(r => r.hostId === h().id && r.calls == null));
   const failures = createMemo(() => hostFailures(dayRuns(), props.now).get(h().id) ?? []);
-  const findings = createMemo(() => (found.data?.findings ?? []).filter(f => f.hostId === h().id && f.rule !== 'disk-capacity'));
+  const findings = createMemo(() => (found.data?.findings ?? []).filter(f => f.hostId === h().id && f.rule !== 'disk-capacity' && !(expectedOffline() && f.rule === 'absence-host')));
   const RECENT = 10;
   const recentRuns = createMemo(() => (tele.data?.runs ?? []).filter(r => r.hostId === h().id).slice(0, RECENT));
   // J5: the accounts bound on this host with the models its probe found, and the profiles no account here can serve.
@@ -587,7 +635,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     return f ? `${f.text.split('. ')[0]}${f.n > 1 ? ` ×${f.n}` : ''} in the last hour.` : undefined;
   });
   const stateLine = () => !props.live
-    ? <><StateBadge family="host" state="offline" compact lastSeen={h().lastSeenAt ?? undefined} /> <span class="muted">{h().running > 0 ? 'running · unconfirmed, last seen' : h().lastSeenAt ? 'last seen' : 'never polled'}</span> {h().lastSeenAt && <AgeChip t={h().lastSeenAt!} clockOffsetMs={props.clockOffsetMs} />}</>
+    ? <><StateBadge family="host" state={expectedOffline() ? "offline-expected" : "offline"} compact lastSeen={h().lastSeenAt ?? undefined} /> <span class="muted">{expectedOffline() ? (h().lastSeenAt ? 'Offline as expected · last seen' : 'Offline as expected') : h().running > 0 ? 'running · unconfirmed, last seen' : h().lastSeenAt ? 'last seen' : 'never polled'}</span> {h().lastSeenAt && <AgeChip t={h().lastSeenAt!} clockOffsetMs={props.clockOffsetMs} />}</>
     : h().pollError
       ? <><StateBadge family="host" state="failing" compact reason={h().pollError!.reason} /> <span class="muted">polls failing since</span> <AgeChip t={h().pollError!.since} clockOffsetMs={props.clockOffsetMs} /></>
       : <><StateBadge family="host" state="online" compact /> <span class="muted">{h().running} of {h().slotLimit ?? '?'} slots busy{h().queued > 0 ? ` · ${h().queued} queued` : ''}</span></>;
@@ -612,10 +660,13 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
         facts={<>{g.model}: no account bound here offers it{g.probedAt ? <> (probed <AgeChip t={g.probedAt} clockOffsetMs={props.clockOffsetMs} />)</> : ''} · the router skips this host for it</>}
         actions={[{ label: 'Open profile', primary: true, onClick: () => props.onOpen(`/library/agents/${encodeURIComponent(g.profile.id)}`) }]} />
     )}</For>
+    <Show when={h().id} keyed>{id =>
+      <HostPolicy host={h()} canEdit={h().id === id && h().configured && props.fullAccess} onSaved={props.onPolicySaved} />
+    }</Show>
     <HostDiagnostics hostId={h().id} load={currentLoad()}
       fullAccess={props.fullAccess} clockOffsetMs={props.clockOffsetMs} />
     <HostBand name={h().id}
-      state={!props.live ? 'offline' : problemLine() ? 'problem' : 'normal'}
+      state={expectedOffline() ? 'offline-expected' : !props.live ? 'offline' : problemLine() ? 'problem' : 'normal'}
       facts={h().platform ?? undefined}
       gauges={gauges()} problem={problemLine()} seen={h().lastSeenAt ?? undefined}
       day={runners.data ? `${dayRuns().length} runs · ${duration(active() / 1000).text}` : undefined}

@@ -606,7 +606,9 @@ func hostProblems(list []contract.EdgeProblem) []hostProblem {
 	return out
 }
 
-func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string) ([]contract.Command, bool, error) {
+var rolloutStartKinds = []string{"start", "script", "delivery-step", string(contract.CommandKindPublishing), string(contract.CommandKindPrepareCheckout)}
+
+func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string, executorVersion string) ([]contract.Command, bool, error) {
 	pt := pollTraceFrom(ctx)
 	var pipelinePending bool
 	var hasPending bool
@@ -688,8 +690,12 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 		batch = pollCommandBatch{prepared: map[string]pollPreparedEntry{}}
 		prepared := batch.prepared
 		afterCommit(wq, func() { pollPrepared.keep(host, prepared, time.Now()) })
+		incompatible := hostDoc.intermittent() && olderVersion(executorVersion, intermittentExecutorFloor())
 		for _, row := range pending {
 			cv := pollCommandOf(row, host)
+			if incompatible && !isTrue(cv.HandedOut) && inList(rolloutStartKinds, cv.Kind) {
+				continue
+			}
 			c := cv.gate()
 			// A command waits for an executor that honours it (contract.MissingCapability), also if this host went back a release.
 			needs := pollCommandStartNeeds(row)
@@ -2081,7 +2087,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 				return contract.PollReply{}, err
 			}
 		}
-		out, _, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+		out, _, err = a.pollReadyCommands(ctx, host, b.Capabilities, deref(b.Version))
 		if err != nil {
 			return contract.PollReply{}, err
 		}
@@ -2091,7 +2097,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		for {
 			wakeCh := a.hostWakeChan(host)
 			var retryAccount bool
-			out, retryAccount, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+			out, retryAccount, err = a.pollReadyCommands(ctx, host, b.Capabilities, deref(b.Version))
 			if err != nil {
 				return contract.PollReply{}, err
 			}
@@ -2127,7 +2133,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 					pt.longPollCycles++
 					pt.longPollWaitDur += time.Since(waitStart)
 				}
-				out, _, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+				out, _, err = a.pollReadyCommands(ctx, host, b.Capabilities, deref(b.Version))
 				if err != nil {
 					return contract.PollReply{}, err
 				}
