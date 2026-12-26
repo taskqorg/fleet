@@ -532,7 +532,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 		settings := projectSettingsOf(q, p)
 		var lines []string
 		read := map[string]bool{} // policy target: whether some host could read it
-		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), p)
+		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), []string{p})
 		if err != nil {
 			return err
 		}

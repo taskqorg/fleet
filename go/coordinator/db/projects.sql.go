@@ -78,7 +78,8 @@ func (q *Queries) ProjectCatalogueRecommendations(ctx context.Context, projectId
 }
 
 const projectHostPreparationLatest = `-- name: ProjectHostPreparationLatest :many
-SELECT DISTINCT ON (c.host_id, c.kind)
+SELECT DISTINCT ON (c.project_id, c.host_id, c.kind)
+  c.project_id::text AS project_id,
   c.host_id,
   c.kind,
   c.execution_id,
@@ -97,17 +98,18 @@ SELECT DISTINCT ON (c.host_id, c.kind)
   )::jsonb AS readiness_data
 FROM command c
 JOIN execution e ON e.id = c.execution_id
-WHERE c.project_id = $1::text
+WHERE c.project_id = ANY($1::text[])
   AND c.kind IN ('prepare-checkout', 'readiness')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
   AND c.payload->'payload'->>'routeTest' IS NULL
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
-ORDER BY c.host_id, c.kind, c.seq DESC
+ORDER BY c.project_id, c.host_id, c.kind, c.seq DESC
 `
 
 type ProjectHostPreparationLatestRow struct {
+	ProjectID      string
 	HostID         *string
 	Kind           string
 	ExecutionID    *string
@@ -120,9 +122,9 @@ type ProjectHostPreparationLatestRow struct {
 	ReadinessData  []byte
 }
 
-// Latest prepare_checkout and readiness host jobs per host for a project, with the readiness event payload when present.
-func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectID string) ([]ProjectHostPreparationLatestRow, error) {
-	rows, err := q.db.Query(ctx, projectHostPreparationLatest, projectID)
+// Latest prepare_checkout and readiness host jobs per project and host, with the readiness event payload when present.
+func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectIds []string) ([]ProjectHostPreparationLatestRow, error) {
+	rows, err := q.db.Query(ctx, projectHostPreparationLatest, projectIds)
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +133,7 @@ func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectID st
 	for rows.Next() {
 		var i ProjectHostPreparationLatestRow
 		if err := rows.Scan(
+			&i.ProjectID,
 			&i.HostID,
 			&i.Kind,
 			&i.ExecutionID,
@@ -153,7 +156,8 @@ func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectID st
 }
 
 const projectHostReadinessDone = `-- name: ProjectHostReadinessDone :many
-SELECT DISTINCT ON (c.host_id, c.kind)
+SELECT DISTINCT ON (c.project_id, c.host_id, c.kind)
+  c.project_id::text AS project_id,
   c.host_id,
   c.kind,
   c.execution_id,
@@ -172,7 +176,7 @@ SELECT DISTINCT ON (c.host_id, c.kind)
   )::jsonb AS readiness_data
 FROM command c
 JOIN execution e ON e.id = c.execution_id
-WHERE c.project_id = $1::text
+WHERE c.project_id = ANY($1::text[])
   AND c.kind = 'readiness'
   AND e.state IN ('succeeded', 'failed')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
@@ -182,10 +186,11 @@ WHERE c.project_id = $1::text
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
-ORDER BY c.host_id, c.kind, c.seq DESC
+ORDER BY c.project_id, c.host_id, c.kind, c.seq DESC
 `
 
 type ProjectHostReadinessDoneRow struct {
+	ProjectID      string
 	HostID         *string
 	Kind           string
 	ExecutionID    *string
@@ -198,10 +203,10 @@ type ProjectHostReadinessDoneRow struct {
 	ReadinessData  []byte
 }
 
-// The latest finished readiness check per host of a project: a check in flight does not hide what the last one found,
+// The latest finished readiness check per project and host: a check in flight does not hide what the last one found,
 // nor does one that timed out as a whole.
-func (q *Queries) ProjectHostReadinessDone(ctx context.Context, projectID string) ([]ProjectHostReadinessDoneRow, error) {
-	rows, err := q.db.Query(ctx, projectHostReadinessDone, projectID)
+func (q *Queries) ProjectHostReadinessDone(ctx context.Context, projectIds []string) ([]ProjectHostReadinessDoneRow, error) {
+	rows, err := q.db.Query(ctx, projectHostReadinessDone, projectIds)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +215,7 @@ func (q *Queries) ProjectHostReadinessDone(ctx context.Context, projectID string
 	for rows.Next() {
 		var i ProjectHostReadinessDoneRow
 		if err := rows.Scan(
+			&i.ProjectID,
 			&i.HostID,
 			&i.Kind,
 			&i.ExecutionID,

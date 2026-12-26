@@ -1077,15 +1077,27 @@ func projectReadinessRead(q *Request, r *contract.ProjectReadinessRequest) (cont
 			if err != nil {
 				return none, err
 			}
+			ids = slices.DeleteFunc(ids, func(id string) bool { return !mayAccessProjectID(q.person, id) })
+			// The latest jobs and the access marks of all projects are read once: what one project queues changes
+			// neither for another.
+			latest, err := q.db().ProjectHostPreparationLatest(q.ctx(), ids)
+			if err != nil {
+				return none, err
+			}
+			jobs := map[string][]db.ProjectHostPreparationLatestRow{}
+			for _, row := range latest {
+				jobs[row.ProjectID] = append(jobs[row.ProjectID], row)
+			}
+			accessMark, err := readinessAccessMarks(q)
+			if err != nil {
+				return none, err
+			}
 			for _, id := range ids {
-				if !mayAccessProjectID(q.person, id) {
-					continue
-				}
 				project := projectSettingsOf(q, id)
 				if project == nil {
 					return none, fail(404, "Unknown project")
 				}
-				hosts, err := queueProjectChecks(q, in, id, deref(r.CallerSessionId), project)
+				hosts, err := queueProjectChecks(q, in, id, deref(r.CallerSessionId), project, placementWaits(jobs[id], project), accessMark)
 				if err != nil {
 					return none, err
 				}
@@ -1112,7 +1124,15 @@ func projectReadinessRead(q *Request, r *contract.ProjectReadinessRequest) (cont
 	if status {
 		return out, nil
 	}
-	out.Hosts, err = queueProjectChecks(q, in, pid, deref(r.CallerSessionId), project)
+	waits, err := projectReadinessPlacementWaits(q, pid, project)
+	if err != nil {
+		return none, err
+	}
+	accessMark, err := readinessAccessMarks(q)
+	if err != nil {
+		return none, err
+	}
+	out.Hosts, err = queueProjectChecks(q, in, pid, deref(r.CallerSessionId), project, waits, accessMark)
 	if err != nil {
 		return none, err
 	}
@@ -1120,9 +1140,10 @@ func projectReadinessRead(q *Request, r *contract.ProjectReadinessRequest) (cont
 }
 
 // queueProjectChecks: check mode of one project: its accesses' tests and a readiness check of each of its hosts.
-func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession string, project rawObject) ([]contract.ProjectReadinessHost, error) {
+func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession string, project rawObject, waits map[string]bool,
+	accessMark func(string, rawObject) json.RawMessage) ([]contract.ProjectReadinessHost, error) {
 	out := []contract.ProjectReadinessHost{}
-	if err := checkAccess(q, in, pid, project, true); err != nil {
+	if err := checkAccess(q, in, pid, project, true, accessMark); err != nil {
 		return nil, err
 	}
 	settings := agentView[struct {
@@ -1140,11 +1161,6 @@ func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession stri
 		return ok && projectpublisher.Required(ref)
 	}) {
 		hosts = append(hosts, projectpublisher.Executor)
-	}
-	// Read once for all hosts: a queued check of one host changes no other host's wait.
-	waits, err := projectReadinessPlacementWaits(q, pid, project)
-	if err != nil {
-		return nil, err
 	}
 	seen := map[string]bool{}
 	for _, hid := range hosts {
@@ -1170,7 +1186,8 @@ func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession stri
 // checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
 // right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and the
 // connection's access_check. A check that spends money runs only when asked, not daily.
-func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject, asked bool) error {
+func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject, asked bool,
+	accessMark func(string, rawObject) json.RawMessage) error {
 	for _, g := range in.grants[pid] {
 		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "server"}, g.Kind) {
 			if err := accessQueue(q, g.ID, "", "probe"); err != nil {
@@ -1184,11 +1201,7 @@ func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject,
 			accessCheckLater(q, c, false)
 		}
 	}
-	accessMark, err := readinessAccessMarks(q)
-	if err != nil {
-		return err
-	}
-	_, err = unscoped(q, func() (struct{}, error) {
+	_, err := unscoped(q, func() (struct{}, error) {
 		return struct{}{}, q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessAccessKey + pid,
 			Value: accessMark(pid, project), UpdatedBy: "system:readiness"})
 	})
