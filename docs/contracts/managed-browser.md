@@ -62,6 +62,18 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   preferences (observed: viewport enlarged, `devicePixelRatio` 1), and CSS zoom, device-scale emulation and pinch are not
   page zoom. A zoom check stays unverified until the pinned browser can apply real page zoom (for example a full
   Chrome pin) under the same confinement.
+- `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
+  returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
+  must be trusted touch events. The adapter restores its input emulation after the tap. Record the app
+  effect separately. A navigation that destroys the observation before readback leaves the evidence unknown.
+- `open_tab` takes a unique CSS selector for a same-origin link in the main document. It follows the link
+  with a Chromium click that opens a new tab. Only one extra tab from the original tab is admitted during
+  this action. The tab is intercepted before resuming and inherits the grant, viewport and color scheme.
+  Other popups remain blocked. `return_tab` closes the extra tab and activates the same original document.
+  Use `evaluate` before opening and after returning to compare the original route, document focus,
+  focused control, page and pane scroll positions, and the card state. Record the destination and each
+  comparison separately. Tabs are unavailable in private scenes and DAM production. `close` removes
+  the whole browser session, including an open extra tab.
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.
@@ -86,6 +98,13 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `dam-agents`. The adapter stops reading at the first mismatch or excess byte.
 
 ## Site access grants
+
+- A restricted-role check uses a separately declared, explicitly selected `verify_read_only` target
+  with an owner-granted test principal and a fresh managed browser. Verify the identity and effective role
+  first, then an allowed read and the site's genuine denial on a restricted surface. Keep the report to
+  non-sensitive status and state. An absent target, grant, matching identity or role is `unavailable`.
+  Use the existing site-target readiness and grant route for separate provisioning. A local 404 or
+  substituted response does not prove a restricted role. Close the browser when finished.
 
 - R-PROJECT-SITE-ACCESS. Project settings declare agent site-access intent by exact HTTPS origin, role and scope.
   An independent owner grant binds the intended principal and probe to private credentials. Live access requires that

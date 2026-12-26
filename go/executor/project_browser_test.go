@@ -169,7 +169,7 @@ module.exports={chromium:{}};
 }
 
 func browserKeepsCredentials(t *testing.T) {
-	dir := browserFixture(t, browserSiteFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	dir := browserFixture(t, browserSiteFixture+browserInteractionFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
 	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
 	noErr(t, err)
 	cfg["timeoutMs"] = 3000
@@ -177,6 +177,17 @@ func browserKeepsCredentials(t *testing.T) {
 		{"navigate", M{"url": browserTestOrigin, "includeText": true},
 			`{"result":null,"url":"https://dam.invalid/","title":"[redacted]","text":"[redacted] [redacted] [redacted]"}`},
 		{"navigate", M{"url": browserTestOrigin + ".evil.invalid"}, ""},
+		{"open_tab", M{"selector": "#outside"}, ""},
+		{"return_tab", M{}, ""},
+		{"open_tab", M{"selector": "#card"}, `{"url":"https://dam.invalid/card","focused":true}`},
+		{"navigate", M{"url": browserTestPreview}, ""},
+		{"open_tab", M{"selector": "#card"}, ""},
+		{"return_tab", M{}, `{"url":"https://dam.invalid/","focused":true}`},
+		{"tap", M{"selector": "#card"},
+			`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":"https://dam.invalid/","title":"[redacted]"}`},
+		{"tap", M{"selector": "#card", "force": true}, ""},
+		{"close", M{}, "Browser closed"},
+		{"navigate", M{"url": browserTestOrigin}, `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`},
 		{"navigate", M{"url": browserTestOrigin + "/protocol-loss"}, ""},
 	})
 }
@@ -300,6 +311,7 @@ const expected = {'x-dam-verification-token':token, 'x-dam-aux':auxToken};
 let socket;
 let requestID = 0;
 const intercepted = new Map();
+const closedTargets = new Set();
 class Socket extends EventEmitter {
   static OPEN = 1;
   constructor() {
@@ -319,6 +331,7 @@ class Socket extends EventEmitter {
       if (method === 'Target.setAutoAttach' && !sessionId) this.deliver({
         method:'Target.attachedToTarget', params:{sessionId:'fixture',targetInfo:{type:'page',targetId:'page'}}
       });
+      if (method === 'Target.closeTarget') closedTargets.add(params.targetId);
       if (['Fetch.continueRequest','Fetch.failRequest','Fetch.continueResponse'].includes(method))
         intercepted.get(params.requestId)({method, params});
     });
@@ -326,10 +339,10 @@ class Socket extends EventEmitter {
 }
 global.WebSocket = Socket;
 // paused sends one request or response of the page to the browser's policy and returns the decision.
-async function paused(url, params = {}, headers = {}, method = 'GET') {
+async function paused(url, params = {}, headers = {}, method = 'GET', sessionId = 'fixture') {
   const requestId = String(++requestID);
   const decision = new Promise(resolve => intercepted.set(requestId, resolve));
-  socket.deliver({method:'Fetch.requestPaused',sessionId:'fixture',params:{requestId, frameId:'top', request:{url,method,headers}, ...params}});
+  socket.deliver({method:'Fetch.requestPaused',sessionId,params:{requestId, frameId:'top', request:{url,method,headers}, ...params}});
   const reply = await decision;
   intercepted.delete(requestId);
   return {requestId, method:reply.method, params:reply.params,
@@ -381,6 +394,70 @@ const page = {
 };
 const context = {pages:()=>[page],cookies:async()=>[{value:cookie}],routeWebSocket:async()=>{},close:async()=>{}};
 module.exports = {chromium:{connectOverCDP:async()=>({contexts:()=>[context]})}};
+`
+
+// The adapter fixture checks dispatch, scope and cleanup. Chromium event trust and foreground focus need live evidence.
+const browserInteractionFixture = `
+let resolveTab, activePage=page, extraClosed=0, touchEnabled=false;
+const extraPage={
+  url:()=>origin+'/card',
+  waitForURL:async match=>assert.equal(match(new URL(origin+'/card')),true),
+  on:()=>{},
+  bringToFront:async()=>{activePage=extraPage;},
+  evaluate:async()=>activePage===extraPage,
+  close:async()=>{extraClosed++;},
+};
+page.bringToFront=async()=>{activePage=page;};
+page.evaluate=async (_,selector)=>{
+  if (!selector) return activePage===page && extraClosed===1;
+  return {url:selector==='#outside'?cfg.previewOrigins[0]:origin+'/card',blank:true};
+};
+const select=page.locator;
+page.locator=selector=>({
+  ...select(selector),
+  click:async options=>{
+    assert.equal(selector,'css=#card');
+    if (options.trial) return;
+    socket.deliver({method:'Target.attachedToTarget',params:{
+      sessionId:'extra',targetInfo:{type:'page',targetId:'extra',openerId:'page'},
+    }});
+    socket.deliver({method:'Target.attachedToTarget',params:{
+      sessionId:'unsolicited',targetInfo:{type:'page',targetId:'unsolicited',openerId:'page'},
+    }});
+    sends(await paused(origin+'/card',{}, {},'GET','extra'),expected);
+    refuses(await paused(cfg.previewOrigins[0],{},expected,'GET','extra'));
+    assert.deepEqual([...closedTargets],['unsolicited']);
+    resolveTab(extraPage);
+  },
+  boundingBox:async()=>({x:4,y:6,width:12,height:18}),
+});
+context.waitForEvent=()=>new Promise(resolve=>{resolveTab=resolve;});
+let touchEvents=[];
+context.newCDPSession=async current=>({
+  detach:async()=>assert.equal(touchEnabled,false),
+  send:async (method,params)=>{
+    if (current===extraPage) {
+      assert.equal(method,'Target.getTargetInfo');
+      return {targetInfo:{targetId:'extra'}};
+    }
+    if (method==='Page.getFrameTree') return {frameTree:{frame:{id:'top'}}};
+    if (method==='Page.createIsolatedWorld') return {executionContextId:15};
+    if (method==='Runtime.evaluate') {
+      assert.equal(params.contextId,15);
+      if (params.expression!=='finishFleetTap()') return {result:{value:true}};
+      assert.deepEqual(touchEvents,['touchStart','touchEnd']);
+      return {result:{value:{pointerdown:{pointerType:'touch',isTrusted:true},pointerup:{pointerType:'touch',isTrusted:true}}}};
+    }
+    if (method==='Emulation.setTouchEmulationEnabled') {
+      touchEnabled=params.enabled;
+      return {};
+    }
+    assert.equal(method,'Input.dispatchTouchEvent');
+    assert.equal(touchEnabled,true);
+    assert.deepEqual(params.touchPoints,params.type==='touchStart'?[{x:10,y:15}]:[]);
+    touchEvents.push(params.type);
+  },
+});
 `
 
 const browserPrivateFixture = `
