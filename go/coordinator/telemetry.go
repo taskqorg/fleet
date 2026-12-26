@@ -1267,8 +1267,46 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	} else if err != nil {
 		return out, fail(503, "Span store: "+err.Error())
 	}
+	if len(out.Spans)+len(out.Groups) == 0 && offset == 0 && len(r.Where) > 0 {
+		if err := telemetryUnknownKeys(q, r, &out, params); err != nil {
+			return out, fail(503, "Span store: "+err.Error())
+		}
+	}
 	cutTelemetryReply(&out, int(limit), int(offset), view == "spans" && r.Attributes == nil, len(r.Attributes) > 0)
 	return out, nil
+}
+
+// telemetryUnknownKeys names in narrow the where keys that no span of the asked time has, whatever the other filters say:
+// without that a typing error reads as "nothing happened". A lookup over its limit says nothing.
+func telemetryUnknownKeys(q *Request, r *contract.TelemetryQueryRequest, out *contract.TelemetryQueryReply, params map[string]string) error {
+	moment, err := telemetryMoment(r, &contract.TelemetryQueryReply{}, params)
+	if err != nil {
+		return err
+	}
+	asked := make([]string, len(r.Where))
+	for i, a := range r.Where {
+		asked[i] = a.Key
+	}
+	params["asked"] = clickhouseStrings(asked)
+	var rows []struct{ K string }
+	err = spanStore.QueryWith(q.ctx(), `SELECT DISTINCT arrayJoin(arrayIntersect(mapKeys(attrs), {asked:Array(String)})) AS K FROM span WHERE `+
+		strings.Join(append(moment, "("+q.spanFilter(params)+")"), " AND "), params, telemetryQueryLimits, &rows)
+	if obs.LimitHit(err) != "" {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var unknown []string
+	for _, key := range asked {
+		// db.calls and db.ms are spelled right and no span holds them: they are made from columns.
+		if key != "db.calls" && key != "db.ms" && !slices.ContainsFunc(rows, func(x struct{ K string }) bool { return x.K == key }) && !slices.Contains(unknown, strconv.Quote(key)) {
+			unknown = append(unknown, strconv.Quote(key))
+		}
+	}
+	if len(unknown) > 0 {
+		out.Narrow = ptr("No span of the asked time has the attribute key " + strings.Join(unknown, ", ") + " that where names. Check the spelling.")
+	}
+	return nil
 }
 
 // cutTelemetryReply keeps whole rows within the row and byte limits, says what was left out and gives the cursor of the

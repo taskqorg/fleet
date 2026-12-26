@@ -29,8 +29,8 @@ func SpoolCapDrops(lock *os.File) (uint64, bool) {
 	return binary.LittleEndian.Uint64(raw[:]), err == nil
 }
 
-// SpoolLine appends one span line to <dir>/current.jsonl. A busy lock or a failed write loses it and answers false (help,
-// never block); a line over maxBytes of file is counted in the lock file instead.
+// SpoolLine appends one span line to <dir>/current.jsonl. A lock it cannot get or a failed write loses it and answers
+// false (help, never fail the work); a line over maxBytes of file is counted in the lock file instead.
 func SpoolLine(dir string, line []byte, maxBytes int64) bool {
 	lock := LockSpool(dir)
 	if lock == nil {
