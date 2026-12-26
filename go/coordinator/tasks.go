@@ -2560,6 +2560,14 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 }
 
 func questionRowsRead(q *Request, p db.TaskQuestionsParams, projects, exclude []string, includeEligibility bool) ([]contract.QuestionRow, error) {
+	rows, err := readQuestionListRows(q, p, projects, exclude, includeEligibility)
+	if err != nil {
+		return nil, err
+	}
+	return enrichQuestionListRows(q, rows, includeEligibility)
+}
+
+func readQuestionListRows(q *Request, p db.TaskQuestionsParams, projects, exclude []string, includeEligibility bool) ([]db.TaskQuestionsRow, error) {
 	p.Projects, p.ProjectsNull = projectSplit(projects)
 	p.Excluded, p.ExcludeNull = projectSplit(exclude)
 	p.IncludeEligibility = includeEligibility
@@ -2568,11 +2576,11 @@ func questionRowsRead(q *Request, p db.TaskQuestionsParams, projects, exclude []
 		p.Projects = nil
 	}
 	finishRows := q.questionListTiming.start(questionListRows)
-	rs, err := q.db().TaskQuestions(q.ctx(), p)
-	finishRows()
-	if err != nil {
-		return nil, err
-	}
+	defer finishRows()
+	return q.db().TaskQuestions(q.ctx(), p)
+}
+
+func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibility bool) ([]contract.QuestionRow, error) {
 	contexts, err := acceptanceContexts(q, rs)
 	if err != nil {
 		return nil, err

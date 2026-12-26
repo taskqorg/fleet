@@ -1255,6 +1255,14 @@ func sqlSessionPage(f rowFilter, o sessionOrder, after []any, limit int) (string
 	return fmt.Sprintf("SELECT %s,%s FROM (%s) x WHERE %s ORDER BY %s LIMIT %d", sqlSessionListCols, o.cols(), sqlSessionSelect, strings.Join(c, " AND "), o.by(), limit), p, nil
 }
 
+// sqlProjectConversationCandidates counts the visible project conversations and finds the recent IDs in list order.
+func sqlProjectConversationCandidates(f rowFilter, o sessionOrder, limit int) (string, []any) {
+	var p []any
+	c := sessionScopeWhere(f, &p)
+	return fmt.Sprintf("SELECT x.id,x.profile_id,count(*) OVER () AS total FROM (%s) x WHERE %s ORDER BY %s LIMIT %d",
+		sqlSessionSelect, strings.Join(c, " AND "), o.by(), limit), p
+}
+
 // sqlSessionRows: the rows of ids that the filtered list holds (list_membership), in list order.
 func sqlSessionRows(f rowFilter, o sessionOrder, ids []string) (string, []any, error) {
 	p := []any{}
