@@ -404,6 +404,14 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			e.BotContext.Cause = prov.BotWake.Cause
 		}
 	}
+	// A pipeline step that publishes, or a publishing profile with write access, never starts where the project decided
+	// not to publish.
+	if x := agentView[dispatchExecution](e); publishingOff(recOf(e.ProjectSnapshot)["content"]) && publishes(&x) &&
+		(deref(x.PipelineStepID) != "" || agentView[struct {
+			Publishing bool `json:"publishing"`
+		}](e.AgentConfig).Publishing) {
+		return none, fail(403, "This project does not publish (execution.forge is false), so work that publishes does not start")
+	}
 	if err := executionStart(q, from, &e); err != nil {
 		return none, err
 	}

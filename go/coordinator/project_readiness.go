@@ -859,6 +859,19 @@ func rememberReadinessSince(q *Request, pid string, r readinessReport, now int64
 	return q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessSinceKey + pid, Value: jsonBytes(next), UpdatedBy: "system:readiness"})
 }
 
+// publishingOff: the saved project bundle says execution.forge: false, a decision that the project never publishes. The
+// effective settings show the same false for a missing value, which is still a gap.
+func publishingOff(bundle []byte) bool {
+	var b struct {
+		Settings struct {
+			Execution struct {
+				Forge *bool `json:"forge"`
+			} `json:"execution"`
+		} `json:"settings"`
+	}
+	return json.Unmarshal(bundle, &b) == nil && b.Settings.Execution.Forge != nil && !*b.Settings.Execution.Forge
+}
+
 // projectReadinessOf is the one judgement: project -> ready, not ready or not proven, with its items.
 func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObject) (readinessReport, error) {
 	settings := withResolvedRoles(q, raw) // grants and roles read the effective roles
@@ -896,7 +909,12 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		readinessMissing(&i, "Fleet owner", "Add the project's repository")
 		global(i, "")
 	}
-	if cfg.Execution == nil || !cfg.Execution.Forge {
+	head, _, err := headText(q, "project", pid)
+	if err != nil {
+		return report, err
+	}
+	neverPublishes := publishingOff(head)
+	if !neverPublishes && (cfg.Execution == nil || !cfg.Execution.Forge) {
 		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing", "")
 		readinessMissing(&i, "Fleet owner", "Turn on publishing in the project's execution settings")
 		global(i, "")
@@ -939,7 +957,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	for _, repo := range cfg.Repos {
-		if repo.Connection == "" {
+		// A repository's named connection serves publishing; the host's "remote" check proves reading the code.
+		if repo.Connection == "" || neverPublishes {
 			continue
 		}
 		i, name, err := readinessRepoConnection(q, pid, repo)
