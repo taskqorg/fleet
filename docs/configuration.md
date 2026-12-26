@@ -276,7 +276,7 @@ Readiness runs on the hosts, so it is the evidence for repository access. A netw
 - `setup`: a setup script given as a path exists in the checkout.
 - `accounts`: each host account bound for a role harness is `ready`.
 - `claude-placement` and `claude-login` for projects with a Claude role ([Host settings: Claude placement](#host-settings-claude-placement)).
-- `harness:<harness>`, ok with reason `not-offered`, for a role's harness the host leaves off on purpose: no account of it in the host's registry, or Claude with no placement (PDS18). Dispatch never sends that harness there, so it is no failure and the harness gets no checks of its own.
+- `harness:<harness>`, ok with reason `not-offered`, for a role's harness the host leaves off on purpose: no account of it in the host's registry, or Claude with no placement. Dispatch never sends that harness there, so it is no failure and the harness gets no checks of its own.
 
 Not built: push dry-run, `gh auth status`, registry and cloud whoami, toolchain versions, scratch worktree create and remove, coordinator-side checks that context files and role profiles resolve.
 
@@ -383,7 +383,7 @@ Claude runs only where the host allows it ([Lab](designs/fleet-lab.md)). The set
 |---|---|---|
 | `mac` | macOS | owner-mac |
 | `windows-wsl` | Linux under WSL, detected from `/proc/sys/kernel/osrelease` naming Microsoft | windows (WSL user `alexk`) |
-| `linux-server` | Linux outside WSL, for bots only. The owner's one action: sign in `claude-owner` there as the executor's user (`fleet-agent`); agents never read or copy the login. A host administrator first names the binding in the host's account registry | pds18-native ([drop-in](../deploy/infrastructure/fleet-executor-pds18.conf)) |
+| `linux-server` | Linux outside WSL, for every run (owner decision, 26 December 2026). The owner's one action: sign in `claude-owner` there as the executor's user (`fleet-agent`); agents never read or copy the login. A host administrator first names the binding in the host's account registry | pds18-native ([drop-in](../deploy/infrastructure/fleet-executor-pds18.conf)) |
 | unset | nowhere: Claude is refused | |
 
 A value that does not match the platform is refused (`claude-placement-platform-mismatch`). A WSL host with `windows-wsl` reports platform `win32`, so Claude gates treat it as Windows. Readiness reports `claude-placement` for projects with a Claude role on a host that offers Claude.

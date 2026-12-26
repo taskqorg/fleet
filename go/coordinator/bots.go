@@ -238,8 +238,7 @@ func validateBotSettings(q *Request, settings contract.BotSettings) error {
 	return nil
 }
 
-// botOwnRun: a turn of a bot's conversation, not a task or pipeline run it made. Only such a run may use Claude on a
-// Linux server (docs/designs/fleet-lab.md R3.8).
+// botOwnRun: a turn of a bot's conversation, not a task or pipeline run it made.
 func botOwnRun(e *dispatchExecution) bool {
 	return e.BotContext != nil && e.TaskID == nil && e.PipelineRunID == nil
 }

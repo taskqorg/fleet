@@ -1657,10 +1657,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
 				continue
 			}
-			if harness == "claude" && hv.Platform == string(contract.PlatformLinux) && !botOwnRun(e) {
-				skip(RefusalPlacementOnlyHost, "Claude on "+id+" is for bots only", "placement:only:host")
-				continue
-			}
 			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
 				skip(code, reason, cause)
 				continue

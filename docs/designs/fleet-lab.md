@@ -42,7 +42,7 @@ Lab adds no run machinery of its own. A trial is a `pipeline_run` execution with
 | R3.5 | "Experiment" is the whole comparison; "example" is one input item. |
 | R3.6 | An agent proposes examples; the owner approves each with a pass/fail rating. |
 | R3.7 | Budget action is configurable: "pause and ask" and "stop" are both supported. |
-| R3.8 | Claude on Windows is WSL only. Claude runs on the Mac, on Windows, and on a named Linux server, there for bots only. |
+| R3.8 | Claude on Windows is WSL only. Claude runs on the Mac, on Windows, and on a named Linux server, by the same rules on each (owner decision, 26 December 2026). |
 | R3.9 | Provider keys live in the coordinator's 0600 secret directory with encrypted backup; Postgres holds metadata only ([fleet-connections.md](fleet-connections.md)). |
 | R3.10 | First pipelines: web research; Codex vs Claude page with and without a skill; Meshy asset pipeline once qualified. Asset pipelines and the character pipeline: [fleet-asset-pipelines.md](fleet-asset-pipelines.md). |
 | Q1 | Storage is Postgres tables, not JSON documents and not ClickHouse: `experiment` (with its [record](#experiment-record) columns), `score`, and the append-only `experiment_note`. Amended 2026-11-11: the record needs typed columns and notes; a journal artifact would be a legacy stopgap. |
@@ -286,7 +286,7 @@ The draft screen saves the person's goal and hypothesis through existing experim
 
 Host setting `FLEET_CLAUDE_PLACEMENT` (`mac | windows-wsl | linux-server`, [configuration.md](../configuration.md)) decides where Claude may run; readiness verifies it (WSL detected from the kernel release) and checks the login file under Fleet's config directory. The delivery worker (not built) applies the same rule.
 
-`linux-server` names `pds18-native`. Placement gives Claude on a Linux server to a bot's own conversation turn only, whatever login is there, before and after the login exists. Not protected: every agent that runs on that server as the executor's user can read the login file, as it can the Codex logins there today.
+`linux-server` names `pds18-native`. Placement offers Claude there to every run, by the same rules as on the other hosts (owner decision, 26 December 2026). Not protected: every agent that runs on that server as the executor's user can read the login file, as it can the Codex logins there today.
 
 ## Removal in one cut (R3.1)
 
