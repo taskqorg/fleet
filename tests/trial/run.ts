@@ -90,6 +90,8 @@ await step('S4 main chain: a queued task is started, run by the executor, return
   const task = await op('task_create', {projectId: B, title: `Make a ${MARK} file, smoke:file`, expectedOutcome: 'One file.'});
   const turn = await w.turn('smoke:file');
   const seriesArgs = {metric: 'tasks_completed', hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS};
+  const taskHistory = await turn.tool('fleet', 'live_host_history', {hostId: HOST, hours: 24, toMs: seriesArgs.toMs});
+  assert.equal(taskHistory.hourly.points.length, 24);
   const agentSeries = await turn.tool('fleet', 'analytics_series', seriesArgs);
   const webSeries = await op('analytics_series', {...seriesArgs, projectIds: [B]});
   assert.deepEqual(agentSeries.scope.projectIds, [B]);
@@ -320,6 +322,71 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
   } finally {
     c.sql(`UPDATE task SET project_id=${lit(B)}, accepted_at=${lit(accepted)} WHERE id=${lit(first.taskId)}`);
   }
+
+  // Replay an executor-written start at a closed UTC boundary, then restore the record.
+  const starts = {hostId: HOST, hours: 24, toMs: midnight + HOUR_MS};
+  const hostHistory = async (args: object, person = OWNER) =>
+    (await op('live_host_history', {...starts, ...args}, person)).hourly;
+  const startedAt = sql(`SELECT started_at FROM execution WHERE id=${lit(first.executionId)}`);
+  const setStart = (at: string) => c.sql(`UPDATE execution SET started_at=${lit(at)} WHERE id=${lit(first.executionId)}`);
+  try {
+    let point = (await hostHistory({projectIds: [B]})).points.at(-1);
+    assert.equal(point.starts, 0);
+    setStart(iso(midnight));
+    const day = await hostHistory({projectIds: [B]});
+    point = day.points.at(-1);
+    assert.deepEqual([point.fromMs, point.toMs, point.starts, point.startsByHarness.codex], [midnight, midnight + HOUR_MS, 1, 1]);
+    assert.equal(point.expectedMinutes, 60);
+    assert.equal(point.cpuLoadPct, undefined, 'disabled telemetry is a gap');
+    const week = await hostHistory({hours: 168, projectIds: [B]});
+    assert.equal(week.points.length, 168);
+    assert.deepEqual(week.points.slice(-24), day.points);
+    const obs = async (args: object, person = OWNER) => (await hostHistory(args, person)).points.at(-1);
+    assert.equal((await obs({})).starts, 1);
+    assert.deepEqual((await obs({projectIds: ['desiign', B]})).startsByHarness, {codex: 1});
+    assert.equal((await obs({projectIds: ['desiign']})).outsideStarts, 1);
+    assert.equal((await obs({projectIds: ['-']})).outsideStarts, 1);
+    assert.equal((await obs({excludeProjectIds: [B]})).starts, 0);
+    assert.equal((await obs({projectIds: [B], excludeProjectIds: [B]})).starts, 0);
+    c.sql(`UPDATE execution SET project_id=NULL WHERE id=${lit(first.executionId)}`);
+    try {
+      assert.equal((await obs({projectIds: ['-']})).starts, 1);
+      assert.equal((await obs({excludeProjectIds: ['-']})).starts, 0);
+    } finally {
+      c.sql(`UPDATE execution SET project_id=${lit(B)} WHERE id=${lit(first.executionId)}`);
+    }
+    const priorName = sql(`SELECT payload->>'name' FROM host WHERE host_id=${lit(HOST)}`);
+    const label = 'renamed-trial-host';
+    const setHost = (holder: string, name: string) => c.sql(`UPDATE host SET holder=${lit(holder)},
+      payload=jsonb_set(payload,'{name}',to_jsonb(${lit(name)}::text)) WHERE host_id=${lit(HOST)}`);
+    try {
+      setHost(MEMBER, label); // same registered host ID, with a new label and a limited holder
+      assert.deepEqual((await hostHistory({projectIds: [B]})).points, day.points);
+      const narrower = await op('live_host_history', {...starts, projectIds: ['desiign']}, MEMBER);
+      assert.equal(narrower.hourly.points.at(-1).outsideStarts, 0);
+      assert.equal(narrower.hourly.capacity, undefined);
+      assert.equal(narrower.resourceError, 'Resource history requires full access');
+      assert.equal((await ask('live_host_history', {...starts, projectIds: [B]}, MEMBER)).status, 404);
+      assert.equal((await ask('live_host_history', {...starts, hostId: label})).status, 404);
+    } finally {
+      setHost(OWNER, priorName);
+    }
+    assert.equal((await ask('live_host_history', {...starts, toMs: starts.toMs + 1})).status, 400);
+    // The deployed request shape applies saved exclusions to its totals too.
+    setStart(iso(Math.floor(Date.now() / 60_000) * 60_000 - 60_000));
+    const prefs = await op('person_settings_get', {});
+    const legacyLast = async () =>
+      (await op('live_host_history', {projectIds: ['desiign']})).hosts.find((h: any) => h.hostId === HOST).buckets.at(-1);
+    assert.ok((await legacyLast()).outsideStarts > 0);
+    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+    try {
+      assert.equal((await legacyLast()).outsideStarts, 0);
+    } finally {
+      await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+    }
+  } finally {
+    setStart(startedAt);
+  }
 });
 
 await step('S3 separation: no credentials, another host and a person without project B get and change nothing of it; a read grant cannot write', async () => {
@@ -483,10 +550,34 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   const [held, short] = [await start('smoke:held'), await start('smoke:short')];
   const [turn, brief] = [await w.turn('smoke:held'), await w.turn('smoke:short')];
   await until('both runs started', 20_000, () => [held, short].every(x => state(x.executionId) === 'running'));
+  // The owner-directed agent may see both projects. Focus A alone leaves B in the complement until it is ignored.
+  const focus = ['desiign'];
+  const hostRequest = {hostId: HOST, hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS, projectIds: focus};
+  const prefs = await op('person_settings_get', {});
+  await op('session_update', {sessionId: held.sessionId, projectIds: [...focus, B]});
+  try {
+    const before = (await turn.tool('fleet', 'live_host_history', hostRequest)).hourly;
+    assert.ok(before.recent15m.outsideStarts > 0);
+    assert.ok(before.recent15m.outsideStartsByHarness.codex > 0);
+    await op('person_settings_set', {focus, ignored: [B]});
+    for (const read of [() => turn.tool('fleet', 'live_host_history', hostRequest), () => op('live_host_history', hostRequest)]) {
+      const {hourly} = await read();
+      assert.equal(hourly.recent15m.outsideStarts, 0);
+      assert.equal(hourly.recent15m.outsideStartsByHarness, undefined);
+      assert.deepEqual(hourly.capacity, before.capacity);
+    }
+    const all = await turn.tool('fleet', 'live_host_history', {...hostRequest, projectIds: []});
+    assert.equal(all.hourly.recent15m.starts, 0);
+  } finally {
+    await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+    await op('session_update', {sessionId: held.sessionId, projectIds: []});
+  }
   await op('message_send', {sessionId: held.sessionId, requestId: randomUUID(), text: 'smoke:next', delivery: 'queue'});
   await Promise.all([w.halt('SIGKILL', 5_000), w.killExecutor()]);
   brief.finish('Ended while Fleet was down.');
   await w.start();
+  const history = await op('live_host_history', {hostId: HOST, hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS, projectIds: [B]});
+  assert.ok(history.hourly.recent15m.starts >= 2, 'starts survive coordinator restart');
   let listed = false;
   const watch = (path: string, body: any) => { if (path === '/api/hosts/poll') listed ||= JSON.stringify(body.activeExecutions ?? []).includes(held.executionId); };
   w.hooks.add(watch);

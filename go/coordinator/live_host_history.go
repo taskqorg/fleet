@@ -3,12 +3,11 @@ package main
 import (
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -18,13 +17,30 @@ const (
 
 func init() { op("live_host_history", liveHostHistory) }
 
-func liveHostHistory(q *Request, _ *contract.LiveHostHistoryRequest) (contract.LiveHostHistoryReply, error) {
-	until := time.Now().UTC().Truncate(time.Minute)
+func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract.LiveHostHistoryReply, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	until := now.Truncate(time.Minute)
 	from := until.Add(-liveHostBuckets * liveHostBucket)
 	reply := contract.LiveHostHistoryReply{
 		FromMs: from.UnixMilli(), BucketMs: liveHostBucket.Milliseconds(), Hosts: []contract.LiveHostHistory{},
 	}
+	hourly := req.Hours != nil || req.ToMs != nil || req.HostId != nil
+	if hourly {
+		if strings.TrimSpace(valueOr(req.HostId)) == "" {
+			return reply, fail(400, "Specify hostId for hourly history")
+		}
+		var err error
+		from, until, err = liveSeriesBounds(valueOr(req.Hours), valueOr(req.ToMs), now, req.ToMs != nil)
+		if err != nil {
+			return reply, err
+		}
+		reply.FromMs, reply.BucketMs = from.UnixMilli(), time.Hour.Milliseconds()
+	}
 
+	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds)
+	if err != nil {
+		return reply, err
+	}
 	records, err := hostRecords(q)
 	if err != nil {
 		return reply, err
@@ -41,51 +57,57 @@ func liveHostHistory(q *Request, _ *contract.LiveHostHistoryRequest) (contract.L
 		visible[h.ID] = !h.removed()
 	}
 	var ids []string
-	for id, show := range visible {
-		if show {
-			ids = append(ids, id)
+	if hourly {
+		if !visible[*req.HostId] {
+			return reply, fail(404, "Unknown host")
 		}
+		ids = []string{*req.HostId}
+	} else {
+		for id, show := range visible {
+			if show {
+				ids = append(ids, id)
+			}
+		}
+		slices.Sort(ids)
 	}
-	slices.Sort(ids)
 	if len(ids) == 0 {
 		return reply, nil
 	}
+	focused := len(scope.ProjectIds) > 0
+	args := db.LiveHostStartsParams{
+		Hosts: ids, FromAt: tstz(from), UntilAt: tstz(until), BucketSeconds: int32(reply.BucketMs / 1000),
+		Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
+	}
+	if hourly {
+		args.CurrentFrom, args.RecentFrom, args.AsOf = tstz(now.Truncate(time.Hour)), tstz(now.Add(-15*time.Minute)), tstz(now)
+		return liveHostHourly(q, reply, args, focused, records, observations)
+	}
+
 	byHost := make(map[string][]contract.LiveHostBucket, len(ids))
 	for _, id := range ids {
 		buckets := make([]contract.LiveHostBucket, liveHostBuckets)
+		if focused {
+			for i := range buckets {
+				buckets[i].OutsideStarts = ptr(int64(0))
+			}
+		}
 		reply.Hosts = append(reply.Hosts, contract.LiveHostHistory{HostId: id, Buckets: buckets})
 		byHost[id] = buckets
 	}
-	rows, err := q.db().LiveHostStarts(q.ctx(), db.LiveHostStartsParams{
-		Hosts: ids, FromAt: pgtype.Timestamptz{Time: from, Valid: true}, UntilAt: pgtype.Timestamptz{Time: until, Valid: true},
-	})
+	rows, err := q.db().LiveHostStarts(q.ctx(), args)
 	if err != nil {
 		return reply, err
 	}
 	for _, row := range rows {
-		if row.HostID != nil {
-			buckets := byHost[*row.HostID]
-			index := int(row.Bucket.Time.Sub(from) / liveHostBucket)
-			if index >= 0 && index < len(buckets) {
-				buckets[index].Starts = row.Starts
-			}
+		buckets := byHost[row.HostID]
+		index := int(row.Bucket.Time.Sub(from) / liveHostBucket)
+		buckets[index].Starts += row.Starts
+		if focused {
+			*buckets[index].OutsideStarts += row.Outside
 		}
 	}
 
-	// Retained projectless system telemetry requires full access. Scoped starts remain available to other callers.
-	if !fullAccess(q.person) {
-		reply.ResourceError = ptr("Resource history requires full access")
-		return reply, nil
-	}
-	if spanStore == nil {
-		reply.ResourceError = ptr("Resource history unavailable")
-		return reply, nil
-	}
-	points, err := readLiveHostPoints(q.ctx(), ids, from.UnixMilli(), until.UnixMilli())
-	if err != nil {
-		reply.ResourceError = ptr("Resource history unavailable")
-		return reply, nil
-	}
+	points := liveHostResources(q, &reply, args)
 	swapFirst := map[string]float64{} // by host, the first reading of the hour
 	for _, p := range points {
 		buckets := byHost[p.Host]
@@ -125,33 +147,45 @@ func recordLiveSwap(b *contract.LiveHostBucket, p liveHostPoint, first map[strin
 }
 
 func recordLiveHostPoint(b *contract.LiveHostBucket, p liveHostPoint) {
-	if validLiveReading(p.Load) && p.Cpus != nil && *p.Cpus > 0 {
-		value := 100 * *p.Load / float64(*p.Cpus)
-		if !math.IsInf(value, 0) && (b.CpuLoadPct == nil || value > *b.CpuLoadPct) {
-			b.CpuLoadPct = &value
-		}
+	reading := liveHostReading(p)
+	if reading.CpuLoadPct != nil && (b.CpuLoadPct == nil || *reading.CpuLoadPct > *b.CpuLoadPct) {
+		b.CpuLoadPct = reading.CpuLoadPct
 	}
-	if validLiveReading(p.MemFree) && validLiveReading(p.MemTotal) && *p.MemTotal > 0 && *p.MemFree <= *p.MemTotal {
-		value := 100 * (1 - *p.MemFree / *p.MemTotal)
-		if b.RamUsedPct == nil || value > *b.RamUsedPct {
-			b.RamUsedPct = &value
-		}
+	if reading.RamUsedPct != nil && (b.RamUsedPct == nil || *reading.RamUsedPct > *b.RamUsedPct) {
+		b.RamUsedPct = reading.RamUsedPct
 	}
-	if validLiveReading(p.DiskFree) && (b.DiskFreeBytes == nil || *p.DiskFree <= *b.DiskFreeBytes) {
-		b.DiskFreeBytes, b.DiskTotalBytes = p.DiskFree, nil
-		if validLiveReading(p.DiskTotal) && *p.DiskTotal > 0 && *p.DiskFree <= *p.DiskTotal {
-			b.DiskTotalBytes = p.DiskTotal
-		}
+	if reading.DiskFreeBytes != nil && (b.DiskFreeBytes == nil || *reading.DiskFreeBytes <= *b.DiskFreeBytes) {
+		b.DiskFreeBytes, b.DiskTotalBytes = reading.DiskFreeBytes, reading.DiskTotalBytes
 		b.DiskSeverity = nil
 		// Live history also judges a reading without a total, against the floor's lower bound.
 		total := b.DiskTotalBytes
 		if total == nil {
-			total = ptr(max(float64(contract.HostDiskFloorBytes), *p.DiskFree))
+			total = ptr(max(float64(contract.HostDiskFloorBytes), *b.DiskFreeBytes))
 		}
-		if level := diskLevel(p.Host, *p.DiskFree, total); level != nil && *level == contract.HostDiskCapacityLevelFailure {
+		if level := diskLevel(p.Host, *b.DiskFreeBytes, total); level != nil && *level == contract.HostDiskCapacityLevelFailure {
 			b.DiskSeverity = ptr("danger")
 		} else if level != nil {
 			b.DiskSeverity = ptr("attention")
 		}
 	}
+}
+
+func liveHostReading(p liveHostPoint) contract.LiveHostLatest {
+	out := contract.LiveHostLatest{AtMs: p.Stamp}
+	if validLiveReading(p.Load) && p.Cpus != nil && *p.Cpus > 0 {
+		out.CpuLoadPct = ptr(100 * (*p.Load / float64(*p.Cpus)))
+		if !validLiveReading(out.CpuLoadPct) {
+			out.CpuLoadPct = nil
+		}
+	}
+	if validLiveReading(p.MemFree) && validLiveReading(p.MemTotal) && *p.MemTotal > 0 && *p.MemFree <= *p.MemTotal {
+		out.RamUsedPct = ptr(100 * (1 - *p.MemFree / *p.MemTotal))
+	}
+	if validLiveReading(p.DiskFree) {
+		out.DiskFreeBytes, out.DiskSource = p.DiskFree, p.DiskSource
+		if validLiveReading(p.DiskTotal) && *p.DiskTotal > 0 && *p.DiskFree <= *p.DiskTotal {
+			out.DiskTotalBytes = p.DiskTotal
+		}
+	}
+	return out
 }

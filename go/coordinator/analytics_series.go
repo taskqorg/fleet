@@ -20,13 +20,9 @@ func init() {
 func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract.AnalyticsSeriesReply, error) {
 	var out contract.AnalyticsSeriesReply
 	asOf := time.Now().UTC().Truncate(time.Millisecond)
-	to := time.UnixMilli(req.ToMs).UTC()
-	if req.Hours != 24 && req.Hours != 168 {
-		return out, fail(400, "hours must be 24 or 168")
-	}
-	from := to.Add(-time.Duration(req.Hours) * time.Hour)
-	if !jsonGiven(recOf(q.body)["toMs"]) || from.Year() < 1 || to.After(asOf) || !to.Equal(to.Truncate(time.Hour)) {
-		return out, fail(400, "toMs must end a complete UTC hour and the window must start in year 1 or later")
+	from, to, err := liveSeriesBounds(req.Hours, req.ToMs, asOf, jsonGiven(recOf(q.body)["toMs"]))
+	if err != nil {
+		return out, err
 	}
 	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
 	if err != nil {
@@ -63,6 +59,18 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	}
 	out.Revision = payloadSHA([]byte(revisions.String()))
 	return out, nil
+}
+
+func liveSeriesBounds(hours, toMs int64, asOf time.Time, hasTo bool) (from, to time.Time, err error) {
+	if hours != 24 && hours != 168 {
+		return from, to, fail(400, "hours must be 24 or 168")
+	}
+	to = time.UnixMilli(toMs).UTC()
+	from = to.Add(-time.Duration(hours) * time.Hour)
+	if !hasTo || from.Year() < 1 || to.After(asOf) || !to.Equal(to.Truncate(time.Hour)) {
+		return from, to, fail(400, "toMs must end a complete UTC hour and the window must start in year 1 or later")
+	}
+	return from, to, nil
 }
 
 func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandRequest) (contract.AnalyticsSeriesExpandReply, error) {

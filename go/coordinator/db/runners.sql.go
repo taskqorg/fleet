@@ -13,29 +13,69 @@ import (
 )
 
 const liveHostStarts = `-- name: LiveHostStarts :many
-SELECT host_id, date_bin(interval '5 minutes', started_at, $1::timestamptz)::timestamptz AS bucket,
- count(*)::bigint AS starts
-FROM execution
-WHERE started_at >= $1::timestamptz AND started_at < $2::timestamptz
- AND host_id = ANY($3::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
-GROUP BY host_id, bucket
+WITH eligible AS MATERIALIZED (
+    SELECT host_id::text AS host_id, started_at, coalesce(nullif(harness, ''), 'unknown')::text AS harness,
+        (cardinality($1::text[]) = 0 OR coalesce(project_id, '-') = ANY($1::text[])) AS in_focus
+    FROM execution
+    WHERE host_id = ANY($2::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
+      AND NOT coalesce(project_id, '-') = ANY($3::text[])
+      AND ($4::text[] IS NULL OR coalesce(project_id, '-') = ANY($4::text[]))
+      AND ((started_at >= $5::timestamptz AND started_at < $6::timestamptz)
+           OR (started_at >= least($7::timestamptz, $8::timestamptz)
+               AND started_at < $9::timestamptz))
+), samples AS (
+    SELECT host_id, harness, in_focus, 'closed' AS window_kind,
+        date_bin(make_interval(secs => $10::integer), started_at, $5::timestamptz) AS bucket
+    FROM eligible WHERE started_at >= $5::timestamptz AND started_at < $6::timestamptz
+    UNION ALL
+    SELECT host_id, harness, in_focus, 'current', $7::timestamptz
+    FROM eligible WHERE started_at >= $7::timestamptz AND started_at < $9::timestamptz
+    UNION ALL
+    SELECT host_id, harness, in_focus, 'recent', $8::timestamptz
+    FROM eligible WHERE started_at >= $8::timestamptz AND started_at < $9::timestamptz
+)
+SELECT host_id::text AS host_id, harness::text AS harness, window_kind::text AS window_kind, bucket::timestamptz AS bucket,
+    count(*) FILTER (WHERE in_focus)::bigint AS starts,
+    count(*) FILTER (WHERE NOT in_focus)::bigint AS outside
+FROM samples GROUP BY host_id, harness, window_kind, bucket
 `
 
 type LiveHostStartsParams struct {
-	FromAt  pgtype.Timestamptz
-	UntilAt pgtype.Timestamptz
-	Hosts   []string
+	Focus         []string
+	Hosts         []string
+	Ignored       []string
+	AgentProjects []string
+	FromAt        pgtype.Timestamptz
+	UntilAt       pgtype.Timestamptz
+	CurrentFrom   pgtype.Timestamptz
+	RecentFrom    pgtype.Timestamptz
+	AsOf          pgtype.Timestamptz
+	BucketSeconds int32
 }
 
 type LiveHostStartsRow struct {
-	HostID *string
-	Bucket pgtype.Timestamptz
-	Starts int64
+	HostID     string
+	Harness    string
+	WindowKind string
+	Bucket     pgtype.Timestamptz
+	Starts     int64
+	Outside    int64
 }
 
-// Real starts on visible hosts. RLS applies before counting. A queued run without a start contributes nothing.
+// RLS, saved exclusions and the agent boundary apply before any grouping.
 func (q *Queries) LiveHostStarts(ctx context.Context, arg LiveHostStartsParams) ([]LiveHostStartsRow, error) {
-	rows, err := q.db.Query(ctx, liveHostStarts, arg.FromAt, arg.UntilAt, arg.Hosts)
+	rows, err := q.db.Query(ctx, liveHostStarts,
+		arg.Focus,
+		arg.Hosts,
+		arg.Ignored,
+		arg.AgentProjects,
+		arg.FromAt,
+		arg.UntilAt,
+		arg.CurrentFrom,
+		arg.RecentFrom,
+		arg.AsOf,
+		arg.BucketSeconds,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +83,14 @@ func (q *Queries) LiveHostStarts(ctx context.Context, arg LiveHostStartsParams) 
 	var items []LiveHostStartsRow
 	for rows.Next() {
 		var i LiveHostStartsRow
-		if err := rows.Scan(&i.HostID, &i.Bucket, &i.Starts); err != nil {
+		if err := rows.Scan(
+			&i.HostID,
+			&i.Harness,
+			&i.WindowKind,
+			&i.Bucket,
+			&i.Starts,
+			&i.Outside,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
