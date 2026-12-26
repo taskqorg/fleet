@@ -2,7 +2,7 @@
 
 Service files and scripts for running Fleet. Nothing here is applied automatically.
 
-* `build-release.sh <commit> <out-dir> <version> <previous> [os/arch ...]`: one release tarball per target (`fleet-<version>-<os>-<arch>.tgz`) and `SHA256SUMS` from a clean `git archive`; run by `.github/workflows/release.yml` and for local trials (`linux/amd64` on Linux x86_64 only: it runs the pinned tools to make `host-payload.json`). Every tarball has the same layout: `fleet-coordinator`, `fleet-gateway`, `fleet-executor`, `fleet-update` (static Go binaries), `dist/app/`, `config/`, `deploy/`, `scripts/lab/` (Lab script steps), `release.json` (`version`, `previous`, `commit`, `target`, `builtAt`, and from `RELEASE_PACING` the pacing fields `parts` and `executor`).
+* `build-release.sh <commit> <out-dir> <version> <previous> [os/arch ...]`: one release tarball per target (`fleet-<version>-<os>-<arch>.tgz`) and `SHA256SUMS` from a clean `git archive`; run by `.github/workflows/release.yml` and for local trials (`linux/amd64` on Linux x86_64 only: it runs the pinned tools to make `host-payload.json`). Every tarball has the same layout: `fleet-coordinator`, `fleet-gateway`, `fleet-executor`, `fleet-update` (static Go binaries), `dist/app/`, `dist/public-limits/`, `config/`, `deploy/`, `scripts/lab/` (Lab script steps), `release.json` (`version`, `previous`, `commit`, `target`, `builtAt`, and from `RELEASE_PACING` the pacing fields `parts` and `executor`).
 * `release-parts.sh <commit>`: the content digest of each release part (`executor`, `cliPins`, `toolPins`, `coordinator`, `web`) as JSON, in a checkout of the commit ([host updates section 7](../docs/designs/fleet-host-updates.md#7-release-pacing)).
 * `release-pacing.sh <commit> <version> <previous> <immediate|normal>`: `parts` and `executor` (`changedIn`, `urgentIn`) for `release.json` and `latest.json`, from the parts and the previous release's `latest.json`.
 * `release-urgency.sh <previous commit> <commit>`: the batch's urgency class, `immediate <reason>` (label `release:now` or `security` on a merged pull request, or a host protocol schema change) or `normal`.
@@ -16,6 +16,14 @@ Service files and scripts for running Fleet. Nothing here is applied automatical
 * `hosts/macos/`: launchd agents for the Mac (executor with `AbandonProcessGroup=true`, `fleet-update`, Garage, cloudflared). Existing Linux/WSL and Mac hosts need a one-time unit reload (`systemctl --user daemon-reload && systemctl --user restart fleet-executor`, or `launchctl bootout`/`bootstrap`) to pick up unit changes (`fleet-update` never rewrites static units).
 
 Design: [data foundation](../docs/designs/fleet-data-foundation.md) Phase 0 and §10; [self-update](../docs/designs/fleet-self-update.md).
+
+## Public subscription limits
+
+The release contains the static dashboard under `dist/public-limits/`. On the public host, attach [the Caddy site candidate](infrastructure/public-limits.caddy.candidate) to the dedicated `limits.ufobe.com` origin after DNS and TLS are configured. The release installer does not install Caddy sites.
+
+Set `FLEET_PUBLIC_LIMITS_DIR` for the coordinator to an existing directory it can write and Caddy can read. Use the same snapshot directory in the Caddy configuration. Set `FLEET_PUBLIC_LIMITS_WEB_ROOT` for Caddy if the active release is installed outside the candidate's default path. Grant Caddy read and traverse access only as needed for those paths.
+
+Validate the Caddy configuration before reload. Check `/`, `/limits.webmanifest`, and `/limits.json` through HTTPS. Read back `version` and confirm `generatedMs` advances after a successful collection. An unrelated path such as `/api/health` must return 404. To roll back exposure, remove the dedicated Caddy site and reload the previously validated configuration.
 
 ## Releases
 

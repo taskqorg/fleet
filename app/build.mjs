@@ -7,6 +7,7 @@ import { basename } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { uiCss, tokens } from '../packages/ui/scripts/tokens.mjs';
 import { solidEsbuildPlugin } from '../packages/ui/scripts/solid-esbuild.mjs';
+import './public-limits/build.mjs';
 
 const root = new URL('..', import.meta.url), out = new URL('../dist/app/', import.meta.url);
 const shellCacheEnabled = process.env.FLEET_APP_SHELL_CACHE !== '0';
