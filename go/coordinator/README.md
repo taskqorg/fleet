@@ -10,6 +10,8 @@ Dispatch rebuilds a bounded handoff for a Codex continuation when the earlier la
 
 The component groups its implementation by domain: projects, tasks, sessions and executions; versioned definitions and pipelines; hosts, accounts, connections and limits; artifacts and S3 storage; Lab evaluation; delivery, telemetry and watch passes. Typed public contracts live in the sibling [`../contract`](../contract) package.
 
+The optional public limits pass writes only the [public limits snapshot](../../docs/designs/fleet-people-access.md#public-limits-snapshot) into the configured static directory.
+
 With a configured span store, the coordinator records [Go profile function readings](../../docs/designs/fleet-telemetry.md#go-profiles) alongside the executor's readings. Full-access callers use `telemetry_query` to read them.
 
 For a delivery completion gap, call `telemetry_trace` with `deliveryWindow: {fromMs, beforeMs}` in Unix milliseconds. A caller with full access gets the longest retained, completed `pass.delivery` trace whose start falls in that half-open window. The periodic pass records preflight, repository collection, samples, change notification, snapshot and task reconciliation as applicable. Forge read spans distinguish the cache lock, token preparation and outbound request. `delivery.db-begin` covers connection acquisition through PostgreSQL BEGIN. `delivery.db` includes transaction work and settlement, and its `db.ms` and slowest statement cover every statement of the transaction, with the existing GLOBAL and DISPATCH lock waits nested inside it.
