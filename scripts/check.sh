@@ -16,7 +16,12 @@ if [[ $(uname -s) == Linux && -n ${FLEET_EXECUTION_ID:-} && ${FLEET_CHECK_SCRATC
     go|go-test|smoke|all) exec scripts/check-scratch.sh --pg -- scripts/check.sh "$@" ;;
   esac
 fi
-step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
+step() {
+  local t=$SECONDS
+  echo "check: starting $*"
+  "$@"
+  echo "check: $* ($((SECONDS - t)) s)"
+}
 in_dir() (cd "$1" || exit; shift; "$@")
 # The build and run stages each own their job list. In a Fleet execution, finish
 # each job before starting the next, including the PostgreSQL-using shards.
