@@ -39,17 +39,17 @@ func codingToolContext(ctx context.Context, tool, home string) error {
 // rootless Podman there only joins an existing pause process. When the check fails on Linux (after a boot, or the pause
 // process was lost), the user's systemd manager, which has no such limit, starts one and the check runs once more.
 func podmanReady(ctx context.Context, env []string, dir string) error {
+	podman := podmanPath(env)
+	if !filepath.IsAbs(podman) { // no podman on this host: nothing to run, so no failed exec.podman call
+		return &exec.Error{Name: podman, Err: exec.ErrNotFound}
+	}
 	info := func() error {
-		c := obs.Command(podmanPath(env), "info", "--format", "{{.Host.Security.Rootless}}").Cmd
+		c := obs.Command(podman, "info", "--format", "{{.Host.Security.Rootless}}").Cmd
 		c.Env, c.Dir = env, dir
 		return toolProbe(ctx, c)
 	}
 	err := info()
 	if err == nil || ctx.Err() != nil || runtime.GOOS != "linux" {
-		return err
-	}
-	podman := podmanPath(env)
-	if !filepath.IsAbs(podman) {
 		return err
 	}
 	// KillMode=process: the pause process outlives the transient unit that made it.
