@@ -7,14 +7,16 @@ import (
 	"fleet/contract"
 )
 
-func (a *App) updateIdle(ctx context.Context) (bool, error) {
-	var occupied bool
+func (a *App) updateIdle(ctx context.Context) (string, error) {
+	var blocker string
 	err := a.store.Read(ctx, nil, func(q *Request) error {
 		rows, err := q.db().DispRunningByHost(q.ctx())
-		occupied = len(rows) > 0
+		if len(rows) > 0 {
+			blocker = "occupied host slots"
+		}
 		return err
 	})
-	return !occupied, err
+	return blocker, err
 }
 
 func (a *App) trackUpdateRequests(next http.Handler) http.Handler {

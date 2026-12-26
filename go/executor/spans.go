@@ -837,7 +837,8 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		hb.Set("missing.swap", reason)
 		hb.Set("missing.disk_free", reason)
 		hb.Set("missing.work_disk_free", reason)
-		*memoryActivity = nil
+		var unknown hostMemoryActivity
+		*memoryActivity = unknown
 		clear(prev)
 	}
 	memoryOnset.record(ctx, hb, time.Now())
@@ -902,7 +903,7 @@ func readHeartbeat(root string, activity hostMemoryActivity, cpu *hostCPUSampler
 	} else {
 		hb.Set("missing.work_disk_free", "unavailable")
 	}
-	readings.table, _ = processes()
+	readings.table, _ = snapshotPS()
 	return readings
 }
 

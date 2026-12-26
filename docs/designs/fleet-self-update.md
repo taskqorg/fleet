@@ -203,6 +203,8 @@ The executor leaves new work commands pending at the coordinator. It keeps proce
 
 During the drain, the executor reaps launches with a missing or terminal command once the worker lock is clear, at least one owned process identity is recorded, and the recorded processes and groups are gone. Live workers, surviving processes and unresolved ownership keep their launch fences. A launch without process identities still needs the existing explicit stop to release its launch-window fence.
 
+On Linux and WSL, the executor reads process state directly from procfs for cleanup and reaping. A process that exited during the scan can disappear from the snapshot. An unreadable process record leaves the scan unconfirmed. The pending update reason includes the first observed blocker, such as a command, launch, required transfer or outbox delivery. If a readiness check cannot complete, the reason says the drain could not be verified.
+
 On macOS, process identity uses `kern.proc.pid` start time, including for PIDs now owned by another user. This preserves the journal's seconds and microseconds format. Signals still require the kernel's PID-version check. If the same abandoned launch holds three consecutive update attempts through the full grace period, the executor reports a host Problem with the launch and the recorded PIDs still unresolved. A successful drain or removal of the launch clears the Problem.
 
 The executor replaces itself in place only while its local drain is sealed. If the in-place replacement does not qualify, the unit restart fallback takes a fresh drain from the current process before requesting a restart. Rollback takes its own drain before changing `current`. These rules take effect as hosts pick up the new updater and executor.

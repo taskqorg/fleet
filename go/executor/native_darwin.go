@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func snapshotProcesses() ([]proc, error) { return snapshotPS() }
+
 // Seatbelt already enforces the socket policy on macOS.
 func shellSocketFilter() (*os.File, error) { return nil, nil }
 

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +26,9 @@ const (
 )
 
 var ErrBusy = errors.New("executor work is draining")
+
+// Check returns the work holding the drain, or an empty string when idle.
+type Check func(context.Context) (string, error)
 
 type Gate struct {
 	// ObserveAttempt, if set before Listen, samples before the grace period
@@ -71,21 +75,24 @@ func (g *Gate) CanSelfExec() bool {
 	return g.sealed && g.allowSelfExec
 }
 
-func (g *Gate) quiesce(ctx context.Context, idle func(context.Context) (bool, error)) (bool, error) {
+func (g *Gate) quiesce(ctx context.Context, idle Check) (string, error) {
 	g.mu.Lock()
 	revision, active := g.revision, g.active
 	g.mu.Unlock()
 	if active != 0 {
-		return false, nil
+		return fmt.Sprintf("%d in-flight operations", active), nil
 	}
-	clear, err := idle(ctx)
-	if err != nil || !clear {
-		return false, err
+	blocker, err := idle(ctx)
+	if err != nil || blocker != "" {
+		return blocker, err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sealed = g.revision == revision
-	return g.sealed, nil
+	if !g.sealed {
+		return "work entered during the idle check", nil
+	}
+	return "", nil
 }
 
 func socketPath(home, part string) string {
@@ -95,7 +102,7 @@ func socketPath(home, part string) string {
 // Listen uses a service-private directory. Only the service user and the
 // privileged updater can request a drain. activateIdle is the executor's
 // readiness for in-place replacement; nil uses idle.
-func Listen(ctx context.Context, part string, gate *Gate, idle, activateIdle func(context.Context) (bool, error)) error {
+func Listen(ctx context.Context, part string, gate *Gate, idle, activateIdle Check) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -114,7 +121,7 @@ func Listen(ctx context.Context, part string, gate *Gate, idle, activateIdle fun
 	return nil
 }
 
-func listen(ctx context.Context, path string, gate *Gate, idle func(context.Context) (bool, error), allowSelfExec bool) error {
+func listen(ctx context.Context, path string, gate *Gate, idle Check, allowSelfExec bool) error {
 	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -159,7 +166,7 @@ func listen(ctx context.Context, path string, gate *Gate, idle func(context.Cont
 	return nil
 }
 
-func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Context) (bool, error), allowSelfExec bool) {
+func (g *Gate) serve(parent context.Context, conn net.Conn, idle Check, allowSelfExec bool) {
 	defer conn.Close()
 	g.serveMu.Lock()
 	defer g.serveMu.Unlock()
@@ -193,29 +200,40 @@ func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Co
 	defer stopWait()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	result := "timeout\n"
+	var ready bool
 	var checkErr error
+	blocker := "drain readiness could not be verified"
 	for wait.Err() == nil {
-		ok, err := g.quiesce(wait, idle)
-		if err != nil && wait.Err() == nil {
-			checkErr = err
-		}
-		if ok {
-			result = "ready\n"
+		reason, err := g.quiesce(wait, idle)
+		if err == nil && reason == "" {
+			ready = true
 			break
+		}
+		if wait.Err() == nil {
+			checkErr = err
+			if err != nil {
+				blocker = "drain readiness could not be verified"
+			} else {
+				blocker = reason
+			}
 		}
 		select {
 		case <-tick.C:
 		case <-wait.Done():
 		}
 	}
-	if result == "timeout\n" && checkErr != nil {
+	if !ready && checkErr != nil {
 		log.Printf("update drain: readiness check: %v", checkErr)
+	}
+	// The first line is unchanged for an updater from an older release.
+	result := "ready\n"
+	if !ready {
+		result = "timeout\n" + strings.NewReplacer("\r", " ", "\n", " ").Replace(blocker) + "\n"
 	}
 	expired := errors.Is(wait.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	if _, err := io.WriteString(conn, result); err == nil {
-		if observeResult != nil && (result == "ready\n" || expired) {
-			observeResult(parent, expired && result != "ready\n")
+		if observeResult != nil && (ready || expired) {
+			observeResult(parent, expired && !ready)
 		}
 		<-ctx.Done()
 	}
@@ -246,7 +264,7 @@ func Begin(home, part string, allowSelfExec bool) (release func(), err error) {
 			_ = conn.Close()
 		}
 	}()
-	r := bufio.NewReaderSize(conn, 32)
+	r := bufio.NewReader(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if ack, err := r.ReadSlice('\n'); err != nil || string(ack) != "draining\n" {
 		return nil, fmt.Errorf("update drain fence not acknowledged (read error: %v)", err)
@@ -262,6 +280,11 @@ func Begin(home, part string, allowSelfExec bool) (release func(), err error) {
 	case "timeout\n":
 		log.Printf("%s: update drain grace expired after %s", part, grace)
 		if part == "executor" {
+			// Older listeners only send timeout. The existing read deadline also
+			// bounds the wait for their optional second line.
+			if detail, err := r.ReadSlice('\n'); err == nil && len(detail) > 1 {
+				return nil, fmt.Errorf("%w: %s", ErrBusy, strings.TrimSpace(string(detail)))
+			}
 			return nil, ErrBusy
 		}
 	default:

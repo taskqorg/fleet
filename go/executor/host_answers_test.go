@@ -155,7 +155,7 @@ func spansSurviveAnOutage(t *testing.T) {
 	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Oldest == nil || s.Oldest.Attempts != 6 || s.Oldest.AgeMs > time.Hour.Milliseconds() {
 		t.Fatalf("a batch refused since a moment is reported as %+v, %v", s, err)
 	}
-	if idle, err := (&executor{db: db}).updateIdle(t.Context()); err != nil || !idle {
+	if idle, err := (&executor{db: db}).updateIdle(t.Context()); err != nil || idle != "" {
 		t.Fatalf("spans hold an update: %v", err)
 	}
 	status, answered = http.StatusOK, "{}"
