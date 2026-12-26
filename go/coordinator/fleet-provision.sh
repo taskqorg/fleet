@@ -4,8 +4,9 @@
 # command); each run reads one recipe from SSH_ORIGINAL_COMMAND, checks every argument against a strict pattern and
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
+shopt -s dotglob # a folder whose name starts with a dot is taken away like any other
 umask 022
-FLEET_PROVISION_VERSION=8
+FLEET_PROVISION_VERSION=9
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -154,7 +155,17 @@ r_version() { echo "fleet-provision $FLEET_PROVISION_VERSION"; }
 r_os_user() {
 	local user=$1 key=$2 paths=$3
 	want "$user" "$P_USER" user; want "$key" "$P_KEY" key; want "$paths" "$P_PATHS" paths
-	local root="$ROOTS/$user" rw=0
+	local root="$ROOTS/$user" rw=0 items=() item other
+	# The whole list is checked before anything changes; a folder is mounted by its last name, so that must be its own.
+	[[ "$paths" == "-" ]] || IFS=',' read -ra items <<< "$paths"
+	for item in "${items[@]+"${items[@]}"}"; do
+		local src=${item#*:}
+		[[ "$src" != *..* && ! "$src" =~ (^|/)\.(/|$) && "$src" != / && "$src" != */ ]] || die "bad path: $src"
+		[[ -d "$src" ]] || die "no folder: $src"
+		for other in "${items[@]#*:}"; do
+			[[ "$other" == "$src" || "${other##*/}" != "${src##*/}" ]] || die "same folder name: $src and $other"
+		done
+	done
 	id -u "$user" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin "$user"
 	mkdir -p "$root" "$KEYS"
 	chown root:root "$ROOTS" "$root"; chmod 0755 "$ROOTS" "$root"
@@ -162,22 +173,23 @@ r_os_user() {
 	# Mounts: drop the user's mounts that are no longer wanted, add the wanted ones.
 	local wanted=()
 	if [[ "$paths" != "-" ]]; then
-		IFS=',' read -ra items <<< "$paths"
 		for item in "${items[@]}"; do
 			local mode=${item%%:*} src=${item#*:}
-			[[ "$src" != *..* && ! "$src" =~ (^|/)\.(/|$) && "$src" != / && "$src" != */ ]] || die "bad path: $src"
-			[[ -d "$src" ]] || die "no folder: $src"
 			local dst; dst="$root/$(basename "$src")"
 			wanted+=("$dst")
 			[[ "$mode" == rw ]] && rw=1
 			mkdir -p "$dst"
+			# A bind mount is the same file as its source; another one is left from a folder that moved.
+			if mountpoint -q "$dst" && [[ ! "$dst" -ef "$src" ]]; then umount "$dst"; fi
 			if ! mountpoint -q "$dst"; then mount --bind "$src" "$dst"; fi
 			if [[ "$mode" == ro ]]; then mount -o remount,bind,ro "$dst"; else mount -o remount,bind,rw "$dst"; fi
 			sed -i "\\#^[^ ]* $dst none bind#d" /etc/fstab
 			echo "$src $dst none bind,$mode,x-fleet 0 0" >> /etc/fstab
-			# Read for the user: the files' own modes, else an ACL when setfacl exists.
-			if ! runuser -u "$user" -- test -r "$src" -a -x "$src"; then
-				command -v setfacl >/dev/null || die "$user cannot read $src and setfacl is missing (apt install acl)"
+			# Read, and write for rw, for the user: the files' own modes, else an ACL when setfacl exists.
+			local need=(-r "$src" -a -x "$src")
+			[[ "$mode" != rw ]] || need+=(-a -w "$src")
+			if ! runuser -u "$user" -- test "${need[@]}"; then
+				command -v setfacl >/dev/null || die "$user cannot use $src ($mode) and setfacl is missing (apt install acl)"
 				setfacl -R -m "u:$user:rX" "$src"; setfacl -R -d -m "u:$user:rX" "$src"
 				[[ "$mode" == rw ]] && { setfacl -R -m "u:$user:rwX" "$src"; setfacl -R -d -m "u:$user:rwX" "$src"; }
 			fi
@@ -202,6 +214,7 @@ Match User $user
 	ChrootDirectory $root
 	ForceCommand $force
 	AllowTcpForwarding local
+	AllowStreamLocalForwarding no
 	PermitOpen 127.0.0.1:3306 127.0.0.1:5432
 	PermitTTY no
 	X11Forwarding no
@@ -509,12 +522,14 @@ r_jump_allow() {
 	open=$({ grep -F " ssh-ed25519 $key " "$f" | grep -o 'permitopen="[^"]*"' || true; echo "permitopen=\"$target\""; } | awk '!seen[$0]++' | paste -sd, -)
 	{ grep -vF " ssh-ed25519 $key " "$f" | grep -v " fleet:$label\$" || true; echo "restrict,port-forwarding,$open ssh-ed25519 $key fleet:$label"; } > "$f.new"
 	chmod 0644 "$f.new"; mv "$f.new" "$f"
-	if [[ ! -f /etc/ssh/sshd_config.d/fleet-jump.conf ]]; then
+	# Written when missing, and again when an earlier version's block lacks a line.
+	if ! grep -qs AllowStreamLocalForwarding /etc/ssh/sshd_config.d/fleet-jump.conf; then
 		sshd_apply /etc/ssh/sshd_config.d/fleet-jump.conf "fleet-jump configuration not applied" <<EOF
 # fleet-provision $FLEET_PROVISION_VERSION: forwarding only, for the servers behind this one
 Match User fleet-jump
 	AuthorizedKeysFile $KEYS/%u
 	AllowTcpForwarding local
+	AllowStreamLocalForwarding no
 	ForceCommand /usr/sbin/nologin
 	PermitTTY no
 	X11Forwarding no
