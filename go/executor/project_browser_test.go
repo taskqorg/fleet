@@ -408,6 +408,7 @@ const cookie = 'invented-browser-cookie';
 const expected = {'x-dam-verification-token':token, 'x-dam-aux':auxToken};
 let socket;
 let requestID = 0;
+let lateTabReply;
 const intercepted = new Map();
 const closedTargets = new Set();
 class Socket extends EventEmitter {
@@ -424,6 +425,10 @@ class Socket extends EventEmitter {
   deliver(message) { this.emit('message', {data:JSON.stringify(message)}); }
   send(raw) {
     const {id, sessionId, method, params} = JSON.parse(raw);
+    if (sessionId==='extra' && params.requestId==='in-flight') {
+      lateTabReply={id,error:{code:-32001,message:'Session with given id not found.'}};
+      return;
+    }
     queueMicrotask(() => {
       this.deliver({id, result: method === 'Page.getFrameTree' ? {frameTree:{frame:{id:'top'}}} : {}});
       if (method === 'Target.setAutoAttach' && !sessionId) this.deliver({
@@ -503,7 +508,12 @@ const extraPage={
   on:()=>{},
   bringToFront:async()=>{activePage=extraPage;},
   evaluate:async()=>activePage===extraPage,
-  close:async()=>{extraClosed++;},
+  close:async()=>{
+    assert.ok(lateTabReply);
+    socket.deliver(lateTabReply);
+    socket.deliver({method:'Target.detachedFromTarget',params:{sessionId:'extra'}});
+    extraClosed++;
+  },
 };
 page.bringToFront=async()=>{activePage=page;};
 page.evaluate=async (_,selector)=>{
@@ -525,6 +535,9 @@ page.locator=selector=>({
     sends(await paused(origin+'/card',{}, {},'GET','extra'),expected);
     refuses(await paused(cfg.previewOrigins[0],{},expected,'GET','extra'));
     assert.deepEqual([...closedTargets],['unsolicited']);
+    socket.deliver({method:'Fetch.requestPaused',sessionId:'extra',params:{
+      requestId:'in-flight',request:{url:origin+'/poll'},responseStatusCode:200,
+    }});
     resolveTab(extraPage);
   },
   boundingBox:async()=>({x:4,y:6,width:12,height:18}),

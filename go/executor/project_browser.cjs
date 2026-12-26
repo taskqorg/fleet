@@ -440,7 +440,8 @@ async function requireGeneration() {
   }
 }
 const pending = new Map();
-const tabSessions = new Set();
+const tabSessions = new Map();
+const tabRetired = new BrowserProblem('closed');
 async function close() {
   if(closing)return closing;
   closing=(async()=>{
@@ -481,21 +482,25 @@ async function close() {
   try {await closing;}finally{closing=undefined;}
 }
 function targetSend(sessionId,method,params={}) {
+  const ownerTab=tabSessions.get(sessionId);
+  if (ownerTab?.retiring) return Promise.reject(tabRetired);
   return new Promise((resolve,reject)=>{
     const id=++nextCommand;
     const timer=setTimeout(()=>{pending.delete(id);reject(new BrowserProblem('timeout'));failClosed('timeout');},timeout);
-    pending.set(id,{method,resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
+    pending.set(id,{method,ownerTab,resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
     try {control.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));}
     catch {const waiter=pending.get(id);pending.delete(id);waiter.reject(new BrowserProblem('protocol'));}
   });
 }
 async function paused(sessionId,event) {
   if(closing)return; // Leave requests paused until the owned browser exits.
+  const ownerTab=tabSessions.get(sessionId);
+  if (ownerTab?.retiring) return; // Closing the tab discards its paused requests.
   const request=event.request;
   const origin = requestOrigin(request.url);
   const production = origin === cfg.production?.origin;
   const blocked = () => targetSend(sessionId,'Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'});
-  if(!allowed.has(origin) || (tabSessions.has(sessionId) && origin!==tab?.origin) ||
+  if(!allowed.has(origin) || (ownerTab && origin!==ownerTab.origin) ||
       ((cfg.production?.managed || damOrigin) && production !== productionContext))
     return blocked();
   let kind;
@@ -531,7 +536,7 @@ async function paused(sessionId,event) {
   if(production) {
     const socket=control;
     await requireGeneration();
-    if(closing || control!==socket)return;
+    if(closing || control!==socket || ownerTab?.retiring)return;
     usedProduction = true;
     if(authenticated) requestHeaders.push(...privateHeaders);
     if(traceId) requestHeaders.push({name:'traceparent',value:`00-${traceId}-${randomBytes(8).toString('hex')}-01`});
@@ -541,6 +546,8 @@ async function paused(sessionId,event) {
 }
 async function attached(event, parentSession) {
   if(closing)return;
+  const parentTab=tabSessions.get(parentSession);
+  if (parentTab?.retiring) return;
   const {sessionId,targetInfo}=event;
   if(targetInfo.type==='service_worker') {await targetSend(null,'Target.closeTarget',{targetId:targetInfo.targetId});return;}
   if(targetInfo.type==='page') {
@@ -549,7 +556,7 @@ async function attached(event, parentSession) {
       primarySession=sessionId;
     } else if (tab?.opening && !tab.target && targetInfo.openerId === primaryTarget) {
       tab.target=targetInfo.targetId;
-      tabSessions.add(sessionId);
+      tabSessions.set(sessionId,tab);
       if (emulation) {
         await targetSend(sessionId,'Emulation.setDeviceMetricsOverride',{
           ...viewports[emulation.viewport],deviceScaleFactor:1,mobile:false,
@@ -564,7 +571,7 @@ async function attached(event, parentSession) {
       return;
     }
   }
-  if (tabSessions.has(parentSession)) tabSessions.add(sessionId);
+  if (parentTab) tabSessions.set(sessionId,parentTab);
   // Children (including out-of-process frames/workers) must be intercepted before resuming.
   await targetSend(sessionId,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
   const observe = requestOutcomes && sessionId === primarySession &&
@@ -705,7 +712,9 @@ async function open(production = false) {
   const socket=control=new WebSocket('ws://127.0.0.1:'+port+socketPath);
   const failSocket=()=>{if(control===socket)failClosed();};
   await bounded(new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',()=>reject(Error('browser-protocol-failed')),{once:true});}));
-  socket.addEventListener('message',event=>{if(control===socket)targetMessage(event).catch(failSocket);});
+  socket.addEventListener('message',event=>{
+    if(control===socket)targetMessage(event).catch(error=>{if (error!==tabRetired) failSocket();});
+  });
   const disconnected=()=>{if(control===socket)failClosed('disconnected');};
   socket.addEventListener('error',disconnected);
   socket.addEventListener('close',disconnected);
@@ -968,6 +977,12 @@ async function openTab(current, args) {
 async function returnTab(args) {
   if (Object.keys(args).length) throw new BrowserProblem('invalid', true);
   if (!tab) throw new BrowserProblem('tab', true);
+  tab.retiring=true;
+  for (const [id,waiter] of pending) {
+    if (waiter.ownerTab!==tab) continue;
+    pending.delete(id);
+    waiter.reject(tabRetired);
+  }
   await page.close();
   page=tab.original;
   tab=undefined;
