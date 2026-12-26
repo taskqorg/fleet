@@ -115,9 +115,17 @@ func analyticsSeriesScope(q *Request, ids, ignored []string) (contract.Analytics
 	if err := excludeCheck(ignored); err != nil {
 		return scope, err
 	}
+	prefs, err := personSettings(q, q.person.Email)
+	if err != nil {
+		return scope, err
+	}
+	saved := slices.DeleteFunc(prefs.Ignored, func(id string) bool {
+		return (id != "-" && !mayAccessProjectID(q.person, id)) ||
+			(q.seriesProjects != nil && !slices.Contains(q.seriesProjects, id))
+	})
 	scope = contract.AnalyticsSeriesScope{
 		ProjectIds:        canonicalSeriesProjectIDs(ids),
-		ExcludeProjectIds: canonicalSeriesProjectIDs(ignored),
+		ExcludeProjectIds: canonicalSeriesProjectIDs(slices.Concat(ignored, saved)),
 	}
 	named, _ := projectSplit(scope.ProjectIds)
 	for _, id := range named {

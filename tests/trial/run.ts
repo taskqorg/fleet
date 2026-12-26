@@ -240,6 +240,17 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     assert.deepEqual([ignoredFocus.value, ignoredFocus.outside], [0, 0]);
     const own = await observation(['desiign'], [], MEMBER);
     assert.deepEqual([own.value, own.outside], [0, 0]);
+    const prefs = await op('person_settings_get', {});
+    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+    try {
+      const saved = await op('analytics_series', {...request, projectIds: ['desiign']});
+      assert.equal(saved.points.at(-1).observation.outside, 0);
+      assert.deepEqual(saved.scope.excludeProjectIds, [B]);
+      assert.equal((await observation([])).value, 0);
+      assert.equal((await ask('analytics_series_expand', expand)).status, 409);
+    } finally {
+      await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+    }
     assert.equal((await ask('analytics_series', {...request, projectIds: ['unknown-series-project']})).status, 404);
     assert.equal((await ask('analytics_series', request, MEMBER)).status, 404);
     assert.equal((await ask('analytics_series_expand', expand, MEMBER)).status, 404);
