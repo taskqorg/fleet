@@ -66,7 +66,7 @@ func projectBrowserServer(config M, managed bool) M {
 	if !managed {
 		arg = enc(config)
 	}
-	tools := []any{"navigate", "read", "evaluate", "click", "fill", "press", "drag", "tap", "open_tab", "return_tab", "emulate", "screenshot", "close"}
+	tools := []any{"navigate", "read", "evaluate", "click", "fill", "press", "drag", "tap", "open_tab", "return_tab", "zoom", "emulate", "screenshot", "close"}
 	dependencies := M{"fleet-browser-chromium": os.Getenv("FLEET_BROWSER_EXECUTABLE")}
 	owned := []any{"fleet-browser-chromium"}
 	// Match the adapter's discovery for the prepared grant. Preview tools are

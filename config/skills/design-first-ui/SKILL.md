@@ -11,12 +11,15 @@ In Fleet, use managed Linux Chromium through `project-browser` for visual QA. Ne
 
 Use `evaluate` for a specific label, element state or layout measurement. Pass `includeText: true` when an action's rendered body text is needed to verify its outcome. Use `read` when you need the current rendered text without another action.
 
-For sizes beyond desktop and mobile, call `emulate` with `viewport` `nav-open` (1176x506) or `2k` (2560x1440). True page zoom is unsupported: record a zoom check as unverified and never substitute CSS zoom, key events, pinch or device-scale emulation ([contract](../../../docs/contracts/managed-browser.md)).
+For sizes beyond desktop and mobile, call `emulate` with `viewport` `nav-open` (1176x506) or `2k` (2560x1440).
+Use `zoom` to check browser support. An `unsupported` result leaves the zoom check unverified
+([contract](../../../docs/contracts/managed-browser.md)).
 
 For touch, call `tap` and record trusted touch pointer down and up and the rendered action result. For a new-tab
 link, sample the focused control, scroll containers and card state with `evaluate`, then use `open_tab` and
 `return_tab`. Record both routes, tab focus and the original page's state after return. For restricted-role
-verification, use an explicitly selected, authorized target and read back its identity and role first.
+verification, check the separately authorized target in `project_context.siteAccess` before opening it.
+Confirm its caller binding, identity and role in the selected run.
 Record missing tools or target as unavailable. Use the [managed browser contract](../../../docs/contracts/managed-browser.md)
 for the evidence and close each browser after the check.
 

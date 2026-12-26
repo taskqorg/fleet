@@ -740,6 +740,8 @@ const tools = [
     inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},required:['selector'],additionalProperties:false}},
   {name:'return_tab',description:'Close the extra tab and activate the original page. Returns its URL and focus. Use evaluate to compare control focus, scroll and card state.',
     inputSchema:{type:'object',properties:{},additionalProperties:false}},
+  {name:'zoom',description:'Check managed browser page zoom support for 100% (reset), 125%, or 200%. Reports unsupported on the current runtime.',
+    inputSchema:{type:'object',properties:{percent:{enum:[100,125,200]}},required:['percent'],additionalProperties:false}},
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion. Page zoom is not supported.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
   {name:'screenshot',description:'Capture a granted loopback preview or opted-in HTTPS site as PNG. Pass a unique Playwright selector for an element. Use a fresh browser for previews after production. Returns a run-private path and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
@@ -1197,6 +1199,11 @@ async function call(req, signal, progress = {}) {
     return textResult(result);
   }
   if(!tools.some(t=>t.name===name)) throw new BrowserProblem('deniedTool', true);
+  if(name==='zoom') {
+    if (!a || typeof a!=='object' || Array.isArray(a) || Object.keys(a).length!==1 || ![100,125,200].includes(a.percent))
+      throw new BrowserProblem('invalid', true);
+    return textResult({status:'unsupported',reason:'page-zoom-runtime-unqualified'});
+  }
   if(name==='navigate' && tab && requestOrigin(a.url)!==tab.origin)
     throw new BrowserProblem('tab', true);
   if(['tap','open_tab','return_tab'].includes(name) && (!a || typeof a!=='object' || Array.isArray(a)))

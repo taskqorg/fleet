@@ -58,10 +58,16 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   The viewport, `colorScheme` and reduced motion are session state: they apply to the next page and are reapplied
   whenever the page or browser context is replaced, including a first navigation to a granted production URL after
   `emulate` and every preview/production switch. Only the `close` tool clears them.
-- True Chromium page zoom (125%, 200%) is not supported. The pinned `chrome-headless-shell` ignores profile zoom
-  preferences (observed: viewport enlarged, `devicePixelRatio` 1), and CSS zoom, device-scale emulation and pinch are not
-  page zoom. A zoom check stays unverified until the pinned browser can apply real page zoom (for example a full
-  Chrome pin) under the same confinement.
+- `zoom` takes `percent` 100 (reset), 125 or 200. The current runtime returns `status: "unsupported"`
+  without opening, restarting or resizing the browser. The pinned `chrome-headless-shell` ignores profile zoom
+  preferences. CSS zoom, device-scale emulation and pinch cannot supply zoom evidence.
+- Linux CI qualifies full Chrome for Testing separately from the release pin. It stages the digest-pinned candidate
+  with `fleet-update stage-candidate` and uses the same adapter launcher on a loopback-only fixture.
+  Compare the CSS viewport, device-pixel ratio and visual viewport scale at 100%, 125%, 200% and after a new
+  100% profile. A passing trial does not enable the candidate on managed hosts. PDS18's installed AppArmor
+  profile must match the candidate's release-store executable and allow its Chromium user namespace sandbox.
+  An administrator must install and reload that profile before a host qualification. The release keeps its
+  shell pin, and the Design verifier keeps its renderer, while full Chrome is unqualified on managed hosts.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app
@@ -100,7 +106,11 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 ## Site access grants
 
 - A restricted-role check uses a separately declared, explicitly selected `verify_read_only` target
-  with an owner-granted test principal and a fresh managed browser. Verify the identity and effective role
+  with an owner-granted test principal and a fresh managed browser. Read `project_context.siteAccess.targets`
+  first. Check the exact target's scope, mapped role, `authKind` and readiness state. An anonymous target,
+  an operator target or a target without a current `ready` observation is unavailable for this check.
+  Then require `project_context.siteAccess.forCaller` in the selected run to name that target and report
+  `availability: "available"`. Verify the identity and effective role
   first, then an allowed read and the site's genuine denial on a restricted surface. Keep the report to
   non-sensitive status and state. An absent target, grant, matching identity or role is `unavailable`.
   Use the existing site-target readiness and grant route for separate provisioning. A local 404 or
