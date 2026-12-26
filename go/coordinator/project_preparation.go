@@ -669,8 +669,9 @@ func reconcileProjectPreparationQuestion(q *Request, pid string) error {
 		for _, host := range slices.Sorted(maps.Keys(report.ownerMissing)) {
 			gaps = append(gaps, projectPreparationHostGap{HostID: host, Missing: report.ownerMissing[host]})
 		}
-		if len(gaps) == 0 {
-			return struct{}{}, withdrawPreparationQuestions(q, openQs, "Project preparation passed on all online hosts")
+		// A ready project works on its other hosts: its page shows the gap, the owner is not asked.
+		if len(gaps) == 0 || report.setup.State == contract.ProjectSetupStateReady {
+			return struct{}{}, withdrawPreparationQuestions(q, openQs, "Project is ready or no host access is missing")
 		}
 		repoSlug := repoDisplaySlug(primary)
 		var b strings.Builder

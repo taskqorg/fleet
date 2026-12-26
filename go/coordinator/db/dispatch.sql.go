@@ -136,10 +136,11 @@ func (q *Queries) DispArtifactWaits(ctx context.Context, before int64) ([]DispAr
 }
 
 const dispAssignedMemoryRuns = `-- name: DispAssignedMemoryRuns :many
-SELECT coalesce(host_id, '')::text AS host_id, started_at
-FROM execution
-WHERE host_id IS NOT NULL
-  AND kind IN ('agent_run','host_job') AND state IN ('preparing','running')
+SELECT coalesce(e.host_id, '')::text AS host_id, e.started_at
+FROM execution e
+WHERE e.host_id IS NOT NULL AND e.state IN ('preparing','running')
+  AND (e.kind='agent_run' OR e.kind='host_job'
+   AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='script'))
 `
 
 type DispAssignedMemoryRunsRow struct {
@@ -147,6 +148,7 @@ type DispAssignedMemoryRunsRow struct {
 	StartedAt *time.Time
 }
 
+// Of the host jobs only a script takes the memory: the checks and errands Fleet sends (readiness and the like) are short.
 func (q *Queries) DispAssignedMemoryRuns(ctx context.Context) ([]DispAssignedMemoryRunsRow, error) {
 	rows, err := q.db.Query(ctx, dispAssignedMemoryRuns)
 	if err != nil {

@@ -511,10 +511,12 @@ WHERE host_id IS NOT NULL AND kind IN ('agent_run','host_job') AND state IN ('pr
 GROUP BY 1;
 
 -- name: DispAssignedMemoryRuns :many
-SELECT coalesce(host_id, '')::text AS host_id, started_at
-FROM execution
-WHERE host_id IS NOT NULL
-  AND kind IN ('agent_run','host_job') AND state IN ('preparing','running');
+-- Of the host jobs only a script takes the memory: the checks and errands Fleet sends (readiness and the like) are short.
+SELECT coalesce(e.host_id, '')::text AS host_id, e.started_at
+FROM execution e
+WHERE e.host_id IS NOT NULL AND e.state IN ('preparing','running')
+  AND (e.kind='agent_run' OR e.kind='host_job'
+   AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='script'));
 
 -- name: DispReviewSiblings :many
 -- Pending reviews whose callers occupy a full host. Placement follows those reviews across eligible hosts.
