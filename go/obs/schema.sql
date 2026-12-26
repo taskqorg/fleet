@@ -54,8 +54,11 @@ ALTER TABLE span MODIFY TTL toDateTime(start) + INTERVAL 90 DAY;
 ALTER TABLE span ADD INDEX IF NOT EXISTS end_idx addMicroseconds(start, intDiv(duration_ns, 1000)) TYPE minmax GRANULARITY 1;
 ALTER TABLE span MATERIALIZE INDEX end_idx;
 
--- What the request latency rule judges: the duration without the wait the caller asked for (board_read waitSeconds).
-ALTER TABLE span ADD COLUMN IF NOT EXISTS latency_ns UInt64 ALIAS duration_ns - least(duration_ns, toUInt64OrZero(attrs['fleet.requested_wait_ns']));
+-- What the request latency rule judges: the duration without the wait the caller asked for (board_read waitSeconds) and
+-- without the wait for an outside site's sign-in (browser access). MODIFY changes the column a server already has.
+ALTER TABLE span ADD COLUMN IF NOT EXISTS latency_ns UInt64 ALIAS duration_ns;
+
+ALTER TABLE span MODIFY COLUMN latency_ns UInt64 ALIAS duration_ns - least(duration_ns, toUInt64OrZero(attrs['fleet.requested_wait_ns']) + toUInt64OrZero(attrs['fleet.outside_wait_ns']));
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS coordinator_request_minute
 ENGINE = AggregatingMergeTree
