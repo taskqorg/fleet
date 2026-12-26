@@ -28,7 +28,7 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	if !jsonGiven(recOf(q.body)["toMs"]) || from.Year() < 1 || to.After(asOf) || !to.Equal(to.Truncate(time.Hour)) {
 		return out, fail(400, "toMs must end a complete UTC hour and the window must start in year 1 or later")
 	}
-	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds)
+	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
 	if err != nil {
 		return out, err
 	}
@@ -76,7 +76,7 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	if !validDigest(req.Revision) {
 		return out, fail(400, "Expected an analytics_series point revision")
 	}
-	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds)
+	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
 	if err != nil {
 		return out, err
 	}
@@ -102,7 +102,7 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	return out, nil
 }
 
-func analyticsSeriesScope(q *Request, ids, ignored []string) (contract.AnalyticsSeriesScope, error) {
+func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsSeriesScope, error) {
 	var scope contract.AnalyticsSeriesScope
 	for _, field := range []string{"projectIds", "excludeProjectIds"} {
 		if raw := recOf(q.body)[field]; raw != nil && !jsonGiven(raw) {
@@ -115,6 +115,19 @@ func analyticsSeriesScope(q *Request, ids, ignored []string) (contract.Analytics
 	if err := excludeCheck(ignored); err != nil {
 		return scope, err
 	}
+	if q.seriesProjects != nil {
+		if len(q.seriesProjects) == 0 {
+			return scope, fail(403, "Project outside the session focus")
+		}
+		for _, id := range ids {
+			if !slices.Contains(q.seriesProjects, id) {
+				return scope, fail(403, "Project outside the session focus")
+			}
+		}
+		if len(ids) == 0 {
+			ids = q.seriesProjects
+		}
+	}
 	prefs, err := personSettings(q, q.person.Email)
 	if err != nil {
 		return scope, err
@@ -124,8 +137,8 @@ func analyticsSeriesScope(q *Request, ids, ignored []string) (contract.Analytics
 			(q.seriesProjects != nil && !slices.Contains(q.seriesProjects, id))
 	})
 	scope = contract.AnalyticsSeriesScope{
-		ProjectIds:        canonicalSeriesProjectIDs(ids),
-		ExcludeProjectIds: canonicalSeriesProjectIDs(slices.Concat(ignored, saved)),
+		ProjectIds:        canonicalFocusProjectIDs(ids),
+		ExcludeProjectIds: canonicalFocusProjectIDs(slices.Concat(ignored, saved)),
 	}
 	named, _ := projectSplit(scope.ProjectIds)
 	for _, id := range named {
@@ -145,7 +158,7 @@ func analyticsSeriesScope(q *Request, ids, ignored []string) (contract.Analytics
 	return scope, nil
 }
 
-func canonicalSeriesProjectIDs(ids []string) []string {
+func canonicalFocusProjectIDs(ids []string) []string {
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	return nonNilStrs(slices.Compact(ids))

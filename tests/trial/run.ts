@@ -100,6 +100,23 @@ await step('S4 main chain: a queued task is started, run by the executor, return
   });
   assert.deepEqual(agentExpansion.point, point);
   await assert.rejects(turn.tool('fleet', 'analytics_series', {...seriesArgs, projectIds: ['desiign']}), /outside the session focus/);
+  const liveRequest = {window: {from: seriesArgs.toMs - 24 * HOUR_MS, to: seriesArgs.toMs}, triad: true};
+  const agentLive = await turn.tool('fleet', 'analytics_live_indices', liveRequest);
+  const webLive = await op('analytics_live_indices', {...liveRequest, projectId: B});
+  assert.deepEqual(agentLive.scope, webLive.scope);
+  const closedHours = (reply: any) => [reply.flow, reply.lead, reply.cost, reply.waste];
+  assert.deepEqual(closedHours(agentLive), closedHours(webLive));
+  await assert.rejects(turn.tool('fleet', 'analytics_live_indices', {...liveRequest, projectIds: ['desiign', B]}), /outside the session focus/);
+  const livePrefs = await op('person_settings_get', {});
+  await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+  try {
+    const ignoredLive = await turn.tool('fleet', 'analytics_live_indices', liveRequest);
+    assert.deepEqual(ignoredLive.scope.excludeProjectIds, [B]);
+    assert.equal(ignoredLive.recentAgentWorkMs, 0);
+    assert.ok(ignoredLive.flow.every((hour: any) => hour.eligible === 0 && hour.closedTasks === 0));
+  } finally {
+    await op('person_settings_set', {focus: livePrefs.focus, ignored: livePrefs.ignored});
+  }
   const [executionId, sessionId] = sql(`SELECT id, session_id FROM execution WHERE kind='agent_run' AND task_id=${lit(task.id)}`).split('|');
   writeFileSync(join(turn.output, 'result.txt'), `invented ${MARK} result`);
   await turn.tool('fleet', 'worker_done', {outcome: 'succeeded', summary: `The ${MARK} file is ready.`});
@@ -240,21 +257,59 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     assert.deepEqual([ignoredFocus.value, ignoredFocus.outside], [0, 0]);
     const own = await observation(['desiign'], [], MEMBER);
     assert.deepEqual([own.value, own.outside], [0, 0]);
+    const window = {from: request.toMs - 24 * HOUR_MS, to: request.toMs};
+    const getLive = (ids: string[], person = OWNER) => op('analytics_live_indices', {window, triad: true, projectIds: ids}, person);
+    const a = await getLive(['desiign']);
+    assert.equal(a.scopeVersion, 1);
+    assert.equal(a.asOfMs, a.recentAgentWorkAt);
+    assert.equal(a.flow.at(-1).closedTasks, 0);
+    assert.equal(a.flow.at(-1).outsideClosedTasks, 1);
+    const both = await getLive([B, 'desiign', B]);
+    assert.deepEqual(both.scope.projectIds, ['desiign', B]);
+    assert.equal(both.flow.at(-1).outsideClosedTasks, undefined);
+    assert.equal(both.flow.at(-1).closedTasks, 1);
+    assert.equal(both.cost.at(-1).completedTasks, 1);
+    assert.equal((await getLive(['desiign'])).flow.at(-1).outsideClosedTasks, 1);
+    assert.equal((await getLive(['desiign'], MEMBER)).flow.at(-1).outsideClosedTasks, undefined);
+    assert.equal((await ask('analytics_live_indices', {window, projectIds: [B]}, MEMBER)).status, 404);
+    for (const selection of [{projectIds: []}, {excludeProjectIds: []}]) {
+      assert.equal((await ask('analytics_live_indices', {window, projectId: B, ...selection})).status, 400);
+    }
+    const long = await op('analytics_live_indices', {window: {...window, from: request.toMs - 168 * HOUR_MS}, triad: true, projectIds: [B, 'desiign']});
+    for (const series of ['flow', 'cost', 'waste']) assert.deepEqual(long[series].slice(-24), both[series]);
+    assert.deepEqual(long.lead?.filter((hour: any) => Date.parse(hour.from) >= window.from), both.lead);
+
     const prefs = await op('person_settings_get', {});
-    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+    const createdAt = sql(`SELECT created_at FROM task WHERE id=${lit(first.taskId)}`);
+    c.sql(`UPDATE task SET created_at=${lit(iso(midnight - HOUR_MS))} WHERE id=${lit(first.taskId)}`);
     try {
+      const time = await op('analytics_task_time', {window, projectIds: [B, 'desiign']});
+      assert.ok(time.tasks.some((row: any) => row.id === first.taskId));
+      await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
       const saved = await op('analytics_series', {...request, projectIds: ['desiign']});
       assert.equal(saved.points.at(-1).observation.outside, 0);
       assert.deepEqual(saved.scope.excludeProjectIds, [B]);
+      const savedLive = await getLive(['desiign']);
+      assert.deepEqual(savedLive.scope.excludeProjectIds, [B]);
+      assert.equal(savedLive.flow.at(-1).outsideClosedTasks, undefined);
+      for (const ids of [[], [B, 'desiign']]) {
+        const live = await getLive(ids);
+        assert.equal(live.flow.at(-1).closedTasks, 0);
+        assert.equal(live.cost.at(-1).completedTasks, 0);
+        const time = await op('analytics_task_time', {window, projectIds: ids});
+        assert.ok(!time.tasks.some((row: any) => row.id === first.taskId));
+      }
       assert.equal((await observation([])).value, 0);
       assert.equal((await ask('analytics_series_expand', expand)).status, 409);
     } finally {
       await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+      c.sql(`UPDATE task SET created_at=${lit(createdAt)} WHERE id=${lit(first.taskId)}`);
     }
     assert.equal((await ask('analytics_series', {...request, projectIds: ['unknown-series-project']})).status, 404);
     assert.equal((await ask('analytics_series', request, MEMBER)).status, 404);
     assert.equal((await ask('analytics_series_expand', expand, MEMBER)).status, 404);
     c.sql(`UPDATE task SET project_id=NULL WHERE id=${lit(first.taskId)}`);
+    assert.equal((await getLive(['-'])).flow.at(-1).closedTasks, 1);
     const unassigned = await observation(['-']);
     assert.deepEqual([unassigned.value, unassigned.outside], [1, 0]);
     const excludedUnassigned = await observation([], ['-']);

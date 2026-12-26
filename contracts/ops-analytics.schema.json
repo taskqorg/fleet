@@ -2,11 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Coordinator operations of the analytics domain (docs/designs/fleet-analytics.md); the rules are in ops.schema.json $comment and contracts/README.md.",
   "operations": {
-    "analytics_live_indices": {"read": true, "view": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "problem", "trigger", "delivery"], "description": "Hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index."},
+    "analytics_live_indices": {"read": true, "view": true, "errors": [400, 403, 404], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "problem", "trigger", "delivery", "setting-change"], "description": "Scoped hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index."},
     "analytics_query": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "description": "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows"},
     "analytics_series": {"read": true, "errors": [400, 404], "auth": "person", "agent": "bound:focus", "changes": ["task", "setting-change"], "description": "Read tasks_completed for the authorized project selection and its nonignored complement. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Returns closed hourly points, a separate open-hour count, and a rolling 15-minute count."},
     "analytics_series_expand": {"read": true, "errors": [400, 404, 409], "auth": "person", "agent": "bound:focus", "description": "Read in-focus task references behind a closed analytics_series point. Send the same projectIds, excludeProjectIds and metric, the point's observation.fromMs and revision. Use nextAfterTaskId as afterTaskId for more. On 409, reread the series."},
-    "analytics_task_time": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "description": "Recorded step and delay times of visible finished tasks for the current and immediately preceding equal window, using the Lead Time milestone."},
+    "analytics_task_time": {"read": true, "errors": [400, 403, 404], "auth": "person", "agent": "tool", "description": "Recorded step and delay times of visible finished tasks for the current and immediately preceding equal window, using the Lead Time milestone."},
     "analytics_work_report": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "delivery"], "description": "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state; money is two figures never added: billedUsd paid through provider keys, subscriptionUsd the list-price value of subscription work, not a bill), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded."},
     "list_spend": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "session", "definition", "api-connection"], "description": "Cumulative visible spend for a batch of task, conversation or project list rows"},
     "spend_configurations": {"read": true, "errors": [400, 403, 404], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "delivery", "artifact", "question"], "description": "Observational configuration comparison for completed tasks in one project and window"},
@@ -86,7 +86,9 @@
       "type": "object", "unevaluatedProperties": false,
       "properties": {
         "window": {"$ref": "#/$defs/AnalyticsWindow", "description": "Only complete hours inside these bounds are returned."},
-        "projectId": {"type": "string", "description": "Optional project filter within the caller's existing scope."},
+        "projectId": {"type": "string", "description": "Legacy single project. Cannot be combined with either Focus array."},
+        "projectIds": {"type": "array", "items": {"type": "string"}, "description": "Focus selection. Empty or omitted selects All. A dash selects unassigned work."},
+        "excludeProjectIds": {"type": "array", "items": {"type": "string"}, "description": "Exclusions in addition to the caller's saved ignored projects."},
         "triad": {"type": "boolean", "description": "Include hourly task lead time and spend attribution."}
       }
     },
@@ -96,6 +98,10 @@
         "from": {"type": "string"}, "to": {"type": "string"},
         "flow": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowPoint"}},
         "cost": {"type": "array", "items": {"$ref": "#/$defs/LiveCostPoint"}},
+        "scopeVersion": {"type": "integer", "description": "Version 1 confirms that effective Focus applies to all cohorts."},
+        "scope": {"$ref": "#/$defs/AnalyticsSeriesScope"},
+        "asOfMs": {"type": "integer", "description": "Effective observation time in epoch milliseconds."},
+        "releaseProjectIds": {"type": "array", "items": {"type": "string"}, "description": "In-scope projects with an eligible release-history source. Hourly coverage can still be incomplete."},
         "recentAgentWorkMs": {"type": "number", "description": "Observed task agent-run time in the latest three hours."},
         "recentAgentWorkAt": {"type": "integer", "description": "End of the latest three-hour observation in epoch milliseconds."},
         "lead": {"type": "array", "items": {"$ref": "#/$defs/LiveLeadPoint"}},
@@ -113,6 +119,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["from", "eligible", "moving", "inferredOpen", "reasons", "excluded", "share"],
       "properties": {
+        "outsideClosedTasks": {"type": "integer", "description": "Positive count of visible, nonignored task closures outside a Focus in this hour."},
         "closedTasks": {"type": "integer", "description": "Tasks closed in this UTC hour, independent of milestone time and release filters."},
         "from": {"type": "string", "description": "Start of this hour."},
         "eligible": {"type": "integer"}, "moving": {"type": "integer"}, "inferredOpen": {"type": "integer"},

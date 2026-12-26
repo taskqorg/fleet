@@ -114,13 +114,16 @@ WITH hours AS (
     SELECT id, created_at, state_at, state, pause_reason, wait_reason, updated_at
     FROM task
     WHERE tombstoned_at IS NULL AND created_at < $2::pg_catalog.timestamptz
-      AND ($3::text IS NULL OR project_id = $3::text)
+      AND ($3::text[] IS NULL OR coalesce(project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(project_id, '-') = ANY($4::text[])))
       AND (state NOT IN ('completed', 'cancelled', 'failed') OR state_at > $1::pg_catalog.timestamptz)
 ), task_changes AS MATERIALIZED (
     -- Read the change feed once. RLS can make the join estimate small enough to rescan it for every task.
     SELECT task_id, task_watch_state, at, seq
     FROM change
     WHERE kind = 'task' AND task_watch_state <> '' AND at < $2::pg_catalog.timestamptz
+      AND ($3::text[] IS NULL OR coalesce(project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(project_id, '-') = ANY($4::text[])))
 ), state_events AS (
     SELECT a.task_id, CASE WHEN a.verb = 'created'
              THEN coalesce(lead(a.detail->>'from') OVER (PARTITION BY a.task_id ORDER BY a.at, a.seq), t.state::text)
@@ -128,6 +131,8 @@ WITH hours AS (
            a.at, a.seq, false AS change_feed
     FROM activity a JOIN tasks t ON t.id = a.task_id
     WHERE a.kind = 'task' AND a.verb IN ('created','queued','in_progress','waiting','paused','completed','failed','cancelled')
+      AND ($3::text[] IS NULL OR coalesce(a.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(a.project_id, '-') = ANY($4::text[])))
     UNION ALL
     SELECT c.task_id, c.task_watch_state, c.at, c.seq, true
     FROM task_changes c JOIN tasks t ON t.id = c.task_id
@@ -140,9 +145,13 @@ WITH hours AS (
     SELECT coalesce(s.task_id, e.task_id) AS task_id,
            e.started_at, e.ended_at, e.last_seen_at, e.state, e.observation, e.updated_at, e.wait_reason, e.seq
     FROM execution e LEFT JOIN session s ON s.id=e.session_id
+      AND ($3::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY($4::text[])))
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND (e.ended_at > $1::pg_catalog.timestamptz OR e.ended_at IS NULL)
       AND (e.started_at < $2::pg_catalog.timestamptz OR e.state = 'preparing')
+      AND ($3::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($4::text[])))
 ), task_runs AS (
     SELECT r.task_id, r.started_at, r.ended_at, r.last_seen_at, r.state, r.observation, r.updated_at, r.wait_reason, r.seq FROM window_runs r JOIN tasks t ON t.id = r.task_id
 ), runs AS (
@@ -168,26 +177,40 @@ WITH hours AS (
        OR (q.kind = 'operator_decision' AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
            AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)
        OR (q.kind = 'agent_question' AND position('@' IN q.addressed_to) > 0))
-      AND ($3::text IS NULL OR q.project_id = $3::text)
+      AND ($3::text[] IS NULL OR coalesce(q.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(q.project_id, '-') = ANY($4::text[])))
     UNION ALL
     SELECT s.task_id, 'scheduled_observation', greatest(tr.effective_since, tr.last_fire_at), tr.next_at
-    FROM trigger tr JOIN session s ON s.id=tr.session_id JOIN tasks t ON t.id=s.task_id
+    FROM trigger tr JOIN session s ON s.id=tr.session_id
+      AND ($3::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY($4::text[])))
+    JOIN tasks t ON t.id=s.task_id
     WHERE s.tombstoned_at IS NULL AND tr.enabled AND tr.when_kind <> 'manual'
       AND cardinality(tr.if_changed) = 0 AND tr.next_at IS NOT NULL
+      AND ($3::text[] IS NULL OR coalesce(tr.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(tr.project_id, '-') = ANY($4::text[])))
     UNION ALL
     SELECT t.id, 'blocked_problem', p.opened_at, CASE WHEN p.state <> 'open' THEN p.closed_at END
     FROM problem p LEFT JOIN question q ON q.id=p.question_id
+      AND ($3::text[] IS NULL OR coalesce(q.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(q.project_id, '-') = ANY($4::text[])))
     JOIN tasks t ON t.id=coalesce(p.data->>'taskId', q.task_id,
         CASE WHEN p.source='task-recovery' THEN split_part(p.cause,':',3) END)
     WHERE p.tombstoned_at IS NULL AND (p.state='open' OR p.closed_at IS NOT NULL)
       AND p.source <> 'task-run-budget' -- a signal: the task goes on
+      AND ($3::text[] IS NULL OR coalesce(p.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(p.project_id, '-') = ANY($4::text[])))
     UNION ALL
     SELECT m.task_id, 'pending_wake', m.created_at, CASE WHEN m.state <> 'queued' THEN m.updated_at END
     FROM queued_message m JOIN tasks t ON t.id=m.task_id
     WHERE m.tombstoned_at IS NULL
+      AND ($3::text[] IS NULL OR coalesce(m.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(m.project_id, '-') = ANY($4::text[])))
     UNION ALL
     SELECT w.task_id, 'pending_wake', w.created_at, NULL::pg_catalog.timestamptz
     FROM task_wake w JOIN tasks t ON t.id=w.task_id WHERE w.disposition IS NULL
+      AND ($3::text[] IS NULL OR coalesce(w.project_id, '-') = ANY($3::text[]))
+      AND ($4::text[] IS NULL OR NOT (coalesce(w.project_id, '-') = ANY($4::text[])))
 ), wait_ranges AS (
     SELECT task_id,
            range_agg(tstzrange(since, until, '[)')) FILTER (WHERE reason='human_decision') AS human_decision,
@@ -246,9 +269,10 @@ GROUP BY 1,2,3 ORDER BY 1,2,3
 `
 
 type LiveFlowByReasonParams struct {
-	WinFrom   time.Time
-	WinTo     time.Time
-	ProjectID *string
+	WinFrom           time.Time
+	WinTo             time.Time
+	ProjectIds        []string
+	ExcludeProjectIds []string
 }
 
 type LiveFlowByReasonRow struct {
@@ -261,7 +285,12 @@ type LiveFlowByReasonRow struct {
 
 // The flow read reconstructs hourly observations from retained facts under the caller's RLS.
 func (q *Queries) LiveFlowByReason(ctx context.Context, arg LiveFlowByReasonParams) ([]LiveFlowByReasonRow, error) {
-	rows, err := q.db.Query(ctx, liveFlowByReason, arg.WinFrom, arg.WinTo, arg.ProjectID)
+	rows, err := q.db.Query(ctx, liveFlowByReason,
+		arg.WinFrom,
+		arg.WinTo,
+		arg.ProjectIds,
+		arg.ExcludeProjectIds,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -290,50 +319,72 @@ const liveIndexResults = `-- name: LiveIndexResults :many
 WITH requests AS (
     SELECT m.session_id, m.execution_id, m.request_id, m.source, m.sent_by, m.payload
     FROM message m WHERE m.tombstoned_at IS NULL
+      AND ($1::text[] IS NULL OR coalesce(m.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(m.project_id, '-') = ANY($2::text[])))
     UNION ALL
     SELECT m.session_id, m.execution_id, m.request_id, m.source, m.sent_by, m.payload
     FROM queued_message m WHERE m.tombstoned_at IS NULL AND m.state IN ('started','steered')
+      AND ($1::text[] IS NULL OR coalesce(m.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(m.project_id, '-') = ANY($2::text[])))
 ), results AS (
-    SELECT coalesce(t.accepted_at,t.state_at) AS at, false AS bot FROM task t
+    SELECT coalesce(t.accepted_at,t.state_at) AS at, false AS bot, ($1::text[] IS NULL OR coalesce(t.project_id, '-') = ANY($1::text[])) AS in_focus
+    FROM task t
     WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
-      AND ($1::text IS NULL OR t.project_id = $1::text)
-      AND coalesce(t.accepted_at,t.state_at) >= $2::pg_catalog.timestamptz
-      AND coalesce(t.accepted_at,t.state_at) < $3::pg_catalog.timestamptz
+      AND ($2::text[] IS NULL OR NOT (coalesce(t.project_id, '-') = ANY($2::text[])))
+      AND ($3::text[] IS NULL OR coalesce(t.project_id, '-') = ANY($3::text[]))
+      AND (($1::text[] IS NULL OR coalesce(t.project_id, '-') = ANY($1::text[])) OR coalesce(t.accepted_at,t.state_at) >= $4::pg_catalog.timestamptz)
+      AND coalesce(t.accepted_at,t.state_at) >= $5::pg_catalog.timestamptz
+      AND coalesce(t.accepted_at,t.state_at) < $6::pg_catalog.timestamptz
     UNION ALL
-    SELECT min(e.ended_at) AS at, true AS bot
+    SELECT min(e.ended_at) AS at, true AS bot, true AS in_focus
     FROM requests m JOIN session s ON s.id = m.session_id JOIN execution e ON e.id = m.execution_id
     WHERE s.bot_id IS NOT NULL AND s.task_id IS NULL AND e.task_id IS NULL
+      AND ($1::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY($2::text[])))
       AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL AND m.request_id <> ''
       AND coalesce(m.source, 'direct') IN ('direct','telegram','bot_run') AND position('@' IN m.sent_by) > 0
       AND NOT (m.payload ? 'triggerId')
       AND m.request_id !~ '^(reply|fold|fork|start|ci-recovery|wake|project-transition|trigger):'
       AND e.kind = 'agent_run' AND e.state = 'succeeded' AND e.observation = 'confirmed'
-      AND ($1::text IS NULL OR e.project_id = $1::text)
-      AND e.ended_at >= $2::pg_catalog.timestamptz
-      AND e.ended_at < $3::pg_catalog.timestamptz
+      AND ($1::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($2::text[])))
+      AND e.ended_at >= $5::pg_catalog.timestamptz
+      AND e.ended_at < $6::pg_catalog.timestamptz
     GROUP BY m.session_id, m.request_id
 )
 SELECT date_bin('1 hour', at, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
-       count(*) FILTER (WHERE NOT bot)::bigint AS completed_tasks,
+       count(*) FILTER (WHERE NOT bot AND in_focus)::bigint AS completed_tasks,
+       count(*) FILTER (WHERE NOT in_focus)::bigint AS outside_tasks,
        count(*) FILTER (WHERE bot)::bigint AS served_bot_requests
 FROM results GROUP BY 1 ORDER BY 1
 `
 
 type LiveIndexResultsParams struct {
-	ProjectID *string
-	WinFrom   time.Time
-	WinTo     time.Time
+	ProjectIds        []string
+	ExcludeProjectIds []string
+	AgentProjects     []string
+	OutsideFrom       time.Time
+	WinFrom           time.Time
+	WinTo             time.Time
 }
 
 type LiveIndexResultsRow struct {
 	HourAt            time.Time
 	CompletedTasks    int64
+	OutsideTasks      int64
 	ServedBotRequests int64
 }
 
 // The sent receipt covers immediate turns, and the queue covers both promoted and steered requests.
 func (q *Queries) LiveIndexResults(ctx context.Context, arg LiveIndexResultsParams) ([]LiveIndexResultsRow, error) {
-	rows, err := q.db.Query(ctx, liveIndexResults, arg.ProjectID, arg.WinFrom, arg.WinTo)
+	rows, err := q.db.Query(ctx, liveIndexResults,
+		arg.ProjectIds,
+		arg.ExcludeProjectIds,
+		arg.AgentProjects,
+		arg.OutsideFrom,
+		arg.WinFrom,
+		arg.WinTo,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +392,12 @@ func (q *Queries) LiveIndexResults(ctx context.Context, arg LiveIndexResultsPara
 	var items []LiveIndexResultsRow
 	for rows.Next() {
 		var i LiveIndexResultsRow
-		if err := rows.Scan(&i.HourAt, &i.CompletedTasks, &i.ServedBotRequests); err != nil {
+		if err := rows.Scan(
+			&i.HourAt,
+			&i.CompletedTasks,
+			&i.OutsideTasks,
+			&i.ServedBotRequests,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -360,6 +416,8 @@ WITH priced AS (
            -- table for each execution. A missing or hidden session gives no fallback attribution.
            (e.bot_id IS NOT NULL OR (e.session_id IN (
                SELECT s.id FROM session s WHERE s.bot_id IS NOT NULL
+                 AND ($1::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($1::text[]))
+                 AND ($2::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY($2::text[])))
            )) IS TRUE)::bool AS bot,
            t.turn_count,
            CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END AS usd,
@@ -368,11 +426,12 @@ WITH priced AS (
              OR sp.cost_value IS NULL OR sp.cost_unpriced > 0)::bool AS incomplete
     FROM execution e
     LEFT JOIN execution_totals t ON t.execution_id = e.id
-    LEFT JOIN execution_spend sp ON sp.execution_id = e.id
+    LEFT JOIN execution_spend sp ON sp.execution_id = e.id AND sp.project_id IS NOT DISTINCT FROM e.project_id
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-      AND e.started_at >= $1::pg_catalog.timestamptz
-      AND e.started_at < $2::pg_catalog.timestamptz
-      AND ($3::text IS NULL OR e.project_id = $3::text)
+      AND e.started_at >= $3::pg_catalog.timestamptz
+      AND e.started_at < $4::pg_catalog.timestamptz
+      AND ($1::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($2::text[])))
 )
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, profile, bot,
     coalesce(sum(usd),0)::float8 AS known_usd, coalesce(sum(usd) FILTER (WHERE billed),0)::float8 AS billed_usd, count(usd)::bigint AS priced_runs,
@@ -382,9 +441,10 @@ FROM priced GROUP BY 1,2,3 ORDER BY 1,2,3
 `
 
 type LiveIndexSpendParams struct {
-	WinFrom   time.Time
-	WinTo     time.Time
-	ProjectID *string
+	ProjectIds        []string
+	ExcludeProjectIds []string
+	WinFrom           time.Time
+	WinTo             time.Time
 }
 
 type LiveIndexSpendRow struct {
@@ -401,7 +461,12 @@ type LiveIndexSpendRow struct {
 
 // Only the price projection's known USD contributes; any missing part is counted independently.
 func (q *Queries) LiveIndexSpend(ctx context.Context, arg LiveIndexSpendParams) ([]LiveIndexSpendRow, error) {
-	rows, err := q.db.Query(ctx, liveIndexSpend, arg.WinFrom, arg.WinTo, arg.ProjectID)
+	rows, err := q.db.Query(ctx, liveIndexSpend,
+		arg.ProjectIds,
+		arg.ExcludeProjectIds,
+		arg.WinFrom,
+		arg.WinTo,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -447,6 +512,8 @@ WITH eligible_tasks AS MATERIALIZED (
                 THEN (r.payload->>'published')::pg_catalog.timestamptz END AS published
     FROM delivery_release r
     WHERE r.tombstoned_at IS NULL AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+      AND ($4::text[] IS NULL OR coalesce(r.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(r.project_id, '-') = ANY($5::text[])))
       AND nullif(r.payload->>'uiOnSite', '') IS NOT NULL
 ), merge_times AS NOT MATERIALIZED (
     SELECT dr.task_id, dr.proof,
@@ -455,6 +522,8 @@ WITH eligible_tasks AS MATERIALIZED (
                 THEN (dr.proof->>'mergedAt')::pg_catalog.timestamptz END AS merged
     FROM task_delivery_result dr
     WHERE ($3::text IS NULL OR dr.project_id = $3::text)
+      AND ($4::text[] IS NULL OR coalesce(dr.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(dr.project_id, '-') = ANY($5::text[])))
       AND dr.proof->>'stage' IS DISTINCT FROM 'ambiguous'
       AND dr.proof->>'stage' IS DISTINCT FROM 'closed'
       AND (dr.proof->>'stage' = 'merged' OR dr.proof->>'delivered' = 'true' OR nullif(dr.proof->>'mergedAt', '') IS NOT NULL)
@@ -468,6 +537,8 @@ WITH eligible_tasks AS MATERIALIZED (
            SELECT 1
            FROM task_site_release sr JOIN release_timing r ON r.tag = sr.release_tag AND r.target = sr.release_target
            WHERE sr.task_id = t.id
+             AND ($4::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY($4::text[]))
+             AND ($5::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY($5::text[])))
              AND r.landed >= $6::pg_catalog.timestamptz AND r.landed < $1::pg_catalog.timestamptz
        )
        OR EXISTS (
@@ -483,10 +554,14 @@ WITH eligible_tasks AS MATERIALIZED (
                 THEN (p.payload->>'merged')::pg_catalog.timestamptz END AS merged,
            p.number, p.payload, p.last_error, sr.head_sha
     FROM completed t JOIN task_site_release sr ON sr.task_id = t.id
+      AND ($4::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY($5::text[])))
     JOIN delivery_pr p ON p.number = sr.pr_number AND p.payload->>'url' = sr.pr_url
         AND p.payload->>'mergeSha' = sr.merge_sha
     JOIN release_timing r ON r.tag = sr.release_tag AND r.target = sr.release_target
     WHERE p.tombstoned_at IS NULL AND isfinite(r.landed) AND r.landed >= t.created_at
+      AND ($4::text[] IS NULL OR coalesce(p.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(p.project_id, '-') = ANY($5::text[])))
     ORDER BY t.id, r.landed, sr.release_tag, sr.pr_number
 ), merged_delivery AS MATERIALIZED (
     SELECT t.id, CASE WHEN isfinite(m.merged) AND m.merged >= t.created_at THEN m.merged END AS merged,
@@ -526,6 +601,8 @@ WITH eligible_tasks AS MATERIALIZED (
     SELECT id, task_id
     FROM session
     WHERE task_id IN (SELECT id FROM candidates)
+      AND ($4::text[] IS NULL OR coalesce(project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(project_id, '-') = ANY($5::text[])))
 ), lead_runs AS MATERIALIZED (
     -- Under RLS the interval lookup can choose to scan all agent runs for each task and session.
     -- Read the runs that can contribute once, keeping their direct, session and review task links.
@@ -534,6 +611,8 @@ WITH eligible_tasks AS MATERIALIZED (
     FROM execution e
     LEFT JOIN candidate_sessions s ON s.id = e.session_id
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+      AND ($4::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($5::text[])))
       AND (e.task_id IN (SELECT id FROM candidates) OR s.task_id IS NOT NULL
            OR ($7::bool AND e.review_task_id IN (SELECT id FROM candidates)))
 ), pr_runs AS MATERIALIZED (
@@ -541,7 +620,10 @@ WITH eligible_tasks AS MATERIALIZED (
     -- every run each time (FLT-91).
     SELECT (r.payload->>'pr')::bigint AS pr, r.payload
     FROM delivery_run r
-    WHERE r.tombstoned_at IS NULL AND (r.payload->>'pr')::bigint = ANY (ARRAY(SELECT c.number FROM candidates c WHERE c.milestone = 'on_site'))
+    WHERE r.tombstoned_at IS NULL AND r.project_id = 'fleet'
+      AND ($4::text[] IS NULL OR coalesce(r.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(r.project_id, '-') = ANY($5::text[])))
+      AND (r.payload->>'pr')::bigint = ANY (ARRAY(SELECT c.number FROM candidates c WHERE c.milestone = 'on_site'))
 ), ci_attempts AS MATERIALIZED (
     SELECT c.id, min(coalesce(
         -- The audit keeps the first observation even after later updates to the recovery row.
@@ -554,6 +636,8 @@ WITH eligible_tasks AS MATERIALIZED (
         AND r.number = c.number AND lower(r.repo) = lower(c.repo) AND r.head_sha = c.head_sha
         AND coalesce(nullif(lower(r.payload->'target'->>'host'), ''), 'github.com') = c.host
     WHERE NOT $7::bool AND c.milestone <> 'done' AND r.created_at <= c.landed AND r.tombstoned_at IS NULL
+      AND ($4::text[] IS NULL OR coalesce(r.project_id, '-') = ANY($4::text[]))
+      AND ($5::text[] IS NULL OR NOT (coalesce(r.project_id, '-') = ANY($5::text[])))
     GROUP BY c.id
 ), task_intervals AS (
     SELECT c.id, c.code, c.title, c.project_id, c.created_at, c.done, c.published, c.landed, c.opened, c.merged, c.number, c.payload, c.last_error, c.head_sha, c.repo, c.host, c.milestone, c.exclusion,
@@ -588,6 +672,8 @@ WITH eligible_tasks AS MATERIALIZED (
             FROM question q
             WHERE q.task_id = c.id AND q.tombstoned_at IS NULL AND q.asked_at < c.landed
               AND ($3::text IS NULL OR q.project_id = $3::text)
+              AND ($4::text[] IS NULL OR coalesce(q.project_id, '-') = ANY($4::text[]))
+              AND ($5::text[] IS NULL OR NOT (coalesce(q.project_id, '-') = ANY($5::text[])))
         ) q
     ) w ON true
     LEFT JOIN LATERAL (
@@ -645,7 +731,9 @@ SELECT i.id AS task_id,
        (CASE
           WHEN $7::bool THEN 'unknown'
           WHEN i.rework OR i.first_retry_at <= i.landed
-            OR EXISTS (SELECT 1 FROM task_dependency d WHERE d.task_id=i.id AND d.kind='revision_of')
+            OR EXISTS (SELECT 1 FROM task_dependency d WHERE d.task_id=i.id AND d.kind='revision_of'
+                           AND ($4::text[] IS NULL OR coalesce(d.project_id, '-') = ANY($4::text[]))
+                           AND ($5::text[] IS NULL OR NOT (coalesce(d.project_id, '-') = ANY($5::text[]))))
             OR (i.milestone = 'on_site' AND (
                 (i.payload->>'headSha' = i.head_sha AND i.payload->>'prCiRetried' = 'true')
                 OR (i.payload->>'flakes')::int > 0 OR (i.payload->>'queueRuns')::int > 1
@@ -794,50 +882,66 @@ WITH relevant AS MATERIALIZED (
              AND sp.cost_value IS NOT NULL) AS priced
     FROM execution e
     LEFT JOIN session s ON s.id=e.session_id
-    LEFT JOIN execution_spend sp ON sp.execution_id=e.id
+      AND ($1::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY($2::text[])))
+    LEFT JOIN execution_spend sp ON sp.execution_id = e.id AND sp.project_id IS NOT DISTINCT FROM e.project_id
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-      AND ((e.started_at < $1::pg_catalog.timestamptz
-            AND (e.ended_at > $2::pg_catalog.timestamptz
-              OR e.started_at >= $2::pg_catalog.timestamptz
+      AND ((e.started_at < $3::pg_catalog.timestamptz
+            AND (e.ended_at > $4::pg_catalog.timestamptz
+              OR e.started_at >= $4::pg_catalog.timestamptz
               OR (e.ended_at IS NULL AND (e.state = 'running' OR e.observation <> 'confirmed'))))
-           OR (e.ended_at < e.started_at AND e.ended_at < $1::pg_catalog.timestamptz
-              AND e.started_at >= $2::pg_catalog.timestamptz)
-           OR (e.started_at IS NULL AND e.ended_at > $2::pg_catalog.timestamptz
-              AND e.ended_at <= $1::pg_catalog.timestamptz
+           OR (e.ended_at < e.started_at AND e.ended_at < $3::pg_catalog.timestamptz
+              AND e.started_at >= $4::pg_catalog.timestamptz)
+           OR (e.started_at IS NULL AND e.ended_at > $4::pg_catalog.timestamptz
+              AND e.ended_at <= $3::pg_catalog.timestamptz
               AND (e.state = 'succeeded' OR e.last_seen_at IS NOT NULL OR sp.cost_value > 0)))
-      AND ($3::text IS NULL OR e.project_id = $3::text)
-      AND ($4::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY($4::text[]))
+      AND ($5::text IS NULL OR e.project_id = $5::text)
+      AND ($1::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($2::text[])))
+      AND ($6::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY($6::text[]))
 ), rated AS MATERIALIZED (
     SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.billed, e.priced, site.landed AS site_at, site.timing_complete, coalesce(t.accepted_at, t.state_at) AS done_at,
            t.state = 'completed' AS completed, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
         WHEN e.state IN ('failed','cancelled')
           OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.source_execution_id=e.id
-                     AND r.dispatched AND r.tombstoned_at IS NULL)
+                     AND r.dispatched AND r.tombstoned_at IS NULL
+                     AND ($1::text[] IS NULL OR coalesce(r.project_id, '-') = ANY($1::text[]))
+                     AND ($2::text[] IS NULL OR NOT (coalesce(r.project_id, '-') = ANY($2::text[]))))
           OR EXISTS (SELECT 1 FROM question q WHERE q.execution_id=e.id AND q.kind='acceptance'
-                     AND ($3::text IS NULL OR q.project_id = $3::text)
+                     AND ($5::text IS NULL OR q.project_id = $5::text)
+                     AND ($1::text[] IS NULL OR coalesce(q.project_id, '-') = ANY($1::text[]))
+                     AND ($2::text[] IS NULL OR NOT (coalesce(q.project_id, '-') = ANY($2::text[])))
                      AND q.answer='rejected' AND q.tombstoned_at IS NULL)
           THEN 'failed'
         WHEN e.ended_at <= site.landed THEN 'delivered'
         WHEN t.state = 'completed' AND e.ended_at <= coalesce(t.accepted_at, t.state_at)
-          AND NOT EXISTS (SELECT 1 FROM task_site_release sr WHERE sr.task_id=t.id)
+          AND NOT EXISTS (SELECT 1 FROM task_site_release sr WHERE sr.task_id=t.id
+                           AND ($1::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY($1::text[]))
+                           AND ($2::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY($2::text[]))))
           THEN 'delivered'
         WHEN (e.task_id IS NOT NULL AND t.id IS NULL) OR t.state IN ('completed','failed','cancelled') THEN 'unattributed'
         ELSE 'progress'
       END::text AS category
     FROM relevant e
     LEFT JOIN task t ON t.id=e.task_id AND t.tombstoned_at IS NULL
+      AND ($1::text[] IS NULL OR coalesce(t.project_id, '-') = ANY($1::text[]))
+      AND ($2::text[] IS NULL OR NOT (coalesce(t.project_id, '-') = ANY($2::text[])))
     LEFT JOIN LATERAL (
         SELECT max(timing.landed) AS landed,
                bool_and(coalesce(isfinite(timing.landed), false)) AS timing_complete
         FROM task_site_release sr LEFT JOIN delivery_release r
           ON r.tag=sr.release_tag AND r.payload->>'target'=sr.release_target
           AND r.tombstoned_at IS NULL AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+          AND ($1::text[] IS NULL OR coalesce(r.project_id, '-') = ANY($1::text[]))
+          AND ($2::text[] IS NULL OR NOT (coalesce(r.project_id, '-') = ANY($2::text[])))
         CROSS JOIN LATERAL (
             SELECT CASE WHEN pg_input_is_valid(r.payload->>'uiOnSite', 'timestamp with time zone')
                         THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END AS landed
         ) timing
         WHERE sr.task_id=t.id
+          AND ($1::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY($1::text[]))
+          AND ($2::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY($2::text[])))
     ) site ON true
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
@@ -851,10 +955,10 @@ WITH relevant AS MATERIALIZED (
            r.observation IS DISTINCT FROM 'confirmed' AS unconfirmed
     FROM rated r
     CROSS JOIN LATERAL generate_series(
-        greatest($2::pg_catalog.timestamptz, date_bin('1 hour', least(coalesce(r.started_at, r.ended_at - interval '1 microsecond'), r.ended_at),
+        greatest($4::pg_catalog.timestamptz, date_bin('1 hour', least(coalesce(r.started_at, r.ended_at - interval '1 microsecond'), r.ended_at),
                  'epoch'::pg_catalog.timestamptz)),
-        least($1::pg_catalog.timestamptz - interval '1 hour',
-              date_bin('1 hour', greatest(r.started_at, coalesce(r.ended_at, $1::pg_catalog.timestamptz)
+        least($3::pg_catalog.timestamptz - interval '1 hour',
+              date_bin('1 hour', greatest(r.started_at, coalesce(r.ended_at, $3::pg_catalog.timestamptz)
                           - interval '1 microsecond'), 'epoch'::pg_catalog.timestamptz)),
         interval '1 hour') hour_at
 )
@@ -871,10 +975,12 @@ FROM buckets GROUP BY 1,2 ORDER BY 1,2
 `
 
 type LiveWasteSpendParams struct {
-	WinTo     time.Time
-	WinFrom   time.Time
-	ProjectID *string
-	TaskIds   []string
+	ProjectIds        []string
+	ExcludeProjectIds []string
+	WinTo             time.Time
+	WinFrom           time.Time
+	ProjectID         *string
+	TaskIds           []string
 }
 
 type LiveWasteSpendRow struct {
@@ -894,6 +1000,8 @@ type LiveWasteSpendRow struct {
 // Classify each relevant run once before the hourly fan-out and aggregation.
 func (q *Queries) LiveWasteSpend(ctx context.Context, arg LiveWasteSpendParams) ([]LiveWasteSpendRow, error) {
 	rows, err := q.db.Query(ctx, liveWasteSpend,
+		arg.ProjectIds,
+		arg.ExcludeProjectIds,
 		arg.WinTo,
 		arg.WinFrom,
 		arg.ProjectID,

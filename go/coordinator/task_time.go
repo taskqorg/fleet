@@ -34,13 +34,18 @@ func analyticsTaskTime(q *Request, r *contract.AnalyticsTaskTimeRequest) (contra
 	if before.Year() < 1 || to.Year() > 9999 {
 		return out, fail(400, "The comparison window must be within years 1 to 9999.")
 	}
+	scope, err := analyticsFocusScope(q, r.ProjectIds, r.ExcludeProjectIds)
+	if err != nil {
+		return out, err
+	}
+	projects, ignored := liveFocusFilters(scope)
 	d, ctx := q.db(), q.ctx()
 	if err := d.LiveStatementTimeout(ctx, liveStatementTimeout); err != nil {
 		return out, err
 	}
 	rows, err := liveIndexQuery(ctx, "LiveLeadTasks", func(ctx context.Context) ([]db.LiveLeadTasksRow, error) {
 		return d.LiveLeadTasks(ctx, db.LiveLeadTasksParams{
-			WinFrom: before, WinTo: to, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds, TimeView: true,
+			WinFrom: before, WinTo: to, ProjectIds: projects, ExcludeProjectIds: ignored, TimeView: true,
 		})
 	})
 	if err != nil {

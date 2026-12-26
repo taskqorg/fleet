@@ -171,6 +171,8 @@ WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
  FROM execution e, at
  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.started_at IS NOT NULL
    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+   AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(e.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+   AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
    -- The lower bound keeps the read on recent rows; a run older than 15 days is not counted.
    AND e.started_at < at.t AND e.started_at > at.t - interval '15 days' AND coalesce(e.ended_at, at.t) > at.t - interval '8 days'
    AND (e.ended_at > e.started_at OR (e.ended_at IS NULL AND e.state IN ('preparing', 'running') AND e.observation = 'confirmed'))
@@ -179,12 +181,16 @@ WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
  SELECT e.id FROM execution e, at
  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.ended_at IS NULL
    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+   AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(e.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+   AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
    AND e.state IN ('preparing', 'running') AND e.observation = 'confirmed'
    AND coalesce(e.last_seen_at, e.started_at) > at.t - interval '10 minutes' AND coalesce(e.last_seen_at, e.started_at) <= at.t
 ), tasks AS (
  SELECT t.id, t.project_id, t.state, t.held_by, t.created_at, t.state_at, coalesce(t.accepted_at, t.state_at) AS done_at
  FROM task t, at
  WHERE t.tombstoned_at IS NULL AND (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id)::text)
+   AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(t.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+   AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(t.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
    -- Completed tasks are read for 8 days; every task in another state is read.
    AND (t.state <> 'completed' OR t.state_at > at.t - interval '8 days' OR t.accepted_at > at.t - interval '8 days')
 ), done AS (
@@ -198,6 +204,8 @@ WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
    -- An open run ends as in runs above.
    CROSS JOIN LATERAL (SELECT coalesce(e.ended_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes')) AS ended_at) x
    WHERE e.task_id = d.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(e.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+     AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
      AND (e.ended_at IS NOT NULL OR (e.state IN ('preparing', 'running') AND e.observation = 'confirmed'))
      AND x.ended_at > e.started_at AND e.started_at < d.done_at
   ) r), 0)::float8 AS run
@@ -212,6 +220,8 @@ WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
  SELECT q.asked_at FROM question q
  WHERE q.tombstoned_at IS NULL AND q.state = 'open'
    AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
+   AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(q.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+   AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(q.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
    AND (q.kind = 'acceptance'
      OR (q.kind = 'operator_decision' AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
          AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)

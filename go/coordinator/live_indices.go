@@ -31,9 +31,13 @@ func init() {
 
 func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (contract.AnalyticsLiveIndicesReply, error) {
 	var out contract.AnalyticsLiveIndicesReply
-	observed := time.Now().UTC()
+	observed := time.Now().UTC().Truncate(time.Millisecond)
 	now := observed.Truncate(time.Hour)
 	from, to := now.Add(-7*24*time.Hour), now
+	if q.hubProject != "" && q.hubFleet == nil {
+		// The seven-day default exceeds the outside summary tool's reply cap.
+		from = to.Add(-24 * time.Hour)
+	}
 	if r.Window != nil {
 		first, err := parseAnalyticsBound(r.Window.From)
 		if err != nil {
@@ -55,36 +59,53 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 	if !from.Before(to) || historyFrom.Year() < 1 || to.Year() > 9999 {
 		return out, fail(400, "window must contain a complete past UTC hour and its baseline must be within years 1 to 9999")
 	}
-	if r.ProjectId != nil && strings.TrimSpace(*r.ProjectId) == "" {
-		return out, fail(400, "projectId must not be empty")
+	fields := recOf(q.body)
+	ids := r.ProjectIds
+	if fields["projectId"] != nil {
+		if fields["projectIds"] != nil || fields["excludeProjectIds"] != nil {
+			return out, fail(400, "projectId cannot be combined with projectIds or excludeProjectIds")
+		}
+		if r.ProjectId == nil || strings.TrimSpace(*r.ProjectId) == "" {
+			return out, fail(400, "projectId must not be empty")
+		}
+		ids = []string{*r.ProjectId}
 	}
+	scope, err := analyticsFocusScope(q, ids, r.ExcludeProjectIds)
+	if err != nil {
+		return out, err
+	}
+	projects, ignored := liveFocusFilters(scope)
 	d, ctx := q.db(), q.ctx()
 	endTimeoutSetup := startLiveIndexQuery(ctx, "LiveStatementTimeout")
-	err := d.LiveStatementTimeout(ctx, liveStatementTimeout)
+	err = d.LiveStatementTimeout(ctx, liveStatementTimeout)
 	endTimeoutSetup(err)
 	if err != nil {
 		return out, err
 	}
 	flow, err := liveIndexQuery(ctx, "LiveFlowByReason", func(ctx context.Context) ([]db.LiveFlowByReasonRow, error) {
-		return d.LiveFlowByReason(ctx, db.LiveFlowByReasonParams{WinFrom: from, WinTo: to, ProjectID: r.ProjectId})
+		return d.LiveFlowByReason(ctx, db.LiveFlowByReasonParams{WinFrom: from, WinTo: to, ProjectIds: projects, ExcludeProjectIds: ignored})
 	})
 	if err != nil {
 		return out, err
 	}
 	spend, err := liveIndexQuery(ctx, "LiveIndexSpend", func(ctx context.Context) ([]db.LiveIndexSpendRow, error) {
-		return d.LiveIndexSpend(ctx, db.LiveIndexSpendParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+		return d.LiveIndexSpend(ctx, db.LiveIndexSpendParams{WinFrom: historyFrom, WinTo: to, ProjectIds: projects, ExcludeProjectIds: ignored})
 	})
 	if err != nil {
 		return out, err
 	}
 	results, err := liveIndexQuery(ctx, "LiveIndexResults", func(ctx context.Context) ([]db.LiveIndexResultsRow, error) {
-		return d.LiveIndexResults(ctx, db.LiveIndexResultsParams{WinFrom: historyFrom, WinTo: to, ProjectID: r.ProjectId})
+		return d.LiveIndexResults(ctx, db.LiveIndexResultsParams{
+			WinFrom: historyFrom, WinTo: to, ProjectIds: projects, ExcludeProjectIds: ignored,
+			OutsideFrom: from, AgentProjects: q.seriesProjects,
+		})
 	})
 	if err != nil {
 		return out, err
 	}
 	out = contract.AnalyticsLiveIndicesReply{
 		From: from.Format(time.RFC3339), To: to.Format(time.RFC3339),
+		ScopeVersion: ptr(int64(1)), Scope: &scope, AsOfMs: ptr(observed.UnixMilli()),
 		Flow: liveFlowPoints(flow), Cost: liveCostPoints(from, to, spend, results),
 		Notes: []string{
 			"Flow uses retained task activity and recent change events. Inferred open tasks were created before the hour but have no retained state at its start. Deleted work and older hold, timer, preparation and wait state may be missing.",
@@ -93,22 +114,30 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			"Step price requires a current price per turn for every profile in the baseline basket.",
 		},
 	}
-	closed := make(map[string]int64, len(out.Flow))
+	closed := make(map[string]db.LiveIndexResultsRow, len(out.Flow))
 	for _, row := range results {
 		if !row.HourAt.Before(from) {
-			closed[row.HourAt.UTC().Format(time.RFC3339)] = row.CompletedTasks
+			closed[row.HourAt.UTC().Format(time.RFC3339)] = row
 		}
 	}
 	for i := range out.Flow {
-		out.Flow[i].ClosedTasks = ptr(closed[out.Flow[i].From])
+		row := closed[out.Flow[i].From]
+		out.Flow[i].ClosedTasks = &row.CompletedTasks
+		if row.OutsideTasks > 0 {
+			out.Flow[i].OutsideClosedTasks = &row.OutsideTasks
+		}
 	}
 	if isTrue(r.Triad) {
-		out.Lead, out.Waste, err = liveTriad(q, from, to, r.ProjectId)
+		out.ReleaseProjectIds = []string{}
+		if (projects == nil || slices.Contains(projects, ciProject)) && !slices.Contains(ignored, ciProject) && (q.botHome == "" || q.botHome == ciProject) && deliveryMay(q) == nil {
+			out.ReleaseProjectIds = append(out.ReleaseProjectIds, ciProject)
+		}
+		out.Lead, out.Waste, err = liveTriad(q, from, to, projects, ignored, len(out.ReleaseProjectIds) != 0)
 		if err != nil {
 			return out, err
 		}
 		runtime, err := liveIndexQuery(ctx, "RulesFlow", func(ctx context.Context) (db.RulesFlowRow, error) {
-			return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observed), ProjectID: r.ProjectId, ObservedOnly: true})
+			return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observed), ProjectIds: projects, ExcludeProjectIds: ignored, ObservedOnly: true})
 		})
 		if err != nil {
 			return out, err
@@ -123,6 +152,11 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		}
 	}
 	return out, nil
+}
+
+// SQL uses NULL for All. A selection fully removed by exclusions still keeps its inclusion filter.
+func liveFocusFilters(scope contract.AnalyticsSeriesScope) (projects, ignored []string) {
+	return append([]string(nil), scope.ProjectIds...), append([]string(nil), scope.ExcludeProjectIds...)
 }
 
 func liveIndexQuery[T any](ctx context.Context, name string, query func(context.Context) (T, error)) (T, error) {
@@ -274,7 +308,7 @@ func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []
 		p := contract.LiveCostPoint{
 			From: end.Add(-day).Format(time.RFC3339), To: end.Format(time.RFC3339),
 			CompletedTasks: current.tasks, ServedBotRequests: current.requests,
-			Known:         current.total.subtotal(),
+			Known:        current.total.subtotal(),
 			UnpricedRuns: current.total.unpriced, RunsMissingTurns: current.total.noTurns,
 		}
 		perResult := current.costPerResult()

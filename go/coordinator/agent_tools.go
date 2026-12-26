@@ -730,26 +730,8 @@ func init() {
 				}
 			}
 			switch name {
-			case "analytics_series", "analytics_series_expand":
-				if bound := focusBound(); bound != nil {
-					if len(bound) == 0 {
-						return nil, fail(403, "Project outside the session focus")
-					}
-					var ids []string
-					if raw := a["projectIds"]; raw != nil {
-						if !jsonGiven(raw) || json.Unmarshal(raw, &ids) != nil || slices.Contains(ids, "") {
-							return nil, fail(400, "Invalid projectIds")
-						}
-					} else {
-						a["projectIds"] = jsonBytes(bound)
-					}
-					for _, id := range ids {
-						if !slices.Contains(bound, id) {
-							return nil, fail(403, "Project outside the session focus")
-						}
-					}
-					q.seriesProjects = bound
-				}
+			case "analytics_series", "analytics_series_expand", liveIndicesOperation, "analytics_task_time":
+				q.seriesProjects = focusBound()
 			case "spend_configurations":
 				if bound := focusBound(); bound != nil {
 					if err := checkBoundProjectID(bound, a["projectId"]); err != nil {
