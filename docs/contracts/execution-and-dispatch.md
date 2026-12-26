@@ -10,7 +10,7 @@ A heartbeat confirms contact with the executor. Fleet records the last command p
 
 After two minutes without retained run activity on a polling host whose list is unavailable, the coordinator requests evidence for the exact attempt in the poll reply, including on report-only polls. A bounded, read-only executor probe checks the worker lock, exit record and journal outside the command loop. It distinguishes a present worker, a missing worker, an exit or delivery awaiting reconciliation, and unavailable evidence. One probe runs at a time. A missing worker alone does not authorize settlement or release the launch fence. A terminal local start with confirmed cleanup, no launch or worker directory and a journal clear of pending or rejected work for the attempt can supply missing-run evidence to normal reconciliation. Ingestion, late receipts, task pauses and existing recovery checks keep their authority. A missing or incomplete answer opens one Problem for the attempt with the host, next check and action, and clears when the gap closes.
 
-Requested host diagnostics use one bounded journal read at a time. Browser readiness retries a timed-out probe on the next minute interval and reports a confirmed identity mismatch separately, without exposing identity values.
+Requested host diagnostics use one bounded journal read at a time. The journal indexes failed transfers by creation time so diagnosis reads the latest failures without scanning successful transfers. Browser readiness retries a timed-out probe on the next minute interval and reports a confirmed identity mismatch separately, without exposing identity values.
 
 ## Readiness and placement
 

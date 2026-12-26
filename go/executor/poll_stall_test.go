@@ -215,10 +215,39 @@ func unknownActivityIsNotIdle(t *testing.T) {
 	if got := e.inspectAttempt(ctx, target); got != contract.AttemptProbeStateWorkerPresent {
 		t.Fatalf("held worker with a blocked journal = %s", got)
 	}
-	if _, err := diagnosisChecked(ctx, e.obsDB); !errors.Is(err, context.DeadlineExceeded) {
+	diagnosisCtx, cancelDiagnosis := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelDiagnosis()
+	waitCount := e.obsDB.Stats().WaitCount
+	if _, err := diagnosisChecked(diagnosisCtx, e.obsDB); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("blocked diagnosis = %v, want deadline", err)
 	}
+	if e.obsDB.Stats().WaitCount <= waitCount {
+		t.Fatal("diagnosis never waited for the occupied journal connection")
+	}
 	noErr(t, conn.Close())
+
+	// Simulate a diagnostic worker whose log read is still blocked after its caller timed out.
+	call := boundedCall[*contract.HostDiagnosis]{name: "diagnosis-test"}
+	release := make(chan struct{})
+	defer close(release)
+	if _, ok := call.run(time.Millisecond, func() *contract.HostDiagnosis {
+		<-release
+		return nil
+	}); ok || !call.isBusy() {
+		t.Fatal("timed-out diagnosis lost its in-flight guard")
+	}
+	second := make(chan struct{}, 1)
+	if _, ok := call.run(time.Second, func() *contract.HostDiagnosis {
+		second <- struct{}{}
+		return nil
+	}); ok {
+		t.Fatal("a second diagnosis returned while the first was blocked")
+	}
+	select {
+	case <-second:
+		t.Fatal("a second diagnosis started while the first was blocked")
+	default:
+	}
 	noErr(t, lock.Close())
 	check(contract.AttemptProbeStateWorkerAbsent)
 
@@ -229,5 +258,4 @@ func unknownActivityIsNotIdle(t *testing.T) {
 	check(contract.AttemptProbeStateDeliveryPending)
 	noErr(t, flush(e.db, e.url, e.token, e.host))
 	check(contract.AttemptProbeStateSettled)
-
 }

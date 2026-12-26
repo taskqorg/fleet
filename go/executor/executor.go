@@ -703,9 +703,8 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 
 	if diagnoseNext.Swap(false) {
 		if db := e.pollDB(); db != nil {
+			readCtx, cancel := context.WithTimeout(ctx, journalReadTimeout)
 			d, ok := diagnosisCall.run(journalReadTimeout, func() *contract.HostDiagnosis {
-				readCtx, cancel := context.WithTimeout(ctx, journalReadTimeout)
-				defer cancel()
 				d, err := diagnosisChecked(readCtx, db)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "executor: diagnosis unavailable: %v\n", err)
@@ -713,6 +712,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 				}
 				return d
 			})
+			cancel()
 			if ok {
 				body.Diagnosis = d
 			}
