@@ -1,3 +1,4 @@
+import { LiveChevron } from './live-chevron.tsx';
 // Live row: one compact row of the Live side column, a project, a task in work, a pull request, a CI runner, a route or an event
 // (controls/live-row.md). Work rows carry the shared work facts (controls/work-facts.md) on the right.
 import { For, Show } from 'solid-js';
@@ -54,7 +55,7 @@ export function LiveRow(p: LiveRowProps) {
     if (r.kind === 'task') return (
       <>
         <StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />
-        <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span> </Show><span class="lr-text">{r.title}</span></span>
+        <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span>{" "}</Show><span class="lr-text">{r.title}</span></span>
         {r.facts}
         <Show when={r.workStatus}>{status => <span class="lr-work-status">{status()}</span>}</Show>
       </>
@@ -101,13 +102,18 @@ export function LiveStallAge(p: { since: number; compact?: boolean }) {
 const projectColumns = ['Running', 'Open', 'Queue', 'Done today', '24h'] as const;
 type ProjectColumn = typeof projectColumns[number];
 
-export function LiveProjectHeader() {
-  return <div class="live-project-grid live-project-head" aria-hidden="true">
-    <For each={projectColumns}>{name => <span>{name}</span>}</For>
+const projectIcons = ['activity','list','hourglass','circle-check'] as const;
+const projectTips = ['Running or preparing','Other open tasks','Queued or held','Done today · local time','Completed in the last 24 hours'];
+export function LiveProjectHeader(p:{icons?:boolean}={}) {
+  return <div class="live-project-grid live-project-head">
+    <For each={projectColumns}>{(name,i) => <span data-tip={projectTips[i()]} aria-label={projectTips[i()]}>
+      <Show when={p.icons && i() < 4} fallback={name}><Icon name={projectIcons[i()]} label={name}/></Show>
+    </span>}</For>
   </div>;
 }
 
 export function LiveProjectRow(p: {
+  tile?:JSX.Element; icons?:boolean; queueTip?:string;
   name: string; running?: number; open?: number; queued?: number; done?: number; partial?: boolean;
   history: readonly (number | null)[]; stale?: boolean;
   completed: JSX.Element; onOpen?: () => void; passive?: boolean; returnKey?: string;
@@ -115,15 +121,17 @@ export function LiveProjectRow(p: {
 }) {
   const values = (): readonly [number | undefined, number | undefined, number | undefined, number | undefined] =>
     [p.running, p.open, p.queued, p.done];
-  const label = (name: ProjectColumn) => <span class="live-project-label" aria-hidden="true">{name}</span>;
+  const label = (name: ProjectColumn) => <span class="live-project-label" aria-hidden="true" data-tip={name}>
+    <Show when={p.icons&&name!=='24h'} fallback={name}><Icon name={projectIcons[projectColumns.indexOf(name)]} label={name}/></Show>
+  </span>;
   const row = () => <>
-    <span class="live-project-name">{p.name}</span>
+    <span class="live-project-name">{p.tile}<span data-tip={p.name}>{p.name}</span></span>
     <For each={projectColumns.slice(0, 4)}>{(name, index) => {
       const value = () => values()[index()];
       const shown = () => value() == null ? '–' : `${name === 'Done today' && p.partial ? '≥' : ''}${value()}`;
       return <span class="live-project-value">
         {label(name)}
-        <span class="sr-only">{name}: </span><span class="mono">{shown()}</span>
+        <span class="sr-only">{name}: </span><span class="mono" data-tip={index()===2?p.queueTip:projectTips[index()]} data-zero={value()===0?'':undefined}>{shown()}</span>
       </span>;
     }}</For>
     <span class="live-project-value">{label('24h')}<Sparkline values={p.history} label={`${p.name} tasks done, last 24 hours`} /></span>
@@ -133,7 +141,7 @@ export function LiveProjectRow(p: {
       <button type="button" class="live-project-grid" data-live-return={p.returnKey} onClick={() => p.onOpen?.()}>{row()}</button>
     </Show>
     <Show when={!p.passive}>
-      <Disclosure summaryClass="live-project-completed" open={p.expanded} onToggle={p.onExpanded} summary={<span class="sr-only">{p.name} completed tasks</span>}>{p.completed}</Disclosure>
+      <Disclosure summaryClass="live-project-completed" open={p.expanded} onToggle={p.onExpanded} summary={<><LiveChevron/><span class="sr-only">{p.name} completed tasks</span></>}>{p.completed}</Disclosure>
     </Show>
   </li>;
 }

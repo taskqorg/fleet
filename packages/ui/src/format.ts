@@ -145,6 +145,13 @@ export function duration(sec: number): Formatted {
   return { text: `${d}d ${h % 24}h`, long: `${plural(d, 'day')} ${plural(h % 24, 'hour')}` };
 }
 
+/** Duration to the second for exact chart details. */
+export function durationSeconds(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(s / 3600), minutes = Math.floor(s % 3600 / 60), rest = s % 60;
+  return [hours && `${hours}h`, minutes && `${minutes}m`, rest && `${rest}s`].filter(Boolean).join(' ') || '0s';
+}
+
 /** Bytes in decimal units: 950 B, 4.2 KB, 18 GB, 1 TB. */
 export function bytes(n: number): Formatted {
   const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];

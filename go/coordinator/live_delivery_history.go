@@ -1,0 +1,250 @@
+package main
+
+import (
+	"slices"
+	"strconv"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+const liveDeliveryBucket = 6 * time.Hour
+const liveDeliveryBuckets = 26 * 4
+
+func init() { op("live_delivery_history", liveDeliveryHistory) }
+
+type liveDeliverySample struct {
+	at             time.Time
+	ms             int64
+	pr             int64
+	runID, attempt int64
+	runURL         string
+	job            *contract.DeliveryJob
+}
+
+func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (contract.LiveDeliveryHistoryReply, error) {
+	out := contract.LiveDeliveryHistoryReply{}
+	if err := deliveryMay(q); err != nil {
+		return out, err
+	}
+	if (len(req.ProjectIds) > 0 && !slices.Contains(req.ProjectIds, ciProject)) || slices.Contains(req.ExcludeProjectIds, ciProject) {
+		return out, fail(404, "Unknown project")
+	}
+	state, err := dhStateOf(q)
+	if err != nil {
+		return out, err
+	}
+	prs, err := dhLoad[contract.DeliveryPr](q, "delivery-pr")
+	if err != nil {
+		return out, err
+	}
+	runs, err := dhLoad[contract.DeliveryRun](q, "delivery-run")
+	if err != nil {
+		return out, err
+	}
+	now := time.Now().UTC()
+	from := now.Truncate(liveDeliveryBucket).Add(-(liveDeliveryBuckets - 1) * liveDeliveryBucket)
+	out = aggregateLiveDelivery(prs, runs, from, now)
+	out.Repo = ciOwner + "/" + ciRepo
+	numbers := make([]string, 0, len(out.Subjects))
+	for number := range out.Subjects {
+		numbers = append(numbers, number)
+	}
+	if len(numbers) > 0 {
+		links, err := q.db().LiveDeliveryTaskLinks(q.ctx(), db.LiveDeliveryTaskLinksParams{
+			ProjectID: ciProject, PublishingTarget: "publishing:" + out.Repo, Numbers: numbers,
+		})
+		if err != nil {
+			return out, err
+		}
+		for _, link := range links {
+			subject := out.Subjects[link.Number]
+			subject.TaskCode, subject.TaskTitle = optStr(link.Code), optStr(link.Title)
+			out.Subjects[link.Number] = subject
+		}
+	}
+	out.BackfilledFrom, out.InstallsFrom = optStr(state.BackfilledFrom), optStr(state.InstallsFrom)
+	out.RefreshedAt, out.Problem = optStr(state.RefreshedAt), optStr(state.Problem)
+	return out, nil
+}
+
+// queuePeakRun uses the pull request's retained queue completion and explicit PR links. If more
+// than one eligible attempt completed then, only a unique match to the merged SHA disambiguates them.
+func queuePeakRun(p contract.DeliveryPr, runs []contract.DeliveryRun) *contract.DeliveryRun {
+	var matches, exact []contract.DeliveryRun
+	for _, r := range runs {
+		if valueOr(r.Pr) != p.Number || r.Created > p.Merged || r.Conclusion != "success" ||
+			r.Completed == nil || p.MqCiDone == nil || *r.Completed != *p.MqCiDone ||
+			r.Attempt > 1 && (r.Started == nil || *r.Started > p.Merged) {
+			continue
+		}
+		matches = append(matches, r)
+		if p.MergeSha != "" && r.Sha == p.MergeSha {
+			exact = append(exact, r)
+		}
+	}
+	if len(exact) == 1 {
+		return &exact[0]
+	}
+	if len(matches) == 1 {
+		return &matches[0]
+	}
+	return nil
+}
+
+func longestQueueJob(jobs []contract.DeliveryJob) *contract.DeliveryJob {
+	var longest *contract.DeliveryJob
+	for _, job := range jobs {
+		if job.Reused != nil && !*job.Reused && job.Conclusion == "success" && job.DurationMs > 0 &&
+			(longest == nil || job.DurationMs > longest.DurationMs) {
+			longest = &job
+		}
+	}
+	return longest
+}
+
+func liveDeliverySamples(prs []contract.DeliveryPr, runs []contract.DeliveryRun) [5][]liveDeliverySample {
+	var stages [5][]liveDeliverySample
+	add := func(row int, at string, sample liveDeliverySample) {
+		t, err := time.Parse(time.RFC3339, at)
+		if err == nil && sample.ms >= 0 {
+			sample.at = t
+			stages[row] = append(stages[row], sample)
+		}
+	}
+	byPR := map[int64][]contract.DeliveryRun{}
+	for _, run := range runs {
+		if run.Pr != nil {
+			byPR[*run.Pr] = append(byPR[*run.Pr], run)
+		}
+		for _, job := range run.Jobs {
+			if job.Reused != nil && !*job.Reused && job.Name == "go-test" && job.Conclusion == "success" && job.DurationMs > 0 {
+				add(4, deref(run.Completed), liveDeliverySample{
+					ms: job.DurationMs, pr: valueOr(run.Pr), runID: run.Id, attempt: run.Attempt, runURL: run.Url, job: &job,
+				})
+			}
+		}
+	}
+	for _, p := range prs {
+		if ms, ok := p.Durations["pr_ci"]; ok {
+			add(0, deref(p.PrCiDone), liveDeliverySample{
+				ms: ms, pr: p.Number, runID: valueOr(p.PrCiRunId), attempt: valueOr(p.PrCiAttempt), runURL: deref(p.PrCiUrl),
+			})
+		}
+		if ms, ok := p.Durations["queue"]; ok {
+			sample := liveDeliverySample{ms: ms, pr: p.Number}
+			if run := queuePeakRun(p, byPR[p.Number]); run != nil {
+				sample.runID, sample.attempt, sample.runURL = run.Id, run.Attempt, run.Url
+				sample.job = longestQueueJob(run.Jobs)
+			}
+			add(1, deref(p.MqCiDone), sample)
+		}
+		if ms, ok := p.Durations["release"]; ok {
+			add(2, deref(p.Released), liveDeliverySample{ms: ms, pr: p.Number})
+		}
+		if ms, ok := p.Durations["install"]; ok {
+			add(3, p.Installed["coordinator"], liveDeliverySample{ms: ms, pr: p.Number})
+		}
+	}
+	return stages
+}
+
+func liveDeliveryMedian(values []int64) *float64 {
+	if len(values) == 0 {
+		return nil
+	}
+	slices.Sort(values)
+	middle := len(values) / 2
+	value := float64(values[middle])
+	if len(values)%2 == 0 {
+		value = (float64(values[middle-1]) + value) / 2
+	}
+	return &value
+}
+
+func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from, now time.Time) contract.LiveDeliveryHistoryReply {
+	out := contract.LiveDeliveryHistoryReply{
+		FromMs: from.UnixMilli(), BucketMs: liveDeliveryBucket.Milliseconds(), Buckets: liveDeliveryBuckets,
+		Rows: []contract.LiveDeliveryStage{}, Paths: map[string][]contract.LiveDeliveryMarker{},
+		Subjects: map[string]contract.LiveDeliverySubject{},
+	}
+	samples := liveDeliverySamples(prs, runs)
+	labels := [...]string{"PR checks", "Queue", "Release", "Install", "go-test"}
+	peaks := map[int64]bool{}
+	for row, series := range samples {
+		slices.SortStableFunc(series, func(a, b liveDeliverySample) int { return a.at.Compare(b.at) })
+		stage := contract.LiveDeliveryStage{Label: labels[row], Cells: []contract.LiveDeliveryCell{}}
+		var window []int64
+		visible := slices.DeleteFunc(series, func(sample liveDeliverySample) bool {
+			return sample.at.Before(from) || sample.at.After(now)
+		})
+		samples[row] = visible
+		for _, sample := range visible {
+			window = append(window, sample.ms)
+		}
+		stage.BaselineMs = liveDeliveryMedian(window)
+		end := 0
+		for i := range liveDeliveryBuckets {
+			start := end
+			until := from.Add(time.Duration(i+1) * liveDeliveryBucket)
+			for end < len(visible) && visible[end].at.Before(until) {
+				end++
+			}
+			if start == end {
+				continue
+			}
+			peak := slices.MaxFunc(visible[start:end], func(a, b liveDeliverySample) int {
+				if a.ms == b.ms {
+					return a.at.Compare(b.at)
+				}
+				if a.ms < b.ms {
+					return -1
+				}
+				return 1
+			})
+			cell := contract.LiveDeliveryCell{
+				Index: int64(i), N: int64(end - start), PeakMs: peak.ms, AtMs: peak.at.UnixMilli(),
+			}
+			if end >= 12 {
+				tail := make([]int64, 0, 12)
+				for _, sample := range visible[end-12 : end] {
+					tail = append(tail, sample.ms)
+				}
+				cell.MedianMs = liveDeliveryMedian(tail)
+			}
+			if peak.pr > 0 {
+				cell.Pr = ptr(peak.pr)
+				peaks[peak.pr] = true
+			}
+			if peak.runID > 0 && peak.attempt > 0 {
+				cell.RunId, cell.Attempt, cell.RunUrl = ptr(peak.runID), ptr(peak.attempt), optStr(peak.runURL)
+			}
+			if peak.job != nil {
+				cell.Job, cell.JobMs = optStr(peak.job.Name), ptr(peak.job.DurationMs)
+				// Older retained jobs use a zero default when timing was unavailable.
+				if peak.job.WaitMs > 0 {
+					cell.RunnerWaitMs = ptr(peak.job.WaitMs)
+				}
+			}
+			stage.Cells = append(stage.Cells, cell)
+		}
+		out.Rows = append(out.Rows, stage)
+	}
+	for _, pr := range prs {
+		if peaks[pr.Number] {
+			out.Subjects[strconv.FormatInt(pr.Number, 10)] = contract.LiveDeliverySubject{Title: pr.Title, Url: pr.Url}
+		}
+	}
+	for row, series := range samples {
+		for _, sample := range series {
+			if !peaks[sample.pr] {
+				continue
+			}
+			key := strconv.FormatInt(sample.pr, 10)
+			marker := contract.LiveDeliveryMarker{Row: int64(row), Index: int64(sample.at.Sub(from) / liveDeliveryBucket), ValueMs: sample.ms}
+			out.Paths[key] = append(out.Paths[key], marker)
+		}
+	}
+	return out
+}

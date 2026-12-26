@@ -1049,6 +1049,59 @@ func (q *Queries) DeliveryUISeen(ctx context.Context) ([]DeliveryUISeenRow, erro
 	return items, nil
 }
 
+const liveDeliveryTaskLinks = `-- name: LiveDeliveryTaskLinks :many
+WITH sources AS (
+ SELECT DISTINCT a.publishing_number AS number, coalesce(e.task_id,s.task_id)::text AS task_id
+ FROM audit_log a
+ JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')
+   AND e.project_id=a.project_id AND e.tombstoned_at IS NULL
+ LEFT JOIN session s ON s.id=e.session_id AND s.project_id=a.project_id AND s.tombstoned_at IS NULL
+ WHERE a.project_id = $1::text AND a.publishing_target = $2::text
+   AND a.publishing_number=ANY($3::text[]) AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
+   AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'outcome','completed')='completed'
+   AND coalesce(a.value->>'error','')='' AND coalesce(e.task_id,s.task_id) IS NOT NULL
+), links AS (
+ SELECT number,min(task_id) AS task_id FROM sources GROUP BY number HAVING count(*)=1
+)
+SELECT links.number::text AS number, t.code::text AS code, t.title
+FROM links JOIN task t ON t.id=links.task_id AND t.project_id = $1::text AND t.tombstoned_at IS NULL
+WHERE t.code IS NOT NULL
+`
+
+type LiveDeliveryTaskLinksParams struct {
+	ProjectID        string
+	PublishingTarget string
+	Numbers          []string
+}
+
+type LiveDeliveryTaskLinksRow struct {
+	Number string
+	Code   string
+	Title  string
+}
+
+// A successful publication of this repository and PR identifies its task through the recorded source execution.
+// Later commits on the same PR keep that identity. Conflicting task associations are not an established link.
+func (q *Queries) LiveDeliveryTaskLinks(ctx context.Context, arg LiveDeliveryTaskLinksParams) ([]LiveDeliveryTaskLinksRow, error) {
+	rows, err := q.db.Query(ctx, liveDeliveryTaskLinks, arg.ProjectID, arg.PublishingTarget, arg.Numbers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveDeliveryTaskLinksRow
+	for rows.Next() {
+		var i LiveDeliveryTaskLinksRow
+		if err := rows.Scan(&i.Number, &i.Code, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordSessionMerges = `-- name: RecordSessionMerges :exec
 WITH incoming AS (
   SELECT s.id, s.project_id, jsonb_object_agg(x.branch, jsonb_build_object('head', x.head, 'at', x.at)) AS merges

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 
 	"fleet/contract"
@@ -41,6 +43,28 @@ func TestDeliveryReplyScoped(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"email":"m@x","roles":["operator"],"grants":[{"kind":"project","id":"p1"}]}`), &member); err != nil {
 		t.Fatal(err)
 	}
+	// An unrelated operator gets the same refusal for the aggregate and the exact PR lookup,
+	// with no repository name, samples, subject links or raw history in either result.
+	var denied *HTTPError
+	request := &Request{person: &member}
+	live, err := liveDeliveryHistory(request, &contract.LiveDeliveryHistoryRequest{})
+	if !errors.As(err, &denied) || denied.Code != http.StatusNotFound ||
+		live.Repo != "" || len(live.Rows)+len(live.Paths)+len(live.Subjects) != 0 {
+		t.Fatalf("restricted live history: error %v, reply %+v", err, live)
+	}
+	history, err := deliveryHistory(request, &contract.DeliveryHistoryRequest{Number: ptr(int64(2316))})
+	// The handler returns only the error over HTTP. Its reply material must still contain no records.
+	if !errors.As(err, &denied) || denied.Code != http.StatusNotFound ||
+		len(history.Prs)+len(history.Runs)+len(history.Releases) != 0 {
+		t.Fatalf("restricted exact PR history: error %v, reply %+v", err, history)
+	}
+	if _, err := liveDeliveryHistory(&Request{}, &contract.LiveDeliveryHistoryRequest{ProjectIds: []string{"p1"}}); err == nil {
+		t.Fatal("Fleet delivery aggregates leaked outside project focus")
+	}
+	if _, err := liveDeliveryHistory(&Request{}, &contract.LiveDeliveryHistoryRequest{ExcludeProjectIds: []string{ciProject}}); err == nil {
+		t.Fatal("Fleet delivery aggregates leaked into an ignored project view")
+	}
+
 	for id, seen := range map[string]bool{"o/a#1": true, "o/b#2": false, "taskqorg/fleet#3": false} {
 		if c, err := cardPullRequest(&Request{person: &member}, id); err != nil || (c != nil) != seen {
 			t.Fatalf("p1 opens the card %s: %+v %v", id, c, err)

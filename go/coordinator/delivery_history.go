@@ -558,7 +558,11 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 		got, errs := dhParallel(len(c), func(i int) (jobs, error) {
 			var js jobs
-			return js, read(&js, "run_jobs", "run_id", strconv.FormatInt(c[i].ID, 10))
+			r := c[i]
+			if r.Attempt > 0 {
+				return js, read(&js, "run_attempt_jobs", "run_id", strconv.FormatInt(r.ID, 10), "attempt", strconv.FormatInt(r.Attempt, 10))
+			}
+			return js, read(&js, "run_jobs", "run_id", strconv.FormatInt(r.ID, 10))
 		})
 		for i, r := range c {
 			if err := errs[i]; err != nil {
@@ -600,6 +604,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 		if r.HeadSha != p.Head.SHA {
 			r.PrCiDone, r.PrCiRetried = nil, nil
+			r.PrCiRunId, r.PrCiAttempt, r.PrCiUrl = nil, nil, nil
 		}
 		r.Title, r.Url, r.HeadSha, r.MergeSha, r.Opened, r.Merged = p.Title, p.URL, p.Head.SHA, p.MergeSHA, p.CreatedAt, *p.MergedAt
 		if p.User.Login != "" {
@@ -682,8 +687,15 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			}
 
 			for _, x := range got[k].Runs {
-				if x.Conclusion != nil && *x.Conclusion == "success" && (p.PrCiDone == nil || x.UpdatedAt < *p.PrCiDone) {
+				if deref(x.Conclusion) != "success" {
+					continue
+				}
+				if p.PrCiDone == nil || x.UpdatedAt < *p.PrCiDone {
 					p.PrCiDone = ptr(x.UpdatedAt)
+					p.PrCiRunId, p.PrCiAttempt, p.PrCiUrl = nil, nil, nil
+				}
+				if x.UpdatedAt == *p.PrCiDone && x.HeadSHA == p.HeadSha && x.UpdatedAt != "" && x.UpdatedAt <= p.Merged && x.ID > 0 && x.Attempt > 0 && x.URL != "" {
+					p.PrCiRunId, p.PrCiAttempt, p.PrCiUrl = ptr(x.ID), ptr(x.Attempt), ptr(x.URL)
 				}
 			}
 		}

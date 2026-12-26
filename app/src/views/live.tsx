@@ -1,7 +1,7 @@
 // Live (docs/design-system/pages/live.md): what runs where right now, and what is broken. Status bar, six figures,
-// one host band per host with its worker slots and 24-hour run strip, and the side column (projects, delivery, CI
+// one capacity grid with worker slots and the A2 timeline, and the side column (projects, delivery, CI
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
-// gauges, slots in start order), executions_runners (strips, figures, slot details), executions_list (failures in
+// gauges, slots in start order), executions_runners (figures, timeline, slot details), executions_list (failures in
 // plain words), live_tasks (task codes and projects, done today), live_host_history (intake starts and host
 // resource history), delivery_status, executions_ci, project_list.
 import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
@@ -10,7 +10,7 @@ import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, HostCapacity, DeliveryPace, LiveChevron, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, zone,
   timeOf, billedText, notBilledText, spendOf, type SpendPair,
@@ -20,12 +20,13 @@ import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-fa
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
+import { LiveDeliveryDetails } from './live-delivery-details.tsx';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import { createHistoryCursor, historyInterval, hostNames, LiveHostResources, LiveIntake } from './live-observations.tsx';
-import { failedWork, liveBuckets } from '../live-history.ts';
+import { createHistoryCursor, historyInterval, hostNames, LiveHostResources } from './live-observations.tsx';
+import { failedWork, liveBuckets, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, TaskRow } from '../../../contracts/generated/ops.ts';
 
@@ -94,6 +95,7 @@ export function Live(props: { wall: boolean }) {
   const liveTasks = useView('live_tasks', () => ({...scopeIds(), timezone: zone()}), {quiet: 15_000, revalidate: true});
   const projectsOp = useOp('project_list', {});
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
+  const deliveryHistory = useOp('live_delivery_history', scopeIds);
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds(), { afterCurrent: true });
   // A task live_tasks reports completed is never a stall, even in a stall snapshot kept while a refresh fails.
@@ -306,8 +308,6 @@ export function Live(props: { wall: boolean }) {
         else if ((slots[i].free ?? 1) > 1) slots.splice(i, 1, tile, { ...slots[i], slot: slots[i].slot + 1, free: slots[i].free! - 1 });
         else slots[i] = tile;
       }
-      const day = mine.filter(r => (r.startedAt ?? 0) > t - DAY);
-      const active = sum(day.map(r => r.wallMs ?? 0)) / 1000;
       const facts = h.platform ?? undefined;
       // A route a run or a test has not proven again keeps the tile from reading as good, also after its failures age out.
       const badRoutes = (routesOp.data?.routes ?? []).filter(r => r.host === h.id && r.state !== 'healthy').toSorted((a, b) => Number(b.state === 'down') - Number(a.state === 'down'));
@@ -324,9 +324,7 @@ export function Live(props: { wall: boolean }) {
         props: {
           name: hostNames.get(h.id) ?? h.id, // Unreadable route health proves nothing: such a host is not shown as good.
           state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : routesOp.error ? 'unknown' : 'normal') as HostBandProps['state'], facts,
-          day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
           problem: [problemLine, refusalLine].filter(Boolean).join(' · ') || undefined, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
-          strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: failedWork(r) })) },
           // A red band leads to System, where the host's problem row names its cause and fix (J5); a healthy one opens the host.
           onOpen: open(trouble ? '/system' : `/hosts/${encodeURIComponent(h.id)}`),
         },
@@ -492,6 +490,16 @@ export function Live(props: { wall: boolean }) {
     for (const r of d.runners ?? []) rows.push({key: 's:' + r.name, kind: 'Self-hosted', name: r.name, fact: r.status, activity: r.status === 'online' ? (r.busy ? 'Busy' : 'Idle') : undefined, trouble: r.status !== 'online'});
     return rows;
   });
+  const checkIssues = () => stale() || !routesOp.data?.routes.length || !!routesOp.error || kept(routesOp) ||
+    routes().some(route => route.trouble) || !ciOp.data || !!ciOp.error || kept(ciOp) ||
+    ci().some(row => row.trouble) || !!ciOp.data.failedJobs?.length || !!ciOp.data.problems.length ||
+    ciOp.data.jobs.some(job => job.status === 'queued');
+  const projectTile = (id: string | null) => {
+    const project = projectsOp.data?.projects.find(item => item.id === id);
+    return typeof project?.code === 'string' ? <ProjectTile code={project.code}
+      color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
+      pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
+  };
   const recent = useOp('history_view', () => { const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; });
   const events = createMemo(() => recent.data?.entries ?? []);
   const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
@@ -617,7 +625,7 @@ export function Live(props: { wall: boolean }) {
   );
 
   return (
-    <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
+    <div ref={view} class="live" data-charts="B" data-density="1" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
         wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }}
@@ -636,9 +644,6 @@ export function Live(props: { wall: boolean }) {
               </Show>
               <Show when={!props.wall}><Disclosure summary="Balancing" open={expanded.has('balance')} onToggle={next => rememberExpanded('balance', next)}><BalanceSummary /></Disclosure></Show>
             </header>
-            <LiveIntake hosts={hostsOp.data?.hosts} history={hostHistory.data} fresh={fresh} now={(tick(), Date.now() + offset())}
-              stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)}
-              passive={props.wall} onHost={id => go(`/hosts/${encodeURIComponent(id)}`)} />
           </>,
           figures: figuresBlock(),
           diagnostics: <>
@@ -684,16 +689,67 @@ export function Live(props: { wall: boolean }) {
           </Show>
         </div>
         <aside class="live-side" aria-label="Now">
+          <section class="live-hosts" aria-label="Hosts">
+            <h2 class="live-h">Hosts <span class="mono">{hostsOp.data ? bands().length : '–'}</span>
+              <span class="live-resource-time mono">1h · {historyInterval(hostHistory.data, resourceCursor.selected())}<Show when={kept(hostHistory)}> · stale</Show></span>
+            </h2>
+            <Disclosure summary={<span class={checkIssues() ? 't-attention' : undefined}><LiveChevron /> Checks{checkIssues() ? ' · attention' : ''}</span>}
+              open={props.wall || expanded.has('checks')} onToggle={props.wall ? undefined : next => rememberExpanded('checks', next)}>
+              <Show when={routes().length || routesOp.error}>
+                <section aria-label="Where agents can work">
+                  <h2 class="live-h">Where agents can work <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
+                  <Show when={routesOp.error}><ErrorBanner text="Route health could not be confirmed." onRetry={props.wall ? undefined : routesOp.reload} /></Show>
+                  <Show when={routesOp.data}>
+                    <ul class="live-list">
+                      <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.key === 'healthy' ? '' : r.fact} trouble={r.trouble} stale={stale() || kept(routesOp)} />; }}</For>
+                    </ul>
+                  </Show>
+                </section>
+              </Show>
+              <Show when={ci().length || ciOp.error}>
+                <section aria-label="CI runners">
+                  <Show when={ciOp.error}><ErrorBanner text="CI runner status could not be read." onRetry={props.wall ? undefined : ciOp.reload} /></Show>
+                  <h2 class="live-h">CI runners <span class="mono">{ci().length}</span></h2>
+                  <For each={['Self-hosted', 'Hosted'] as const}>{kind => {
+                    const rows = () => ci().filter(row => row.kind === kind);
+                    return <Show when={rows().length}>
+                      <h3 class="live-h">{kind}</h3>
+                      <ul class="live-list"><For each={rows()} keyed={r => r.key}>{r => <LiveRow kind="runner" returnKey={`ci:${r().key}`} name={r().name}
+                        fact={r().fact} activity={r().activity} trouble={r().trouble} stale={stale()} onOpen={open('/runners')} />}</For></ul>
+                    </Show>;
+                  }}</For>
+                </section>
+              </Show>
+              <Show when={ciOp.data?.failedJobs?.length}><p class="t-attention">{ciOp.data?.failedJobs?.length} recent failed CI jobs</p></Show>
+              <For each={ciOp.data?.problems ?? []}>{problem => <p class="t-attention">{problem}</p>}</For>
+            </Disclosure>
+            <Show when={hostHistory.error || hostHistory.data?.resourceError}>
+              <ErrorBanner text={hostHistory.data?.resourceError ?? 'Host history unavailable.'} onRetry={props.wall ? undefined : hostHistory.reload} />
+            </Show>
+            <Show when={hostsOp.data} fallback={<HostBand name="Loading" state="loading" />}>
+              <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
+                <HostCapacity hosts={bands().map(b => b.host)} band={id => bands().find(b => b.id === id)?.props}
+                  history={hostHistory.data} fresh={fresh} now={now()} cursor={resourceCursor}
+                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall}
+                  expanded={id => expanded.has(`host:${id}`)} onExpanded={(id, next) => rememberExpanded(`host:${id}`, next)}
+                  names={hostNames} runs={runs()} partial={runsCapped() || !runnersOp.data || !!runnersOp.error}
+                  interval={historyInterval} stateFor={liveIntake}
+                  resources={(host, info) => <LiveHostResources host={host} now={now()} history={hostHistory.data}
+                    historyStale={stale() || kept(hostHistory)} info={info}
+                    cursor={resourceCursor} online={fresh(host) && !stale() && !kept(hostsOp)} passive={props.wall} />} />
+              </Show>
+            </Show>
+          </section>
           <Show when={projectRows().length || liveTasks.error}>
-            <section class="live-projects" aria-label="Projects">
+            <section class="live-projects" data-icons="yes" aria-label="Projects">
               {head('Projects', projectRows().length, '/projects')}
               <Show when={liveTasks.error}>
                 <ErrorBanner text="Completed tasks could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
               </Show>
-              <LiveProjectHeader />
+              <LiveProjectHeader icons />
               <ul class="live-list">
                 <For each={projectRows()} keyed={p => p.id ?? ''}>{project =>
-                  <LiveProjectRow name={project().name} running={project().running}
+                  <LiveProjectRow icons tile={projectTile(project().id)} queueTip="Queued or held" name={project().name} running={project().running}
                     open={project().open} queued={project().queued}
                     done={project().done}
                     history={project().trend}
@@ -711,58 +767,22 @@ export function Live(props: { wall: boolean }) {
               </ul>
             </section>
           </Show>
-          <section class="live-hosts" aria-label="Hosts">
-            <h2 class="live-h">Hosts · 1h <span class="mono">{hostsOp.data ? bands().length : ''}</span>
-              <span class="live-resource-time mono">{historyInterval(hostHistory.data, resourceCursor.selected())}<Show when={kept(hostHistory)}> · stale</Show></span>
-            </h2>
-            <Show when={hostHistory.error || hostHistory.data?.resourceError}>
-              <ErrorBanner text={hostHistory.data?.resourceError ?? 'Host history unavailable.'} onRetry={props.wall ? undefined : hostHistory.reload} />
-            </Show>
-            <Show when={hostsOp.data} fallback={<HostBand name="Loading" state="loading" />}>
-              <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
-                <div class="live-resource-head" aria-hidden="true"><span>CPU</span><span>RAM</span><span>Disk</span></div>
-                <For each={bands()} keyed={b => b.id}>{band => <HostBand {...band().props} returnKey={`host:${band().id}`} slotsExpanded={expanded.has(`host:${band().id}`)}
-                  onSlotsExpanded={next => rememberExpanded(`host:${band().id}`, next)}
-                  history={<LiveHostResources host={band().host} now={now()} history={hostHistory.data} historyStale={stale() || kept(hostHistory)}
-                    cursor={resourceCursor} online={fresh(band().host) && !stale() && !kept(hostsOp)} passive={props.wall} />}
-                  slotSummary={props.wall ? undefined : <span class="hb-slot-facts mono">
-                    <Icon name="panels-top-left" label="Occupied / effective slots" />
-                    <span>{fresh(band().host) && !stale() ? `${band().busy} / ${band().host.slotLimit ?? '–'}` : '–'}</span>
-                    <Show when={band().props.day}>{day => <span class="hb-day"><Icon name="activity" label="Runs and active time in the last 24 hours" /> {day()}</span>}</Show>
-                  </span>} />}</For>
-              </Show>
-            </Show>
-          </section>
-          <Show when={delivery().length}>
+          <Show when={delivery().length || deliveryHistory.data || (deliveryHistory.error && deliveryHistory.status !== 404)}>
             <section aria-label="Delivery">
               {head('Delivery', delivery().length, '/delivery')}
               <ul class="live-list">
                 <For each={feed(delivery())} keyed={d => `${d.repo}#${d.number}`}>{dd => { const d = dd(); return <LiveRow kind="delivery" returnKey={`delivery:${d.repo}#${d.number}`} tone={(states.delivery[d.stage]?.tone ?? 'neutral') as Tone} code={`#${d.number}`} title={d.title} stage={STAGE[d.stage] ?? 'pr_open'} trouble={d.stage.endsWith('failed')} stale={stale()} onOpen={open(`/delivery/${encodeURIComponent(`${d.repo.replace('/', '~')}~${d.number}`)}`)}
                   facts={<WorkFacts workAt={timeAt(d.opened) - offset()} state={{ label: states.delivery[d.stage]?.label ?? d.stage, at: timeAt(d.since) - offset() }} />} />; }}</For>
               </ul>
-            </section>
-          </Show>
-          <Show when={routes().length || routesOp.error}>
-            <section aria-label="Where agents can work">
-              <h2 class="live-h">Where agents can work <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
-              <Show when={!routesOp.error || routesOp.data} fallback={<ErrorBanner text="Route health could not be read." onRetry={props.wall ? undefined : () => routesOp.reload()} />}>
-                <ul class="live-list">
-                  <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.key === 'healthy' ? '' : r.fact} trouble={r.trouble} stale={stale() || !!routesOp.error} />; }}</For>
-                </ul>
+              <Show when={deliveryHistory.error || deliveryHistory.data?.problem}>
+                <ErrorBanner text="Delivery history could not be confirmed." onRetry={props.wall ? undefined : deliveryHistory.reload} />
               </Show>
-            </section>
-          </Show>
-          <Show when={ci().length}>
-            <section aria-label="CI runners">
-              <h2 class="live-h">CI runners <span class="mono">{ci().length}</span></h2>
-              <For each={['Self-hosted', 'Hosted'] as const}>{kind => {
-                const rows = () => ci().filter(row => row.kind === kind);
-                return <Show when={rows().length}>
-                  <h3 class="live-h">{kind}</h3>
-                  <ul class="live-list"><For each={rows()} keyed={r => r.key}>{r => <LiveRow kind="runner" returnKey={`ci:${r().key}`} name={r().name}
-                    fact={r().fact} activity={r().activity} trouble={r().trouble} stale={stale()} onOpen={open('/runners')} />}</For></ul>
-                </Show>;
-              }}</For>
+              <Show when={deliveryHistory.data}>{history => <>
+                <Show when={kept(deliveryHistory) || stale()}><p class="muted">Delivery history is stale</p></Show>
+                <DeliveryPace data={history()} passive={props.wall}
+                  details={(repo, cell) => <LiveDeliveryDetails cell={cell} repo={repo}
+                    subject={cell.pr == null ? undefined : history().subjects[String(cell.pr)]} />} />
+              </>}</Show>
             </section>
           </Show>
           <Show when={events().length}>
