@@ -47,10 +47,12 @@ func TestDeliveryReplyScoped(t *testing.T) {
 	// with no repository name, samples, subject links or raw history in either result.
 	var denied *HTTPError
 	request := &Request{person: &member}
-	live, err := liveDeliveryHistory(request, &contract.LiveDeliveryHistoryRequest{})
-	if !errors.As(err, &denied) || denied.Code != http.StatusNotFound ||
-		live.Repo != "" || len(live.Rows)+len(live.Paths)+len(live.Subjects) != 0 {
-		t.Fatalf("restricted live history: error %v, reply %+v", err, live)
+	for _, req := range []contract.LiveDeliveryHistoryRequest{{}, {Hours: ptr(int64(168)), ToMs: ptr(int64(0))}} {
+		live, err := liveDeliveryHistory(request, &req)
+		if !errors.As(err, &denied) || denied.Code != http.StatusNotFound ||
+			live.Repo != "" || len(live.Rows)+len(live.Paths)+len(live.Subjects) != 0 {
+			t.Fatalf("restricted live history: error %v, reply %+v", err, live)
+		}
 	}
 	history, err := deliveryHistory(request, &contract.DeliveryHistoryRequest{Number: ptr(int64(2316))})
 	// The handler returns only the error over HTTP. Its reply material must still contain no records.

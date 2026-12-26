@@ -7,6 +7,7 @@ import { Plot } from '../patterns/live-indices.tsx';
 import { ChartDetails } from './chart-details.tsx';
 
 const { day, hour, dayRange } = liveChartLabels('UTC');
+const HOUR = 3_600_000;
 const fmt = (ms?: number) => ms == null ? '–' : duration(ms / 1000).text;
 type Point = { row: number; at: number; cell: LiveDeliveryCell };
 const sameObject = (a: Point, b: Point) => a.row === b.row && a.at === b.at &&
@@ -15,13 +16,18 @@ const sameObject = (a: Point, b: Point) => a.row === b.row && a.at === b.at &&
 export function DeliveryPace(p: {
   data: LiveDeliveryHistoryReply;
   passive?: boolean;
+  updating?: boolean;
+  cursor?: { previewHour?: number; keptHour?: number; preview: (hour?: number) => void; keep: (hour: number) => void };
   details: (repo: string, cell: LiveDeliveryCell) => JSX.Element;
 }) {
   let chart!: HTMLDivElement;
   const [selection, select] = createSignal<{ row: number; at: number }>();
   const [hover, setHover] = createSignal<{ x: number; y: number }>();
   const [pinned, pin] = createSignal<Point>();
-  const dismissHover = () => setHover(undefined);
+  const dismissHover = () => {
+    if (hover()) p.cursor?.preview();
+    setHover(undefined);
+  };
   onSettled(() => {
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') dismissHover(); };
     window.addEventListener('scroll', dismissHover, true);
@@ -40,7 +46,8 @@ export function DeliveryPace(p: {
     const name = p.data.repo.split('/').at(-1) || 'Fleet';
     const title = name.charAt(0).toUpperCase() + name.slice(1);
     const end = at(Math.max(0, p.data.buckets - 1));
-    return `${title} · ${dayRange(p.data.fromMs, end)}`;
+    const range = p.data.bucketMs === HOUR ? (p.data.buckets === 24 ? '24 h' : '7 d') : dayRange(p.data.fromMs, end);
+    return `${title} · ${range}`;
   };
   const indexOf = (at: number) => (at - p.data.fromMs) / p.data.bucketMs;
   const slots = createMemo(() => Array.from({ length: p.data.buckets }, (_, i) => i));
@@ -58,7 +65,23 @@ export function DeliveryPace(p: {
     .map(cell => ({ row, at: at(cell.index), cell }))));
   const latest = createMemo(() => points().reduce<Point | undefined>((last, point) =>
     !last || point.cell.atMs! > last.cell.atMs! ? point : last, undefined));
-  const selected = () => pinned() ?? selection() ?? latest();
+  const selected = () => {
+    const row = selection()?.row ?? latest()?.row ?? 0;
+    if (pinned()) return pinned();
+    if (!p.cursor) return selection() ?? latest();
+    const kept = p.cursor.keptHour;
+    const shared = p.cursor.previewHour ?? kept;
+    const index = shared == null ? -1 : indexOf(shared);
+    return { row, at: Number.isInteger(index) && index >= 0 && index < p.data.buckets ? shared! : at(p.data.buckets - 1) };
+  };
+  const selectHour = (value: {row: number; at: number} | undefined) => {
+    select(value);
+    if (value) p.cursor?.keep(value.at);
+  };
+  const pinHour = (value: Point) => {
+    selectHour(value);
+    pin(value);
+  };
   const index = () => selected() ? indexOf(selected()!.at) : p.data.buckets - 1;
   const point = () => points().find(item => item.at === selected()?.at && item.row === selected()?.row);
   const visiblePin = () => pinned() && points().find(item => sameObject(item, pinned()!));
@@ -66,7 +89,10 @@ export function DeliveryPace(p: {
   const x = (i: number) => (i + .5) * 100 / p.data.buckets;
   const onPlot = () => index() >= 0 && index() < p.data.buckets;
   const interval = (start: number) => `${day(start)} · ${hour(start)}–${hour(start + p.data.bucketMs)} UTC`;
-  const dateTicks = createMemo(() => slots().filter(i => i === 0 || i === p.data.buckets - 1 ||
+  const daily = () => p.data.bucketMs === HOUR && p.data.buckets === 24;
+  const dateTicks = createMemo(() => slots().filter(i => p.data.bucketMs === HOUR
+    ? (daily() ? i % 4 === 0 : new Date(at(i)).getUTCHours() === 0)
+    : i === 0 || i === p.data.buckets - 1 ||
     (i % 4 === 0 && new Date(at(i)).getUTCDate() % 7 === 0 && i > 8 && i < p.data.buckets - 8)));
   const summary = (point: () => Point | undefined) => {
     const stage = () => p.data.rows[point()?.row ?? selected()?.row ?? 0];
@@ -77,9 +103,9 @@ export function DeliveryPace(p: {
       <div class="dv-focus">
         <strong>{stage()?.label}</strong>
         <b class="mono">{cell() ? exact(cell()!.peakMs) : 'No samples'}</b>
-        <Show when={stage()?.baselineMs && cell()}>
-          <span>{(cell()!.peakMs / stage()!.baselineMs!).toFixed(1)}× median</span>
-        </Show>
+        <Show when={cell()}>{sample => <span>N {sample().n}<Show when={stage()?.baselineMs}>
+          {' · '}{(sample().peakMs / stage()!.baselineMs!).toFixed(1)}× median
+        </Show></span>}</Show>
       </div>
       <Show when={cell()}>{value => <>
         <Show when={value().pr || subject()}><div class="dv-subject">
@@ -103,16 +129,18 @@ export function DeliveryPace(p: {
   const next = () => candidates().find(item => item.at > (selected()?.at ?? 0));
   const move = (direction: number) => {
     const target = direction < 0 ? previous() : next();
-    if (target) pinned() ? pin(target) : select(target);
+    if (target) pinned() ? pinHour(target) : selectHour(target);
   };
   const locate = (el: HTMLElement, row: number, clientX: number) => {
     const bounds = el.getBoundingClientRect();
     const i = Math.max(0, Math.min(p.data.buckets - 1, Math.floor((clientX - bounds.left) / bounds.width * p.data.buckets)));
-    select({ row, at: at(i) });
+    return { row, at: at(i) };
   };
 
-  return <section class="dv-sync" aria-label="Fleet delivery history">
-    <div class="dv-caption"><strong>{caption()}</strong><span class="mono">{interval(selected()?.at ?? at(index()))}</span></div>
+  return <section class="dv-sync" aria-label="Fleet delivery history" aria-busy={p.updating ? 'true' : undefined}>
+    <div class="dv-caption"><strong>{caption()}</strong>
+      <span class="mono"><Show when={!p.updating} fallback="Updating history…">{interval(selected()?.at ?? at(index()))}</Show></span>
+    </div>
     <Show when={!latest()}><p class="muted">No delivery measurements in this period.</p></Show>
     <div ref={chart} class="dv-grid" role={p.passive ? undefined : 'slider'} tabindex={p.passive ? undefined : 0}
       aria-label="Delivery time" aria-valuemin={0} aria-valuemax={p.data.buckets - 1} aria-valuenow={Math.max(0, Math.min(p.data.buckets - 1, index()))}
@@ -122,7 +150,8 @@ export function DeliveryPace(p: {
         if (p.passive || pinned()) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
-          if (point()) pin(point());
+          const sample = point();
+          if (sample) pinHour(sample);
         } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault();
           move(event.key === 'ArrowLeft' ? -1 : 1);
@@ -131,13 +160,13 @@ export function DeliveryPace(p: {
           const row = (selected()?.row ?? 0) + (event.key === 'ArrowUp' ? -1 : 1);
           const closest = points().filter(item => item.row === row).reduce<Point | undefined>((best, item) =>
             !best || Math.abs(item.at - at(index())) < Math.abs(best.at - at(index())) ? item : best, undefined);
-          if (closest) select(closest);
+          if (closest) selectHour(closest);
         } else if (event.key === 'Home' || event.key === 'End') {
           event.preventDefault();
-          select(event.key === 'Home' ? candidates()[0] : candidates().at(-1));
+          selectHour(event.key === 'Home' ? candidates()[0] : candidates().at(-1));
         }
       }}>
-      <div class="dv-fields dv-cols"><span>Stage</span><span>N</span><span class="dv-max">Peak · 6h</span><span class="dv-med">P50 · 12</span><span class="dv-pr">{selectedPr() ? '#' + selectedPr() : 'PR'}</span></div>
+      <div class="dv-fields dv-cols"><span>Stage</span><span>N</span><span class="dv-max">Peak · {p.data.bucketMs / HOUR}h</span><span class="dv-med">P50 · 12</span><span class="dv-pr">{selectedPr() ? '#' + selectedPr() : 'PR'}</span></div>
       <For each={plots()} keyed={false}>{(plot, row) => {
         const i = row;
         const cell = () => plot().cells.get(index());
@@ -149,15 +178,19 @@ export function DeliveryPace(p: {
           <div class="dv-graph"
             onPointerMove={event => {
               if (p.passive || pinned() || event.pointerType === 'touch') return;
-              locate(event.currentTarget, i, event.clientX);
+              const position = locate(event.currentTarget, i, event.clientX);
+              select(position);
+              p.cursor?.preview(position.at);
               setHover({ x: event.clientX, y: event.clientY });
             }}
             onPointerLeave={dismissHover}
             onClick={event => {
               if (p.passive || pinned()) return;
               dismissHover();
-              locate(event.currentTarget, i, event.clientX);
-              if (point()) pin(point());
+              const position = locate(event.currentTarget, i, event.clientX);
+              const selectedCell = plot().cells.get(indexOf(position.at));
+              if (selectedCell) pinHour({...position, cell: selectedCell});
+              else selectHour(position);
             }}>
             <Plot mode="delivery" hours={slots()} days={[]} max={plot().max} stack={plot().stack} />
             <Show when={cell()?.medianMs != null}><i class="dv-point" style={{ left: x(index()) + '%', top: y(cell()!.medianMs!) + '%' }} /></Show>
@@ -166,7 +199,7 @@ export function DeliveryPace(p: {
         </div>;
       }}</For>
       <Show when={onPlot()}><i class="dv-track" style={{ left: x(index()) + '%' }} /></Show>
-      <div class="dv-dates"><For each={dateTicks()}>{i => <span style={{ left: x(i) + '%' }}>{new Date(at(i)).getUTCDate()}</span>}</For></div>
+      <div class="dv-dates"><For each={dateTicks()}>{i => <span style={{ left: x(i) + '%' }}>{daily() ? hour(at(i)) : new Date(at(i)).getUTCDate()}</span>}</For></div>
     </div>
     <div class="dv-notes"><span class="dv-link-key">PR path</span><span class="dv-high">≥3× median</span><Show when={!p.passive}><span>Select for details</span></Show></div>
     <Show when={!pinned() && hover()}>{position => <Portal>
