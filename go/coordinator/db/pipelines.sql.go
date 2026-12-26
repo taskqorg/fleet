@@ -827,7 +827,7 @@ func (q *Queries) PipelineRunOfExecution(ctx context.Context, id string) (string
 const pipelineRunUpdate = `-- name: PipelineRunUpdate :exec
 
 UPDATE execution SET observation=$1::observation,project_id=$2,started_at=$3,ended_at=$4,
- data=$5::jsonb || CASE WHEN data ? 'projectAssessments' THEN jsonb_build_object('projectAssessments',data->'projectAssessments') ELSE '{}'::jsonb END,
+ data=$5::jsonb,
  config_ref=CASE WHEN variant IS NULL THEN $6::jsonb ELSE config_ref END,experiment_id=coalesce(experiment_id,$7),variant=coalesce(variant,$8),
  task_id=coalesce(task_id,$9),bot_id=coalesce(bot_id,$10),session_id=coalesce(session_id,$11),directed_by=coalesce($12,directed_by),
  pipeline_id=coalesce($13,pipeline_id),pipeline_revision=coalesce($14,pipeline_revision),
@@ -856,7 +856,7 @@ type PipelineRunUpdateParams struct {
 
 // Pipeline runs and steps (pipelines.go): a run is one execution row of kind pipeline_run (its document in data), each
 // selected step one pipeline_step row <run>:step:<i>; their state moves only through executionTransition.
-// The run row's columns and document; the Lab's projectAssessments (lab_assessment.go) survive a write of the run.
+// The run row's columns and document.
 func (q *Queries) PipelineRunUpdate(ctx context.Context, arg PipelineRunUpdateParams) error {
 	_, err := q.db.Exec(ctx, pipelineRunUpdate,
 		arg.Observation,

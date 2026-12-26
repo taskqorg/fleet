@@ -6,34 +6,6 @@ import "encoding/json"
 
 var _ json.RawMessage
 
-type LabAgreement struct {
-	Compared *float64 `json:"compared,omitempty"`
-	Matched  *float64 `json:"matched,omitempty"`
-	Percent  *float64 `json:"percent,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v LabAgreement) MarshalJSON() ([]byte, error) {
-	type plain LabAgreement
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *LabAgreement) UnmarshalJSON(b []byte) error {
-	type plain LabAgreement
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabAgreement) Validate() error {
-	return nil
-}
-
 type LabBudget struct {
 	Action  *string         `json:"action,omitempty"`
 	FiredAt json.RawMessage `json:"firedAt,omitempty"`
@@ -123,13 +95,12 @@ func (v *LabCell) Validate() error {
 type LabCellAction string
 
 const (
-	LabCellActionCancel      LabCellAction = "cancel"
-	LabCellActionRetry       LabCellAction = "retry"
-	LabCellActionRetrySuffix LabCellAction = "retry_suffix"
+	LabCellActionCancel LabCellAction = "cancel"
+	LabCellActionRetry  LabCellAction = "retry"
 )
 
 // LabCellActionValues lists every LabCellAction in schema order.
-var LabCellActionValues = []LabCellAction{LabCellActionCancel, LabCellActionRetry, LabCellActionRetrySuffix}
+var LabCellActionValues = []LabCellAction{LabCellActionCancel, LabCellActionRetry}
 
 // Valid: v is one of the schema's values.
 func (v LabCellAction) Valid() bool {
@@ -141,16 +112,13 @@ func (v LabCellAction) Valid() bool {
 	return false
 }
 
-// LabCellActionReply: An experiment view. Successful retry_suffix adds recovery:{sourceRunId:string,runId:string}, stable on replay. Recovered trials add recovery:{sourceRunId:string,reusedStepIds:string[]}; ordinary trials/actions omit it. See fleet-lab.md Local-suffix retry for identity/audit and provenance.
+// LabCellActionReply: An experiment view.
 type LabCellActionReply = map[string]json.RawMessage
 
-// LabCellActionRequest: retry_suffix requires non-whitespace experimentId/cell/sourceRunId/requestId; accepted strings retain exact bytes.
 type LabCellActionRequest struct {
 	Action       LabCellAction `json:"action"`
 	Cell         string        `json:"cell"`
 	ExperimentId string        `json:"experimentId"`
-	RequestId    *string       `json:"requestId,omitempty"`
-	SourceRunId  *string       `json:"sourceRunId,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -622,7 +590,6 @@ func (*LabExperimentDecideRequest) Closed() bool { return true }
 
 // LabExperimentGetReply: An experiment view (expView). Planned with the definition editors: baseline and vsBaseline. comparison: each non-baseline variant vs the first on the primary evaluator, {variant, baseline, evaluator, split, result: {n, mean, low, high, tooFew, examples}} (fleet-lab.md, Statistics). typed: per variant {variant, split, stats: [{tag, n, confident, correct, coverage, selectiveAccuracy, escalation}]}, the aggregate last with tag all.
 type LabExperimentGetReply struct {
-	Agreement          LabAgreement      `json:"agreement"`
 	Budgets            []LabBudget       `json:"budgets"`
 	Cells              []LabCell         `json:"cells"`
 	Code               *string           `json:"code,omitempty"`
@@ -680,9 +647,6 @@ func (v *LabExperimentGetReply) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LabExperimentGetReply) Validate() error {
-	if err := Check(&v.Agreement, "agreement"); err != nil {
-		return err
-	}
 	if v.Budgets == nil {
 		return Missing("budgets")
 	}
@@ -1510,33 +1474,6 @@ func (v *LabRatingsListRequest) Validate() error {
 	return nil
 }
 
-type LabRecovery struct {
-	ReusedStepIds []string `json:"reusedStepIds,omitempty"`
-	SourceRunId   *string  `json:"sourceRunId,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v LabRecovery) MarshalJSON() ([]byte, error) {
-	type plain LabRecovery
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *LabRecovery) UnmarshalJSON(b []byte) error {
-	type plain LabRecovery
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *LabRecovery) Validate() error {
-	return nil
-}
-
 type LabRegistryReply struct {
 	UseCases []LabUseCaseEntry `json:"useCases"`
 }
@@ -1728,24 +1665,22 @@ func (v *LabTrialCell) Validate() error {
 }
 
 type LabTrialRecord struct {
-	CanonicalResult    *PipelineCanonicalResult `json:"canonicalResult,omitempty"`
-	Cell               LabTrialCell             `json:"cell"`
-	Comparable         bool                     `json:"comparable"`
-	Confounders        LabConfounders           `json:"confounders"`
-	Cost               []CostFigure             `json:"cost"`
-	DurationMs         *float64                 `json:"durationMs"`
-	FinishedAt         json.RawMessage          `json:"finishedAt"`
-	Id                 string                   `json:"id"`
-	Observation        PipelineObservation      `json:"observation"`
-	PlanSummary        PipelinePlanSummary      `json:"planSummary"`
-	Problem            json.RawMessage          `json:"problem"`
-	ProjectAssessments []ProjectAssessmentRef   `json:"projectAssessments,omitempty"`
-	Recovery           *LabRecovery             `json:"recovery,omitempty"`
-	Scores             []LabScore               `json:"scores"`
-	Spend              LabTrialSpend            `json:"spend"`
-	StartedAt          json.RawMessage          `json:"startedAt"`
-	State              ExecutionState           `json:"state"`
-	WaitDetail         *string                  `json:"waitDetail,omitempty"`
+	CanonicalResult *PipelineCanonicalResult `json:"canonicalResult,omitempty"`
+	Cell            LabTrialCell             `json:"cell"`
+	Comparable      bool                     `json:"comparable"`
+	Confounders     LabConfounders           `json:"confounders"`
+	Cost            []CostFigure             `json:"cost"`
+	DurationMs      *float64                 `json:"durationMs"`
+	FinishedAt      json.RawMessage          `json:"finishedAt"`
+	Id              string                   `json:"id"`
+	Observation     PipelineObservation      `json:"observation"`
+	PlanSummary     PipelinePlanSummary      `json:"planSummary"`
+	Problem         json.RawMessage          `json:"problem"`
+	Scores          []LabScore               `json:"scores"`
+	Spend           LabTrialSpend            `json:"spend"`
+	StartedAt       json.RawMessage          `json:"startedAt"`
+	State           ExecutionState           `json:"state"`
+	WaitDetail      *string                  `json:"waitDetail,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1780,16 +1715,6 @@ func (v *LabTrialRecord) Validate() error {
 	}
 	if v.Problem == nil {
 		return Missing("problem")
-	}
-	for i := range v.ProjectAssessments {
-		if err := Check(&v.ProjectAssessments[i], "projectAssessments"); err != nil {
-			return err
-		}
-	}
-	if v.Recovery != nil {
-		if err := Check(v.Recovery, "recovery"); err != nil {
-			return err
-		}
 	}
 	if v.Scores == nil {
 		return Missing("scores")
@@ -2115,23 +2040,9 @@ func (v *LabWithdrawal) Validate() error {
 	return nil
 }
 
-type ProjectAssessmentRef struct {
-	ArtifactId      string `json:"artifactId"`
-	CheckId         string `json:"checkId"`
-	EvaluatorSha256 string `json:"evaluatorSha256"`
-	InputSha256     string `json:"inputSha256"`
-	SchemaId        string `json:"schemaId"`
-	Sha256          string `json:"sha256"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *ProjectAssessmentRef) Validate() error {
-	return nil
-}
-
 func init() {
 	for n, o := range map[string]Operation{
-		"lab_cell_action":       {Read: false, Long: true, Errors: []int{400, 404, 409}, Auth: "architect", Agent: "tool", Description: "action cancel, retry or retry_suffix. retry_suffix requires non-whitespace experimentId/cell/sourceRunId/requestId; accepted strings retain exact bytes. Other actions and unknown-field policy unchanged.", InputSchema: json.RawMessage("{\"$comment\":\"retry_suffix requires non-whitespace experimentId/cell/sourceRunId/requestId; accepted strings retain exact bytes.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"enum\":[\"cancel\",\"retry\",\"retry_suffix\"],\"type\":\"string\"},\"cell\":{\"type\":\"string\"},\"experimentId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"sourceRunId\":{\"type\":\"string\"}},\"required\":[\"experimentId\",\"cell\",\"action\"],\"type\":\"object\"}")},
+		"lab_cell_action":       {Read: false, Long: true, Errors: []int{400, 404, 409}, Auth: "architect", Agent: "tool", Description: "Cancel or retry a trial cell.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"action\":{\"enum\":[\"cancel\",\"retry\"],\"type\":\"string\"},\"cell\":{\"type\":\"string\"},\"experimentId\":{\"type\":\"string\"}},\"required\":[\"experimentId\",\"cell\",\"action\"],\"type\":\"object\"}")},
 		"lab_compare_methods":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "Create an unlaunched Lab experiment comparing catalogue methods of a project capability (projectId, capability, methods, useCase, baseline)", InputSchema: json.RawMessage("{\"properties\":{\"baseline\":{\"type\":\"string\"},\"capability\":{\"type\":\"string\"},\"methods\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"useCase\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"capability\",\"methods\"],\"type\":\"object\"}")},
 		"lab_example_get":       {Read: true, Long: false, Errors: []int{400, 404, 409, 503}, Auth: "architect", Agent: "tool", Description: "A Lab example (artifactId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactId\":{\"type\":\"string\"}},\"required\":[\"artifactId\"],\"type\":\"object\"}")},
 		"lab_examples_add":      {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "architect", Agent: "tool", Description: "Add Lab examples, optionally of a project and approved", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"approved\":{\"type\":\"boolean\"},\"examples\":{},\"projectId\":{\"type\":\"string\"}},\"required\":[\"examples\"],\"type\":\"object\"}")},

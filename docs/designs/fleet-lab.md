@@ -14,7 +14,7 @@ Lab adds no run machinery of its own. A trial is a `pipeline_run` execution with
 | Profile | A trusted JSON file in `config/agents` naming harness, model, skills and granted connections (`listProfiles` in `go/coordinator/projects.go`; one validator, `contract.ParseProfile` in `go/contract/profile.go`, schema `contracts/profile.schema.json`). |
 | Connection | Fleet's record of one outside provider endpoint, owned by [fleet-connections.md](fleet-connections.md). Example: `tavily`. |
 | Catalogue / recommendation | `config/catalogue.json` lists methods per project; `recommendation_set` records the chosen method as a `project-recommendation`. |
-| Use case | A registry entry pointing at a use case written in an org repo. Current sources: Fleet, csgo, desiign; replaced prototypes (taskq, pilotq, agentq, assetq) keep their entries marked with `status` and `maps_to` ([asset pipelines](fleet-asset-pipelines.md#3-registry-s3)). |
+| Use case | A registry entry pointing at a use case written in an org repo. See the [registry](#use-case-registry-and-examples). |
 | Example | One runnable Lab input drawn from a use case. Never a task. |
 | Experiment | One whole comparison: examples × variants × repeats. Kind `single` or `ab`. |
 | Variant | A label plus overrides of the pipeline; hashed into `config_ref`. |
@@ -166,7 +166,7 @@ Every provider call goes through fleet-gateway, from two entry points; the conne
 ## Use-case registry and examples
 
 *   Use cases are repo files `config/lab/use-cases/<project>.json`, hand-indexed. Entry: `{id: "<project>:<source id>", source {repo, path, anchor, commit, sha256}, source_status, status?, maps_to?, actor, goal, expected_outcome, checks[], lab_fit: work|behavior|none, tags, maturity}`. IDs never renumber.
-    *   `status`: `current | obsolete | duplicate | to-design`, absent = current; `maps_to`: the `fleet:` use cases that cover an obsolete or duplicate entry. Every prototype is replaced by Fleet, so its entries carry `lab_fit: none` and a status. A use case with several sources has one entry per source (`fleet:UC2#csgo-437`). Schema: [asset pipelines §3](fleet-asset-pipelines.md#3-registry-s3). Not built.
+    *   `status`: `current | obsolete | duplicate | to-design`, absent = current; `maps_to`: the parent `fleet:` use case for a per-source entry. A use case with several sources has one entry per source (`fleet:UC2#csgo-437`). Schema: [Lab registry](../../contracts/lab-registry.schema.json).
     *   `anchor` names one section of the source: an explicit `<a id="…">` or a heading with that GitHub slug (to the next heading of the same or higher level), else one table row whose first cell starts with the anchor. `sha256` hashes that section at `commit`, so an edit elsewhere is not drift.
     *   `source_status`: `current | changed | missing`. A repo that is not checked out reports `unavailable` and leaves the stored status alone.
     *   `lab_fit`: `work` = an agent produces a checkable result; `behavior` = an agent's conduct is judged; `none` = not exercised by Lab.
@@ -177,7 +177,7 @@ Every provider call goes through fleet-gateway, from two entry points; the conne
     *   Approval is `artifact.approved_at`, null while proposed.
     *   "Checks pass with no agent": on inputs plus references every check passes; on inputs alone at least one fails. `scripts/lab-examples.ts check` runs this; the test suite runs it on every seed.
     *   Agents never see examples: host artifact routes skip role `example`. A trial receives its example's inputs only.
-*   Owner seeds `config/lab/examples/*.json` are approved by PR review and imported with `scripts/lab-examples.ts import` (sends `$FLEET_ORIGIN`, else `$FLEET_BROWSER_ORIGIN`, as Origin). After import the artifact is the source of truth; an edit needs a new version. Seeds: `fleet:UC1`, `fleet:UC5` (two: web research, and `fleet-typed-decision-smoke` for `typed-decision`, whose check reads `references/expected.json`), `fleet:UC9`, `taskq:UC-07`, `taskq:UC-16`.
+*   Owner seeds `config/lab/examples/*.json` are approved by PR review and imported with `scripts/lab-examples.ts import` (sends `$FLEET_ORIGIN`, else `$FLEET_BROWSER_ORIGIN`, as Origin). After import the artifact is the source of truth; an edit needs a new version. Seeds: `fleet:UC1`, `fleet:UC5` (two: web research, and `fleet-typed-decision-smoke` for `typed-decision`, whose check reads `references/expected.json`) and `fleet:UC9`.
 *   Operations: `lab_examples_add` `{examples[], projectId?, approved?}` → `{examples: [{artifactId, id, version, hash, created}]}` (400 invalid or unknown use case, 409 conflict or no store); `lab_examples_list {state?: proposed|approved}`; `lab_example_get {artifactId}`.
 *   Drafting (R3.6): a completed `draft-examples` run's `examples/*.json` files become proposed example artifacts, each with a `rating` question `{form: pass_fail, example_artifact_id}` whose text lists every check command; a pass sets `approved_at`. The run's own work row reads the files after its end and imports them in one transaction, then goes.
 *   `config/lab` ships in `dist/config/lab`; `FLEET_LAB_DIRECTORY` overrides. Loaders skip dotfiles.
@@ -193,51 +193,6 @@ An experiment moves on the work kit's `lab` queue (`labWorkStep`, `go/coordinato
 5.  Iteration complete = every cell's trial is final and every automatic evaluator has a score or a failed run for each completed trial.
 
 Final trial states are execution states: `succeeded`, `failed`, `cancelled`; a trial whose outcome nobody can prove is `failed` with `observation = unconfirmed` (shown as Unknown). Only a confirmed `succeeded` trial is comparable. Cancel cell ends the run `cancelled` and stops its running step. Retry cell inserts attempt + 1.
-
-## Local-suffix retry
-
-`lab_cell_action` action `retry_suffix` (also `POST …/:id/cells/:cell/retry_suffix`) creates a new attempt of the same cell, reusing the unchanged confirmed succeeded prefix and rerunning a nonempty script-only suffix. Ordinary project grants apply; audit evidence grants no authority. The source must be latest, unscored and not confirmed successful, in a launched non-stopped experiment. Freeze-check definition digest/current content, variant, pinned example and actual input/output artifact bytes. Read bytes outside the write lock; under lock recheck immutable IDs/hashes/size/state/ownership/path before mutation. Missing, corrupt or changed inputs reject with HTTP 409, never provider fallback.
-
-For each started suffix execution require its unique original script command, matching project/host/session, a canonical command-bound `process.reconciled` event (ownedProcesses > 0, resolved true, launchWindowUnresolved false, survived false), and that command's closing unknown receipt. Reject missing/ambiguous/remapped proof and additional launch-capable commands. This uses the trusted host journal's exclusive lifetime ownership and terminal same-command replay guard; output presence never proves exit. Native/API/agent suffixes and unknown prefix outcomes remain blocked.
-
-Serialize source run, GLOBAL, experiment and execution scopes in that order. Recheck latest/unscored and frozen/proof facts under lock. Atomically reserve the new attempt with existing UNIQUE execution.request_id, initialize normal Lab linkage once, and cancel only the proven-stopped old parent. No synthetic child success or speculative stop. Conflict rollback cannot cancel the source. Matching authorized replay occurs before latest/scored/content checks, never initializes/notifies/dispatches again. Ordinary full retry also rechecks latest under its write lock.
-
-For `retry_suffix`, `experimentId`, `cell`, `sourceRunId` and `requestId` are required nonempty strings. `cell` is the existing canonical cell key; `sourceRunId` is the source trial execution ID. Whitespace-only strings fail with HTTP 400. Preserve exact accepted requestId bytes in the key/signature; do not trim an accepted value into a different identity. Other actions retain existing parsing and unknown-field policy. No unknown output/reuse/proof field acquires meaning.
-
-The action reply remains the existing open experiment view. Only a successful suffix action adds the required result `recovery: {"sourceRunId":"old-run", "runId":"new-run"}`. Both fields are nonempty string execution IDs. New creation and an identical replay return the same pair. The surrounding experiment view is current at response time and may change after scoring/latest changes; the recovery pair does not. Ordinary cancel/retry replies omit `recovery`.
-
-Each recovered trial in the existing `trials` projection adds `recovery: {"sourceRunId":"old-run", "reusedStepIds":["decide"]}`. `sourceRunId` is the immediate source run, and `reusedStepIds` is a nonempty array of string step IDs in definition order. Non-recovered trials omit this property. It does not alter existing `id`, `cell`, `spend`, `cost` or score fields. The row links this source run beside incremental spend; historical spend remains on that source/history.
-
-The new attempt's execution data stores this exact object:
-
-```json
-{
-  "recovery": {
-    "identity": {
-      "experimentId": "experiment",
-      "requestId": "request",
-      "cell": "existing-canonical-cell-key",
-      "sourceRunId": "old-run"
-    },
-    "reusedStepIds": ["decide"],
-    "audit": {
-      "proofs": [{"executionId":"old-script", "commandId":"script-command", "eventId":"canonical-reconciliation-event"}],
-      "artifacts": [{"artifactId":"original-artifact", "sha256":"lowercase-64-hex"}]
-    }
-  }
-}
-```
-
-All shown properties are required for a suffix-recovery record. IDs are nonempty strings. `proofs` contains one exact command/event binding per started suffix execution in definition order; `artifacts` contains every validated prefix-output/example-input artifact once, sorted by artifactId, with the computed actual-byte SHA-256. The arrays have no caller-supplied members. These are audit references, not authority or accepted output bytes. Existing artifact records and source runs retain full ownership/path/size/state/provenance.
-
-Only the four `identity` strings participate in replay equality, after ordinary grants and authorized row lookup; compare them exactly and compare the stored typed request key. Audit arrays and current latest/scored/artifact availability are not replay-identity inputs. Malformed stored identity fails closed with a generic HTTP 409 response. The UNIQUE request key still uses only canonical `[experimentId, requestId]`, so another cell/source under the same key conflicts. A matching replay never reinitializes, cancels, notifies or dispatches.
-
-The immediate source is explicit in trial recovery, run `rerunOf`, and the existing step `reusedFrom` convention. For transitive reuse, original executionId/outputArtifactId and artifact bytes/hash/owner remain unchanged; do not replace them with the intermediate run's IDs or create copied provider outputs. Original content provenance follows those immutable references, while immediate lineage follows sourceRunId/reusedFrom. Public recovery objects do not claim that the immediate source performed the provider work. The ordinary transitive rerun test and suffix HTTP assertions verify this distinction.
-
-Schema comments, Lab trial projection and HTTP expectations use these exact shapes; keep `LabCellActionReply` an open map so other experiment-view fields survive generation.
-
-
-The request key is `lab-suffix:` plus SHA-256 of canonical `[experimentId,requestId]` in the new execution.request_id. Original calls/usage/cost remain in source history and experiment accounting once; the new trial shows incremental work and an immediate-source link. Reused original artifact/execution references remain immutable, including transitive reuse. Normal new script receipts, output storage and scoring establish the result.
 
 ## Budgets
 
@@ -261,11 +216,11 @@ Not built: token and money units, per-iteration or per-trial scope, projected-ov
 
 Analytics view on the same screen, dark theme first: the experiment list in plain words (goal, hypothesis, decision, when) and, per Lab group, the variant comparison from [statistics](#statistics): primary evaluator difference with interval and `n`, coverage and escalation share where typed, cost with basis and price source, p50 time, per tag. A row is identified by variant label plus `config_ref`; the kind of variant (model override, other pipeline, `api` step) is shown as text. No combined score, no ranking.
 
-Operations (`POST /api/ops/<name>`, `go/coordinator/lab.go`): `lab_experiment_create`, `lab_experiments_list`, `lab_experiment_get` (trials, scores, spend), `lab_experiment_action {experimentId, action: launch|stop|resume}`, `lab_cell_action {experimentId, cell, action: cancel|retry|retry_suffix}`, `lab_promote {experimentId, variant}`, `lab_rating_create`, `lab_ratings_list`, `lab_rating_get`, `lab_rating_withdraw` (owner), `lab_score_correct`, `lab_registry`. Errors: 400 invalid body, 404 unknown ID, 409 wrong state.
+Operations (`POST /api/ops/<name>`, `go/coordinator/lab.go`): `lab_experiment_create`, `lab_experiments_list`, `lab_experiment_get` (trials, scores, spend), `lab_experiment_action {experimentId, action: launch|stop|resume}`, `lab_cell_action {experimentId, cell, action: cancel|retry}`, `lab_promote {experimentId, variant}`, `lab_rating_create`, `lab_ratings_list`, `lab_rating_get`, `lab_rating_withdraw` (owner), `lab_score_correct`, `lab_registry`. Errors: 400 invalid body, 404 unknown ID, 409 wrong state.
 
 Promote saves the variant as a catalogue method (pipeline, overrides, `config_ref`, source experiment) in a new catalogue revision with source `lab` ([definition editors](fleet-definition-editors.md)), unless a method already carries the variant's `configRef`, and sets the project's recommendation to it, in one transaction. It returns `{method, catalogue, recommendation}` (`cataloguePatch` is null). Nothing promotes automatically. A project's `pipeline_run` of that method runs it as adopted: the method's overrides (profile, model, arguments) apply, and the files the method reads come in `inputs` (`[{path, artifactId}]`, each a stored artifact of the project, saved with `artifact_save`), staged for every step as `example/<path>` as a Lab example's input files are. Its agent steps publish only when their profile sets `publishing` or the step sets `publishes` (coding-worker does); a reading step such as doc-recognize needs no forge login in a project with `execution.forge`.
 
-Catalogue method comparisons use `lab_compare_methods {projectId, capability, methods, baseline?, useCase?}`. The architect selects an approved use case explicitly where no structured mapping exists. Its registry checks supply explicit evaluator forms via `metric`; unsupported, missing or empty checks are refused before creating an experiment. Creation stores an unlaunched ordinary experiment, with baseline first and actual pipeline/overrides per variant. Legacy variants use the experiment pipeline. Catalogue linkage is separate from actual execution digests and pinned definition refs; local-suffix recovery never treats catalogue identity as runtime proof.
+Catalogue method comparisons use `lab_compare_methods {projectId, capability, methods, baseline?, useCase?}`. The architect selects an approved use case explicitly where no structured mapping exists. Its registry checks supply explicit evaluator forms via `metric`; unsupported, missing or empty checks are refused before creating an experiment. Creation stores an unlaunched ordinary experiment, with baseline first and actual pipeline/overrides per variant. Legacy variants use the experiment pipeline. Catalogue linkage is separate from actual execution digests and pinned definition refs.
 
 **Questions view.** The experiments list reads as the questions Lab answers. A row is one series (`lab_group`; an experiment without one is its own series), titled by the newest experiment's `goal`, written as a question ("Does a Gemini reviewer next to Codex catch regressions Codex alone misses?"), with the series name, its number of experiments and its answer: the newest `decision`, or how many wait for one. Rows group by answer state: waiting for a decision, answered, stopped; facets give the counts. The row opens the newest experiment and lists the others.
 
@@ -347,12 +302,8 @@ On completion only a part that a work report names as missing moves to a carryin
 Not in this round: ClickHouse spans for Lab, regression gates, a combined score or Elo, a money budget unit, judge sampling of production (a setting, off by default), automatic application of merge decisions.
 
 
-## Conditional plans and project assessments
+## Conditional plans
 
-Lab trials use the [current pipeline plan](../configuration.md#pipeline-execution). Trial reads include `planSummary`, optional `canonicalResult` and typed `projectAssessments` references. Actual fresh and reused executions remain distinguishable; a confirmed nonselection proves no dispatch for that entry, not a measured zero-duration call or measured saving. Failed, missing, cancelled and unconfirmed attempts remain in the experiment ledger. Compare matched case/duty/split populations and whole-route resources; per-call prices or sums of component medians do not prove workflow improvement.
+Lab trials use the [current pipeline plan](../configuration.md#pipeline-execution). Trial reads include `planSummary` and optional `canonicalResult`. Actual fresh and reused executions remain distinguishable; a confirmed nonselection proves no dispatch for that entry, not a measured zero-duration call or measured saving. Failed, missing, cancelled and unconfirmed attempts remain in the experiment ledger. Compare matched case/duty/split populations and whole-route resources; per-call prices or sums of component medians do not prove workflow improvement.
 
-Script grading stages evaluator-only references under `references/` and a server `__fleet_evaluation/trial.json` snapshot after producer execution. That snapshot also supplies the exact evaluator identity hash over sorted program/contracts members and the check definition; its input hash includes the completed metadata snapshot. The snapshot includes `canonicalResult` and an `evidence` control-shaped view of authorized plan entries, native definition pins, resolved API connection/tool/mode/arguments and output mapping and exact selected producer bindings. Connection credentials and dispatch tokens are not included. Script grading alone stages their JSON bytes under `__fleet_evaluation/evidence/<step>/<path>`; each binding retains its original path and adds `evidencePath`. Hashes are checked against stored artifacts. Evaluators independently reconstruct the frozen project rule; core lineage membership does not certify project semantics. Neither is passed to producers or judges. Each check starts without a previous `evaluation/assessment.json`; the harness captures only that regular contained JSON file, requires a nonempty top-level schema, and hashes exact bytes before scratch deletion, independently of exit status. Cancellation remains unscored. Missing assessment evidence stays unavailable.
-
-Captured assessments are uploaded through ordinary project-scoped artifact storage outside the DB write lock. Under the plan/experiment transaction fence, linking rechecks the frozen evaluator/input/trial snapshot and latest attempt. The durable tuple is `{checkId,schemaId,artifactId,sha256,evaluatorSha256,inputSha256}` at the trial's `data.projectAssessments`. Same identity/bytes is idempotent; changed bytes conflict. Storage/link failure cannot create a passing contract score. Subsequent plan writes preserve these links.
-
-Project assessment checks use `pass_fail`: success means the assessment contract is valid, even when it reports model errors. Detailed quality counts and explicit denominators belong in the linked project artifact. They are not the check pass ratio and are not combined with typed probability correctness. Uncertain human references are unscored for correctness. Lab exposes the existing scoped trial plan and assessment/result links; completion is not adoption or activation approval.
+Script grading stages evaluator-only references under `references/` and a server `__fleet_evaluation/trial.json` snapshot after producer execution. That snapshot also supplies the exact evaluator identity hash over sorted program/contracts members and the check definition. It also lists the staged input paths and their hashes. The snapshot includes `canonicalResult` and an `evidence` control-shaped view of authorized plan entries, native definition pins, resolved API connection/tool/mode/arguments and output mapping and exact selected producer bindings. Connection credentials and dispatch tokens are not included. Script grading alone stages their JSON bytes under `__fleet_evaluation/evidence/<step>/<path>`; each binding retains its original path and adds `evidencePath`. Hashes are checked against stored artifacts. Evaluators independently reconstruct the frozen project rule; core lineage membership does not certify project semantics. Neither is passed to producers or judges.

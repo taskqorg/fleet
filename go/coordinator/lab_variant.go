@@ -174,10 +174,8 @@ type labExampleInput struct {
 // labRunExtra: what a Lab run records besides its pipeline input (expInsertRun); pipelineStart copies each set field
 // into the run.
 type labRunExtra struct {
-	Cell          *labCell        `json:"cell,omitempty"`
-	ExampleInputs json.RawMessage `json:"exampleInputs,omitempty"`
-	Recovery      *labRecovery    `json:"recovery,omitempty"`
-	Priority      string          `json:"priority"`
+	Cell     *labCell `json:"cell,omitempty"`
+	Priority string   `json:"priority"`
 }
 
 // labScore: a score as the Lab reads and shows it (scoreView): the value stays as stored.

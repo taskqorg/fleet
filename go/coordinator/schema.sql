@@ -3849,7 +3849,7 @@ CREATE OR REPLACE VIEW task_view WITH (security_invoker = true) AS
 -- inputs, problem), keyed by the step's index. getRun assembles the run's plan from them. execution.data keeps the rest
 -- of the run document: the run fields other areas read there or through getRun until their own stages (pipelineId:
 -- runRows in projects.go, queries/lab.sql; projectId, requestId, pipeline, rerunOf, definition, steps' outputs: lab.go,
--- lab_assessment.go, host_poll.go, tasks.go) and planVersion, the format marker a run without its plan is refused by.
+-- lab_launch.go, host_poll.go, tasks.go) and planVersion, the format marker a run without its plan is refused by.
 -- decision is a contract.PipelineConditionDecision and inputs a list of contract.PipelineInputBinding, each one value.
 -- A fresh selected entry's step record (its execution row <run>:step:<i>) keeps there its state, observation, times,
 -- index and traceparent (telemetry.go reads it) and the open remainder of its record; what only the pipeline code reads

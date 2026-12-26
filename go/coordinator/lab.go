@@ -680,15 +680,6 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 			}
 			v.CanonicalResult = &r
 		}
-		if rawValue(t.ProjectAssessments) != nil {
-			if v.ProjectAssessments, err = asT[[]contract.ProjectAssessmentRef](t.ProjectAssessments); err != nil {
-				return v, err
-			}
-		}
-		if r := t.Recovery; r != nil {
-			source := r.Identity.SourceRunID
-			v.Recovery = &contract.LabRecovery{SourceRunId: &source, ReusedStepIds: r.ReusedStepIDs}
-		}
 		return v, nil
 	}
 	order, last := expLatest(trials)
@@ -767,9 +758,6 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 		out.Notes = append(out.Notes, jsonBytes(labNoteView{ID: n.ID, Kind: n.Kind, Field: n.Field, Old: labNull(n.Old), New: labNull(n.New), Text: n.Text, Author: n.Author, At: n.At}))
 	}
 	out.Spend = s
-	if out.Agreement, err = asT[contract.LabAgreement](agreementBase(cur)); err != nil {
-		return out, err
-	}
 	if out.Comparison, err = asT[[]contract.LabComparison](expComparison(exp, trials, cur)); err != nil {
 		return out, err
 	}
@@ -871,9 +859,6 @@ func init() {
 		}
 		if err := labIDArg(r.Cell, "cell"); err != nil {
 			return nil, err
-		}
-		if r.Action == contract.LabCellActionRetrySuffix {
-			return labMapReply(expRetrySuffix(q, r.ExperimentId, r.Cell, deref(r.SourceRunId), deref(r.RequestId)))
 		}
 		return labMapReply(expCellAction(q, r.ExperimentId, r.Cell, string(r.Action)))
 	})

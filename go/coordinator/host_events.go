@@ -101,7 +101,7 @@ func frameHash(v any) string {
 }
 
 // eventsWhere: the events of either kind of an execution (optionally of one type), for callers reading records
-// (lab_retry.go, pipeline_plan.go).
+// (pipeline_plan.go).
 func eventsWhere(q *Request, executionID string, typ *string) ([]eventRecord, error) {
 	es, err := q.db().EventsOfExecutionByType(q.ctx(), db.EventsOfExecutionByTypeParams{ExecutionID: executionID, Type: typ})
 	if err != nil {

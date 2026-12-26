@@ -1192,7 +1192,7 @@ func recoveryFence(q *Request, run *runRecord) error {
 		if err := json.Unmarshal(raw, &job); err != nil {
 			return err
 		}
-		var execution *labProofExecution
+		var execution *scriptProofExecution
 		if json.Unmarshal(raw, &execution) != nil {
 			execution = nil // a record that is no host job proves nothing
 		}
@@ -1203,11 +1203,11 @@ func recoveryFence(q *Request, run *runRecord) error {
 		if err != nil {
 			return err
 		}
-		scripts := make([]labSuffixCommand, 0, len(commands))
+		scripts := make([]scriptRecoveryCommand, 0, len(commands))
 		for _, c := range commands {
-			scripts = append(scripts, labSuffixCommand{ID: c.ID, Kind: c.Kind, Status: c.Status, ExecutionID: c.ExecutionID, SessionID: c.SessionID, HostID: c.HostID, Payload: c.Payload})
+			scripts = append(scripts, scriptRecoveryCommand{ID: c.ID, Kind: c.Kind, Status: c.Status, ExecutionID: c.ExecutionID, SessionID: c.SessionID, HostID: c.HostID})
 		}
-		ci, err := suffixScript(scripts)
+		ci, err := scriptRecoveryLaunch(scripts)
 		if err != nil {
 			return err
 		}
@@ -1222,7 +1222,7 @@ func recoveryFence(q *Request, run *runRecord) error {
 		}
 		matches := 0
 		for _, event := range events {
-			if suffixProven(execution, command, labRecordOf[labProofEvent](event), run.row(i)) {
+			if scriptRecoveryProven(execution, command, scriptRecoveryRecord[scriptProofEvent](event), run.row(i)) {
 				matches++
 			}
 		}
@@ -1232,3 +1232,95 @@ func recoveryFence(q *Request, run *runRecord) error {
 	}
 	return nil
 }
+
+// scriptProofExecution: the script execution fields required for recovery.
+type scriptProofExecution struct {
+	ID             string `json:"id"`
+	SessionID      string `json:"sessionId"`
+	HostID         string `json:"hostId"`
+	PipelineStepID string `json:"pipelineStepId"`
+	Actor          string `json:"actor"`
+}
+
+// scriptRecoveryCommand: the command fields required for recovery.
+type scriptRecoveryCommand struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	ExecutionID string `json:"executionId"`
+	SessionID   string `json:"sessionId"`
+	HostID      string `json:"hostId"`
+}
+
+// scriptProofEvent: the fields of a process.reconciled event a retry reads.
+type scriptProofEvent struct {
+	ID          string `json:"id"`
+	Seq         *int64 `json:"seq"`
+	ExecutionID string `json:"executionId"`
+	SessionID   string `json:"sessionId"`
+	Type        string `json:"type"`
+	Data        struct {
+		OwnedProcesses         *int64          `json:"ownedProcesses"`
+		Resolved               *bool           `json:"resolved"`
+		LaunchWindowUnresolved *bool           `json:"launchWindowUnresolved"`
+		Survived               *bool           `json:"survived"`
+		FleetNormalized        json.RawMessage `json:"fleetNormalized"`
+	} `json:"data"`
+}
+
+// scriptRecoveryRecord: a record (get, all, eventsWhere) as T; nil when it is none or does not decode as one.
+func scriptRecoveryRecord[T any](v any) *T {
+	if string(jsonBytes(v)) == "null" {
+		return nil
+	}
+	t, err := asT[T](v)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+// Exact command/event identity is required in addition to the trusted host's resolved recorded ownership.
+func scriptRecoveryProven(execution *scriptProofExecution, command *scriptRecoveryCommand, event *scriptProofEvent, stepID string) bool {
+	if execution == nil || command == nil || event == nil {
+		return false
+	}
+	if execution.PipelineStepID != stepID || execution.Actor != "program-worker" || command.Kind != "script" || command.Status != "unknown" {
+		return false
+	}
+	xid, cid, sid, hid := execution.ID, command.ID, execution.SessionID, execution.HostID
+	// A script host job has no session (sid ""); command and event still name the same one.
+	if xid == "" || cid == "" || hid == "" || command.ExecutionID != xid || command.SessionID != sid || command.HostID != hid {
+		return false
+	}
+	if event.Seq == nil || *event.Seq < 0 || event.ID != fmt.Sprintf("event:%s:%s-%d", xid, cid, *event.Seq) || event.ExecutionID != xid || event.SessionID != sid || event.Type != "process.reconciled" {
+		return false
+	}
+	d := event.Data
+	return d.OwnedProcesses != nil && *d.OwnedProcesses > 0 && d.Resolved != nil && *d.Resolved && d.LaunchWindowUnresolved != nil && !*d.LaunchWindowUnresolved &&
+		d.Survived != nil && !*d.Survived && rawValue(d.FleetNormalized) == nil
+}
+
+// A stop command neither launches work nor supplies absence proof. Any other second command is ambiguous.
+func scriptRecoveryLaunch(commands []scriptRecoveryCommand) (int, error) {
+	script := -1
+	for i, command := range commands {
+		switch command.Kind {
+		case "stop":
+			continue
+		case "script":
+			if script >= 0 {
+				return -1, scriptRecoveryConflict("additional launch command")
+			}
+			script = i
+		default:
+			return -1, scriptRecoveryConflict("unexpected execution command")
+		}
+	}
+	if script < 0 {
+		return -1, scriptRecoveryConflict("missing script command")
+	}
+	return script, nil
+}
+
+func scriptRecoveryConflict(reason string) error { return fail(409, "Interrupted script: "+reason) }

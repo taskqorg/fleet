@@ -489,16 +489,6 @@ func (x *Artifact) row() contract.ArtifactRow {
 		Seq: x.Seq, CreatedAt: float64(x.Created.UnixMilli()), Code: x.Code, Summary: x.Summary}
 }
 
-// view: the artifact's facts (lab_retry.go's snapshot): the list row without its order and time.
-func (x *Artifact) view() json.RawMessage {
-	r := x.row()
-	v, _ := openObject(jsonBytes(r))
-	delete(v, "seq")
-	delete(v, "createdAt")
-	delete(v, "code")
-	return jsonBytes(v)
-}
-
 var shaPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func checkName(s string) (string, error) {

@@ -13,9 +13,11 @@ import (
 )
 
 const labApprovedExamples = `-- name: LabApprovedExamples :many
+
 SELECT id FROM artifact WHERE role='example' AND state='stored' AND approved_at IS NOT NULL AND project_id=$1 ORDER BY created_at,id
 `
 
+// Lab reads and writes besides the experiment state machine (lab_*.go; experiments.sql holds the machine).
 // A project's approved stored examples, oldest first (lab_compare.go).
 func (q *Queries) LabApprovedExamples(ctx context.Context, projectID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, labApprovedExamples, projectID)
@@ -771,22 +773,6 @@ func (q *Queries) LabExperimentsByIDs(ctx context.Context, ids []string) ([]Expe
 	return items, nil
 }
 
-const labHostJobInProject = `-- name: LabHostJobInProject :one
-SELECT EXISTS(SELECT 1 FROM execution WHERE id=$1 AND project_id=$2 AND kind='host_job')::boolean AS owned
-`
-
-type LabHostJobInProjectParams struct {
-	ID        string
-	ProjectID *string
-}
-
-func (q *Queries) LabHostJobInProject(ctx context.Context, arg LabHostJobInProjectParams) (bool, error) {
-	row := q.db.QueryRow(ctx, labHostJobInProject, arg.ID, arg.ProjectID)
-	var owned bool
-	err := row.Scan(&owned)
-	return owned, err
-}
-
 const labLeaderboardTrials = `-- name: LabLeaderboardTrials :many
 SELECT
  e.id,
@@ -1435,31 +1421,6 @@ func (q *Queries) LabStepAgents(ctx context.Context, experimentID *string) ([]La
 	return items, nil
 }
 
-const labSuffixRuns = `-- name: LabSuffixRuns :many
-SELECT (data || jsonb_build_object('id',id,'experimentId',experiment_id,'kind',kind))::jsonb AS record FROM execution WHERE request_id=$1
-`
-
-// The runs a recovery request created, as records (lab_retry.go).
-func (q *Queries) LabSuffixRuns(ctx context.Context, requestID *string) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, labSuffixRuns, requestID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items [][]byte
-	for rows.Next() {
-		var record []byte
-		if err := rows.Scan(&record); err != nil {
-			return nil, err
-		}
-		items = append(items, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const labToolSpend = `-- name: LabToolSpend :one
 SELECT count(*)::int AS calls,coalesce(sum((t.connection_cost->>'credits')::numeric),0)::float8 AS credits,
   count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured' AND NOT fleet_free_call(e.kind::text, e.data, t.connection_cost))::int AS unmeasured
@@ -1477,23 +1438,6 @@ func (q *Queries) LabToolSpend(ctx context.Context, experimentID *string) (LabTo
 	var i LabToolSpendRow
 	err := row.Scan(&i.Calls, &i.Credits, &i.Unmeasured)
 	return i, err
-}
-
-const labTrialAssessmentsSet = `-- name: LabTrialAssessmentsSet :exec
-
-UPDATE execution SET data=jsonb_set(data,'{projectAssessments}',$1::jsonb) WHERE id=$2
-`
-
-type LabTrialAssessmentsSetParams struct {
-	Assessments []byte
-	ID          string
-}
-
-// Lab reads and writes besides the experiment state machine (lab_*.go; experiments.sql holds the machine).
-// A trial run's linked project assessments (lab_assessment.go).
-func (q *Queries) LabTrialAssessmentsSet(ctx context.Context, arg LabTrialAssessmentsSetParams) error {
-	_, err := q.db.Exec(ctx, labTrialAssessmentsSet, arg.Assessments, arg.ID)
-	return err
 }
 
 const labTrialSpend = `-- name: LabTrialSpend :one

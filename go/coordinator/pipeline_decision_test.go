@@ -66,29 +66,33 @@ func TestPipelineStep(t *testing.T) {
 	// An interrupted script is repeated only when its host proved that this very launch left nothing running.
 	for _, c := range []struct {
 		name   string
-		change func(*labProofExecution, *labSuffixCommand, *labProofEvent)
+		change func(*scriptProofExecution, *scriptRecoveryCommand, *scriptProofEvent)
 		want   bool
 	}{
-		{"proved", func(*labProofExecution, *labSuffixCommand, *labProofEvent) {}, true},
-		{"proof of another run", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.ExecutionID = "other" }, false},
-		{"proof of another launch", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.ID = "event:script:other-17" }, false},
-		{"outcome of the launch known", func(_ *labProofExecution, c *labSuffixCommand, _ *labProofEvent) { c.Status = "started" }, false},
-		{"a process survived", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.Data.Survived = ptr(true) }, false},
-		{"the launch may still happen", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) {
+		{"proved", func(*scriptProofExecution, *scriptRecoveryCommand, *scriptProofEvent) {}, true},
+		{"proof of another run", func(_ *scriptProofExecution, _ *scriptRecoveryCommand, e *scriptProofEvent) { e.ExecutionID = "other" }, false},
+		{"proof of another launch", func(_ *scriptProofExecution, _ *scriptRecoveryCommand, e *scriptProofEvent) {
+			e.ID = "event:script:other-17"
+		}, false},
+		{"outcome of the launch known", func(_ *scriptProofExecution, c *scriptRecoveryCommand, _ *scriptProofEvent) { c.Status = "started" }, false},
+		{"a process survived", func(_ *scriptProofExecution, _ *scriptRecoveryCommand, e *scriptProofEvent) {
+			e.Data.Survived = ptr(true)
+		}, false},
+		{"the launch may still happen", func(_ *scriptProofExecution, _ *scriptRecoveryCommand, e *scriptProofEvent) {
 			e.Data.LaunchWindowUnresolved = ptr(true)
 		}, false},
-		{"not settled", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.Data.Resolved = nil }, false},
+		{"not settled", func(_ *scriptProofExecution, _ *scriptRecoveryCommand, e *scriptProofEvent) { e.Data.Resolved = nil }, false},
 	} {
-		execution := labProofExecution{ID: "script", HostID: "host", PipelineStepID: "step", Actor: "program-worker"}
-		command := labSuffixCommand{ID: "command", Kind: "script", Status: "unknown", ExecutionID: "script", HostID: "host"}
-		event := labProofEvent{ID: "event:script:command-17", Seq: ptr(int64(17)), ExecutionID: "script", Type: "process.reconciled"}
+		execution := scriptProofExecution{ID: "script", HostID: "host", PipelineStepID: "step", Actor: "program-worker"}
+		command := scriptRecoveryCommand{ID: "command", Kind: "script", Status: "unknown", ExecutionID: "script", HostID: "host"}
+		event := scriptProofEvent{ID: "event:script:command-17", Seq: ptr(int64(17)), ExecutionID: "script", Type: "process.reconciled"}
 		event.Data.OwnedProcesses, event.Data.Resolved, event.Data.Survived, event.Data.LaunchWindowUnresolved = ptr(int64(1)), ptr(true), ptr(false), ptr(false)
 		c.change(&execution, &command, &event)
-		if got := suffixProven(&execution, &command, &event, "step"); got != c.want {
+		if got := scriptRecoveryProven(&execution, &command, &event, "step"); got != c.want {
 			t.Errorf("script, %s: repeated %t, want %t", c.name, got, c.want)
 		}
 	}
-	if _, err := suffixScript([]labSuffixCommand{{ID: "a", Kind: "script"}, {ID: "b", Kind: "script"}}); err == nil {
+	if _, err := scriptRecoveryLaunch([]scriptRecoveryCommand{{ID: "a", Kind: "script"}, {ID: "b", Kind: "script"}}); err == nil {
 		t.Error("a script with a second launch is repeated")
 	}
 }
