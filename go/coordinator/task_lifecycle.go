@@ -1583,11 +1583,12 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 		if err != nil {
 			return nil, err
 		}
-		if run != nil && run.Dispatch != nil {
-			if run.Dispatch.OOMRetry != nil || run.OOMRetryStarted {
+		if run != nil && run.Dispatch != nil && run.State == "failed" {
+			oom := run.Observation == "confirmed" && run.Error == contract.RunOutOfMemory
+			if (oom && run.OOMRetryStarted) || (run.Dispatch.OOMRetry != nil && (oom || latest.StartedAt == nil)) {
 				return nil, fail(409, "The automatic retry after running out of memory was already used")
 			}
-			if run.State == "failed" && run.Observation == "confirmed" && run.Error == contract.RunOutOfMemory {
+			if oom {
 				if run.OOMFree == nil || deref(run.HostID) == "" {
 					return nil, fail(409, "The run ran out of memory and its host's free memory at failure is unknown")
 				}

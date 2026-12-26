@@ -141,7 +141,7 @@ Linux memory readings respect cgroup v2 limits. Total memory is capped by the sm
 
 New placement keeps the greater of 10% of total memory and 3 GiB free after reservations. Admission also refuses a fresh reading with one-minute load above 1.25 times the CPU count, memory PSI `some avg10` at or above 5%, or simultaneous swap-in and swap-out at the active swap-thrash threshold. A new sample reevaluates the refusal. Missing pressure fields are unknown. Swap occupancy is diagnostic.
 
-After a confirmed out-of-memory failure, automatic task recovery can make one attempt on an eligible alternate with a fresh, strictly larger free-memory budget. The ordinary workspace and access rules still apply. When no such host is available or the retry fails, Fleet surfaces a Problem.
+After a confirmed out-of-memory failure, automatic task recovery can make one attempt on an eligible alternate with a fresh, strictly larger free-memory budget. The ordinary workspace and access rules still apply. If the retry fails before starting or runs out of memory again, Fleet surfaces a Problem. Ordinary recovery remains available after a successful run or an unrelated failure after launch.
 
 ### Admission with stale host observations
 
