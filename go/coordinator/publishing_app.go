@@ -429,15 +429,8 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		!settings.Integration.AutoMerge || (hostJob && !payload.AutoMerge)) {
 		return g, fail(403, "Project auto-merge not granted")
 	}
-	row, err := q.db().HostObservationOf(q.ctx(), b.HostId)
-	if err != nil {
+	if err := checkAppPublishingSourceRoute(q, ref, b.HostId, hostJob); err != nil {
 		return g, err
-	}
-	var obs hostPollObservationPayload
-	if json.Unmarshal(row.Payload, &obs) != nil || obs.Capabilities == nil ||
-		!publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) ||
-		(b.HostId == projectpublisher.Executor && !publishingAppLoginAvailable(obs.ForgeLogins)) {
-		return g, fail(409, "Host has no verified repository App route")
 	}
 	if b.HostId != projectpublisher.Executor || relay {
 		online, err := publishingOnlineHosts(q)
@@ -646,6 +639,25 @@ func appBranchExecution(q *Request, prefix, branch string) (agentExecution, erro
 		}
 	}
 	return none, nil
+}
+
+func checkAppPublishingSourceRoute(q *Request, ref contract.RepoRef, hostID string, hostJob bool) error {
+	// A running PDS18 execution talks to the local publisher, which verifies its
+	// installation on the operation. Poll readiness can lag the publisher.
+	if hostID == projectpublisher.Executor && !hostJob {
+		return nil
+	}
+	row, err := q.db().HostObservationOf(q.ctx(), hostID)
+	if err != nil {
+		return err
+	}
+	var obs hostPollObservationPayload
+	if json.Unmarshal(row.Payload, &obs) != nil || obs.Capabilities == nil ||
+		!publishingHostHasRoute(*obs.Capabilities, ref, hostID, true) ||
+		(hostID == projectpublisher.Executor && !publishingAppLoginAvailable(obs.ForgeLogins)) {
+		return fail(409, "Host has no verified repository App route")
+	}
+	return nil
 }
 
 // publishingAppHostReady: the repository App publisher on PDS18 can serve a publishing call. A drain or update of
