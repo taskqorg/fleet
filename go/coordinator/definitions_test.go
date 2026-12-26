@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,31 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 					t.Errorf("%s: step %s names the profile %q, which is not shipped", name, s.ID, s.Profile)
 				}
 			}
+		}
+	}
+	// Use the loader that supplies worker and reviewer execution payloads. These roles share
+	// the handoff instructions through their existing skill, including on saved profiles.
+	for profile, skill := range map[string]string{
+		"codex-designer":  "fdesign",
+		"coding-worker":   "design-first-ui",
+		"claude-worker":   "design-first-ui",
+		"claude-reviewer": "design-first-ui",
+		"codex-reviewer":  "design-first-ui",
+	} {
+		skills, err := profileSkills(json.RawMessage(byID["agent/"+profile].raw))
+		if err != nil {
+			t.Errorf("%s: %v", profile, err)
+			continue
+		}
+		found := false
+		for _, loaded := range skills {
+			if loaded.ID == skill && strings.Contains(loaded.Text, "#reproduce-a-selected-design") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s does not load the selected-design handoff through %s", profile, skill)
 		}
 	}
 	presets, _, err := presetsOf(nil, "")

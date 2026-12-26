@@ -13,10 +13,12 @@ Keep one project task and its source link across channels. Record the user decis
 
 Read catalogue with projectId and capability "design". Verify the returned capability and method. A missing, ambiguous or unrelated recommendation never authorizes an arbitrary pipeline. For Fleet UI follow the native designer attachment and admission in pm-tasks. A generic pipeline_run has no task binding for the owner's decision. Check available tools and project focus before dispatch. Reuse the authorized session and existing question on retries.
 
+Use the [selected-design handoff](../../../docs/design-system/README.md#reproduce-a-selected-design) for task materials. Give the worker and reviewer the same manifest and retained inputs.
+
 ## Designer
 
 Follow design-first-ui and the project's owner rules. Inspect the current page and shared components. Start from the approved baseline where one exists. For an open choice present two or three substantially different solutions to the same task on matching data, viewport and theme. State which operator action or comparison each improves and what becomes harder. Treat themes, device sizes and zoom as checks of each option. For a locked direction iterate on that choice alone.
 
-Keep an interactive preview with reproducible data, state switches and a reset. Check zoom, overflow and movement during updates, including missing data and real zeroes. Review every repeated block for common labels, readable values, accessible names, consistent resource histories and stable placement. Record unavailable checks. Keep the sources and pictures attached to the task.
+Keep an interactive preview with reproducible data, state switches and a reset. Check zoom, overflow and movement during updates, including missing data and real zeroes. Review every repeated block for common labels, readable values, accessible names, consistent resource histories and stable placement. Record unavailable checks. Retain draft frames, their sources and the recipe incrementally. Download and verify them before the card or a resumed handoff. Run the selected-design handoff checker with the anonymized fixture and report gaps explicitly.
 
 Use one question_ask decision card with retained draft pictures following design-first-ui. Link the interactive preview when accessible to the owner. An interim preference guides revisions. Request final selection on the exact revision and verify it with design_unsealed_get. Treat silence as pending. Never manufacture approval or start implementation from a chat preference.
