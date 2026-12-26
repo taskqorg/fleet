@@ -45,7 +45,9 @@ export function createPages<R, C>(o: {
   let flight: AbortController | null = null;
   const stop = () => { flight?.abort(); flight = null; };
   onCleanup(stop);
-  createEffect(() => o.reset?.(), () => {
+  // A live refresh can recompute the same key; the memo lets only a changed key clear the pages.
+  const filter = createMemo(() => o.reset?.());
+  createEffect(filter, () => {
     stop();
     loadedCursors.clear();
     setKept([]);
