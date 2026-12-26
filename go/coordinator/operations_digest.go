@@ -34,10 +34,10 @@ type operationsSignals struct {
 }
 
 type digestIndices struct {
-	completed, leadRows, covered int
-	usd, unattributed            float64
-	partial                      bool
-	evidence                     *digestIndexEvidence
+	completed, leadOutsideWindow, leadRows, covered int
+	usd, unattributed, postSiteUSD                  float64
+	partial                                         bool
+	evidence                                        *digestIndexEvidence
 }
 
 type digestIndexEvidence struct {
@@ -47,12 +47,14 @@ type digestIndexEvidence struct {
 	WasteFrom       time.Time                 `json:"wasteFrom"`
 	WasteTo         time.Time                 `json:"wasteToExclusive"`
 	Completed       int                       `json:"completed"`
+	LeadEligible    int                       `json:"leadEligible"`
 	LeadCovered     int                       `json:"leadCovered"`
 	LeadRows        int                       `json:"leadRows"`
 	LeadExclusions  map[string]map[string]int `json:"leadExclusionsByMilestone"`
 	LeadExamples    []digestLeadExclusion     `json:"leadExclusionExamples"`
 	KnownUSD        float64                   `json:"knownUsd"`
 	UnattributedUSD float64                   `json:"unattributedUsd"`
+	PostSiteUSD     float64                   `json:"postSiteUsd"`
 	Partial         bool                      `json:"partial"`
 	WasteHours      []digestWasteHour         `json:"wasteHours"`
 }
@@ -69,6 +71,7 @@ type digestWasteHour struct {
 	From                          time.Time `json:"from"`
 	KnownUSD                      float64   `json:"knownUsd"`
 	UnattributedUSD               float64   `json:"unattributedUsd"`
+	PostSiteUSD                   float64   `json:"postSiteUsd"`
 	UnattributedRunHours          int64     `json:"unattributedRunHours"`
 	TimingOrAllocationGapRunHours int64     `json:"timingOrAllocationGapRunHours"`
 	PricingGapRunHours            int64     `json:"pricingGapRunHours"`
@@ -160,9 +163,8 @@ func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices
 	from := at.Add(-6 * time.Hour)
 	// Live Waste reads hourly buckets. Include the hour containing each edge.
 	wasteFrom, wasteTo := from.Truncate(time.Hour), at.Truncate(time.Hour).Add(time.Hour)
-	leadParams := db.LiveLeadTasksParams{WinFrom: from, WinTo: at, ProjectID: project}
+	leadParams := db.LiveLeadTasksParams{WinFrom: from, WinTo: at, ProjectID: project, ExplainTaskIds: ids}
 	if project == nil {
-		leadParams.ExplainTaskIds = ids
 		indices.evidence = &digestIndexEvidence{
 			Scope: "system", AsOf: at, From: from, WasteFrom: wasteFrom, WasteTo: wasteTo,
 			Completed: len(ids), LeadExclusions: map[string]map[string]int{},
@@ -179,7 +181,13 @@ func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices
 	}
 	for _, row := range lead {
 		if row.Exclusion != "" {
-			indices.evidence.addLeadExclusion(row)
+			switch row.Exclusion {
+			case "before_window", "at_or_after_window_end":
+				indices.leadOutsideWindow++
+			}
+			if indices.evidence != nil {
+				indices.evidence.addLeadExclusion(row)
+			}
 			continue
 		}
 		indices.leadRows++
@@ -195,6 +203,7 @@ func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices
 	}
 	for _, row := range spend {
 		indices.usd += row.Usd
+		indices.postSiteUSD += row.PostSiteUsd
 		if row.Category == "unattributed" {
 			indices.unattributed += row.Usd
 		}
@@ -222,7 +231,9 @@ func (e *digestIndexEvidence) addLeadExclusion(row db.LiveLeadTasksRow) {
 func (i digestIndices) captureWasteEvidence(q *Request, spend []db.LiveWasteSpendRow) {
 	e := i.evidence
 	e.LeadRows, e.LeadCovered = i.leadRows, i.covered
+	e.LeadEligible = i.completed - i.leadOutsideWindow
 	e.KnownUSD, e.UnattributedUSD, e.Partial = i.usd, i.unattributed, i.partial
+	e.PostSiteUSD = i.postSiteUSD
 	if len(spend) == 0 {
 		return
 	}
@@ -240,6 +251,7 @@ func (i digestIndices) captureWasteEvidence(q *Request, spend []db.LiveWasteSpen
 		}
 		bucket := &e.WasteHours[last]
 		bucket.KnownUSD += row.Usd
+		bucket.PostSiteUSD += row.PostSiteUsd
 		if row.Category == "unattributed" {
 			bucket.UnattributedUSD += row.Usd
 			bucket.UnattributedRunHours += row.RunCount
@@ -269,7 +281,9 @@ func readDigestReleaseCoverage(q *Request) (liveReleaseCoverage, error) {
 }
 
 func (i digestIndices) coverageGap() bool {
-	return (i.completed > 0 && i.leadRows == 0) || (i.usd > 0 && i.unattributed/i.usd > 0.20)
+	eligibleUSD := i.usd - i.postSiteUSD
+	return (i.completed > i.leadOutsideWindow && i.covered == 0) ||
+		(eligibleUSD > 0 && (i.unattributed-i.postSiteUSD)/eligibleUSD > 0.20)
 }
 
 func (s operationsSignals) findings() []contract.Finding {
@@ -306,12 +320,13 @@ func (s operationsSignals) findings() []contract.Finding {
 }
 
 func (i digestIndices) summary() string {
-	waste := digestPercent(i.usd-i.unattributed, i.usd)
+	waste := digestPercent(i.usd-i.unattributed, i.usd-i.postSiteUSD)
 	if i.partial {
 		waste += " (partial)"
 	}
-	return fmt.Sprintf("Lead coverage %s (%d/%d completed, %d Live Lead rows), Waste coverage %s",
-		digestPercent(float64(i.covered), float64(i.completed)), i.covered, i.completed, i.leadRows, waste)
+	eligible := i.completed - i.leadOutsideWindow
+	return fmt.Sprintf("Lead coverage %s (%d/%d eligible completions, %d Live Lead rows), Waste coverage %s",
+		digestPercent(float64(i.covered), float64(eligible)), i.covered, eligible, i.leadRows, waste)
 }
 
 func digestPercent(covered, total float64) string {
