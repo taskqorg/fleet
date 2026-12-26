@@ -765,3 +765,7 @@ In the fdesign round 2 for Live ([T-FLT-1233](https://fleet.ufobe.com/projects/F
 ## 2026-12-24: The red Live pill carries no counts
 
 The owner chose option B from the designer's pictures for [T-FLT-1257](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1257); the pictures are the owner's selection of the designer's pictures ([Q-FLT-2175](https://fleet.ufobe.com/questions/Q-FLT-2175)). The red pill names the leading cause without a count, and the line under it reads "N stalled tasks · N hosts with trouble". It replaces the pill text of the 2026-12-21 entry and its sentence that section counts add up to the pill. [Live](pages/live.md#task-and-host-diagnostics) records the result.
+
+## 2026-12-27: Live summarizes Problems by impact
+
+For [T-FLT-1518](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1518), Fleet follows the owner's selection of the designer's pictures, [Q-FLT-2300](https://fleet.ufobe.com/questions/Q-FLT-2300). [Live Problems](pages/live.md#problems) records the C layout and the evidence required for each impact. The stall indicator opens the complete scoped task list.

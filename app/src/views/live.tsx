@@ -25,6 +25,7 @@ import { op } from '../api.ts';
 import { access } from '../access.ts';
 import { previousVisit } from '../dashboard-visit.ts';
 import { problemPath } from './problem-signals.ts';
+import { Signals } from './signals.tsx';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { LiveDeliveryDetails } from './live-delivery-details.tsx';
 import { HistoryRows } from './history.tsx';
@@ -119,19 +120,21 @@ export function Live(props: { wall: boolean }) {
 
   const me = useOp('me', {});
   const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');
-  const checks = useOp('problems_list', () => canShowChecks()
-    ? { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 } : null);
+  const checks = useOp('problems_list', () => canShowChecks() && prefsRead.value
+    ? { state: 'open', includeImpact: true, ...scopeIds() } : null);
+  const signalMedia = matchMedia('(max-width: 1000px)');
+  const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
+  const updateSignalPlacement = () => setCompactSignals(signalMedia.matches);
+  signalMedia.addEventListener('change', updateSignalPlacement);
+  onCleanup(() => signalMedia.removeEventListener('change', updateSignalPlacement));
   const inbox = useOp('questions_list', () => canShowChecks() && prefsRead.value ? inboxRequest() : null);
   const escalation = createMemo(() => inbox.state === 'current' && !inbox.error && !inbox.stale
     ? inbox.data?.questions.find(q => q.cause && !prefs.value.ignored.includes(q.projectId ?? '-')) : undefined);
   const pausedCheck = createMemo(() => {
     if (checks.error || checks.stale) return;
-    const { projectIds, excludeProjectIds } = scopeIds();
     return checks.data?.problems.find(p => {
-      const project = p.projectId ?? '-';
-      const inScope = projectIds ? projectIds.includes(project) : !excludeProjectIds?.includes(project);
       const taskId = (p.data as { taskId?: unknown } | null)?.taskId;
-      return inScope && p.ownerPaused && p.severity === 'critical' && !p.questionId
+      return p.phase !== 'snoozed' && p.ownerPaused && p.severity === 'critical' && !p.questionId
         && !p.source.startsWith('host-') && !stalls.data?.stalls.some(stall => stall.taskId === taskId);
     });
   });
@@ -144,7 +147,7 @@ export function Live(props: { wall: boolean }) {
     };
     const question = escalation();
     if (!question) return;
-    const problem = !checks.error && !checks.stale && checks.data?.problems.find(p => p.questionId === question.id);
+    const problem = !checks.error && !checks.stale && checks.data?.problems.find(p => p.phase !== 'snoozed' && p.severity !== 'info' && p.questionId === question.id);
     return {
       path: problem ? problemPath(problem.code) : '/questions/' + encodeURIComponent(question.code ?? question.id),
       label: 'Open problem awaiting a decision',
@@ -207,12 +210,14 @@ export function Live(props: { wall: boolean }) {
 
   let view!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
+  const fromStalledRow = (window.history.state?.stallReturn?.key as string | undefined)?.startsWith('row:');
   const stallReturn = useStallReturn(() => view, () => (!!stalls.data && !stalls.restored || !!stalls.error) && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);
 
   const nav = window.navigation;
   const entry = nav?.currentEntry;
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
   const expanded = new Set(returning?.expanded);
+  if (stallReturn && fromStalledRow) expanded.add('stalled-tasks');
   const [checksOpen, setChecksOpen] = createSignal(expanded.has('checks'));
   const hostSelectionKey = () => {
     const auth = access.value;
@@ -455,18 +460,26 @@ export function Live(props: { wall: boolean }) {
   });
   // The line under the red pill: each confirmed stalled task and each host with trouble counted once. A failed stall read is
   // named, never hidden behind a host problem.
-  const troubleLine = () => {
-    const n = stalledCount(), hosts = pill().hosts ?? 0;
-    return [
-      stallsConfirmed() ? n > 0 && `${n} stalled ${n === 1 ? 'task' : 'tasks'}` : (stalls.error || stalls.data) && 'Stalled tasks not confirmed',
-      hosts > 0 && `${hosts} ${hosts === 1 ? 'host' : 'hosts'} with trouble`,
-    ].filter(Boolean).join(' · ');
+  const stallText = () => stallsConfirmed() ? stalledCount()
+    ? `${stalledCount()} stalled ${stalledCount() === 1 ? 'task' : 'tasks'}` : ''
+    : stalls.error || stalls.data ? 'Stalled tasks not confirmed' : '';
+  const hostTroubleText = () => {
+    const n = pill().hosts ?? 0;
+    return n ? `${n} ${n === 1 ? 'host' : 'hosts'} with trouble` : '';
   };
-  // The stalled pill opens the list: In work leads with the stalled rows.
   const openStalls = () => {
-    const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
-    section?.scrollIntoView({ block: 'start' });
-    section?.querySelector<HTMLElement>('.stall-groups a, .stall-groups button')?.focus({ preventScroll: true });
+    const details = view.querySelector<HTMLDetailsElement>('.live-stalls > details');
+    if (!details) {
+      const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
+      section?.scrollIntoView({ block: 'start' });
+      const target = section?.querySelector<HTMLElement>('.live-stall-error button') ?? section?.querySelector<HTMLElement>('.live-open');
+      target?.focus({ preventScroll: true });
+      return;
+    }
+    rememberExpanded('stalled-tasks', true);
+    details.open = true;
+    details.scrollIntoView({ block: 'start' });
+    details.querySelector('summary')?.focus({ preventScroll: true });
   };
 
   // Figures (pages/live.md, Layout 2).
@@ -666,7 +679,7 @@ export function Live(props: { wall: boolean }) {
     return f.length ? f.slice(0, 2).map(p => projectName().get(p) ?? p).join(', ') + (f.length > 2 ? ` +${f.length - 2}` : '') : 'all projects';
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
-  const returnReads = [indices, hostsOp, runnersOp, liveTasks, projectsOp, deliveryOp, ciOp, recent, stalls];
+  const returnReads = [indices, hostsOp, runnersOp, liveTasks, projectsOp, deliveryOp, ciOp, recent, stalls, checks];
   createEffect(() => returning && !props.wall && !stallReturn ?
     [liveTasks.state, ...returnReads.flatMap(read => [read.data, read.error, read.restored])] : null, reads => {
     if (!reads || liveTasks.state === 'updating' && !liveTasks.error || !restoring || !returning || !(hostsOp.data || hostsOp.error) || !(indices.data || indices.error)) return;
@@ -692,7 +705,7 @@ export function Live(props: { wall: boolean }) {
         scroll = rowScroll();
       }
       const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= scroll);
-      const settled = returnReads.every(read => !!(read.error || (read.data && !read.restored)));
+      const settled = returnReads.every(read => read === checks && !canShowChecks() || !!(read.error || (read.data && !read.restored)));
       if (!canRestore && !settled) return;
       restoring = false;
       if (scroller) scroller.scrollTop = scroll;
@@ -771,6 +784,25 @@ export function Live(props: { wall: boolean }) {
     </section>
   );
 
+  const signalTasks = createMemo(() => {
+    const result = new Map<string, { code: string; title: string }>();
+    for (const task of [...openList(), ...(liveTasks.data?.completed ?? [])]) {
+      if (task.code) result.set(task.id, { code: task.code, title: task.title });
+    }
+    for (const task of stallByTask().values()) {
+      if (task.code) result.set(task.taskId, { code: task.code, title: task.title });
+    }
+    return result;
+  });
+  const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
+    loaded={!!checks.data} failed={!!checks.error || checks.state === 'offline' || checks.state === 'signed-out'}
+    kept={!!checks.data && (kept(checks) || checks.stale || checks.state === 'offline' || checks.state === 'signed-out')}
+    partial={!!checks.data?.hasMore}
+    expanded={expanded} onToggle={rememberExpanded} />;
+  const stallRows = () => <div class="stall-groups" aria-label="Stalled">
+    <For each={stallGroups()} keyed={g => g.cause.key}>{group => stallGroup(group)}</For>
+  </div>;
+
   return (
     <div ref={view} class="live" data-charts="B" data-density="1" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
@@ -786,6 +818,7 @@ export function Live(props: { wall: boolean }) {
           </span>
         </ShellStatus>
       </Show>
+      <Show when={canShowChecks() && prefsRead.value && compactSignals()}>{signals()}</Show>
       <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
         wall={props.wall} selection={chartSelection()} onSelection={setChartSelection}
         cursor={{hour: chartPreview(), preview: previewChartHour}}
@@ -795,8 +828,16 @@ export function Live(props: { wall: boolean }) {
               <Show when={props.wall}><b class="brand">Fleet live</b></Show>
               <StatusPill state={pill().state} text={pill().text} at={pill().at}
                 onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
-              <Show when={pill().state === 'problem'} fallback={<Show when={stallsConfirmed()}><LiveStallCount count={stalledCount()} tone={dangerCount() ? 'danger' : 'attention'} /></Show>}>
-                <Show when={troubleLine()}><span class="live-trouble muted">{troubleLine()}</span></Show>
+              <Show when={pill().state === 'problem' || !props.wall && stalledCount()}
+                fallback={<Show when={props.wall && stallsConfirmed()}><LiveStallCount count={stalledCount()} tone={dangerCount() ? 'danger' : 'attention'} /></Show>}>
+                <Show when={stallText() || hostTroubleText()}>
+                  <span class="live-trouble muted">
+                    <Show when={!props.wall && (stalledCount() || stalls.error)} fallback={stallText()}>
+                      <Button cls="live-stall-open" kind="quiet" label={stallText()} onClick={openStalls} />
+                    </Show>
+                    <Show when={stallText() && hostTroubleText()}> · </Show>{hostTroubleText()}
+                  </span>
+                </Show>
               </Show>
               <Show when={props.wall}>
                 <span class="live-focus muted">focus: {focus()}</span>
@@ -813,6 +854,7 @@ export function Live(props: { wall: boolean }) {
         }} />
       <div class="live-cols">
         <div class="live-main">
+          <Show when={canShowChecks() && prefsRead.value && !compactSignals()}>{signals()}</Show>
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
           <Show when={work().length || stalledCount() || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
             <section aria-label="In work">
@@ -822,15 +864,22 @@ export function Live(props: { wall: boolean }) {
                   ready={prefsRead.value && stalls.state === 'current' && !stalls.error && !stalls.restored} reload={stalls.reload}
                   page={recovery} />
               </Show>
-              <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
+              <Show when={stalls.error}>
+                <div class="live-stall-error"><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></div>
+              </Show>
               <Show when={liveTasks.error}>
                 <ErrorBanner text="In work could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
               </Show>
               {/* One heading per cause, the oldest cause first, then the tasks that are not stalled (pages/live.md). */}
               <Show when={stalledCount()}>
-                <div class="stall-groups" aria-label="Stalled">
-                  <For each={stallGroups()} keyed={g => g.cause.key}>{group => stallGroup(group)}</For>
-                </div>
+                <Show when={!props.wall} fallback={stallRows()}>
+                  <div class="live-stalls">
+                    <Disclosure summary={stallsConfirmed() ? `Stalled tasks · ${stalledCount()}` : 'Stalled tasks not confirmed'}
+                      open={expanded.has('stalled-tasks')} onToggle={next => rememberExpanded('stalled-tasks', next)}>
+                      {stallRows()}
+                    </Disclosure>
+                  </div>
+                </Show>
               </Show>
               <ul class="live-list">
                 <For each={work()} keyed={t => t.id}>{row => {
