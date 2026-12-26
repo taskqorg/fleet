@@ -436,7 +436,8 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
   }
   c.sql(`UPDATE execution SET started_at=${time(-25)}, ended_at=${time(15)}, last_seen_at=${time(15)} WHERE id=${id};
     WITH receipts AS (SELECT id, row_number() OVER (ORDER BY event_seq) AS n FROM event WHERE execution_id=${id} AND type='usage.observation')
-    UPDATE event v SET updated_at=CASE WHEN r.n=1 THEN ${time(-5)}::timestamptz ELSE ${time(5)}::timestamptz END
+    UPDATE event v SET updated_at=${time(10)}::timestamptz,
+      at=CASE WHEN r.n=1 THEN ${time(-5)}::timestamptz ELSE ${time(5)}::timestamptz END
     FROM receipts r WHERE r.id=v.id`);
   const historical = {projectIds: [B], hours: 168, toMs: ageMidnight + HOUR_MS};
   const series = (metric: string, extra = {}, person = OWNER) => op('analytics_series', {...historical, metric, ...extra}, person);
@@ -484,8 +485,14 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
   const withoutB = {projectIds: ['desiign']};
   assert.equal(two(await series('executions_started', withoutB))[0].outside, 1);
   assert.equal(two(await series('executions_started', withoutB, MEMBER))[0].outside, undefined);
-  await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+  await op('person_settings_set', {focus: ['desiign'], ignored: []});
   try {
+    const chartWindow = {from: ageMidnight - HOUR_MS, to: ageMidnight};
+    const focused = await op('analytics_live_indices', {triad: true, window: chartWindow, projectIds: ['desiign']});
+    const all = await op('analytics_live_indices', {triad: true, window: chartWindow, projectIds: []});
+    assert.ok(focused.cost[0].known == null);
+    assert.ok(all.cost[0].known);
+    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
     assert.equal(two(await series('executions_started', withoutB))[0].outside, undefined);
     assert.equal(two(await series('tokens_started'))[0].value, 0);
     assert.equal((await ask('analytics_series_expand', executionEvidence)).status, 409);

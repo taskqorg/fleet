@@ -49,7 +49,11 @@ WITH bounds AS (
         OR e.id IN (SELECT v.execution_id FROM event v
           -- Raw usage frames are on the existing event_payload_pending index.
           WHERE NOT v.delta AND v.type = 'usage.observation' AND v.frame_digest IS NULL
-            AND v.archive_sha256 IS NULL AND v.updated_at >= w.lo AND v.updated_at < w.hi)
+            AND v.archive_sha256 IS NULL AND v.at >= w.lo AND v.at < w.hi)
+        OR e.id IN (SELECT v.execution_id FROM event v
+          WHERE NOT v.delta AND v.type = 'usage.observation' AND v.archive_sha256 IS NOT NULL
+            AND v.at >= w.lo AND v.at < w.hi
+            AND date_bin('1 hour',v.at,'epoch'::timestamptz) <> date_bin('1 hour',v.updated_at,'epoch'::timestamptz))
         OR e.id IN (SELECT a.execution_id FROM usage_observation_hour a WHERE a.hour >= date_bin('1 hour', w.lo, 'epoch'::timestamptz) AND a.hour < w.hi))
     ELSE e.kind NOT IN ('pipeline_run','pipeline_step') AND e.started_at >= w.lo AND e.started_at < w.hi
    END
@@ -71,17 +75,25 @@ WITH bounds AS (
  WHERE $9::text IN ('tokens_started','tokens_observed') AND e.in_focus
    AND (e.kind = 'agent_run' OR (e.kind = 'child_agent' AND t.execution_id IS NOT NULL)
         OR s.model IS NOT NULL OR num_nonnulls(t.tokens_input,t.tokens_output,t.tokens_cache_read,t.tokens_cache_write) > 0)
+), rebucket AS MATERIALIZED (
+ -- Legacy archive buckets use receipt time. Replay the retained summaries for executions whose clocks cross an hour.
+ SELECT DISTINCT u.id FROM usage_source u JOIN event v
+   ON v.execution_id=u.id AND v.project_id IS NOT DISTINCT FROM u.project_id
+ WHERE NOT v.delta AND v.type='usage.observation' AND v.archive_sha256 IS NOT NULL
+   AND date_bin('1 hour',v.at,'epoch'::timestamptz) <> date_bin('1 hour',v.updated_at,'epoch'::timestamptz)
 ), observations AS MATERIALIZED (
- -- The archive transaction replaces this hot event with its hour contribution. Never add both.
- SELECT u.id, v.updated_at AS observed_at, false AS archived, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens
+ -- For each execution, archived frames supply either retained summaries or the archive buckets.
+ SELECT u.id, v.at AS observed_at, false AS archived, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_write_tokens
  FROM usage_source u JOIN event v ON v.execution_id=u.id AND v.project_id IS NOT DISTINCT FROM u.project_id
  CROSS JOIN LATERAL fleet_usage_counts(v.payload #> '{data,fleetNormalized,nativeUsage,last}') AS c(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens)
- WHERE NOT v.delta AND v.type='usage.observation' AND v.archive_sha256 IS NULL
+ WHERE NOT v.delta AND v.type='usage.observation'
+   AND (v.archive_sha256 IS NULL OR u.id IN (SELECT id FROM rebucket))
    AND v.payload #>> '{data,fleetNormalized,lifecycle}' = 'usage.observation'
    AND jsonb_typeof(v.payload #> '{data,fleetNormalized,nativeUsage,last}')='object'
  UNION ALL
  SELECT u.id, a.hour, true, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
  FROM usage_source u JOIN usage_observation_hour a ON a.execution_id=u.id
+ WHERE u.id NOT IN (SELECT id FROM rebucket)
  UNION ALL
  SELECT u.id,u.ended_at,false,u.tin,u.tout,u.cr,u.cw
  FROM usage_source u WHERE u.synchronous_call
