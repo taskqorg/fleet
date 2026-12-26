@@ -27,6 +27,8 @@ export function SessionCard(p: {
   question?: JSX.Element;
   /** Last confirmed time when the card's data is not current: the card dims and shows the offline marker age. */
   staleSince?: number; clock?: number;
+  /** The group heading already shows this state. The card keeps its accessible state label. */
+  stateInHeading?: boolean;
   stateLabel?: string;
   stateIndicator?: Life;
   returnKey?: string;
@@ -53,7 +55,9 @@ export function SessionCard(p: {
         <Avatar {...p.avatar} />
         <div class="scard-who">
           <div class="scard-name"><b>{p.name}</b><Show when={p.project} keyed>{pr => <ProjectChip name={pr} />}</Show></div>
-          <StateDot state={p.stateIndicator ?? p.state} label={p.stateLabel} />
+          <Show when={!p.stateInHeading || p.stateLabel || p.stateIndicator}>
+            <StateDot state={p.stateIndicator ?? p.state} label={p.stateLabel} />
+          </Show>
         </div>
         <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
       </div>

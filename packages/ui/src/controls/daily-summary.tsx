@@ -1,5 +1,6 @@
 import { createEffect, createUniqueId, For, Show } from 'solid-js';
 import { DetailSection, Icon } from './primitives.tsx';
+import { Disclosure } from './tables.tsx';
 
 type OwnerAction = { text: string; href: string };
 export type DailySummaryData = {
@@ -13,6 +14,7 @@ export type DailySummaryData = {
 
 export function DailySummary(p: {
   data: DailySummaryData;
+  compactDetails?: boolean;
   onOpen?: (href: string, opener: HTMLAnchorElement) => void;
 }) {
   const heading = createUniqueId();
@@ -46,7 +48,31 @@ export function DailySummary(p: {
       lastFocusedHref = next instanceof HTMLAnchorElement ? next.getAttribute('href') : null;
     }
   });
-  const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length || p.data.informationCount;
+  const hasDetails = () => p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length || p.data.informationCount;
+  const details = () => (
+    <>
+      <Show when={p.data.degraded.length}>
+        <DetailSection title="Degraded">
+          <ul><For each={p.data.degraded}>{row => <li>{row.work} <span class="daily-summary-note">{row.since === 'Start time unknown' ? `· ${row.since}` : `since ${row.since}`}</span></li>}</For></ul>
+        </DetailSection>
+      </Show>
+      <Show when={p.data.delivered.count}>
+        <DetailSection title="Delivered since the last summary" count={p.data.delivered.count}>
+          <ul><For each={p.data.delivered.rows}>{row => <li>{row.title}
+            <Show when={row.unproven}><span class="daily-summary-unproven"><Icon name="circle-alert" /> Live check unproven</span></Show>
+          </li>}</For></ul>
+        </DetailSection>
+      </Show>
+      <Show when={p.data.lostOrStopped.length}>
+        <DetailSection title="Lost or stopped">
+          <ul><For each={p.data.lostOrStopped}>{row => <li>{row.title} <span class="daily-summary-note">· {row.reason}</span></li>}</For></ul>
+        </DetailSection>
+      </Show>
+      <Show when={p.data.informationCount}>
+        <p>Task updates · {p.data.informationCount}</p>
+      </Show>
+    </>
+  );
   return <section ref={el => { section = el; }} class="daily-summary" aria-labelledby={heading} data-daily-summary
     onFocusIn={e => {
       if (e.target instanceof HTMLElement) {
@@ -56,7 +82,7 @@ export function DailySummary(p: {
     }}>
     <h2 id={heading} tabindex={-1}>Daily summary</h2>
     <Show when={!p.data.ownerActions.length}><p>Nothing needs you.</p></Show>
-    <Show when={hasDetails()}>
+    <Show when={p.data.ownerActions.length || hasDetails()}>
       <div class="daily-summary-sections">
         <Show when={p.data.ownerActions.length}>
           <DetailSection title="Only you">
@@ -68,25 +94,10 @@ export function DailySummary(p: {
             </a>}</Show>
           </DetailSection>
         </Show>
-        <Show when={p.data.degraded.length}>
-          <DetailSection title="Degraded">
-            <ul><For each={p.data.degraded}>{row => <li>{row.work} <span class="daily-summary-note">{row.since === 'Start time unknown' ? `· ${row.since}` : `since ${row.since}`}</span></li>}</For></ul>
-          </DetailSection>
-        </Show>
-        <Show when={p.data.delivered.count}>
-          <DetailSection title="Delivered since the last summary" count={p.data.delivered.count}>
-            <ul><For each={p.data.delivered.rows}>{row => <li>{row.title}
-              <Show when={row.unproven}><span class="daily-summary-unproven"><Icon name="circle-alert" /> Live check unproven</span></Show>
-            </li>}</For></ul>
-          </DetailSection>
-        </Show>
-        <Show when={p.data.lostOrStopped.length}>
-          <DetailSection title="Lost or stopped">
-            <ul><For each={p.data.lostOrStopped}>{row => <li>{row.title} <span class="daily-summary-note">· {row.reason}</span></li>}</For></ul>
-          </DetailSection>
-        </Show>
-        <Show when={p.data.informationCount}>
-          <p>Task updates · {p.data.informationCount}</p>
+        <Show when={hasDetails()}>
+          <Show when={p.compactDetails} fallback={details()}>
+            <Disclosure summary="Summary details"><div class="daily-summary-secondary">{details()}</div></Disclosure>
+          </Show>
         </Show>
       </div>
     </Show>
