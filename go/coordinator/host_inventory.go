@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ func init() {
 // rule compares between two inventories.
 type inventorySummary struct {
 	contract.HostDiskReading
+	AllocationReported   bool                `json:"allocationReported,omitempty"`
+	AllocatedBytes       *int64              `json:"allocatedBytes,omitempty"`
+	BudgetSwept          bool                `json:"budgetSwept,omitempty"`
+	IdleBytes            int64               `json:"idleBytes,omitempty"`
 	Leftovers            []string            `json:"leftovers,omitempty"` // teardown or unknown in this inventory
 	Repeated             int64               `json:"repeated"`            // of them, also leftovers in the previous inventory
 	Kept                 int64               `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
@@ -70,6 +75,8 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	out := contract.HostInventoryReply{Teardown: []string{}, Unknown: []string{}}
 	ids := make([]string, 0, len(b.Sessions))
 	bytes := map[string]float64{}
+	workBytes := map[string]int64{}
+	attribution := map[string]contract.DiskProjectAllocation{}
 	output := map[string]bool{}
 	outputAbsent := map[string]bool{}
 	outputOnly := map[string]*bool{}
@@ -89,6 +96,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			measuredAll = false
 		}
 		bytes[s.Id] += s.Bytes
+		workBytes[s.Id] += deref64(s.WorktreeBytes)
 		output[s.Id] = s.Output != nil && *s.Output
 		// A partial output census omits OutputOnly even when Output is false.
 		outputAbsent[s.Id] = s.Output != nil && !*s.Output && s.OutputOnly != nil && !*s.OutputOnly
@@ -115,6 +123,15 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
 		timing := beginHostInventoryHold(q, len(bytes))
 		scans = nil
+		summary.AllocatedBytes = b.AllocatedBytes
+		summary.AllocationReported = b.BudgetSwept != nil
+		summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
+		out.BudgetSweep = nil
+		summary.IdleBytes = 0
+		attribution = make(map[string]contract.DiskProjectAllocation, len(b.DiskProjects))
+		for id, value := range b.DiskProjects {
+			attribution[id] = value
+		}
 		if outputKeys != nil {
 			summary.PersonalOutputTraces = make(map[string][]string)
 		}
@@ -173,6 +190,12 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			p.Bytes += bytes[r.ID]
 			p.Worktrees++
+			if b.AllocatedBytes != nil || b.DiskProjects != nil {
+				value := attribution[r.ProjectID]
+				value.Worktrees = new(deref64(value.Worktrees) + workBytes[r.ID])
+				value.Sessions = new(deref64(value.Sessions) + max(0, int64(bytes[r.ID])-workBytes[r.ID]))
+				attribution[r.ProjectID] = value
+			}
 			if r.Known && r.TaskTerminal {
 				if n := len(workspaces[r.ID]); n > 0 {
 					closedWorktrees[r.ID] = n
@@ -198,11 +221,13 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			switch verdict {
 			case inventoryTeardown:
+				summary.IdleBytes += int64(bytes[r.ID])
 				out.Teardown = append(out.Teardown, r.ID)
 			case inventoryKept:
 				summary.Kept++
 				timing.reportedKept++
 			case inventoryUnknown:
+				summary.IdleBytes += int64(bytes[r.ID])
 				out.Unknown = append(out.Unknown, r.ID)
 			case inventoryKeep:
 				out.Keep++
@@ -211,6 +236,21 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				timing.reportedDeferred++
 			}
 			timing.recordRow(true, rowStarted, freshBefore)
+		}
+		if len(b.DiskSessionBytes) > 0 {
+			otherIDs := slices.Sorted(maps.Keys(b.DiskSessionBytes))
+			if len(otherIDs) > 5000 {
+				otherIDs = otherIDs[:5000]
+			}
+			otherRows, err := q.db().InventorySessions(q.ctx(), otherIDs)
+			if err != nil {
+				return err
+			}
+			for _, r := range otherRows {
+				value := attribution[r.ProjectID]
+				value.Sessions = new(deref64(value.Sessions) + b.DiskSessionBytes[r.ID])
+				attribution[r.ProjectID] = value
+			}
 		}
 		phaseStarted = time.Now()
 		if measuredAll {
@@ -272,6 +312,15 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			return 0
 		})
+		if b.AllocatedBytes != nil {
+			h, err := liveHost(q, host)
+			if err != nil {
+				return err
+			}
+			if !summary.BudgetSwept && h != nil && summary.overDiskWatermark(h.FleetMaxBytes) {
+				out.BudgetSweep = new(true)
+			}
+		}
 		summaryElapsed := time.Since(phaseStarted)
 		timing.reported.record(summaryElapsed)
 		if other, ok := (hostInventoryPhase{elapsed: summaryElapsed}).remainder(timing.summaryPersonal, timing.summaryScans); ok {
@@ -281,6 +330,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		n, err := q.db().HostInventorySet(q.ctx(), db.HostInventorySetParams{ID: host, Inventory: jsonBytes(summary)})
 		timing.save.record(time.Since(phaseStarted))
 		saved = n
+		if err == nil && n > 0 && summary.AllocationReported {
+			wakeDispatchAfter(q)
+			return wakeWaitingScripts(q)
+		}
 		return err
 	})
 	if err == nil && saved > 0 {
@@ -288,6 +341,9 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			scan.record(host, at)
 		}
 		out.InventoryAt = &at
+		if summary.AllocationReported {
+			recordDiskAllocation(host, at, summary, attribution)
+		}
 	}
 	if b.RetentionTeardown == nil || !*b.RetentionTeardown {
 		// Old executors blindly discard output on orphan cleanup.
@@ -551,4 +607,42 @@ func inventoryLastRuns(q *Request, sid, host string, workspaceDirs []string) ([]
 func projectPersonal(q *Request, id string) bool {
 	head, found, err := headText(q, "project", id)
 	return err == nil && found && projectHeadSettings(id, head).text("data") == "personal"
+}
+
+func (s inventorySummary) overDiskWatermark(limit *int64) bool {
+	return s.AllocatedBytes != nil && (s.IdleBytes > 0 || limit != nil && *s.AllocatedBytes >= *limit-*limit/5)
+}
+
+func recordDiskAllocation(host string, at int64, summary inventorySummary, projects map[string]contract.DiskProjectAllocation) {
+	for project, p := range projects {
+		if project == "" {
+			continue
+		}
+		_, span := obs.Start(obs.WithRun(context.Background(), obs.Run{ProjectID: project}), "host.disk", obs.KindCheck)
+		span.HostID = host
+		span.Set("fleet.disk.scope", "project")
+		if summary.AllocatedBytes == nil {
+			span.Set("fleet.disk.coverage", "partial")
+		}
+		span.Set("fleet.inventory.at", strconv.FormatInt(at, 10))
+		for key, value := range map[string]*int64{
+			"worktrees": p.Worktrees, "sessions": p.Sessions, "project_go_cache": p.ProjectGoCache, "base_checkouts": p.BaseCheckouts,
+		} {
+			if value != nil {
+				span.Set("fleet.disk."+key, strconv.FormatInt(*value, 10))
+			}
+		}
+		span.End(nil)
+	}
+	_, span := obs.Start(context.Background(), "host.disk.allocation", obs.KindCheck)
+	span.HostID = host
+	span.Set("fleet.inventory.at", strconv.FormatInt(at, 10))
+	span.Set("fleet.disk.idle", strconv.FormatInt(summary.IdleBytes, 10))
+	if summary.AllocatedBytes == nil {
+		span.Set("fleet.disk.coverage", "partial")
+	} else {
+		span.Set("fleet.disk.coverage", "complete")
+		span.Set("fleet.disk.allocated", strconv.FormatInt(*summary.AllocatedBytes, 10))
+	}
+	span.End(nil)
 }

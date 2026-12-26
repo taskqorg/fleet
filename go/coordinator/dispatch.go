@@ -423,8 +423,9 @@ type dispatchContext struct {
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
-	hostPaths              map[string][]string             // the named-path observation per host; absent: unknown
-	conns                  map[string][]string             // git connection names each host reported; absent: unknown
+	hostPaths              map[string][]string // the named-path observation per host; absent: unknown
+	conns                  map[string][]string // git connection names each host reported; absent: unknown
+	diskInventory          map[string]*inventorySummary
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
 	memory                 placementMemory
 	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
@@ -497,6 +498,7 @@ type dispatchHost struct {
 	Holder             *string
 	Intake             *string
 	MaxConcurrent      *int64
+	FleetMaxBytes      *int64
 	ClaudeBestUsesOpus bool
 	Platform           string
 	Harnesses          map[string]struct {
@@ -506,6 +508,7 @@ type dispatchHost struct {
 
 // hostSeen: the fields dispatch reads of a host observation.
 type hostSeen struct {
+	Inventory       *inventorySummary         `json:"inventory"`
 	Platform        string                    `json:"platform"`
 	Capabilities    []string                  `json:"capabilities"`
 	ForgeLogins     *[]contract.ForgeLogin    `json:"forgeLogins"`
@@ -580,12 +583,13 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		return nil, err
 	}
 	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
+	k.diskInventory = make(map[string]*inventorySummary)
 	intermittent := map[string]bool{}
 	for _, h := range hs {
 		if !h.executes() {
 			continue
 		}
-		v := dispatchHost{ID: h.ID, ProjectID: h.ProjectID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent}
+		v := dispatchHost{ID: h.ID, ProjectID: h.ProjectID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent, FleetMaxBytes: h.FleetMaxBytes}
 		_ = lenientDecode(h.Harnesses, &v.Harnesses)
 		if h.intermittent() {
 			intermittent[h.ID] = true
@@ -607,6 +611,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			return nil, err
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
+		k.diskInventory[r.ID] = o.Inventory
 		if k.forgeLogins == nil {
 			k.forgeLogins = map[string]*[]contract.ForgeLogin{}
 		}
@@ -883,6 +888,8 @@ func staticPlacementRefusals(cs []*candidate) bool {
 // waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
 func waitKindOf(cause string) string {
 	switch {
+	case strings.HasSuffix(cause, ":disk_budget"):
+		return "disk_budget"
 	case strings.HasSuffix(cause, ":trust"), strings.HasSuffix(cause, ":holder"), strings.HasSuffix(cause, ":not-taken"), strings.HasPrefix(cause, "budget:"):
 		return "permission" // a holder's grant, a take rule or a raised budget
 	case strings.HasPrefix(cause, "director:"), strings.HasSuffix(cause, ":not-ready"):
@@ -1313,8 +1320,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		x.VerifyCheckoutOrigin, x.WorkingDirectory = false, nil
 	}
 	needsBrowser := false
+	diskExempt := e.BotContext != nil && e.BotContext.ProblemsDuty || e.NativeResumeOf != "" ||
+		e.AutomationSource == "builtin:wake" || x.OOMRetry != nil
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
+			diskExempt = diskExempt || liveSess.ReviewRecovery != nil
 			siteTargetID, sessionRole = firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
 			// An unresolvable task repository is a placement refusal on every host (and a 409 in startCommand).
 			design := fleetDesigner(deref(projectID), prof.ID)
@@ -2060,7 +2070,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostOverloaded, id+" cannot provide a larger free-memory budget after the OOM", "host:"+id+":overloaded")
 				continue
 			}
-			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots, true); reason != "" {
+			if !diskExempt {
+				if reason := k.diskBudgetWait(id, limitNow); reason != "" {
+					skip(RefusalHostDiskBudget, reason, "host:"+id+":disk_budget")
+					continue
+				}
+			}
+			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots, false); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
@@ -3250,7 +3266,7 @@ func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64)
 }
 
 func isBackpressureCause(cause string) bool {
-	return strings.HasSuffix(cause, ":overloaded") || strings.HasSuffix(cause, ":concurrency") || strings.HasSuffix(cause, ":updating")
+	return strings.HasSuffix(cause, ":disk_budget") || strings.HasSuffix(cause, ":overloaded") || strings.HasSuffix(cause, ":concurrency") || strings.HasSuffix(cause, ":updating")
 }
 
 // publishes: the run may publish to the project's forge (push its branch, open a pull or merge request). It depends

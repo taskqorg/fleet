@@ -55,7 +55,7 @@ func (e *executor) knownRepositories(ctx context.Context) []knownRepository {
 	for _, path := range roots {
 		checkouts[path] = true
 	}
-	var repos []knownRepository
+	repos := make([]knownRepository, 0)
 	seen := make(map[string]bool)
 	for path := range checkouts {
 		if ctx.Err() != nil {

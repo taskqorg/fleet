@@ -246,13 +246,15 @@ Personal agent run-end and ordinary teardown paths record observations in the sa
 
 The same hourly pass measures what Fleet keeps on the host and writes one `check` span `host.disk`, without a second walk of the sessions root:
 
+The file census counts allocated 512-byte blocks once per device and inode across the scan. A hard link shared between categories is charged where the scan first encounters it. File allocation on a copy-on-write filesystem can include extents shared between distinct inodes, so the census measures inode allocation. The free-space reading comes from the volume. The inventory walk runs off the executor poll loop.
+
 | Attribute | What |
 |---|---|
 | `fleet.disk.sessions_worktree`, `fleet.disk.sessions_other` | bytes of session directories with and without a worktree; `_count` for each |
 | `fleet.disk.sessions_go_cache`, `fleet.disk.sessions_logs`, `fleet.disk.sessions_worktree_files`, `fleet.disk.sessions_egm`, `fleet.disk.sessions_input` | session bytes by kind, counted once in the session totals |
 | `fleet.disk.project_go_cache` | bytes of the shared project Go caches outside session directories |
 | `fleet.disk.session_go_cache_count`, `fleet.disk.sessions_without_worktree_older_than_two_hours` | counted directories in a complete session census |
-| `fleet.disk.projects` | bytes per project of worktree sessions, `project:MB` list, largest first |
+| Project-scoped `host.disk` spans | structured worktree, session, project Go cache and base checkout byte attributes. Host-shared release and harness readings remain on the host-wide span. Object storage has its own readings. |
 | `fleet.disk.run_tmp`, `fleet.disk.tmp_owned` | per-run temporary directories; `/tmp` entries of the executor's own user (dedicated user only) |
 | `fleet.disk.releases`, `fleet.disk.harnesses` | releases root without and with `harnesses/` |
 | `fleet.disk.journal`, `fleet.disk.candidates`, `fleet.disk.spool` | journal with WAL, harness candidates, span and outbox spool |
@@ -261,6 +263,12 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 
 `hosts_list` shows the latest reading as `disk`. `telemetry_disk {host?, project?, days}` returns the daily maximum per attribute from ClickHouse for trends. The artifact store keeps its own store readings.
 
+### Fleet disk budget
+
+A host can set `fleetMaxBytes` to a positive byte count through `hosts_register` or `hosts_update`. Null removes the budget. Fresh complete allocated-byte readings at or above this budget delay ordinary work on Linux. On Darwin the inode allocation budget is advisory because clones may share extents across inodes. Critical physical headroom delays ordinary work on every host. The wait reason is `disk_budget`; duty bots, cleanup, publishing and recovery remain admissible.
+
+An inventory at 80% of budget, or with teardown-eligible overhead, requests a guarded sweep and remeasurement before a condition can open. Unknown or stale readings never establish a budget breach. Hosts reports unknown for offline or unupgraded executors and partial for an incomplete allocation. `telemetry_disk` compares each latest project sample with its preceding hourly median over 14 days. Its advisory anomaly flag requires more than twice the median and at least 1 GB of excess. Session teardown keeps the existing current-execution and ownership fences.
+
 ### Freed and kept
 
 `telemetry_disk` with a `host` also answers what the host page shows, for a reader with full system access (run-end spans carry a project, so a project-scoped sum would be a part shown as the total):
@@ -268,7 +276,7 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 * `freed`: the sum of `fleet.cleanup.bytes` of the host's `host.cleanup` spans of the last 24 hours, as `builds` (the bounded directories and `user-go-build`), `conversations` (`transcripts`) and `other`. Absent without one span.
 * `kept`: the `fleet.cleanup.worktrees_kept.<reason>` counts of the latest `sweep` span of the last two hours ([worktrees made outside Fleet](#worktrees-made-outside-fleet)).
 
-Every remover records its bytes: the executor's passes, the run-close log cleanup (`trigger: confirmed-run-logs`), a session teardown (`trigger: teardown`: the worktree, its retained output even when the teardown then stops, its caches, inputs and logs), a removed outside worktree, and the updater's pruning of old releases, managed CLIs and pre-deploy dumps (`trigger: update`). Sizes are file sizes, as in the inventory. Not counted: run config files under `runs/`, project environment databases, personal output and input removal, trial and review copies, and the updater's staged downloads and UI assets.
+Every remover records its bytes: the executor's passes, the run-close log cleanup (`trigger: confirmed-run-logs`), a session teardown (`trigger: teardown`: the worktree, its retained output even when the teardown then stops, its caches, inputs and logs), a removed outside worktree, and the updater's pruning of old releases, managed CLIs and pre-deploy dumps (`trigger: update`). Executor tree measurements are allocated file bytes for the removed paths. Actual free space reclaimed depends on remaining links and shared extents. Not counted: run config files under `runs/`, project environment databases, personal output and input removal, trial and review copies, and the updater's staged downloads and UI assets.
 
 ### Disk capacity
 

@@ -732,6 +732,10 @@
       "properties": {
         "sessions": { "type": "array", "items": { "$ref": "#/$defs/HostInventorySession" } },
         "disk": { "$ref": "#/$defs/HostDisk" },
+        "allocatedBytes": { "type": "integer", "minimum": 0 },
+        "budgetSwept": { "type": "boolean" },
+        "diskSessionBytes": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "diskProjects": { "type": "object", "additionalProperties": { "$ref": "#/$defs/DiskProjectAllocation" } },
         "retentionTeardown": { "type": "boolean" },
         "transcripts": { "$comment": "native session ids whose transcripts in Fleet's accounts nothing used for 14 days, and the ids in the paths of the folders they ran in", "type": "array", "items": { "type": "string" } },
         "personalOutputKeys": { "$comment": "optional diagnostic map from reported session and output workspace directory to opaque trace key, decoded independently of the inventory" }
@@ -743,6 +747,7 @@
       "properties": {
         "id": { "$comment": "the session directory's name: the session id", "type": "string" },
         "bytes": { "type": "number", "minimum": 0 },
+        "worktreeBytes": { "type": "integer", "minimum": 0 },
         "changedAt": { "$comment": "ms since epoch of the newest change within two levels", "type": "number" },
         "output": { "$comment": "a worktree of it holds output/", "type": "boolean" },
         "outputOnly": { "$comment": "a worktree's only Git status entry is untracked output/", "type": "boolean" },
@@ -771,12 +776,22 @@
       "type": "object",
       "required": ["keep", "teardown", "unknown"],
       "properties": {
+        "budgetSweep": { "type": "boolean" },
         "inventoryAt": { "$comment": "timestamp in ms of the coordinator's saved inventory, absent on older coordinators", "type": "integer" },
         "keep": { "type": "integer" },
         "deferred": { "$comment": "settled execution state with a pending command, question or artifact", "type": "integer" },
         "teardown": { "$comment": "sessions whose teardown the coordinator queued; the host gets the commands on its next poll", "type": "array", "items": { "type": "string" } },
         "unknown": { "$comment": "sessions the coordinator has no live row for: the host tears their worktrees down itself", "type": "array", "items": { "type": "string" } },
         "transcriptsDrop": { "$comment": "of the request's transcripts, those no open or bot conversation holds: the host may delete them; absent on older coordinators", "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "DiskProjectAllocation": {
+      "type": "object",
+      "properties": {
+        "worktrees": { "type": "integer", "minimum": 0 },
+        "sessions": { "type": "integer", "minimum": 0 },
+        "projectGoCache": { "type": "integer", "minimum": 0 },
+        "baseCheckouts": { "type": "integer", "minimum": 0 }
       }
     },
     "HostDisk": {

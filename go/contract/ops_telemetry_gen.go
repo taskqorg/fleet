@@ -88,6 +88,20 @@ func (v *DiskGrowthSample) Validate() error {
 	return nil
 }
 
+type DiskProjectTrend struct {
+	AllocatedBytes float64 `json:"allocatedBytes"`
+	Anomalous      bool    `json:"anomalous"`
+	HostId         string  `json:"hostId"`
+	MedianBytes    float64 `json:"medianBytes"`
+	ProjectId      string  `json:"projectId"`
+	TraceId        string  `json:"traceId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DiskProjectTrend) Validate() error {
+	return nil
+}
+
 type ExecutionHostPressureReply struct {
 	EndedAt               *int64               `json:"endedAt,omitempty"`
 	FailureClassification *string              `json:"failureClassification,omitempty"`
@@ -785,9 +799,10 @@ func (v *TelemetryDiskPoint) Validate() error {
 }
 
 type TelemetryDiskReply struct {
-	Freed  *TelemetryDiskFreed  `json:"freed,omitempty"`
-	Kept   map[string]int64     `json:"kept,omitempty"`
-	Points []TelemetryDiskPoint `json:"points"`
+	Freed    *TelemetryDiskFreed  `json:"freed,omitempty"`
+	Kept     map[string]int64     `json:"kept,omitempty"`
+	Points   []TelemetryDiskPoint `json:"points"`
+	Projects []DiskProjectTrend   `json:"projects,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -802,6 +817,11 @@ func (v *TelemetryDiskReply) Validate() error {
 	}
 	for i := range v.Points {
 		if err := Check(&v.Points[i], "points"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Projects {
+		if err := Check(&v.Projects[i], "projects"); err != nil {
 			return err
 		}
 	}

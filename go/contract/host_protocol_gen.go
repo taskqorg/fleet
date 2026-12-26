@@ -1533,6 +1533,18 @@ func (v *DiagnosisTransfer) Validate() error {
 	return nil
 }
 
+type DiskProjectAllocation struct {
+	BaseCheckouts  *int64 `json:"baseCheckouts,omitempty"`
+	ProjectGoCache *int64 `json:"projectGoCache,omitempty"`
+	Sessions       *int64 `json:"sessions,omitempty"`
+	Worktrees      *int64 `json:"worktrees,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DiskProjectAllocation) Validate() error {
+	return nil
+}
+
 type DrainReport struct {
 	Fenced   bool     `json:"fenced"`
 	ReopenAt *string  `json:"reopenAt,omitempty"`
@@ -2083,6 +2095,7 @@ func (v *HostEvents) Validate() error {
 }
 
 type HostInventoryReply struct {
+	BudgetSweep     *bool    `json:"budgetSweep,omitempty"`
 	Deferred        *int64   `json:"deferred,omitempty"`
 	InventoryAt     *int64   `json:"inventoryAt,omitempty"`
 	Keep            int64    `json:"keep"`
@@ -2103,11 +2116,15 @@ func (v *HostInventoryReply) Validate() error {
 }
 
 type HostInventoryRequest struct {
-	Disk               *HostDisk              `json:"disk,omitempty"`
-	PersonalOutputKeys json.RawMessage        `json:"personalOutputKeys,omitempty"`
-	RetentionTeardown  *bool                  `json:"retentionTeardown,omitempty"`
-	Sessions           []HostInventorySession `json:"sessions"`
-	Transcripts        []string               `json:"transcripts,omitempty"`
+	AllocatedBytes     *int64                           `json:"allocatedBytes,omitempty"`
+	BudgetSwept        *bool                            `json:"budgetSwept,omitempty"`
+	Disk               *HostDisk                        `json:"disk,omitempty"`
+	DiskProjects       map[string]DiskProjectAllocation `json:"diskProjects,omitempty"`
+	DiskSessionBytes   map[string]int64                 `json:"diskSessionBytes,omitempty"`
+	PersonalOutputKeys json.RawMessage                  `json:"personalOutputKeys,omitempty"`
+	RetentionTeardown  *bool                            `json:"retentionTeardown,omitempty"`
+	Sessions           []HostInventorySession           `json:"sessions"`
+	Transcripts        []string                         `json:"transcripts,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2129,13 +2146,14 @@ func (v *HostInventoryRequest) Validate() error {
 }
 
 type HostInventorySession struct {
-	Branches   *InventoryBranchScan `json:"branches,omitempty"`
-	Bytes      float64              `json:"bytes"`
-	ChangedAt  float64              `json:"changedAt"`
-	Id         string               `json:"id"`
-	Output     *bool                `json:"output,omitempty"`
-	OutputOnly *bool                `json:"outputOnly,omitempty"`
-	Workspaces []string             `json:"workspaces,omitempty"`
+	Branches      *InventoryBranchScan `json:"branches,omitempty"`
+	Bytes         float64              `json:"bytes"`
+	ChangedAt     float64              `json:"changedAt"`
+	Id            string               `json:"id"`
+	Output        *bool                `json:"output,omitempty"`
+	OutputOnly    *bool                `json:"outputOnly,omitempty"`
+	Workspaces    []string             `json:"workspaces,omitempty"`
+	WorktreeBytes *int64               `json:"worktreeBytes,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
