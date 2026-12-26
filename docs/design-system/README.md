@@ -79,7 +79,7 @@ Before ready, attach the direct original-to-candidate report and its browser evi
 
    For a scoped comparison, both observations record the digest of the fixture used and the observed `navOpen` in each mapped case. For each populated field, the observed `dataSources` entry records `{fixture, response}` from the replay inputs and their use in the probe. A copied locator alone cannot establish that the application consumed the data. A restoration with an exact approved delta to an empty value still records the observed empty value. A comparison frame may serve multiple mapped steps when it shows each of their required observations. Selected card pictures retain their duplicate check.
 
-5. Run the comparison with both observation files and the retained manifest hash. Before handoff, use the reference observation in both positions and supply its recorded commit. Before ready, use the candidate observation in the second position and use Git to obtain its exact head.
+5. Run the comparison with the observation files and the retained manifest hash. Before handoff, use the same reference file in both positions and supply its recorded commit. For a scoped comparison, this produces a `referenceOnly` report and checks only the reference reply locators. Before ready, use a separate candidate observation in the second position and use Git to obtain its exact head.
 
    ```sh
    node scripts/fdesign-check.mjs compare handoff.json reference.json candidate.json RETAINED_MANIFEST_SHA256 "$(git rev-parse HEAD)"

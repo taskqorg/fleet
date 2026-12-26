@@ -247,9 +247,14 @@ try {
     const sourceSha256 = command === 'restore' ? restorationSource(bundle.manifest, decision, artifact, originalHash) : undefined;
     const deltas = command === 'restore' ? readDeltas(bundle, head, approvals, approvalsHash) : undefined;
     const baseline = compare(bundle, reference, bundle.manifest.referenceHead, { sourceSha256, baseline: true });
-    const implementation = compare(bundle, candidate, head, { deltas });
     if (command === 'restore') report.original = { decision, artifact, sourceSha256 };
-    report = { ...report, ok: baseline.ok && implementation.ok, baseline, implementation };
+    if (bundle.manifest.changedAreas && head === bundle.manifest.referenceHead &&
+        realpathSync(reference) === realpathSync(candidate)) {
+      report = { ...report, ok: baseline.ok, baseline, referenceOnly: true };
+    } else {
+      const implementation = compare(bundle, candidate, head, { deltas });
+      report = { ...report, ok: baseline.ok && implementation.ok, baseline, implementation };
+    }
   }
   console.log(JSON.stringify(report, null, 2));
   if (!report.ok) process.exitCode = 1;
