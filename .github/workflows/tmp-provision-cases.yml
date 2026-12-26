@@ -63,7 +63,7 @@ jobs:
 
           echo '--- case 2: two folders with one last name'
           before=$(cat /etc/fstab /etc/ssh/sshd_config.d/fleet-$U.conf; findmnt -rn -o TARGET,SOURCE | grep /srv/fleet)
-          out=$(run os-user $U $K ro:/srv/t/a/uploads,rw:/srv/t/b/uploads); echo "$out"
+          out=$(run os-user $U $K ro:/srv/t/a/uploads,rw:/srv/t/b/uploads 2>&1); echo "$out"
           after=$(cat /etc/fstab /etc/ssh/sshd_config.d/fleet-$U.conf; findmnt -rn -o TARGET,SOURCE | grep /srv/fleet)
           ok "2a refused with the reason" "grep -q 'same folder name' <<< \"\$out\" && grep -q 'rc=2' <<< \"\$out\""
           ok "2b nothing changed" "[ \"\$before\" = \"\$after\" ]"
@@ -73,7 +73,7 @@ jobs:
           stat -c '%A %U' /srv/t/c/www
           ok "3a before: the user cannot write" "! runuser -u $U -- test -w /srv/t/c/www"
           mv /usr/bin/setfacl /usr/bin/setfacl.off
-          out=$(run os-user $U $K rw:/srv/t/c/www); echo "$out"
+          out=$(run os-user $U $K rw:/srv/t/c/www 2>&1); echo "$out"
           ok "3b without setfacl the write grant is refused" "grep -q 'setfacl is missing' <<< \"\$out\""
           mv /usr/bin/setfacl.off /usr/bin/setfacl
           run os-user $U $K rw:/srv/t/c/www
@@ -94,10 +94,12 @@ jobs:
           echo '--- case 5: local socket forwarding is off'
           run os-user $U $K ro:/srv/t/d/.well-known
           sshd -T -C user=$U,host=localhost,addr=127.0.0.1 | grep -E '^(allowtcpforwarding|allowstreamlocalforwarding|permitopen)'
-          rm -f /tmp/p/s.sock; (while true; do echo socket-secret | nc -lU /tmp/p/s.sock -N; done) >/dev/null 2>&1 & L1=$!
+          # A socket in a granted folder: the only kind the chrooted session can reach.
+          S=/srv/t/d/.well-known/s.sock
+          (while true; do rm -f $S; umask 0; echo socket-secret | nc -lU $S -N; done) >/dev/null 2>&1 & L1=$!
           (while true; do echo db-banner | nc -l 127.0.0.1 3306 -N; done) >/dev/null 2>&1 & L2=$!
-          sleep 1; chmod 0777 /tmp/p/s.sock; chmod 0755 /tmp/p
-          ssh "${SO[@]}" -N -L 12345:/tmp/p/s.sock -L 12346:127.0.0.1:3306 $U@127.0.0.1 & T=$!
+          sleep 1
+          ssh "${SO[@]}" -N -L 12345:/.well-known/s.sock -L 12346:127.0.0.1:3306 $U@127.0.0.1 & T=$!
           sleep 2
           got_sock=$(timeout 3 nc 127.0.0.1 12345 </dev/null); got_tcp=$(timeout 3 nc 127.0.0.1 12346 </dev/null)
           echo "socket: '$got_sock' tcp: '$got_tcp'"
