@@ -231,25 +231,35 @@ func withinProjectRoots(path string, roots []string) bool {
 var sessionLogSuffixes = []string{".stderr", ".native.jsonl", ".protocol-out.jsonl", ".mcp"}
 
 func cleanupWorkspaceFiles(dir string, bot bool) error {
-	err := removeTree(filepath.Join(dir, "go-cache"))
+	var freed cleanupLedger
+	defer func() { freed.record("teardown") }()
+	drop := func(category, path string) error {
+		size := treeSize(path)
+		err := removeTree(path)
+		if err == nil && size > 0 {
+			freed.freed(category, size)
+		}
+		return err
+	}
+	err := drop("build", filepath.Join(dir, "go-cache"))
 	if bot {
 		if egm := filepath.Join(dir, ".egm"); realDirectory(egm) {
-			err = errors.Join(err, removeTree(filepath.Join(egm, "connected")))
+			err = errors.Join(err, drop("session", filepath.Join(egm, "connected")))
 		}
 		w := filepath.Join(dir, "worktree")
 		// Deleting beneath a symlinked worktree or .egm could touch another
 		// session or the owner checkout. Only walk real directories here.
 		egm := filepath.Join(w, ".egm")
 		if realDirectory(w) && realDirectory(egm) {
-			err = errors.Join(err, removeTree(filepath.Join(egm, "connected")))
+			err = errors.Join(err, drop("session", filepath.Join(egm, "connected")))
 		}
 	} else {
-		err = errors.Join(err, removeTree(filepath.Join(dir, "input")))
+		err = errors.Join(err, drop("session", filepath.Join(dir, "input")))
 	}
 	entries, readErr := os.ReadDir(dir)
 	for _, entry := range entries {
 		if isSessionLog(entry.Name()) {
-			err = errors.Join(err, removeTree(filepath.Join(dir, entry.Name())))
+			err = errors.Join(err, drop("session", filepath.Join(dir, entry.Name())))
 		}
 	}
 	return errors.Join(err, readErr)
@@ -275,6 +285,14 @@ func (e *executor) compactRunLogs(dir, execution string) {
 	if !e.insideDirs(dir) {
 		return
 	}
+	size := func() (n int64) {
+		for _, suffix := range []string{".native.jsonl", ".protocol-out.jsonl", ".stderr"} {
+			n += treeSize(filepath.Join(dir, execution+suffix))
+		}
+		return n
+	}
+	before := size()
+	defer func() { cleanupLedger{bytes: before - size()}.record("confirmed-run-logs") }()
 	err := removeIfPresent(filepath.Join(dir, execution+".native.jsonl"))
 	err = errors.Join(err, removeIfPresent(filepath.Join(dir, execution+".protocol-out.jsonl")))
 	err = errors.Join(err, retainStderrTail(dir, execution+".stderr"))

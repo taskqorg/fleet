@@ -1258,14 +1258,17 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		os.Remove(filepath.Join(w, r))
 	}
 	makeTreeWritable(w)
+	size := treeSize(w)
 	removed := hardenedGit(append(args, w)...).Run() == nil
 	out.Removed = removed
 	if !removed {
 		out.Reason = new("worktree-remove-failed")
 		return out, contract.InventoryOutcomeWorktreeRemoveFailed
 	}
+	freed := cleanupLedger{dirs: 1, bytes: size}
+	defer func() { freed.record("teardown") }()
 	if private {
-		if err := removeTree(worktreeRepo); err != nil {
+		if err := freed.removeDir(worktreeRepo); err != nil {
 			out.Reason = new("worktree-remove-failed")
 			return out, contract.InventoryOutcomeWorktreeRemoveFailed
 		}

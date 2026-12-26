@@ -270,6 +270,8 @@ func (u *updater) pruneHarnesses(p *part) {
 		log.Print("prune managed components: ", err)
 		return
 	}
+	var freed int64
+	defer func() { recordFreed(freed) }()
 	for _, k := range harnessrelease.Kinds {
 		for _, name := range k.Names {
 			parent := filepath.Join(k.Dir, name)
@@ -277,8 +279,11 @@ func (u *updater) pruneHarnesses(p *part) {
 			for _, entry := range entries {
 				path := filepath.Join(parent, entry.Name())
 				if !keep[path] {
+					size := rootSize(p.r, path)
 					if err := removeCache(p.r, path); err != nil {
 						log.Printf("prune %s %s: %v", kindLabel(k), path, err)
+					} else {
+						freed += size
 					}
 				}
 			}

@@ -3,9 +3,11 @@ package main
 
 import (
 	"context"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"fleet/obs"
 )
@@ -45,4 +47,30 @@ func stepSpan(name, release string, fn func() error) error {
 	err := fn()
 	s.End(err)
 	return err
+}
+
+// recordFreed reports what a prune of the updater removed, in the host.cleanup span the executor's cleaners write; the
+// host page adds them up (docs/designs/fleet-host-cleanup.md#freed-and-kept).
+func recordFreed(bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	_, s := obs.Start(context.Background(), "host.cleanup", obs.KindCheck)
+	s.Set("fleet.cleanup.trigger", "update")
+	s.Set("fleet.cleanup.bytes", strconv.FormatInt(bytes, 10))
+	s.End(nil)
+}
+
+// rootSize: the bytes of the files under path in r; what cannot be read counts as nothing.
+func rootSize(r *os.Root, path string) int64 {
+	var n int64
+	_ = fs.WalkDir(r.FS(), path, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	return n
 }

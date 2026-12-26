@@ -159,9 +159,10 @@ func (c *cleanupLedger) freed(category string, n int64) {
 	c.bytes += n
 }
 
-// record writes one host.cleanup span when the pass removed something.
+// record writes one host.cleanup span when the pass removed something. An hourly sweep always writes it: the host page
+// reads the kept worktrees from the latest one, so a sweep that keeps none has to say so.
 func (c cleanupLedger) record(trigger string) {
-	if c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 && c.worktreesRemoved == 0 && len(c.worktreesKept) == 0 && c.fstrim == "" {
+	if trigger != "sweep" && c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 && c.worktreesRemoved == 0 && len(c.worktreesKept) == 0 && c.fstrim == "" {
 		return
 	}
 	_, s := obs.Start(context.Background(), "host.cleanup", obs.KindCheck)

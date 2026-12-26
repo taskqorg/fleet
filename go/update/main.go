@@ -295,6 +295,7 @@ func (u *updater) runPDS18() error {
 	var freed int64
 	err = stepSpan("retention", "", func() (err error) {
 		freed, err = pruneDumps(filepath.Join(backupRoot, "pre-deploy"), &st.Coordinator, healthy...)
+		recordFreed(freed)
 		return err
 	})
 	if freed > 0 || err != nil {

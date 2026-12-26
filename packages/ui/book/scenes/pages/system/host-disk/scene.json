@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/hosts.md",
+  "route": "/host-disk-study",
+  "states": { "default": "/host-disk-study/mac", "windows": "/host-disk-study/windows" },
+  "landmark": "[data-disk-study]"
+}
