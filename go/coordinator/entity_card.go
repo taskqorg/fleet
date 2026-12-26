@@ -248,7 +248,7 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 		return nil, err
 	}
 	text := []rune(r.Text)
-	path := ptr("/overview")
+	path := itemPath("questions", firstString(deref(r.Code), id))
 	if t := deref(r.TaskCode); t != "" {
 		path = itemPath("tasks", t)
 	} else if s := deref(r.SessionCode); s != "" {

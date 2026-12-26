@@ -416,7 +416,7 @@ UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WH
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
 SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
- (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(CASE WHEN state='withdrawn' THEN data->'withdrawal'->>'reason' END,data->>'unansweredReason','')::text AS unanswered_reason,
+ (data->'artifactIds')::jsonb AS artifact_ids,coalesce(to_jsonb(nullif(question.cause, '')), data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(CASE WHEN state='withdrawn' THEN data->'withdrawal'->>'reason' END,data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN @include_eligibility::boolean AND state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  (data->'coverageResetAt')::jsonb AS coverage_reset,
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data

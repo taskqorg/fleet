@@ -19,6 +19,7 @@ import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
+import { inboxRequest } from '../nav-counts.ts';
 import { ShellStatus } from '../../../packages/ui/src/patterns.tsx';
 import { op } from '../api.ts';
 import { previousVisit } from '../dashboard-visit.ts';
@@ -115,8 +116,12 @@ export function Live(props: { wall: boolean }) {
   const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
 
   const me = useOp('me', {});
-  const checks = useOp('problems_list', () => props.wall || !me.data?.roles?.some(role => role !== 'viewer') ? null
-    : { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
+  const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');
+  const checks = useOp('problems_list', () => canShowChecks()
+    ? { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 } : null);
+  const inbox = useOp('questions_list', () => canShowChecks() && prefsRead.value ? inboxRequest() : null);
+  const escalation = createMemo(() => inbox.state === 'current' && !inbox.error && !inbox.stale
+    ? inbox.data?.questions.find(q => q.cause && !prefs.value.ignored.includes(q.projectId ?? '-')) : undefined);
   const pausedCheck = createMemo(() => {
     if (checks.error || checks.stale) return;
     const { projectIds, excludeProjectIds } = scopeIds();
@@ -128,6 +133,15 @@ export function Live(props: { wall: boolean }) {
         && !p.source.startsWith('host-') && !stalls.data?.stalls.some(stall => stall.taskId === taskId);
     });
   });
+  const checkPath = () => {
+    const question = escalation();
+    if (question) {
+      const problem = !checks.error && !checks.stale && checks.data?.problems.find(p => p.questionId === question.id);
+      return problem ? problemPath(problem.code) : '/questions/' + encodeURIComponent(question.code ?? question.id);
+    }
+    const problem = pausedCheck();
+    return problem && problemPath(problem.code);
+  };
   let visitRecorded = false;
   createEffect(() => !props.wall && !!me.data?.roles?.some(role => role !== 'viewer') && !me.error &&
     !!liveTasks.data && liveTasks.state === 'current' && !liveTasks.stale && !liveTasks.error, ready => {
@@ -646,13 +660,14 @@ export function Live(props: { wall: boolean }) {
   return (
     <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
-      <Show when={!props.wall && me.data?.roles?.some(role => role !== 'viewer')}>
+      <Show when={canShowChecks()}>
         <ShellStatus>
-          <span class={pausedCheck() ? undefined : 'live-quiet-check'}>
-            <Button label="Open critical problem with paused owner" icon="triangle-alert" iconOnly kind="danger"
+          <span class={checkPath() ? undefined : 'live-quiet-check'}>
+            <Button label={escalation() ? "Open problem awaiting a decision" : "Open critical problem with paused owner"}
+              icon="triangle-alert" iconOnly kind={escalation() ? "attention" : "danger"}
               onClick={e => {
-                const problem = pausedCheck();
-                if (problem) go(problemPath(problem.code), { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined });
+                const path = checkPath();
+                if (path) go(path, { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined });
               }} />
           </span>
         </ShellStatus>
