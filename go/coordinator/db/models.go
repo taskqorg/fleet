@@ -2328,6 +2328,7 @@ type Session struct {
 	Subject                 *string
 	StartRequest            *string
 	HasStartAliases         *bool
+	DeliveryID              *string
 }
 
 type SessionFork struct {

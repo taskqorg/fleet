@@ -302,11 +302,19 @@ func (q *Queries) DispCopyStart(ctx context.Context, arg DispCopyStartParams) er
 
 const dispDesignPreviewBlocked = `-- name: DispDesignPreviewBlocked :one
 SELECT EXISTS(
- SELECT 1 FROM execution e
- LEFT JOIN LATERAL (SELECT x.task_id, x.payload FROM session x WHERE x.id=e.session_id OFFSET 0) s ON true
- WHERE (e.task_id=$1 OR s.task_id=$1
-        OR s.payload->>'deliveryId'=$1)
- AND e.kind NOT IN ('tool_run','child_agent') AND e.tombstoned_at IS NULL
+ SELECT 1 FROM (
+  SELECT x.id, x.session_id, x.kind, x.state, x.observation, x.project_id,
+         x.tombstoned_at, x.host_id, x.started_at, x.profile_id, x.data
+  FROM execution x WHERE x.task_id=$1
+  UNION ALL
+  SELECT x.id, x.session_id, x.kind, x.state, x.observation, x.project_id,
+         x.tombstoned_at, x.host_id, x.started_at, x.profile_id, x.data
+  FROM session linked JOIN execution x ON x.session_id=linked.id
+  WHERE (linked.task_id=$1 OR linked.delivery_id=$1)
+  AND x.task_id IS DISTINCT FROM $1
+ ) e
+ LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.kind NOT IN ('tool_run','child_agent') AND e.tombstoned_at IS NULL
  AND (e.state IN ('preparing','running','waiting') OR e.observation='unconfirmed')
  AND NOT (e.kind='agent_run' AND e.project_id IS NOT DISTINCT FROM 'fleet' AND e.state='preparing' AND e.host_id IS NULL AND e.started_at IS NULL
           AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')<>'codex-designer'
@@ -317,8 +325,7 @@ SELECT EXISTS(
 
 // A pre-selection writer can be parked without holding up the preview. A start
 // already bound to a host, including an unconfirmed one, must settle first.
-// A run's own deliveryId is its task_id (executionPutRaw), so data is not loaded to look for it.
-// OFFSET 0 reads each run's session by its key: the planner read every session once per unfinished run.
+// Find executions by task or by a matching session before applying the blocking rules.
 func (q *Queries) DispDesignPreviewBlocked(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, dispDesignPreviewBlocked, taskID)
 	var blocked bool

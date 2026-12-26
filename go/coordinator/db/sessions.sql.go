@@ -338,7 +338,7 @@ func (q *Queries) SessionAddStartAlias(ctx context.Context, arg SessionAddStartA
 }
 
 const sessionByID = `-- name: SessionByID :one
-SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject, start_request, has_start_aliases FROM session WHERE id=$1
+SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject, start_request, has_start_aliases, delivery_id FROM session WHERE id=$1
 `
 
 func (q *Queries) SessionByID(ctx context.Context, id string) (Session, error) {
@@ -374,12 +374,13 @@ func (q *Queries) SessionByID(ctx context.Context, id string) (Session, error) {
 		&i.Subject,
 		&i.StartRequest,
 		&i.HasStartAliases,
+		&i.DeliveryID,
 	)
 	return i, err
 }
 
 const sessionByIDLocked = `-- name: SessionByIDLocked :one
-SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject, start_request, has_start_aliases FROM session WHERE id=$1 FOR UPDATE
+SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject, start_request, has_start_aliases, delivery_id FROM session WHERE id=$1 FOR UPDATE
 `
 
 func (q *Queries) SessionByIDLocked(ctx context.Context, id string) (Session, error) {
@@ -415,6 +416,7 @@ func (q *Queries) SessionByIDLocked(ctx context.Context, id string) (Session, er
 		&i.Subject,
 		&i.StartRequest,
 		&i.HasStartAliases,
+		&i.DeliveryID,
 	)
 	return i, err
 }
@@ -717,7 +719,7 @@ func (q *Queries) SessionWaitingDuplicate(ctx context.Context, arg SessionWaitin
 }
 
 const sessionsByStartRequest = `-- name: SessionsByStartRequest :many
-SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject, start_request, has_start_aliases FROM session
+SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject, start_request, has_start_aliases, delivery_id FROM session
 WHERE start_request = $1::text
    OR (has_start_aliases AND payload->'startAliases' @> jsonb_build_array($1::text))
 ORDER BY seq
@@ -762,6 +764,7 @@ func (q *Queries) SessionsByStartRequest(ctx context.Context, startRequest strin
 			&i.Subject,
 			&i.StartRequest,
 			&i.HasStartAliases,
+			&i.DeliveryID,
 		); err != nil {
 			return nil, err
 		}
