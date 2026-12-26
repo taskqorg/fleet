@@ -1,12 +1,12 @@
 package main
 
 // The route test's own checks (docs/designs/fleet-route-health.md): what a run does before its agent starts, without an
-// AI call or a push. A real fetch of the configured remote and a temporary worktree in this host's checkout.
+// AI call or a push. A real fetch and a worktree added and removed in this host's checkout of the project.
 
 import (
 	"context"
-	"crypto/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -50,20 +50,28 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 		// A failed prune shows in the worktree check below.
 		_ = boundedRunContext(e.baseCtx(), hardenedGit("-C", top, "worktree", "prune").Cmd, routeFetchWait)
 	}
-	ref := "refs/fleet/route-test/" + rand.Text()
-	fetch := routeFetch(e.baseCtx(), top, project, repo, ref)
-	base := ref
+	def := startBranch(project, repo)
+	ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
+	defer cancel()
+	reason := ""
+	run := func(c *exec.Cmd) error {
+		var stderr tailBuf
+		c.Stderr = &stderr
+		err := boundedRunContext(ctx, c, routeFetchWait)
+		if err != nil && reason == "" {
+			reason = gitFailureReason(err, stderr.String())
+		}
+		return err
+	}
+	// The worktree is added at what was fetched, as a run's is.
+	ref, fetch := routeFetch(run, top, project, repo, def)
 	if fetch != "" {
-		base = "HEAD"
+		if reason != "" {
+			fetch = reason
+		}
+		fetch = contract.RouteFetchFailed + ": " + fetch
 	}
-	tree := routeWorktree(e.baseCtx(), top, e.sessions, base, routeWorktreeWait)
-	// The fetch may have written the ref just before cancellation. Give cleanup its own deadline.
-	del := hardenedGit("-C", top, "update-ref", "-d", ref)
-	var stderr tailBuf
-	del.Stderr = &stderr
-	if err := boundedRunContext(context.Background(), del.Cmd, routeFetchWait); err != nil && fetch == "" {
-		fetch = contract.RouteFetchFailed + ": temporary ref cleanup: " + gitFailureReason(err, stderr.String())
-	}
+	tree := routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait)
 	out := routeReport(top, fetch, tree)
 	if tree == "worktree-root-readonly" {
 		// The folder for worktrees is the host's, not this checkout's: one fault for every route that meets it.
@@ -72,24 +80,19 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 	return out
 }
 
-func routeFetch(ctx context.Context, top string, project contract.ProjectContext, repo *contract.ProjectRepo, ref string) string {
-	if repo == nil || !validRemote(str0(repo.Remote)) {
-		return contract.RouteFetchFailed + ": invalid-remote"
+func routeFetch(run func(*exec.Cmd) error, top string, project contract.ProjectContext, repo *contract.ProjectRepo, branch string) (string, string) {
+	if repo == nil {
+		return "HEAD", "checkout repository binding is missing"
 	}
-	access, err := gitEnv(project, repo, connectionsDir())
-	if err != nil {
-		return contract.RouteFetchFailed + ": " + err.Error()
+	if want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); ok {
+		if err := verifyCheckoutOriginWith(run, top, want); err != nil {
+			return "HEAD", err.Error()
+		}
 	}
-	// A private ref pins the tip across worktree creation without changing origin's refs or FETCH_HEAD.
-	refspec := "refs/heads/" + startBranch(project, repo) + ":" + ref
-	c := readinessRemoteGit(access, "-C", top, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-prune-tags", "--no-write-fetch-head",
-		"--no-auto-maintenance", "--recurse-submodules=no", "--refmap=", "--", *repo.Remote, refspec)
-	var stderr tailBuf
-	c.Stderr = &stderr
-	if err := boundedRunContext(ctx, c, routeFetchWait); err != nil {
-		return contract.RouteFetchFailed + ": " + gitFailureReason(err, stderr.String())
+	if base, ok := gitFetchBaseWith(run, top, project, repo, false, branch); ok {
+		return base, ""
 	}
-	return ""
+	return "HEAD", "no repository access for this checkout"
 }
 
 // routeWorktree adds a detached worktree of the checkout where runs get theirs and removes it; "" when both worked.

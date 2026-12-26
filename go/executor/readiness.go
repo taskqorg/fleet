@@ -83,12 +83,6 @@ func validRemote(r string) bool {
 	return false
 }
 
-func readinessRemoteGit(access []string, args ...string) *exec.Cmd {
-	g := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"}, args...)...)
-	gitApply(g.Cmd, access)
-	return g.Cmd
-}
-
 func anyIn(s string, xs ...string) bool {
 	for _, x := range xs {
 		if strings.Contains(s, x) {
@@ -197,10 +191,11 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		case aerr != nil:
 			failed = aerr.Error()
 		default:
-			g := readinessRemoteGit(access, args...)
+			g := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"}, args...)...)
+			gitApply(g.Cmd, access)
 			var stderr tailBuf
 			g.Stderr = &stderr
-			if err := boundedRunContext(ctx, g, probeWait); err != nil {
+			if err := boundedRunContext(ctx, g.Cmd, probeWait); err != nil {
 				var exit *exec.ExitError
 				switch {
 				case errors.As(err, &exit):

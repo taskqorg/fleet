@@ -404,7 +404,7 @@ func localCopyNotice(top, ref string) (string, error) {
 		sha, n, unit, time.Unix(ts, 0).UTC().Format("2006-01-02 15:04 UTC")), nil
 }
 
-// gitFetchBaseWith: gitFetchBase with each of its git commands run by run.
+// gitFetchBaseWith: gitFetchBase with each of its git commands run by run (the route test bounds them).
 func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
 	fetchRepo := boundRepo
 	if fetchRepo == nil {
@@ -437,11 +437,17 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 }
 
 func verifyCheckoutOrigin(top string, want contract.RepoRef) error {
-	out, err := hardenedGit("-C", top, "remote", "get-url", "origin").Output()
-	if err != nil {
+	return verifyCheckoutOriginWith(obs.RunCmd, top, want)
+}
+
+func verifyCheckoutOriginWith(run func(*exec.Cmd) error, top string, want contract.RepoRef) error {
+	c := hardenedGit("-C", top, "remote", "get-url", "origin")
+	var out bytes.Buffer
+	c.Stdout = &out
+	if err := run(c.Cmd); err != nil {
 		return errors.New("could not read checkout origin remote")
 	}
-	got, ok := contract.ParseRepoRemote(strings.TrimSpace(string(out)), want.Provider, want.Host)
+	got, ok := contract.ParseRepoRemote(strings.TrimSpace(out.String()), want.Provider, want.Host)
 	if !ok || !strings.EqualFold(got.Slug, want.Slug) {
 		return errors.New("checkout origin does not match requested repository " + want.Provider + ":" + want.Host + "/" + want.Slug)
 	}
