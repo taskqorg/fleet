@@ -69,37 +69,8 @@ disk_free() {
     df --output=avail -B1 -- "$root" | awk 'NR == 2 {print $1; found = 1} END {if (!found) exit 1}'
 }
 
-# Aggregate counts only, so a failed proof says which side differs without raw
-# object keys; those stay in the host journal. Never changes the proof outcome.
-mismatch_diagnostics() {
-    local files=$1 expected=$2 matched=unknown unmatched=unknown extra=unknown gone=unknown present=unknown listing=ok n g
-    # A failed step reads unknown, never a count taken from partial output.
-    if sort -- "$work/matched" > "$work/matched.sorted" 2>/dev/null; then
-        matched=$(wc -l < "$work/matched.sorted") || matched=unknown
-        if comm -23 -- "$inventory" "$work/matched.sorted" > "$work/unmatched" 2>/dev/null; then
-            unmatched=$(wc -l < "$work/unmatched") || unmatched=unknown
-        fi
-        if comm -13 -- "$inventory" "$work/matched.sorted" > "$work/extra" 2>/dev/null; then
-            extra=$(wc -l < "$work/extra") || extra=unknown
-        fi
-    fi
-    # A path missing from a fresh listing left the source after the inventory;
-    # one still listed was not read or compared.
-    if rclone lsf "$source_bucket" --recursive --files-only 2>/dev/null | sort > "$work/fresh"; then
-        if [[ $unmatched != unknown ]] && comm -23 -- "$work/unmatched" "$work/fresh" > "$work/gone" 2>/dev/null && g=$(wc -l < "$work/gone"); then
-            gone=$g
-            present=$((unmatched - gone))
-        fi
-    else
-        listing=failed
-    fi
-    n=$expected
-    printf 'garage_restore day=%s diagnostics inventory=%s tree_files=%s matched=%s inventory_not_matched=%s matched_not_inventory=%s fresh_listing=%s not_matched_absent_from_source=%s not_matched_still_listed=%s\n' \
-        "$day" "$n" "$files" "$matched" "$unmatched" "$extra" "$listing" "$gone" "$present" >&2
-}
-
 prove_restore() {
-    local tree=$1 counts objects bytes files expected
+    local tree=$1 counts objects bytes files expected matched unmatched still_listed deleted=0
     counts=$(find "$tree" -type f -printf '%s\n' |
         awk '{bytes += $1; if ($1 > 0) objects++} END {printf "%d %.0f %d\n", objects, bytes, NR}') || return
     read -r objects bytes files <<< "$counts"
@@ -109,24 +80,53 @@ prove_restore() {
     fi
     # Stream the restore from this tree alone. A hard link is a complete local
     # file, even if every older tree is removed. Compare the stream with Garage.
-    # Every batch runs, so the journal names every difference before the proof fails.
+    # Missing source paths are adjudicated below. A missing destination, difference
+    # or read error still fails the batch, even if the source later disappears.
     local batch failed=0
     : > "$work/matched" || return
     for batch in "$work"/batch.*; do
-        rclone check "$source_bucket" "$tree" --download --no-traverse --files-from-raw "$batch" --match "$work/match" >&2 || failed=1
+        rclone check "$source_bucket" "$tree" --download --one-way --no-traverse --files-from-raw "$batch" --match "$work/match" >&2 || failed=1
         cat -- "$work/match" >> "$work/matched" || return
         rm -f -- "$work/match" || return
     done
     ((failed == 0)) || return 1
-    # The filtered check alone can miss a path that vanished from both sides.
-    # Require every inventoried path to match and reject extra staged files.
     expected=$(wc -l < "$inventory") || return
-    if ((files != expected)) || ! sort -- "$work/matched" | cmp -s -- "$inventory" -; then
-        mismatch_diagnostics "$files" "$expected" || true
-        printf 'garage_restore day=%s status=failed reason=inventory_mismatch\n' "$day" >&2
-        return 1
+    sort -- "$work/matched" > "$work/matched.sorted" || return
+    if ! cmp -s -- "$inventory" "$work/matched.sorted"; then
+        comm --check-order -23 -- "$inventory" "$work/matched.sorted" > "$work/unmatched" || return
+        unmatched=$(wc -l < "$work/unmatched") || return
+        matched=$(wc -l < "$work/matched.sorted") || return
+        if ((unmatched == 0 || matched + unmatched != expected)); then
+            printf 'garage_restore day=%s status=failed reason=inventory_mismatch inventory=%s tree_files=%s matched=%s inventory_not_matched=%s\n' \
+                "$day" "$expected" "$files" "$matched" "$unmatched" >&2
+            return 1
+        fi
+        # The filtered check can omit paths absent on both sides. Only a complete
+        # fresh listing may confirm that every unmatched path left the source.
+        if ! rclone lsf "$source_bucket" --recursive --files-only | sort > "$work/fresh"; then
+            printf 'garage_restore day=%s status=failed fresh_listing=failed not_matched_absent_from_source=unknown\n' "$day" >&2
+            return 1
+        fi
+        comm --check-order -12 -- "$work/unmatched" "$work/fresh" > "$work/still_listed" || return
+        still_listed=$(wc -l < "$work/still_listed") || return
+        deleted=$((unmatched - still_listed))
+        if ((still_listed > 0)); then
+            printf 'garage_restore day=%s status=failed reason=inventory_mismatch inventory=%s tree_files=%s matched=%s not_matched_absent_from_source=%s not_matched_still_listed=%s\n' \
+                "$day" "$expected" "$files" "$matched" "$deleted" "$still_listed" >&2
+            return 1
+        fi
     fi
-    printf 'tree=%s/garage/fleet objects=%s bytes=%s\n' "$day" "$objects" "$bytes"
+    if ((files != expected || deleted > 0)); then
+        # Keep staged copies of deleted paths, but reject any file outside the inventory.
+        find "$tree" -type f -printf '%P\0' | sort -z > "$work/restored" || return
+        tr '\n' '\0' < "$inventory" > "$work/inventory.nul" || return
+        comm -z --check-order -13 -- "$work/inventory.nul" "$work/restored" > "$work/extra" || return
+        if [[ -s $work/extra ]] || ((files < expected - deleted)); then
+            printf 'garage_restore day=%s status=failed reason=inventory_mismatch\n' "$day" >&2
+            return 1
+        fi
+    fi
+    printf 'tree=%s/garage/fleet objects=%s bytes=%s source_deleted=%s\n' "$day" "$objects" "$bytes" "$deleted"
 }
 
 step_name=
