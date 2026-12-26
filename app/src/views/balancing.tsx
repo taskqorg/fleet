@@ -16,7 +16,8 @@ export function Balancing() {
   const search = useSearch();
   const [window, setWindow] = createSignal<Window>('24h');
   const request = () => ({ project: new URLSearchParams(search()).get('project') || undefined, window: window() });
-  const read = useView('balance_view', request);
+  // Executions change many times a second and a reading can take seconds: one read at a time (P-5130).
+  const read = useView('balance_view', request, { quiet: 2000, afterCurrent: true });
   const overview = (): Overview | undefined => {
     const raw = read.data?.stageOne;
     if (!raw) return undefined;
