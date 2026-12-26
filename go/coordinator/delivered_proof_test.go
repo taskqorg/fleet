@@ -200,6 +200,10 @@ func TestDeliveredProof(t *testing.T) {
 			if len(proof) != 2 || proof[1].Target != server.ID || !rollout.displayedInstallation("v"+target) {
 				t.Errorf("%s: expected coordinator and server proof, got %+v", c.name, proof)
 			}
+			rollout.observeExecutor(hostRecord{ID: "reporter", hostPayload: hostPayload{Roles: []string{"telemetry"}}}, db.DeliveryHostsSeenRow{}, 2*time.Hour, now)
+			if rollout.unknown || len(rollout.installation("v"+target)) != 2 {
+				t.Errorf("%s: a telemetry-only host affected rollout", c.name)
+			}
 			rollout.observeExecutor(hostRecord{ID: "unseen"}, db.DeliveryHostsSeenRow{}, 2*time.Hour, now)
 			if !rollout.unknown || len(rollout.installation("v"+target)) != 0 {
 				t.Errorf("%s: unseen always-on host did not block proof", c.name)
@@ -211,28 +215,39 @@ func TestDeliveredProof(t *testing.T) {
 		workstation := hostRecord{ID: "desk", hostPayload: hostPayload{Availability: contract.HostAvailabilityIntermittent}}
 		server := hostRecord{ID: "server"} // legacy rows have no availability field
 		removed := hostRecord{ID: "gone", State: "removed"}
-		if otherAlwaysOnHost([]hostRecord{workstation, server, removed}, server.ID) ||
+		reporter := hostRecord{ID: "reporter", hostPayload: hostPayload{Roles: []string{"telemetry"}}}
+		if otherAlwaysOnHost([]hostRecord{workstation, server, removed, reporter}, server.ID) ||
 			!otherAlwaysOnHost([]hostRecord{workstation, server}, workstation.ID) {
-			t.Fatal("availability update must leave another active always-on host")
+			t.Fatal("availability update must leave another active always-on host that can poll")
 		}
 		const now int64 = 2 * hostStaleMs
 		for _, c := range []struct {
+			name    string
 			host    hostRecord
 			running bool
+			active  bool
 			seen    float64
 			want    bool
 		}{
-			{workstation, false, 0, true},
-			{workstation, false, 1, true},
-			{workstation, true, 1, false},
-			{workstation, false, float64(now), false},
-			{server, false, 1, false},
+			{"never seen", workstation, false, true, 0, false},
+			{"idle intermittent", workstation, false, true, 1, false},
+			{"busy intermittent", workstation, true, true, 1, true},
+			{"busy intermittent with paused intake", workstation, true, false, 1, true},
+			{"idle intermittent with paused intake", workstation, false, false, 1, false},
+			{"always on", server, false, true, 1, true},
+			{"always on with paused intake", server, true, false, 1, false},
 		} {
-			if got := quietHostSilence(c.host, c.running, c.seen, now); got != c.want {
-				t.Errorf("host %s, running %v, seen %v: suppress absence-host = %v, want %v", c.host.ID, c.running, c.seen, got, c.want)
+			cause := hostSilenceCause(c.host.ID)
+			silence := map[string]bool{}
+			if intermittentHostOffline(c.host, c.seen, now) {
+				silence[cause] = c.running
+			}
+			findings := groupFindings([]contract.Finding{{Rule: "absence-host", Cause: cause, HostId: ptr(c.host.ID)}},
+				map[string]bool{c.host.ID: c.active}, nil, silence)
+			if got := len(findings) == 1; got != c.want {
+				t.Errorf("%s: keep absence-host = %v, want %v", c.name, got, c.want)
 			}
 		}
-
 	})
 
 	// A later change that replaces a task's own counts only when it is itself installed.

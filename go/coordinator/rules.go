@@ -179,8 +179,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	if err != nil {
 		return err
 	}
-	fs = slices.DeleteFunc(fs, func(f contract.Finding) bool { return history.quietHostSilence[f.Cause] })
-	fs = groupFindings(append(append(fs, more...), stalled...), active, waits)
+	fs = groupFindings(append(append(fs, more...), stalled...), active, waits, history.hostSilence)
 	rulesMu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339)
 	since := map[string]string{}
@@ -194,8 +193,8 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	rulesSince = since
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
-		if history.quietHostSilence[cause] {
-			return false
+		if alert, offline := history.hostSilence[cause]; offline {
+			return alert && !spanEvaluated
 		}
 		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
 			spanErr != nil && spanProblemHeld(cause, spanEvaluated, active) ||
@@ -792,8 +791,8 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 
 func hostSilenceCause(id string) string { return "problem:host:" + id + ":silent" }
 
-func quietHostSilence(host hostRecord, running bool, seen float64, now int64) bool {
-	return host.intermittent() && !running && (seen == 0 || float64(now)-seen >= hostStaleMs)
+func intermittentHostOffline(host hostRecord, seen float64, now int64) bool {
+	return host.intermittent() && (seen == 0 || float64(now)-seen >= hostStaleMs)
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
@@ -909,7 +908,7 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, histor
 		if err != nil {
 			return err
 		}
-		history.quietHostSilence = map[string]bool{}
+		history.hostSilence = map[string]bool{}
 		if slices.ContainsFunc(configured, hostRecord.intermittent) {
 			rows, err := q.db().RunningByHostHarness(q.ctx())
 			if err != nil {
@@ -925,8 +924,8 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, histor
 			}
 			now := nowMs()
 			for _, host := range configured {
-				if quietHostSilence(host, running[host.ID], q.app.effectiveHostSeen(host.ID, seen[host.ID]), now) {
-					history.quietHostSilence[hostSilenceCause(host.ID)] = true
+				if intermittentHostOffline(host, q.app.effectiveHostSeen(host.ID, seen[host.ID]), now) {
+					history.hostSilence[hostSilenceCause(host.ID)] = running[host.ID]
 				}
 			}
 		}
@@ -1032,14 +1031,16 @@ func cleanName(s string) string {
 	return string(b)
 }
 
-// groupFindings (Alertmanager-style inhibition): findings on a removed or paused host are dropped (active: the hosts
-// that may be named), a silent host absorbs every other finding on that host, a recorded wait absorbs those of the runs
-// and passes that wait (waits: their id to its cause), and causes are unique.
-func groupFindings(fs []contract.Finding, active map[string]bool, waits map[string]string) []contract.Finding {
+// groupFindings (Alertmanager-style inhibition): findings on a removed or paused host are dropped
+// except for silence on an offline intermittent host with work in progress. A silent host absorbs
+// other findings on that host. Recorded waits absorb findings for their runs and passes. Causes are unique.
+func groupFindings(fs []contract.Finding, active map[string]bool, waits map[string]string, hostSilence map[string]bool) []contract.Finding {
 	silent, seen := map[string]string{}, map[string]bool{}
 	var kept []contract.Finding
 	for _, f := range fs {
-		if seen[f.Cause] || (f.HostId != nil && f.Rule != "stuck" && f.Rule != "host-outbox" && f.StoreId == nil && !active[*f.HostId]) {
+		alert, offline := hostSilence[f.Cause]
+		if seen[f.Cause] || (offline && !alert) ||
+			(!offline && f.HostId != nil && f.Rule != "stuck" && f.Rule != "host-outbox" && f.StoreId == nil && !active[*f.HostId]) {
 			continue
 		}
 		seen[f.Cause] = true
@@ -1090,7 +1091,7 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 // passHistory: the longest run that each open absence-pass Problem was opened against, by cause, and when each such Problem
 // of the last 7 days was open (Unix microseconds, one entry per opening in the three lists).
 type passHistory struct {
-	quietHostSilence       map[string]bool
+	hostSilence            map[string]bool // silence cause of an offline intermittent host, true when work is in progress
 	usual                  map[string]float64
 	passes, opened, closed []string
 	err                    error // the longest runs could not be read: absence-pass judges by the interval, the other rules as usual

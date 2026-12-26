@@ -30,7 +30,7 @@ type taskDeliveryRollout struct {
 	unknown            bool
 }
 
-// Native delivery counts configured always-on hosts.
+// Native delivery counts configured always-on executors.
 func observeFleetTaskRollout(q *Request, ui string) (taskDeliveryRollout, error) {
 	healthy, rel := healthyRelease()
 	out := taskDeliveryRollout{coordinator: version, coordinatorHealthy: deref(healthy) == version, release: rel, site: ui}
@@ -61,7 +61,7 @@ func (r *taskDeliveryRollout) observeHosts(q *Request) error {
 }
 
 func (r *taskDeliveryRollout) observeExecutor(host hostRecord, observed db.DeliveryHostsSeenRow, age time.Duration, now time.Time) {
-	if host.ID == "" || host.removed() || host.intermittent() {
+	if host.ID == "" || !host.alwaysOnExecutor() {
 		return
 	}
 	if observed.LastSeenMs == 0 || age >= time.Hour {

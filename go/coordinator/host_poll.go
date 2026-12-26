@@ -693,7 +693,8 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string,
 		incompatible := hostDoc.intermittent() && olderVersion(executorVersion, intermittentExecutorFloor())
 		for _, row := range pending {
 			cv := pollCommandOf(row, host)
-			if incompatible && !isTrue(cv.HandedOut) && inList(rolloutStartKinds, cv.Kind) {
+			// A committed handout can still be pending because the reply never reached the executor.
+			if incompatible && inList(rolloutStartKinds, cv.Kind) {
 				continue
 			}
 			c := cv.gate()

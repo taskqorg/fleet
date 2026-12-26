@@ -93,6 +93,12 @@ func (h hostRecord) availability() contract.HostAvailability {
 	return h.Availability
 }
 
+func telemetryOnlyHost(roles []string) bool { return slices.Contains(roles, "telemetry") }
+
+func (h hostRecord) alwaysOnExecutor() bool {
+	return !h.removed() && !telemetryOnlyHost(h.Roles) && !h.intermittent()
+}
+
 func (h hostRecord) intermittent() bool {
 	return h.availability() == contract.HostAvailabilityIntermittent
 }
@@ -311,7 +317,7 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 		}
 		roles = append(roles, r)
 	}
-	if slices.Contains(roles, "telemetry") && (len(roles) != 1 || given(b.Harnesses)) {
+	if telemetryOnlyHost(roles) && (len(roles) != 1 || given(b.Harnesses)) {
 		return out, fail(400, "A telemetry host takes no other roles or harnesses")
 	}
 	harnesses := json.RawMessage("{}")
@@ -359,7 +365,7 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 
 func otherAlwaysOnHost(hosts []hostRecord, id string) bool {
 	return slices.ContainsFunc(hosts, func(h hostRecord) bool {
-		return h.ID != id && !h.removed() && !h.intermittent()
+		return h.ID != id && h.alwaysOnExecutor()
 	})
 }
 
