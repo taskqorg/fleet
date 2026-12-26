@@ -1811,7 +1811,7 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("activity", func(t *testing.T) {
 		const host = "activity-host"
-		e.registerHost(t, host)
+		secret := e.registerHost(t, host)
 		old, recent := now.Add(-2*time.Hour), now.Add(-5*time.Minute)
 		cases := []struct {
 			id, event string
@@ -1859,6 +1859,96 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: stopped %v, stuck %v, want %v", c.id, stopped[c.id], stuck[c.id], c.silent)
 			}
 		}
+
+		// Exercise the authenticated write path. Report-only polls replace the current
+		// list with unknown while preserving the prior command and list timestamps.
+		const attempt, start = "old-tool-call", "old-tool-start"
+		lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES($1,$2,$3,'start','started','{}')", start, attempt, host)
+		lifecycleSQL(t, e, "UPDATE execution SET last_seen_at=$2 WHERE id=$1", attempt, old)
+		poll := func(reportOnly bool, b contract.PollRequest) contract.PollReply {
+			t.Helper()
+			b.HostId = host
+			path := contract.RoutePoll.Path + "?wait=1ms"
+			if reportOnly {
+				path = contract.RoutePoll.Path + "?report=1"
+			}
+			status, out := e.callJSON(t, "POST", path, b, map[string]string{"Authorization": "Bearer " + secret})
+			if status != 200 {
+				t.Fatalf("poll: %d %v", status, out)
+			}
+			var reply contract.PollReply
+			if err := json.Unmarshal(jsonBytes(out), &reply); err != nil {
+				t.Fatal(err)
+			}
+			return reply
+		}
+		poll(false, contract.PollRequest{ActiveExecutions: ids})
+		observation := func() hostPollObservationPayload {
+			t.Helper()
+			row, err := db.New(e.ownerStore.pool).HostObservationOf(e.ctx, host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var v hostPollObservationPayload
+			if err := json.Unmarshal(row.Payload, &v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		previous := observation()
+		reply := poll(true, contract.PollRequest{})
+		current := observation()
+		if previous.LastCommandPollAt == 0 || previous.LastActivityListAt == 0 ||
+			current.LastCommandPollAt != previous.LastCommandPollAt ||
+			current.LastActivityListAt != previous.LastActivityListAt || current.ActiveExecutions != nil {
+			t.Fatalf("report-only advanced command or list freshness: before %+v, after %+v", previous, current)
+		}
+		if !slices.ContainsFunc(reply.AttemptProbeTargets, func(x contract.AttemptProbeTarget) bool { return x.ExecutionId == attempt && x.CommandId == start }) {
+			t.Fatalf("probe missing for %s: %v", attempt, reply.AttemptProbeTargets)
+		}
+		candidate := func(want string) {
+			t.Helper()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				rows, err := q.db().DispLostCandidates(q.ctx(), lostCandidateParams([]string{attempt}))
+				if err != nil {
+					return err
+				}
+				got := ""
+				if len(rows) != 0 {
+					got = lostCandidateCause(rows[0])
+				}
+				if got != want {
+					return fmt.Errorf("reconciliation cause %q, want %q", got, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		candidate("")
+		for _, state := range []contract.AttemptProbeState{
+			contract.AttemptProbeStateWorkerPresent, contract.AttemptProbeStateWorkerAbsent,
+			contract.AttemptProbeStateJournalUnavailable, contract.AttemptProbeStateDeliveryPending,
+		} {
+			poll(true, contract.PollRequest{AttemptObservations: []contract.AttemptObservation{{ExecutionId: attempt, State: state}}})
+			candidate("")
+		}
+		if err := observeIncompleteAttempts(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+		row, err := db.New(e.ownerStore.pool).ProblemOpenGet(e.ctx, "problem:executor-attempt-observation:"+attempt)
+		if err != nil || !strings.Contains(string(row.Data), "delivery_pending") {
+			t.Fatalf("pending delivery Problem: %s, %v", row.Data, err)
+		}
+		poll(true, contract.PollRequest{AttemptObservations: []contract.AttemptObservation{
+			{ExecutionId: attempt, CommandId: start, State: contract.AttemptProbeStateSettled},
+		}})
+		candidate("executor_attempt_settled")
+		task := newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,'specq','Held attempt','paused',$2)", task, testOwnerEmail)
+		lifecycleSQL(t, e, "UPDATE execution SET task_id=$2 WHERE id=$1", attempt, task)
+		candidate("")
+
 	})
 
 	t.Run("dependency", func(t *testing.T) {

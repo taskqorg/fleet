@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,13 +100,14 @@ func heartbeatTakesNoCommands(t *testing.T) {
 	defer srv.Close()
 	e.url = srv.URL
 	e.firstPollSent.Store(false)
+	e.lastSendMs.Store(-1)
 	if e.sendHeartbeatPoll(context.Background()) {
 		t.Fatal("heartbeat reported host removed")
 	}
 	if q := <-queries; q != "report=1" {
 		t.Fatalf("heartbeat poll query = %q, want report=1", q)
 	}
-	if e.firstPollSent.Load() {
+	if e.firstPollSent.Load() || e.lastSendMs.Load() != -1 {
 		t.Fatal("the heartbeat took the command loop's first poll")
 	}
 	pollsOKSince.Store(0)
@@ -182,4 +185,49 @@ func unknownActivityIsNotIdle(t *testing.T) {
 	if b := enc(contract.PollRequest{}); !strings.Contains(b, `"activeExecutions":null`) {
 		t.Fatalf("unknown activity is not written as null: %s", b)
 	}
+
+	// The same attempt is probed while SQLite cannot provide a connection and after the result finally drains.
+	e, _ = pollFixture(t, true)
+	e.sessions = filepath.Join(e.root, "sessions")
+	target := contract.AttemptProbeTarget{ExecutionId: "attempt", CommandId: "start"}
+	cmd := M{"id": target.CommandId, "executionId": target.ExecutionId, "kind": "start"}
+	noErr(t, e.run(cmd))
+	noErr(t, flush(e.db, e.url, e.token, e.host))
+	check := func(want contract.AttemptProbeState) {
+		t.Helper()
+		if got := e.inspectAttempt(t.Context(), target); got != want {
+			t.Fatalf("attempt observation = %s, want %s", got, want)
+		}
+	}
+	dir := workerDirFor(e.root, target.ExecutionId)
+	noErr(t, os.MkdirAll(dir, 0700))
+	lock, err := lockWorker(dir)
+	noErr(t, err)
+	defer lock.Close()
+	check(contract.AttemptProbeStateWorkerPresent)
+
+	e.obsDB.SetMaxOpenConns(1)
+	conn, err := e.obsDB.Conn(t.Context())
+	noErr(t, err)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if got := e.inspectAttempt(ctx, target); got != contract.AttemptProbeStateWorkerPresent {
+		t.Fatalf("held worker with a blocked journal = %s", got)
+	}
+	if _, err := diagnosisChecked(ctx, e.obsDB); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked diagnosis = %v, want deadline", err)
+	}
+	noErr(t, conn.Close())
+	noErr(t, lock.Close())
+	check(contract.AttemptProbeStateWorkerAbsent)
+
+	noErr(t, writeWorkerExit(dir, workerExit{Status: "completed", Seq: 3}))
+	check(contract.AttemptProbeStateDeliveryPending)
+	noErr(t, e.finishClosed(typedCommand(cmd), "completed", "", &workerExit{Status: "completed", Seq: 3}, contract.ProcessClosed{}))
+	noErr(t, os.RemoveAll(dir))
+	check(contract.AttemptProbeStateDeliveryPending)
+	noErr(t, flush(e.db, e.url, e.token, e.host))
+	check(contract.AttemptProbeStateSettled)
+
 }

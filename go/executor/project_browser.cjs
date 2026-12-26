@@ -1150,26 +1150,26 @@ async function checkGenericProduction(grant) {
     if (!response.bodyUsed) await response.body?.cancel();
   }
 }
-async function probeInPage({origin, readinessProbe, legacyFleet, reportReason}) {
-  const outcome = reason => reportReason ? reason : reason === 'verified';
-  if (location.origin !== origin) return outcome('probe_failed');
+async function probeInPage({origin, readinessProbe, legacyFleet}) {
+  if (location.origin !== origin) return 'probe_failed';
   const {path,method,status,identityField,expectedIdentity} = readinessProbe;
   const url = new URL(path, origin);
-  if (url.origin !== origin) return outcome('probe_failed');
+  if (url.origin !== origin) return 'probe_failed';
   const options = legacyFleet ? {method} : {method,mode:'same-origin',redirect:'error',cache:'no-store'};
   if (method === 'POST') {
     options.headers = {'Content-Type':'application/json'};
     options.body = '{}';
   }
   const response = await fetch(url, options);
-  if (new URL(response.url).origin !== origin) return outcome('probe_failed');
-  if (identityField && (response.status === 401 || response.status === 403)) return outcome('auth_rejected');
-  if (status ? response.status !== status : !response.ok) return outcome('unexpected_status');
-  if (!identityField) return outcome('verified');
+  if (new URL(response.url).origin !== origin) return 'probe_failed';
+  if (identityField && (response.status === 401 || response.status === 403)) return 'auth_rejected';
+  if (status ? response.status !== status : !response.ok) return 'unexpected_status';
+  if (!identityField) return 'verified';
   const body = await response.json().catch(()=>null);
-  const matched = body !== null && typeof body === 'object' && !Array.isArray(body) &&
-    Object.hasOwn(body,identityField) && body[identityField] === expectedIdentity;
-  return outcome(matched ? 'verified' : 'identity_mismatch');
+  if (body === null || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body,identityField)) {
+    return 'probe_failed';
+  }
+  return body[identityField] === expectedIdentity ? 'verified' : 'identity_mismatch';
 }
 async function checkProduction(grant) {
   if (!legacyFleet && !grant.managed) {
@@ -1178,7 +1178,7 @@ async function checkProduction(grant) {
   }
   await page.goto(grant.origin,{waitUntil:'domcontentloaded'});
   if (requestOrigin(page.url()) !== grant.origin) throw Error('browser production origin denied');
-  const args={origin:grant.origin,readinessProbe,legacyFleet,reportReason:grant.managed};
+  const args={origin:grant.origin,readinessProbe,legacyFleet};
   let result;
   if(grant.managed) {
     // Use the browser's fetch from a world with its own builtins. Site scripts cannot replace the
@@ -1195,8 +1195,8 @@ async function checkProduction(grant) {
   } else {
     result = await page.evaluate(probeInPage,args);
   }
-  if (result !== (grant.managed ? 'verified' : true)) {
-    if (grant.managed && ['auth_rejected','identity_mismatch','unexpected_status'].includes(result)) {
+  if (result !== 'verified') {
+    if (['auth_rejected','identity_mismatch','unexpected_status'].includes(result)) {
       process.stdout.write(result+'\n');
     }
     throw Error('browser production unready');
@@ -1208,6 +1208,7 @@ async function checkProduction(grant) {
     if(cfg.production)await bounded(checkProduction(cfg.production));
   } catch(error) {
     if(error instanceof BrowserLaunchProblem)process.stdout.write('launch_failed: '+error.launchCause+'\n'+(error.stderrTail?'launch_stderr:\n'+error.stderrTail+'\n':''));
+    else if((error instanceof BrowserProblem && error.reason==='timeout') || (errors?.TimeoutError && error instanceof errors.TimeoutError))process.stdout.write('probe_timeout\n');
     throw error;
   } finally{await close();}return;}
  const input=readline.createInterface({input:process.stdin});

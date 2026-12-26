@@ -1586,7 +1586,10 @@ func workerLockAlive(workerDir string) (alive bool, err error) {
 	}
 	defer f.Close()
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return true, nil
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return true, nil
+		}
+		return false, err
 	}
 	return false, nil
 }
