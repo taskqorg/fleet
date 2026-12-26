@@ -198,10 +198,14 @@ func protectedHostCheckout(checkout string, paths []string) (bool, error) {
 
 func (e *executor) cleanProjectWorkspace(dir string, workspace hostCleanupWorkspace) error {
 	w := filepath.Join(dir, "worktree")
+	branch := contract.SessionBranch(workspace.project, workspaceSession(workspace.session, workspace.key))
 	if marker, err := readDehydratedWorktree(dir); err != nil || marker != nil {
 		return errors.New("workspace has a retained snapshot")
 	}
-	if _, err := os.Lstat(w); errors.Is(err, os.ErrNotExist) {
+	_, workErr := os.Lstat(w)
+	_, sourceErr := os.Lstat(privateGitSourcePath(w))
+	private := privateGitPathExists(dir)
+	if errors.Is(workErr, os.ErrNotExist) && !private && errors.Is(sourceErr, os.ErrNotExist) {
 		if hasWorktree(dir) && filepath.Base(filepath.Dir(dir)) == "workspaces" {
 			return errors.New("workspace has a retained worktree")
 		}
@@ -217,13 +221,25 @@ func (e *executor) cleanProjectWorkspace(dir string, workspace hostCleanupWorksp
 		ORDER BY rowid DESC LIMIT 1`, workspace.session, workspace.key).Scan(&latest); err != nil || latest != workspace.execution {
 		return errors.New("workspace owner changed")
 	}
+	if errors.Is(workErr, os.ErrNotExist) {
+		if private {
+			return e.cleanReleasedPrivateGit(dir, w, branch, workspace)
+		}
+		top, _ := repoPath(nil, workspace.project, e.host)
+		top, err := canon(top)
+		if err != nil || verifyPrivateGitSource(w, top) != nil {
+			return errors.New("workspace has unfinished private Git cleanup")
+		}
+		if err := os.Remove(privateGitSourcePath(w)); err != nil {
+			return err
+		}
+		return cleanupWorkspaceFiles(dir, false)
+	}
 	common, err := teardownGit(w, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil || !filepath.IsAbs(common) {
 		return errors.New("workspace has an unverified Git registration")
 	}
 	worktreeRepo, top := filepath.Dir(common), filepath.Dir(common)
-	private := privateGitPathExists(dir)
-	branch := contract.SessionBranch(workspace.project, workspaceSession(workspace.session, workspace.key))
 	if private {
 		var err error
 		worktreeRepo, err = privateWorktreeGit(w)
@@ -275,7 +291,10 @@ func (e *executor) cleanProjectWorkspace(dir string, workspace hostCleanupWorksp
 }
 
 func projectCleanupTreeIsClean(w string) error {
-	status, err := dehydrateStatus(w, []string{"-C", w, "status", "--porcelain=v1", "--untracked-files=all", "-z", "--ignored=matching"})
+	if _, err := ordinaryTrackedEntries(w); err != nil {
+		return err
+	}
+	status, err := hardenedGit("-C", w, "status", "--porcelain=v1", "--untracked-files=all", "-z", "--ignored=matching").Output()
 	if err != nil {
 		return err
 	}
@@ -288,6 +307,39 @@ func projectCleanupTreeIsClean(w string) error {
 		}
 	}
 	return nil
+}
+
+func (e *executor) cleanReleasedPrivateGit(dir, w, branch string, workspace hostCleanupWorkspace) error {
+	repo := filepath.Join(dir, privateGitName)
+	top, _ := repoPath(nil, workspace.project, e.host)
+	top, err := canon(top)
+	if err != nil || overlaps(top, e.forbidden()) || !withinProjectRoots(top, projectRootsFor(workspace.project, e.host)) ||
+		verifyPrivateGitSource(w, top) != nil || !realDirectory(repo) || verifyPrivateGitConfig(repo) != nil {
+		return errors.New("released private repository ownership is unverified")
+	}
+	locations, err := teardownGit(repo, "worktree", "list", "--porcelain")
+	if err != nil || locations != "worktree "+repo+"\nbare" {
+		return errors.New("released private repository still has a worktree")
+	}
+	// All local refs, including the session branch and bare HEAD, must be
+	// reachable through the repository's own published history.
+	unpublished, err := teardownGit(repo, "rev-list", "-n", "1", "HEAD", "--all", "--not", "--remotes=origin")
+	if err != nil || unpublished != "" {
+		return errors.New("released private repository has unpublished commits")
+	}
+	refs, err := teardownGit(repo, "for-each-ref", "--format=%(refname)", "refs/fleet-kept", "refs/stash", "refs/notes")
+	if err != nil || refs != "" || privateGitHasAdditionalWork(repo, top, "refs/heads/"+branch, "", false) {
+		return errors.New("released private repository has retained refs")
+	}
+	ledger := cleanupLedger{}
+	defer ledger.record("host-project-cleanup")
+	if err := removeProjectOwnedDirectory(dir, repo, &ledger); err != nil {
+		return err
+	}
+	if err := os.Remove(privateGitSourcePath(w)); err != nil {
+		return err
+	}
+	return cleanupWorkspaceFiles(dir, false)
 }
 
 func removeProjectOwnedDirectory(root, path string, ledger *cleanupLedger) error {

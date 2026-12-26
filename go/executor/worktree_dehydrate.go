@@ -163,7 +163,7 @@ func dehydrateStatus(w string, command []string) ([]byte, error) {
 // Git can hide edits through index flags, stat caching or checkout
 // conversions. Preserve raw bytes even when status reports the path clean.
 func appendRawTrackedChanges(w string, status []byte) ([]byte, error) {
-	entries, err := hardenedGit("-C", w, "ls-files", "-v", "--stage", "-z").Output()
+	entries, err := ordinaryTrackedEntries(w)
 	if err != nil {
 		return nil, err
 	}
@@ -178,20 +178,12 @@ func appendRawTrackedChanges(w string, status []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	for entry := range bytes.SplitSeq(entries, []byte{0}) {
-		if len(entry) == 0 {
-			continue
-		}
-		meta, path, ok := strings.Cut(string(entry), "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 4 || fields[0] != "H" || fields[3] != "0" ||
-			(fields[1] != "100644" && fields[1] != "100755" && fields[1] != "120000") {
-			return nil, errors.New("Git index has special flags, entries or submodules")
-		}
+	for _, entry := range entries {
+		path := entry.path
 		if changed[path] {
 			continue
 		}
-		matches, err := matchesRawTrackedBlob(root, path, fields[1], fields[2])
+		matches, err := matchesRawTrackedBlob(root, path, entry.mode, entry.oid)
 		if err != nil {
 			return nil, err
 		}
@@ -202,6 +194,29 @@ func appendRawTrackedChanges(w string, status []byte) ([]byte, error) {
 		}
 	}
 	return status, nil
+}
+
+type trackedBlob struct{ path, mode, oid string }
+
+func ordinaryTrackedEntries(w string) ([]trackedBlob, error) {
+	raw, err := hardenedGit("-C", w, "ls-files", "-v", "--stage", "-z").Output()
+	if err != nil {
+		return nil, err
+	}
+	var entries []trackedBlob
+	for entry := range bytes.SplitSeq(raw, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, path, ok := strings.Cut(string(entry), "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 4 || fields[0] != "H" || fields[3] != "0" ||
+			(fields[1] != "100644" && fields[1] != "100755" && fields[1] != "120000") {
+			return nil, errors.New("Git index has special flags, entries or submodules")
+		}
+		entries = append(entries, trackedBlob{path, fields[1], fields[2]})
+	}
+	return entries, nil
 }
 
 func matchesRawTrackedBlob(root *os.Root, path, mode, oid string) (bool, error) {
@@ -289,14 +304,10 @@ func restoreDehydratedWorktree(top, w, session string, marker *dehydratedWorktre
 	if err != nil || snapshot != marker.Commit {
 		return errors.New("retained worktree snapshot changed")
 	}
-	// Establish the working bytes using the snapshot tree, then restore the
-	// saved staging area without changing the restored files or branch.
-	if _, err := teardownGit(w, "read-tree", "--reset", "-u", snapshot+"^{tree}"); err != nil {
-		return err
-	}
-	// read-tree can run checkout conversions. Never consume the snapshot if
-	// they change the raw Git blob bytes written by the retention routine.
-	if err := verifyDehydratedBytes(w, snapshot); err != nil {
+	// The checkout of the original base uses Git's normal conversions.
+	// Snapshot blobs already contain the working bytes. Overlay those
+	// directly, then restore the staging area without touching the files.
+	if err := restoreDehydratedBytes(w, snapshot); err != nil {
 		return err
 	}
 	staged, err := teardownGit(w, "rev-parse", snapshot+"^2^{tree}")
@@ -312,7 +323,7 @@ func restoreDehydratedWorktree(top, w, session string, marker *dehydratedWorktre
 	return nil
 }
 
-func verifyDehydratedBytes(w, snapshot string) error {
+func restoreDehydratedBytes(w, snapshot string) error {
 	cmd := hardenedGit("-C", w, "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-z", "-r", snapshot+"^1", snapshot)
 	paths, err := cmd.Output()
 	if err != nil {
@@ -327,21 +338,45 @@ func verifyDehydratedBytes(w, snapshot string) error {
 		if path == "" {
 			continue
 		}
-		entry, err := teardownGit(w, "ls-tree", snapshot, "--", ":(literal)"+path)
+		if !filepath.IsLocal(path) {
+			return errors.New("retained worktree path escapes the workspace")
+		}
+		for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
+			if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
+				return errors.New("retained worktree path has a redirected parent")
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		entry, err := hardenedGit("-C", w, "ls-tree", "-z", snapshot, "--", ":(literal)"+path).Output()
 		if err != nil {
 			return err
 		}
 		st, statErr := root.Lstat(path)
-		if entry == "" && (errors.Is(statErr, os.ErrNotExist) || statErr == nil && st.IsDir()) {
+		if len(entry) == 0 && (errors.Is(statErr, os.ErrNotExist) || statErr == nil && st.IsDir()) {
 			continue
 		}
-		if statErr != nil {
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
 		}
-		meta, _, _ := strings.Cut(entry, "\t")
+		if statErr == nil {
+			if err := root.Remove(path); err != nil {
+				return err
+			}
+		}
+		if len(entry) == 0 {
+			continue
+		}
+		meta, _, _ := strings.Cut(string(entry), "\t")
 		fields := strings.Fields(meta)
 		if len(fields) != 3 || fields[1] != "blob" {
 			return errors.New("retained worktree entry is not a Git blob")
+		}
+		if err := root.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return err
+		}
+		if err := writeDehydratedBlob(w, root, path, fields[0], fields[2]); err != nil {
+			return err
 		}
 		matches, err := matchesRawTrackedBlob(root, path, fields[0], fields[2])
 		if err != nil || !matches {
@@ -349,6 +384,31 @@ func verifyDehydratedBytes(w, snapshot string) error {
 		}
 	}
 	return nil
+}
+
+func writeDehydratedBlob(w string, root *os.Root, path, mode, oid string) error {
+	cmd := hardenedGit("-C", w, "cat-file", "blob", oid)
+	switch mode {
+	case "120000":
+		target, err := cmd.Output()
+		if err != nil {
+			return err
+		}
+		return root.Symlink(string(target), path)
+	case "100644", "100755":
+		perm := os.FileMode(0644)
+		if mode == "100755" {
+			perm = 0755
+		}
+		file, err := root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+		if err != nil {
+			return err
+		}
+		cmd.Stdout = file
+		return errors.Join(cmd.Run(), file.Sync(), file.Close())
+	default:
+		return errors.New("retained worktree blob has an unsupported mode")
+	}
 }
 
 type dehydratedSnapshot struct {
