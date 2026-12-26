@@ -301,7 +301,11 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err := checkAccess(q, in, d.project, projectSettingsOf(q, d.project), false, accessMark); err != nil {
+			project := projectSettingsOf(q, d.project)
+			if err := checkAccess(q, in, d.project, project, false); err != nil {
+				return err
+			}
+			if err := saveReadinessAccessMarks(q, []string{d.project}, []json.RawMessage{accessMark(d.project, project)}); err != nil {
 				return err
 			}
 			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,

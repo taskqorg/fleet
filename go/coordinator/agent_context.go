@@ -1069,40 +1069,11 @@ func projectReadinessRead(q *Request, r *contract.ProjectReadinessRequest) (cont
 	if pid == "" {
 		all := contract.ProjectReadinessReply{Hosts: []contract.ProjectReadinessHost{}}
 		if !status {
-			ids, err := projectIDs(q)
+			hosts, err := queueAllProjectChecks(q, deref(r.CallerSessionId))
 			if err != nil {
 				return none, err
 			}
-			in, err := readReadinessInputs(q, nowMs())
-			if err != nil {
-				return none, err
-			}
-			ids = slices.DeleteFunc(ids, func(id string) bool { return !mayAccessProjectID(q.person, id) })
-			// The latest jobs and the access marks of all projects are read once: what one project queues changes
-			// neither for another.
-			latest, err := q.db().ProjectHostPreparationLatest(q.ctx(), ids)
-			if err != nil {
-				return none, err
-			}
-			jobs := map[string][]db.ProjectHostPreparationLatestRow{}
-			for _, row := range latest {
-				jobs[row.ProjectID] = append(jobs[row.ProjectID], row)
-			}
-			accessMark, err := readinessAccessMarks(q)
-			if err != nil {
-				return none, err
-			}
-			for _, id := range ids {
-				project := projectSettingsOf(q, id)
-				if project == nil {
-					return none, fail(404, "Unknown project")
-				}
-				hosts, err := queueProjectChecks(q, in, id, deref(r.CallerSessionId), project, placementWaits(jobs[id], project), accessMark)
-				if err != nil {
-					return none, err
-				}
-				all.Hosts = append(all.Hosts, hosts...)
-			}
+			all.Hosts = hosts
 		}
 		var err error
 		all.Projects, err = visibleReadiness(q)
@@ -1132,18 +1103,66 @@ func projectReadinessRead(q *Request, r *contract.ProjectReadinessRequest) (cont
 	if err != nil {
 		return none, err
 	}
-	out.Hosts, err = queueProjectChecks(q, in, pid, deref(r.CallerSessionId), project, waits, accessMark)
+	out.Hosts, err = queueProjectChecks(q, in, pid, deref(r.CallerSessionId), project, waits, map[string]bool{})
 	if err != nil {
+		return none, err
+	}
+	if err := saveReadinessAccessMarks(q, []string{pid}, []json.RawMessage{accessMark(pid, project)}); err != nil {
 		return none, err
 	}
 	return out, nil
 }
 
+// queueAllProjectChecks: check mode of every project the caller may see. What one project queues changes nothing
+// another reads, so settings, latest jobs, access marks and each host are read once and the marks written once.
+func queueAllProjectChecks(q *Request, callerSession string) ([]contract.ProjectReadinessHost, error) {
+	heads, err := headTexts(q, "project")
+	if err != nil {
+		return nil, err
+	}
+	in, err := readReadinessInputs(q, nowMs())
+	if err != nil {
+		return nil, err
+	}
+	heads = slices.DeleteFunc(slices.Clone(heads), func(h headRow) bool { return !mayAccessProjectID(q.person, h.id) })
+	ids := make([]string, len(heads))
+	for n, h := range heads {
+		ids[n] = h.id
+	}
+	latest, err := q.db().ProjectHostPreparationLatest(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	jobs := map[string][]db.ProjectHostPreparationLatestRow{}
+	for _, row := range latest {
+		jobs[row.ProjectID] = append(jobs[row.ProjectID], row)
+	}
+	accessMark, err := readinessAccessMarks(q)
+	if err != nil {
+		return nil, err
+	}
+	defaults := defaultRoles(q)
+	out, marks, known := []contract.ProjectReadinessHost{}, []json.RawMessage{}, map[string]bool{}
+	for _, h := range heads {
+		project := withRoles(defaults, projectHeadSettings(h.id, h.text))
+		if project == nil {
+			return nil, fail(404, "Unknown project")
+		}
+		hosts, err := queueProjectChecks(q, in, h.id, callerSession, project, placementWaits(jobs[h.id], project), known)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, hosts...)
+		marks = append(marks, accessMark(h.id, project))
+	}
+	return out, saveReadinessAccessMarks(q, ids, marks)
+}
+
 // queueProjectChecks: check mode of one project: its accesses' tests and a readiness check of each of its hosts.
-func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession string, project rawObject, waits map[string]bool,
-	accessMark func(string, rawObject) json.RawMessage) ([]contract.ProjectReadinessHost, error) {
+// known holds the hosts this request already looked up. The caller saves the project's access mark.
+func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession string, project rawObject, waits, known map[string]bool) ([]contract.ProjectReadinessHost, error) {
 	out := []contract.ProjectReadinessHost{}
-	if err := checkAccess(q, in, pid, project, true, accessMark); err != nil {
+	if err := checkAccess(q, in, pid, project, true); err != nil {
 		return nil, err
 	}
 	settings := agentView[struct {
@@ -1168,9 +1187,15 @@ func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession stri
 			continue
 		}
 		seen[hid] = true
-		if ok, err := knownHost(q, hid); err != nil {
-			return nil, err
-		} else if !ok {
+		ok, looked := known[hid]
+		if !looked {
+			var err error
+			if ok, err = knownHost(q, hid); err != nil {
+				return nil, err
+			}
+			known[hid] = ok
+		}
+		if !ok {
 			out = append(out, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
 			continue
 		}
@@ -1186,8 +1211,7 @@ func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession stri
 // checkAccess: the project's accesses and services, each by the test it already has: the grant's probe, which gives no
 // right and changes nothing (a folder probe may remove its own marker file, so folders are not tested here), and the
 // connection's access_check. A check that spends money runs only when asked, not daily.
-func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject, asked bool,
-	accessMark func(string, rawObject) json.RawMessage) error {
+func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject, asked bool) error {
 	for _, g := range in.grants[pid] {
 		if g.State == "ready" && slices.Contains([]string{"mysql", "postgres", "server"}, g.Kind) {
 			if err := accessQueue(q, g.ID, "", "probe"); err != nil {
@@ -1201,9 +1225,17 @@ func checkAccess(q *Request, in *readinessInputs, pid string, project rawObject,
 			accessCheckLater(q, c, false)
 		}
 	}
+	return nil
+}
+
+// saveReadinessAccessMarks keeps what checkAccess checked, per project (marks[n] is of pids[n]).
+func saveReadinessAccessMarks(q *Request, pids []string, marks []json.RawMessage) error {
+	keys, values := make([]string, len(pids)), make([]string, len(pids))
+	for n, pid := range pids {
+		keys[n], values[n] = readinessAccessKey+pid, string(marks[n])
+	}
 	_, err := unscoped(q, func() (struct{}, error) {
-		return struct{}{}, q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessAccessKey + pid,
-			Value: accessMark(pid, project), UpdatedBy: "system:readiness"})
+		return struct{}{}, q.db().SystemSettingsPut(q.ctx(), db.SystemSettingsPutParams{Keys: keys, Vals: values, UpdatedBy: "system:readiness"})
 	})
 	return err
 }

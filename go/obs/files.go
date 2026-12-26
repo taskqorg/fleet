@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,9 +30,40 @@ func SpoolCapDrops(lock *os.File) (uint64, bool) {
 	return binary.LittleEndian.Uint64(raw[:]), err == nil
 }
 
-// SpoolLine appends one span line to <dir>/current.jsonl. A busy lock or a failed write loses it and answers false (help,
-// never block); a line over maxBytes of file is counted in the lock file instead.
-func SpoolLine(dir string, line []byte, maxBytes int64) bool {
+// Every line a writer of a spool loses is counted: one byte in SpoolLostFile, which every writer appends to without the
+// lock, so the reader learns of the losses of other processes too. What the file does not take (a full disk) stays in
+// the writer's memory. A line that found the spool full is counted apart, in the lock file.
+const SpoolLostFile = "lost"
+
+var spoolUncounted atomic.Uint64
+
+// SpoolLost is the count of lost lines of dir: every writer's in the file, and this process's that the file did not take.
+func SpoolLost(dir string) uint64 {
+	n := spoolUncounted.Load()
+	if st, err := os.Stat(filepath.Join(dir, SpoolLostFile)); err == nil {
+		n += uint64(st.Size())
+	}
+	return n
+}
+
+// SpoolLine appends one span line to <dir>/current.jsonl. A lock it cannot get, a failed write or maxBytes of file loses
+// it (help, never fail the work).
+func SpoolLine(dir string, line []byte, maxBytes int64) {
+	if dir == "" || spoolLine(dir, line, maxBytes) {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, SpoolLostFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err == nil {
+		defer f.Close()
+		_, err = f.Write([]byte{'\n'})
+	}
+	if err != nil {
+		spoolUncounted.Add(1)
+	}
+}
+
+// spoolLine: false when the line is neither kept nor counted.
+func spoolLine(dir string, line []byte, maxBytes int64) bool {
 	lock := LockSpool(dir)
 	if lock == nil {
 		return false

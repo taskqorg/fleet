@@ -45,7 +45,10 @@ type runSpans struct {
 	dir, receipts   string            // the MCP sidecars' receipts, a folder in dir
 	reported        bool
 	unnamed         bool // this harness's own tool names are free text
-	busy            [][2]int64
+	// Claude Code gives no start of a single call, and gives a batch's results in the order of its calls or runs some of
+	// them one after another: such a call's time may hold the time of the calls before it.
+	batched bool
+	busy    [][2]int64
 }
 
 var toolIdentifier = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,80}$`)
@@ -70,7 +73,7 @@ func startRunSpans(spec *workerSpec, start int64) *runSpans {
 	if spec.Harness == "" {
 		return nil
 	}
-	r := &runSpans{servers: map[string]string{}, start: start, dir: spec.Dir, receipts: spec.Execution + ".mcp"}
+	r := &runSpans{servers: map[string]string{}, start: start, dir: spec.Dir, receipts: spec.Execution + ".mcp", batched: spec.Harness == "claude"}
 	for name := range spec.Servers {
 		r.servers[name] = "not_reported"
 	}
@@ -86,10 +89,15 @@ func runSpan(name string, from, to int64) *obs.Span {
 // tool records one call; state is the transcript block's.
 func (r *runSpans) tool(name, state string, from, to int64) {
 	r.reportServers(from) // the servers have reported by the first call
+	// A call that was open when this one was issued and has already ended: this one did not end before it.
+	ofBatch := r.batched && slices.ContainsFunc(r.busy, func(i [2]int64) bool { return i[0] <= from && from < i[1] && i[1] <= to })
 	r.busy = append(r.busy, [2]int64{from, to})
 	s := runSpan("tool", from, to)
 	if toolIdentifier.MatchString(name) {
 		s.Set("fleet.tool", name)
+	}
+	if ofBatch {
+		s.Set("fleet.tool_time", "batch")
 	}
 	switch state {
 	case "failed":

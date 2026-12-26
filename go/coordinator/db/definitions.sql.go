@@ -1386,3 +1386,20 @@ func (q *Queries) SystemSettingsByKeys(ctx context.Context, keys []string) ([]Sy
 	}
 	return items, nil
 }
+
+const systemSettingsPut = `-- name: SystemSettingsPut :exec
+INSERT INTO system_setting(key, value, updated_by)
+SELECT unnest($1::text[]), unnest($2::text[])::jsonb, $3::text
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()
+`
+
+type SystemSettingsPutParams struct {
+	Keys      []string
+	Vals      []string
+	UpdatedBy string
+}
+
+func (q *Queries) SystemSettingsPut(ctx context.Context, arg SystemSettingsPutParams) error {
+	_, err := q.db.Exec(ctx, systemSettingsPut, arg.Keys, arg.Vals, arg.UpdatedBy)
+	return err
+}
