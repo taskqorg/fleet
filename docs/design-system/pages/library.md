@@ -71,7 +71,7 @@ The roots and search appear while the scoped view loads. The shared list progres
 Checked against the [product map](../product-map.md) rows for Library and Bots.
 * **Keep:** everything the root specs describe ([catalogue](catalogue.md), [agents](agents.md), [pipelines](pipelines.md), [changes](changes.md)); bot status, runs with causes, automations (trigger, state, next time, last outcome), settings, New bot, enable, pause and Run now; tree search, pins, persisted folding and filter words.
 * **Change:** Agents and Skills tabs, the `/pipelines` and `/catalogue` pages and `/bots` become roots of one tree; a bot's open questions show on Home, not on its page.
-* **Drop:** the Library Summary breakdowns by harness and by category (counts per root are enough); the Pipelines link in the Agents header (the tree has the root); the bot Analytics tab (bot cost is a purpose on System › Spend, [OR-54](../owner-rules.md)).
+* **Drop:** the Pipelines link in the Agents header (the tree has the root); the bot Analytics tab (bot cost is a purpose on System › Spend, [OR-54](../owner-rules.md)).
 
 ## Open
 

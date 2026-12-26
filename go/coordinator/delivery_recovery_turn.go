@@ -133,9 +133,7 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 			if class != "coding" {
 				return nil, nil
 			}
-			if s.ModelBinding == nil || s.ModelBinding.Routine == nil {
-				class = "coding-recovery"
-			}
+			class = "coding-recovery"
 		}
 		_, ref, err := readModelClass(q, class, 0)
 		if err != nil {
