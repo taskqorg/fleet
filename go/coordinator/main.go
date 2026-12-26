@@ -570,6 +570,7 @@ type Request struct {
 	toolKey          string    // the host agent call's journaled identity: a resent call carries the same one
 	agentRunProject  string    // set only after proving the project execution and its conversation match
 	agentRunTask     string    // the task of that proven execution, set with agentRunProject
+	seriesProjects   []string  // optional agent boundary for both sides of a Focus series
 	taskWakeEvidence *kitClaim // external evidence for the current task wake
 	oomRetry         *oomRetry // placement constraint for one automatically recovered OOM run
 	avoidHost        string    // task_retry: the host the next run skips (a start-request property, never stored on the task)

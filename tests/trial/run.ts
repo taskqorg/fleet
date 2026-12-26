@@ -35,6 +35,7 @@ async function step(name: string, fn: () => Promise<void>) {
 
 // Project B is not granted to MEMBER; every text of it holds MARK, so a reply that holds MARK shows B.
 const B = 'trial-b', MARK = 'zebrawood';
+const HOUR_MS = 3_600_000;
 const sql = (query: string) => c.sql(query).trim();
 const state = (executionId: string) => sql(`SELECT state FROM execution WHERE id=${lit(executionId)}`);
 // succeeds: the run ended, and well; else the error says why it did not.
@@ -88,6 +89,17 @@ await step('S4 main chain: a queued task is started, run by the executor, return
   // Fleet starts a queued task by itself; a session_start beside it would be a second run of the task.
   const task = await op('task_create', {projectId: B, title: `Make a ${MARK} file, smoke:file`, expectedOutcome: 'One file.'});
   const turn = await w.turn('smoke:file');
+  const seriesArgs = {metric: 'tasks_completed', hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS};
+  const agentSeries = await turn.tool('fleet', 'analytics_series', seriesArgs);
+  const webSeries = await op('analytics_series', {...seriesArgs, projectIds: [B]});
+  assert.deepEqual(agentSeries.scope.projectIds, [B]);
+  assert.equal(agentSeries.revision, webSeries.revision);
+  const point = agentSeries.points.at(-1);
+  const agentExpansion = await turn.tool('fleet', 'analytics_series_expand', {
+    metric: seriesArgs.metric, fromMs: point.observation.fromMs, revision: point.revision,
+  });
+  assert.deepEqual(agentExpansion.point, point);
+  await assert.rejects(turn.tool('fleet', 'analytics_series', {...seriesArgs, projectIds: ['desiign']}), /outside the session focus/);
   const [executionId, sessionId] = sql(`SELECT id, session_id FROM execution WHERE kind='agent_run' AND task_id=${lit(task.id)}`).split('|');
   writeFileSync(join(turn.output, 'result.txt'), `invented ${MARK} result`);
   await turn.tool('fleet', 'worker_done', {outcome: 'succeeded', summary: `The ${MARK} file is ready.`});
@@ -184,6 +196,72 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
   assert.deepEqual(wrong, []);
   assert.ok(answered >= all.length * 0.75, 'the sweep reads real rows, not refusals');
   assert.ok(held >= 20, 'the sweep reaches project B, or S3 proves nothing');
+
+  // Replay the task produced by S4 across a UTC midnight, then restore its real acceptance timestamp.
+  const accepted = sql(`SELECT accepted_at FROM task WHERE id=${lit(first.taskId)}`);
+  const midnight = Math.floor(now / (24 * HOUR_MS)) * 24 * HOUR_MS - 24 * HOUR_MS;
+  const request = {projectIds: [B], metric: 'tasks_completed', hours: 24, toMs: midnight + HOUR_MS};
+  const before = await op('analytics_series', request);
+  assert.equal(before.points.length, 24);
+  const setAcceptance = (at: string) => c.sql(`UPDATE task SET accepted_at=${lit(at)} WHERE id=${lit(first.taskId)}`);
+  const oldPoint = before.points.at(-1);
+  const expand = {projectIds: [B], metric: request.metric, fromMs: midnight, revision: oldPoint.revision};
+  try {
+    setAcceptance(iso(midnight));
+    const after = await op('analytics_series', request);
+    const point = after.points.at(-1);
+    assert.equal(after.current.coverage, 'partial');
+    assert.equal(after.current.toMs, after.asOfMs);
+    assert.equal(after.recent15m.coverage, 'complete');
+    assert.equal(after.recent15m.fromMs, after.asOfMs - 15 * 60_000);
+    assert.equal(after.recent15m.toMs, after.asOfMs);
+    assert.equal(after.points.at(-2).observation.toMs, midnight);
+    assert.equal(after.points.at(-2).observation.value, 0);
+    assert.deepEqual(point.observation, {fromMs: midnight, toMs: midnight + HOUR_MS, value: 1, sampleCount: 1, outside: 0, coverage: 'complete'});
+    assert.equal(point.evidenceKey, oldPoint.evidenceKey);
+    assert.notEqual(point.revision, oldPoint.revision);
+    assert.equal((await op('analytics_series', request)).revision, after.revision);
+    assert.equal((await ask('analytics_series_expand', expand)).status, 409);
+    expand.revision = point.revision;
+    assert.deepEqual((await op('analytics_series_expand', expand)).tasks, [{taskId: first.taskId}]);
+    const week = await op('analytics_series', {...request, hours: 168});
+    assert.deepEqual(week.points.slice(-24), after.points);
+    const observation = async (projectIds: string[], excludeProjectIds: string[] = [], person = OWNER) =>
+      (await op('analytics_series', {...request, projectIds, excludeProjectIds}, person)).points.at(-1).observation;
+    const outside = await observation(['desiign']);
+    assert.deepEqual([outside.value, outside.outside], [0, 1]);
+    const multi = await observation(['desiign', B]);
+    assert.deepEqual([multi.value, multi.outside], [1, 0]);
+    const all = await observation([]);
+    assert.deepEqual([all.value, all.outside], [1, undefined]);
+    const ignoredAll = await observation([], [B]);
+    assert.deepEqual([ignoredAll.value, ignoredAll.outside], [0, undefined]);
+    const ignoredFocus = await observation([B], [B]);
+    assert.deepEqual([ignoredFocus.value, ignoredFocus.outside], [0, 0]);
+    const own = await observation(['desiign'], [], MEMBER);
+    assert.deepEqual([own.value, own.outside], [0, 0]);
+    const prefs = await op('person_settings_get', {});
+    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+    try {
+      const saved = await op('analytics_series', {...request, projectIds: ['desiign']});
+      assert.equal(saved.points.at(-1).observation.outside, 0);
+      assert.deepEqual(saved.scope.excludeProjectIds, [B]);
+      assert.equal((await observation([])).value, 0);
+      assert.equal((await ask('analytics_series_expand', expand)).status, 409);
+    } finally {
+      await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+    }
+    assert.equal((await ask('analytics_series', {...request, projectIds: ['unknown-series-project']})).status, 404);
+    assert.equal((await ask('analytics_series', request, MEMBER)).status, 404);
+    assert.equal((await ask('analytics_series_expand', expand, MEMBER)).status, 404);
+    c.sql(`UPDATE task SET project_id=NULL WHERE id=${lit(first.taskId)}`);
+    const unassigned = await observation(['-']);
+    assert.deepEqual([unassigned.value, unassigned.outside], [1, 0]);
+    const excludedUnassigned = await observation([], ['-']);
+    assert.deepEqual([excludedUnassigned.value, excludedUnassigned.outside], [0, undefined]);
+  } finally {
+    c.sql(`UPDATE task SET project_id=${lit(B)}, accepted_at=${lit(accepted)} WHERE id=${lit(first.taskId)}`);
+  }
 });
 
 await step('S3 separation: no credentials, another host and a person without project B get and change nothing of it; a read grant cannot write', async () => {

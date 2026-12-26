@@ -3580,7 +3580,7 @@ const checkoutOriginRepositoryWait = "Checkout origin verification needs exactly
 // taskWorkerOperationNames: the Fleet operations a task run without the profile's full set gets. A Fleet reader-watch
 // task also reads its linked problems and their delivery, under the run's own grants and RLS (T-FLT-1202).
 func taskWorkerOperationNames(q *Request, task string) []string {
-	names := []string{"questions_withdraw"}
+	names := []string{"questions_withdraw", "analytics_series", "analytics_series_expand"}
 	if t, err := taskLoad(q, task); err == nil && deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
 		names = append(names, "problem_get", "delivery_status")
 	}
