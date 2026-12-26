@@ -1034,16 +1034,11 @@ func withReleases(read, recorded []ghRelease) []ghRelease {
 	return out
 }
 
-// liveHostVersions returns the reported executor versions from the last hour for the release card.
+// liveHostVersions returns the live always-on executor versions for the release card.
 func liveHostVersions(q *Request) ([]string, error) {
-	obs, err := deliveryHostsSeen(q)
-	versions := []string{}
-	for _, o := range obs {
-		if seen := q.app.effectiveHostSeen(o.ID, o.LastSeenMs); nowMs()-int64(seen) < 3600_000 && o.Version != "" {
-			versions = append(versions, o.Version)
-		}
-	}
-	return versions, err
+	var rollout taskDeliveryRollout
+	err := rollout.observeHosts(q)
+	return rollout.liveVersions, err
 }
 
 // projectRepoSpecs: a project's configured repositories with forge/host metadata.

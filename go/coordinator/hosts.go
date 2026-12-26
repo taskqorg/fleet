@@ -51,14 +51,15 @@ func init() {
 
 // hostPayload: the fields of a host record kept in payload (typed_records.go), under their record names.
 type hostPayload struct {
-	Name          *string         `json:"name,omitempty"`
-	Platform      *string         `json:"platform,omitempty"`
-	Roles         []string        `json:"roles"`
-	Harnesses     json.RawMessage `json:"harnesses,omitempty"`
-	CreatedAt     *float64        `json:"createdAt,omitempty"`
-	AutoUpdate    json.RawMessage `json:"autoUpdate,omitempty"`
-	MaxConcurrent *int64          `json:"maxConcurrent,omitempty"`
-	RemovedAt     *float64        `json:"removedAt,omitempty"`
+	Availability  contract.HostAvailability `json:"availability,omitempty"`
+	Name          *string                   `json:"name,omitempty"`
+	Platform      *string                   `json:"platform,omitempty"`
+	Roles         []string                  `json:"roles"`
+	Harnesses     json.RawMessage           `json:"harnesses,omitempty"`
+	CreatedAt     *float64                  `json:"createdAt,omitempty"`
+	AutoUpdate    json.RawMessage           `json:"autoUpdate,omitempty"`
+	MaxConcurrent *int64                    `json:"maxConcurrent,omitempty"`
+	RemovedAt     *float64                  `json:"removedAt,omitempty"`
 }
 
 // hostRecord: a row of table host with its bare id. As JSON it is the host record as the record API shows it, the id
@@ -85,6 +86,23 @@ func hostRecordOf(r db.HostRecordsRow) (hostRecord, error) {
 func (h hostRecord) removed() bool  { return h.State == "removed" }
 func (h hostRecord) holder() string { return deref(h.Holder) }
 func (h hostRecord) executes() bool { return len(h.Roles) == 0 } // runs agent work: no program-worker role
+func (h hostRecord) availability() contract.HostAvailability {
+	if h.Availability == "" {
+		return contract.HostAvailabilityAlwaysOn
+	}
+	return h.Availability
+}
+
+func telemetryOnlyHost(roles []string) bool { return slices.Contains(roles, "telemetry") }
+
+func (h hostRecord) alwaysOnExecutor() bool {
+	return !h.removed() && !telemetryOnlyHost(h.Roles) && !h.intermittent()
+}
+
+func (h hostRecord) intermittent() bool {
+	return h.availability() == contract.HostAvailabilityIntermittent
+}
+
 func (h hostRecord) autoUpdate() string {
 	var s string
 	if json.Unmarshal(h.AutoUpdate, &s) == nil && s != "" {
@@ -95,7 +113,7 @@ func (h hostRecord) autoUpdate() string {
 
 // hostView: the host as the host operations answer it, without its secret's hash.
 func (h hostRecord) view() contract.HostRecord {
-	return contract.HostRecord{AutoUpdate: h.AutoUpdate, CreatedAt: valueOr(h.CreatedAt), Harnesses: h.Harnesses, Holder: h.Holder, Id: h.ID,
+	return contract.HostRecord{Availability: ptr(h.availability()), AutoUpdate: h.AutoUpdate, CreatedAt: valueOr(h.CreatedAt), Harnesses: h.Harnesses, Holder: h.Holder, Id: h.ID,
 		Intake: deref(h.Intake), MaxConcurrent: h.MaxConcurrent, Name: h.Name, Platform: h.Platform, Roles: h.Roles}
 }
 
@@ -299,7 +317,7 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 		}
 		roles = append(roles, r)
 	}
-	if slices.Contains(roles, "telemetry") && (len(roles) != 1 || given(b.Harnesses)) {
+	if telemetryOnlyHost(roles) && (len(roles) != 1 || given(b.Harnesses)) {
 		return out, fail(400, "A telemetry host takes no other roles or harnesses")
 	}
 	harnesses := json.RawMessage("{}")
@@ -323,9 +341,12 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 	if b.MaxConcurrent != nil && *b.MaxConcurrent < 1 {
 		return out, fail(400, "maxConcurrent: positive integer or null")
 	}
+	if b.Availability != nil && !b.Availability.Valid() {
+		return out, fail(400, "availability: always_on or intermittent")
+	}
 	created := float64(nowMs())
 	h := hostRecord{ID: id, Holder: &holder, Intake: ptr("all"), SecretHash: &hash,
-		hostPayload: hostPayload{Name: &name, Platform: &platform, Roles: roles, Harnesses: harnesses, MaxConcurrent: b.MaxConcurrent, CreatedAt: &created}}
+		hostPayload: hostPayload{Availability: valueOr(b.Availability), Name: &name, Platform: &platform, Roles: roles, Harnesses: harnesses, MaxConcurrent: b.MaxConcurrent, CreatedAt: &created}}
 	if err := q.db().HostRegister(q.ctx(), db.HostRegisterParams{ID: "host:" + id, HostID: id, Holder: h.Holder, Intake: h.Intake, SecretHash: h.SecretHash,
 		Payload: jsonBytes(h.hostPayload)}); err != nil {
 		return out, err
@@ -342,6 +363,12 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 	return out, nil
 }
 
+func otherAlwaysOnHost(hosts []hostRecord, id string) bool {
+	return slices.ContainsFunc(hosts, func(h hostRecord) bool {
+		return h.ID != id && h.alwaysOnExecutor()
+	})
+}
+
 func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpdateReply, error) {
 	var out contract.HostsUpdateReply
 	h, err := liveHost(q, b.Id)
@@ -354,7 +381,7 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 	if q.person == nil || (!fullAccess(q.person) && q.person.Email != h.holder()) {
 		return out, fail(403, "Only the holder or the owner changes this host")
 	}
-	placementEdit := b.Intake != nil || len(b.MaxConcurrent) > 0
+	placementEdit := b.Intake != nil || len(b.MaxConcurrent) > 0 || b.Availability != nil
 	if placementEdit {
 		if err := acquireTxLock(q, DISPATCH); err != nil {
 			return out, err
@@ -365,6 +392,26 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 		previous, next json.RawMessage
 	}
 	var next []setting
+	availability := h.availability()
+	if b.Availability != nil {
+		if !b.Availability.Valid() {
+			return out, fail(400, "availability: always_on or intermittent")
+		}
+		availability = *b.Availability
+		next = append(next, setting{"availability", jsonBytes(h.availability()), jsonBytes(availability)})
+	}
+	if availability == contract.HostAvailabilityIntermittent {
+		hasAlwaysOn, err := unscoped(q, func() (bool, error) {
+			hosts, err := hostsLive(q)
+			return otherAlwaysOnHost(hosts, h.ID), err
+		})
+		if err != nil {
+			return out, err
+		}
+		if !hasAlwaysOn {
+			return out, fail(409, "At least one host must be always on")
+		}
+	}
 	if b.Intake != nil {
 		if *b.Intake != "all" && *b.Intake != "spare" && *b.Intake != "paused" {
 			return out, fail(400, "intake: all, spare or paused")
@@ -440,6 +487,9 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 	wakeDispatchAfter(q)
 	if intake != nil {
 		h.Intake = intake
+	}
+	if b.Availability != nil {
+		h.Availability = *b.Availability
 	}
 	if v, ok := patch["autoUpdate"]; ok {
 		h.AutoUpdate = v
@@ -585,15 +635,15 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 	if err != nil {
 		return reply, err
 	}
-	live := make(map[string]hostRecord, len(records))
+	byID := make(map[string]hostRecord, len(records))
 	removedAt := map[string]*float64{}
 	seenID := make(map[string]bool, len(records)+len(observed))
 	ids := make([]string, 0, len(records)+len(observed))
 	for _, r := range records {
+		byID[r.ID] = r
 		if r.removed() {
 			removedAt[r.ID] = r.RemovedAt
 		} else {
-			live[r.ID] = r
 			if !seenID[r.ID] {
 				seenID[r.ID] = true
 				ids = append(ids, r.ID)
@@ -661,8 +711,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		if by == nil {
 			by = map[string]int64{}
 		}
-		r, configured := live[id]
-		h := contract.HostRow{Id: id, Configured: configured, Capabilities: []string{}, Problems: []contract.HostProblem{},
+		r, registered := byID[id]
+		configured := registered && !r.removed()
+		h := contract.HostRow{Id: id, Availability: ptr(r.availability()), Configured: configured, Capabilities: []string{}, Problems: []contract.HostProblem{},
 			RunningByHarness: by, Running: runningTotal[id], Slots: jsonBytes(nil), Queued: queuedByHost[id], Stores: "unknown", StoresReason: ptr("not observed"), AutoUpdate: jsonBytes("on")}
 		if configured {
 			h.AutoUpdate = jsonBytes(r.autoUpdate())

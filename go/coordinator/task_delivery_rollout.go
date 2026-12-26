@@ -30,37 +30,46 @@ type taskDeliveryRollout struct {
 	unknown            bool
 }
 
-// Delivery display counts live host versions. Durable task proof requires a healthy coordinator and every observed
-// executor eligible for auto-update, including one with a stale observation, which leaves proof unconfirmed.
+// Native delivery counts configured always-on executors.
 func observeFleetTaskRollout(q *Request, ui string) (taskDeliveryRollout, error) {
 	healthy, rel := healthyRelease()
 	out := taskDeliveryRollout{coordinator: version, coordinatorHealthy: deref(healthy) == version, release: rel, site: ui}
-	records, err := hostRecords(q)
+	err := out.observeHosts(q)
+	return out, err
+}
+
+func (r *taskDeliveryRollout) observeHosts(q *Request) error {
+	records, err := hostsLive(q)
 	if err != nil {
-		return out, err
+		return err
 	}
 	observations, err := deliveryHostsSeen(q)
 	if err != nil {
-		return out, err
+		return err
 	}
-	configured := map[string]hostRecord{}
-	for _, host := range records {
-		configured[host.ID] = host
+	byHost := make(map[string]db.DeliveryHostsSeenRow, len(observations))
+	for _, observed := range observations {
+		byHost[observed.ID] = observed
 	}
 	now := time.Now()
-	for _, observed := range observations {
-		seen := q.app.effectiveHostSeen(observed.ID, observed.LastSeenMs)
-		out.observeExecutor(configured[observed.ID], observed, now.Sub(time.UnixMilli(int64(seen))), now)
+	for _, host := range records {
+		observed := byHost[host.ID]
+		seen := q.app.effectiveHostSeen(host.ID, observed.LastSeenMs)
+		r.observeExecutor(host, observed, now.Sub(time.UnixMilli(int64(seen))), now)
 	}
-	return out, nil
+	return nil
 }
 
 func (r *taskDeliveryRollout) observeExecutor(host hostRecord, observed db.DeliveryHostsSeenRow, age time.Duration, now time.Time) {
-	if age < time.Hour && observed.Version != "" {
-		r.liveVersions = append(r.liveVersions, observed.Version)
-	}
-	if host.ID == "" || host.removed() || observed.LastSeenMs == 0 {
+	if host.ID == "" || !host.alwaysOnExecutor() {
 		return
+	}
+	if observed.LastSeenMs == 0 || age >= time.Hour {
+		r.unknown = true
+		return
+	}
+	if observed.Version != "" {
+		r.liveVersions = append(r.liveVersions, observed.Version)
 	}
 	r.hasHostObservation = true
 	if auto := host.autoUpdate(); auto != "on" {
@@ -69,11 +78,11 @@ func (r *taskDeliveryRollout) observeExecutor(host hostRecord, observed db.Deliv
 			return // off or held; an expired hold is eligible for auto-update again
 		}
 	}
-	if age > time.Hour || !releaseVersionRe.MatchString(observed.Version) {
+	if !releaseVersionRe.MatchString(observed.Version) {
 		r.unknown = true
 		return
 	}
-	r.hosts = append(r.hosts, taskDeliveryHostProof{Target: observed.ID, Version: observed.Version})
+	r.hosts = append(r.hosts, taskDeliveryHostProof{Target: host.ID, Version: observed.Version})
 }
 
 // executorRolloutFloor uses the healthy running release's manifest to prove equivalence within its unchanged interval.
@@ -84,6 +93,12 @@ func executorRolloutFloor(required, running string, healthy bool, rel releaseInf
 		return changedIn
 	}
 	return required
+}
+
+// intermittentExecutorFloor is the compatibility requirement of the running coordinator.
+func intermittentExecutorFloor() string {
+	healthy, rel := healthyRelease()
+	return executorRolloutFloor(version, version, deref(healthy) == version, rel)
 }
 
 func (r taskDeliveryRollout) displayedInstallation(tag string) bool {

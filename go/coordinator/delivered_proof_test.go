@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -173,6 +174,78 @@ func TestDeliveredProof(t *testing.T) {
 			{Target: "host", Version: "1.261127.60"}: true, {Target: "coordinator", Version: before}: true} {
 			if got := confirmedRolloutRollback(installed, []taskDeliveryHostProof{observed}); got != want {
 				t.Errorf("rollback on %+v: %v, want %v", observed, got, want)
+			}
+		}
+
+		// A legacy receipt may name a host that is now intermittent.
+		for _, c := range []struct {
+			name string
+			seen float64
+			age  time.Duration
+		}{
+			{"offline", 0, 2 * time.Hour},
+			{"waking", float64(now.UnixMilli()), 0},
+			{"online but behind", float64(now.Add(-time.Minute).UnixMilli()), time.Minute},
+		} {
+			workstation := hostRecord{ID: "host", hostPayload: hostPayload{Availability: contract.HostAvailabilityIntermittent}}
+			rollout := taskDeliveryRollout{coordinator: target, coordinatorHealthy: true}
+			rollout.observeExecutor(workstation, db.DeliveryHostsSeenRow{ID: workstation.ID, Version: "1.261127.60", LastSeenMs: c.seen}, c.age, now)
+			if rollout.unknown || len(rollout.observed()) != 1 || rollout.displayedInstallation("v"+target) ||
+				len(rollout.installation("v"+target)) != 0 || confirmedRolloutRollback(installed, rollout.observed()) {
+				t.Errorf("%s: intermittent host affected rollout: %+v", c.name, rollout)
+			}
+			server := hostRecord{ID: "server"}
+			rollout.observeExecutor(server, db.DeliveryHostsSeenRow{ID: server.ID, Version: target, LastSeenMs: float64(now.UnixMilli())}, 0, now)
+			proof := rollout.installation("v" + target)
+			if len(proof) != 2 || proof[1].Target != server.ID || !rollout.displayedInstallation("v"+target) {
+				t.Errorf("%s: expected coordinator and server proof, got %+v", c.name, proof)
+			}
+			rollout.observeExecutor(hostRecord{ID: "reporter", hostPayload: hostPayload{Roles: []string{"telemetry"}}}, db.DeliveryHostsSeenRow{}, 2*time.Hour, now)
+			if rollout.unknown || len(rollout.installation("v"+target)) != 2 {
+				t.Errorf("%s: a telemetry-only host affected rollout", c.name)
+			}
+			rollout.observeExecutor(hostRecord{ID: "unseen"}, db.DeliveryHostsSeenRow{}, 2*time.Hour, now)
+			if !rollout.unknown || len(rollout.installation("v"+target)) != 0 {
+				t.Errorf("%s: unseen always-on host did not block proof", c.name)
+			}
+		}
+	})
+
+	t.Run("host availability", func(t *testing.T) {
+		workstation := hostRecord{ID: "desk", hostPayload: hostPayload{Availability: contract.HostAvailabilityIntermittent}}
+		server := hostRecord{ID: "server"} // legacy rows have no availability field
+		removed := hostRecord{ID: "gone", State: "removed"}
+		reporter := hostRecord{ID: "reporter", hostPayload: hostPayload{Roles: []string{"telemetry"}}}
+		if otherAlwaysOnHost([]hostRecord{workstation, server, removed, reporter}, server.ID) ||
+			!otherAlwaysOnHost([]hostRecord{workstation, server}, workstation.ID) {
+			t.Fatal("availability update must leave another active always-on host that can poll")
+		}
+		const now int64 = 2 * hostStaleMs
+		for _, c := range []struct {
+			name    string
+			host    hostRecord
+			running bool
+			active  bool
+			seen    float64
+			want    bool
+		}{
+			{"never seen", workstation, false, true, 0, false},
+			{"idle intermittent", workstation, false, true, 1, false},
+			{"busy intermittent", workstation, true, true, 1, true},
+			{"busy intermittent with paused intake", workstation, true, false, 1, true},
+			{"idle intermittent with paused intake", workstation, false, false, 1, false},
+			{"always on", server, false, true, 1, true},
+			{"always on with paused intake", server, true, false, 1, false},
+		} {
+			cause := hostSilenceCause(c.host.ID)
+			silence := map[string]bool{}
+			if intermittentHostOffline(c.host, c.seen, now) {
+				silence[cause] = c.running
+			}
+			findings := groupFindings([]contract.Finding{{Rule: "absence-host", Cause: cause, HostId: ptr(c.host.ID)}},
+				map[string]bool{c.host.ID: c.active}, nil, silence)
+			if got := len(findings) == 1; got != c.want {
+				t.Errorf("%s: keep absence-host = %v, want %v", c.name, got, c.want)
 			}
 		}
 	})

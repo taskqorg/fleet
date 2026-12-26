@@ -6,12 +6,18 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { op } from '../api.ts';
 import { useOp } from '../store.ts';
+import type { HostAvailability } from '../../../contracts/generated/ops.ts';
 
 const list = (v: string) => v.split(',').map(x => x.trim()).filter(Boolean);
 // The coordinator's rules (hosts.go hostID, connections.go connName); `new` names the form's own route.
 const HOST_ID = /^[a-z][a-z0-9-]{0,79}$/;
 const CONN_NAME = /^[a-z][a-z0-9-]{0,62}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+
+export const hostAvailabilityOptions = [
+  { id: 'always_on', label: 'Always on' },
+  { id: 'intermittent', label: 'Intermittent' },
+] satisfies { id: HostAvailability; label: string }[];
 
 /** Add host: hosts_register with the host's own secret hash, or a minted secret shown here once. */
 export function HostAdd(props: { onClose: () => void; onOpen: (path: string) => void }) {
@@ -22,6 +28,7 @@ export function HostAdd(props: { onClose: () => void; onOpen: (path: string) => 
   const [roles, setRoles, clearRoles] = createDraft('system-add:host:roles');
   const [harnesses, setHarnesses, clearHarnesses] = createDraft('system-add:host:harnesses', 'claude, codex');
   const clearDrafts = () => { clearId(); clearHolder(); clearHash(); clearRoles(); clearHarnesses(); };
+  const [availability, setAvailability] = createSignal<HostAvailability>('always_on');
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal('');
   // The minted secret lives only in this view: never stored, gone when the person leaves.
@@ -34,6 +41,7 @@ export function HostAdd(props: { onClose: () => void; onOpen: (path: string) => 
     const hs = list(harnesses());
     void op('hosts_register', {
       id: id(),
+      availability: availability(),
       ...(holder().trim() ? { holder: holder().trim() } : {}),
       ...(hash().trim() ? { secretSha256: hash().trim().toLowerCase() } : {}),
       ...(list(roles()).length ? { roles: list(roles()) } : {}),
@@ -56,6 +64,12 @@ export function HostAdd(props: { onClose: () => void; onOpen: (path: string) => 
           help="On the host run scripts/host-secret.sh <file>; paste the hash it prints. Empty: Fleet makes one and shows it once." />
         <TextField label="Roles" value={roles()} onChange={setRoles} help="Optional: publication, inspector-for:<host>." />
         <TextField label="Harnesses" value={harnesses()} onChange={setHarnesses} help="Harnesses allowed to run here; change later on the host page." />
+        <DetailSection title="Host policy">
+          <KvRow label="Intake" value="Accepting work" />
+          <KvRow label="Auto-update" value="On" />
+          <KvRow label="Availability" value={<Choice label="Availability" options={hostAvailabilityOptions}
+            value={availability()} onChange={id => setAvailability(id as HostAvailability)} />} />
+        </DetailSection>
         <div class="res-bar">
           <Button label="Add host" kind="primary" onClick={submit} disabledReason={busy() ? 'Adding' : !id() || idError() || hashError() ? 'Enter a valid host id' : undefined} />
           <Button label="Cancel" kind="quiet" onClick={props.onClose} />

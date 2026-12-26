@@ -53,7 +53,7 @@ Also wrong today:
 
 The brief left four points to the draft.
 
-*   **Executor lag.** The coordinator serves executors of its previous release (N-1) and its own (N). An older executor keeps working and shows host problem `version-behind`; nothing is refused ("help, never block"). Any host protocol change stays readable by an N-1 executor; a removal waits one release (expand, then contract).
+*   **Executor lag.** The coordinator serves executors of its previous release (N-1) and its own (N). An older executor can continue existing work and shows host problem `version-behind`. New work on intermittent hosts follows the [executor rollout floor](fleet-host-updates.md#delivery-evidence). Any host protocol change stays readable by an N-1 executor; a removal waits one release (expand, then contract).
 *   **Version scheme.** CoreQ's as is: `N.yymmdd.M`, major, UTC date of the release run (computed by the pipeline since the [delivery pipeline](fleet-delivery-pipeline.md#4-automatic-release); before, the tag date), sequence on that day from 0. First release `1.261111.0`, tag `v1.261111.0`. Comparison by numeric dot parts.
 *   **`autoUpdate`.** Host field: `"on"` (default when absent), `"off"`, or an RFC 3339 time ending in `Z` meaning "hold until then". `hosts_update` refuses other forms with 400; a time in the past is accepted and means on. The host compares against its own UTC clock.
 *   **Minimal env.** One line, `FLEET_HOST_ID=<id>`, the host's identity. The coordinator URL `https://fleet.ufobe.com` and every other value ship as release defaults ([section 5](#5-config-defaults-and-env)). Other env lines remain optional overrides.

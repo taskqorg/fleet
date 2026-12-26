@@ -904,7 +904,7 @@ func (a *App) hostFromSecret(ctx context.Context, secret string) (*authHost, err
 		_ = json.Unmarshal(row.Payload, &payload)
 		var autoUpdate string
 		_ = json.Unmarshal(payload.AutoUpdate, &autoUpdate)
-		h := authHost{HostID: row.HostID, Holder: deref(row.Holder), AutoUpdate: autoUpdate, TelemetryOnly: slices.Contains(payload.Roles, "telemetry")}
+		h := authHost{HostID: row.HostID, Holder: deref(row.Holder), AutoUpdate: autoUpdate, TelemetryOnly: telemetryOnlyHost(payload.Roles)}
 		s.authMu.Lock()
 		if s.authWrites == 0 && s.authGeneration == generation {
 			if len(s.authHosts) >= 1024 {
