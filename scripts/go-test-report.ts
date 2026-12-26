@@ -4,7 +4,7 @@ import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { gzipSync } from 'node:zlib';
-import type { GoTestEvent } from './go-test-cost.ts';
+import { listedGoTests, missingGoTests, type GoTestEvent } from './go-test-cost.ts';
 
 type Interval = { pause?: string; cont?: string };
 type Sample = {
@@ -28,6 +28,7 @@ const duration = (start?: string, end?: string) => {
 export async function collectGoTests(out: string, runner: string, buildCache: string) {
   const [compileStart, testStart, testEnd] = (await readFile(join(out, 'timing.tsv'), 'utf8')).trim().split('\n');
   let complete = !!testEnd;
+  const ran = new Set<string>();
   const streams = [];
   for (const file of (await readdir(out)).filter(f => f.endsWith('.json') && f !== 'cost.json').sort()) {
     const shard = file.slice(0, -5);
@@ -65,10 +66,13 @@ export async function collectGoTests(out: string, runner: string, buildCache: st
         }
         const top = !e.Test.includes('/');
         const repeat = top ? (repeats.get(e.Test) ?? 0) + 1 : parent?.repeat ?? 1;
-        if (top) repeats.set(e.Test, repeat);
+        if (top) {
+          repeats.set(e.Test, repeat);
+          ran.add(e.Package + ' ' + e.Test);
+        }
         const sample: Sample = {
           id: ++id, repeat, start: e.Time,
-          group: parent?.group ?? `serial-${id}`,
+          group: `serial-${id}`,
           ...(top ? { name: e.Test } : { parent: parent?.id }),
         };
         (top ? tests : subtests).push(sample);
@@ -84,6 +88,7 @@ export async function collectGoTests(out: string, runner: string, buildCache: st
         if (pause && !pause.cont) pause.cont = e.Time;
         else (sample.pauses ??= []).push({ cont: e.Time });
         if (sample.name) sample.group = `parallel-${sample.repeat}`;
+        else if (sample.parent !== undefined) sample.group = `parallel-parent-${sample.parent}`;
       }
       if (e.Action === 'pass' || e.Action === 'fail' || e.Action === 'skip') {
         sample.outcome = e.Action;
@@ -93,16 +98,16 @@ export async function collectGoTests(out: string, runner: string, buildCache: st
       }
     }
     if (!pkg || !outcome || active.size) complete = false;
-    // A paused parent can join its parallel wave after its children were recorded.
+    // Serial children inherit the parent's final group. Parallel siblings share their own wave.
     const byId = new Map([...tests, ...subtests].map(sample => [sample.id, sample]));
     for (const sample of subtests) {
       const parent = sample.parent === undefined ? undefined : byId.get(sample.parent);
-      if (parent) sample.group = parent.group;
+      if (parent && !sample.group.startsWith('parallel-parent-')) sample.group = parent.group;
     }
     if (pkg) streams.push({ pkg, shard, start, end, elapsed, outcome, cached, tests, subtests });
   }
   return {
-    version: 1, state: complete && streams.length ? 'complete' : 'partial', runner, buildCache,
+    version: 1, state: complete && streams.length && !missingGoTests(listedGoTests(out), ran).length ? 'complete' : 'partial', runner, buildCache,
     compileStart, testStart, testEnd, compile: duration(compileStart, testStart), execution: duration(testStart, testEnd),
     streams,
   };

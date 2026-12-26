@@ -1,5 +1,5 @@
 -- name: DeliveryTestAttempts :many
-SELECT DISTINCT run_id, attempt FROM delivery_test_report WHERE completed_at >= $1 AND state <> 'missing';
+SELECT run_id, attempt, state FROM delivery_test_report WHERE completed_at >= $1;
 
 -- name: DeliveryTestPut :exec
 INSERT INTO delivery_test_report (

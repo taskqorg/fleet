@@ -11,12 +11,13 @@ import (
 )
 
 const deliveryTestAttempts = `-- name: DeliveryTestAttempts :many
-SELECT DISTINCT run_id, attempt FROM delivery_test_report WHERE completed_at >= $1 AND state <> 'missing'
+SELECT run_id, attempt, state FROM delivery_test_report WHERE completed_at >= $1
 `
 
 type DeliveryTestAttemptsRow struct {
 	RunID   int64
 	Attempt int64
+	State   string
 }
 
 func (q *Queries) DeliveryTestAttempts(ctx context.Context, completedAt time.Time) ([]DeliveryTestAttemptsRow, error) {
@@ -28,7 +29,7 @@ func (q *Queries) DeliveryTestAttempts(ctx context.Context, completedAt time.Tim
 	var items []DeliveryTestAttemptsRow
 	for rows.Next() {
 		var i DeliveryTestAttemptsRow
-		if err := rows.Scan(&i.RunID, &i.Attempt); err != nil {
+		if err := rows.Scan(&i.RunID, &i.Attempt, &i.State); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

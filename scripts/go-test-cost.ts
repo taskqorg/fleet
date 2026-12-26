@@ -86,6 +86,15 @@ function testFiles(goDir: string): Map<string, Record<string, string>> {
 
 export type GoTestEvent = { Action: string; Package?: string; Test?: string; Elapsed?: number; Output?: string; Time?: string };
 
+export function listedGoTests(out: string) {
+  return new Map(readdirSync(out).filter(f => f.endsWith('.list')).sort()
+    .map(f => ['fleet/' + f.slice(0, -'.list'.length), readFileSync(join(out, f), 'utf8').split('\n').filter(Boolean)]));
+}
+
+export function missingGoTests(listed: Map<string, string[]>, ran: Set<string>) {
+  return [...listed].flatMap(([pkg, names]) => names.filter(n => !ran.has(pkg + ' ' + n)).map(n => pkg + ' ' + n));
+}
+
 // listed: per package (fleet/<pkg>), the top-level tests its shards must run.
 export function summarize(events: GoTestEvent[], listed: Map<string, string[]>) {
   const pkgs = new Map<string, { seconds: number; cached: boolean; failed: boolean }>();
@@ -104,7 +113,7 @@ export function summarize(events: GoTestEvent[], listed: Map<string, string[]>) 
       pkgs.set(e.Package, p);
     }
   }
-  const missing = [...listed].flatMap(([pkg, names]) => names.filter(n => !ran.has(pkg + ' ' + n)).map(n => pkg + ' ' + n));
+  const missing = missingGoTests(listed, ran);
   return { pkgs, output, failedTests, missing, ran };
 }
 
@@ -121,9 +130,7 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
       if (e.Action === 'output' && /^(::warning|::notice|check: )/.test(e.Output ?? '')) process.stdout.write(e.Output!);
       events.push(e);
     }
-  const listed = new Map(readdirSync(out).filter(f => f.endsWith('.list')).sort()
-    .map(f => ['fleet/' + f.slice(0, -'.list'.length), readFileSync(join(out, f), 'utf8').split('\n').filter(Boolean)]));
-  const { pkgs, output, failedTests, missing, ran } = summarize(events, listed);
+  const { pkgs, output, failedTests, missing, ran } = summarize(events, listedGoTests(out));
   for (const t of failedTests) {
     const lines = output.get(t) ?? [];
     // A failed parent repeats its subtests' output; print the innermost failures in full and parents briefly.

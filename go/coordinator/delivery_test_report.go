@@ -53,7 +53,7 @@ type ciTestReport struct {
 
 var ciTestName = regexp.MustCompile(`^[\pL\pN_]{1,256}$`)
 var ciTestPackage = regexp.MustCompile(`^fleet(?:/[A-Za-z0-9_.-]+){0,32}$`)
-var ciTestGroup = regexp.MustCompile(`^(?:serial|parallel)-[1-9][0-9]*$`)
+var ciTestGroup = regexp.MustCompile(`^(?:serial|parallel|parallel-parent)-[1-9][0-9]*$`)
 var ciTestShard = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 func ciTestOutcome(value string) bool {
@@ -136,7 +136,8 @@ func (r ciTestReport) valid() bool {
 		for _, sample := range stream.Subtests {
 			if sample.Name != "" || groups[sample.ID] != "" || !sample.valid() ||
 				sample.Parent == nil && r.State == "complete" ||
-				sample.Parent != nil && (*sample.Parent >= sample.ID || groups[*sample.Parent] != sample.Group) {
+				sample.Parent != nil && (*sample.Parent >= sample.ID || groups[*sample.Parent] == "" ||
+					groups[*sample.Parent] != sample.Group && sample.Group != fmt.Sprintf("parallel-parent-%d", *sample.Parent)) {
 				return false
 			}
 			groups[sample.ID] = sample.Group

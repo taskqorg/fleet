@@ -44,6 +44,8 @@ func readCITestForge(ctx context.Context, a *App, dst any, tool string, args map
 func collectCITestReports(ctx context.Context, a *App, now time.Time) error {
 	var have []db.DeliveryTestAttemptsRow
 	since := now.AddDate(0, 0, -1)
+	// GitHub allows reruns for 30 days and lists them under the original creation date.
+	firstDay := now.AddDate(0, 0, -31).Truncate(24 * time.Hour)
 	if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
 		if err := q.db().DeliveryTestExpireSummaries(q.ctx(), now.AddDate(0, 0, -90)); err != nil {
 			return err
@@ -51,17 +53,17 @@ func collectCITestReports(ctx context.Context, a *App, now time.Time) error {
 		if err := q.db().DeliveryTestExpireDetails(q.ctx(), now.AddDate(0, 0, -30)); err != nil {
 			return err
 		}
-		have, err = q.db().DeliveryTestAttempts(q.ctx(), since.Truncate(24*time.Hour))
+		have, err = q.db().DeliveryTestAttempts(q.ctx(), firstDay)
 		return err
 	}); err != nil {
 		return err
 	}
-	seen := make(map[ciRunKey]bool, len(have))
+	seen := make(map[ciRunKey]string, len(have))
 	for _, key := range have {
-		seen[ciRunKey{key.RunID, key.Attempt}] = true
+		seen[ciRunKey{key.RunID, key.Attempt}] = key.State
 	}
 	var failed error
-	for _, day := range []time.Time{now, since} {
+	for day := now.Truncate(24 * time.Hour); !day.Before(firstDay); day = day.AddDate(0, 0, -1) {
 		for _, event := range []string{"pull_request", "merge_group", "push", "workflow_dispatch"} {
 			for page := 1; ; page++ {
 				var response struct {
@@ -82,6 +84,8 @@ func collectCITestReports(ctx context.Context, a *App, now time.Time) error {
 					if run.Status != "completed" || run.ID <= 0 {
 						continue
 					}
+					updated, err := time.Parse(time.RFC3339, run.UpdatedAt)
+					recent := !day.Before(since.Truncate(24*time.Hour)) || err != nil || !updated.Before(since)
 					var pr *int64
 					if len(item.Pulls) == 1 && item.Pulls[0].Number > 0 {
 						pr = &item.Pulls[0].Number
@@ -90,10 +94,17 @@ func collectCITestReports(ctx context.Context, a *App, now time.Time) error {
 					}
 					for attempt := run.Attempt; attempt > 0; attempt-- {
 						key := ciRunKey{run.ID, attempt}
-						if seen[key] {
+						switch seen[key] {
+						case "":
+							if !recent {
+								continue
+							}
+						case "missing", "partial":
+							// A later archive can replace an incomplete observation.
+						default:
 							continue
 						}
-						seen[key] = true
+						seen[key] = "visited"
 						if err := collectCITestAttempt(ctx, a, run, attempt, pr); err != nil {
 							if errors.Is(err, errNotGranted) || !providerPollRetryAt(err).IsZero() {
 								return errors.Join(failed, err)
