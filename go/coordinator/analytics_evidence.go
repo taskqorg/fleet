@@ -142,7 +142,7 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 	hasInstall := false
 	for _, link := range links {
 		var item contract.AnalyticsEvidenceItem
-		item.Kind, item.TaskId, item.ProjectId = "pull_request", &link.TaskID, &link.ProjectID
+		item.Kind, item.TaskId, item.ProjectId = "pull_request", optStr(link.TaskID), &link.ProjectID
 		item.At = ptr(link.At.UTC().Format(time.RFC3339Nano))
 		if link.Proof != nil {
 			var proof deliverySnapPR

@@ -149,8 +149,8 @@ WITH publications AS MATERIALIZED (
     SELECT t.id AS task_id, p.project_id, e.id AS execution_id, p.at, p.value AS receipt, NULL::jsonb AS proof
     FROM publications p JOIN execution e ON e.id=p.execution_id AND e.project_id=p.project_id
     LEFT JOIN session s ON s.id=e.session_id AND s.project_id=p.project_id AND s.tombstoned_at IS NULL
-    JOIN task t ON t.id=coalesce(e.task_id,s.task_id) AND t.project_id=p.project_id
-    WHERE e.tombstoned_at IS NULL AND e.kind='agent_run'
+    LEFT JOIN task t ON t.id=coalesce(e.task_id,s.task_id) AND t.project_id=p.project_id AND t.tombstoned_at IS NULL
+    WHERE e.tombstoned_at IS NULL
       AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
     UNION ALL
     SELECT t.id, t.project_id, NULL, d.stage_since, NULL, d.proof
@@ -164,7 +164,7 @@ WITH publications AS MATERIALIZED (
       AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
 )
 SELECT DISTINCT ON (links.task_id,links.execution_id)
-       links.task_id, coalesce(project_id,'-')::text AS project_id, coalesce(links.execution_id,'')::text AS execution_id, at, receipt, proof
+       coalesce(links.task_id,'')::text AS task_id, coalesce(project_id,'-')::text AS project_id, coalesce(links.execution_id,'')::text AS execution_id, at, receipt, proof
 FROM links ORDER BY links.task_id, links.execution_id, at DESC;
 
 -- name: LiveEvidenceDelivery :many
