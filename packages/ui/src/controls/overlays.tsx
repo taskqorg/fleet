@@ -67,27 +67,38 @@ export function TooltipLayer(p: { delay?: number }) {
     const activate = (e: MouseEvent) => {
       const el = (e.target as HTMLElement).closest?.<HTMLElement>('[data-tip-activate][data-tip]');
       if (!el?.dataset.tip) return;
+      const touch = e instanceof PointerEvent && e.pointerType === 'touch';
+      const current = untrack(tip);
       hide();
-      setTip({ text: el.dataset.tip, anchor: el, touch: e instanceof PointerEvent && e.pointerType === 'touch' });
+      if (touch && current?.touch && current.anchor === el) return;
+      setTip({ text: el.dataset.tip, anchor: el, touch });
+    };
+    // Keep the active tip until click can distinguish a second tap from a cancelled gesture.
+    const pointerDown = (e: PointerEvent) => {
+      const current = untrack(tip);
+      if (e.pointerType === 'touch' && current?.touch && current.anchor.contains(e.target as Node)) return;
+      hide();
     };
     const opts = { capture: true, passive: true };
     document.addEventListener('click', activate, opts);
+    document.addEventListener('pointerdown', pointerDown, opts);
     document.addEventListener('pointerout', hideOnLeave, opts);
     document.addEventListener('pointerover', show, opts); document.addEventListener('focusin', show, opts);
     window.addEventListener('resize', hide);
     window.visualViewport?.addEventListener('resize', hide);
     window.visualViewport?.addEventListener('scroll', hide);
-    for (const ev of ['focusout', 'keydown', 'scroll', 'input', 'pointerdown']) document.addEventListener(ev, hide, opts);
+    for (const ev of ['focusout', 'keydown', 'scroll', 'input']) document.addEventListener(ev, hide, opts);
     return () => {
       hide();
       document.removeEventListener('pointerover', show, opts);
       document.removeEventListener('focusin', show, opts);
       document.removeEventListener('pointerout', hideOnLeave, opts);
       document.removeEventListener('click', activate, opts);
+      document.removeEventListener('pointerdown', pointerDown, opts);
       window.removeEventListener('resize', hide);
       window.visualViewport?.removeEventListener('resize', hide);
       window.visualViewport?.removeEventListener('scroll', hide);
-      for (const ev of ['focusout', 'keydown', 'scroll', 'input', 'pointerdown']) document.removeEventListener(ev, hide, opts);
+      for (const ev of ['focusout', 'keydown', 'scroll', 'input']) document.removeEventListener(ev, hide, opts);
     };
   });
   return <Show when={tip()} keyed>{t => <TooltipBox text={t.text} anchor={t.anchor} />}</Show>;
