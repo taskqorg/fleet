@@ -530,6 +530,62 @@ func (v *BalanceQueuedRun) Validate() error {
 	return nil
 }
 
+type BalanceRoleRevision struct {
+	Head    int64  `json:"head"`
+	Message string `json:"message"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceRoleRevision) Validate() error {
+	return nil
+}
+
+type BalanceRoleWorker struct {
+	Days    []int64  `json:"days"`
+	Effort  *string  `json:"effort,omitempty"`
+	Harness string   `json:"harness"`
+	Model   string   `json:"model"`
+	Runs    int64    `json:"runs"`
+	UsualMs *float64 `json:"usualMs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceRoleWorker) Validate() error {
+	if v.Days == nil {
+		return Missing("days")
+	}
+	return nil
+}
+
+type BalanceRolesReply struct {
+	Dates     []string                       `json:"dates"`
+	Revisions map[string]BalanceRoleRevision `json:"revisions"`
+	Workers   map[string][]BalanceRoleWorker `json:"workers"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceRolesReply) Validate() error {
+	if v.Dates == nil {
+		return Missing("dates")
+	}
+	if v.Revisions == nil {
+		return Missing("revisions")
+	}
+	if v.Workers == nil {
+		return Missing("workers")
+	}
+	return nil
+}
+
+type BalanceRolesRequest struct {
+	Project *string `json:"project,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceRolesRequest) Validate() error {
+	return nil
+}
+
 type BalanceRoute struct {
 	Effort         *string `json:"effort"`
 	Harness        *string `json:"harness"`
@@ -3024,6 +3080,7 @@ func init() {
 		"agent_connection_disconnect":     {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Disconnect one outside agent connection, revoking its OAuth tokens and personal gateway run token.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"agent_connections_list":          {Read: true, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "List outside agent connections (and optionally recent calls) for yourself, or for any person when you have owner or full access.", Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"},\"includeRecentCalls\":{\"type\":\"boolean\"},\"includeRevoked\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"agent_connections_revoke_person": {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Revoke all active outside agent connections, OAuth tokens and personal gateway run tokens of a person.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"}},\"required\":[\"email\"],\"type\":\"object\"}")},
+		"balance_roles":                   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Default order and visible daily runs by Balancing role and agent for 14 UTC dates, with median observed wall time.", View: true, Changes: []string{"execution", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"project\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"balance_set":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Set weights on installation/balancing as ten whole tokens in Codex, Antigravity, Claude order, or null to restore preference order. For “six Antigravity, four Codex until Friday” send weights [4,6,0] in one balance_set with the resolved return time. Set switchPct on a subscription to a positive percentage at most 100, or null to clear it. Harness and model preferences default to installation scope (owner authority). Set preferenceScope to director to narrow your own work. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\",\"weights\",\"switchPct\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\",\"installation\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"preferenceScope\":{\"enum\":[\"installation\",\"director\"],\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":0,\"type\":[\"number\",\"null\"]},{\"items\":{\"minimum\":0,\"type\":\"integer\"},\"type\":\"array\"},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_summary":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Count occupied slots, queued agent runs and out-of-intake hosts visible to the caller.", View: true, Changes: []string{"execution", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"balance_undo":                    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Restore the previous value of a current balance change by change id.", InputSchema: json.RawMessage("{\"properties\":{\"change\":{\"type\":\"string\"}},\"required\":[\"change\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

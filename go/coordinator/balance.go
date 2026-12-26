@@ -21,6 +21,7 @@ import (
 func init() {
 	op("balance_summary", balanceSummary)
 	op("balance_view", balanceView)
+	op("balance_roles", balanceRoles)
 }
 
 func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.BalanceSummaryReply, error) {
@@ -282,19 +283,27 @@ func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 	return firstString(detail, "Waiting for placement")
 }
 
-func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {
-	var out contract.BalanceViewReply
-	project := deref(r.Project)
-	if r.Project != nil && project == "" {
-		return out, fail(400, "project: expected a project id")
+func balanceProjects(q *Request, project *string) ([]string, error) {
+	if project != nil && *project == "" {
+		return nil, fail(400, "project: expected a project id")
 	}
 	projects, err := projectIDs(q)
 	if err != nil {
+		return nil, err
+	}
+	if project != nil && !slices.Contains(projects, *project) {
+		return nil, fail(404, "Unknown project")
+	}
+	return projects, nil
+}
+
+func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {
+	var out contract.BalanceViewReply
+	projects, err := balanceProjects(q, r.Project)
+	if err != nil {
 		return out, err
 	}
-	if project != "" && !slices.Contains(projects, project) {
-		return out, fail(404, "Unknown project")
-	}
+	project := deref(r.Project)
 
 	window := contract.BalanceWindow24h
 	if r.Window != nil {

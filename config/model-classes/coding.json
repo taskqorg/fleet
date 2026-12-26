@@ -6,12 +6,12 @@
       "model": "gpt-6.2-sol"
     },
     {
-      "harness": "claude",
-      "model": "sonnet"
-    },
-    {
       "harness": "antigravity",
       "model": "gemini-4-neon-medium"
+    },
+    {
+      "harness": "claude",
+      "model": "sonnet"
     }
   ],
   "id": "coding"
