@@ -237,6 +237,10 @@ type diskFileKey struct {
 type diskFileScan map[diskFileKey]struct{}
 
 func (seen diskFileScan) measure(d string, observe func(string, int64, bool)) (int64, bool) {
+	return seen.measureFiles(d, observe, false)
+}
+
+func (seen diskFileScan) measureFiles(d string, observe func(string, int64, bool), lastLinkOnly bool) (int64, bool) {
 	var n int64
 	complete := true
 	_ = filepath.WalkDir(d, func(path string, e fs.DirEntry, err error) error {
@@ -255,6 +259,10 @@ func (seen diskFileScan) measure(d string, observe func(string, int64, bool)) (i
 			stat, ok := info.Sys().(*syscall.Stat_t)
 			if !ok || stat.Blocks < 0 {
 				complete = false
+				return nil
+			}
+			// A remaining link can retain every block after this unit is removed.
+			if lastLinkOnly && stat.Nlink != 1 {
 				return nil
 			}
 			key := diskFileKey{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}

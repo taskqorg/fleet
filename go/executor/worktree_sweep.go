@@ -12,7 +12,10 @@ import (
 )
 
 // knownRepository: a checkout Fleet knows and its Git common directory, one per common directory.
-type knownRepository struct{ top, common string }
+type knownRepository struct {
+	top, common, base string
+	checkouts         []string
+}
 
 // Checkouts come from the host configuration and the same journaled project
 // environments and working directories used to prepare native and script runs.
@@ -56,7 +59,7 @@ func (e *executor) knownRepositories(ctx context.Context) []knownRepository {
 		checkouts[path] = true
 	}
 	repos := make([]knownRepository, 0)
-	seen := make(map[string]bool)
+	byCommon := make(map[string]int)
 	for path := range checkouts {
 		if ctx.Err() != nil {
 			return nil
@@ -69,11 +72,19 @@ func (e *executor) knownRepositories(ctx context.Context) []knownRepository {
 			continue
 		}
 		common, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		if err != nil || seen[common] {
+		if err != nil {
 			continue
 		}
-		seen[common] = true
-		repos = append(repos, knownRepository{top, common})
+		if i, found := byCommon[common]; found {
+			repos[i].checkouts = append(repos[i].checkouts, path)
+			continue
+		}
+		base := top
+		if filepath.Base(common) == ".git" {
+			base = syncAllowed(filepath.Dir(common), roots, e.forbidden())
+		}
+		byCommon[common] = len(repos)
+		repos = append(repos, knownRepository{top: top, common: common, base: base, checkouts: []string{path}})
 	}
 	return repos
 }

@@ -130,7 +130,7 @@ func (e *executor) evictCacheBytes(root string, tier int, need float64, idleOnly
 		}
 		e.cleanupMu.Lock()
 		if !u.inUse() && (!(idleOnly || u.dir.exclusive) || !e.projectLive(u.project)) {
-			size := treeSize(u.path)
+			size, _ := make(diskFileScan).measureFiles(u.path, nil, idleOnly)
 			if removeTree(u.path) == nil {
 				c.dirs++
 				c.freed(u.dir.sub, size)

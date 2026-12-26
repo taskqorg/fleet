@@ -9,9 +9,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -507,13 +509,11 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 	defer rows.Close()
 	owners := map[string]string{}
 	complete := repos != nil
-	bases := make([]string, 0, len(repos))
+	checkoutBases := map[string]string{}
 	for _, repo := range repos {
-		base := repo.top
-		if filepath.Base(repo.common) == ".git" {
-			base = filepath.Dir(repo.common)
+		for _, path := range repo.checkouts {
+			checkoutBases[path] = repo.base
 		}
-		bases = append(bases, base)
 	}
 	for rows.Next() {
 		var project, declared, explicit string
@@ -529,16 +529,11 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 			if err != nil {
 				continue
 			}
-			var closest string
-			for _, base := range bases {
-				if under(absolute, base) && len(base) > len(closest) {
-					closest = base
-				}
-			}
-			if closest == "" {
-				complete = complete && path != declared
-			} else if owners[closest] == "" {
-				owners[closest] = project
+			base, knownCheckout := checkoutBases[absolute]
+			if base == "" {
+				complete = complete && !knownCheckout && path != declared
+			} else if owners[base] == "" {
+				owners[base] = project
 			}
 		}
 	}
@@ -546,11 +541,8 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 		return projects, 0, false
 	}
 	var total int64
-	for _, base := range bases {
-		project, known := owners[base]
-		if !known {
-			continue
-		}
+	for _, base := range slices.Sorted(maps.Keys(owners)) {
+		project := owners[base]
 		n, measured := scan.measure(base, nil)
 		complete = complete && measured
 		total += n
