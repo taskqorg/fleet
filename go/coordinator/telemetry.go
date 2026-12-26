@@ -118,6 +118,11 @@ func startTelemetry(ctx context.Context, a *App) {
 		stopTelemetry = func() { a.store.meter.writeOut(); cancel(); spanWriter.Wait(2 * time.Second) }
 		spanWriter.Run(wctx)
 		obs.SetSink(spanWriter.Add)
+		// Start once in the owned background loop. The profiler keeps its own cadence until shutdown.
+		everyWake(ctx, "", 0, ctx.Done(), true, func(ctx context.Context, _ bool) error {
+			obs.RunGoProfiles(ctx)
+			return nil
+		})
 		every(ctx, "", time.Minute, func(context.Context) error {
 			a.store.meter.writeOut()
 			if err := drainSpanFiles(); err != nil {
@@ -1043,7 +1048,7 @@ const (
 	telemetryQueryBytes = 60 << 10 // under the hub's reply cap (agentHubMaxReplyBytes), so rows are left out whole
 	// telemetryReadings are the rows written once a minute, a total or an instant of that minute: their duration is no
 	// interval of work. readingAge is how long one stands for after its start. Every other span counts by its interval.
-	telemetryReadings = "(startsWith(name, '" + statementSpan + "') OR name IN ('" + statementMeterSpan + "', 'host.heartbeat', 'process.reading'))"
+	telemetryReadings = "(startsWith(name, '" + statementSpan + "') OR startsWith(name, '" + obs.GoProfilePrefix + "') OR name IN ('" + statementMeterSpan + "', 'host.heartbeat', 'process.reading'))"
 	readingAge        = time.Minute
 	// statementFailed: a statement's row of a minute with failed calls (db_meter.go). Its outcome is error for every reader.
 	statementFailed = "mapContains(attrs, 'db.statement.errors')"
