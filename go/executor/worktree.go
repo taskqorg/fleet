@@ -404,7 +404,7 @@ func localCopyNotice(top, ref string) (string, error) {
 		sha, n, unit, time.Unix(ts, 0).UTC().Format("2006-01-02 15:04 UTC")), nil
 }
 
-// gitFetchBaseWith: gitFetchBase with each of its git commands run by run (the route test bounds them).
+// gitFetchBaseWith: gitFetchBase with each of its git commands run by run.
 func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
 	fetchRepo := boundRepo
 	if fetchRepo == nil {
@@ -506,10 +506,10 @@ func gitObjectDamage(stderr string) bool {
 	return false
 }
 
-var urlUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
+var urlUserinfo = regexp.MustCompile(`((?:https?|ssh)://)[^/\s@]+@`)
 var urlQuery = regexp.MustCompile(`(https?://[^\s?#]*)[?#]\S*`)
 
-// gitFailureReason: the last lines of git's stderr, redacted and bounded, or the process error when it printed none.
+// gitFailureReason keeps the first and last lines of stderr, or the process error when Git printed none.
 func gitFailureReason(err error, stderr string) string {
 	var lines []string
 	for _, l := range strings.Split(stderr, "\n") {
@@ -518,13 +518,14 @@ func gitFailureReason(err error, stderr string) string {
 		}
 	}
 	if len(lines) > 3 {
-		lines = lines[len(lines)-3:]
+		lines = append(lines[:1], lines[len(lines)-2:]...)
 	}
-	r := urlQuery.ReplaceAllString(redactLine(strings.Join(lines, "; ")), "${1}?[REDACTED]")
-	r = urlUserinfo.ReplaceAllString(r, "${1}[REDACTED]@")
+	r := strings.Join(lines, "; ")
 	if r == "" {
 		r = err.Error()
 	}
+	r = urlQuery.ReplaceAllString(redactLine(r), "${1}?[REDACTED]")
+	r = urlUserinfo.ReplaceAllString(r, "${1}[REDACTED]@")
 	if len(r) > 400 {
 		r = r[:400]
 	}

@@ -193,7 +193,7 @@ func routeVerdict(data []byte) routeEvent {
 		switch c.Status {
 		case contract.CheckStatusFailed:
 			lines = appendUnique(lines, routeCheckLine(c))
-			faults = appendUnique(faults, c.Check+" "+c.Target+" "+deref(c.Reason))
+			faults = appendUnique(faults, c.Check+" "+c.Target+" "+routeCheckReason(c))
 			if cause == "" {
 				cause = routeCheckCause(c.Check)
 			}
@@ -211,12 +211,20 @@ func routeVerdict(data []byte) routeEvent {
 	return routeEvent{Test: routeTestPassed}
 }
 
+func routeCheckReason(c contract.ReadinessCheck) string {
+	reason := deref(c.Reason)
+	if c.Check == contract.RouteCheckFetch && strings.HasPrefix(reason, contract.RouteFetchFailed+": ") {
+		return contract.RouteFetchFailed
+	}
+	return reason
+}
+
 // routeCheckLine: a failed check of a test in plain words; the test's own checks name no host path.
 func routeCheckLine(c contract.ReadinessCheck) string {
 	switch c.Check {
 	case contract.RouteCheckFetch, contract.RouteCheckWorktree:
-		switch deref(c.Reason) {
-		case "fetch-failed":
+		switch routeCheckReason(c) {
+		case contract.RouteFetchFailed:
 			return "a fetch of the repository failed"
 		case "checkout-missing":
 			return "the checkout is missing on the host"

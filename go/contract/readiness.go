@@ -43,6 +43,7 @@ const (
 	RouteTestPayload   = "routeTest"
 	RouteCheckFetch    = "route-fetch"
 	RouteCheckWorktree = "route-worktree"
+	RouteFetchFailed   = "fetch-failed" // optionally followed by ": " and a redacted diagnostic
 )
 
 // RouteTest: Repair asks for the one safe repair (prune) before the test.
