@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,75 @@ func TestSQLRules(t *testing.T) {
 	now := time.Now().UTC()
 
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
+
+	// An owner's apply must use the approved plan, retain a provider-confirmed audit and enqueue fresh evidence.
+	t.Run("forge hygiene apply", func(t *testing.T) {
+		const project, host = "invented-hygiene", "invented-hygiene-host"
+		const connection = contract.GitLabHygiene
+		t.Setenv("FLEET_GITLAB_HYGIENE_ORIGIN", "https://gitlab.ufobe.com")
+		e.registerHost(t, host)
+		call := func(op string, body doc, want int) map[string]any {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders())
+			if code != want {
+				t.Fatalf("%s: HTTP %d, want %d: %v", op, code, want, reply)
+			}
+			return reply
+		}
+		call("project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}},
+			"settings": doc{"id": project, "name": "Invented hygiene", "contextFiles": []string{"rules.md"}, "repos": []doc{
+				{"id": "main", "remote": "git@gitlab.ufobe.com:invented/repository.git", "forge": "gitlab"}},
+				"environments": []doc{{"hostId": host, "repo": "main", "checkoutPath": "/invented"}}}}}, 200)
+		req := doc{"projectId": project, "repoId": "main", "settings": []string{"remove_source_branch_after_merge"},
+			"preview": true, "reason": "Enable source branch cleanup"}
+		call(forgeHygieneOp, req, 403)
+		call("connections_create", doc{"name": connection, "provider": connection}, 200)
+		call("connections_set_access", doc{"connection": connection, "access": doc{"projects": []string{project}}}, 200)
+
+		var enabled atomic.Bool
+		var writes atomic.Int32
+		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Fleet-Outcome", "ok")
+			switch r.URL.Path {
+			case "/v1/call/" + connection + "/" + contract.HygieneRead:
+				fmt.Fprintf(w, `{"id":54,"path_with_namespace":"invented/repository","remove_source_branch_after_merge":%t}`, enabled.Load())
+			case "/v1/call/" + connection + "/" + contract.HygieneEnable:
+				body, _ := io.ReadAll(r.Body)
+				if string(body) != `{"project":"invented/repository","remove_source_branch_after_merge":true}` {
+					t.Errorf("unexpected settings request: %s", body)
+				}
+				writes.Add(1)
+				enabled.Store(true)
+				io.WriteString(w, "{}")
+			default:
+				t.Errorf("unexpected gateway path: %s", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		defer gateway.Close()
+		t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+		preview := call(forgeHygieneOp, req, 200)
+		req["preview"] = false
+		call(forgeHygieneOp, req, 400)
+		req["previewToken"] = preview["previewToken"]
+		enabled.Store(true)
+		call(forgeHygieneOp, req, 409)
+		enabled.Store(false)
+		applied := call(forgeHygieneOp, req, 200)
+		if audit, _ := applied["auditId"].(string); audit == "" || applied["applied"] != true || writes.Load() != 1 {
+			t.Fatalf("expected one audited apply: %v", applied)
+		}
+		var persisted bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) = 1 FROM audit_log WHERE id = $1
+			AND project_id = $2 AND field = 'forge-hygiene' AND value @> '{"remove_source_branch_after_merge":true}'`,
+			applied["auditId"], project).Scan(&persisted); err != nil || !persisted {
+			t.Fatalf("missing provider-confirmed audit: %v", err)
+		}
+		hosts, _ := applied["readinessHosts"].([]any)
+		if len(hosts) != 1 || hosts[0].(map[string]any)["executionId"] == nil {
+			t.Fatalf("missing queued readiness check: %v", applied)
+		}
+	})
 
 	// A prepared resource summary is not served while an execution that left the project, or was deleted, is still in
 	// it. Executions are written as in production: the triggers queue the removal work and set tombstoned_at.

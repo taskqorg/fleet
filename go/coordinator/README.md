@@ -36,6 +36,8 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 ## Interface
 
+[Repository hygiene](project_forge_hygiene.go) previews and enables selected forge settings through dedicated coordinator connections. Apply records the attempt and verified change and queues the project readiness host checks.
+
 [`GET /api/health`](../../docs/coordinator-build.md#http-and-storage) probes PostgreSQL and reports local write pressure.
 
 [`execution_status` and `execution_stop`](../../docs/contracts/execution-and-dispatch.md#handoff-and-turn-recovery) show and settle starts awaiting their first host hand-out.

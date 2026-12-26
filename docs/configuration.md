@@ -139,13 +139,13 @@ While cleanup runs, Fleet pauses new or changed bindings on that host. Other pro
 
 After preparing a checkout, run `project_readiness`, then read the finished check and the project's readiness status. Fleet checks the repository's source-branch removal setting and each bound host's effective worktree cleanup policy. A missing setting is a readiness gap. An unreadable setting stays unverified.
 
-If the granted forge connection exposes an authorized settings update, set just the field below to `true` and read back the same repository. Otherwise give the repository owner the repository URL and the applicable steps.
+A Fleet owner can preview one declared repository with `project_forge_hygiene_apply`. Supply its `projectId`, `repoId`, a non-empty `reason` of up to 4000 characters, the `settings` to enable, and `preview: true`. Use readiness findings to choose the repository and settings. Inspect the live values and planned changes. To apply, send the same selection and reason with `preview: false` and the returned `previewToken`. Changed repository identity or settings require a fresh preview.
 
-- GitHub administrator. Open **Settings → General → Pull Requests** and enable **Automatically delete head branches** (`delete_branch_on_merge`). The REST update is `PATCH /repos/{owner}/{repo}`.
-- GitLab Maintainer or Owner. Open **Settings → Merge requests** and enable **Delete source branch when merge request is accepted** by default (`remove_source_branch_after_merge`). The REST update is `PUT /projects/{url-encoded-project-path}`. This default applies to new merge requests.
-- Host administrator. Use documented `cleanup.keepWhen` values. Custom teardown scripts work inside the Fleet worktree.
+- GitHub supports `delete_branch_on_merge` (Automatically delete head branches). [GitHub repository settings API](https://docs.github.com/en/rest/repos/repos#update-a-repository)
+- GitLab supports `remove_source_branch_after_merge` (the default for new merge requests) and `only_allow_merge_if_pipeline_succeeds` (require a successful pipeline). A skipped-pipeline gap still needs separate remediation. [GitLab project settings API](https://docs.gitlab.com/api/projects/#edit-a-project)
+- For host cleanup findings, use the documented `cleanup.keepWhen` values. Custom teardown scripts work inside the Fleet worktree.
 
-Run `project_readiness` again after a change and report the resulting observation.
+Set up the [dedicated coordinator forge connection](designs/fleet-connections.md#forge-hygiene-credentials) in System › Access. Apply reports the provider readback, audit ID and queued readiness checks. Read readiness status after those checks finish to confirm the relevant Problems cleared.
 
 ### Repository access
 

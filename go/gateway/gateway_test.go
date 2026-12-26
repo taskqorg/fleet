@@ -265,6 +265,7 @@ func TestAccess(t *testing.T) {
 		{"project errors", projectErrors},
 		{"project site", projectSite},
 		{"coordinator-only connection", coordinatorOnlyConnection},
+		{"forge hygiene", forgeHygieneCalls},
 		{"site operation", siteOperations},
 		{"server commands", serverCommands},
 	} {
@@ -517,6 +518,88 @@ func testProviderCatalogue(t *testing.T) map[string]map[string]any {
 		t.Fatal(err)
 	}
 	return catalogue
+}
+
+func forgeHygieneCalls(t *testing.T) {
+	catalogue := testProviderCatalogue(t)
+	const key = "invented-forge-administrator-key"
+	for _, c := range []struct {
+		provider, method, path, selector, changes, identity string
+	}{
+		{contract.GitHubHygiene, "PATCH", "/repos/invented/repository", `"owner":"invented","repo":"repository"`,
+			`"delete_branch_on_merge":true`, `"full_name":"invented/repository"`},
+		{contract.GitLabHygiene, "PUT", "/api/v4/projects/invented%2Fgroup%2Frepository", `"project":"invented/group/repository"`,
+			`"only_allow_merge_if_pipeline_succeeds":true,"remove_source_branch_after_merge":true`, `"path_with_namespace":"invented/group/repository"`},
+	} {
+		t.Run(c.provider, func(t *testing.T) {
+			var gets, writes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.EscapedPath() != c.path || r.Header.Get("Authorization") != "Bearer "+key {
+					t.Errorf("wrong provider request: %s %s", r.Method, r.URL.EscapedPath())
+				}
+				if r.Method == "GET" {
+					gets.Add(1)
+					io.WriteString(w, `{"id":12,`+c.identity+`,`+c.changes+`,"runners_token":"invented-secret"}`)
+					return
+				}
+				writes.Add(1)
+				body, _ := io.ReadAll(r.Body)
+				if r.Method != c.method || string(body) != "{"+c.changes+"}" {
+					t.Errorf("unexpected write: %s %s", r.Method, body)
+				}
+				io.WriteString(w, `{"runners_token":"invented-secret"}`)
+			}))
+			t.Cleanup(server.Close)
+			f := newFixture(t, server.URL, "invented-unused-fixture-key")
+			entry := catalogue[c.provider]
+			entry["baseUrl"] = server.URL
+			f.write(map[string]any{
+				"schema": 2, "generated_ms": 1,
+				"providers": map[string]any{c.provider: entry},
+				"connections": map[string]any{c.provider: map[string]any{"provider": c.provider, "intake": "all",
+					"tools": []string{contract.HygieneRead, contract.HygieneEnable},
+					"keys":  []map[string]string{{"id": fp(key), "state": "active"}}}},
+				"tokens": []map[string]any{
+					{"sha256": sha(testToken), "executionId": "worker", "directedBy": "owner@example.invalid", "projectId": "invented", "connections": []string{c.provider}},
+					{"sha256": sha("invented-service-run"), "executionId": c.provider + "-read:fixture", "systemActor": "coordinator", "projectId": "invented", "connections": []string{c.provider}},
+				},
+				"usageTokenSha256": sha("usage-token"),
+			})
+			keyDir := filepath.Join(f.dir, "keys", c.provider)
+			if err := os.MkdirAll(keyDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(keyDir, fp(key)), []byte(key+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.adoptWritten()
+
+			call := func(tool, token, args string, want int) map[string]any {
+				t.Helper()
+				status, _, reply := f.raw("POST", "/v1/call/"+c.provider+"/"+tool, "Bearer "+token, args)
+				if status != want {
+					t.Fatalf("%s: HTTP %d, want %d", tool, status, want)
+				}
+				return reply
+			}
+			read := "{" + c.selector + "}"
+			write := "{" + c.selector + "," + c.changes + "}"
+			const service = "invented-service-run"
+			call(contract.HygieneRead, testToken, read, 404)
+			call(contract.HygieneEnable, testToken, write, 404)
+			call(contract.HygieneEnable, service, "{"+c.selector+","+c.changes+`,"visibility":"public"}`, 400)
+			call(contract.HygieneEnable, service, strings.Replace(write, "true", "false", 1), 400)
+			call(contract.HygieneEnable, service, read, 400)
+			reply := call(contract.HygieneRead, service, read, 200)
+			if reply["id"] != float64(12) || reply["runners_token"] != nil {
+				t.Fatal("forge readback omitted identity or exposed an unrelated field")
+			}
+			call(contract.HygieneEnable, service, write, 200)
+			if gets.Load() != 1 || writes.Load() != 1 {
+				t.Fatalf("provider received %d reads and %d writes, expected one each", gets.Load(), writes.Load())
+			}
+		})
+	}
 }
 
 // A run reads only the Bugsink project that its Fleet project names.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -94,18 +95,30 @@ func billedCall(q *Request, connection, tool string) (bool, error) {
 // snapshotProviders: the catalogue as the gateway gets it; FLEET_BUGSINK_INGEST, the address the tunnel forwards to,
 // is the bugsink API's address too, so one setting moves both (docs/designs/fleet-error-tracking.md).
 func snapshotProviders() map[string]contract.GatewayProvider {
-	v := strings.TrimRight(os.Getenv("FLEET_BUGSINK_INGEST"), "/")
-	if v == "" {
-		return gatewayProviders
+	bugsink := strings.TrimRight(os.Getenv("FLEET_BUGSINK_INGEST"), "/")
+	gitlab := gitlabHygieneOrigin()
+	out := maps.Clone(gatewayProviders)
+	if bugsink != "" {
+		p := out[bugsinkConn]
+		p.BaseUrl = bugsink
+		out[bugsinkConn] = p
 	}
-	out := make(map[string]contract.GatewayProvider, len(gatewayProviders))
-	for k, p := range gatewayProviders {
-		if k == bugsinkConn {
-			p.BaseUrl = v
-		}
-		out[k] = p
-	}
+	p := out[contract.GitLabHygiene]
+	p.BaseUrl = firstString(gitlab, p.BaseUrl)
+	out[contract.GitLabHygiene] = p
 	return out
+}
+
+func gitlabHygieneOrigin() string {
+	origin := strings.TrimRight(os.Getenv("FLEET_GITLAB_HYGIENE_ORIGIN"), "/")
+	if origin == "" {
+		return gatewayProviders[contract.GitLabHygiene].BaseUrl
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	return origin
 }
 
 // usageUnits: the units in which a provider's replies report what a call used. A tool that names no usage field reports none.
@@ -1086,6 +1099,42 @@ const providersJSON = `
       }
      }
     }
+   }
+  }
+ },
+ "github-hygiene": {
+  "baseUrl": "https://api.github.com",
+  "instructions": "Coordinator-only repository hygiene using a dedicated GitHub Administration token.",
+  "tools": {
+   "settings_get": {
+    "method": "GET", "path": "/repos/{owner}/{repo}",
+    "unit": "requests", "charge": "free", "forbiddenIsCall": true, "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$"}
+   },
+   "settings_enable": {
+    "method": "PATCH", "path": "/repos/{owner}/{repo}",
+    "unit": "requests", "charge": "free", "forbiddenIsCall": true, "idempotent": false,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$"}
+   }
+  }
+ },
+ "gitlab-hygiene": {
+  "baseUrl": "https://gitlab.ufobe.com",
+  "instructions": "Coordinator-only repository hygiene using a dedicated GitLab Maintainer token.",
+  "tools": {
+   "settings_get": {
+    "method": "GET", "path": "/api/v4/projects/{project}",
+    "unit": "requests", "charge": "free", "forbiddenIsCall": true, "idempotent": true,
+    "pathPatterns": {"project": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$"},
+    "pathSegmentFields": ["project"]
+   },
+   "settings_enable": {
+    "method": "PUT", "path": "/api/v4/projects/{project}",
+    "unit": "requests", "charge": "free", "forbiddenIsCall": true, "idempotent": false,
+    "pathPatterns": {"project": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$"},
+    "pathSegmentFields": ["project"]
    }
   }
  },

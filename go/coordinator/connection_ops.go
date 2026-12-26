@@ -115,6 +115,14 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 	if _, known := gatewayProviders[provider]; !connName.MatchString(name) || !known {
 		return nil, fail(400, "Expected name and a known provider")
 	}
+	if contract.ForgeHygieneProvider(provider) || contract.ForgeHygieneProvider(name) {
+		if q.person == nil || !fullAccess(q.person) || byAgent(q) {
+			return nil, fail(403, "Configuring forge hygiene credentials requires Fleet administration access outside a managed run")
+		}
+		if name != provider {
+			return nil, fail(400, "A forge hygiene connection must use its provider name")
+		}
+	}
 	if provider == contract.ProjectHTTPProvider {
 		if !fullAccess(q.person) {
 			return nil, fail(403, "Configuring the HTTP destination requires Fleet administration access")

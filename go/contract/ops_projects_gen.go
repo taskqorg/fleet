@@ -227,6 +227,27 @@ func (v *AppsPingReply) Validate() error {
 
 type AppsPingRequest = map[string]json.RawMessage
 
+type ForgeHygieneSetting string
+
+const (
+	ForgeHygieneSettingDeleteBranchOnMerge              ForgeHygieneSetting = "delete_branch_on_merge"
+	ForgeHygieneSettingRemoveSourceBranchAfterMerge     ForgeHygieneSetting = "remove_source_branch_after_merge"
+	ForgeHygieneSettingOnlyAllowMergeIfPipelineSucceeds ForgeHygieneSetting = "only_allow_merge_if_pipeline_succeeds"
+)
+
+// ForgeHygieneSettingValues lists every ForgeHygieneSetting in schema order.
+var ForgeHygieneSettingValues = []ForgeHygieneSetting{ForgeHygieneSettingDeleteBranchOnMerge, ForgeHygieneSettingRemoveSourceBranchAfterMerge, ForgeHygieneSettingOnlyAllowMergeIfPipelineSucceeds}
+
+// Valid: v is one of the schema's values.
+func (v ForgeHygieneSetting) Valid() bool {
+	for _, x := range ForgeHygieneSettingValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type HostProjectRemoveReply struct {
 	ActiveCommands int64    `json:"activeCommands"`
 	ActiveRuns     int64    `json:"activeRuns"`
@@ -621,6 +642,64 @@ func (v *ProjectCreateRequest) Validate() error {
 	return nil
 }
 
+type ProjectForgeHygieneApplyReply struct {
+	After          map[string]bool        `json:"after,omitempty"`
+	Applied        bool                   `json:"applied"`
+	AuditId        *string                `json:"auditId,omitempty"`
+	Before         map[string]bool        `json:"before"`
+	Enable         []ForgeHygieneSetting  `json:"enable"`
+	PreviewToken   *string                `json:"previewToken,omitempty"`
+	ReadinessError *string                `json:"readinessError,omitempty"`
+	ReadinessHosts []ProjectReadinessHost `json:"readinessHosts,omitempty"`
+	Repository     string                 `json:"repository"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectForgeHygieneApplyReply) Validate() error {
+	if v.Before == nil {
+		return Missing("before")
+	}
+	if v.Enable == nil {
+		return Missing("enable")
+	}
+	for i := range v.Enable {
+		if err := Check(&v.Enable[i], "enable"); err != nil {
+			return err
+		}
+	}
+	for i := range v.ReadinessHosts {
+		if err := Check(&v.ReadinessHosts[i], "readinessHosts"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ProjectForgeHygieneApplyRequest struct {
+	Preview      bool                  `json:"preview"`
+	PreviewToken *string               `json:"previewToken,omitempty"`
+	ProjectId    string                `json:"projectId"`
+	Reason       string                `json:"reason"`
+	RepoId       string                `json:"repoId"`
+	Settings     []ForgeHygieneSetting `json:"settings"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectForgeHygieneApplyRequest) Validate() error {
+	if v.Settings == nil {
+		return Missing("settings")
+	}
+	for i := range v.Settings {
+		if err := Check(&v.Settings[i], "settings"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ProjectForgeHygieneApplyRequest) Closed() bool { return true }
+
 type ProjectInitialAccessRevokeReply = map[string]json.RawMessage
 
 type ProjectInitialAccessRevokeRequest struct {
@@ -868,6 +947,7 @@ func init() {
 		"project_apps":                  {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "The project's apps (docs/designs/fleet-project-apps.md): state, pipelines, callback origins, limits, keys (created, last use, taken, retired), last use, and use over 30 days (runs, failed runs, leaf cost). Never a key value.", Changes: []string{"project-app", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"project_archive":               {Read: false, Long: false, Errors: []int{403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Fleet administration access required. Retires a project for good: it leaves project_list and every project view; task_create, session_start, project_update and project_create refuse its id afterwards. Refused (409) while the project has open tasks, unarchived sessions or running executions. Idempotent: archiving again repeats only the key cleanup. Each git connection that no live project names any more gets a connection-remove command on every host that reports it; the reply lists them as connectionRemovals (host/connection). A project whose config/projects file still ships comes back at the next coordinator start, so remove the file too.", InputSchema: json.RawMessage("{\"$comment\":\"Fleet administration access required. Retires a project for good: it leaves project_list and every project view; task_create, session_start, project_update and project_create refuse its id afterwards. Refused (409) while the project has open tasks, unarchived sessions or running executions. Idempotent: archiving again repeats only the key cleanup. Each git connection that no live project names any more gets a connection-remove command on every host that reports it; the reply lists them as connectionRemovals (host/connection). A project whose config/projects file still ships comes back at the next coordinator start, so remove the file too.\",\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"project_create":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Create a project (requestId, id, content). A project that a bot's run creates takes only the settings that a new project needs; the reply's note names those left at their default, and integration.autoMerge is off, until a person sets them", InputSchema: json.RawMessage("{\"properties\":{\"content\":{\"additionalProperties\":false,\"properties\":{\"contextFiles\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"settings\":{\"additionalProperties\":true,\"properties\":{\"agentSiteAccess\":{\"properties\":{\"defaultTargetId\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"web\",\"not_a_web_app\"],\"type\":\"string\"},\"targets\":{\"items\":{\"properties\":{\"authKind\":{\"enum\":[\"cloudflare_access\",\"verification_header\",\"none\"],\"type\":\"string\"},\"expectedIdentity\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"origin\":{\"type\":\"string\"},\"probe\":{\"properties\":{\"expectedStatus\":{\"type\":\"integer\"},\"identityField\":{\"type\":\"string\"},\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\"],\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\",\"method\",\"expectedStatus\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"scope\":{\"enum\":[\"verify_read_only\",\"operator\"],\"type\":\"string\"}},\"required\":[\"id\",\"origin\",\"scope\",\"roles\",\"authKind\",\"probe\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"}},\"required\":[\"mode\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"type\":\"object\"}},\"required\":[\"settings\",\"contextFiles\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"id\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"id\",\"content\"],\"type\":\"object\"}")},
+		"project_forge_hygiene_apply":   {Read: false, Long: true, Errors: []int{400, 403, 404, 409, 502}, Auth: "owner", Agent: "tool", Description: "Preview or apply selected repository hygiene settings for one declared project repository. Supply preview true first, inspect the live settings and planned changes, then repeat the selection and reason with preview false and the returned previewToken. Apply reads back the settings, audits the change and queues project readiness.", InputSchema: json.RawMessage("{\"properties\":{\"preview\":{\"type\":\"boolean\"},\"previewToken\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"},\"settings\":{\"items\":{\"enum\":[\"delete_branch_on_merge\",\"remove_source_branch_after_merge\",\"only_allow_merge_if_pipeline_succeeds\"],\"type\":\"string\"},\"minItems\":1,\"type\":\"array\"}},\"required\":[\"projectId\",\"repoId\",\"settings\",\"preview\",\"reason\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"project_initial_access_revoke": {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revoke a project's initial access grants (projectId, baseAccessVersion)", InputSchema: json.RawMessage("{\"properties\":{\"baseAccessVersion\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"baseAccessVersion\"],\"type\":\"object\"}")},
 		"project_prepare_checkout":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "bound:project", Description: "Prepare the primary repository checkout on hostId or all online executor hosts in scope using their existing credentials. Requires project_update authority. Reuse requestId to retrieve the original dispatch. Read each executionId with execution_status for failure reasons or the linked readinessExecutionId.", InputSchema: json.RawMessage("{\"properties\":{\"hostId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"maxLength\":200,\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\"],\"type\":\"object\"}")},
 		"project_update":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "bound:project", Description: "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first. No agent changes integration or approvals; a bot's run also cannot change access or routing.", InputSchema: json.RawMessage("{\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"content\":{\"additionalProperties\":false,\"properties\":{\"contextFiles\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"settings\":{\"additionalProperties\":true,\"properties\":{\"agentSiteAccess\":{\"properties\":{\"defaultTargetId\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"web\",\"not_a_web_app\"],\"type\":\"string\"},\"targets\":{\"items\":{\"properties\":{\"authKind\":{\"enum\":[\"cloudflare_access\",\"verification_header\",\"none\"],\"type\":\"string\"},\"expectedIdentity\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"origin\":{\"type\":\"string\"},\"probe\":{\"properties\":{\"expectedStatus\":{\"type\":\"integer\"},\"identityField\":{\"type\":\"string\"},\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\"],\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\",\"method\",\"expectedStatus\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"scope\":{\"enum\":[\"verify_read_only\",\"operator\"],\"type\":\"string\"}},\"required\":[\"id\",\"origin\",\"scope\",\"roles\",\"authKind\",\"probe\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"}},\"required\":[\"mode\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"type\":\"object\"}},\"required\":[\"settings\",\"contextFiles\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"projectId\":{\"type\":\"string\"},\"repoSha\":{\"type\":[\"string\",\"null\"]},\"requestId\":{\"type\":\"string\"}},\"required\":[\"requestId\",\"projectId\",\"baseRevision\",\"content\"],\"type\":\"object\"}")},

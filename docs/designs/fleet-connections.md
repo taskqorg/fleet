@@ -114,6 +114,14 @@ An HTTP 403 from `org_runners` reports unknown runner inventory with the failure
     *   **No answer.** The key shows the usage as unknown with the reason, keeps its last comparison and claims nothing new. No Problem opens; the next settled reading continues the same window.
     *   The key's recorded sum since the first observation stays in its baseline, only for `least_used` at a provider that reports no usage per key.
 
+### Forge hygiene credentials
+
+`github-hygiene` and `gitlab-hygiene` are dedicated provider types and connection names for [repository hygiene](../configuration.md#repository-hygiene). Grant the connection to the projects it serves. Its gateway tools are `settings_get` and `settings_enable`. Only the coordinator's project-scoped service token for that connection can call them. Managed runs and personal connection tokens cannot acquire the credential, including when a differently named connection uses one of these providers.
+
+For GitHub use a fine-grained token scoped to the selected repositories with Administration read and write. For GitLab use a project or group token with the Maintainer role and `api` scope for the selected repositories. The GitHub origin is github.com. GitLab defaults to gitlab.ufobe.com. An installation can set the coordinator's `FLEET_GITLAB_HYGIENE_ORIGIN` to its HTTPS GitLab origin, with no path. The project remote must match the configured forge host.
+
+Create the dedicated connection in System › Access and use `connections_key_request` or System › Access to supply its key. The operation reports missing credentials and confirmed permission refusals without falling back to the project's publishing connection.
+
 ### 3. Gateway
 
 *   **Code.** `go/gateway` is independent of the coordinator and Postgres so coordinator restarts do not stop calls. It provides snapshot adoption, disabled-key persistence, provider error mapping, spool and loss counter:

@@ -105,6 +105,42 @@ func TestWhatARunMayHold(t *testing.T) {
 		}
 	})
 
+	t.Run("forge hygiene approval", func(t *testing.T) {
+		q := &Request{person: &Person{Owner: true, Email: "owner@example.invalid"}, agent: "execution:invented"}
+		err := opGates[forgeHygieneOp](q)
+		if status, _, _ := errorAnswer(err); err == nil || status != 403 || contract.Operations[forgeHygieneOp].Auth != "owner" {
+			t.Fatalf("managed owner-directed run passed forge hygiene authority: %v", err)
+		}
+		ref := contract.RepoRef{Provider: "gitlab", Host: "gitlab.ufobe.com", Slug: "invented/subgroup/repository"}
+		reply := []byte(`{"id":54,"path_with_namespace":"invented/subgroup/repository","remove_source_branch_after_merge":false,"only_allow_merge_if_pipeline_succeeds":true}`)
+		req := &contract.ProjectForgeHygieneApplyRequest{ProjectId: "invented", RepoId: "main", Reason: "Enable cleanup",
+			Settings: []contract.ForgeHygieneSetting{contract.ForgeHygieneSettingRemoveSourceBranchAfterMerge, contract.ForgeHygieneSettingOnlyAllowMergeIfPipelineSucceeds}}
+		id, before, err := decodeHygieneSettings(reply, ref, req.Settings)
+		if err != nil || id != 54 || before[string(req.Settings[0])] || !before[string(req.Settings[1])] {
+			t.Fatalf("forge settings: repo %d, values %v, error %v", id, before, err)
+		}
+		preview := hygienePreviewToken(q.person.Email, req, ref, id, before)
+		if otherID := hygienePreviewToken(q.person.Email, req, ref, id+1, before); preview == otherID {
+			t.Fatal("preview survived a repository replacement")
+		}
+		after := map[string]bool{string(req.Settings[0]): true, string(req.Settings[1]): true}
+		if changed := hygienePreviewToken(q.person.Email, req, ref, id, after); preview == changed {
+			t.Fatal("preview survived a settings change")
+		}
+		if _, _, err := decodeHygieneSettings(reply, ref, []contract.ForgeHygieneSetting{contract.ForgeHygieneSettingDeleteBranchOnMerge}); err == nil {
+			t.Fatal("missing forge settings were treated as false")
+		}
+		for _, provider := range []string{contract.GitHubHygiene, contract.GitLabHygiene} {
+			for _, name := range []string{provider, "invented-alias"} {
+				conn := apiConnection{Name: name, Provider: provider, Access: connAccess{Projects: []string{"*"}}}
+				run := mintRun{ExecutionID: ptr("invented-worker"), ProjectID: ptr("invented"), DirectedBy: &q.person.Email}
+				if runConnectionAllowed(q, conn, run) {
+					t.Fatalf("worker received %s via %s", provider, name)
+				}
+			}
+		}
+	})
+
 	t.Run("connections", func(t *testing.T) {
 		pins := func(change func(*mintRun)) mintRun {
 			r := mintRun{ExecutionID: ptr(pinsWriteConn + "-read:1"), ProjectID: ptr("fleet"), Step: true, SystemActor: ptr("coordinator")}

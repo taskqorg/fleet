@@ -391,7 +391,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]contract.GatewayKey,
 
 func (g *gateway) call(ctx context.Context, name string, c connection, p provider, t tool, path string, b body) (result *answer) {
 	retryDeadline := time.Now().Add(g.config.requestTimeout)
-	retried := false
+	retried, attempted := false, false
 	keys, retryAfterSec := g.orderedKeys(name, c)
 	if len(keys) == 0 {
 		if retryAfterSec > 0 {
@@ -441,6 +441,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			}
 			return g.send(ctx, t.Method, providerURL(p, value, path), deref(p.KeyHeader), keyInHeader(p, value), b, t.Headers)
 		}
+		attempted = true
 		response, data, err := send(ctx)
 		if !retried && err == nil && b.open == nil && githubReadRetry(c, t, response) {
 			retryCtx, cancel := context.WithDeadline(ctx, retryDeadline)
@@ -582,6 +583,20 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 				}
 			}
 		}
+		if contract.ForgeHygieneProvider(c.Provider) {
+			var fields map[string]json.RawMessage
+			if status >= 200 && status <= 299 && t.Method == http.MethodGet {
+				// Project replies can carry other settings and secrets such as GitLab runner tokens.
+				_ = json.Unmarshal(data, &fields)
+				for name := range fields {
+					if name != "id" && name != "full_name" && name != "path_with_namespace" && !contract.ForgeHygieneSettingAllowed(c.Provider, name) {
+						delete(fields, name)
+					}
+				}
+			}
+			data, _ = json.Marshal(fields)
+		}
+
 		// A text tool's reply (Bugsink's Markdown stacktrace) reaches the caller as {"text": ...}: callers read JSON only.
 		if t.TextReply != nil && *t.TextReply && status >= 200 && status <= 299 && !json.Valid(data) {
 			// nonUtf8: a literal U+FFFD in the text is not told from a replaced byte otherwise.
@@ -640,6 +655,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			a.problem, a.problemStatus = &text, status
 		}
 		return a
+	}
+	if !attempted && contract.ForgeHygieneProvider(c.Provider) {
+		return refusal(503, "error", "no-usable-key", "no active key could be loaded")
 	}
 	return refusal(502, "error", "provider-unreachable", "no key reached the provider; last failure: "+lastFailure)
 }
@@ -765,6 +783,10 @@ func (g *gateway) resolve(q *request) {
 	} else {
 		q.offered = q.offered && known && contains(c.Tools, q.tool)
 	}
+	if contract.ForgeHygieneProvider(c.Provider) || contract.ForgeHygieneProvider(q.connection) {
+		q.offered = q.offered && q.run != nil && q.run.ExperimentId == "" &&
+			contract.ForgeHygieneService(q.connection, c.Provider, q.run.ExecutionId, q.run.ProjectId, deref(q.run.SystemActor), q.run.DirectedBy)
+	}
 	if (q.tool == "send_photo" || q.tool == "send_media_group") && c.Provider == "telegram" {
 		q.offered = q.offered && (isTelegramPhoto(q) || isTelegramMediaGroup(q)) && q.run != nil && q.run.SystemActor != nil &&
 			*q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
@@ -840,7 +862,8 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	projectCreate := q.tool == "project_create" && (c.Provider == "youtrack" || c.Provider == "youtrack-legacy-attachments")
 	handoffResolve := c.Provider == "youtrack" && q.tool == "handoff_resolve"
 	outsideWrite := c.Provider == "youtrack" && (q.tool == "outside_comment_add" || q.tool == "outside_issue_create" || q.tool == "outside_issue_update")
-	singleWrite := projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
+	hygieneWrite := contract.ForgeHygieneProvider(c.Provider) && q.tool == contract.HygieneEnable
+	singleWrite := hygieneWrite || projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
 	if singleWrite && c.KeyPolicy != nil {
 		// The coordinator reads back these writes before deciding whether to retry.
 		policy := *c.KeyPolicy
@@ -863,6 +886,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 				return refusal(400, "error", "bad-request", "Anthropic input is invalid or unsupported; only nonstreaming Messages and model pages are supported")
 			}
 		}
+	}
+	if hygieneWrite && !hygieneBodyAllowed(c.Provider, args) {
+		return refusal(400, "error", "bad-request", "Supply only supported repository hygiene settings with value true")
 	}
 	var sent []byte
 	if handoffResolve {
@@ -1607,6 +1633,15 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 		panic(http.ErrAbortHandler)
 	}
 	return nil
+}
+
+func hygieneBodyAllowed(provider string, args map[string]json.RawMessage) bool {
+	for setting, value := range args {
+		if !contract.ForgeHygieneSettingAllowed(provider, setting) || strings.TrimSpace(string(value)) != "true" {
+			return false
+		}
+	}
+	return len(args) != 0
 }
 
 // fillPath puts body fields into {field} in the catalogue path (Meshy task id); a used field leaves the body.
