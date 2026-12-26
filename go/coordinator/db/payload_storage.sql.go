@@ -38,7 +38,7 @@ func (q *Queries) PayloadCommandCompact(ctx context.Context, arg PayloadCommandC
 }
 
 const payloadCommandsPending = `-- name: PayloadCommandsPending :many
-SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE kind IN ('start', 'resume', 'steer') AND status IN ('completed', 'failed', 'stopped') AND payload_refs IS NULL
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs, quota_proof_binding_key FROM command WHERE kind IN ('start', 'resume', 'steer') AND status IN ('completed', 'failed', 'stopped') AND payload_refs IS NULL
  ORDER BY seq LIMIT $1
 `
 
@@ -67,6 +67,7 @@ func (q *Queries) PayloadCommandsPending(ctx context.Context, batchSize int32) (
 			&i.UpdatedAt,
 			&i.TombstonedAt,
 			&i.PayloadRefs,
+			&i.QuotaProofBindingKey,
 		); err != nil {
 			return nil, err
 		}

@@ -95,13 +95,10 @@ const accountBindingQuotaIdentity = `-- name: AccountBindingQuotaIdentity :one
 WITH latest_command_proofs AS (
  SELECT x.kind='agent_run' AS is_run, x.started_at, x.data, e.payload, e.seq AS event_seq
  FROM (
-  SELECT c.execution_id, c.host_id, c.kind, c.seq
+  SELECT c.execution_id, c.host_id, c.kind, c.seq, c.payload
   FROM command c
   WHERE c.host_id=$1::text
-    AND ((c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
-      OR (c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
-    AND CASE WHEN c.kind='start' THEN c.payload #>> '{payload,account}'
-        ELSE c.payload #>> '{payload,binding}' END=$2::text
+    AND c.quota_proof_binding_key=md5($2::text)
   ORDER BY c.seq DESC
  ) c
  CROSS JOIN LATERAL (
@@ -110,6 +107,8 @@ WITH latest_command_proofs AS (
   WHERE x.id=c.execution_id AND x.host_id=c.host_id AND x.account_id=$3::text
     AND ((c.kind='account-inspect' AND x.kind IN ('host_job','tool_run'))
       OR (c.kind='start' AND x.kind='agent_run'))
+    AND CASE WHEN c.kind='start' THEN c.payload #>> '{payload,account}'
+        ELSE c.payload #>> '{payload,binding}' END=$2::text
   OFFSET 0 -- keep the ordered command scan outside the execution lookup
  ) x
  CROSS JOIN LATERAL (

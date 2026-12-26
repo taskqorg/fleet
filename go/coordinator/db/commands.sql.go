@@ -11,7 +11,7 @@ import (
 
 const commandByID = `-- name: CommandByID :one
 
-SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE id=$1
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs, quota_proof_binding_key FROM command WHERE id=$1
 `
 
 // Host commands (commands.go, docs/designs/fleet-standard.md S5): commandTransition alone moves a command's status.
@@ -34,6 +34,7 @@ func (q *Queries) CommandByID(ctx context.Context, id string) (Command, error) {
 		&i.UpdatedAt,
 		&i.TombstonedAt,
 		&i.PayloadRefs,
+		&i.QuotaProofBindingKey,
 	)
 	return i, err
 }
@@ -117,7 +118,7 @@ func (q *Queries) CommandUpsert(ctx context.Context, arg CommandUpsertParams) er
 }
 
 const commands = `-- name: Commands :many
-SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs, quota_proof_binding_key FROM command
 WHERE ($1::text IS NULL OR execution_id = $1)
  AND ($2::text IS NULL OR session_id = $2)
  AND ($3::text IS NULL OR kind = $3)
@@ -162,6 +163,7 @@ func (q *Queries) Commands(ctx context.Context, arg CommandsParams) ([]Command, 
 			&i.UpdatedAt,
 			&i.TombstonedAt,
 			&i.PayloadRefs,
+			&i.QuotaProofBindingKey,
 		); err != nil {
 			return nil, err
 		}
