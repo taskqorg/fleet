@@ -76,7 +76,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   link's destination in a new Chromium tab, like the browser's Open Link in New Tab command.
   Only the exact blank tab created by the adapter is admitted. Before navigating, the adapter
   installs request interception and applies session emulation. The first request must be for the
-  link's document before the adapter allows other same-origin requests.
+  link's document before the adapter allows other same-origin requests. The document must load
+  successfully at the link's URL. It may then update its address within the same origin through
+  the History API. The result reports the tab's current URL.
   Other popups remain blocked. `return_tab` closes the extra tab and activates the same original document.
   Use `evaluate` before opening and after returning to compare the original route, document focus,
   focused control, page and pane scroll positions, and the card state. Record the destination and each
