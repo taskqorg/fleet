@@ -82,7 +82,7 @@ func endReadinessSpan(ctx context.Context, span *obs.Span, ok bool) {
 		return
 	}
 	if !ok {
-		span.Fail("internal")
+		span.Outcome = obs.Refused
 	}
 	span.End(nil)
 }

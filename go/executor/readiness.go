@@ -184,6 +184,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		remote := str0(r.Remote)
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
+		var probeErr error
 		switch {
 		case !validRemote(remote):
 			failed = "invalid-remote"
@@ -201,8 +202,10 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 					failed = gitReason("ls-remote", exit.ExitCode(), stderr.String())
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 					failed = "ls-remote-deadline"
+					probeErr = err
 				default:
 					failed = "git-unavailable"
+					probeErr = err
 				}
 			}
 		}
@@ -214,7 +217,11 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		if failed == "" && checkout != "" {
 			result.Reason = new(contract.CheckFetched)
 		}
-		endReadinessSpan(ctx, span, failed == "")
+		if probeErr != nil {
+			span.End(probeErr)
+		} else {
+			endReadinessSpan(ctx, span, failed == "")
+		}
 		return result
 	}
 	boundHere := false
