@@ -351,7 +351,13 @@ func matchesCheckoutConversion(w string, root *os.Root, entry trackedBlob) (bool
 		return false, nil
 	}
 	expected := sha256.New()
-	cmd := hardenedGit("-C", w, "cat-file", "--filters", "--path="+entry.path, entry.oid)
+	// check-attr prints the same values for the built-in attribute states
+	// and drivers with those names. Disable both possible external drivers
+	// before asking Git to apply the built-in checkout conversions.
+	cmd := hardenedGit("-C", w,
+		"-c", "filter.unset.process=", "-c", "filter.unset.smudge=", "-c", "filter.unset.required=false",
+		"-c", "filter.unspecified.process=", "-c", "filter.unspecified.smudge=", "-c", "filter.unspecified.required=false",
+		"cat-file", "--filters", "--path="+entry.path, entry.oid)
 	cmd.Stdout = expected
 	if err := cmd.Run(); err != nil {
 		return false, err
