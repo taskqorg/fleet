@@ -1,0 +1,146 @@
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { Portal } from '@solidjs/web';
+import type { HostRow, RunnerRun } from '../../../../contracts/generated/ops.ts';
+import { clock, duration } from '../format.ts';
+import { ChartDetails } from './chart-details.tsx';
+import { hostActivity, hostActivityBucket, hostActivityWindow, type HostMark, type HostSpan } from './host-activity.ts';
+import { LiveRow } from './live-row.tsx';
+import { lifeOf } from '../registry.ts';
+import { WorkerSlot, type WorkerSlotProps } from './worker-slot.tsx';
+
+const runName = (run: RunnerRun) => run.taskTitle || run.sessionTitle || run.kind.replaceAll('_', ' ');
+const spanName = (span: HostSpan) => [span.run.taskCode || span.run.sessionCode, runName(span.run), span.phase].filter(Boolean).join(' · ');
+type TrackPoint = { trackId: string; time: number; runId?: string; bin?: number; x: number; y: number };
+
+export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: HostRow; runs: readonly RunnerRun[]; partial: boolean; now: number }) {
+  let chart!: HTMLElement;
+  let trigger: HTMLElement | undefined;
+  const [hover, setHover] = createSignal<TrackPoint>();
+  const [pinned, pin] = createSignal<TrackPoint>();
+  const position = () => pinned() ?? hover();
+  const plot = createMemo(() => hostActivity(p.runs, p.now, p.host));
+  const found = () => plot().spans.find(span => span.run.id === position()?.runId);
+  const time = () => position()?.time;
+  const outsideWindow = () => time() != null && time()! < plot().from;
+  const cursor = () => found() ? plot().x(Math.max(found()!.from, time()!)) : time() != null ? plot().x(time()!) : undefined;
+  const clear = () => setHover(undefined);
+  const close = () => { clear(); pin(undefined); };
+  onSettled(() => {
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') clear(); };
+    window.addEventListener('scroll', clear, true);
+    window.addEventListener('resize', clear);
+    window.addEventListener('blur', clear);
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('resize', clear);
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('keydown', escape);
+    };
+  });
+  const fromPointer = (trackId: string, track: HTMLElement, x: number, y: number, marks: readonly HostMark[]): TrackPoint => {
+    const bounds = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (x - bounds.left) / bounds.width));
+    const mark = marks.find(mark => ratio * 100 >= mark.left && ratio * 100 <= mark.left + mark.width &&
+      y - bounds.top >= 2 + mark.lane * 11 && y - bounds.top <= 13 + mark.lane * 11);
+    return { trackId, time: plot().from + ratio * hostActivityWindow, runId: mark?.span?.run.id, bin: mark?.bin, x, y };
+  };
+  const fromMark = (trackId: string, mark: HostMark, button: HTMLElement): TrackPoint => {
+    const bounds = button.getBoundingClientRect();
+    return { trackId, time: Math.max(plot().from, mark.span?.from ?? mark.bin ?? plot().from),
+      runId: mark.span?.run.id, bin: mark.bin, x: bounds.left + bounds.width / 2, y: bounds.top };
+  };
+  const marks = () => plot().tracks.find(track => track.id === position()?.trackId)?.marks ?? [];
+  const markerIndex = () => marks().findIndex(mark => mark.span?.run.id === position()?.runId && mark.bin === position()?.bin);
+  const move = (direction: number) => {
+    const next = marks()[markerIndex() + direction];
+    const keep = pinned();
+    if (next && keep) pin({ ...keep, runId: next.span?.run.id, bin: next.bin, time: Math.max(plot().from, next.span?.from ?? next.bin ?? plot().from) });
+  };
+  const match = (ids?: string[]) => ids ? p.slots.filter(slot => slot.state === 'busy' && ids.some(id => slot.returnKey?.endsWith(':' + id))) : [];
+  const remaining = () => p.slots.filter(slot => !plot().tracks.some(track => match(track.activeIds).includes(slot)));
+  const jobs = () => {
+    const sample = position();
+    return sample ? plot().bins.get(sample.bin ?? Math.floor(sample.time / hostActivityBucket) * hostActivityBucket) ?? [] : [];
+  };
+  const concurrent = () => plot().spans.filter(span => span.kind !== 'job' && span.from <= (time() ?? 0) && span.until >= (time() ?? 0));
+  const failed = () => plot().spans.filter(span => span.failed).length;
+  const summary = () => <Show when={!outsideWindow() || found()} fallback={<p>Selected activity is outside the history window.</p>}>
+    <Show when={found()} fallback={<>
+      <div class="ht-top"><strong>Activity</strong><b class="mono">{time() != null ? clock(time()!) : '–'}</b></div>
+      <Show when={position()?.runId == null} fallback={<p>Selected run is no longer available.</p>}>
+        <div class="ht-stat"><span>Task runs</span><span class="mono">{p.partial ? '≥' : ''}{concurrent().filter(item => item.kind === 'task').length}</span></div>
+        <div class="ht-stat"><span>Sessions</span><span class="mono">{p.partial ? '≥' : ''}{concurrent().filter(item => item.kind === 'session').length}</span></div>
+        <div class="ht-stat"><span>Jobs · 3 min</span><span class="mono">{p.partial ? '≥' : ''}{jobs().length}</span></div>
+        <Show when={jobs().some(item => item.failed)}><div class="ht-stat"><span>Failed jobs</span><span class="mono">{jobs().filter(item => item.failed).length}</span></div></Show>
+      </Show>
+    </>}>{span => <>
+      <ul class="ht-task-card"><LiveRow kind="task" code={span().run.taskCode ?? span().run.sessionCode ?? undefined}
+        title={runName(span().run)} state={lifeOf.execution[span().run.state]} stateLabel={span().phase} /></ul>
+      <div class="ht-stat"><span>{span().phase}</span><span class="mono">{clock(span().from)}–{span().live ? 'now' : clock(span().until)} · {duration((span().until - span().from) / 1000).text}</span></div>
+      <Show when={span().run.model}><div class="ht-stat"><span>{span().run.harness}</span><span>{span().run.model}</span></div></Show>
+    </>}</Show>
+  </Show>;
+
+  return <section ref={chart} tabindex="-1" class="slot-past host-time" aria-label="Run history">
+    <div class="ht-info">
+      <Show when={p.host}><span data-ink="task">{p.host?.running} running</span></Show>
+      <Show when={p.host?.slotLimit != null}><span>{Math.max(0, p.host!.slotLimit! - p.host!.running)} free</span></Show>
+      <Show when={failed()}><span data-ink="error">{failed()} failed · 2h</span></Show>
+      <Show when={p.partial}><span>History may be incomplete</span></Show>
+    </div>
+    <Show when={remaining().length}><div class="slot-jobs"><For each={remaining()} keyed={false}>{slot => <WorkerSlot {...slot()} />}</For></div></Show>
+    <Show when={plot().spans.length} fallback={<span class="muted">{p.partial ? 'Recent runs unconfirmed' : 'No recorded runs in the last two hours'}</span>}>
+      <div class="ht-body">
+        <For each={plot().tracks} keyed={track => track.id}>{track => <>
+          <Show when={match(track().activeIds).length}><div class="slot-jobs ht-current">
+            <For each={match(track().activeIds)} keyed={false}>{slot => <WorkerSlot {...slot()} code={undefined} />}</For>
+          </div></Show>
+          <span class={track().activeIds ? 'ht-label mono ht-code' : 'ht-label'}>{track().name}
+            <b class="mono">{track().count == null ? '' : (p.partial ? '≥' : '') + track().count}</b>
+          </span>
+          <div class="ht-track" role="group" aria-label={track().name} style={{ 'block-size': Math.max(18, track().lanes * 11) + 'px' }}
+            onPointerMove={event => {
+              if (!pinned() && event.pointerType !== 'touch') setHover(fromPointer(track().id, event.currentTarget, event.clientX, event.clientY, track().marks));
+            }}
+            onPointerLeave={clear}
+            onClick={event => {
+              if (!pinned()) {
+                trigger = undefined;
+                pin(fromPointer(track().id, event.currentTarget, event.clientX, event.clientY, track().marks));
+              }
+            }}>
+            <For each={track().marks} keyed={mark => mark.id}>{mark => <button type="button" aria-haspopup="dialog"
+              aria-label={mark().span ? spanName(mark().span!) : 'Jobs · ' + clock(mark().bin!)}
+              onClick={event => {
+                event.stopPropagation();
+                if (!pinned()) {
+                  trigger = event.currentTarget;
+                  pin(fromMark(track().id, mark(), event.currentTarget));
+                }
+              }}
+              onFocus={event => { if (!pinned()) setHover(fromMark(track().id, mark(), event.currentTarget)); }} onBlur={clear}
+              data-ink={mark().tone} data-active={mark().span?.live ? 'yes' : undefined}
+              data-current={position()?.runId && mark().span?.run.id === position()?.runId || position()?.bin != null && mark().bin === position()?.bin ? 'yes' : undefined}
+              style={{ left: mark().left + '%', width: mark().width + '%', top: mark().lane * 11 + 2 + 'px', height: '8px' }} />}</For>
+            <Show when={!outsideWindow() && cursor() != null}><i class="ht-hair" style={{ left: cursor() + '%' }} /></Show>
+          </div>
+        </>}</For>
+        <span class="ht-label">2h</span><div class="ht-axis mono"><For each={plot().axis}>{tick => <span>{tick}</span>}</For></div>
+      </div>
+    </Show>
+    <Show when={!pinned() && hover()}>{point => <Portal>
+      <div class="ht-peek" role="tooltip" data-above={point().y > innerHeight / 2 ? 'yes' : 'no'}
+        style={{ '--at-x': point().x + 'px', '--at-y': (point().y + (point().y > innerHeight / 2 ? -12 : 12)) + 'px' }}>{summary()}</div>
+    </Portal>}</Show>
+    <Show when={pinned()}><ChartDetails anchor={chart} returnTo={trigger} label="Run details" close={close} move={move}
+      before={markerIndex() > 0} after={markerIndex() < marks().length - 1}>
+      {summary()}
+      <Show when={found()}>{span => <div class="cd-actions">
+        <Show when={span().run.taskCode}>{code => <a href={`/tasks/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Task</a>}</Show>
+        <Show when={span().run.sessionCode}>{code => <a href={`/conversations/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Session</a>}</Show>
+        <a href={`/executions/${encodeURIComponent(span().run.id)}`} target="_blank" rel="noopener noreferrer">Run</a>
+      </div>}</Show>
+    </ChartDetails></Show>
+  </section>;
+}

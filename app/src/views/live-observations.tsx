@@ -1,8 +1,8 @@
 import { createSignal, For, Show } from 'solid-js';
-import { currentLiveDisk, liveIntake } from '../live-history.ts';
+import { currentLiveDisk } from '../live-history.ts';
 import type { HostRow, LiveHostBucket, LiveHostHistoryReply } from '../../../contracts/generated/ops.ts';
 import {
-  Button, HarnessMark, LiveHistoryPlot, bytes, clock, harnesses, type Harness,
+  LiveHistoryPlot, bytes, clock,
 } from '../../../packages/ui/src/index.ts';
 
 const noHistory = Array<null>(12).fill(null);
@@ -29,54 +29,6 @@ export function historyInterval(history: LiveHostHistoryReply | null, index?: nu
 }
 
 
-export function LiveIntake(p: {
-  hosts: readonly HostRow[] | undefined;
-  history: LiveHostHistoryReply | null;
-  fresh: (host: HostRow) => boolean;
-  now: number;
-  stale: boolean;
-  historyStale: boolean;
-  passive: boolean;
-  onHost: (id: string) => void;
-}) {
-  const cursor = createHistoryCursor();
-  return <section class="live-intake" aria-label="Intake and launches in the last hour" data-stale={p.stale ? '' : undefined}>
-    <For each={[...hostNames]}>{([id, name]) => {
-      const host = () => p.hosts?.find(h => h.id === id);
-      const online = () => !!host() && !p.stale && p.fresh(host()!);
-      const state = () => p.stale ? {text: 'Status unconfirmed', tone: 'neutral'} : liveIntake(host(), online(), p.now);
-      const runs = () => p.history?.hosts.find(h => h.hostId === id)?.buckets;
-      const count = (index?: number) => index == null ? runs()?.reduce((total, b) => total + b.starts, 0) : runs()?.[index]?.starts;
-      const describe = (index?: number) => {
-        const value = count(index);
-        return `${index == null ? 'Last hour' : historyInterval(p.history, index)}: ${value == null ? 'launches unavailable' : `${value} ${value === 1 ? 'launch' : 'launches'}`}${p.historyStale ? ', stale' : ''}`;
-      };
-      const marks = () => [...new Set((host()?.harnessVersions ?? []).map(entry => entry.harness))]
-        .filter((h): h is Harness => h in harnesses);
-      return <div class="live-machine" data-tone={state().tone} aria-label={name}>
-        <div class="live-machine-head">
-          <Show when={!p.passive && host()} fallback={<b>{name}</b>}>
-            <Button kind="quiet" cls="live-machine-name" label={name} returnKey={`intake:${id}`} onClick={() => p.onHost(id)} />
-          </Show>
-          <For each={marks()}>{h => <HarnessMark h={h} />}</For>
-          <span class="mono live-machine-slots" aria-label="Occupied / effective slots">
-            {online() ? `${host()!.running} / ${host()!.slotLimit ?? '–'}` : '–'}
-          </span>
-        </div>
-        <div class="live-machine-facts">
-          <span class="live-machine-state">{state().text}</span>
-          <span class="live-machine-launches" data-stale={p.historyStale ? '' : undefined}>
-            <span class="mono" data-tip={describe(cursor.selected())}>{count(cursor.selected()) ?? '–'}</span>
-            <LiveHistoryPlot label={`${name} launches, five-minute buckets`} values={runs()?.map(b => b.starts) ?? noHistory}
-              describe={describe} selected={cursor.selected()} onPreview={p.passive ? undefined : cursor.preview}
-              onSelect={p.passive || !runs() ? undefined : cursor.keep} />
-          </span>
-        </div>
-      </div>;
-    }}</For>
-  </section>;
-}
-
 const percentText = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
 const finite = (value: number | undefined | null): value is number => value != null && Number.isFinite(value);
 function utilization(free: number | undefined | null, total: number | undefined | null) {
@@ -85,6 +37,7 @@ function utilization(free: number | undefined | null, total: number | undefined 
 const tone = (value?: number) => value == null ? undefined : value >= 95 ? 'danger' as const : value >= 80 ? 'attention' as const : undefined;
 
 export function LiveHostResources(p: {
+  info?: boolean;
   host: HostRow;
   history: LiveHostHistoryReply | null;
   cursor: Cursor;
@@ -128,7 +81,10 @@ export function LiveHostResources(p: {
     return point?.swapPressure && finite(point.swapUsedBytes) && finite(point.swapTotalBytes) ?
       `Swap ${bytes(point.swapUsedBytes).text} / ${bytes(point.swapTotalBytes).text}${point.swapPressure === 'growing' ? ', growing' : ''}` : undefined;
   };
-  return <div class="live-resources" data-stale={p.historyStale ? '' : undefined}>
+  if (p.info) return <div class="slot-storage">
+    <Show when={swap()}>{text => <span class="t-attention">{text()}</span>}</Show><span>{diskText()}</span>
+  </div>;
+  return <div class="live-resources" data-swap={swap() ? '' : undefined} data-stale={p.historyStale ? '' : undefined}>
     <For each={resources}>{name => {
       // Disk keeps one unit across all five-minute buckets. Unpaired historical free bytes are still useful.
       const values = () => buckets()?.map(point => name === 'Disk' ? point.diskFreeBytes ?? null : percent(name, point) ?? null) ?? noHistory;
@@ -149,9 +105,8 @@ export function LiveHostResources(p: {
           }}
           ceiling={name === 'Disk' ? undefined : 100} selected={selected()} onPreview={p.passive ? undefined : p.cursor.preview}
           onSelect={p.passive || !buckets() ? undefined : p.cursor.keep} />
-        <strong class="mono" data-tip={describe(selected())}>{percentText(percent(name))}</strong>
+        <strong class="mono" data-tip={[describe(selected()), name === "Disk" ? diskText() : name === "RAM" ? swap() : undefined].filter(Boolean).join(" · ")}>{percentText(percent(name))}</strong>
       </div>;
     }}</For>
-    <span class="live-disk-free"><Show when={swap()}>{text => <><span class="t-attention">{text()}</span> · </>}</Show>{diskText()}</span>
   </div>;
 }

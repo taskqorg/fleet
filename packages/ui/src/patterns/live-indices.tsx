@@ -21,8 +21,8 @@ const reasonNames: Record<string, string> = {
   blocked_problem: 'Blocked', awaiting_acceptance: 'Awaiting acceptance', pending_wake: 'Pending wake',
   paused: 'Paused or held', preparing: 'Preparing', no_run_or_wake: 'No run or wake', unknown: 'Unknown',
 };
-const share = (n: number | null | undefined) => n == null ? 'Unavailable' : percent(n, 1).text;
-const usd = (n: number | null | undefined) => n == null ? 'Unavailable' : money(n).text;
+const share = (n: number | null | undefined) => n == null ? '–' : percent(n, 1).text;
+const usd = (n: number | null | undefined) => n == null ? '–' : money(n).text;
 const stalled = (point: Flow | undefined) => Boolean(point?.eligible) && point!.moving === 0;
 const lowFlow = (point: Flow | undefined) => point?.share != null && point.share <= 0.05;
 const reasonKey = (reason: string) => reason === 'held' ? 'paused' : Object.hasOwn(reasonNames, reason) ? reason : 'unknown';
@@ -45,7 +45,7 @@ const leadY = (value: number) => stackBottom - (stackBottom - stackTop) *
   Math.log1p(Math.min(value, leadCap) / leadScaleOffset) / Math.log1p(leadCap / leadScaleOffset);
 
 type StackPoint = { values: (number | null)[]; tail?: number; burn?: boolean };
-type Mode = 'flow' | 'reasons' | 'lead' | 'cost';
+type Mode = 'delivery' | 'flow' | 'reasons' | 'lead' | 'cost';
 const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
 const knownSpend = (point?: Waste) => {
   if (!point) return null;
@@ -56,7 +56,7 @@ const knownSpend = (point?: Waste) => {
 };
 const burn = (point?: Waste) => point?.releases === 0 && ((knownSpend(point) ?? 0) > 0 || (point.billedUsd ?? 0) > 0);
 /** One canvas layer. `max` is the top of the value axis; `days` are the hour indexes where a local day starts. */
-function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?: Map<number, StackPoint>; max: number; days: number[] }) {
+export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?: Map<number, StackPoint>; max: number; days: number[] }) {
   let canvas!: HTMLCanvasElement;
   const paint = (data: [number[], Map<number, Flow> | undefined, Map<number, StackPoint> | undefined, number, Mode, number[]]) => {
     const [hours, flow, stack, max, mode, days] = data;
@@ -99,7 +99,23 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
           // No run and no wake is the stall itself: the danger tone, hatched to tell it from a named blocker.
           if (key === 'no_run_or_wake') {
             ctx.globalAlpha = .4; ctx.fillRect(x, top, width, height); ctx.globalAlpha = 1;
-            for (let row = top + ((x + top) % 4 + 4) % 4; row < top + height; row += 4) ctx.fillRect(x, row, width, 1);
+            if (height > 0) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(x, top, width, height);
+              ctx.clip();
+              ctx.strokeStyle = ctx.fillStyle;
+              ctx.lineWidth = 1.4;
+              // Match the legend: 45-degree strokes, four CSS pixels apart.
+              const step = 4 * Math.SQRT2;
+              ctx.beginPath();
+              for (let k = Math.floor((x + top) / step) * step; k <= x + width + top + height; k += step) {
+                ctx.moveTo(k - top, top);
+                ctx.lineTo(k - top - height, top + height);
+              }
+              ctx.stroke();
+              ctx.restore();
+            }
           } else ctx.fillRect(x, top, width, height);
           y -= size;
         };
@@ -109,7 +125,7 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
       probe.remove();
       return;
     }
-    const stackPlot = mode === 'lead' || mode === 'cost';
+    const stackPlot = mode === 'delivery' || mode === 'lead' || mode === 'cost';
     const top = stackPlot ? h * stackTop : 2;
     const bottom = stackPlot ? h * stackBottom : h - 2;
     const yAt = mode === 'lead' ? (v: number) => h * leadY(v)
@@ -118,12 +134,12 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
     ctx.strokeStyle = token('--line');
     ctx.lineWidth = 1;
     const guides = mode === 'lead' ? leadTicks.map(tick => tick.value) : [max / 2, max];
-    [0, ...guides].forEach(v => {
+    if (mode !== 'delivery') [0, ...guides].forEach(v => {
       const y = yAt(v);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     });
     if (stackPlot) {
-      const keys = mode === 'lead' ? stageKeys : spendKeys;
+      const keys = mode === 'delivery' ? ['peak','spike'] : mode === 'lead' ? stageKeys : spendKeys;
       const width = Math.max(1, cell * .76);
       hours.forEach((at, i) => {
         const point = stack?.get(at);
@@ -154,16 +170,18 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
         ctx.fillRect(x, h - 4, Math.max(1, Math.round((i + 1) * cell) - x), 4);
       });
     }
-    ctx.strokeStyle = token(mode === 'flow' ? '--running-fg' : '--fg-muted');
+    ctx.strokeStyle = token(mode === 'flow' ? '--running-fg' : mode==='delivery'?'--fg':'--fg-muted');
     ctx.fillStyle = ctx.strokeStyle;
-    ctx.lineWidth = mode === 'flow' ? 1.6 : 1.25;
+    ctx.lineWidth = mode === 'delivery' ? 1.8 : mode === 'flow' ? 1.6 : 1.25;
     let last: [number, number] | null = null;
     hours.forEach((at, i) => {
       const value = mode === 'flow' ? flow?.get(at)?.share : stack?.get(at)?.tail;
       if (value == null) { last = null; return; }
       const x = (i + .5) * cell, y = yAt(value);
       if (last) {
-        ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(x, y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(x, y);
+        if(mode==='delivery'){ctx.save();ctx.lineWidth=3.5;ctx.strokeStyle=token('--surface');ctx.stroke();ctx.restore()}
+        ctx.stroke();
       } else {
         ctx.fillRect(x - 1, y - 1, 2, 2);
       }
@@ -343,9 +361,9 @@ export function LiveIndices(p: {
       <i class="li-cursor" aria-hidden="true" style={{left: ((index() + .5) / hours().length * 100) + '%'}} />
     </div>;
   const row = (label: () => JSX.Element, value: () => JSX.Element, reason?: string, total?: boolean, tip?: () => string | undefined) =>
-    <div data-reason={reason} data-total={total ? '' : undefined} data-zero={value() === 0 || value() === '–' ? '' : undefined}
+    <div data-reason={reason} data-total={total ? '' : undefined} data-zero={['0','0s','0%','$0.00','–'].includes(String(value())) ? '' : undefined}
       data-alert={reason === 'stall' && value() !== '–' ? '' : undefined} title={tip?.()}>
-      <dt><i aria-hidden="true" />{label()}</dt><dd>{value()}</dd>
+      <dt title={typeof label()==='string'?String(label()):undefined}><i aria-hidden="true" />{label()}</dt><dd>{value()}</dd>
     </div>;
   const ticks = () => size() === 24 ? [0, 6, 12, 18, 24] : [0, ...days().filter(i => i >= 14 && i < hours().length - 14)];
   const hasInferred = () => visibleFlow().some(x => x.inferredOpen);
@@ -429,9 +447,9 @@ export function LiveIndices(p: {
             <dl class="li-compact-facts">
               {row(() => 'Moving', () => f() ? `${f()!.moving} / ${f()!.eligible}` : '–', 'moving')}
               <For each={reasons()}>{key =>
-                row(() => reasonNames[key], () => sumReasons(f(), key), key)}
+                row(() => reasonNames[key], () => f()?sumReasons(f(), key):'–', key)}
               </For>
-              <Show when={stallHours()}>{row(() => 'No movement', () => `${stallHours()} h`, 'stall')}</Show>
+              <Show when={hasStall()}>{row(() => 'Stalled', () => stallHours()?stallHours()+' h':'–', 'stall')}</Show>
             </dl>
           </Show>
           <dl class="li-side" hidden={compact()}>
@@ -451,8 +469,8 @@ export function LiveIndices(p: {
         <header class="li-head">
           <div><h2>{leadTitle()}<Show when={compact()}><span class="li-quantile"> · p50</span></Show></h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span><span class="li-hour">{hourOnly()}</span>
-            <Show when={closes()}>{label => <span class="li-closed">{label()}</span>}</Show>
-            <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
+            <span class="li-closed" title={closes()}>{closes()||'–'}</span>
+            <span class="li-samples" title={leadSamples()}>{leadSamples()||'–'}</span>
           </div>
         </header>
         <div class="li-body">
@@ -466,14 +484,9 @@ export function LiveIndices(p: {
           <Show when={compact()}>
             {axis()}
             <dl class="li-compact-facts">
+              <For each={stageKeys}>{(key,i)=>row(()=>stageNames[i()],()=>key==='humanMs'&&withoutHuman()?'–':ms(l()?.[key]),key)}</For>
               {row(() => 'p90', () => ms(l()?.p90Ms), 'tail')}
               {row(() => 'First pass', () => firstPass() == null ? '–' : share(firstPass()))}
-              <div class="li-legend">
-                <For each={stageKeys}>{(key, i) =>
-                  <dt data-reason={key}><i aria-hidden="true" />{stageNames[i()]}</dt>}
-                </For>
-                <dd class="sr-only">Lead time composition</dd>
-              </div>
             </dl>
           </Show>
           <dl class="li-side" hidden={compact()}>
@@ -498,8 +511,8 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>Cost &amp; Waste</h2><p>Subscription value at list price in the hour, not billed</p></div>
-          <div class="li-stat"><strong>{spendSummary()} not billed</strong><span class="li-hour">{hourOnly()}</span></div>
+          <div><h2>Cost &amp; Waste</h2><p>Subscription estimate at list price</p></div>
+          <div class="li-stat"><strong title={coverage()||'Subscription estimate'}><Show when={coverage()}><button class="partial" type="button" aria-label={coverage()+'. Show details'} data-tip={coverage()} onClick={()=>select({...selection(),details:!details()})}>◐</button></Show>{knownSpend(w())==null?'–':'≈'+spendSummary()}</strong><span class="li-hour">{hourOnly()}</span></div>
         </header>
         <div class="li-body">
           <div class="li-chart">{plotArea('cost',
@@ -507,17 +520,9 @@ export function LiveIndices(p: {
           <Show when={compact()}>
             {axis()}
             <dl class="li-compact-facts">
-              {row(() => 'Failed / retries', () => usd(w()?.failedUsd), 'failedUsd')}
-              {row(() => 'Billed by key', billedSummary)}
-              {row(() => 'Releases', () => w()?.releases ?? (w()?.confirmedReleases ? `≥${w()!.confirmedReleases}` : '–'))}
-              <div class="li-legend">
-                <For each={spendKeys.filter(key => key !== 'failedUsd' && (key !== 'unattributedUsd' || w()?.unattributedUsd != null))}>{key =>
-                  <dt data-reason={key}><i aria-hidden="true" />{spendNames[spendKeys.indexOf(key)]}</dt>}
-                </For>
-                <dd class="sr-only">Spend composition</dd>
-              </div>
-              <Show when={burn(w())}>{row(() => 'Spend without a release', spendSummary, 'stall')}</Show>
-              <Show when={coverage()}>{reason => <div class="li-coverage"><dt>Coverage</dt><dd>{reason()}</dd></div>}</Show>
+              <For each={spendKeys}>{(key,i)=>row(()=>['Delivered','In progress','Failed / retries','Unattributed'][i()],()=>usd(w()?.[key]),key)}</For>
+              {row(()=> 'Billed',billedSummary)}
+              {row(()=> 'Releases',()=>w()?.releases??(w()?.confirmedReleases?`≥${w()!.confirmedReleases}`:'–'))}
             </dl>
           </Show>
           <dl class="li-side" hidden={compact()}>
@@ -535,7 +540,7 @@ export function LiveIndices(p: {
               <dd>{burn(w()) ? spendSummary() : '–'}</dd>
             </div>
             <Show when={[...waste().values()].some(point => point.incompleteRuns || point.releaseCoverageReason) || !p.data?.waste}>
-              <div class="li-coverage"><dt>{coverage()}</dt></div>
+              <div class="li-coverage"><dt title={coverage()}>{coverage()?'Partial data':'Complete'}</dt></div>
             </Show>
           </dl>
         </div>

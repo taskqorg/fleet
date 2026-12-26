@@ -490,17 +490,17 @@ const flights = new Map<string, DocFlight>();
 function releaseDocFlight(name: string, f: DocFlight) {
   if (f.readers.size || f.serialActive || flights.get(name) !== f) return;
   flights.delete(name);
-  if (liveCIRead(name)) { const entry = docs.get(name); if (entry) entry.signal.value = null; docs.delete(name); }
+  if (liveRestrictedRead(name)) { const entry = docs.get(name); if (entry) entry.signal.value = null; docs.delete(name); }
   evictDocs();
 }
 let revalidationRevision = 0;
-const liveCIRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure):/.test(key);
+const liveRestrictedRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure|live_delivery_history|delivery_history):/.test(key);
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
   if (!e) {
     const made: DocEntry = e = { signal: cell<Doc | null>(null), fetchedAt: 0, startedAt: 0, dirty: false, dirtySeq: 0 };
     docs.set(name, made); evictDocs();
-    if (!liveCIRead(name)) restoreDoc(name, made);
+    if (!liveRestrictedRead(name)) restoreDoc(name, made);
   }
   return e;
 }
@@ -558,7 +558,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
         ...(stale ? { stale: true } : {}),
         ...(revision !== undefined ? { reply: revision, settled: revision } : {}) };
       entry.cursor = positionRead(entry.name, entry.request) ? cursor ?? undefined : undefined;
-      if (!liveCIRead(name)) persist(name, d, entry.cursor);
+      if (!liveRestrictedRead(name)) persist(name, d, entry.cursor);
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
     }
@@ -574,7 +574,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
   } catch (e) {
     if (live && interactionLock) await interactionLock;
     const status = e instanceof OpError ? e.status : null;
-    const denied = liveCIRead(name) && readAccessLost(status);
+    const denied = liveRestrictedRead(name) && readAccessLost(status);
     if (newest() && (denied || read >= f.failed)) {
       f.failed = Math.max(f.failed, read);
       entry.fetchedAt = 0;

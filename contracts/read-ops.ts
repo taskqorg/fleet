@@ -79,6 +79,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "library_view",
   "list_membership",
   "list_spend",
+  "live_delivery_history",
   "live_host_history",
   "live_tasks",
   "local_agents",

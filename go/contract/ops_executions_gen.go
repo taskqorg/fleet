@@ -511,8 +511,11 @@ type DeliveryPr struct {
 	MqCiDone             *string                 `json:"mqCiDone,omitempty"`
 	Number               int64                   `json:"number"`
 	Opened               string                  `json:"opened"`
+	PrCiAttempt          *int64                  `json:"prCiAttempt,omitempty"`
 	PrCiDone             *string                 `json:"prCiDone,omitempty"`
 	PrCiRetried          *bool                   `json:"prCiRetried,omitempty"`
+	PrCiRunId            *int64                  `json:"prCiRunId,omitempty"`
+	PrCiUrl              *string                 `json:"prCiUrl,omitempty"`
 	QueueRemovals        int64                   `json:"queueRemovals"`
 	QueueRuns            int64                   `json:"queueRuns"`
 	Release              *string                 `json:"release,omitempty"`
@@ -2415,6 +2418,111 @@ func (v *KindCount) Validate() error {
 	return nil
 }
 
+type LiveDeliveryCell struct {
+	AtMs         int64    `json:"atMs"`
+	Attempt      *int64   `json:"attempt,omitempty"`
+	Index        int64    `json:"index"`
+	Job          *string  `json:"job,omitempty"`
+	JobMs        *int64   `json:"jobMs,omitempty"`
+	MedianMs     *float64 `json:"medianMs,omitempty"`
+	N            int64    `json:"n"`
+	PeakMs       int64    `json:"peakMs"`
+	Pr           *int64   `json:"pr,omitempty"`
+	RunId        *int64   `json:"runId,omitempty"`
+	RunUrl       *string  `json:"runUrl,omitempty"`
+	RunnerWaitMs *int64   `json:"runnerWaitMs,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryCell) Validate() error {
+	return nil
+}
+
+type LiveDeliveryHistoryReply struct {
+	BackfilledFrom *string                         `json:"backfilledFrom,omitempty"`
+	BucketMs       int64                           `json:"bucketMs"`
+	Buckets        int64                           `json:"buckets"`
+	FromMs         int64                           `json:"fromMs"`
+	InstallsFrom   *string                         `json:"installsFrom,omitempty"`
+	Paths          map[string][]LiveDeliveryMarker `json:"paths"`
+	Problem        *string                         `json:"problem,omitempty"`
+	RefreshedAt    *string                         `json:"refreshedAt,omitempty"`
+	Repo           string                          `json:"repo"`
+	Rows           []LiveDeliveryStage             `json:"rows"`
+	Subjects       map[string]LiveDeliverySubject  `json:"subjects"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryHistoryReply) Validate() error {
+	if v.Paths == nil {
+		return Missing("paths")
+	}
+	if v.Rows == nil {
+		return Missing("rows")
+	}
+	for i := range v.Rows {
+		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
+	}
+	if v.Subjects == nil {
+		return Missing("subjects")
+	}
+	return nil
+}
+
+type LiveDeliveryHistoryRequest struct {
+	ExcludeProjectIds []string `json:"excludeProjectIds,omitempty"`
+	ProjectIds        []string `json:"projectIds,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryHistoryRequest) Validate() error {
+	return nil
+}
+
+type LiveDeliveryMarker struct {
+	Index   int64 `json:"index"`
+	Row     int64 `json:"row"`
+	ValueMs int64 `json:"valueMs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryMarker) Validate() error {
+	return nil
+}
+
+type LiveDeliveryStage struct {
+	BaselineMs *float64           `json:"baselineMs,omitempty"`
+	Cells      []LiveDeliveryCell `json:"cells"`
+	Label      string             `json:"label"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryStage) Validate() error {
+	if v.Cells == nil {
+		return Missing("cells")
+	}
+	for i := range v.Cells {
+		if err := Check(&v.Cells[i], "cells"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type LiveDeliverySubject struct {
+	TaskCode  *string `json:"taskCode,omitempty"`
+	TaskTitle *string `json:"taskTitle,omitempty"`
+	Title     string  `json:"title"`
+	Url       string  `json:"url"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliverySubject) Validate() error {
+	return nil
+}
+
 // ObjectDeleteReply: affected: per kind, what goes with the object, the object itself included (artifacts with their stored bytes). running: executions not finished, which the confirm stops. teardowns: worktree teardowns the confirm sent.
 type ObjectDeleteReply struct {
 	Affected  []KindCount `json:"affected"`
@@ -4264,6 +4372,7 @@ func init() {
 		"hosts_remove":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder of the host: remove a host (id, preview). Preview first: running executions, open sessions, artifacts with no other copy; confirm cancels its running work and drops its secret and settings; the record stays for history until system_purge", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host (fleet-system-management.md, Hosts). preview true changes nothing and returns the counts; false removes: running work is cancelled, the secret and settings are dropped, the host record stays as a tombstone (state removed) for history.\",\"properties\":{\"id\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"preview\"],\"type\":\"object\"}")},
 		"hosts_rotate_secret":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"hosts_update":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder for their own host.", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host.\",\"additionalProperties\":true,\"properties\":{\"autoUpdate\":{},\"harnesses\":{},\"id\":{\"type\":\"string\"},\"intake\":{\"type\":\"string\"},\"maxConcurrent\":{}},\"required\":[\"id\"],\"type\":\"object\"}")},
+		"live_delivery_history": {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Six-hour aggregates of the authorized Fleet delivery history", Changes: []string{"delivery:delivery-pr:", "delivery:delivery-run:", "delivery:delivery-release:", "delivery:delivery-check:"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"object_delete":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner only: delete a test project, a Lab experiment, a task or a session with everything that goes with it (kind project|experiment|task|session, id, preview); a task or session a live one depends on is refused with Kept by <reason>. Call preview: true first and read affected (counts per kind, artifact bytes) and running; preview: false stops its running work (stopDetail deleted), revokes run tokens, withdraws open questions, sends worktree teardowns and tombstones it: it leaves every list, detail, search, queue, dispatch and analytics read. One audit row; system_purge removes the rows later", InputSchema: json.RawMessage("{\"$comment\":\"A task another live task depends on (task_dependency), whose artifacts a live task accepted, or that a live session or task names as its creator stays (409 Kept by); a session that a live session forked or was created from, that created a live task, or whose executions belong to a live task stays too (delete the task first). Owner only (fleet-system-management.md, Archive, delete, purge). preview true changes nothing and returns what goes with the object; both refuse (409) while a live row outside the object keeps one of its objects (another experiment's score citing a trial). false tombstones it with its tasks, executions (and their child runs), sessions, experiments, questions and artifacts: running work is stopped (pipeline runs cancelled, agent runs stopped with stopDetail deleted), run tokens revoked, open questions withdrawn, worktrees of its sessions get a teardown; a project's connections no other project uses are removed as project_archive does. Deleted objects leave every list, detail, search, queue, dispatch and analytics read; system_purge removes their rows later.\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"$comment\":\"Kinds object_delete deletes. A task takes its executions (with their child runs), questions and artifacts; a session takes its executions, messages and questions.\",\"enum\":[\"project\",\"experiment\",\"task\",\"session\"],\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"id\",\"preview\"],\"type\":\"object\"}")},
 		"pipeline_get":          {Read: true, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Read a visible pipeline run by runId. To inspect a pipeline step, pass its parent run's ID as runId and find the step in plan.entries. If provided, projectId must match the run's project. Use pipeline_history to find run IDs by project.", Changes: []string{"experiment", "score", "question", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"required\":[\"runId\"],\"type\":\"object\"}")},
 		"pipeline_history":      {Read: true, Long: false, Errors: []int{400, 404, 409, 413}, Auth: "project:projectId", Agent: "tool", Description: "Page through the project’s runs oldest first. Pass nextCursor as cursor to continue. Use pipeline_get for full run details.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"cursor\":{\"$comment\":\"nextCursor from the previous page.\",\"type\":\"string\"},\"limit\":{\"$comment\":\"1–100 runs, default 25.\",\"minimum\":1,\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
