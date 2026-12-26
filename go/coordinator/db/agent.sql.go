@@ -256,9 +256,15 @@ SELECT
         ELSE '[]'::jsonb END
   ) AS b
  ), '[]'::jsonb)::jsonb AS blocks
-FROM event ev
-WHERE ev.execution_id = $1::text
- AND fleet_run_activity(ev.type, ev.delta, ev.payload)
+FROM (
+ -- A stored payload is mostly compressed, and each read of it unpacks it again. ` + "`" + `|| '{}'` + "`" + ` unpacks it once per row
+ -- for the filter and every column; OFFSET 0 keeps the planner from folding this back into the outer query.
+ SELECT seq, event_seq, delta, type, at, updated_at, payload || '{}'::jsonb AS payload
+ FROM event
+ WHERE execution_id = $1::text
+ OFFSET 0
+) ev
+WHERE fleet_run_activity(ev.type, ev.delta, ev.payload)
 ORDER BY ev.seq ASC
 `
 
