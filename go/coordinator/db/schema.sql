@@ -1807,7 +1807,8 @@ CREATE TABLE session (
   "bot_id" text,
   "subject" text,
   "start_request" text,
-  "has_start_aliases" boolean
+  "has_start_aliases" boolean,
+  "delivery_id" text
 );
 CREATE TABLE session_fork (
   "id" text NOT NULL,
