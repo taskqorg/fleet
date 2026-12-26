@@ -259,6 +259,11 @@ SELECT value FROM system_setting WHERE key = sqlc.arg(key)::text;
 -- name: SystemSettingsByKeys :many
 SELECT key, value FROM system_setting WHERE key = ANY(sqlc.arg(keys)::text[]);
 
+-- name: SystemSettingsPut :exec
+INSERT INTO system_setting(key, value, updated_by)
+SELECT unnest(sqlc.arg(keys)::text[]), unnest(sqlc.arg(vals)::text[])::jsonb, sqlc.arg(updated_by)::text
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now();
+
 -- name: SystemSettingPut :exec
 INSERT INTO system_setting(key, value, updated_by) VALUES (sqlc.arg(key)::text, sqlc.arg(value)::jsonb, sqlc.arg(updated_by)::text)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now();

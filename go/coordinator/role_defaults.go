@@ -75,7 +75,15 @@ func withResolvedRoles(q *Request, settings rawObject) rawObject {
 	if settings == nil || jsonGiven(settings["blockedRoles"]) {
 		return settings
 	}
-	roles, blocked := resolveRoles(defaultRoles(q), presetSettingsOf(settings).Roles)
+	return withRoles(defaultRoles(q), settings)
+}
+
+// withRoles is withResolvedRoles for a caller that read the default roles once for many projects.
+func withRoles(defaults map[string]string, settings rawObject) rawObject {
+	if settings == nil || jsonGiven(settings["blockedRoles"]) {
+		return settings
+	}
+	roles, blocked := resolveRoles(defaults, presetSettingsOf(settings).Roles)
 	out := maps.Clone(settings)
 	out["roles"] = jsonBytes(roles)
 	out["blockedRoles"] = jsonBytes(append([]string{}, blocked...))
