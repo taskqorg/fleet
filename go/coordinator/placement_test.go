@@ -243,14 +243,15 @@ func checkPublicLimitsSnapshot(t *testing.T) {
 	reset := now - 13*hourMs
 	samples := []limitObs{
 		{at: now - 23*hourMs, pct: ptr(96.0), resetsAt: &reset},
+		{at: now - 10*hourMs, status: ptr("allowed")},
 		{at: now - hourMs, pct: ptr(0.0), resetsAt: ptr(now + 2*hourMs)},
 		{at: now - 1, status: ptr("invented-secret@example.invalid raw vendor error")},
 	}
 	bars := publicLimitsFold(samples, now, 24*hourMs)
-	if valueOr(bars[0]) != 96 || bars[1] != nil || bars[21] != nil {
-		t.Fatalf("expected a measured high bar, an outage gap and a status-only gap: %v", bars)
+	if valueOr(bars[0]) != 96 || bars[1] != nil || bars[12] != nil || bars[21] == nil || *bars[21] != 0 {
+		t.Fatalf("expected measured high and zero bars with empty and status-only gaps: %v", bars)
 	}
-	week := publicLimitsFold(samples[:2], now, 7*24*hourMs)
+	week := publicLimitsFold(samples, now, 7*24*hourMs)
 	if week[21] == nil || *week[21] != 0 || week[0] != nil {
 		t.Fatalf("expected measured zero and an uncovered bucket: %v", week)
 	}

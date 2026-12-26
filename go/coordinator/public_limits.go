@@ -239,7 +239,7 @@ func publicLimitsFold(samples []limitObs, now, span int64) [publicLimitsBars]*fl
 	var bars [publicLimitsBars]*float64
 	from := now - span
 	for _, sample := range samples {
-		if sample.at >= from && sample.at <= now {
+		if sample.pct != nil && sample.at >= from && sample.at <= now {
 			i := min(publicLimitsBars-1, (sample.at-from)*publicLimitsBars/span)
 			bars[i] = sample.pct
 		}
