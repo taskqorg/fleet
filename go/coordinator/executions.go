@@ -1548,6 +1548,8 @@ func reconcileLostReason(cause string) string {
 		return "reconciled (host_removed): owning host was removed"
 	case "missing_from_host_active_executions":
 		return "reconciled (missing_from_host_active_executions): live host no longer reports execution active"
+	case "executor_attempt_settled":
+		return "reconciled (executor_attempt_settled): executor confirmed local cleanup and no undelivered work for this attempt"
 	case "silent_host_job":
 		return "reconciled (silent_host_job): host job silent past timeout"
 	case "unconfirmed_expired":
@@ -1695,7 +1697,7 @@ func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 			a.hostPollWindowElapsed(retirementHostOfflineSecs*time.Second)
 	case "process_closed_host_missing":
 		return !c.ReportedOutboxPending || closedRunOutboxToDuty(a, c)
-	case "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
+	case "missing_from_host_active_executions", "executor_attempt_settled", "silent_host_job", "unconfirmed_expired":
 		return !c.ReportedOutboxPending
 	}
 	return true

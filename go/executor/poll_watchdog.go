@@ -31,8 +31,7 @@ var monoBase = time.Now()
 func monoMs() int64 { return time.Since(monoBase).Milliseconds() }
 
 // heartbeat runs until ctx ends. Every tick it checks when the command loop last sent a poll; once that is older than
-// `beat` it sends a heartbeat poll of its own (the reply is dropped: commands stay pending on the coordinator and reach
-// the command loop's next poll), and once older than `stall` it logs a stack summary, once per stall.
+// `beat` it sends a report-only poll of its own (commands stay pending for the command loop), and once older than `stall` it logs a stack summary, once per stall.
 func (e *executor) heartbeat(ctx context.Context, tick, beat, stall time.Duration) {
 	e.lastSendMs.Store(monoMs())
 	errtrack.Go("poll.heartbeat-loop", func() {
@@ -61,9 +60,13 @@ func (e *executor) heartbeat(ctx context.Context, tick, beat, stall time.Duratio
 	})
 }
 
-// sendHeartbeatPoll: one report-only poll for the host report; its answer is dropped. The poll's own ctx value keeps
+// sendHeartbeatPoll: both heartbeat loops share one report-only exchange. Its context keeps
 // it from counting as the command loop's progress and makes it report-only. True when the host was removed.
 func (e *executor) sendHeartbeatPoll(ctx context.Context) (removed bool) {
+	if !e.reporting.CompareAndSwap(false, true) {
+		return e.hostRemoved.Load()
+	}
+	defer e.reporting.Store(false)
 	pctx, cancel := context.WithTimeout(context.WithValue(ctx, keepaliveKey{}, true), 30*time.Second)
 	defer cancel()
 	_, _, err := e.pollWaitSignal(pctx, 0, false)

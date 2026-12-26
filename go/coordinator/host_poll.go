@@ -1718,6 +1718,15 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	if b.ForgeLogins != nil {
 		obs.ForgeLogins = &b.ForgeLogins
 	}
+	for _, attempt := range b.AttemptObservations {
+		if !idOK(attempt.ExecutionId) || !attempt.State.Valid() || (attempt.State == contract.AttemptProbeStateSettled && !idOK(attempt.CommandId)) {
+			continue
+		}
+		if obs.AttemptObservations == nil {
+			obs.AttemptObservations = map[string]contract.AttemptObservation{}
+		}
+		obs.AttemptObservations[attempt.ExecutionId] = attempt
+	}
 	if b.ActiveExecutions != nil {
 		active := slices.Clone(b.ActiveExecutions)
 		sort.Strings(active)
@@ -1818,10 +1827,12 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 			storeUpdated := false
 			if flushObs {
 				type previousPoll struct {
-					Update         json.RawMessage                     `json:"update"`
-					PollError      json.RawMessage                     `json:"pollError"`
-					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
-					OnlineSince    int64                               `json:"onlineSince"`
+					Update             json.RawMessage                     `json:"update"`
+					PollError          json.RawMessage                     `json:"pollError"`
+					BrowserTargets     []contract.BrowserTargetObservation `json:"browserTargets"`
+					LastCommandPollAt  int64                               `json:"lastCommandPollAt"`
+					LastActivityListAt int64                               `json:"lastActivityListAt"`
+					OnlineSince        int64                               `json:"onlineSince"`
 
 					AppRouteMissingSince int64 `json:"appRouteMissingSince"`
 
@@ -1858,6 +1869,16 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				}
 				var prevUpdate any
 				row := obs
+				if prev != nil {
+					row.LastCommandPollAt = prev.LastCommandPollAt
+					row.LastActivityListAt = prev.LastActivityListAt
+				}
+				if !pollReportOnly(q.r) {
+					row.LastCommandPollAt = now
+				}
+				if b.ActiveExecutions != nil {
+					row.LastActivityListAt = now
+				}
 				if prev == nil || prev.OnlineSince == 0 || (prevSeenMs > 0 && now-prevSeenMs >= hostStaleMs) {
 					row.OnlineSince = now
 				} else {
@@ -2020,11 +2041,17 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 	ctx := q.ctx()
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
+	var attemptTargets []contract.AttemptProbeTarget
+	if b.ActiveExecutions == nil {
+		attemptTargets, err = attemptProbeTargets(q, host, time.UnixMilli(now))
+		if err != nil {
+			log.Printf("executor %s attempt probe selection failed: %v", host, err)
+		}
+	}
 	var loginCodes []contract.AccountLoginDelivery
 	if pollReportOnly(q.r) {
-		// The executor's heartbeat poll drops its reply: it reports the host and takes nothing (no hand-out, no login
-		// codes), so a command or code waits for the command loop's own poll (fleet-system-management.md#hosts).
-		reply := contract.PollReply{Commands: out, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host))}
+		// Report-only replies carry observation requests. Commands and login codes stay with the command loop.
+		reply := contract.PollReply{Commands: out, AttemptProbeTargets: attemptTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host))}
 		if pollWantsDiagnosis(q, host) {
 			reply.Diagnose = ptr(true)
 		}
@@ -2121,7 +2148,7 @@ replyNow:
 		loginCodes = a.takeLoginCodes(host, loginPoll, b.ActiveAccountLogins)
 	}
 	readinessTargets, readinessSynced := a.cachedReadinessTargets(host)
-	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: readinessTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host))}
+	reply := contract.PollReply{Commands: out, AttemptProbeTargets: attemptTargets, AccountLoginCodes: loginCodes, ReadinessTargets: readinessTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host))}
 	if readinessSynced {
 		reply.ReadinessTargetsSynced = ptr(true)
 	}
@@ -2217,23 +2244,26 @@ func projectEnvironments(q *Request) (map[string][]string, error) {
 
 // hostPollObservationPayload holds the payload fields of a host observation (host_observation.payload).
 type hostPollObservationPayload struct {
-	Outbox           *contract.OutboxSnapshot            `json:"outbox,omitempty"`
-	BrowserTargets   []contract.BrowserTargetObservation `json:"browserTargets,omitempty"`
-	Platform         string                              `json:"platform,omitempty"`
-	Capabilities     *[]string                           `json:"capabilities,omitempty"`
-	HarnessVersions  *[]contract.HarnessVersion          `json:"harnessVersions,omitempty"`
-	ToolVersions     *[]contract.ToolVersion             `json:"toolVersions,omitempty"`
-	GitConnections   *[]string                           `json:"gitConnections,omitempty"`
-	ProjectRoots     *[]string                           `json:"projectRoots,omitempty"`
-	HostPaths        *[]string                           `json:"hostPaths,omitempty"`
-	ForgeLogins      *[]contract.ForgeLogin              `json:"forgeLogins,omitempty"`
-	ActiveExecutions *[]string                           `json:"activeExecutions,omitempty"`
-	Version          *string                             `json:"version,omitempty"`
-	Problems         []hostProblem                       `json:"problems,omitempty"`
-	Update           any                                 `json:"update,omitempty"`
-	Stores           any                                 `json:"stores"`
-	Load             *hostLoadObservation                `json:"load,omitempty"`
-	OnlineSince      int64                               `json:"onlineSince,omitempty"`
+	Outbox              *contract.OutboxSnapshot               `json:"outbox,omitempty"`
+	BrowserTargets      []contract.BrowserTargetObservation    `json:"browserTargets,omitempty"`
+	Platform            string                                 `json:"platform,omitempty"`
+	Capabilities        *[]string                              `json:"capabilities,omitempty"`
+	HarnessVersions     *[]contract.HarnessVersion             `json:"harnessVersions,omitempty"`
+	ToolVersions        *[]contract.ToolVersion                `json:"toolVersions,omitempty"`
+	GitConnections      *[]string                              `json:"gitConnections,omitempty"`
+	ProjectRoots        *[]string                              `json:"projectRoots,omitempty"`
+	HostPaths           *[]string                              `json:"hostPaths,omitempty"`
+	ForgeLogins         *[]contract.ForgeLogin                 `json:"forgeLogins,omitempty"`
+	AttemptObservations map[string]contract.AttemptObservation `json:"attemptObservations,omitempty"`
+	LastCommandPollAt   int64                                  `json:"lastCommandPollAt,omitempty"`
+	LastActivityListAt  int64                                  `json:"lastActivityListAt,omitempty"`
+	ActiveExecutions    *[]string                              `json:"activeExecutions,omitempty"`
+	Version             *string                                `json:"version,omitempty"`
+	Problems            []hostProblem                          `json:"problems,omitempty"`
+	Update              any                                    `json:"update,omitempty"`
+	Stores              any                                    `json:"stores"`
+	Load                *hostLoadObservation                   `json:"load,omitempty"`
+	OnlineSince         int64                                  `json:"onlineSince,omitempty"`
 	// AppRouteMissingSince: since when every report of the App publisher has lacked its route (publisher host only).
 	AppRouteMissingSince int64                      `json:"appRouteMissingSince,omitempty"`
 	Drain                *contract.DrainReport      `json:"drain,omitempty"`

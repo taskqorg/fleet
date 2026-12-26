@@ -228,7 +228,7 @@ LIMIT 1;
 -- Host liveness observation for an execution's assigned host.
 SELECT
  h.last_seen_at,
- (h.payload ? 'activeExecutions')::boolean AS has_active_executions,
+ (jsonb_typeof(h.payload->'activeExecutions') IS NOT DISTINCT FROM 'array')::boolean AS has_active_executions,
  coalesce(h.payload->'activeExecutions' ? @execution_id::text, false)::boolean AS execution_active
 FROM host_observation h
 WHERE h.id = @host_id::text;
@@ -243,7 +243,7 @@ SELECT
  p.opened_at,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = p.id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS code
 FROM problem p
-WHERE p.cause IN ('problem:agent-inactivity:' || @execution_id::text, 'problem:execution:' || @execution_id::text || ':stuck')
+WHERE p.cause IN ('problem:agent-inactivity:' || @execution_id::text, 'problem:executor-attempt-observation:' || @execution_id::text, 'problem:execution:' || @execution_id::text || ':stuck')
  AND p.state = 'open'
 ORDER BY p.opened_at DESC
 LIMIT 1;

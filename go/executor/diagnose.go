@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -34,10 +35,11 @@ const (
 )
 
 var (
-	logPath      string // the executor log file; empty until startLog
-	executorLog  *logSink
-	logStarted   = time.Now()
-	diagnoseNext atomic.Bool // the last poll reply asked for a report
+	logPath       string // the executor log file; empty until startLog
+	executorLog   *logSink
+	logStarted    = time.Now()
+	diagnosisCall = boundedCall[*contract.HostDiagnosis]{name: "diagnosis"}
+	diagnoseNext  atomic.Bool // the last poll reply asked for a report
 )
 
 // startLog sends every later stderr line through a timestamping writer to the original stderr and the log file. It
@@ -187,13 +189,13 @@ func logTail(path string, n int) []string {
 // diagnosis builds the report for host_diagnose from the journal and the log. A journal read that fails leaves its
 // part empty here; the poll uses diagnosisChecked, which refuses a partial report.
 func diagnosis(db *sql.DB) *contract.HostDiagnosis {
-	d, _ := diagnosisChecked(db)
+	d, _ := diagnosisChecked(context.Background(), db)
 	return d
 }
 
 // diagnosisChecked is diagnosis plus the first journal failure (query, scan or row iteration): a partial report would
 // be recorded as the answer to the request.
-func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
+func diagnosisChecked(ctx context.Context, db *sql.DB) (*contract.HostDiagnosis, error) {
 	var failed error
 	fail := func(err error) {
 		if failed == nil {
@@ -208,7 +210,7 @@ func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
 		d.LogPath = &logPath
 	}
 	// The age leaves the span batches out: a day of them after an outage is a backlog, not a stalled outbox.
-	if rs, err := db.Query("SELECT route,count(*),min(CASE WHEN route<>? THEN enqueued_at END) FROM outbox GROUP BY route ORDER BY count(*) DESC", spansRoute); err != nil {
+	if rs, err := db.QueryContext(ctx, "SELECT route,count(*),min(CASE WHEN route<>? THEN enqueued_at END) FROM outbox GROUP BY route ORDER BY count(*) DESC", spansRoute); err != nil {
 		fail(err)
 	} else {
 		for rs.Next() {
@@ -237,7 +239,7 @@ func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
 		}
 		return nil
 	}
-	if rs, err := db.Query(`SELECT route,body,status,reason,failed_at FROM (
+	if rs, err := db.QueryContext(ctx, `SELECT route,body,status,reason,failed_at FROM (
 		SELECT rowid,route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ?
 		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT ?
 	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxSetAsideReasonPrefix+"%", diagnosedOutboxFailures); err != nil {
@@ -257,7 +259,7 @@ func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
 		fail(rs.Err())
 		rs.Close()
 	}
-	if rs, err := db.Query("SELECT id,kind,body,coalesce(response,''),created_at FROM transfers WHERE state='failed' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
+	if rs, err := db.QueryContext(ctx, "SELECT id,kind,body,coalesce(response,''),created_at FROM transfers WHERE state='failed' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
 		nowMs()-24*time.Hour.Milliseconds()); err != nil {
 		fail(err)
 	} else {
@@ -275,7 +277,7 @@ func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
 		fail(rs.Err())
 		rs.Close()
 	}
-	if rs, err := db.Query("SELECT id,body FROM commands WHERE terminal=0 ORDER BY rowid LIMIT 50"); err != nil {
+	if rs, err := db.QueryContext(ctx, "SELECT id,body FROM commands WHERE terminal=0 ORDER BY rowid LIMIT 50"); err != nil {
 		fail(err)
 	} else {
 		for rs.Next() {

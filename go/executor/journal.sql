@@ -97,3 +97,7 @@ END;
 -- Earlier rows read 0: not confirmed, not delivered.
 ALTER TABLE commands ADD COLUMN finish_clean INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE commands ADD COLUMN stop_delivered INTEGER NOT NULL DEFAULT 0;
+
+-- version 14
+-- Host diagnosis reads recent failures in creation order, including on journals with many successful transfers.
+CREATE INDEX transfers_failed_by_created ON transfers(created_at DESC) WHERE state='failed';

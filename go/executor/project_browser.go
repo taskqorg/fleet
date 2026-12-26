@@ -355,13 +355,13 @@ func browserProbe(config M, home string, authority *browserAuthority) error {
 		defer r.Close()
 		cmd.ExtraFiles = []*os.File{r}
 	}
-	return browserProbeCommand(context.Background(), cmd, authority != nil && siteManaged(authority.Access.Managed))
+	return browserProbeCommand(context.Background(), cmd, authority != nil)
 }
 
-func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, managed bool) error {
+func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, production bool) error {
 	if out, err := boundedOutputContext(ctx, cmd, probeWait); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return err
 		}
 		first, rest, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 		if launch := browserLaunchProbeOutput.FindStringSubmatch(first); launch != nil {
@@ -371,7 +371,10 @@ func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, managed bool) error
 			}
 			return browserLaunchProbeError(launch[1])
 		}
-		if managed {
+		if first == "probe_timeout" {
+			return context.DeadlineExceeded
+		}
+		if production {
 			// The trusted adapter emits one fixed reason. Never surface stdout or stderr.
 			switch strings.TrimSpace(string(out)) {
 			case "auth_rejected", "identity_mismatch", "unexpected_status":
@@ -810,6 +813,9 @@ func browserCallProbe(ctx context.Context, cmd *exec.Cmd) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if process.TimedOut() {
+				return context.DeadlineExceeded
+			}
 			return failed
 		}
 		switch {
@@ -916,6 +922,8 @@ func (t *tailBuffer) String() string {
 	return string(t.buf)
 }
 
+const productionBrowserTimeout = "Production browser readiness check timed out"
+
 type productionBrowserHealth struct {
 	sync.Mutex
 	last   time.Time
@@ -929,7 +937,11 @@ func (e *executor) productionBrowserStatus() (*bool, []contract.EdgeProblem) {
 	h := &e.browserHealth
 	h.Lock()
 	defer h.Unlock()
-	if !h.busy && time.Since(h.last) >= browserReadinessInterval {
+	interval := browserReadinessInterval
+	if h.detail == productionBrowserTimeout {
+		interval = time.Minute
+	}
+	if !h.busy && time.Since(h.last) >= interval {
 		h.busy = true
 		errtrack.Go("browser.production.check", func() {
 			ready, detail := e.probeProductionBrowser()
@@ -974,11 +986,25 @@ func (e *executor) probeProductionBrowser() (bool, string) {
 		if errors.As(err, &launch) {
 			return false, "Production browser launch failed: " + string(launch)
 		}
-		return false, "Production browser failed the site-agents identity check"
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return false, productionBrowserTimeout
+		case errors.Is(err, browserProbeError("identity_mismatch")):
+			return false, "Production browser reported an unexpected site-agents identity"
+		case errors.Is(err, browserProbeError("auth_rejected")):
+			return false, "Production browser access was refused"
+		case errors.Is(err, browserProbeError("unexpected_status")):
+			return false, "Production browser identity endpoint returned an unexpected status"
+		default:
+			return false, "Production browser readiness could not be verified"
+		}
 	}
 	if local := configuredLocalBrowser(); local.node != "" {
 		cfg := M{"module": local.module, "executable": local.executable, "previewOrigins": []any{}}
 		if err := probeBrowserAsRun(e.baseCtx(), cfg, local.path, home); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return false, productionBrowserTimeout
+			}
 			return false, "Production browser does not start the way a run starts it: " + err.Error()
 		}
 	}
