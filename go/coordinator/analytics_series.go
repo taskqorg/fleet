@@ -20,13 +20,9 @@ func init() {
 func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract.AnalyticsSeriesReply, error) {
 	var out contract.AnalyticsSeriesReply
 	asOf := time.Now().UTC().Truncate(time.Millisecond)
-	to := time.UnixMilli(req.ToMs).UTC()
-	if req.Hours != 24 && req.Hours != 168 {
-		return out, fail(400, "hours must be 24 or 168")
-	}
-	from := to.Add(-time.Duration(req.Hours) * time.Hour)
-	if !jsonGiven(recOf(q.body)["toMs"]) || from.Year() < 1 || to.After(asOf) || !to.Equal(to.Truncate(time.Hour)) {
-		return out, fail(400, "toMs must end a complete UTC hour and the window must start in year 1 or later")
+	from, to, err := liveSeriesBounds(req.Hours, req.ToMs, asOf, jsonGiven(recOf(q.body)["toMs"]))
+	if err != nil {
+		return out, err
 	}
 	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
 	if err != nil {
@@ -63,6 +59,18 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	}
 	out.Revision = payloadSHA([]byte(revisions.String()))
 	return out, nil
+}
+
+func liveSeriesBounds(hours, toMs int64, asOf time.Time, hasTo bool) (from, to time.Time, err error) {
+	if hours != 24 && hours != 168 {
+		return from, to, fail(400, "hours must be 24 or 168")
+	}
+	to = time.UnixMilli(toMs).UTC()
+	from = to.Add(-time.Duration(hours) * time.Hour)
+	if !hasTo || from.Year() < 1 || to.After(asOf) || !to.Equal(to.Truncate(time.Hour)) {
+		return from, to, fail(400, "toMs must end a complete UTC hour and the window must start in year 1 or later")
+	}
+	return from, to, nil
 }
 
 func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandRequest) (contract.AnalyticsSeriesExpandReply, error) {
@@ -103,6 +111,10 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 }
 
 func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsSeriesScope, error) {
+	return resolveAnalyticsFocusScope(q, ids, ignored, false)
+}
+
+func resolveAnalyticsFocusScope(q *Request, ids, ignored []string, useSavedFocus bool) (contract.AnalyticsSeriesScope, error) {
 	var scope contract.AnalyticsSeriesScope
 	for _, field := range []string{"projectIds", "excludeProjectIds"} {
 		if raw := recOf(q.body)[field]; raw != nil && !jsonGiven(raw) {
@@ -132,6 +144,9 @@ func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsS
 	if err != nil {
 		return scope, err
 	}
+	if useSavedFocus {
+		ids = prefs.Focus
+	}
 	saved := slices.DeleteFunc(prefs.Ignored, func(id string) bool {
 		return (id != "-" && !mayAccessProjectID(q.person, id)) ||
 			(q.seriesProjects != nil && !slices.Contains(q.seriesProjects, id))
@@ -140,18 +155,32 @@ func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsS
 		ProjectIds:        canonicalFocusProjectIDs(ids),
 		ExcludeProjectIds: canonicalFocusProjectIDs(slices.Concat(ignored, saved)),
 	}
-	named, _ := projectSplit(scope.ProjectIds)
-	for _, id := range named {
-		if !mayAccessProjectID(q.person, id) {
-			return scope, fail(404, "Unknown project")
+	if useSavedFocus && len(scope.ProjectIds) == 0 {
+		scope.ProjectIds = nil // All, distinct from a saved selection whose projects are all stale.
+		return scope, nil
+	}
+	if useSavedFocus {
+		scope.ProjectIds = slices.DeleteFunc(scope.ProjectIds, func(id string) bool {
+			return id != "-" && !mayAccessProjectID(q.person, id)
+		})
+	} else {
+		for _, id := range scope.ProjectIds {
+			if id != "-" && !mayAccessProjectID(q.person, id) {
+				return scope, fail(404, "Unknown project")
+			}
 		}
 	}
+	named, _ := projectSplit(scope.ProjectIds)
 	if len(named) != 0 {
-		exists, err := q.db().LiveSeriesFocusExists(q.ctx(), named)
+		live, err := q.db().LiveSeriesFocusProjects(q.ctx(), named)
 		if err != nil {
 			return scope, err
 		}
-		if !exists {
+		if useSavedFocus {
+			scope.ProjectIds = slices.DeleteFunc(scope.ProjectIds, func(id string) bool {
+				return id != "-" && !slices.Contains(live, id)
+			})
+		} else if len(live) != len(named) {
 			return scope, fail(404, "Unknown project")
 		}
 	}

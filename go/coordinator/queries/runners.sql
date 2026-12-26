@@ -140,10 +140,29 @@ WITH gone AS (DELETE FROM runner_call_hour WHERE hour < now() - interval '26 hou
 DELETE FROM runner_call_hour_done WHERE hour < now() - interval '26 hours';
 
 -- name: LiveHostStarts :many
--- Real starts on visible hosts. RLS applies before counting. A queued run without a start contributes nothing.
-SELECT host_id, date_bin(interval '5 minutes', started_at, @from_at::timestamptz)::timestamptz AS bucket,
- count(*)::bigint AS starts
-FROM execution
-WHERE started_at >= @from_at::timestamptz AND started_at < @until_at::timestamptz
- AND host_id = ANY(@hosts::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
-GROUP BY host_id, bucket;
+-- RLS, saved exclusions and the agent boundary apply before any grouping.
+WITH eligible AS MATERIALIZED (
+    SELECT host_id::text AS host_id, started_at, coalesce(nullif(harness, ''), 'unknown')::text AS harness,
+        (sqlc.narg(focus)::text[] IS NULL OR coalesce(project_id, '-') = ANY(sqlc.narg(focus)::text[])) AS in_focus
+    FROM execution
+    WHERE host_id = ANY(@hosts::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
+      AND NOT coalesce(project_id, '-') = ANY(@ignored::text[])
+      AND (sqlc.narg(agent_projects)::text[] IS NULL OR coalesce(project_id, '-') = ANY(sqlc.narg(agent_projects)::text[]))
+      AND ((started_at >= @from_at::timestamptz AND started_at < @until_at::timestamptz)
+           OR (started_at >= least(@current_from::timestamptz, @recent_from::timestamptz)
+               AND started_at < sqlc.narg(as_of)::timestamptz))
+), samples AS (
+    SELECT host_id, harness, in_focus, 'closed' AS window_kind,
+        date_bin(make_interval(secs => @bucket_seconds::integer), started_at, @from_at::timestamptz) AS bucket
+    FROM eligible WHERE started_at >= @from_at::timestamptz AND started_at < @until_at::timestamptz
+    UNION ALL
+    SELECT host_id, harness, in_focus, 'current', @current_from::timestamptz
+    FROM eligible WHERE started_at >= @current_from::timestamptz AND started_at < sqlc.narg(as_of)::timestamptz
+    UNION ALL
+    SELECT host_id, harness, in_focus, 'recent', @recent_from::timestamptz
+    FROM eligible WHERE started_at >= @recent_from::timestamptz AND started_at < sqlc.narg(as_of)::timestamptz
+)
+SELECT host_id::text AS host_id, harness::text AS harness, window_kind::text AS window_kind, bucket::timestamptz AS bucket,
+    count(*) FILTER (WHERE in_focus)::bigint AS starts,
+    count(*) FILTER (WHERE NOT in_focus)::bigint AS outside
+FROM samples GROUP BY host_id, harness, window_kind, bucket;

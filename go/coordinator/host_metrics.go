@@ -70,20 +70,26 @@ type liveHostPoint struct {
 	Load, MemFree, MemTotal, DiskFree, DiskTotal *float64
 	SwapUsed, SwapTotal                          *float64
 	Platform, MemoryPressureLevel                *string
+	DiskSource                                   *string
 }
 
-func readLiveHostPoints(ctx context.Context, ids []string, from, until int64) ([]liveHostPoint, error) {
+func readLiveHostPoints(ctx context.Context, ids []string, from, until, liveFrom, liveUntil int64) ([]liveHostPoint, error) {
 	var points []liveHostPoint
 	err := spanStore.Query(ctx, `SELECT host_id AS host, toUnixTimestamp64Milli(start) AS stamp,
 		load1 AS load, toInt64OrNull(attrs['fleet.cpus']) AS cpus,
 		mem_free AS memFree, toFloat64OrNull(attrs['fleet.mem_total']) AS memTotal,
 		disk_free AS diskFree, toFloat64OrNull(attrs['fleet.disk_total']) AS diskTotal,
+		nullIf(attrs['fleet.disk.source'], '') AS diskSource,
 		toFloat64OrNull(attrs['fleet.swap_used']) AS swapUsed, toFloat64OrNull(attrs['fleet.swap_total']) AS swapTotal,
 		nullIf(attrs['fleet.platform'], '') AS platform, nullIf(attrs['fleet.memory_pressure_level'], '') AS memoryPressureLevel
 		FROM span WHERE `+executorHeartbeat+` AND host_id IN {hosts:Array(String)}
-		AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start < fromUnixTimestamp64Milli({until:Int64})
-		ORDER BY start, trace_id, span_id`,
-		map[string]string{"hosts": clickhouseStrings(ids), "from": strconv.FormatInt(from, 10), "until": strconv.FormatInt(until, 10)}, &points)
+		AND ((start >= fromUnixTimestamp64Milli({from:Int64}) AND start < fromUnixTimestamp64Milli({until:Int64}))
+		  OR (start >= fromUnixTimestamp64Milli({liveFrom:Int64}) AND start < fromUnixTimestamp64Milli({liveUntil:Int64})))
+		ORDER BY start, trace_id, span_id LIMIT 1 BY host_id, start`,
+		map[string]string{
+			"hosts": clickhouseStrings(ids), "from": strconv.FormatInt(from, 10), "until": strconv.FormatInt(until, 10),
+			"liveFrom": strconv.FormatInt(liveFrom, 10), "liveUntil": strconv.FormatInt(liveUntil, 10),
+		}, &points)
 	return points, err
 }
 

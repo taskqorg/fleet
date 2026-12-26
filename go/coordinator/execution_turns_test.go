@@ -3351,6 +3351,32 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("swap %s on %s %s says %q, want %q", c.readings, c.platform, c.level, got, c.want)
 			}
 		}
+		from := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+		end := from.Add(time.Hour)
+		h := contract.LiveHostHourly{AsOfMs: end.UnixMilli(), Points: []contract.LiveHostInterval{liveHostInterval(from, end, false)},
+			Current: liveHostInterval(end, end, false), Recent15m: liveHostInterval(end.Add(-15*time.Minute), end, false)}
+		early, last, late := from.Add(time.Minute).UnixMilli(), end.Add(-time.Minute).UnixMilli(), from.Add(2*time.Minute).UnixMilli()
+		points := []liveHostPoint{
+			{Stamp: early, Load: ptr(5.0), Cpus: ptr(int64(4)), MemFree: ptr(0.0), MemTotal: ptr(100.0), DiskFree: ptr(10.0), DiskTotal: ptr(100.0)},
+			{Stamp: last, Load: ptr(0.0), Cpus: ptr(int64(4)), DiskFree: ptr(20.0)},
+		}
+		applyLiveHostResources(&h, points)
+		p := h.Points[0]
+		if p.CpuLoadPct == nil || p.CpuLoadPct.Value != 125 || p.CpuLoadPct.AtMs != early || p.CpuLoadPct.ObservedMinutes != 2 ||
+			p.RamUsedPct == nil || p.RamUsedPct.Value != 100 || p.RamUsedPct.ObservedMinutes != 1 ||
+			p.DiskFreeBytes == nil || p.DiskFreeBytes.Value != 10 || valueOr(p.DiskTotalBytes) != 100 {
+			t.Fatalf("hourly resource peaks or coverage: %s", jsonBytes(p))
+		}
+		if h.Latest == nil || h.Latest.AtMs != last || h.Latest.RamUsedPct != nil || h.Latest.DiskTotalBytes != nil {
+			t.Fatalf("latest heartbeat must keep missing readings: %s", jsonBytes(h.Latest))
+		}
+		h.Points[0] = liveHostInterval(from, end, false)
+		applyLiveHostResources(&h, append(points, liveHostPoint{Stamp: late, DiskFree: ptr(0.0), DiskSource: ptr("invented-volume")}))
+		p = h.Points[0]
+		if p.DiskFreeBytes == nil || p.DiskFreeBytes.Value != 0 || p.DiskFreeBytes.AtMs != late ||
+			p.DiskFreeBytes.ObservedMinutes != 3 || p.DiskTotalBytes != nil || deref(p.DiskSource) != "invented-volume" {
+			t.Fatalf("late disk reading must fill its own minute and keep its own provenance: %s", jsonBytes(p))
+		}
 	})
 
 	// After a restart no finding is in memory. While the span table is behind, nobody judged a silent host, so its Problem
