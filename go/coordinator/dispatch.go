@@ -4243,6 +4243,13 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 				break
 			}
 		}
+		// A subscription for another harness cannot take this route. Let the passing refusal
+		// supply the wait reason and the existing Problem handling.
+		if code, _ := ClassifyCauseString(wait.Cause); code == RefusalSubscriptionHarness {
+			if i := slices.IndexFunc(cs, func(c *candidate) bool { return !c.Stop && passingCause(c.Cause) }); i >= 0 {
+				wait = cs[i]
+			}
+		}
 	}
 	if wait != nil && stopped(cs) && strings.HasSuffix(wait.Cause, ":avoided") {
 		wait = cs[slices.IndexFunc(cs, func(c *candidate) bool { return c.Stop })] // a reached stop budget outranks an avoided host
