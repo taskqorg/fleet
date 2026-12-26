@@ -391,3 +391,6 @@ func (p *AntigravitySandboxProbe) SinceMs() int64 {
 
 // OutboxSetAsideReasonPrefix identifies a retained row with an unknown delivery outcome.
 const OutboxSetAsideReasonPrefix = "Set aside outbox row "
+
+// RunOutOfMemory is the terminal receipt reason for a confirmed worker-scope OOM.
+const RunOutOfMemory = "out of memory"

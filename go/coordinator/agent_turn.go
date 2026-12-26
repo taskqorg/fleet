@@ -305,7 +305,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
-			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
+			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw, OOMRetry: q.oomRetry},
 		FreshContext:       freshContext,
 		YieldsToOwnerInput: yieldsToOwnerInput(prov), AutomaticStart: automaticStart}
 	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)

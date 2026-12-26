@@ -995,6 +995,7 @@ type dispatchSpec struct {
 	ProjectID        *string                `json:"projectId,omitempty"`
 	Harness          string                 `json:"harness,omitempty"`
 	Host             *string                `json:"host,omitempty"`
+	OOMRetry         *oomRetry              `json:"oomRetry,omitempty"`
 	AvoidHost        *string                `json:"avoidHost,omitempty"`
 	Last             *string                `json:"last,omitempty"`
 	LastAccount      *string                `json:"lastAccount,omitempty"`
@@ -2044,6 +2045,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
+			if x.OOMRetry != nil && !x.OOMRetry.allows(id, k.loads[id], limitNow) {
+				skip(RefusalHostOverloaded, id+" cannot provide a larger free-memory budget after the OOM", "host:"+id+":overloaded")
+				continue
+			}
 			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots, true); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
@@ -2863,6 +2868,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return closeResolvedTaskBrowserWait(q, *e.TaskID, id)
 			}
 			return nil
+		}
+		if e.Dispatch != nil && e.Dispatch.OOMRetry != nil {
+			return failDispatchExecution(q, id, "The run ran out of memory and no eligible alternate has a larger free-memory budget")
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
 		if first != nil {

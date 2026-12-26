@@ -137,7 +137,7 @@ type workerExit struct {
 
 func (ex *workerExit) failureReason() string {
 	if ex.OOMKilled {
-		return "out of memory"
+		return contract.RunOutOfMemory
 	}
 	if ex.QuotaRejected {
 		return antigravityQuotaStop

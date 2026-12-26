@@ -135,6 +135,14 @@ A task whose text names an absolute path that exists on one platform only is pla
 - A path a usable `files` grant of the task's project serves is not host data: it is the server's own path, read through `files_list` and `files_get`, so placement ignores it. Usable = ready, unexpired, audience includes the run's director. Covered = `contract.ChrootPath`, the file gateway's own function, accepts the path inside a granted folder, by its server path or its `/<folder name>` alias (none when the name is a top-level system directory, in any case: home, Users, root, etc, var, tmp, opt, srv, mnt), on a path boundary (`/home/a/runtime` covers `/home/a/runtime/logs`, not `/home/a/runtime-other`; `//` and `./` parts fold). Placement keeps uncovered paths and paths with an expired or foreign grant in the host check. A `..` segment remains in that check, including terminal `..`, a decoded `file://` form, and a percent-encoded parent segment in a bare path (`%2e%2e`, `%2e.` or `.%2e`, in any case). Placement preserves bare spelling for diagnostics and treats other percent-bearing names literally.
 - Worker rules forbid `find /`, `find ~` and other home-wide searches: a worker opens a path the task names directly and reports it missing when it is absent.
 
+### Host overload
+
+Linux memory readings respect cgroup v2 limits. Total memory is capped by the smallest visible limit. Free memory is capped by the smallest remaining headroom in the cgroup hierarchy.
+
+New placement keeps the greater of 10% of total memory and 3 GiB free after reservations. Admission also refuses a fresh reading with one-minute load above 1.25 times the CPU count, memory PSI `some avg10` at or above 5%, or simultaneous swap-in and swap-out at the active swap-thrash threshold. A new sample reevaluates the refusal. Missing pressure fields are unknown. Swap occupancy is diagnostic.
+
+After a confirmed out-of-memory failure, automatic task recovery can make one attempt on an eligible alternate with a fresh, strictly larger free-memory budget. The ordinary workspace and access rules still apply. When no such host is available or the retry fails, Fleet surfaces a Problem.
+
 ### Admission with stale host observations
 
 A host without a load observation waits for its first observation. An online host whose load or memory reading is stale can take new agent runs or pipeline scripts only when it has room under its effective concurrency cap and passes the [memory reservation check](designs/fleet-host-cleanup.md#memory-reservations-for-placement) against the last measured free memory. The cap comes from the host setting or the CPU count in a fresh load observation. A reading is stale at the existing two-minute boundary. Missing or unusable memory readings cannot establish room for a reservation. A stale reading without a usable memory baseline or effective cap blocks new assignments.

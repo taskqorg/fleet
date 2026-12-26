@@ -2100,20 +2100,23 @@ func (v *HostInventorySession) Validate() error {
 }
 
 type HostLoad struct {
-	Cpus          *int64            `json:"cpus,omitempty"`
-	DiskFree      *float64          `json:"diskFree,omitempty"`
-	DiskTotal     *float64          `json:"diskTotal,omitempty"`
-	Load1         *float64          `json:"load1,omitempty"`
-	MemCompressed *float64          `json:"memCompressed,omitempty"`
-	MemFree       *float64          `json:"memFree,omitempty"`
-	MemSampleAt   *int64            `json:"memSampleAt,omitempty"`
-	MemTotal      *float64          `json:"memTotal,omitempty"`
-	SwapTotal     *float64          `json:"swapTotal,omitempty"`
-	SwapUsed      *float64          `json:"swapUsed,omitempty"`
-	TmpTotal      *float64          `json:"tmpTotal,omitempty"`
-	TmpUsed       *float64          `json:"tmpUsed,omitempty"`
-	Top           []HostConsumer    `json:"top,omitempty"`
-	TopCpu        []HostCPUConsumer `json:"topCpu,omitempty"`
+	Cpus            *int64            `json:"cpus,omitempty"`
+	DiskFree        *float64          `json:"diskFree,omitempty"`
+	DiskTotal       *float64          `json:"diskTotal,omitempty"`
+	Load1           *float64          `json:"load1,omitempty"`
+	MemCompressed   *float64          `json:"memCompressed,omitempty"`
+	MemFree         *float64          `json:"memFree,omitempty"`
+	MemSampleAt     *int64            `json:"memSampleAt,omitempty"`
+	MemTotal        *float64          `json:"memTotal,omitempty"`
+	MemorySomeAvg10 *float64          `json:"memorySomeAvg10,omitempty"`
+	SwapInPages     *int64            `json:"swapInPages,omitempty"`
+	SwapOutPages    *int64            `json:"swapOutPages,omitempty"`
+	SwapTotal       *float64          `json:"swapTotal,omitempty"`
+	SwapUsed        *float64          `json:"swapUsed,omitempty"`
+	TmpTotal        *float64          `json:"tmpTotal,omitempty"`
+	TmpUsed         *float64          `json:"tmpUsed,omitempty"`
+	Top             []HostConsumer    `json:"top,omitempty"`
+	TopCpu          []HostCPUConsumer `json:"topCpu,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

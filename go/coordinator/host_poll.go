@@ -47,6 +47,9 @@ type hostLoadObservation struct {
 	MemPressureAt    int64                      `json:"memPressureAt,omitempty"`
 	MemTimeUncertain bool                       `json:"memTimeUncertain,omitempty"`
 	FutureMemPollAt  int64                      `json:"futureMemPollAt,omitempty"`
+	MemorySomeAvg10  *float64                   `json:"memorySomeAvg10,omitempty"`
+	SwapInPages      *int64                     `json:"swapInPages,omitempty"`
+	SwapOutPages     *int64                     `json:"swapOutPages,omitempty"`
 	SwapUsed         *float64                   `json:"swapUsed,omitempty"`
 	SwapTotal        *float64                   `json:"swapTotal,omitempty"`
 	MemCompressed    *float64                   `json:"memCompressed,omitempty"`
@@ -80,6 +83,9 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 		MemSampleAt:      memAt,
 		MemPressureAt:    pressureAt,
 		MemTimeUncertain: memAt > now,
+		MemorySomeAvg10:  l.MemorySomeAvg10,
+		SwapInPages:      l.SwapInPages,
+		SwapOutPages:     l.SwapOutPages,
 		SwapUsed:         l.SwapUsed,
 		SwapTotal:        l.SwapTotal,
 		MemCompressed:    l.MemCompressed,
@@ -92,10 +98,7 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 	}
 }
 
-// hostOverloadReason reports measured memory or disk pressure; CPU load only ranks a host (busy). Placement
-// separately checks reservations and observation gaps. Swap alone does not refuse placement: macOS keeps swap long after pressure passes, so a host with
-// free memory would stay refused; swap above ruleSwapUsedShare is named in the reason; host-saturation judges it with swapOccupancyPressure
-// (docs/designs/fleet-host-cleanup.md#6-host-saturation). The reason names the top three memory consumers.
+// hostOverloadReason reports current admission pressure without a candidate reservation.
 func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) string {
 	return hostOverloadWithMemory(hostID, load, now, 0, 0)
 }
@@ -108,19 +111,14 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 	if load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs {
 		why = placementDiskRefusal(hostID, load.DiskFree, load.DiskTotal)
 	}
-	switch {
-	case why != "":
-	default:
-		if assigned+candidate > 0 && load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0 {
-			why = hostMemoryReservation(load, assigned, candidate)
-		}
-		if why == "" && load.MemTotal != nil && *load.MemTotal > 0 &&
-			load.MemFree != nil && *load.MemFree < ruleMemFreeShare*(*load.MemTotal) {
-			why = fmt.Sprintf("free memory %.0f%% below %.0f%%", 100*(*load.MemFree)/(*load.MemTotal), 100*ruleMemFreeShare)
-		}
-		if why == "" {
-			return ""
-		}
+	if why == "" && load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0 {
+		why = hostMemoryReservation(load, assigned, candidate)
+	}
+	if why == "" {
+		why = load.activePressure(now)
+	}
+	if why == "" {
+		return ""
 	}
 	if load.SwapTotal != nil && *load.SwapTotal > 0 && load.SwapUsed != nil && *load.SwapUsed > ruleSwapUsedShare*(*load.SwapTotal) {
 		why += fmt.Sprintf(", swap %s/%s GB", gb(*load.SwapUsed), gb(*load.SwapTotal))
@@ -132,13 +130,32 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 	return reason
 }
 
+func (load *hostLoadObservation) activePressure(now int64) string {
+	if !usableHostLoad(load, now) {
+		return ""
+	}
+	if load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > 1.25*float64(*load.Cpus) {
+		return fmt.Sprintf("one-minute load %.2f exceeds 1.25 × %d CPUs", *load.Load1, *load.Cpus)
+	}
+	if load.placementObservationStale(now) {
+		return ""
+	}
+	if v := load.MemorySomeAvg10; v != nil && *v >= defaultHostHealth.MemoryPSI && *v <= 100 {
+		return fmt.Sprintf("memory PSI some avg10 %.2f%%", *v)
+	}
+	if swapThrashing(load.SwapInPages, load.SwapOutPages) {
+		return fmt.Sprintf("active swap paging (%d pages in, %d out)", *load.SwapInPages, *load.SwapOutPages)
+	}
+	return ""
+}
+
 func usableHostLoad(load *hostLoadObservation, now int64) bool {
 	return load != nil && load.UpdatedAt > 0 && load.UpdatedAt <= now && now-load.UpdatedAt < hostLoadStaleMs
 }
 
 func hostMemoryReservation(load *hostLoadObservation, assigned, candidate float64) string {
-	free := *load.MemFree
-	floor := ruleMemFreeShare * *load.MemTotal
+	free, total := *load.MemFree, *load.MemTotal
+	floor := max(0.10*total, 3<<30)
 	remaining := free - assigned - candidate
 	if remaining < floor {
 		const gib = 1 << 30
@@ -495,6 +512,7 @@ func (load *hostLoadObservation) setMemory(from *hostLoadObservation) {
 	load.MemFree, load.MemTotal = from.MemFree, from.MemTotal
 	load.MemSampleAt, load.MemTimeUncertain = from.MemSampleAt, from.MemTimeUncertain
 	load.MemPressureAt = from.MemPressureAt
+	load.MemorySomeAvg10, load.SwapInPages, load.SwapOutPages = from.MemorySomeAvg10, from.SwapInPages, from.SwapOutPages
 }
 
 func (a *App) effectiveHostLoad(hostID string, dbLoad *hostLoadObservation) *hostLoadObservation {

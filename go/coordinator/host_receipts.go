@@ -598,7 +598,8 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
-	if !wasFinal && !restore && kind == "start" && status == "failed" {
+	oom := kind == "start" && status == "failed" && deref(b.Error) == contract.RunOutOfMemory
+	if !wasFinal && !restore && kind == "start" && status == "failed" && !oom {
 		// A host or environment fault before the agent started moves the run to another host (hostfault.go).
 		moved, err := a.requeueHostFault(q, &e, &c, deref(b.Error))
 		if err != nil {
@@ -645,6 +646,12 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	}
 	if reason != "" {
 		e.Error = reason
+	}
+	if confirmed && oom {
+		load := a.effectiveHostLoad(c.HostID, nil)
+		if !load.placementObservationStale(e.UpdatedAt) {
+			e.OOMFree = load.MemFree
+		}
 	}
 	// The registered cause replaces one that an event of the run recorded before. A restored run keeps the abandonment
 	// marker until it is restored (abandonedAgentRun).
@@ -710,7 +717,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		}
 	}
 	replaced := false
-	if !wasFinal && status == "failed" && kind == "start" {
+	if !wasFinal && status == "failed" && kind == "start" && !oom {
 		replaced, err = replaceRejectedTaskResume(q, &e, &c, b.ProcessClosed)
 		if err != nil {
 			return nil, "", err
