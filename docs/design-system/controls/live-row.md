@@ -10,7 +10,7 @@
 |---|---|---|
 | Project | Project name and a separate disclosure of completed tasks | Running, Open, Queue, Done today and 24 h history under shared headings. Restore labels when the row needs to wrap. |
 | Task | the shared [state dot](state-badge.md#dot-and-word) of the task's state (OR-55), or of what it waits for ([Live](../pages/live.md#layout)), task [entity code](entity-card.md) and title | [work facts](work-facts.md): `×N`, agent, time in work last; latest attempt and time in state on hover |
-| Delivery | state dot, pull request [entity code](entity-card.md) and title | the [stage chip](stage-chip.md), then the [work facts](work-facts.md) (time since opened, last; time in the stage on hover) |
+| Delivery | disclosure, state dot, pull request [entity code](entity-card.md) and title | visible stage and its age |
 | Runner | state dot, runner name | jobs running and minutes today, in mono |
 | Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |
 | Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and the agent, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
@@ -22,8 +22,8 @@ A task row's variant for grouped stalls: the existing list subheading (`live-h`)
 **States.** *Normal*; *trouble* (the dot and the right-hand fact in `danger-fg`, [OR-56](../owner-rules.md)); *stale* (dimmed with the [offline marker](offline-marker.md)).
 
 **Behaviour.**
-* The whole row opens its item ([OR-26](../patterns/app-shell.md#rules-kept-here)): a project in Projects, a pull request in its project's delivery facet, a runner in System, an event in its session. In wall mode nothing opens.
-* Delivery and recent events show their latest five. The other Live lists follow the [page specification](../pages/live.md#layout). A list heading with a destination and count opens its full list ([OR-30](../patterns/infinite-list.md#rules-kept-here), [OR-65](../patterns/infinite-list.md#rules-kept-here)); in wall mode the heading is plain text. A new event enters at the top without moving a row being hovered ([OR-6](../owner-rules.md)).
+* The whole row opens its item ([OR-26](../patterns/app-shell.md#rules-kept-here)): a project in Projects, a runner in System, an event in its session. A Delivery row opens inline, with a link to its project's delivery facet and any recorded forge link. In wall mode nothing opens.
+* Delivery shows five rows, with failures first and oldest stage first within each group. Recent events show their latest five. The other Live lists follow the [page specification](../pages/live.md#layout). A list heading with a destination and count opens its full list ([OR-30](../patterns/infinite-list.md#rules-kept-here), [OR-65](../patterns/infinite-list.md#rules-kept-here)); in wall mode the heading is plain text. A new event enters at the top without moving a row being hovered ([OR-6](../owner-rules.md)).
 * Repeats aggregate ([OR-58](../owner-rules.md)): runs of one subject (a task, else a conversation) in one state are one event with `×N` and the newest time; failed and started runs also by host.
 * With work facts the title keeps at least 60% of the row; facts that do not fit wrap under it ([OR-60](../patterns/app-shell.md#rules-kept-here)). A task’s worktree status uses a separate line below the title and work facts.
 

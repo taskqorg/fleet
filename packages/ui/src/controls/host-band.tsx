@@ -28,7 +28,7 @@ export type HostBandProps = {
   /** Offline: when the host was last seen. */
   seen?: number;
   /** Opens the host in System. Omit in wall mode. */
-  onOpen?: () => void;
+  onOpen?: (event: MouseEvent) => void;
 };
 
 export function HostBand(p: HostBandProps) {
