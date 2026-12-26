@@ -725,7 +725,7 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   const toMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS, fromMs = toMs - HOUR_MS;
   const series = {projectIds: ['desiign'], metric: 'tasks_completed', hours: 24, toMs};
   const accepted = sql(`SELECT accepted_at FROM task WHERE id=${lit(first.taskId)}`);
-  const prefs = await op('person_settings_get', {});
+  const seriesPrefs = await op('person_settings_get', {});
   const setAcceptance = (at: string) => c.sql(`UPDATE task SET accepted_at=${lit(at)} WHERE id=${lit(first.taskId)}`);
   try {
     setAcceptance(new Date(fromMs).toISOString());
@@ -748,7 +748,7 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
     const hour = await turn.tool('fleet', 'analytics_series_expand', {...expand, revision: after.outsideRevision, detail: {mode: 'same_hour'}});
     assert.deepEqual(hour.detail.items, []);
   } finally {
-    await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+    await op('person_settings_set', {focus: seriesPrefs.focus, ignored: seriesPrefs.ignored});
     await op('session_update', {sessionId: held.sessionId, projectIds: []});
     setAcceptance(accepted);
   }

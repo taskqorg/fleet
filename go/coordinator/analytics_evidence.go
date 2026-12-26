@@ -189,7 +189,8 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 	var runs []contract.DeliveryRun
 	var release contract.DeliveryRelease
 	// The Delivery history's repository and its own project both have to be in the selected group.
-	if scope.FleetHistory && change.Host == "github.com" && change.Repo == ciOwner+"/"+ciRepo {
+	fleetChange := scope.FleetHistory && change.Host == "github.com" && change.Repo == ciOwner+"/"+ciRepo
+	if fleetChange {
 		facts, err := q.db().LiveEvidenceDelivery(q.ctx(), db.LiveEvidenceDeliveryParams{ProjectID: ciProject, Number: change.Number})
 		if err != nil {
 			return nil, err
@@ -243,7 +244,7 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 				Status: optStr(job.Conclusion), IdentityStatus: &identity, ReportStatus: ptr("unavailable")})
 		}
 	}
-	if pull.Number > 0 && prCI == "" {
+	if fleetChange && prCI == "" {
 		appendItem("gap:pr_ci", contract.AnalyticsEvidenceItem{Kind: "gap", Source: "delivery_history", Name: ptr("pr_ci"), Status: ptr("unavailable")})
 	}
 	if prCI == "" && len(runs) == 0 && len(gitLabSeen) == 0 {
