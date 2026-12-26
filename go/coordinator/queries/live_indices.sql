@@ -507,7 +507,7 @@ WITH relevant AS MATERIALIZED (
                         THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END) AS landed
         FROM task_site_release sr JOIN delivery_release r
           ON r.tag=sr.release_tag AND r.payload->>'target'=sr.release_target
-        WHERE sr.task_id=t.id AND sr.tombstoned_at IS NULL
+        WHERE sr.task_id=t.id AND r.tombstoned_at IS NULL
           AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
     ) site ON true
 ), buckets AS (
