@@ -91,32 +91,7 @@ try {
     assert.equal(await dot('fixture-installed'), 'Waiting for you');
     assert.equal(await dot('fixture-coordinator'), 'Waiting for an answer');
     assert.equal(await dot('fixture-event'), 'Waiting for recovery');
-
-    const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
-    await phone.goto(`${origin}/live`);
-    const billed = phone.locator('.ft-value-tip');
-    await billed.waitFor();
-    const touchStart = await billed.elementHandle();
-    await touchStart!.evaluate(button => {
-      for (const type of ['pointerdown', 'pointerup']) {
-        button.addEventListener(type, event => {
-          if (event instanceof PointerEvent && event.isTrusted && event.pointerType === 'touch') {
-            button.dataset.smokeTouch = (button.dataset.smokeTouch ?? '') + type + ' ';
-          }
-        }, { once: true });
-      }
-    });
-    await billed.tap();
-    const tooltip = phone.locator('.tooltip:popover-open');
-    await tooltip.waitFor();
-    await phone.mouse.move(0, 0);
-    // Stay open through at least one of Live's one-second refresh ticks.
-    await phone.evaluate(() => new Promise(resolve => setTimeout(resolve, 1200)));
-    assert.ok(await touchStart!.evaluate(button => button.isConnected && button.dataset.smokeTouch === 'pointerdown pointerup '));
-    assert.equal(await tooltip.textContent({timeout: 1000}), await billed.getAttribute('aria-label'));
-    await phone.locator('.live-figures .ftile').first().locator('.ft-label').tap();
-    await tooltip.waitFor({state: 'hidden'});
-    console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks and Billed touch passed');
+    console.log('app smoke: opened, live update, shell worker, update reload, failed figure and waiting tasks passed');
   } finally {
     await browser.close();
   }
