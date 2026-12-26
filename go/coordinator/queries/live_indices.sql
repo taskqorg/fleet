@@ -13,6 +13,11 @@ WITH hours AS (
     WHERE tombstoned_at IS NULL AND created_at < sqlc.arg(win_to)::pg_catalog.timestamptz
       AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
       AND (state NOT IN ('completed', 'cancelled', 'failed') OR state_at > sqlc.arg(win_from)::pg_catalog.timestamptz)
+), task_changes AS MATERIALIZED (
+    -- Read the change feed once. RLS can make the join estimate small enough to rescan it for every task.
+    SELECT task_id, task_watch_state, at, seq
+    FROM change
+    WHERE kind = 'task' AND task_watch_state <> '' AND at < sqlc.arg(win_to)::pg_catalog.timestamptz
 ), state_events AS (
     SELECT a.task_id, CASE WHEN a.verb = 'created'
              THEN coalesce(lead(a.detail->>'from') OVER (PARTITION BY a.task_id ORDER BY a.at, a.seq), t.state::text)
@@ -22,8 +27,7 @@ WITH hours AS (
     WHERE a.kind = 'task' AND a.verb IN ('created','queued','in_progress','waiting','paused','completed','failed','cancelled')
     UNION ALL
     SELECT c.task_id, c.task_watch_state, c.at, c.seq, true
-    FROM change c JOIN tasks t ON t.id = c.task_id
-    WHERE c.kind = 'task' AND c.task_watch_state <> '' AND c.at < sqlc.arg(win_to)::pg_catalog.timestamptz
+    FROM task_changes c JOIN tasks t ON t.id = c.task_id
 ), states AS MATERIALIZED (
     SELECT v.task_id, v.state, v.at,
            lead(v.at) OVER (PARTITION BY v.task_id ORDER BY v.at, v.change_feed, v.seq) AS until
@@ -142,7 +146,11 @@ GROUP BY 1,2,3 ORDER BY 1,2,3;
 WITH priced AS (
     SELECT date_bin('1 hour', e.started_at, 'epoch'::pg_catalog.timestamptz) AS hour_at,
            coalesce(e.profile_id,'')::text AS profile,
-           (coalesce(e.bot_id,s.bot_id) IS NOT NULL)::bool AS bot,
+           -- Check visible bot sessions as a set. Under RLS a left join can replay the whole session
+           -- table for each execution. A missing or hidden session gives no fallback attribution.
+           (e.bot_id IS NOT NULL OR (e.session_id IN (
+               SELECT s.id FROM session s WHERE s.bot_id IS NOT NULL
+           )) IS TRUE)::bool AS bot,
            t.turn_count,
            CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END AS usd,
            coalesce(sp.cost_basis <> 'subscription', false)::bool AS billed,
@@ -151,7 +159,6 @@ WITH priced AS (
     FROM execution e
     LEFT JOIN execution_totals t ON t.execution_id = e.id
     LEFT JOIN execution_spend sp ON sp.execution_id = e.id
-    LEFT JOIN session s ON s.id = e.session_id
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
       AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
@@ -288,6 +295,20 @@ WITH eligible_tasks AS MATERIALIZED (
     FROM canonical c
 ), candidates AS MATERIALIZED (
     SELECT * FROM classified WHERE exclusion = ''
+), candidate_sessions AS MATERIALIZED (
+    SELECT id, task_id
+    FROM session
+    WHERE task_id IN (SELECT id FROM candidates)
+), lead_runs AS MATERIALIZED (
+    -- Under RLS the interval lookup can choose to scan all agent runs for each task and session.
+    -- Read the runs that can contribute once, keeping their direct, session and review task links.
+    SELECT e.id, e.task_id, s.task_id AS session_task_id, e.review_task_id,
+           e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.problem
+    FROM execution e
+    LEFT JOIN candidate_sessions s ON s.id = e.session_id
+    WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+      AND (e.task_id IN (SELECT id FROM candidates) OR s.task_id IS NOT NULL
+           OR (sqlc.arg(time_view)::bool AND e.review_task_id IN (SELECT id FROM candidates)))
 ), pr_runs AS MATERIALIZED (
     -- The candidates' delivery runs, read once: under RLS the cast blocks an index, so a per-candidate lookup scanned
     -- every run each time (FLT-91).
@@ -356,25 +377,11 @@ WITH eligible_tasks AS MATERIALIZED (
                bool_or(e.started_at IS NOT NULL AND (e.observation IS DISTINCT FROM 'confirmed'
                    OR e.ended_at IS NULL OR e.ended_at < e.started_at)
                    OR e.started_at IS NULL AND (e.state IN ('succeeded','running') OR e.last_seen_at IS NOT NULL)) AS missing_time
-        -- The task's own runs and its sessions' other runs as two index lookups (FLT-91): an OR across execution and
-        -- session read every agent run once per candidate.
-        FROM (
-            SELECT e.id, e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.review_task_id, e.problem
-            FROM execution e
-            WHERE e.task_id = c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-            UNION ALL
-            SELECT e.id, e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.review_task_id, e.problem
-            FROM session s JOIN execution e ON e.session_id = s.id
-            WHERE s.task_id = c.id AND e.task_id IS DISTINCT FROM c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-            UNION ALL
-            SELECT e.id, e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.review_task_id, e.problem
-            FROM execution e LEFT JOIN session s ON s.id = e.session_id
-            WHERE sqlc.arg(time_view)::bool AND e.review_task_id = c.id AND e.task_id IS DISTINCT FROM c.id
-              AND s.task_id IS DISTINCT FROM c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-        ) e
+        FROM lead_runs e
         CROSS JOIN LATERAL (SELECT CASE WHEN e.observation = 'confirmed' AND e.ended_at > e.started_at
             THEN tstzrange(e.started_at, e.ended_at, '[)') END AS interval) observed
         WHERE coalesce(e.started_at, e.ended_at, e.updated_at) < c.landed
+          AND (e.task_id = c.id OR e.session_task_id = c.id OR (sqlc.arg(time_view)::bool AND e.review_task_id = c.id))
     ) a ON true
     LEFT JOIN ci_attempts ci ON ci.id = c.id
     LEFT JOIN LATERAL (
