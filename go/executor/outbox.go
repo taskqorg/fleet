@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"sort"
 	"strconv"
@@ -433,10 +434,49 @@ func hostDelivery(ctx context.Context, c *http.Client, url, token, reqRoute stri
 	ctx, span := obs.Start(ctx, "POST "+path, obs.KindClient)
 	span.Set("http.route", path)
 	started := time.Now()
+	var record func()
+	if path == contract.RouteStoresReport.Path {
+		ctx, record = traceStoreReportPost(ctx, span, started)
+	}
 	a := postHost(ctx, c, url+reqRoute, token, v)
+	if record != nil {
+		record()
+	}
 	observeDeliveryAnswer(span, a, time.Since(started))
 	span.End(nil)
 	return a
+}
+
+// HTTP trace callbacks can run concurrently and after the exchange ends. Keep their measurements off the span
+// until the post returns, then copy only the milestones observed so far.
+func traceStoreReportPost(ctx context.Context, span *obs.Span, started time.Time) (context.Context, func()) {
+	var mu sync.Mutex
+	milestones := make(map[string]time.Duration, 4)
+	note := func(name string) {
+		elapsed := time.Since(started)
+		mu.Lock()
+		if _, seen := milestones[name]; !seen {
+			milestones[name] = elapsed
+		}
+		mu.Unlock()
+	}
+	trace := &httptrace.ClientTrace{
+		GotConn:      func(httptrace.GotConnInfo) { note("got_conn") },
+		WroteHeaders: func() { note("wrote_headers") },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				note("wrote_request")
+			}
+		},
+		GotFirstResponseByte: func() { note("first_response_byte") },
+	}
+	return httptrace.WithClientTrace(ctx, trace), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for name, elapsed := range milestones {
+			span.Set("fleet.store_report."+name+"_us", strconv.FormatInt(elapsed.Microseconds(), 10))
+		}
+	}
 }
 
 func sendWithClient(ctx context.Context, c *http.Client, url, token, reqRoute, metricRoute string, v any) answer {

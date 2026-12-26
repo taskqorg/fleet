@@ -98,10 +98,13 @@ func init() {
 				recordStoreReport(q.ctx(), host, report, "", now)
 			}
 		}
-		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + host}, func(wq *Request) error {
+		writeDone := timeStoreReportStage(q, "write")
+		err := q.app.store.Write(q.ctx(), nil, []string{"host:" + host}, func(wq *Request) error {
 			_, err := storesObserve(wq, host, b.Stores, "")
 			return err
-		}); err != nil {
+		})
+		writeDone()
+		if err != nil {
 			return contract.OkReply{}, err
 		}
 		return contract.OkReply{Ok: true}, nil
