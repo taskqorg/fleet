@@ -3,7 +3,7 @@ package main
 // Project view (project_view, docs/design-system/pages/projects.md, docs/designs/fleet-data-layer.md): one project's
 // Overview in one read. Each block is the head of a facet: what waits for the person (open questions and Lab
 // decisions), tasks in flight, the pipelines the project uses by job, the latest results and conversations, and
-// delivery. Every block reuses the facet's own read with a small limit, so the counts match the facets.
+// delivery. Overview shares the facets’ scope and row projections, with limits on the rows it displays.
 
 import (
 	"encoding/json"
@@ -25,13 +25,19 @@ const (
 	projectViewTasks         = 5
 	projectViewResults       = 3
 	projectViewConversations = 3
+	projectViewPMWindow      = 200
 	projectViewLabDays       = 90
 )
 
 func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectViewReply, error) {
+	return memoReads(q, func(q *Request) (contract.ProjectViewReply, error) {
+		return readProjectView(q, r.ProjectId)
+	})
+}
+
+func readProjectView(q *Request, id string) (contract.ProjectViewReply, error) {
 	out := contract.ProjectViewReply{Waiting: []contract.QuestionRow{}, Decisions: []contract.ProjectDecision{}, InWork: []contract.TaskRow{},
 		Pipelines: []contract.ProjectPipelineGroup{}, Results: []contract.ArtifactRow{}, Conversations: []contract.SessionRow{}, Delivery: []contract.DeliveryItem{}}
-	id := r.ProjectId
 	if id == "" || id == "-" {
 		return out, fail(400, "projectId: a project")
 	}
@@ -50,13 +56,10 @@ func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectVi
 		}
 	}
 
-	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, []string{id}, nil, true) // to people only, as Needs you
+	out.Waiting, out.WaitingTotal, err = projectWaiting(q, id)
 	if err != nil {
 		return out, err
 	}
-	sort.SliceStable(qs, func(i, j int) bool { return textMs(qs[i].AskedAt) < textMs(qs[j].AskedAt) })
-	out.WaitingTotal = int64(len(qs))
-	out.Waiting = append(out.Waiting, qs[:min(len(qs), projectViewQuestions)]...)
 
 	board, err := labLeaderboard(q, &contract.LabLeaderboardRequest{ProjectId: &id, Days: ptr(int64(projectViewLabDays))})
 	if err != nil {
@@ -112,26 +115,13 @@ func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectVi
 		out.ResultsTotal += n
 	}
 
-	none := "none"
-	sr := &contract.SessionsListRequest{Filter: &contract.ListFilter{ProjectId: []string{id}}, Group: &none, Limit: ptr(int64(projectViewConversations))}
-	sessions, err := sessionsPageOf(q, sr, jsonBytes(sr.Filter))
-	if err != nil {
-		return out, err
-	}
-	out.Conversations, out.ConversationsTotal = append(out.Conversations, sessions.Sessions...), sessions.Total
-	// Talk to PM opens the project's PM conversation: the newest session on its pm role, among its latest 200.
-	pm := presetSettingsOf(withResolvedRoles(q, agentView[projectSettingsView](pc).Settings)).Roles["pm"] // effective pm
+	// Talk to PM uses the effective project role, including the shared default.
+	pm := presetSettingsOf(withResolvedRoles(q, agentView[projectSettingsView](pc).Settings)).Roles["pm"]
 	if pm == "" {
 		pm = "pm"
 	}
-	pr := &contract.SessionsListRequest{Filter: &contract.ListFilter{ProjectId: []string{id}}, Group: &none, Limit: ptr(int64(200))}
-	if all, err := sessionsPageOf(q, pr, jsonBytes(pr.Filter)); err == nil {
-		for i, x := range all.Sessions {
-			if deref(x.ProfileId) == pm {
-				out.Pm = &all.Sessions[i]
-				break
-			}
-		}
+	if out.Conversations, out.ConversationsTotal, out.Pm, err = projectConversations(q, id, pm); err != nil {
+		return out, err
 	}
 
 	allowed := map[string]bool{id: true}
@@ -149,6 +139,69 @@ func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectVi
 	}
 	out.Merged = homeMerged(allowed, time.Time{})
 	return out, nil
+}
+
+// projectWaiting counts the people-only questions and hydrates just the oldest cards the overview shows.
+func projectWaiting(q *Request, id string) ([]contract.QuestionRow, int64, error) {
+	rows, err := readQuestionListRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, []string{id}, nil, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].AskedAt.UnixMilli() < rows[j].AskedAt.UnixMilli() })
+	waiting, err := memoReads(q, func(q *Request) ([]contract.QuestionRow, error) {
+		return enrichQuestionListRows(q, rows[:min(len(rows), projectViewQuestions)], true)
+	})
+	return waiting, int64(len(rows)), err
+}
+
+// projectConversations uses the conversation list's visibility, project focus, order and row projection.
+func projectConversations(q *Request, id, pm string) ([]contract.SessionRow, int64, *contract.SessionRow, error) {
+	f := rowFilter{HasProjects: true, Projects: []string{id}}
+	o, err := sessionOrderOf(ptr("none"), nil)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	sql, args := sqlProjectConversationCandidates(f, o, projectViewPMWindow)
+	type candidate struct {
+		ID        string  `db:"id"`
+		ProfileID *string `db:"profile_id"`
+		Total     int64   `db:"total"`
+	}
+	recent, err := typedRows[candidate](q, sql, args)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if len(recent) == 0 {
+		return []contract.SessionRow{}, 0, nil, nil
+	}
+	n := min(projectViewConversations, len(recent))
+	ids := make([]string, 0, n+1)
+	for _, r := range recent[:n] {
+		ids = append(ids, r.ID)
+	}
+	var pmID string
+	for _, r := range recent {
+		if deref(r.ProfileID) == pm {
+			pmID = r.ID
+			if !slices.Contains(ids, pmID) {
+				ids = append(ids, pmID)
+			}
+			break
+		}
+	}
+	sql, args, err = sqlSessionRows(f, o, ids)
+	rows, err := sessionListRows(q, sql, args, err)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	var pmRow *contract.SessionRow
+	for i := range rows {
+		if rows[i].Id == pmID {
+			pmRow = &rows[i]
+			break
+		}
+	}
+	return rows[:min(n, len(rows))], recent[0].Total, pmRow, nil
 }
 
 // betterEntry: whether a ranks above b on a project's sample: a higher mean score, then more trials that succeeded,

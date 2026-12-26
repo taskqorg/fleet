@@ -29,7 +29,7 @@ type Use = Ops['project_pipeline_view']['reply']['use'][number];
 type HistoryKind = NonNullable<Ops['history_view']['request']['kinds']>[number];
 
 /** The project's one Overview read; the head (Talk to PM) and the Pipelines facet ask with the same request and share it. */
-export const useProjectView = (projectId: () => string) => useView('project_view', () => ({ projectId: projectId() }), { quiet: 5000 });
+export const useProjectView = (projectId: () => string) => useView('project_view', () => ({ projectId: projectId() }), { quiet: 5000, afterCurrent: true });
 
 const enc = encodeURIComponent;
 /** A project facet's address (internal form; the router writes `/projects/<CODE>/<facet>`). */
