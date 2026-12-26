@@ -299,17 +299,6 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		if err != nil {
 			return err
 		}
-		obsRow, err := rq.db().HostObservationOf(rq.ctx(), b.HostId)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fail(403, "Host lacks forge capability for "+b.Repo)
-		}
-		if err != nil {
-			return err
-		}
-		var obs hostPollObservationPayload
-		if err := json.Unmarshal(obsRow.Payload, &obs); err != nil || obs.Capabilities == nil {
-			return fail(403, "Host lacks forge capability for "+b.Repo)
-		}
 		settings, prefix, err := forgeProjectSettings(rq, e, projectID)
 		if err != nil {
 			return err
@@ -335,8 +324,21 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 			(b.HostId != projectpublisher.Executor && !appRoute)) {
 			return fail(403, "Review attestation requires the repository App identity")
 		}
-		if !publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) {
-			return fail(403, "Host lacks forge capability for "+b.Repo)
+		// App operations have already passed appPublishingScope before review
+		// attestation. The standalone forge review still needs a host route.
+		if !appRoute {
+			obsRow, err := rq.db().HostObservationOf(rq.ctx(), b.HostId)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fail(403, "Host lacks forge capability for "+b.Repo)
+			}
+			if err != nil {
+				return err
+			}
+			var obs hostPollObservationPayload
+			if json.Unmarshal(obsRow.Payload, &obs) != nil || obs.Capabilities == nil ||
+				!publishingHostHasRoute(*obs.Capabilities, ref, b.HostId, true) {
+				return fail(403, "Host lacks forge capability for "+b.Repo)
+			}
 		}
 		repoRef = ref
 		if !strings.HasPrefix(b.Branch, prefix+"/") {
