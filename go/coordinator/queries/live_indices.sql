@@ -483,7 +483,8 @@ WITH relevant AS MATERIALIZED (
       AND (sqlc.narg(task_ids)::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY(sqlc.narg(task_ids)::text[]))
 -- Classify each relevant run once before the hourly fan-out and aggregation.
 ), rated AS MATERIALIZED (
-    SELECT e.*, CASE
+    SELECT e.*, site.landed AS site_at, coalesce(t.accepted_at, t.state_at) AS done_at,
+           t.state = 'completed' AS completed, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
         WHEN e.state IN ('failed','cancelled')
           OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.source_execution_id=e.id
@@ -492,12 +493,7 @@ WITH relevant AS MATERIALIZED (
                      AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
                      AND q.answer='rejected' AND q.tombstoned_at IS NULL)
           THEN 'failed'
-        WHEN t.id IS NOT NULL AND EXISTS (SELECT 1 FROM task_site_release sr JOIN delivery_release r
-                    ON r.tag=sr.release_tag AND r.payload->>'target'=sr.release_target
-                    WHERE sr.task_id=e.task_id AND r.tombstoned_at IS NULL
-                      AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
-                      AND e.ended_at <= (r.payload->>'uiOnSite')::pg_catalog.timestamptz)
-          THEN 'delivered'
+        WHEN e.ended_at <= site.landed THEN 'delivered'
         WHEN t.state = 'completed' AND e.ended_at <= coalesce(t.accepted_at, t.state_at)
           AND NOT EXISTS (SELECT 1 FROM task_site_release sr WHERE sr.task_id=t.id)
           THEN 'delivered'
@@ -506,9 +502,19 @@ WITH relevant AS MATERIALIZED (
       END::text AS category
     FROM relevant e
     LEFT JOIN task t ON t.id=e.task_id AND t.tombstoned_at IS NULL
+    LEFT JOIN LATERAL (
+        SELECT max(CASE WHEN pg_input_is_valid(r.payload->>'uiOnSite', 'timestamp with time zone')
+                        THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END) AS landed
+        FROM task_site_release sr JOIN delivery_release r
+          ON r.tag=sr.release_tag AND r.payload->>'target'=sr.release_target
+        WHERE sr.task_id=t.id AND sr.tombstoned_at IS NULL
+          AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+    ) site ON true
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
+           r.category = 'unattributed' AND r.completed AND isfinite(r.site_at)
+             AND r.ended_at > r.site_at AND r.ended_at <= r.done_at AS post_site,
            r.billed,
            r.priced IS NOT TRUE AS incomplete_pricing,
            (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
@@ -525,6 +531,7 @@ WITH relevant AS MATERIALIZED (
 )
 SELECT hour_at::pg_catalog.timestamptz AS hour_at, category,
        coalesce(sum(known),0)::float8 AS usd, coalesce(sum(known) FILTER (WHERE billed),0)::float8 AS billed_usd,
+       coalesce(sum(known) FILTER (WHERE post_site),0)::float8 AS post_site_usd,
        count(known)::bigint AS known_runs,
        bool_or(project_id IS DISTINCT FROM 'fleet')::bool AS external_spend,
        count(*) FILTER (WHERE incomplete_pricing OR incomplete_timing OR category = 'unattributed')::bigint AS incomplete_runs,
