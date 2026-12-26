@@ -27,7 +27,9 @@ Keep the worktree and `$TMPDIR` read-only. Outside the `review_run` copy, write 
 - The required `code-review` check needs an independent reviewer. Fleet refuses `record_code_review` with an artifact from the writer's session. Never `message_send` another agent's or bot's session (`403: Session belongs to another agent`), open an unaddressed operator question via `question_ask`, or include raw commit SHAs or raw UUIDs in question text (`OR-38`; use entity codes such as `T-...`, `C-...`, `R-...`).
 - For an unpublished rebase review, the writer follows [reviewRecovery bundle preparation](../../../docs/contracts/project-publishing.md): keep a transport-only bundle optional unless the task requires it, and confirm stored identity, digest, size and candidate HEAD before starting the reviewer. A pending or unverified bundle cannot be handed off.
 
-For Fleet visual work, check normal routes and semantic changes that affect copy, visibility, ordering or actions, including server-derived behavior. Under [Design first](../../../docs/design-system/README.md#design-first), cite the owner selection, exact candidate, affected scopes and matching evidence in the report. Unmapped impact and missing runtime comparisons do not block by themselves; list them as questions for the PM.
+For Fleet visual work, check normal routes and semantic changes that affect copy, visibility, ordering or actions, including server-derived behavior. Under [Design first](../../../docs/design-system/README.md#design-first), cite the owner selection, exact candidate, affected scopes and matching evidence in the report. List questions about impact outside the required scope for the PM.
+
+For selected designs, complete the [paired comparison procedure](../../../docs/design-system/README.md#run-the-handoff-check). Before a Pass, record the side-by-side result for each required changed-area pair and the consumed fixture evidence for populated states. Required gaps inside that scope block ready under the handoff contract.
 
 ## Findings and verdict
 

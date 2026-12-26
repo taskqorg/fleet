@@ -13,7 +13,7 @@ Keep one project task and its source link across channels. Record the user decis
 
 Read catalogue with projectId and capability "design". Verify the returned capability and method. A missing, ambiguous or unrelated recommendation never authorizes an arbitrary pipeline. For Fleet UI follow the native designer attachment and admission in pm-tasks. A generic pipeline_run has no task binding for the owner's decision. Check available tools and project focus before dispatch. Reuse the authorized session and existing question on retries.
 
-Use the [selected-design handoff](../../../docs/design-system/README.md#reproduce-a-selected-design) for task materials. For a [restoration](../../../docs/design-system/README.md#restore-an-approved-design), record the original decision, artifact link and hash before preview work. Give the worker and reviewer those pins from the originating task, alongside the manifest and retained inputs. Scope any exception to the specific difference the owner approved.
+Use the [selected-design handoff](../../../docs/design-system/README.md#reproduce-a-selected-design) for task materials. Name every affected block and its applicable states and actions so the designer can build the [paired comparison scope](../../../docs/design-system/README.md#run-the-handoff-check). For a [restoration](../../../docs/design-system/README.md#restore-an-approved-design), record the original decision, artifact link and hash before preview work. Give the worker and reviewer those pins from the originating task, alongside the manifest and retained inputs. Scope any exception to the specific difference the owner approved.
 
 ## Designer
 
