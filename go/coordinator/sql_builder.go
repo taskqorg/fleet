@@ -152,6 +152,7 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 	}
 	conds := []string{}
 	needCategory := false
+	needWorkRole := slices.Contains(dims, analyticsWorkRole)
 	for _, f := range filters {
 		if len(f.values) > 0 && f.dim == contract.AnalyticsDimensionCategory {
 			needCategory = true
@@ -193,7 +194,7 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 )`)
 	}
 	ctes = append(ctes,
-		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, wantCalls, system != nil && (*system == contract.SystemActivityInclude || *system == contract.SystemActivityOnly)), strings.Join(baseConds, " AND ")),
+		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, needWorkRole, wantCalls, system != nil && (*system == contract.SystemActivityInclude || *system == contract.SystemActivityOnly)), strings.Join(baseConds, " AND ")),
 		fmt.Sprintf(`leaves AS MATERIALIZED (
  SELECT l.*, %s%s
  FROM base_leaves l%s
@@ -317,7 +318,12 @@ const (
 
 // analyticsDimExpr maps every contract AnalyticsDimension to its nullable PostgreSQL expression
 // over the materialized leaves CTE alias `l` (sourced strictly from typed execution/join columns).
+// Balancing groups only its shipped role profiles. The recovery class reference
+// distinguishes stronger recovery turns from ordinary turns of coding-worker.
+const analyticsWorkRole contract.AnalyticsDimension = "work_role"
+
 var analyticsDimExpr = map[contract.AnalyticsDimension]string{
+	analyticsWorkRole:                           `l.work_role`,
 	contract.AnalyticsDimensionDay:              `to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
 	contract.AnalyticsDimensionHour:             `to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24":00:00Z"')`,
 	contract.AnalyticsDimensionWeek:             `to_char(date_trunc('week', l.started_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`,
@@ -350,7 +356,7 @@ var analyticsDimExpr = map[contract.AnalyticsDimension]string{
 
 // analyticsBaseLeavesSelect builds the column projection over `execution e` + `execution_totals t` + `conn_meta`,
 // skipping agent definition JSONB parsing and tool_calls jsonb_each unless requested.
-func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string {
+func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCalls bool) string {
 	source := "execution"
 	wall, wallBasis, active, activeBasis := "t.wall_ms", "coalesce(t.wall_ms_basis, 'unavailable')", "t.active_ms", "coalesce(t.active_ms_basis, 'unavailable')"
 	hasTotals := "t.execution_id IS NOT NULL"
@@ -367,6 +373,16 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
 	if needCategory {
 		catExpr = "ac.category AS category,"
 		catJoin = "\n LEFT JOIN agent_cats ac ON ac.id = e.profile_id"
+	}
+	var workRole string
+	if needWorkRole {
+		workRole = `CASE e.profile_id
+   WHEN 'coding-worker' THEN CASE WHEN e.definitions @> '[{"kind":"model-class","id":"coding-recovery"}]' THEN 'coding-recovery' ELSE 'coding' END
+   WHEN 'codex-reviewer' THEN 'reviewer'
+   WHEN 'claude-reviewer' THEN 'reviewer'
+   WHEN 'codex-designer' THEN 'designer'
+   WHEN 'pm' THEN 'strong'
+  END AS work_role,`
 	}
 	callsExpr := `0::bigint AS leaf_calls,
   0::bigint AS leaf_call_errors`
@@ -406,7 +422,7 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
    WHEN e.session_id IS NOT NULL THEN 'conversation'
    ELSE 'other'
   END AS purpose,
-  ` + catExpr + `
+  ` + catExpr + workRole + `
   e.harness,
   coalesce(t.model, e.model) AS model,
   coalesce(cm_conn.provider, cm_acc.provider, nullif(e.data->>'provider', ''), CASE e.harness WHEN 'codex' THEN 'openai' WHEN 'claude' THEN 'anthropic' WHEN 'antigravity' THEN 'google' END) AS provider,

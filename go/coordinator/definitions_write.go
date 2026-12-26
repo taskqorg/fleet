@@ -501,7 +501,7 @@ func definitionSave(q *Request, r *contract.DefinitionSaveRequest) (contract.Def
 	if strings.TrimSpace(r.Message) == "" {
 		return out, fail(400, "Expected message")
 	}
-	rev, err := appendRevision(q, string(r.Kind), r.Id, head.Head, &text, head.RepoSha, "editor", r.Message)
+	rev, err := appendRevisionWithDraft(q, string(r.Kind), r.Id, head.Head, &text, head.RepoSha, "editor", r.Message, r.PreserveDraft != nil && *r.PreserveDraft)
 	if err != nil {
 		return out, err
 	}

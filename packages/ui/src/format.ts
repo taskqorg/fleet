@@ -302,6 +302,8 @@ export function clock(t: number): string {
 /** Day label for a UTC reporting window. */
 const utcDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 export const utcDayLabel = (date: Date): string => utcDay.format(date);
+const utcDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+export const utcDateRange = (from: Date, to: Date): string => utcDate.formatRange(from, to);
 
 /** A short observation interval in the viewer’s time zone unless one is fixed by a reference fixture. */
 export function healthRange(from: number, to: number, timeZone?: string): string {

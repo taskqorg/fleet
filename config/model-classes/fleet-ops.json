@@ -1,0 +1,9 @@
+{
+  "candidates": [
+    {
+      "harness": "claude",
+      "model": "sonnet"
+    }
+  ],
+  "id": "fleet-ops"
+}

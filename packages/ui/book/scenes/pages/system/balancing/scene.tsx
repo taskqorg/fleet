@@ -1,8 +1,9 @@
-import { createMemo, createSignal, createStore, createUniqueId, For, onSettled, Show } from 'solid-js';
-import { Button, Choice, DetailSection, Disclosure, ErrorBanner, AccountQuota, ConversationShares, Icon, ShareBar, duration, zonedTime, type AmountActions, type Weights } from '../../../../../src/index.ts';
-import { clock, hour, initial, options, zeroShare, type Change, type Overview, type RowKind, type Window } from './fixture.ts';
+import { createSignal, createStore, createUniqueId, For, onSettled, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Button, Choice, DetailSection, ErrorBanner, AccountQuota, ConversationShares, Icon, duration, zonedTime, type AmountActions, type Weights } from '../../../../../src/index.ts';
+import { clock, hour, initial, initialRoles, options, zeroShare, type Change, type Overview, type RowKind } from './fixture.ts';
 
-const periods = [{ id: 'now', label: 'Now' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }];
+import { roleChangeMessage, WhoWorks } from './who-works.tsx';
 const presets = [
   { id: 'hour', label: 'One hour' },
   { id: 'evening', label: 'Until this evening' },
@@ -17,17 +18,23 @@ const stamp = (at: number) => zonedTime(at, 'UTC');
 type Row = { id: string; name: string; value: string; until?: number | null; reset?: number | null };
 type Edit = { kind: RowKind; row: Row; value: string; opener?: HTMLElement | null; pane?: HTMLElement; top: number };
 
+export function BalancingFrame(p: { openSpend: (opener: HTMLElement) => void; children: JSX.Element }) {
+  return <article class="detail live" data-ui="balancing" aria-label="Balancing" style={{ ...column, gap: 'var(--space-2)' }}>
+    <header class="bal-title"><h1 style={{ margin: 0 }}>Balancing</h1>
+      <Button label="Spend" kind="quiet" onClick={e => p.openSpend(e.currentTarget as HTMLElement)} />
+    </header>
+    {p.children}
+  </article>;
+}
+
 export function BalancingStageOne(p: {
   data: Overview;
-  window: Window;
-  setWindow: (window: Window) => void;
   clock: number;
   /** The server's current time; the scene's fixed clock when absent. */
   now?: () => number | Promise<number>;
   preview: (change: Change) => Promise<string>;
   apply: (change: Change) => Promise<string | void>;
   undo: () => Promise<void>;
-  openSpend: (opener: HTMLElement) => void;
   amounts?: AmountActions;
   startPreset?: boolean;
   startComputers?: boolean;
@@ -50,10 +57,9 @@ export function BalancingStageOne(p: {
     if (p.startComputers) computers?.scrollIntoView({ block: 'start' });
     if (p.startAccounts) accounts?.scrollIntoView({ block: 'start' });
   });
-  const availablePresets = () => presets.filter(x => x.id !== 'reset' || (edit()?.row.reset ?? 0) > p.clock);
-  const split = createMemo(() => p.data.split[p.window].map((v, i) => ({
-    label: ['Codex', 'Claude', 'Antigravity', 'Locked'][i], v, tone: (['d1', 'd2', 'd3', 'd4'] as const)[i], hatched: i === 3,
-  })));
+  const timedAgentPreference = () => edit()?.kind === 'agents' && edit()?.value !== 'default';
+  const availablePresets = () => presets.filter(x =>
+    (x.id !== 'manual' || !timedAgentPreference()) && (x.id !== 'reset' || (edit()?.row.reset ?? 0) > p.clock));
 
   function begin(kind: RowKind, row: Row, value: string, group?: HTMLElement) {
     if (busy() || value === row.value) return;
@@ -63,7 +69,7 @@ export function BalancingStageOne(p: {
     while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement ?? undefined;
     setError('');
     setReview(undefined);
-    setPreset('manual');
+    setPreset(kind === 'agents' && value !== 'default' ? 'hour' : 'manual');
     setEdit({ kind, row, value, opener, pane, top: pane?.scrollTop ?? 0 });
     requestAnimationFrame(() => editor?.focus());
   }
@@ -89,12 +95,12 @@ export function BalancingStageOne(p: {
     finally { setBusy(false); }
   }
 
-  const returnTime = () => {
-    if (preset() === 'hour') return p.clock + hour;
+  const returnTime = (at = p.clock) => {
+    if (preset() === 'hour') return at + hour;
     if (preset() === 'reset') return edit()?.row.reset ?? null;
     if (preset() === 'evening') {
-      const today = new Date(p.clock).setUTCHours(18, 0, 0, 0);
-      return today > p.clock ? today : today + 24 * hour;
+      const today = new Date(at).setUTCHours(18, 0, 0, 0);
+      return today > at ? today : today + 24 * hour;
     }
     return null;
   };
@@ -135,16 +141,16 @@ export function BalancingStageOne(p: {
         <Show when={kind === 'agents'}>
           <p id={codingEffectId} style={{ margin: 0 }}>{codingEffect(row.id, draft().value)}</p>
         </Show>
-        <Show when={!review()}>
+        <Show when={!review() && (kind !== 'agents' || timedAgentPreference())}>
           <div class="muted">Return to the previous setting</div>
           <Choice label="Return time" options={availablePresets()} value={preset()} onChange={setPreset} />
         </Show>
-        <div>{returnTime() ? 'Returns ' + stamp(returnTime()!) : 'Stays until you change it'}</div>
+        <Show when={kind !== 'agents' || timedAgentPreference()}><div>{(review()?.change.until ?? returnTime()) ? 'Returns ' + stamp((review()?.change.until ?? returnTime())!) : 'Stays until you change it'}</div></Show>
         <Show when={review()}>{r => <p role="status" style={{ margin: 0 }}>{r().result}</p>}</Show>
         <Show when={error()}>{msg => <ErrorBanner text={msg()} />}</Show>
         <div style={cluster}>
           <Show when={review()} fallback={<Button label="Preview" kind="primary" busy={busy()} onClick={() => run(async () => {
-            const change = { kind, id: row.id, value: draft().value, until: returnTime() };
+            const change = { kind, id: row.id, value: draft().value, until: returnTime(p.now && (preset() === 'hour' || preset() === 'evening') ? await p.now() : p.clock) };
             setReview({ change, result: await p.preview(change) });
             requestAnimationFrame(() => editor?.querySelector<HTMLElement>('[data-bal-apply] button')?.focus({ preventScroll: true }));
           })} />}>{r => <span data-bal-apply><Button label="Apply" kind="primary" busy={busy()} onClick={() => run(async () => {
@@ -167,34 +173,20 @@ export function BalancingStageOne(p: {
   };
   const scope = () => <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>Changes apply to new conversations only.</p>;
 
-  return <article class="detail live" data-ui="balancing" data-balancing-ready aria-label="Balancing" style={{ ...column, gap: 'var(--space-3)' }}>
-    <header class="bal-title"><h1 style={{ margin: 0 }}>Balancing</h1>
-      <Button label="Spend" kind="quiet" onClick={e => p.openSpend(e.currentTarget as HTMLElement)} />
-    </header>
-    <section class="bal-now" aria-label="Now" style={panel}>
-      <div style={column}><h2 style={{ margin: 0 }}>Now</h2>
-        <strong>{p.data.next}</strong>
-        <Show when={p.data.preferredBlocked}><span class="muted">{p.data.preferredBlocked}</span></Show>
-      </div>
-      <div style={column}>
-        <strong>Runs now</strong>
-        <dl class="bal-running"><For each={p.data.agents}>{a => <div><dt>{a.name}</dt><dd class="mono">{a.running}</dd></div>}</For></dl>
-        <For each={p.data.queued} fallback={<span class="muted">No queued runs</span>}>{q =>
-          <span style={cluster}><Icon name="clock" label="Queued" /> <strong class="mono">{q.count}</strong> <span>{q.reason}</span></span>
-        }</For>
-      </div>
-    </section>
+  return <div data-balancing-ready style={column}>
     <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null} active={p.data.sharesActive} now={p.now ?? (() => p.clock)}
       actions={p.amounts!} editable={p.data.installationEditable !== false} /></Show>
-    <DetailSection title="Actual split" action={<Choice label="Split window" options={periods} value={p.window} onChange={id => p.setWindow(id as Window)} />}>
-      <ShareBar label="Actual split by subscription-equivalent value" parts={split()} value={String} percentOnly
-        note="Locked work includes continuations and conversations tied to one agent kind." />
+    <DetailSection title="Runs now">
+      <dl class="bal-running"><For each={p.data.agents}>{a => <div><dt>{a.name}</dt><dd class="mono">{a.running}</dd></div>}</For></dl>
+      <For each={p.data.queued} fallback={<span class="muted">No queued runs</span>}>{q =>
+        <span style={cluster}><Icon name="clock" label="Queued" /> <strong class="mono">{q.count}</strong> <span>{q.reason}</span></span>
+      }</For>
     </DetailSection>
     <span class="sr-only" role="status">{notice()}</span>
     <Show when={!edit() && error()}>{msg => <ErrorBanner text={msg()} />}</Show>
     <DetailSection title={sectionTitles.agents}>
       <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>
-        Installation preferences for new conversations.{' '}
+        Temporary preferences apply to new conversations until the return time.{' '}
         <Show when={p.data.installationEditable === false}>Owner access is required to edit.</Show>
       </p>
       <ul class="bal-list"><For each={p.data.agents}>{a => <li><div class="bal-row">
@@ -233,14 +225,12 @@ export function BalancingStageOne(p: {
       </div>{editorFor('computers', c)}</li>}</For></ul>
     </DetailSection>
     </div>
-    <Disclosure summary="More settings">
-      <ul><li>Recent picks</li><li>Model classes</li><li>Project restrictions</li><li>Soonest reset ordering</li><li>Model preferences</li></ul>
-    </Disclosure>
-  </article>;
+  </div>;
 }
 
 export default function Scene(props: { path: string }) {
-  const [window, setWindow] = createSignal<Window>('24h');
+  const [roles, setRoles] = createSignal(initialRoles);
+  const undoRole = new Map<string, typeof initialRoles.workers[string]>();
   const [data, setData] = createStore<Overview>(structuredClone(props.path.endsWith('-shares') ? zeroShare : initial));
   let previous: Change | undefined;
   let undoAmount: (() => void) | undefined;
@@ -274,7 +264,22 @@ export default function Scene(props: { path: string }) {
       if (item) Object.assign(item, { value: c.value, until: c.until });
     });
   }
-  return <BalancingStageOne data={data} window={window()} setWindow={setWindow} clock={clock}
+  return <BalancingFrame openSpend={() => { location.hash = '/spend/quota-headline'; }}>
+    <WhoWorks data={roles()} save={async (id, _revision, harness) => {
+      const previous = roles();
+      const workers = previous.workers[id];
+      undoRole.set(id, workers);
+      setRoles({ ...previous,
+        revisions: { ...previous.revisions, [id]: { head: 2, message: roleChangeMessage, synced: true } },
+        workers: { ...previous.workers, [id]: [...workers.filter(w => w.harness === harness), ...workers.filter(w => w.harness !== harness)] },
+      });
+    }} undo={async id => {
+      const current = roles();
+      setRoles({ ...current, revisions: { ...current.revisions, [id]: initialRoles.revisions[id] },
+        workers: { ...current.workers, [id]: undoRole.get(id)! },
+      });
+    }} />
+    <BalancingStageOne data={data} clock={clock}
     amounts={amounts} startAccounts={props.path.endsWith('-accounts')}
     startPreset={props.path.endsWith('-preset')} startComputers={props.path.endsWith('-computers')}
     preview={async () => 'No queued runs would move. Running work stays assigned.'}
@@ -285,5 +290,6 @@ export default function Scene(props: { path: string }) {
       update(c);
     }}
     undo={async () => { if (previous) update(previous); previous = undefined; }}
-    openSpend={() => { location.hash = '/spend/quota-headline'; }} />;
+    />
+  </BalancingFrame>;
 }
