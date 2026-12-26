@@ -6,7 +6,7 @@ import { duration, durationSeconds, liveChartLabels, utcClock } from '../format.
 import { Plot } from '../patterns/live-indices.tsx';
 import { ChartDetails } from './chart-details.tsx';
 
-const { day, hour } = liveChartLabels('UTC');
+const { day, hour, dayRange } = liveChartLabels('UTC');
 const fmt = (ms?: number) => ms == null ? '–' : duration(ms / 1000).text;
 type Point = { row: number; at: number; cell: LiveDeliveryCell };
 const sameObject = (a: Point, b: Point) => a.row === b.row && a.at === b.at &&
@@ -36,6 +36,12 @@ export function DeliveryPace(p: {
     };
   });
   const at = (index: number) => p.data.fromMs + index * p.data.bucketMs;
+  const caption = () => {
+    const name = p.data.repo.split('/').at(-1) || 'Fleet';
+    const title = name.charAt(0).toUpperCase() + name.slice(1);
+    const end = at(Math.max(0, p.data.buckets - 1));
+    return `${title} · ${dayRange(p.data.fromMs, end)}`;
+  };
   const indexOf = (at: number) => (at - p.data.fromMs) / p.data.bucketMs;
   const slots = createMemo(() => Array.from({ length: p.data.buckets }, (_, i) => i));
   const plots = createMemo(() => p.data.rows.map(stage => {
@@ -106,7 +112,7 @@ export function DeliveryPace(p: {
   };
 
   return <section class="dv-sync" aria-label="Fleet delivery history">
-    <div class="dv-caption"><strong>{p.data.repo}</strong><span class="mono">{interval(selected()?.at ?? at(index()))}</span></div>
+    <div class="dv-caption"><strong>{caption()}</strong><span class="mono">{interval(selected()?.at ?? at(index()))}</span></div>
     <Show when={!latest()}><p class="muted">No delivery measurements in this period.</p></Show>
     <div ref={chart} class="dv-grid" role={p.passive ? undefined : 'slider'} tabindex={p.passive ? undefined : 0}
       aria-label="Delivery time" aria-valuemin={0} aria-valuemax={p.data.buckets - 1} aria-valuenow={Math.max(0, Math.min(p.data.buckets - 1, index()))}

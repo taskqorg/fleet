@@ -99,7 +99,7 @@ export function hourLabel(t: number): string {
 export function liveChartLabels(timeZone?: string) {
   const day = new Intl.DateTimeFormat('en', { timeZone, month: 'short', day: 'numeric' });
   const hour = new Intl.DateTimeFormat('en', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  return { day: day.format, hour: hour.format };
+  return { day: day.format, hour: hour.format, dayRange: (from: number, to: number) => day.formatRange(from, to) };
 }
 
 /** Time left until a future moment (a reset countdown): 40s, 4m, 2h, 3d, then the date; "now" when it has passed. */

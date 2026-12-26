@@ -21,7 +21,7 @@ The normal route uses a full-width composition beside the app rail. Wall mode fi
 
 The compact figures retain separate metered charges and subscription consumption estimates. The three hourly charts keep their narrow legends beside their plots where space permits and mark estimated or wait series with diagonal hatching. Figures and chart legends reserve space as measurements change.
 
-Hosts places the capacity total directly below the header and aligns occupied and effective slots, harnesses, starts, CPU, RAM and disk. Checks retains route and CI failures, stale reads, and links to the underlying diagnostics. An expanded host brings current work and its recent timeline together. Runs show their work object. Between runs, the timeline gives the interval summary. The pinned card opens existing, authorized Task, Session and Run routes.
+Hosts places the capacity total directly below the header and aligns occupied and effective slots, harnesses, starts, CPU, RAM and disk. Checks opens from the Hosts heading and retains route and CI failures, stale reads, and links to the underlying diagnostics. Hosts starts collapsed on a clean visit. Live remembers the explicitly opened host by ID, including an all-closed choice, per signed-in person in this browser. Returning and reloading restore that choice. Refresh and activity never select a host, and an ID absent from the current host list is ignored. Wall keeps its passive host trouble details and does not use the saved choice. An expanded host brings current work and its recent timeline together. Runs show their work object. Between runs, the timeline gives the interval summary. The pinned card opens existing, authorized Task, Session and Run routes.
 
 Delivery shows PR checks, Queue, Release, Install and the retained go-test job on one UTC axis. Each six-hour interval shows its maximum duration and the median of the last twelve observations at its end. Intervals without observations have no point. The median starts when twelve observations are available within the displayed period. A duration at least three times the stage median for the displayed period is highlighted when that median is positive. Missing observations leave gaps. Markers follow explicit PR relationships across intervals. The hover preview shows the recorded PR, its authorized task when linked, and the queue attempt’s longest successful non-reused job and runner wait when known. Pinning offers links to the PR, task and exact CI attempt where evidence exists. Access follows Delivery history, and pinning fetches additional release details on demand.
 
@@ -71,7 +71,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 |---|---|
 | Load and capacity by host and account | Host bands: gauges, worker slots, busy of all |
 | Everything that executes work, per host, with time and resources | Slot tiles and the two-hour activity timeline |
-| Spend today and this month | Spend figure tile: the billed figure, with the subscription value, not billed, under it |
+| Spend today and this month | Spend figure tile: the billed figure, with the estimated subscription value beside it, identified as not billed in the label |
 | Delivery stages in flight | Delivery list in the side column |
 | Route health | "Where agents can work" list in the side column; a host with a route that is not healthy is not shown as good |
 | CI jobs and runners | CI runners list in the side column |
