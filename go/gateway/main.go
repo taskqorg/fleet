@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -59,6 +60,9 @@ func run(args []string) error {
 		fmt.Printf("fleet-gateway %s: selftest ok\n", version)
 		return nil
 	case len(args) == 2 && args[0] == "serve":
+		if os.Getenv("GOMEMLIMIT") == "" {
+			debug.SetMemoryLimit(1 << 30)
+		}
 		config, err := loadConfig(args[1])
 		if err != nil {
 			return err

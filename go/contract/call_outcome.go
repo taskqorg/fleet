@@ -43,7 +43,7 @@ var callErrorCodes = map[CallClass][]string{
 		"download-cut", "download-unfinished", "upload-unfinished", "commit-unconfirmed",
 		"site-catalog-unavailable", "site-catalog-invalid", "server-command-unknown", "server-command-failed", "server-change-unconfirmed",
 	},
-	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted", "reply-not-stored"},
+	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "gateway-busy", "upload-interrupted", "reply-not-stored"},
 }
 
 // CallErrorClass is the shared interpretation of a gateway error code.
