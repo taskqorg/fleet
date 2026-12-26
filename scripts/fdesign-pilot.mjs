@@ -147,7 +147,58 @@ try {
   assert.equal(unavailable.status, 1);
   assert(unavailable.implementation.findings.some(f => f.case === 'queue' && f.detail === 'Missing observation'));
 
-  console.log(JSON.stringify({ positive, negative, unavailable }, null, 2));
+  // Invented evidence for the restoration contract. Historical captures are not a common-data pair.
+  const original = { decision: 'Q-example-original', artifact: 'https://fleet.example.invalid/results/R-example-original' };
+  const sourceSha256 = sha256('replay.mjs');
+  const fixtureSha256 = sha256('fixture.json');
+  const narrow = { ...desktop, id: 'narrow-live', viewport: { width: 1176, height: 506 }, navOpen: true };
+  const originalValues = { openHosts: ['host-a'], rightColumnMin: '30rem', visibleDeliveryStage: 'PR checks',
+    runGroups: { running: 2, preparing: 2 } };
+  const restoration = {
+    version: 1, referenceHead: head, original, components: 'Offline restoration replay',
+    coverage: 'Invented narrow desktop observation for the restoration contract', files,
+    cases: [{ ...narrow, steps: [step('open', 'Live', originalValues)] }],
+  };
+  writeJSON('restore.json', restoration);
+  const restore = (name, source, values, manifest = 'restore.json', ...approval) => {
+    const metadata = { head, handoffSha256: sha256(manifest), fixtureSha256 };
+    const observed = values => [{ ...narrow, steps: [{ action: 'open', object: 'Live', values }] }];
+    writeJSON('original.json', { ...metadata, sourceSha256: source.sha256, cases: observed(source.values) });
+    writeJSON(name, { ...metadata, cases: observed(values) });
+    return call('restore', manifest, 'original.json', name, metadata.handoffSha256, head,
+      original.decision, original.artifact, sourceSha256, ...approval);
+  };
+  const source = { sha256: sourceSha256, values: originalValues };
+  const approvedValues = { ...originalValues, openHosts: [] };
+  writeJSON('approvals.json', { head, handoffSha256: sha256('restore.json'), deltas: [
+    { decision: 'Q-example-closed-hosts', case: narrow.id, step: 1, field: 'openHosts', from: ['host-a'], to: [] },
+  ] });
+  const approval = ['approvals.json', sha256('approvals.json')];
+  const approved = restore('approved.json', source, approvedValues, 'restore.json', ...approval);
+  assert.equal(approved.status, 0, JSON.stringify(approved));
+  assert.deepEqual(approved.implementation.findings.map(f => f.approvedBy), ['Q-example-closed-hosts']);
+
+  const revised = { ...approvedValues, rightColumnMin: '22.5rem', visibleDeliveryStage: null,
+    runGroups: { running: 4, preparing: 0 } };
+  const adjacent = restore('adjacent.json', source, revised, 'restore.json', ...approval);
+  assert.equal(adjacent.status, 1, JSON.stringify(adjacent));
+  assert.deepEqual(adjacent.implementation.findings.filter(f => !f.approvedBy).map(f => f.at.split(' / ').at(-1)),
+    ['rightColumnMin', 'visibleDeliveryStage', 'runGroups']);
+
+  const wrongReplay = restore('wrong-replay.json', { ...source, values: revised }, revised);
+  assert.equal(wrongReplay.status, 1, JSON.stringify(wrongReplay));
+  assert.equal(wrongReplay.baseline.ok, false);
+  writeJSON('revised-source.json', revised);
+  const revisedHash = sha256('revised-source.json');
+  writeJSON('substitution.json', { ...restoration,
+    files: files.map(file => file.role === 'source' ? { ...file, path: 'revised-source.json', sha256: revisedHash } : file),
+    cases: [{ ...narrow, steps: [step('open', 'Live', revised)] }],
+  });
+  const substituted = restore('substituted.json', { sha256: revisedHash, values: revised }, revised, 'substitution.json');
+  assert.equal(substituted.status, 1, JSON.stringify(substituted));
+  assert.match(substituted.error, /^Handoff source differs from the approved original/);
+
+  console.log(JSON.stringify({ positive, negative, unavailable, approved, adjacent, wrongReplay, substituted }, null, 2));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
