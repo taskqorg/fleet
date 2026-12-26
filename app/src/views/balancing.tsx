@@ -1,10 +1,10 @@
-import { createSignal, Show } from 'solid-js';
+import { createMemo, createSignal, Show, useContext } from 'solid-js';
 import { ErrorBanner, Skeleton, type AmountChange, harnesses, kinds, type Weights } from '../../../packages/ui/src/index.ts';
 import { BalancingStageOne } from '../../../packages/ui/book/scenes/pages/system/balancing/scene.tsx';
 import { clock, type Change, type Overview, type Window } from '../../../packages/ui/book/scenes/pages/system/balancing/fixture.ts';
 import { op } from '../api.ts';
 import type { BalanceSetRequest } from '../../../contracts/generated/ops-people.ts';
-import { hasWorkOrigin, useLocation, useSearch } from '../router.ts';
+import { hasWorkOrigin, RouteFrameContext, useLocation, useSearch } from '../router.ts';
 import { useView } from '../store.ts';
 import { WorkReturn } from '../work-return.tsx';
 import { balanceSummary } from './balancing-summary.tsx';
@@ -16,9 +16,14 @@ export function Balancing() {
   const search = useSearch();
   const [window, setWindow] = createSignal<Window>('24h');
   const request = () => ({ project: new URLSearchParams(search()).get('project') || undefined, window: window() });
-  const read = useView('balance_view', request);
+  // Executions change many times a second and a reading can take seconds: one read at a time (P-5130).
+  // Retained behind Spend or a task, the page asks nothing and keeps its last reading.
+  const route = useContext(RouteFrameContext);
+  const active = () => route?.active() ?? true;
+  const read = useView('balance_view', () => active() ? request() : null, { quiet: 2000, afterCurrent: true });
+  const reply = createMemo<typeof read.data>(shown => active() ? read.data : shown ?? null);
   const overview = (): Overview | undefined => {
-    const raw = read.data?.stageOne;
+    const raw = reply()?.stageOne;
     if (!raw) return undefined;
     const weights = raw.weights?.length === 3 ? raw.weights as Weights : null;
     return {
@@ -61,7 +66,7 @@ export function Balancing() {
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
     <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
-      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock} now={serverNow}
+      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={reply()?.serverNow ?? clock} now={serverNow}
         amounts={{
           preview: async change => {
             const result = await amountMutation(change, true);
