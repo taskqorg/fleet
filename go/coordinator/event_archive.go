@@ -48,41 +48,32 @@ func (a eventArchive) put(ctx context.Context, digest string, body []byte) error
 	return drain(a.s3.sendContext(ctx, "PUT", path, nil, ctype("application/json"), body))
 }
 
-type eventPayloadReader struct {
+type eventArchiveReader struct {
 	q      *Request
 	stores map[string]eventArchive
 }
 
-func (r *eventPayloadReader) read(e db.Event) ([]byte, error) {
-	if e.ArchiveSha256 == nil {
-		return restoreTextPayload(r.q, e.ProjectID, e.ExecutionID, e.Payload, e.PayloadRefs)
+// archive resolves a store on the request transaction before a download starts.
+func (r *eventArchiveReader) archive(id string) (eventArchive, error) {
+	if a, found := r.stores[id]; found {
+		return a, nil
 	}
-	id := deref(e.ArchiveStore)
-	if r.stores == nil {
-		r.stores = make(map[string]eventArchive)
+	stores, err := storeListAll(withTx(r.q), r.q.app)
+	if err != nil {
+		return eventArchive{}, err
 	}
-	a, found := r.stores[id]
-	if !found {
-		stores, err := storeListAll(withTx(r.q), r.q.app)
+	for _, s := range stores {
+		if s.ID != id {
+			continue
+		}
+		a, err := openEventArchive(s)
 		if err != nil {
-			return nil, err
+			return eventArchive{}, err
 		}
-		for _, s := range stores {
-			if s.ID == id {
-				a, err = openEventArchive(s)
-				if err != nil {
-					return nil, err
-				}
-				r.stores[id] = a
-				found = true
-				break
-			}
-		}
+		r.stores[id] = a
+		return a, nil
 	}
-	if !found {
-		return nil, errors.New("event archive store is unavailable")
-	}
-	return a.read(r.q.ctx(), *e.ArchiveSha256)
+	return eventArchive{}, errors.New("event archive store is unavailable")
 }
 
 func openEventArchive(s StoreRow) (eventArchive, error) {

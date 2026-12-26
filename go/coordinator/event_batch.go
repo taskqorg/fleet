@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"math"
+	"sync"
 
 	"fleet/coordinator/db"
 
@@ -39,15 +41,53 @@ func eventRecordOf(e db.Event) eventRecord {
 }
 
 func eventRecordsOf(q *Request, es []db.Event) ([]eventRecord, error) {
-	reader := eventPayloadReader{q: q}
-	out := make([]eventRecord, 0, len(es))
-	for _, e := range es {
-		var err error
-		e.Payload, err = reader.read(e)
-		if err != nil {
-			return nil, err
+	reader := eventArchiveReader{q: q, stores: make(map[string]eventArchive)}
+	out := make([]eventRecord, len(es))
+	ctx, cancel := context.WithCancelCause(q.baseCtx())
+	defer cancel(nil)
+	var downloads sync.WaitGroup
+	// ponytail: eight downloads per reply; add shared admission if concurrent reads pressure the store.
+	slots := make(chan struct{}, 8)
+readEvents:
+	for i, e := range es {
+		if ctx.Err() != nil {
+			break
 		}
-		out = append(out, eventRecordOf(e))
+		if e.ArchiveSha256 == nil {
+			var err error
+			e.Payload, err = restoreTextPayload(q, e.ProjectID, e.ExecutionID, e.Payload, e.PayloadRefs)
+			if err != nil {
+				cancel(err)
+				break
+			}
+			out[i] = eventRecordOf(e)
+			continue
+		}
+		archive, err := reader.archive(deref(e.ArchiveStore))
+		if err != nil {
+			cancel(err)
+			break
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			break readEvents
+		}
+		// Downloads use resolved stores. The request transaction stays in this loop.
+		downloads.Go(func() {
+			defer func() { <-slots }()
+			payload, err := archive.read(ctx, *e.ArchiveSha256)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			e.Payload = payload
+			out[i] = eventRecordOf(e)
+		})
+	}
+	downloads.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
