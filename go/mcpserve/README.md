@@ -14,7 +14,7 @@ The one MCP tools server over Fleet operations ([Fleet standard](../../docs/desi
 
 ## Invariants
 
-- For `Server`, tool descriptions and input schemas come only from `contracts/ops-*.schema.json`; a server chooses which operations it publishes and accepts, never how they are described.
+- For `Server`, tool descriptions and input schemas come from `contracts/ops-*.schema.json`. The shared `List` function appends the accepted view values to `db_explain` using the operation metadata. A server chooses which operations it publishes and accepts, never how they are described.
 - `Call` decides which names it accepts and returns its own error; `Handle` adds no authorization of its own.
 
 ## Side Effects
