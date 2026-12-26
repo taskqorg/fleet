@@ -33,7 +33,6 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
 
 *   **Keys outside Fleet.** `csgo.meshy.api`, `csgo.hf.token` and `gemini` are Mac Keychain items. csgo's Blender MCP reads the Meshy key from `BLENDERMCP_MESHY_API_KEY`. Fleet cannot list, budget or account for these calls; a Meshy charge from csgo is invisible.
 *   **A dead service still runs.** AssetQ listens on `127.0.0.1:9460` behind `pipe.ufobe.com`, holds 4 project tokens and 20 MB of objects, and has no caller (checked on PDS18 2026-11-11). A leftover `connections/pipe-read` file is a C4 miss. fleet-lab.md still lists "removal of Pipe's method evaluation" as not built.
-*   **The registry treats replaced prototypes as live.** `config/lab/use-cases/` indexes agentq, pilotq, taskq and assetq as current projects; nothing says which Fleet use case replaces each entry. csgo and desiign, where the asset work happens, are not sources.
 *   **No asset pipeline.** UC2 (compare 3D methods) and UC6 (character) have no pipeline, no example and no step that can measure a mesh. Script steps run on the coordinator's default host (PDS18), which has no Blender.
 
 ## Goals
@@ -60,7 +59,7 @@ Lab terms (pipeline, example, experiment, variant, trial, evaluator, Promote) ar
 | A1 | Import only the owner-accepted crate image and its Meshy GLB, as seed `fleet:UC2` crate@1. Everything else in AssetQ is dropped with its database. |
 | A2 | Keychain keys `csgo.meshy.api`, `csgo.hf.token` and `gemini` move into connections `meshy`, `huggingface` and `google-ai`. csgo tools switch to the gateway. Each Keychain item is deleted after the first good call on its connection. |
 | A3 | csgo and desiign (generation scenarios only) are registry sources. |
-| A4 | Every prototype, taskq included, is replaced by Fleet. Its entries keep their IDs and are marked obsolete or `maps_to` a Fleet use case. |
+| A4 | Every prototype, taskq included, is replaced by Fleet. The Lab registry contains the active sources. |
 | A5 | Lab effort goes to fleet, csgo, desiign and asset generation. |
 | A6 | pilotq becomes a Fleet Telegram channel: UC13, status `to-design`. |
 
@@ -151,29 +150,12 @@ One cut, no read-only period (R3.1).
     ```
 
     `UseCaseCheck` is the evaluator reference the current files carry (`{kind, ref, metric}`, for example `script`, `example.checks`, `pass_fail`); S3 adds any other field found in them. Loader rules: a `maps_to` target must be an existing `fleet:UCn` ID without `#`; `status` absent means current.
-*   **`maps_to`, one meaning:** the Fleet use cases this entry belongs to or is covered by. For an obsolete or duplicate entry it names the successor; for a per-source entry (below) it names its parent.
-*   **Marks.** Marking an entry `obsolete`, `duplicate` or `to-design` also sets its `lab_fit` to `none` in the same edit (today 8 taskq entries and `assetq:datasets` are `work`).
-
-    | Source | Entries | Status | `maps_to` |
-    |---|---|---|---|
-    | assetq | `assetq:datasets` | obsolete | `fleet:UC2` |
-    | agentq | A1–A5 | obsolete | `fleet:UC5` |
-    | agentq | A6, A7 (runtime failures) | duplicate | `fleet:UC3` |
-    | pilotq | L01–L20 | to-design | `fleet:UC13` |
-    | taskq | UC-01, 02, 03, 05, 07, 17 | duplicate | `fleet:UC8` |
-    | taskq | UC-06 | duplicate | `fleet:UC7` |
-    | taskq | UC-14 | duplicate | `fleet:UC10` |
-    | taskq | UC-16 | duplicate | `fleet:UC12` |
-    | taskq | UC-04, 12, 13 | duplicate | `fleet:UC3`, `fleet:UC11` |
-    | taskq | UC-08, 09, 10, 11, 15 | obsolete | none (Fleet core behaviour, no Lab) |
-
-    serverq and coreq have no registry files and get none.
+*   **`maps_to`, one meaning:** the Fleet use cases this entry belongs to or is covered by. For a per-source entry it names the parent.
 *   **New Fleet entries** (sections in [use-cases.md](../use-cases.md), indexed in `config/lab/use-cases/fleet.json`):
     *   **fleet:UC12 Generate a product visual to a brief.** Sources: desiign hero and visual work (generation only), taskq UC-16. `lab_fit: work`. Pipeline `image-brief`.
     *   **fleet:UC13 Telegram channel.** A thread is a PM session with its own focus; the owner sends "look at this and do it"; agents run directly under agreed rules. Source: pilotq L01–L20. Status `to-design`, `lab_fit: none`.
 *   **csgo and desiign as sources.** `source` is one object, so each extra source of a Fleet use case is its own entry: `fleet:UC2#csgo-437` (weapon and prop route), `fleet:UC6#csgo-435` (character route), `fleet:UC12#desiign-hero`, each `maps_to` its parent, status `current`. Drift for these runs locally with `FLEET_LAB_REPOS` pointing at the checkouts; in CI csgo and desiign are not checked out and report `unavailable`, which leaves stored statuses alone.
-*   **Seeds.** `taskq:UC-07` and `taskq:UC-16` stay valid examples; new versions point `use_case_id` at `fleet:UC8` and `fleet:UC12` (IDs immutable, so a new version, not an edit).
-*   **Screen.** `labRegistry` (coordinator Lab area) copies `status` and `maps_to` into its reply; `/lab` shows the status, links `maps_to`, and collapses obsolete and duplicate entries under their source.
+*   **Screen.** `labRegistry` (coordinator Lab area) copies `status` and `maps_to` into its reply; `/lab` shows the status, links `maps_to`, for the registered sources.
 
 ### 4. Asset pipelines (S4)
 
@@ -282,7 +264,7 @@ Files are named as they exist today; wave 1 is renaming the Go files, so a renam
 | S1 | `connections_key_add` reads stdin or prompt only | M `go/coordinator/c_connections.go` | an argument value is refused | — |
 | S1 | Key move §1; csgo switch | owner action; csgo repo | §1 done-when | providers |
 | S2 | AssetQ deletion §2; seed | C `config/lab/examples/fleet-uc2-crate.json` and `fleet-uc2-crate/*` | §2 gate and done-when | S1, S4 binary examples and scripts |
-| S3 | Use-case schema, validation, marks, UC12/UC13, per-source entries, seed re-versions, registry screen | C `contracts/lab-registry.schema.json`; M `go/coordinator/c_lab.go` (`useCases`, `labRegistry`); M `config/lab/use-cases/*.json`; M `docs/use-cases.md`; M `config/lab/examples/taskq-uc07-plan-split.json`, `taskq-uc16-tray-icon.json` (new versions); M `app/src/views/lab.tsx`; M `scripts/lab-drift.ts` (types from schema) | registry loads; a bad `maps_to` is refused; `/lab` shows statuses | — |
+| S3 | Use-case schema, validation, marks, UC12/UC13, per-source entries, registry screen | C `contracts/lab-registry.schema.json`; M `go/coordinator/c_lab.go` (`useCases`, `labRegistry`); M `config/lab/use-cases/*.json`; M `docs/use-cases.md`; M `app/src/views/lab.tsx`; M `scripts/lab-drift.ts` (types from schema) | registry loads; a bad `maps_to` is refused; `/lab` shows statuses | — |
 | S4 | Binary example files | M `scripts/lab-example-format.ts`, `scripts/lab-examples.ts`; M `go/coordinator/c_pipelines.go` (`inputsFor`) | crate seed imports and passes `check` | — |
 | S4 | `arguments` override for `api` steps | M `go/coordinator/c_pipelines.go` (`runStep`, override merge); M `docs/designs/fleet-lab.md` | `config_ref` changes with arguments; test | — |
 | S4 | Scripts and pipelines | C `scripts/lab/encode.sh`, `scripts/lab/blender/{run.sh,fetch-measure.py,render.py}`, `scripts/lab/image-check.sh`, `config/pipelines/meshy-prop.json`, `config/pipelines/image-brief.json`; M `docs/configuration.md` (`FLEET_BLENDER`) | UC2 `ab` with owner `pick_best` | S1 |

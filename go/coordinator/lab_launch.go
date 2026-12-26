@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,35 +42,29 @@ func expLaunch(q *Request, id string) error {
 // labRun: a Lab run (a trial) as the Lab reads it, decoded once from its record
 // (labRunFacts). run is the typed run record the pipelines.go functions take.
 type labRun struct {
-	run                *runRecord
-	Fault              string          `json:"-"` // a pins trial's end that says nothing about its CLI (pins_trials.go)
-	Refusal            string          `json:"-"` // a pins trial's end that proves its CLI at fault
-	NotAllowed         string          `json:"-"` // a pins trial's host does not allow its CLI: why the ended trial does not count
-	ID                 string          `json:"id"`
-	Kind               string          `json:"kind"`
-	ExperimentID       string          `json:"experimentId"`
-	ProjectID          *string         `json:"projectId"`
-	State              string          `json:"state"`
-	Observation        string          `json:"observation"`
-	Cell               *labCell        `json:"cell"`
-	Variant            *string         `json:"variant"`
-	Problem            json.RawMessage `json:"problem"`
-	StartedAt          json.RawMessage `json:"startedAt"`
-	FinishedAt         json.RawMessage `json:"finishedAt"`
-	DurationMs         *float64        `json:"durationMs"`
-	CanonicalResult    json.RawMessage `json:"canonicalResult"`
-	ProjectAssessments json.RawMessage `json:"projectAssessments"`
-	Recovery           *labRecovery    `json:"recovery"`
-	Overrides          json.RawMessage `json:"overrides"`
-	DefinitionSha256   string          `json:"definitionSha256"`
-	Usage              json.RawMessage `json:"usage"`
-	Steps              []labRunStep    `json:"steps"`
-	Definition         json.RawMessage `json:"definition"`
-	Definitions        json.RawMessage `json:"definitions"`
-	Example            json.RawMessage `json:"example"`
-	ExampleInputs      json.RawMessage `json:"exampleInputs"`
-	RerunOf            string          `json:"rerunOf"`
-	ProjectSnapshot    json.RawMessage `json:"projectSnapshot"`
+	run             *runRecord
+	Fault           string          `json:"-"` // a pins trial's end that says nothing about its CLI (pins_trials.go)
+	Refusal         string          `json:"-"` // a pins trial's end that proves its CLI at fault
+	NotAllowed      string          `json:"-"` // a pins trial's host does not allow its CLI: why the ended trial does not count
+	ID              string          `json:"id"`
+	Kind            string          `json:"kind"`
+	ExperimentID    string          `json:"experimentId"`
+	ProjectID       *string         `json:"projectId"`
+	State           string          `json:"state"`
+	Observation     string          `json:"observation"`
+	Cell            *labCell        `json:"cell"`
+	Variant         *string         `json:"variant"`
+	Problem         json.RawMessage `json:"problem"`
+	StartedAt       json.RawMessage `json:"startedAt"`
+	FinishedAt      json.RawMessage `json:"finishedAt"`
+	DurationMs      *float64        `json:"durationMs"`
+	CanonicalResult json.RawMessage `json:"canonicalResult"`
+	Overrides       json.RawMessage `json:"overrides"`
+	Usage           json.RawMessage `json:"usage"`
+	Steps           []labRunStep    `json:"steps"`
+	Definition      json.RawMessage `json:"definition"`
+	Definitions     json.RawMessage `json:"definitions"`
+	ExampleInputs   json.RawMessage `json:"exampleInputs"`
 }
 
 // labRunStep: a run step as the Lab reads it.
@@ -89,13 +84,12 @@ func labRunFacts(run *runRecord) *labRun {
 		return nil
 	}
 	// The run's fields as the Lab reads them; its open values as decoded JSON writes them (object keys sorted, numbers
-	// as float64), as the trial evidence hashes them. The Lab's own keys on the run (cell, judge, recovery, ...) are the
+	// as float64), as the trial evidence hashes them. The Lab's own keys on the run (cell, judge, ...) are the
 	// record's remainder, decoded once.
 	var r labRun
 	run.restAs(&r)
-	r.Problem, r.ProjectAssessments = labSortedRaw(r.Problem), labSortedRaw(r.ProjectAssessments)
+	r.Problem = labSortedRaw(r.Problem)
 	r.ID, r.ExperimentID, r.ProjectID, r.State, r.Observation = run.ID, run.ExperimentID, run.ProjectID, run.State, run.Observation
-	r.DefinitionSha256, r.RerunOf = run.DefinitionSha256, run.RerunOf
 	if run.StartedAt != nil {
 		r.StartedAt = labSortedRaw(jsonBytes(*run.StartedAt))
 	}
@@ -114,14 +108,8 @@ func labRunFacts(run *runRecord) *labRun {
 	if len(run.Definitions) > 0 {
 		r.Definitions = labSortedRaw(jsonBytes(run.Definitions))
 	}
-	if len(run.Example) > 0 {
-		r.Example = labSortedRaw(run.Example)
-	}
 	if run.ExampleInputs != nil {
 		r.ExampleInputs = labSortedRaw(jsonBytes(run.ExampleInputs))
-	}
-	if len(run.ProjectSnapshot) > 0 {
-		r.ProjectSnapshot = labSortedRaw(run.ProjectSnapshot)
 	}
 	r.Steps = make([]labRunStep, 0, len(run.Steps))
 	for _, s := range run.Steps {
@@ -138,12 +126,6 @@ func labSortedRaw(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return jsonBytes(rawValue(raw))
-}
-
-// labRunRead: run id (getRun); nil when there is none.
-func labRunRead(q *Request, id string) (*labRun, error) {
-	run, err := getRun(q, id)
-	return labRunFacts(run), err
 }
 
 // inputs: the run's example input artifacts.
@@ -216,15 +198,13 @@ func (t *labRun) cell() labCell {
 func comparable(t *labRun) bool { return t.State == "succeeded" && !t.unconfirmed() }
 
 // labRunStart: a Lab run to start (labStartRun): its request, pipeline, example, variant and what the run records
-// besides; a suffix retry also reuses the source run's confirmed prefix.
+// besides.
 type labRunStart struct {
 	RequestID string
 	File      string
 	Example   any
 	Variant   *labVariant
 	Extra     labRunExtra
-	Reuse     []runStep
-	RerunOf   string
 }
 
 // labExecutionRow: the execution row of a Lab run, reserved before the run starts (insertExecution).
@@ -239,9 +219,6 @@ type labExecutionRow struct {
 	ConfigRef    *struct {
 		ConfigRef string `json:"config_ref"`
 	} `json:"configRef"`
-	Data struct {
-		Recovery *labRecovery `json:"recovery"`
-	} `json:"data"`
 }
 
 // labStartRun reserves exactly once; an existing request never reinitializes a run. It is the Lab's one start of a
@@ -253,7 +230,6 @@ func labStartRun(q *Request, exp *labExperiment, s labRunStart) (string, error) 
 	}
 	id := newID()
 	row := labExecutionRow{ID: id, Kind: "pipeline_run", State: "preparing", ProjectID: exp.ProjectID, ExperimentID: exp.ID, RequestID: s.RequestID}
-	row.Data.Recovery = s.Extra.Recovery
 	var overrides json.RawMessage
 	if v := s.Variant; v != nil {
 		if v.Label != "" {
@@ -275,13 +251,9 @@ func labStartRun(q *Request, exp *labExperiment, s labRunStart) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	reuse := []json.RawMessage{}
-	for _, step := range s.Reuse {
-		reuse = append(reuse, jsonBytes(step))
-	}
 	project := exp.ProjectID
 	opts := pipelineStartOptions{ID: id, File: s.File, ProjectID: &project, RequestID: s.RequestID, Example: jsonBytes(s.Example), Overrides: overrides, ExperimentID: exp.ID,
-		Variant: deref(row.Variant), RequestedBy: &pipelineRequester{Kind: "lab", ExperimentID: exp.ID, Email: requester.Email}, Extra: extra, Reuse: reuse, RerunOf: s.RerunOf}
+		Variant: deref(row.Variant), RequestedBy: &pipelineRequester{Kind: "lab", ExperimentID: exp.ID, Email: requester.Email}, Extra: extra}
 	_, err = startRun(q, opts)
 	return id, err
 }
@@ -315,11 +287,8 @@ func expLaunchTrial(q *Request, exp *labExperiment, pin *labPin, variant *labVar
 
 // labPending: a script check of one trial, read in the step's transaction and run outside it.
 type labPending struct {
-	checks           []labCheck
-	files            []labFile
-	trial            *labRun
-	evaluator, input string
-	snapshot         labAssessmentSnap
+	checks []labCheck
+	files  []labFile
 }
 
 // labChecked: the script checks' results by trial, or why they could not run.
@@ -353,19 +322,13 @@ func labWorkStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 		if len(todo) > 0 {
-			a := q.app
 			c.Call = func(ctx context.Context) any {
 				checked := map[string]*labCheckRun{}
 				for id, p := range todo {
 					r, err := runChecks(ctx, p.checks, p.files)
-					if err == nil {
-						err = materializeLabAssessments(ctx, a, p.trial.run, r, p.evaluator, p.input)
-					}
 					if err != nil {
 						return labChecked{err: err}
 					}
-					snapshot := p.snapshot
-					r.AssessmentSnapshot = &snapshot
 					checked[id] = r
 				}
 				return labChecked{checked: checked}
@@ -409,6 +372,37 @@ type labTrialMeta struct {
 	Schema          string                       `json:"schema"`
 	TrialID         string                       `json:"trialId"`
 	VariantID       string                       `json:"variantId"`
+}
+
+type labFileBinding struct {
+	Path   string `json:"path"`
+	Sha256 string `json:"sha256"`
+}
+
+func labFileBindings(files []labFile) []labFileBinding {
+	bindings := []labFileBinding{}
+	for _, f := range files {
+		bindings = append(bindings, labFileBinding{Path: f.path, Sha256: sha256hex(f.bytes)})
+	}
+	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Path < bindings[j].Path })
+	return bindings
+}
+
+func labEvaluatorIdentity(checks []labCheck, files []labFile) string {
+	members := []labFileBinding{}
+	for _, f := range files {
+		if f.path == "tools/program.py" || f.path == "contracts.json" {
+			members = append(members, labFileBinding{Path: f.path, Sha256: sha256hex(f.bytes)})
+		}
+	}
+	sort.Slice(members, func(i, j int) bool { return members[i].Path < members[j].Path })
+	evaluator := []any{struct {
+		Checks []labCheck `json:"checks"`
+	}{checks}}
+	for _, m := range members {
+		evaluator = append(evaluator, m)
+	}
+	return sha256hex([]byte(canonical(evaluator)))
 }
 
 // labTrialResources: a trial's usage and duration; fields in canonical key order.
@@ -486,7 +480,7 @@ func labPendingChecks(q *Request, id string) (map[string]labPending, error) {
 			}
 			for _, f := range files {
 				first, _, _ := strings.Cut(f.path, "/")
-				if strings.EqualFold(first, "__fleet_evaluation") || strings.EqualFold(first, "evaluation") {
+				if strings.EqualFold(first, "__fleet_evaluation") {
 					return fail(409, "Evaluator input collides with reserved namespace")
 				}
 			}
@@ -503,8 +497,7 @@ func labPendingChecks(q *Request, id string) (map[string]labPending, error) {
 				VariantID: t.cell().Variant, PlanSummary: planSummary(t.run.entries()), CanonicalResult: result, Evidence: evidence, ExecutionState: t.State,
 				Observation: firstString(t.Observation, "confirmed"), Resources: labTrialResources{Usage: t.Usage, DurationMs: t.DurationMs}, Inputs: labFileBindings(files)}
 			files = append(files, labFile{"__fleet_evaluation/trial.json", jsonBytes(metadata)})
-			evaluator, input := labAssessmentInputs(t.run, full.Checks, files)
-			todo[t.ID] = labPending{full.Checks, files, t, evaluator, input, labAssessmentSnapshot(t.run, full)}
+			todo[t.ID] = labPending{checks: full.Checks, files: files}
 		}
 		return nil
 	}()

@@ -1248,12 +1248,6 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
                             <Show when={t().spend.tokens != null && (t().spend.tokens! > 0 || t().state !== 'preparing')}>
                               <span class="muted" data-tip={`Tokens: ${t().spend.tokens!.toLocaleString('en')}`}><Num m={{ value: t().spend.tokens!, basis: 'measured', partial: t().spend.basis === 'partial' ? 'some calls without usage' : undefined }} kind="count" /> tok</span>
                             </Show>
-                            <Show when={t().recovery?.sourceRunId}>{source => (
-                              <span class="deps" data-tip={`Reuses ${(t().recovery?.reusedStepIds ?? []).join(', ')}; original spend remains in source history`}>
-                                <EntityCode id={source()} kind="execution" />
-                                <Button label="Inspect source trial plan" icon="network" iconOnly kind="quiet" onClick={event => openTrial(source(), event)} />
-                              </span>
-                            )}</Show>
                             <For each={t().cost ?? []}>{costItem => <Num m={{ value: costItem.value, basis: costBasisOf(costItem.basis), currency: costItem.currency ?? undefined, reason: costItem.value === null ? costItem.reason : `${costItem.basis} · ${costItem.prices?.length ?? 0} price${costItem.prices?.length === 1 ? '' : 's'}` }} kind="money" />}</For>
                             <For each={t().scores.filter(s => s.trialIds?.length === 1)}>{s => s.form === 'typed'
                               ? <span data-tip={`${evaluatorLabel(s.evaluator ?? '')}${s.rationale ? ': ' + s.rationale : ''}`}><Icon name={typedIcon(s.value)} label={`${evaluatorLabel(s.evaluator ?? '')} ${String(typedValue(s.value).answer)}, label ${String(typedValue(s.value).label ?? 'none')}`} />{String(typedValue(s.value).answer)}</span>
@@ -1389,18 +1383,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
         </Show>
         <Show when={tab() === 'assessment'}>
         <section class="panel">
-          <Show when={e().trials.some(t => t.projectAssessments?.length)}>
-            <DetailSection title="Retained assessments">
-              <For each={e().trials.filter(t => t.projectAssessments?.length)}>{t => (
-                <KvRow label={t.cell.example ?? 'Trial'} meta={t.cell.variant}
-                  value={<Button label="Read trial assessment" icon="file-text" onClick={event => openTrial(t.id, event)} />} />
-              )}</For>
-            </DetailSection>
-          </Show>
           <DetailSection title="Decision gate">
-            <Show when={e().agreement.compared}>
-              <KvRow icon="check-check" label="Judge agrees with you" meta={`${e().agreement.matched} of ${e().agreement.compared} (${e().agreement.percent}%)`} />
-            </Show>
             <KvRow icon="clock" label="Priority background" meta={e().priority.note} />
           </DetailSection>
         </section>
@@ -1493,19 +1476,6 @@ function TrialPlan(props: {
         }
       />
     )}</Show>
-    <For each={props.trial?.projectAssessments ?? []}>{assessment => (
-      <KvRow
-        icon="file-text"
-        label={`Project assessment · ${assessment.checkId}`}
-        meta={assessment.schemaId}
-        value={
-          <span class="deps">
-            <EntityCode id={assessment.artifactId} kind="result" />
-            <LabFileLink id={assessment.artifactId} name={`Download ${assessment.checkId} assessment`} download />
-          </span>
-        }
-      />
-    )}</For>
   </DetailSection>
   <Show when={hasSwarmBoard(swarmBoard.data)}>
     <DetailSection title="Swarm">

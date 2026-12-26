@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -97,15 +96,11 @@ func parseRating(form, answer string, trials []any) (any, any, error) {
 	return nil, nil, fail(400, "Owner ratings are pass_fail, pick_best or scale")
 }
 
-// labCheckRun: a script check run of one trial (runChecks), the assessments it captured, then stored and linked
-// (materializeLabAssessments), and what they were computed from (labWorkStep).
+// labCheckRun: the results of a trial's script checks.
 type labCheckRun struct {
-	Passed             int                    `json:"passed"`
-	Total              int                    `json:"total"`
-	Failed             []string               `json:"failed"`
-	Assessments        []labAssessmentCapture `json:"assessments,omitempty"`
-	ProjectAssessments []labAssessmentRef     `json:"projectAssessments,omitempty"`
-	AssessmentSnapshot *labAssessmentSnap     `json:"assessmentSnapshot,omitempty"`
+	Passed int      `json:"passed"`
+	Total  int      `json:"total"`
+	Failed []string `json:"failed"`
 }
 
 // runChecks: each check (a shell command, exit 0 = pass) in a fresh directory holding the files, FLEET_OUTPUT_DIR set to it.
@@ -128,12 +123,8 @@ func runChecks(ctx context.Context, checks []labCheck, files []labFile) (*labChe
 			return nil, err
 		}
 	}
-	out := &labCheckRun{Total: len(checks), Failed: []string{}, Assessments: []labAssessmentCapture{}}
+	out := &labCheckRun{Total: len(checks), Failed: []string{}}
 	for _, c := range checks {
-		// Never attribute a previous check's file to the current check.
-		if err := os.RemoveAll(filepath.Join(dir, "evaluation")); err != nil {
-			return nil, err
-		}
 		cmd := obs.CommandContext(ctx, "sh", "-c", c.Run)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "FLEET_OUTPUT_DIR=" + dir}
@@ -142,15 +133,10 @@ func runChecks(ctx context.Context, checks []labCheck, files []labFile) (*labChe
 		ownGroup(cmd.Cmd)
 		err := cmd.Run()
 		killGroup(cmd.Cmd)
-		assessment, captureErr := captureLabAssessment(dir)
-		if assessment != nil {
-			assessment.CheckID = c.ID
-			out.Assessments = append(out.Assessments, *assessment)
-		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err() // capture precedes cleanup; cancelled work remains unscored
+			return nil, ctx.Err() // cancelled work remains unscored
 		}
-		if err != nil || captureErr != nil {
+		if err != nil {
 			out.Failed = append(out.Failed, c.ID)
 		}
 	}
@@ -172,107 +158,6 @@ func scoresCurrent(q *Request, expID string) ([]labScore, error) {
 		out = append(out, scoreView(r))
 	}
 	return out, err
-}
-
-// labAgreement: how often a human rating matches the judges' (agreementBase).
-type labAgreement struct {
-	Compared int  `json:"compared"`
-	Matched  int  `json:"matched"`
-	Percent  *int `json:"percent"`
-}
-
-func sameTrialSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	x, y := append([]string{}, a...), append([]string{}, b...)
-	sort.Strings(x)
-	sort.Strings(y)
-	return canonical(x) == canonical(y)
-}
-
-func agreementBase(scores []labScore) labAgreement {
-	compared, matched := 0, 0
-	var judges []labScore
-	for _, s := range scores {
-		if strings.HasPrefix(s.Evaluator, "judge:") {
-			judges = append(judges, s)
-		}
-	}
-	judgeOf := func(form string, trial string) *labScore {
-		for i, j := range judges {
-			if j.Form == form && j.first() == trial {
-				return &judges[i]
-			}
-		}
-		return nil
-	}
-	for _, o := range scores {
-		if !strings.HasPrefix(o.Evaluator, "human:") {
-			continue
-		}
-		switch o.Form {
-		case "pass_fail":
-			if j := judgeOf("pass_fail", o.first()); j != nil {
-				compared++
-				if j.value() == o.value() {
-					matched++
-				}
-			}
-		case "pick_best":
-			ts := o.TrialIDs
-			paired := false
-			for _, j := range judges {
-				if j.Form == "pick_best" && sameTrialSet(ts, j.TrialIDs) {
-					compared++
-					if j.value() == o.value() {
-						matched++
-					}
-					paired = true
-					break
-				}
-			}
-			if paired {
-				continue
-			}
-			vals, ok := []float64{}, true
-			for _, t := range ts {
-				j := judgeOf("scale", t)
-				if j == nil {
-					ok = false
-					break
-				}
-				v, _ := numOK(j.value())
-				vals = append(vals, v)
-			}
-			if !ok {
-				continue
-			}
-			best := math.Inf(-1)
-			for _, v := range vals {
-				best = math.Max(best, v)
-			}
-			top := []string{}
-			for i, v := range vals {
-				if v == best {
-					top = append(top, ts[i])
-				}
-			}
-			if len(top) != 1 {
-				continue
-			}
-			compared++
-			if o.value() == any(top[0]) {
-				matched++
-			}
-		}
-	}
-	var pct *int
-	if compared > 0 {
-		p := int(math.Round(100 * float64(matched) / float64(compared)))
-		pct = &p
-	}
-	return labAgreement{Compared: compared, Matched: matched, Percent: pct}
 }
 
 // scoreNumber: a one-trial score as a number (pass is 1, fail 0; metric and scale as given).
@@ -396,7 +281,7 @@ func expEvaluate(q *Request, exp *labExperiment, trials []*labRun, current []lab
 				continue
 			}
 			if l := latest[t.cell().key()]; l == nil || l.ID != t.ID {
-				continue // superseded evidence cannot link or obstruct the current attempt
+				continue // superseded checks do not obstruct the current attempt
 			}
 			r := checked[t.ID]
 			if r == nil {
@@ -406,17 +291,6 @@ func expEvaluate(q *Request, exp *labExperiment, trials []*labRun, current []lab
 			full, err := exampleOf(q, pin)
 			if err != nil {
 				return false, err
-			}
-			if len(r.ProjectAssessments) > 0 {
-				if e.Form != "pass_fail" {
-					return false, fail(409, "Project assessment contract checks require pass_fail")
-				}
-				if err := validateLabAssessmentSnapshot(q, t.run, full, r); err != nil {
-					return false, err
-				}
-				if err := linkLabAssessments(q, t.run, r); err != nil {
-					return false, err
-				}
 			}
 			var value any = len(r.Failed) == 0
 			if e.Form == "metric" {
@@ -428,9 +302,6 @@ func expEvaluate(q *Request, exp *labExperiment, trials []*labRun, current []lab
 			rat := fmt.Sprintf("%v of %v checks pass", r.Passed, r.Total)
 			if len(r.Failed) > 0 {
 				rat += " (failed: " + strings.Join(r.Failed, ", ") + ")"
-			}
-			if len(r.ProjectAssessments) > 0 {
-				rat += "; project assessment contract only, see retained artifacts for quality"
 			}
 			if _, err := scoreInsert(q, labNewScore{ExperimentID: exp.ID, ProjectID: exp.ProjectID, TrialIDs: []string{t.ID}, Evaluator: name,
 				EvaluatorVersion: sha256hex(jsonBytes(full.Checks))[:16], Form: e.Form, Value: value, Rationale: &rat}); err != nil {
