@@ -114,20 +114,23 @@ func (u evictUnit) inUse() bool {
 // until the bytes freed bring it back (a WSL volume reports no gain before fstrim, so the count is bytes freed, not a
 // second read) or no unit may go. An unknown reading evicts nothing.
 func (e *executor) evictForReserve(root string, tier int) cleanupLedger {
-	var c cleanupLedger
 	free, total := readHostVolume(root)
 	reserve, ok := contract.HostDiskReserve(total)
 	if !ok || free == nil || *free >= reserve {
-		return c
+		return cleanupLedger{}
 	}
-	need := reserve - *free
+	return e.evictCacheBytes(root, tier, reserve-*free, false)
+}
+
+func (e *executor) evictCacheBytes(root string, tier int, need float64, idleOnly bool) cleanupLedger {
+	var c cleanupLedger
 	for _, u := range boundedUnits(root, tier) {
 		if float64(c.bytes) >= need {
 			break
 		}
 		e.cleanupMu.Lock()
-		if !u.inUse() && (!u.dir.exclusive || !e.projectLive(u.project)) {
-			size := treeSize(u.path)
+		if !u.inUse() && (!(idleOnly || u.dir.exclusive) || !e.projectLive(u.project)) {
+			size, _ := make(diskFileScan).measureFiles(u.path, nil, idleOnly)
 			if removeTree(u.path) == nil {
 				c.dirs++
 				c.freed(u.dir.sub, size)

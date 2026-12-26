@@ -225,6 +225,22 @@ func treeSize(d string) int64 {
 func measureTree(d string) (int64, bool) { return measureTreeFiles(d, nil) }
 
 func measureTreeFiles(d string, observe func(string, int64, bool)) (int64, bool) {
+	return make(diskFileScan).measure(d, observe)
+}
+
+type diskFileKey struct {
+	dev uint64
+	ino uint64
+}
+
+// diskFileScan shares the hard-link census across the roots of one inventory.
+type diskFileScan map[diskFileKey]struct{}
+
+func (seen diskFileScan) measure(d string, observe func(string, int64, bool)) (int64, bool) {
+	return seen.measureFiles(d, observe, false)
+}
+
+func (seen diskFileScan) measureFiles(d string, observe func(string, int64, bool), lastLinkOnly bool) (int64, bool) {
 	var n int64
 	complete := true
 	_ = filepath.WalkDir(d, func(path string, e fs.DirEntry, err error) error {
@@ -235,14 +251,29 @@ func measureTreeFiles(d string, observe func(string, int64, bool)) (int64, bool)
 				observe(strings.TrimPrefix(path, d+string(filepath.Separator)), 0, true)
 			}
 		} else {
-			i, err := e.Info()
+			info, err := e.Info()
 			if err != nil {
 				complete = false
-			} else {
-				n += i.Size()
-				if observe != nil {
-					observe(strings.TrimPrefix(path, d+string(filepath.Separator)), i.Size(), false)
-				}
+				return nil
+			}
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || stat.Blocks < 0 {
+				complete = false
+				return nil
+			}
+			// A remaining link can retain every block after this unit is removed.
+			if lastLinkOnly && stat.Nlink != 1 {
+				return nil
+			}
+			key := diskFileKey{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}
+			if _, counted := seen[key]; counted {
+				return nil
+			}
+			seen[key] = struct{}{}
+			size := stat.Blocks * 512
+			n += size
+			if observe != nil {
+				observe(strings.TrimPrefix(path, d+string(filepath.Separator)), size, false)
 			}
 		}
 		return nil
@@ -319,7 +350,16 @@ func (e *executor) startSweep() {
 			repos := e.knownRepositories(ctx)
 			if ctx.Err() == nil {
 				c.add(e.sweepWorktreeRegistrations(roots, repos))
-				c.add(e.inventoryPass(roots, tmp))
+				inventory, budgetBytes := e.inventoryPass(roots, tmp, repos, false)
+				c.add(inventory)
+				if budgetBytes > 0 && ctx.Err() == nil && e.sweeping.CompareAndSwap(false, true) {
+					// The existing guarded sweep and inventory teardown own all removal decisions.
+					c.add(e.sweepLocal(roots, tmp, 0))
+					c.add(e.evictCacheBytes(e.root, maxEvictionTier, float64(budgetBytes), true))
+					e.sweeping.Store(false)
+					remeasured, _ := e.inventoryPass(roots, tmp, repos, true)
+					c.add(remeasured)
+				}
 				c.add(e.sweepForeignWorktrees(ctx, roots, repos))
 			}
 			c.record("sweep")

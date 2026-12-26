@@ -9,9 +9,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,14 +25,14 @@ import (
 
 // inventoryEntry: one session directory with a worktree, as measured.
 type inventoryEntry struct {
-	root, id        string
-	legacy          bool
-	worktrees       []string // the worktree directories in it (worktree, workspaces/*/worktree)
-	bytes           int64
-	changed         time.Time
-	output          bool
-	outputWorktrees []string
-	outputOnly      *bool
+	root, id         string
+	legacy           bool
+	worktrees        []string // the worktree directories in it (worktree, workspaces/*/worktree)
+	bytes, workBytes int64
+	changed          time.Time
+	output           bool
+	outputWorktrees  []string
+	outputOnly       *bool
 }
 
 // worktreesIn: the worktree directories of a session directory (its own and its workspaces'); set-aside copies
@@ -57,7 +59,8 @@ func worktreesIn(p string) []string {
 
 // takeInventory walks the sessions roots once: the directories that hold a worktree (measured each) and the disk use
 // of the others.
-func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
+func takeInventory(roots []string, scan diskFileScan) ([]inventoryEntry, contract.HostDisk, map[string]int64) {
+	otherSessions := map[string]int64{}
 	var entries []inventoryEntry
 	var worktreeBytes, otherBytes float64
 	var worktreeCount, otherCount, oldNoWorktree int64
@@ -85,7 +88,14 @@ func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
 			if !st.IsDir() {
 				continue
 			}
-			size, measured := measureTreeFiles(p, buckets.add)
+			var local sessionDiskBuckets
+			size, measured := scan.measure(p, local.add)
+			buckets.cache += local.cache
+			buckets.logs += local.logs
+			buckets.work += local.work
+			buckets.egm += local.egm
+			buckets.input += local.input
+			buckets.cacheDirs += local.cacheDirs
 			complete = complete && measured
 			ws := worktreesIn(p)
 			newest, _ := recent(p, st, 2)
@@ -94,10 +104,13 @@ func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
 					oldNoWorktree++
 				}
 				otherBytes += float64(size)
+				if inventorySessionID.MatchString(en.Name()) {
+					otherSessions[en.Name()] += size
+				}
 				otherCount++
 				continue
 			}
-			e := inventoryEntry{root: root, id: en.Name(), legacy: i > 0, worktrees: ws, bytes: size, changed: newest}
+			e := inventoryEntry{root: root, id: en.Name(), legacy: i > 0, worktrees: ws, bytes: size, workBytes: int64(local.work + local.workEgm), changed: newest}
 			only, read := false, true
 			for _, w := range ws {
 				if _, err := os.Lstat(filepath.Join(w, "output")); err == nil {
@@ -130,12 +143,12 @@ func takeInventory(roots []string) ([]inventoryEntry, contract.HostDisk) {
 		d.SessionsGoCache, d.SessionsLogs = &buckets.cache, &buckets.logs
 		d.SessionsWorktreeFiles, d.SessionsEgm, d.SessionsInput = &buckets.work, &buckets.egm, &buckets.input
 	}
-	return entries, d
+	return entries, d, otherSessions
 }
 
 type sessionDiskBuckets struct {
-	cache, logs, work, egm, input float64
-	cacheDirs                     int64
+	cache, logs, work, egm, workEgm, input float64
+	cacheDirs                              int64
 }
 
 func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
@@ -155,7 +168,10 @@ func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 		b.cache += bytes
 	case parts[0] == "input":
 		b.input += bytes
-	case parts[0] == ".egm" || len(parts) >= 2 && strings.HasPrefix(parts[0], "worktree") && parts[1] == ".egm":
+	case len(parts) >= 2 && strings.HasPrefix(parts[0], "worktree") && parts[1] == ".egm":
+		b.workEgm += bytes
+		b.egm += bytes
+	case parts[0] == ".egm":
 		b.egm += bytes
 	case isSessionLog(parts[0]):
 		b.logs += bytes
@@ -165,30 +181,50 @@ func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 }
 
 // measureData: the executor's own data directory and releases root, added to a disk reading.
-func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
+func measureData(d *contract.HostDisk, root string, tmpOwned bool, scan diskFileScan, projects map[string]contract.DiskProjectAllocation) bool {
+	complete := d.SessionGoCacheCount != nil
 	f := func(v int64) *float64 { x := float64(v); return &x }
-	d.RunTmp = f(treeSize(filepath.Join(root, "run-tmp")))
-	cache := filepath.Join(root, "go-cache")
-	if n, complete := measureTree(cache); complete {
-		d.ProjectGoCache = f(n)
-	} else if _, err := os.Lstat(cache); os.IsNotExist(err) {
-		d.ProjectGoCache = f(0)
+	size := func(path string) int64 {
+		n, ok := scan.measure(path, nil)
+		if !ok {
+			_, err := os.Lstat(path)
+			complete = complete && os.IsNotExist(err)
+		}
+		return n
 	}
-	d.Candidates = f(treeSize(filepath.Join(root, "candidates")))
-	d.Spool = f(treeSize(filepath.Join(root, "spool")) + treeSize(filepath.Join(root, "spans")))
+	d.RunTmp = f(size(filepath.Join(root, "run-tmp")))
+	cache := filepath.Join(root, "go-cache")
+	var cacheBytes int64
+	cacheDirs, err := os.ReadDir(cache)
+	if err != nil && !os.IsNotExist(err) {
+		complete = false
+	}
+	byHash := make(map[string]string, len(projects))
+	for project := range projects {
+		byHash[sha([]byte(project))] = project
+	}
+	for _, dir := range cacheDirs {
+		n := size(filepath.Join(cache, dir.Name()))
+		cacheBytes += n
+		project := byHash[dir.Name()]
+		v := projects[project]
+		v.ProjectGoCache = new(n + derefInt64(v.ProjectGoCache))
+		projects[project] = v
+	}
+	d.ProjectGoCache = f(cacheBytes)
+	d.Candidates = f(size(filepath.Join(root, "candidates")))
+	d.Spool = f(size(filepath.Join(root, "spool")) + size(filepath.Join(root, "spans")))
 	var journal int64
 	for _, n := range []string{"journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm"} {
-		if st, err := os.Stat(filepath.Join(root, n)); err == nil {
-			journal += st.Size()
-		}
+		journal += size(filepath.Join(root, n))
 	}
 	d.Journal = f(journal)
 	if exe, err := os.Executable(); err == nil {
 		if exe, err = filepath.EvalSymlinks(exe); err == nil {
 			releases := filepath.Dir(filepath.Dir(exe))
 			if filepath.Base(releases) == "releases" {
-				harness := treeSize(filepath.Join(releases, "harnesses"))
-				d.Releases, d.Harnesses = f(treeSize(releases)-harness), f(harness)
+				harness := size(filepath.Join(releases, "harnesses"))
+				d.Releases, d.Harnesses = f(size(releases)), f(harness)
 			}
 		}
 	}
@@ -198,7 +234,7 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 			for _, en := range list {
 				p := filepath.Join("/tmp", en.Name())
 				if st, err := os.Lstat(p); err == nil && owner(st) == os.Geteuid() {
-					n += treeSize(p)
+					n += size(p)
 				}
 			}
 		}
@@ -206,6 +242,7 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 	}
 	d.Free, d.Total = readHostVolume(root)
 	d.Other = otherDiskBytes(*d)
+	return complete && d.Releases != nil && d.Harnesses != nil
 }
 
 // otherDiskBytes: used bytes of the volume (total - free) minus every Fleet category, so growth outside Fleet's roots
@@ -223,8 +260,7 @@ func otherDiskBytes(d contract.HostDisk) *float64 {
 	return new(max(other, 0))
 }
 
-// diskSpan writes the host.disk check span: every reading as fleet.disk.<name> plus the largest sessions by project
-// are left to the coordinator, which knows each session's project.
+// diskSpan writes host-wide readings. The coordinator records project attribution after resolving session ownership.
 func diskSpan(d contract.HostDisk) {
 	_, s := obs.Start(context.Background(), "host.disk", obs.KindCheck)
 	b, _ := json.Marshal(d)
@@ -252,15 +288,26 @@ func snake(s string) string {
 }
 
 // inventoryPass: one hourly inventory; answers the ledger of the worktrees torn down here.
-func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
+func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRepository, swept bool) (cleanupLedger, int64) {
 	startedAt := nowMs()
-	entries, disk := takeInventory(roots)
-	measureData(&disk, e.root, tmpOwned)
+	scan := make(diskFileScan)
+	entries, disk, otherSessions := takeInventory(roots, scan)
+	projects, baseBytes, basesComplete := e.measureCheckoutAllocation(repos, scan)
+	complete := measureData(&disk, e.root, tmpOwned, scan, projects) && basesComplete
 	diskSpan(disk)
 	if e.url == "" {
-		return cleanupLedger{}
+		return cleanupLedger{}, 0
 	}
-	req := contract.HostInventoryRequest{Sessions: make([]contract.HostInventorySession, 0, len(entries)), Disk: &disk, RetentionTeardown: new(true)}
+	req := contract.HostInventoryRequest{Sessions: make([]contract.HostInventorySession, 0, len(entries)), Disk: &disk, RetentionTeardown: new(true), DiskProjects: projects, DiskSessionBytes: otherSessions, BudgetSwept: &swept}
+	if complete {
+		total := baseBytes
+		for _, n := range []*float64{disk.SessionsWorktree, disk.SessionsOther, disk.ProjectGoCache, disk.RunTmp, disk.Candidates, disk.Spool, disk.Journal, disk.Releases, disk.Harnesses, disk.TmpOwned} {
+			if n != nil {
+				total += int64(*n)
+			}
+		}
+		req.AllocatedBytes = &total
+	}
 	secret, _ := inventorySecret(e.root)
 	keys := make(map[string]map[string]string)
 	for _, en := range entries {
@@ -286,7 +333,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
 				keys[en.id][inventoryWorkspaceDirectory(w, direct)] = personalOutputKey(secret, e.host, w)
 			}
 		}
-		s := contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), ChangedAt: float64(en.changed.UnixMilli()), Output: &en.output, OutputOnly: en.outputOnly, Workspaces: workspaces}
+		s := contract.HostInventorySession{Id: en.id, Bytes: float64(en.bytes), WorktreeBytes: &en.workBytes, ChangedAt: float64(en.changed.UnixMilli()), Output: &en.output, OutputOnly: en.outputOnly, Workspaces: workspaces}
 		if len(branchRefs) > 0 {
 			s.Branches = &contract.InventoryBranchScan{StartedAt: startedAt, Refs: branchRefs}
 		}
@@ -306,6 +353,10 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
 			req.Sessions[i].Branches = nil
 		}
 	}
+	if len(enc(req)) > maxRequestBytes {
+		// Keep the cleanup protocol usable for large legacy censuses.
+		req.DiskProjects, req.DiskSessionBytes, req.AllocatedBytes = nil, nil, nil
+	}
 	ctx, cancel := context.WithTimeout(e.baseCtx(), time.Minute)
 	defer cancel()
 	a := sendWithClient(ctx, httpClient(time.Minute), e.url, e.token, contract.RouteInventory.Path, contract.RouteInventory.Path, req)
@@ -316,7 +367,10 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool) cleanupLedger {
 		c.add(deleteTranscripts(e.baseCtx(), transcripts, ids, filepath.Join(e.root, "codex-instructions")))
 	}
 	e.lastInventory.Store(report)
-	return c
+	if a.kind != answerOK || reply.Validate() != nil {
+		return c, 0
+	}
+	return c, derefInt64(reply.BudgetSweepBytes)
 }
 
 func inventoryWorkspaceDirectory(worktree, direct string) string {
@@ -428,4 +482,73 @@ func (e *executor) teardownUnknown(w, session string) contract.InventoryOutcome 
 func projectPersonal(project map[string]json.RawMessage) bool {
 	var d string
 	return json.Unmarshal(project["data"], &d) == nil && d == "personal"
+}
+
+func derefInt64(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
+}
+
+func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskFileScan) (map[string]contract.DiskProjectAllocation, int64, bool) {
+	projects := map[string]contract.DiskProjectAllocation{}
+	if e.cleanupDB == nil {
+		return projects, 0, false
+	}
+	rows, err := e.cleanupDB.QueryContext(e.baseCtx(), `SELECT DISTINCT json_extract(body, '$.payload.projectId'),
+		coalesce(json_extract(env.value, '$.checkoutPath'), ''),
+		coalesce(json_extract(body, '$.payload.workingDirectory'), '')
+		FROM commands LEFT JOIN json_each(body, '$.payload.project.environments') env
+		ON json_extract(env.value, '$.hostId') = ?
+		WHERE json_type(body, '$.payload.projectId') = 'text'
+		ORDER BY 1, 2`, e.host)
+	if err != nil {
+		return projects, 0, false
+	}
+	defer rows.Close()
+	owners := map[string]string{}
+	complete := repos != nil
+	checkoutBases := map[string]string{}
+	for _, repo := range repos {
+		for _, path := range repo.checkouts {
+			checkoutBases[path] = repo.base
+		}
+	}
+	for rows.Next() {
+		var project, declared, explicit string
+		if rows.Scan(&project, &declared, &explicit) != nil {
+			return projects, 0, false
+		}
+		projects[project] = contract.DiskProjectAllocation{}
+		for _, path := range []string{declared, explicit} {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			absolute, err := canon(path)
+			if err != nil {
+				continue
+			}
+			base, knownCheckout := checkoutBases[absolute]
+			if base == "" {
+				complete = complete && !knownCheckout && path != declared
+			} else if owners[base] == "" {
+				owners[base] = project
+			}
+		}
+	}
+	if rows.Err() != nil {
+		return projects, 0, false
+	}
+	var total int64
+	for _, base := range slices.Sorted(maps.Keys(owners)) {
+		project := owners[base]
+		n, measured := scan.measure(base, nil)
+		complete = complete && measured
+		total += n
+		v := projects[project]
+		v.BaseCheckouts = new(n + derefInt64(v.BaseCheckouts))
+		projects[project] = v
+	}
+	return projects, total, complete
 }

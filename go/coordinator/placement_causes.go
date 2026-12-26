@@ -43,6 +43,7 @@ const (
 	RefusalHostOffline                     RefusalCode = "host_offline"
 	RefusalHostUpdating                    RefusalCode = "host_updating"
 	RefusalHostOverloaded                  RefusalCode = "host_overloaded"
+	RefusalHostDiskBudget                  RefusalCode = "disk_budget"
 	RefusalHostConcurrency                 RefusalCode = "host_concurrency"
 	RefusalHostPaused                      RefusalCode = "host_paused"
 	RefusalHostAvoided                     RefusalCode = "host_avoided"
@@ -116,11 +117,12 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostOffline, Class: ClassPassing},
 	{Code: RefusalHostUpdating, Class: ClassPassing},
 	{Code: RefusalHostOverloaded, Class: ClassPassing},
+	{Code: RefusalHostDiskBudget, Class: ClassPassing},
 	{Code: RefusalHostConcurrency, Class: ClassPassing},
 	{Code: RefusalHostPaused, Class: ClassPassing},
-	{Code: RefusalHostAvoided, Class: ClassPassing},     // Request- or task-scoped avoidance, never a global host mark
-	{Code: RefusalHostPreparation, Class: ClassPassing}, // Fleet retries after a start succeeds on the host, or one probe later
-	{Code: RefusalRouteDown, Class: ClassPassing},       // route health: a down route is tested about every 10 minutes
+	{Code: RefusalHostAvoided, Class: ClassPassing},         // Request- or task-scoped avoidance, never a global host mark
+	{Code: RefusalHostPreparation, Class: ClassPassing},     // Fleet retries after a start succeeds on the host, or one probe later
+	{Code: RefusalRouteDown, Class: ClassPassing},           // route health: a down route is tested about every 10 minutes
 	{Code: RefusalHostBotNoOperations, Class: ClassPassing}, // a preference: the bot runs there when no other host can take it
 	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
@@ -479,6 +481,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostOffline, res
 		case rest == "updating":
 			return RefusalHostUpdating, res
+		case rest == "disk_budget":
+			return RefusalHostDiskBudget, res
 		case rest == "overloaded":
 			return RefusalHostOverloaded, res
 		case rest == "concurrency":

@@ -85,7 +85,7 @@ type placementMove struct {
 
 func temporaryHomeRefusal(host, cause string) bool {
 	prefix := "host:" + host + ":"
-	return cause == prefix+"paused" || cause == prefix+"overloaded" || cause == prefix+"concurrency"
+	return cause == prefix+"paused" || cause == prefix+"overloaded" || cause == prefix+"disk_budget" || cause == prefix+"concurrency"
 }
 
 func temporaryHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {

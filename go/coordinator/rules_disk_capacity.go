@@ -254,3 +254,29 @@ func addHostDiskCapacity(reply *contract.HostsListReply) {
 		h.DiskCapacity = &r
 	}
 }
+
+// diskBudgetWait uses the placement floor directly while the ClickHouse forecast catches up.
+func (k *dispatchContext) diskBudgetWait(host string, now int64) string {
+	if load := k.loads[host]; usableHostLoad(load, now) && (load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs) {
+		if reason := placementDiskRefusal(host, load.DiskFree, load.DiskTotal); reason != "" {
+			return reason
+		}
+	}
+	rulesMu.Lock()
+	capacity, known := diskCapacityReadings[host]
+	current := diskCapacityReadOK
+	rulesMu.Unlock()
+	if current && known && !capacity.Stale && now-capacity.At < diskFreshMs && capacity.Warning != nil && *capacity.Warning == contract.HostDiskCapacityLevelFailure {
+		return "Critical physical disk headroom on " + host
+	}
+	h, inv := k.hosts[host], k.diskInventory[host]
+	if h.Platform == string(contract.PlatformLinux) && h.FleetMaxBytes != nil && inv.freshAllocation(now) && *inv.AllocatedBytes >= *h.FleetMaxBytes {
+		return fmt.Sprintf("%s Fleet disk footprint %.3g GB reached its %.3g GB budget", host, float64(*inv.AllocatedBytes)/1e9, float64(*h.FleetMaxBytes)/1e9)
+	}
+	return ""
+}
+
+func (s *inventorySummary) freshAllocation(now int64) bool {
+	// The periodic scan is hourly. Allow one additional interval for the next scan to finish.
+	return s != nil && s.AllocatedBytes != nil && s.At > 0 && int64(s.At) <= now && now-int64(s.At) < (2*time.Hour).Milliseconds()
+}

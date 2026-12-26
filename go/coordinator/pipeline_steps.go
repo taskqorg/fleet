@@ -97,7 +97,7 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 	}
 	now := nowMs()
 	order := append([]string{q.app.hostID}, k.hostIDs...)
-	var memoryWait scriptPlacementWait
+	var memoryWait, diskWait scriptPlacementWait
 	for _, spare := range []bool{false, true} {
 		busy := ""
 		for _, id := range order {
@@ -118,13 +118,19 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if !allowed {
 				continue
 			}
+			if reason := k.diskBudgetWait(id, now); reason != "" {
+				if diskWait == "" {
+					diskWait = scriptPlacementWait("disk_budget: " + reason)
+				}
+				continue
+			}
 			if reason := k.memory.wait(id, load, now, active, slots, false); reason != "" {
 				if memoryWait == "" {
 					memoryWait = scriptPlacementWait(reason)
 				}
 				continue
 			}
-			if slots > 0 && active >= slots || hostOverloadReason(id, load, now) != "" {
+			if slots > 0 && active >= slots {
 				continue
 			}
 			if load.busy(now) {
@@ -136,6 +142,9 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 		if busy != "" {
 			return busy, nil
 		}
+	}
+	if diskWait != "" {
+		return "", diskWait
 	}
 	if len(only.Hosts) > 0 {
 		if memoryWait != "" {
@@ -166,6 +175,9 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 	}
 	// The pinned and default routes bypass general overload screening, but count toward memory reservations.
 	now := nowMs()
+	if reason := k.diskBudgetWait(hostID, now); reason != "" {
+		return "", scriptPlacementWait("disk_budget: " + reason)
+	}
 	load := k.loads[hostID]
 	slots := hostConcurrencyLimit(k.hosts[hostID], load, now)
 	if reason := k.memory.wait(hostID, load, now, k.running[hostID], slots, false); reason != "" {
