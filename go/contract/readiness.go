@@ -7,14 +7,15 @@ import (
 
 // ProjectPolicy: the check reports a setting of the project's repository, not a state of the host that read it. It is
 // reported once per project and never makes a host unready.
-func (c ReadinessCheck) ProjectPolicy() bool { return c.Check == "forge-pipeline" }
+func (c ReadinessCheck) ProjectPolicy() bool { return c.Check == CheckForgePipeline }
 
 // CheckPush: the push dry run of one repository from a host's checkout.
 const CheckPush = "push"
 
 const (
-	CheckForgeHygiene = "forge-hygiene"
-	CheckHostCleanup  = "host-cleanup"
+	CheckForgePipeline = "forge-pipeline"
+	CheckForgeHygiene  = "forge-hygiene"
+	CheckHostCleanup   = "host-cleanup"
 )
 
 // ReadinessCheckWorkerScope reports available worker isolation controls.

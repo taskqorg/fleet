@@ -396,16 +396,27 @@ func forgeReadinessChecksContext(ctx context.Context, repo contract.ProjectRepo,
 
 func forgePipelineReadinessCheck(target string, p contract.ForgeMergePermission) contract.ReadinessCheck {
 	if p.RequireGreenPipeline != nil && !*p.RequireGreenPipeline {
-		return check("forge-pipeline", target, "GitLab allows merging without a successful pipeline")
+		return check(contract.CheckForgePipeline, target, "GitLab allows merging without a successful pipeline")
 	}
 	if p.AllowSkippedPipeline != nil && *p.AllowSkippedPipeline {
-		return check("forge-pipeline", target, "GitLab allows merging with a skipped pipeline")
+		return check(contract.CheckForgePipeline, target, "GitLab allows merging with a skipped pipeline")
 	}
-	if p.RequireGreenPipeline == nil || p.AllowSkippedPipeline == nil {
-		return contract.ReadinessCheck{Check: "forge-pipeline", Target: target, Status: contract.CheckStatusUnknown,
-			Reason: optStr("GitLab pipeline merge policy unavailable")}
+	if p.RequireGreenPipeline != nil && p.AllowSkippedPipeline != nil {
+		return check(contract.CheckForgePipeline, target, "")
 	}
-	return check("forge-pipeline", target, "")
+	reason := p.Reason
+	if p.Repository {
+		var missing []string
+		if p.RequireGreenPipeline == nil {
+			missing = append(missing, "only_allow_merge_if_pipeline_succeeds")
+		}
+		if p.AllowSkippedPipeline == nil {
+			missing = append(missing, "allow_merge_on_skipped_pipeline")
+		}
+		reason = "GitLab did not report " + strings.Join(missing, ", ")
+	}
+	return contract.ReadinessCheck{Check: contract.CheckForgePipeline, Target: target, Status: contract.CheckStatusUnknown,
+		Reason: optStr(firstStr(reason, "GitLab pipeline merge policy unavailable"))}
 }
 
 func forgeMergeReadinessCheck(repo contract.ProjectRepo, p contract.ForgeMergePermission) contract.ReadinessCheck {
