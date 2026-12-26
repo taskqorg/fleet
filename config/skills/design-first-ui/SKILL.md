@@ -35,6 +35,10 @@ Apply [Owner Rules](../../../docs/design-system/owner-rules.md) to previews and 
 3. Check the full shell at 100%, two MacBook zoom steps (Cmd+ twice, normally 125%) and 200%. Include the 1176 × 506 CSS viewport with navigation open. Record browser zoom and effective content width separately. A resized viewport tests layout only. A scaled screenshot or fitted preview cannot verify zoom.
 4. Compare normal, loading, missing, warning and longest-value states. Record clipping, overlap, movement on refresh and how much primary work remains visible. Ensure histories remain visible, chart peers stay alongside each other where they fit and controls remain reachable. Reflow groups before shrinking text. Attach results and any unverified cases to the critique.
 
+### Application replay
+
+Before running a retained preview recipe, follow [managed application replay](../../../docs/design-system/README.md#replay-the-application-in-managed-chromium) to choose an available transport and qualify the rendered body. Apply it to both the selected reference and the candidate. Retain the failed probe and the reason when a fallback is needed.
+
 ### Lab capture matrix
 
 For an authorized Lab trial on a pinned loopback preview, use `capture_matrix` for the matrix arm when the tool is offered. Pass the candidate Git SHA, fixture data SHA-256, and ordered frames. Each frame supplies a URL, viewport, color scheme, an expression that confirms the expected candidate, fixture and rendered state, and the screenshot request. For an adapter restart in the same execution, confirm the served inputs and repeat the identical arguments to resume from the first unchecked frame.
