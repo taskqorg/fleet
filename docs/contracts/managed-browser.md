@@ -61,16 +61,27 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   The viewport, `colorScheme` and reduced motion are session state: they apply to the next page and are reapplied
   whenever the page or browser context is replaced, including a first navigation to a granted production URL after
   `emulate` and every preview/production switch. Only the `close` tool clears them.
-- `zoom` takes `percent` 100 (reset), 125 or 200. The current runtime returns `status: "unsupported"`
-  without opening, restarting or resizing the browser. The pinned `chrome-headless-shell` ignores profile zoom
-  preferences. CSS zoom, device-scale emulation and pinch cannot supply zoom evidence.
-- Linux CI qualifies full Chrome for Testing separately from the release pin. It stages the digest-pinned candidate
-  with `fleet-update stage-candidate` and uses the same adapter launcher on a loopback-only fixture.
-  Compare the CSS viewport, device-pixel ratio and visual viewport scale at 100%, 125%, 200% and after a new
-  100% profile. A passing trial does not enable the candidate on managed hosts. PDS18's installed AppArmor
-  profile must match the candidate's release-store executable and allow its Chromium user namespace sandbox.
-  An administrator must install and reload that profile before a host qualification. The release keeps its
-  shell pin, and the Design verifier keeps its renderer, while full Chrome is unqualified on managed hosts.
+- For fdesign, use this matrix when recording the replay environment.
+
+  | Path | Viewport | Page zoom evidence |
+  |---|---|---|
+  | Managed `emulate` | `desktop` 1440×900, `mobile` 390×844, `nav-open` 1176×506, `2k` 2560×1440 | Viewport measurements at device scale 1 |
+  | Managed `zoom` with the release shell | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
+  | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Profile launch at 100%, 125%, 200%, then a fresh 100% profile. Host and installed tool behavior remain unverified. |
+
+  Record a required 1440×1040 replay as a viewport gap. The desktop preset is 140 CSS px shorter.
+  Record effective CSS width and height, device-pixel ratio and visual viewport scale for each zoom measurement.
+  CSS zoom, device-scale emulation and pinch cannot supply page zoom evidence.
+- The [Linux CI workflow](../../.github/workflows/managed-browser.yml) stages the digest-pinned full Chrome
+  candidate with `fleet-update stage-candidate` and runs it through the adapter launcher on a loopback-only fixture.
+  Its fixture writes a zoom preference before launch. This qualifies the candidate's ability to render page zoom.
+  Installed qualification also needs the managed `zoom` operation, a measured reset and a fresh-session isolation check.
+  The [PDS18 AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome.apparmor) covers the release-store
+  shell and a legacy Chrome path. Before a full Chrome host qualification, an administrator must load a profile
+  matching the exact staged full Chrome executable, retaining Chromium's user-namespace sandbox. The qualification
+  uses the original launch flags, scoped origins and temporary profile. The release keeps its shell pin while
+  full Chrome is unqualified on managed hosts. The [Design verifier](../../deploy/design-verifier/README.md)
+  uses its own shell renderer.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app
