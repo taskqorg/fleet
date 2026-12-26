@@ -68,10 +68,10 @@ func (e *executor) inspectAttempt(ctx context.Context, target contract.AttemptPr
 	switch {
 	case pending || hasExit && exitErr == nil:
 		return contract.AttemptProbeStateDeliveryPending
-	case alive:
-		return contract.AttemptProbeStateWorkerPresent
 	case lockErr != nil && !errors.Is(lockErr, os.ErrNotExist) || exitErr != nil:
 		return contract.AttemptProbeStateUnknown
+	case alive:
+		return contract.AttemptProbeStateWorkerPresent
 	case db == nil || journalErr != nil:
 		return contract.AttemptProbeStateJournalUnavailable
 	case lockErr == nil:

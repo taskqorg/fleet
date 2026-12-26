@@ -1589,7 +1589,8 @@ func workerLockAlive(workerDir string) (alive bool, err error) {
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return true, nil
 		}
-		return false, err
+		// Existing cleanup callers treat a true result as a fence, even if the lock check failed.
+		return true, err
 	}
 	return false, nil
 }
