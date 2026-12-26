@@ -67,15 +67,17 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   |---|---|---|
   | Managed `emulate` | `desktop` 1440×900, `mobile` 390×844, `nav-open` 1176×506, `2k` 2560×1440 | Viewport measurements at device scale 1 |
   | Managed `zoom` with the release shell | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
-  | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Profile launch at 100%, 125%, 200%, then a fresh 100% profile. Host and installed tool behavior remain unverified. |
+  | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Managed `zoom` configures a fresh profile at 100%, 125% or 200%. Measure after navigation. Host and installed tool behavior require separate qualification. |
 
   Record a required 1440×1040 replay as a viewport gap. The desktop preset is 140 CSS px shorter.
   Record effective CSS width and height, device-pixel ratio and visual viewport scale for each zoom measurement.
   CSS zoom, device-scale emulation and pinch cannot supply page zoom evidence.
 - The [Linux CI workflow](../../.github/workflows/managed-browser.yml) stages the digest-pinned full Chrome
   candidate with `fleet-update stage-candidate` and runs it through the adapter launcher on a loopback-only fixture.
-  Its fixture writes a zoom preference before launch. This qualifies the candidate's ability to render page zoom.
-  Installed qualification also needs the managed `zoom` operation, a measured reset and a fresh-session isolation check.
+  In this fixture, call `zoom` before `emulate` or `navigate`. The adapter writes Chromium's native zoom preference
+  in its own temporary profile. A configured response precedes measurement. Once a browser is open, a zoom call
+  is refused before changing the page. Explicitly close between levels. Close discards the profile and restores
+  the default of 100%. Use `zoom` at 100% to discard a staged value before launch.
   The [PDS18 AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome.apparmor) covers the release-store
   shell and a legacy Chrome path. Before a full Chrome host qualification, an administrator must load a profile
   matching the exact staged full Chrome executable, retaining Chromium's user-namespace sandbox. The qualification

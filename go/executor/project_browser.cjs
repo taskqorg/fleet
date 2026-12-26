@@ -20,6 +20,7 @@ const problems = {
   deniedTool: ['denied', 'tool-or-route-denied', 'Use a tool and route allowed by the current grant.'],
   deniedCapture: ['denied', 'capture-denied', 'Open an opted-in site, private scene, or granted loopback preview in a fresh browser.'],
   diagnosticOpen: ['denied', 'browser-already-open', 'Close the browser before starting request outcome capture.'],
+  zoomOpen: ['denied', 'browser-already-open', 'Close the browser before configuring page zoom.'],
   authority: ['denied', 'authority-changed', 'Verify the project browser grant before opening the page again.'],
   noPage: ['failed', 'page-not-open', 'Open a granted URL or private scene first.'],
   closed: ['failed', 'target-closed', 'Open the page again and inspect its state before another action.'],
@@ -90,6 +91,9 @@ function bounded(promise, onTimeout) {
 }
 const previews = new Set(cfg.previewOrigins);
 const matrixEnabled = cfg.captureMatrix === true && previews.size > 0 && !damOrigin;
+// Only the isolated full-Chrome smoke supplies this configuration. No project binding or tool argument sets it.
+const qualifyPageZoom = cfg.qualifyPageZoom === true && !cfg.production && !cfg.privateScenes && !matrixEnabled;
+let pageZoom = 100;
 const allowed = new Set(previews);
 if (cfg.production) allowed.add(cfg.production.origin);
 const secrets = new Set();
@@ -450,6 +454,7 @@ async function close() {
     const isolated=activeScene && browser;
     activeScene=undefined;
     requestOutcomeFrame=undefined;
+    pageZoom=100;
     if (requestOutcomes) {
       requestOutcomes.incomplete += requestOutcomes.pending.size;
       requestOutcomes.pending.clear();
@@ -637,6 +642,14 @@ async function open(production = false) {
   damFrame=undefined;
   usedProduction=false;
   profileDir=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'fleet-browser-'));
+  if (pageZoom !== 100) {
+    const profile = path.join(profileDir,'Default');
+    const level = Math.log(pageZoom / 100) / Math.log(1.2);
+    fs.mkdirSync(profile,{mode:0o700});
+    fs.writeFileSync(path.join(profile,'Preferences'),JSON.stringify({
+      partition:{default_zoom_level:{x:level}}
+    }),{mode:0o600,flag:'wx'});
+  }
   const owned=Boolean(process.env.FLEET_MCP_GENERATION);
   const executable=owned ? cfg.ownedExecutor : cfg.executable;
   if(!executable)throw Error('browser-owned-dependency-unready');
@@ -750,9 +763,9 @@ const tools = [
     inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},required:['selector'],additionalProperties:false}},
   {name:'return_tab',description:'Close the extra tab and activate the original page. Returns its URL and focus. Use evaluate to compare control focus, scroll and card state.',
     inputSchema:{type:'object',properties:{},additionalProperties:false}},
-  {name:'zoom',description:'Check managed browser page zoom support for 100% (reset), 125%, or 200%. Reports unsupported on the current runtime.',
+  {name:'zoom',description:'Configure native page zoom at 100% (reset), 125%, or 200% before opening a qualified browser. Measure after navigation. Other runtimes report unsupported.',
     inputSchema:{type:'object',properties:{percent:{enum:[100,125,200]}},required:['percent'],additionalProperties:false}},
-  {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion. Page zoom is not supported.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
+  {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
   {name:'screenshot',description:'Capture a granted loopback preview or opted-in HTTPS site as PNG. Pass a unique Playwright selector for an element. Use a fresh browser for previews after production. Returns a run-private path and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
@@ -1222,7 +1235,10 @@ async function call(req, signal, progress = {}) {
   if(name==='zoom') {
     if (!a || typeof a!=='object' || Array.isArray(a) || Object.keys(a).length!==1 || ![100,125,200].includes(a.percent))
       throw new BrowserProblem('invalid', true);
-    return textResult({status:'unsupported',reason:'page-zoom-runtime-unqualified'});
+    if (!qualifyPageZoom) return textResult({status:'unsupported',reason:'page-zoom-runtime-unqualified'});
+    if (browser || launched || closing) throw new BrowserProblem('zoomOpen', true);
+    pageZoom = a.percent;
+    return textResult({status:'configured',percent:pageZoom});
   }
   if(name==='navigate' && tab && requestOrigin(a.url)!==tab.origin)
     throw new BrowserProblem('tab', true);

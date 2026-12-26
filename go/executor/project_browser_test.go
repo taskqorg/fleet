@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -257,33 +256,27 @@ func browserInteractionSmoke(t *testing.T) {
 		t.Fatalf("the ungranted origin received %d requests", n)
 	}
 	if os.Getenv("FLEET_BROWSER_SMOKE_ZOOM") == "1" {
-		// The trial sets only full Chrome's default page-zoom preference in the
-		// adapter-created profile before exec. Each browser close removes that profile.
-		for _, percent := range []int{100, 125, 200, 100} {
-			cfg["executable"] = executable
-			if percent != 100 {
-				level := math.Log(float64(percent)/100) / math.Log(1.2)
-				prefs := enc(M{"partition": M{"default_zoom_level": M{"x": level}}})
-				wrapper := filepath.Join(dir, fmt.Sprintf("chrome-%d", percent))
-				noErr(t, os.WriteFile(wrapper, []byte(fmt.Sprintf(`#!/bin/sh
-set -eu
-for arg do
-  case "$arg" in --user-data-dir=*) profile=${arg#*=};; esac
-done
-mkdir -m 700 "$profile/Default"
-umask 077
-printf '%%s' %s > "$profile/Default/Preferences"
-exec %s "$@"
-`, shQuote(prefs), shQuote(executable))), 0o700))
-				cfg["executable"] = wrapper
-			}
-			t.Logf("measuring page zoom %d%% at the same device-independent viewport", percent)
-			browserReplies(t, cfg, dir, nil, []browserStep{emulate, navigate("/"),
-				evaluate(`[innerWidth, innerHeight, Math.round(devicePixelRatio * 100), visualViewport.scale]`,
-					fmt.Sprintf("[%d,%d,%d,1]", 144000/percent, 90000/percent, percent)),
-				closeBrowser,
-			})
+		cfg["qualifyPageZoom"] = true
+		zoom := func(percent int) browserStep {
+			return browserStep{"zoom", M{"percent": percent}, fmt.Sprintf(`{"status":"configured","percent":%d}`, percent)}
 		}
+		metrics := func(percent int) browserStep {
+			return evaluate(`[innerWidth, innerHeight, Math.round(devicePixelRatio * 100), visualViewport.scale]`,
+				fmt.Sprintf("[%d,%d,%d,1]", 144000/percent, 90000/percent, percent))
+		}
+		browserReplies(t, cfg, dir, nil, []browserStep{
+			zoom(100), emulate, navigate("/"), metrics(100), closeBrowser,
+			zoom(125), emulate, navigate("/"), metrics(125),
+			{"zoom", M{"percent": 100}, ""}, metrics(125),
+			{"navigate", M{"url": fixture.URL + "/redirect"}, ""}, closeBrowser,
+			zoom(200), emulate, navigate("/"), metrics(200), closeBrowser,
+			emulate, navigate("/"), metrics(100), closeBrowser,
+			zoom(200), zoom(100), emulate, navigate("/"), metrics(100), closeBrowser,
+		})
+		if n := outsideRequests.Load(); n != 0 {
+			t.Fatalf("the ungranted origin received %d requests during zoom qualification", n)
+		}
+		t.Log("managed zoom measured 100%, 125%, 200%, default reset after close, and explicit 100% reset")
 	}
 	if profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); err != nil || len(profiles) != 0 {
 		t.Fatalf("browser profiles remain after close: %v, %v", profiles, err)
