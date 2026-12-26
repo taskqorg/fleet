@@ -1306,13 +1306,14 @@ const providersJSON = `
     "unit": "requests",
     "charge": "free", "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "Read whether the exact head contains the exact base commit. Both base and head require a full 40-character lowercase hexadecimal commit SHA. Copy the full SHA from an authorized Fleet release manifest, delivery record, or repository commit record. If you have a release tag, branch, or abbreviated SHA, resolve it to the full commit SHA using an authorized record first. The Fleet gateway rejects malformed path fields with HTTP 400 before contacting GitHub. An upstream GitHub 404 means GitHub could not find the repository or commits under the current access.",
+    "description": "Compare two refs in the same GitHub repository. Supply a raw release tag, branch name, or commit SHA in each of base and head. For example, use v1.0.0 as base and release/next as head. Fleet encodes slashes. Invalid path arguments return Fleet HTTP 400 bad-request. GitHub HTTP 404 can mean the repository or a ref is missing or inaccessible.",
     "inputSchema": {"type": "object", "required": ["owner", "repo", "base", "head"], "properties": {
      "owner": {"type": "string"}, "repo": {"type": "string"},
-     "base": {"type": "string", "pattern": "^[a-f0-9]{40}$", "description": "Full 40-character lowercase hexadecimal SHA of the base commit."},
-     "head": {"type": "string", "pattern": "^[a-f0-9]{40}$", "description": "Full 40-character lowercase hexadecimal SHA of the head commit."}
+     "base": {"type": "string", "pattern": "^[A-Za-z0-9_-]+([./][A-Za-z0-9_-]+)*$", "description": "Raw base tag, branch name, or commit SHA. Use ASCII letters, digits, hyphens and underscores, with single dots or slashes between nonempty parts."},
+     "head": {"type": "string", "pattern": "^[A-Za-z0-9_-]+([./][A-Za-z0-9_-]+)*$", "description": "Raw head tag, branch name, or commit SHA. Use ASCII letters, digits, hyphens and underscores, with single dots or slashes between nonempty parts."}
     }},
-    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "base": "^[a-f0-9]{40}$", "head": "^[a-f0-9]{40}$"}
+    "pathSegmentFields": ["base", "head"],
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "base": "^[A-Za-z0-9_-]+([./][A-Za-z0-9_-]+)*$", "head": "^[A-Za-z0-9_-]+([./][A-Za-z0-9_-]+)*$"}
    },
    "pulls_open": {
     "method": "GET",
