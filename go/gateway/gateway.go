@@ -455,7 +455,8 @@ func spanRoute(r *http.Request) string {
 
 // serve answers on listener until stop closes, then drains for drain_timeout.
 func serve(c *config, listener net.Listener, stop <-chan struct{}) error {
-	obs.SetSink(obs.Spool(filepath.Join(c.StateDir, "spans"))) // the coordinator drains it
+	spanDir := filepath.Join(c.StateDir, "spans")
+	obs.SetSink(obs.Spool(spanDir)) // the coordinator drains it
 	g, err := newGateway(c)
 	if err != nil {
 		listener.Close()
@@ -474,6 +475,15 @@ func serve(c *config, listener net.Listener, stop <-chan struct{}) error {
 			select {
 			case <-tick.C:
 				g.refresh(false)
+				if lock := obs.LockSpool(spanDir); lock != nil {
+					capDrops, counted := obs.SpoolCapDrops(lock)
+					lock.Close()
+					if counted {
+						_, span := obs.Start(context.Background(), "telemetry.drops", obs.KindCheck)
+						span.Set("fleet.span_dropped", strconv.FormatUint(capDrops+obs.SpoolLost(spanDir), 10))
+						span.EndReading()
+					}
+				}
 			case now := <-expire.C:
 				g.maintainUploads(now)
 			case <-done:

@@ -154,7 +154,7 @@ func (e *executor) run(c M) error {
 		}
 		return e.runProjectCheckout(cmd)
 	case contract.CommandKindReadiness:
-		data := e.readinessChecks(payload)
+		data := e.readinessChecks(cmd, payload)
 		if err := e.queueReadiness(cmd, data); err != nil {
 			return err
 		}

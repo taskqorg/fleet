@@ -1268,7 +1268,7 @@ func sqlSessionPage(f rowFilter, o sessionOrder, after []any, limit int) (string
 	}
 	// A derived table lets PostgreSQL push down page filters and defer the first-message
 	// and origin subqueries until after sorting and limiting, unless the filter needs them.
-	return fmt.Sprintf("SELECT %s,%s FROM (%s) x WHERE %s ORDER BY %s LIMIT %d", sqlSessionListCols, o.cols(), sqlSessionSelect, strings.Join(c, " AND "), o.by(), limit), p, nil
+	return fmt.Sprintf("-- name: SessionPage :many\nSELECT %s,%s FROM (%s) x WHERE %s ORDER BY %s LIMIT %d", sqlSessionListCols, o.cols(), sqlSessionSelect, strings.Join(c, " AND "), o.by(), limit), p, nil
 }
 
 // sqlProjectConversationCandidates counts the visible project conversations and finds the recent IDs in list order.
@@ -1329,7 +1329,8 @@ func sqlSessionDone(f rowFilter, today, since time.Time) (string, []any) {
 	c := sessionScopeWhere(f, &p)
 	c = append(c, "x.activity_at >= least($1::timestamptz,$2::timestamptz)")
 	// A missing summary means idle, so it cannot contribute to either count.
-	return `SELECT count(*) FILTER (WHERE x.activity_at >= $1::timestamptz) AS today,
+	return `-- name: SessionDone :one
+ SELECT count(*) FILTER (WHERE x.activity_at >= $1::timestamptz) AS today,
  count(*) FILTER (WHERE x.activity_at >= $2::timestamptz) AS since
  FROM (SELECT d.project_id, d.archived_at, d.actor, d.pipeline_run_id, ` + sessionProjectIDs + ` AS project_ids,
  greatest(d.updated_at,ss.activity_at) AS activity_at

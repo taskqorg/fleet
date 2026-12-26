@@ -45,11 +45,11 @@ type publisher struct {
 
 // publisherSpanName names a request's span; "" leaves out the one that takes the spans away.
 func publisherSpanName(r *http.Request) string {
-	switch r.URL.Path {
-	case "/spans":
+	if r.URL.Path == "/spans" {
 		return ""
-	case "/readiness", "/operation", "/push":
-		return r.Method + " " + r.URL.Path
+	}
+	if kind := obs.From(r.Context()).Attrs["fleet.operation"]; kind != "" {
+		return "publisher." + kind
 	}
 	return "unmatched"
 }
@@ -186,7 +186,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if kind := operationKind(r.URL.Path); kind != "" {
+	if kind := operationKind(r.URL.RequestURI()); kind != "" {
 		r = r.WithContext(nameOnSpan(nameOnSpan(r.Context(), "fleet.repo", Repo), "fleet.operation", kind))
 	}
 	switch {
@@ -219,7 +219,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-operation-invalid"))
 			return
 		}
-		r = r.WithContext(namePull(r.Context(), op.Number))
+		r = r.WithContext(namePull(nameOnSpan(r.Context(), "fleet.operation", op.Action), op.Number))
 		if op.Action == FenceTaskPushes {
 			writeReply(w, Reply{Result: json.RawMessage(`{"fenced":true}`)}, p.fenceTaskPushes(op.TaskID))
 			return

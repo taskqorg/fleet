@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/errtrack"
+	"fleet/obs"
 )
 
 const browserReadinessWait = 2*probeWait + 5*time.Second
@@ -66,7 +67,29 @@ func (e *executor) loadReadiness() error {
 	return rows.Err()
 }
 
-func (e *executor) readinessChecks(payload any) contract.Readiness {
+func readinessSpan(ctx context.Context, cmd contract.Command) (context.Context, *obs.Span) {
+	run := commandSpanRun(cmd.Run(), cmd.ExecutionId())
+	if run.ProjectID == "" && cmd.Readiness != nil && cmd.Readiness.Payload != nil {
+		_ = json.Unmarshal(cmd.Readiness.Payload.Rest["projectId"], &run.ProjectID)
+	}
+	ctx = obs.WithRun(obs.WithRemote(ctx, str0(cmd.Traceparent())), run)
+	return obs.Start(ctx, "project.readiness", obs.KindInternal)
+}
+
+func endReadinessSpan(ctx context.Context, span *obs.Span, ok bool) {
+	if err := ctx.Err(); err != nil {
+		span.End(err)
+		return
+	}
+	if !ok {
+		span.Fail("internal")
+	}
+	span.End(nil)
+}
+
+func (e *executor) readinessChecks(cmd contract.Command, payload any) (result contract.Readiness) {
+	ctx, span := readinessSpan(context.Background(), cmd)
+	defer func() { endReadinessSpan(ctx, span, result.Ok) }()
 	req, _ := contractOf[contract.ProjectPayload](payload)
 	project, _ := projectContext(req.Project)
 	if len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1 {
@@ -74,7 +97,7 @@ func (e *executor) readinessChecks(payload any) contract.Readiness {
 		result.Ok = result.HostPasses()
 		return result
 	}
-	data := e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
+	data := collectReadiness(ctx, payload, e.host, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden(), e.prepareBrowser)
 	e.recheckProjectSites(payload, project.AgentSiteAccess)
 	if raw, ok := req.Rest[contract.RouteTestPayload]; ok {
 		var test contract.RouteTest
@@ -158,6 +181,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	health := &e.browserLaunch
 	errtrack.Go("readiness.prerequisites", func() {
 		defer cancel()
+		ctx, span := readinessSpan(ctx, pending.command)
 		result := collectReadiness(ctx, payload, host, registry, denied, nil)
 		if ctx.Err() == nil && slices.ContainsFunc(result.Checks, requiresBrowserLaunch) {
 			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait))
@@ -171,6 +195,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 				}
 			}
 		}
+		endReadinessSpan(ctx, span, result.Ok)
 		done <- result
 	})
 	return nil

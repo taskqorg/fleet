@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fleet/contract"
+	"fleet/obs"
 	"fleet/projectpublisher"
 	"os"
 	"os/exec"
@@ -173,6 +174,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	}
 	// A repository with a checkout here is fetched into it, as the work does; without one it can only be listed.
 	checkRemote := func(r *contract.ProjectRepo, checkout string) contract.ReadinessCheck {
+		_, span := obs.Start(ctx, "project.repo.read", obs.KindInternal)
+		span.Set("fleet.repo", str0(r.Id))
 		args := []string{"ls-remote", "--exit-code", "--", str0(r.Remote), "HEAD"}
 		if checkout != "" {
 			args = []string{"-C", checkout, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
@@ -211,6 +214,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		if failed == "" && checkout != "" {
 			result.Reason = new(contract.CheckFetched)
 		}
+		endReadinessSpan(ctx, span, failed == "")
 		return result
 	}
 	boundHere := false
