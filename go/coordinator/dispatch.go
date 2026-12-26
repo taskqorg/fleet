@@ -371,6 +371,7 @@ type candidate struct {
 	drawnKind        string
 	reviewWriter     string
 	reviewRank       int
+	reviewPreference int
 	shareless        bool // its kind has a zero share: a static refusal of it is not the whole answer, the share wait is
 	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
 	stopBudget       *budgetStop
@@ -1760,7 +1761,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
 				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle,
-				VerifyCheckoutOrigin: x.VerifyCheckoutOrigin || writerRequiresOrigin}); missing {
+				VerifyCheckoutOrigin: x.VerifyCheckoutOrigin || writerRequiresOrigin, CodexNoNativeTools: harness == "codex" && noCheckout}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")

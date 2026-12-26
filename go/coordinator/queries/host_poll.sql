@@ -53,7 +53,9 @@ SELECT id, kind, execution_id, status::text AS status, handed_out,
  CASE WHEN kind = 'start' AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}') = 'antigravity'
  THEN jsonb_build_object('settings', x.p #> '{agentConfig,settings}',
    'harnessSettings', jsonb_build_object('antigravity', x.p #> '{agentConfig,harnessSettings,antigravity}'))
- ELSE 'null'::jsonb END::jsonb AS antigravity_config
+ ELSE 'null'::jsonb END::jsonb AS antigravity_config,
+ CASE WHEN kind IN ('start', 'input') AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}', 'codex') = 'codex'
+ THEN jsonb_build_object('tools', x.p #> '{agentConfig,tools}') ELSE 'null'::jsonb END::jsonb AS codex_config
 FROM command CROSS JOIN LATERAL (SELECT payload->'payload' AS p) x
 WHERE host_id= @host_id::text AND status='pending' AND (sqlc.narg(id)::text IS NULL OR id=sqlc.narg(id)) ORDER BY seq;
 

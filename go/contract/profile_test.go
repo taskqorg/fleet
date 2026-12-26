@@ -23,14 +23,30 @@ func TestParseProfile(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
-		// HAL0 has Fleet operations only: no native tool, on the one harness that takes a tool list.
 		if p.Id == "fleet-ops" {
-			effort := "medium"
-			if _, err := p.ProfileForCandidate(ModelClassCandidate{Harness: ProfileHarnessCodex, Model: "m", Effort: &effort}); err == nil {
-				t.Errorf("%s runs on codex, which takes no tool list", f)
+			rawClass, err := os.ReadFile("../../config/model-classes/fleet-ops.json")
+			if err != nil {
+				t.Fatal(err)
 			}
-			if fixed, err := p.ProfileForCandidate(ModelClassCandidate{Harness: ProfileHarnessClaude, Model: "m"}); err != nil || fixed.Tools == nil || len(fixed.Tools) > 0 {
-				t.Errorf("%s: native tools %v, %v", f, fixed.Tools, err)
+			class, err := ParseModelClass(rawClass)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(class.Candidates) != 2 ||
+				class.Candidates[0].Harness != ProfileHarnessCodex || class.Candidates[0].Model != "gpt-6.2-sol" ||
+				class.Candidates[1].Harness != ProfileHarnessClaude || class.Candidates[1].Model != "sonnet" {
+				t.Fatalf("HAL0 needs Codex Sol followed by Claude Sonnet: %+v", class.Candidates)
+			}
+			needs := StartNeeds{CodexNoNativeTools: true}
+			if cap, missing := MissingCapability(nil, needs); !missing || cap != CapabilityCodexNoNativeToolsV1 {
+				t.Errorf("HAL0 on Codex must wait for an executor with the empty tool grant capability: %s, %v", cap, missing)
+			}
+			for _, c := range class.Candidates {
+				fixed, err := p.ProfileForCandidate(c)
+				b, _ := json.Marshal(fixed)
+				if err != nil || fixed.Tools == nil || len(fixed.Tools) != 0 || !RunsWithoutCheckout(string(c.Harness), b) {
+					t.Errorf("HAL0 on %s must have no native tools or checkout: %v, %v", c.Harness, fixed.Tools, err)
+				}
 			}
 		}
 	}
@@ -59,7 +75,7 @@ func TestParseProfile(t *testing.T) {
 		`{"id":"p","model":"m","effort":"low","instructions":"x","mcpServers":[{"id":"fleet","data":{"tools":["read"]}}]}`, // reserved server name
 		`{"id":"p","model":"m","effort":"low","instructions":"x","mcpServers":[{"id":"one","data":{"tools":["read"]}},{"id":"one","data":{"tools":["read"]}}]}`,
 		`{"id":"p","model":"m","effort":"low","instructions":"x","mcpServers":[{"id":"one","data":{"tools":["read"],"env":{"TOKEN":"forbidden"}}}]}`,
-		`{"id":"p","model":"m","effort":"low","instructions":"x","mcpServers":[],"tools":[]}`,
+		`{"id":"p","model":"m","effort":"low","instructions":"x","mcpServers":[],"tools":["Read"]}`,
 		`{"id":"p","model":"m","effort":"low","instructions":"x","mcpServers":[],"unknown":1}`,
 		`{"id":"p","harness":"claude","model":"m","instructionRole":"system","instructions":"x","mcpServers":[],"tools":["WebFetch"]}`,
 		`{"id":"p","harness":"antigravity","model":"m","instructionRole":"user","instructions":"x","mcpServers":[],"settings":{"mode":"yolo"}}`,

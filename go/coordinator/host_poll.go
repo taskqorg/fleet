@@ -1119,7 +1119,8 @@ func pollCommandStartNeeds(row db.HostPollPendingRow) contract.StartNeeds {
 	branch, branchGiven := jsonBool(row.Branch)
 	start := row.Kind == "start"
 	return contract.StartNeeds{
-		ReadOnly: start && readOnly, Branchless: branchGiven && !branch && !isNull(row.PayloadProjectID),
+		CodexNoNativeTools: contract.RunsWithoutCheckout("codex", row.CodexConfig),
+		ReadOnly:           start && readOnly, Branchless: branchGiven && !branch && !isNull(row.PayloadProjectID),
 		WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle,
 		RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace,
 		AntigravitySandboxWrite: start && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig),

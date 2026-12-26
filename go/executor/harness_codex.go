@@ -342,13 +342,17 @@ func (s *codexSession) config() any {
 // read-only start stays read-only.
 func codexUnsandboxed(profile any) bool { return jAt(profile, "settings", "sandbox") == false }
 
+func (s *codexSession) nativeReadOnly() bool {
+	return jIsTrue(s.profile, "readOnly") || contract.RunsWithoutCheckout("codex", []byte(enc(s.config())))
+}
+
 func (s *codexSession) turnRequest() M {
 	input := []any{M{"type": "text", "text": s.profile["text"], "text_elements": []any{}}}
 	for _, path := range jArr(s.profile, "localImages") { // attached images (attachments.go)
 		input = append(input, M{"type": "localImage", "path": path})
 	}
 	params := M{"threadId": s.thread, "model": s.profile["model"], "effort": s.profile["effort"], "input": input}
-	if jIsTrue(s.profile, "readOnly") {
+	if s.nativeReadOnly() {
 		params["sandboxPolicy"] = M{"type": "readOnly", "networkAccess": s.profile["gitNetwork"] == true}
 	} else if codexUnsandboxed(s.config()) {
 		params["sandboxPolicy"] = M{"type": "dangerFullAccess"}
@@ -472,7 +476,7 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		p := s.profile
 		params := M{"cwd": s.root, "model": p["model"], "approvalPolicy": "never", "sandbox": "workspace-write", "developerInstructions": instructions,
 			"config": M{"model_reasoning_effort": p["effort"], "sandbox_workspace_write.network_access": p["gitNetwork"] == true}}
-		if jIsTrue(p, "readOnly") {
+		if s.nativeReadOnly() {
 			params["sandbox"] = "read-only"
 		} else if codexUnsandboxed(s.config()) {
 			params["sandbox"] = "danger-full-access"

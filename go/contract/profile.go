@@ -297,8 +297,11 @@ func (p Profile) checkFixed() error {
 	}
 	switch harness {
 	case ProfileHarnessCodex:
-		if p.Effort == nil || badArg(*p.Effort) || role != "" && role != "developer" || p.Tools != nil || p.Settings != nil && (p.Settings.Mode != nil || p.Settings.IncludeDefaultCustomizations != nil) {
+		if p.Effort == nil || badArg(*p.Effort) || role != "" && role != "developer" || len(p.Tools) != 0 || p.Settings != nil && (p.Settings.Mode != nil || p.Settings.IncludeDefaultCustomizations != nil) {
 			return errors.New("unsupported Codex profile: effort, instruction role, tools or settings other than sandbox")
+		}
+		if p.Tools != nil && p.ImageGeneration != nil && *p.ImageGeneration {
+			return errors.New("Codex with an empty tools grant cannot enable image generation")
 		}
 	case ProfileHarnessClaude:
 		if p.ImageGeneration != nil {

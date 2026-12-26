@@ -570,25 +570,36 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 		}
 		candidates = append(candidates, ranked...)
 	}
-	writer, err := reviewWriterHarness(q, e, pipeline, index)
+	writer, exactHead, err := reviewWriter(q, e, pipeline, index)
 	if err != nil {
 		return nil, err
 	}
-	// Keep standby hosts behind all active hosts and pick the most useful explanation when no candidate can run.
-	// Among routes that can start with the same rank (requested account, active, standby), another agent kind than the writer's comes first.
-	slices.SortStableFunc(candidates, func(a, b *candidate) int {
-		ra, rb := reviewPlacementRank(a, k), reviewPlacementRank(b, k)
-		if a.Skipped == "" && b.Skipped == "" && ra == rb && (a.Reviewer == writer) != (b.Reviewer == writer) {
-			if a.Reviewer == writer {
-				return 1
-			}
-			return -1
+	preferred := reviewClaude
+	if writer == reviewClaude {
+		preferred = reviewCodex
+	}
+	if choice == reviewAuto && exactHead {
+		preferred = reviewCodex
+		installation, err := k.directorSettings(q, installationBalanceKey)
+		if err != nil {
+			return nil, err
 		}
-		return ra - rb
-	})
+		director, err := k.directorSettings(q, deref(e.DirectedBy))
+		if err != nil {
+			return nil, err
+		}
+		now := nowMs()
+		settings := effectiveBalanceSettings(installation, director, now)
+		for _, item := range candidates {
+			item.reviewPreference = modelPreference(settings, contract.ModelClassCandidate{
+				Harness: contract.ProfileHarness(item.Reviewer), Model: item.Model,
+			}, now)
+		}
+	}
 	for _, item := range candidates {
 		item.reviewWriter, item.reviewRank = writer, reviewPlacementRank(item, k)
 	}
+	sortReviewCandidates(candidates, preferred)
 	if pipeline != nil && settingsRefuse(candidates) {
 		return candidates, nil
 	}
@@ -608,10 +619,33 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 	return candidates, nil
 }
 
-// reviewWriterHarness: the agent kind that wrote the reviewed work, or "" when no agent run is known as its writer.
-func reviewWriterHarness(q *Request, e *dispatchExecution, pipeline *runRecord, index int) (string, error) {
+func sortReviewCandidates(candidates []*candidate, preferred string) {
+	slices.SortStableFunc(candidates, func(a, b *candidate) int {
+		if a.Skipped == "" && b.Skipped == "" && a.reviewRank >= 0 && b.reviewRank >= 0 &&
+			a.reviewPreference != b.reviewPreference {
+			return a.reviewPreference - b.reviewPreference
+		}
+		if a.reviewRank != b.reviewRank {
+			return a.reviewRank - b.reviewRank
+		}
+		if a.Skipped == "" && b.Skipped == "" && a.Reviewer != b.Reviewer {
+			if a.Reviewer == preferred {
+				return -1
+			}
+			if b.Reviewer == preferred {
+				return 1
+			}
+		}
+		return 0
+	})
+}
+
+// reviewWriter reads the writer's bound harness and whether the session was started for an exact candidate.
+func reviewWriter(q *Request, e *dispatchExecution, pipeline *runRecord, index int) (string, bool, error) {
 	var ids []string
+	exactHead := e.Dispatch.reviewRepoPin != ""
 	if pipeline != nil {
+		exactHead = pipeline.reviewHead() != ""
 		for i := index - 1; i >= 0; i-- {
 			if pipeline.def(i).Kind == "agent" {
 				ids = append(ids, pipeline.Steps[i].ExecutionID)
@@ -621,8 +655,9 @@ func reviewWriterHarness(q *Request, e *dispatchExecution, pipeline *runRecord, 
 	} else if e.SessionID != "" {
 		session, err := sessionByID(q, e.SessionID)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
+		exactHead = session.ReviewHead != ""
 		ids = append(ids, session.CreatedByExecutionID)
 	}
 	ids = append(ids, deref(e.ParentExecutionID))
@@ -632,14 +667,14 @@ func reviewWriterHarness(q *Request, e *dispatchExecution, pipeline *runRecord, 
 		}
 		writer, err := executionMaybeAs[dispatchExecution](q, id)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		// A class-backed writer has a kind only once its start bound one.
 		if p, ok := profileOf(writer.agentConfig()); ok && p.ModelClass == "" {
-			return harnessOfProfile(writer.agentConfig()), nil
+			return harnessOfProfile(writer.agentConfig()), exactHead, nil
 		}
 	}
-	return "", nil
+	return "", exactHead, nil
 }
 
 // reviewIndependence is the route decision's record of the review's agent kind against the writer's.
@@ -663,11 +698,15 @@ func describeReviewIndependence(cs []*candidate, winner *candidate) *reviewIndep
 			continue
 		}
 		if c.Skipped == "" {
-			// Another kind was ready but ranked below the winner: the host tier or the requested account decided.
-			if winner.reviewRank != -1 && c.reviewRank == 1 {
+			switch {
+			case winner.reviewRank == -1 && c.reviewRank != -1:
+				review.Reason = "The requested account placed " + reviewLabel(winner.Reviewer) + " first."
+			case winner.reviewPreference < c.reviewPreference:
+				review.Reason = "The balance preferences placed " + reviewLabel(winner.Reviewer) + " first."
+			case c.reviewRank > winner.reviewRank:
 				review.Reason = reviewLabel(c.Reviewer) + ": ready only on a standby host; active hosts take work first."
-			} else {
-				review.Reason = reviewLabel(c.Reviewer) + ": ready, but the requested account ordering placed the " + reviewLabel(winner.Reviewer) + " route first."
+			default:
+				review.Reason = "Auto placed " + reviewLabel(winner.Reviewer) + " first."
 			}
 			break
 		}

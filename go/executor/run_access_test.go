@@ -285,6 +285,11 @@ func startArgumentsFit(t *testing.T) {
 }
 
 func codeModeFollowsProfile(t *testing.T) {
+	opsProfile := M{"tools": []any{}, "settings": M{"sandbox": false}}
+	ops := &codexSession{profile: M{"agentConfig": opsProfile}}
+	if !ops.nativeReadOnly() {
+		t.Fatal("Codex with no native tool grant must use a read-only sandbox")
+	}
 	old := codeHost
 	defer func() { codeHost = old }()
 	codeHost = func() (string, string, error) { return "/node", "/sandbox", nil }
@@ -299,6 +304,7 @@ func codeModeFollowsProfile(t *testing.T) {
 		{"codex", writeShell, M{}, true, true, 2},
 		{"codex", readShell, M{"readOnly": true}, false, false, 2},
 		{"codex", readShell, M{"readOnly": true, "settings": M{"sandbox": false}}, false, false, 2},
+		{"codex", "null", opsProfile, false, false, 0}, // HAL0: Fleet operations only
 		{"claude", `{"sandbox":false}`, M{}, true, true, 2},
 		{"claude", "null", M{"readOnly": true}, false, false, 2},
 		{"claude", "null", M{"tools": []any{"Edit"}}, false, true, 0},

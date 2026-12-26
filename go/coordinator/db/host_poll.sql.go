@@ -83,7 +83,9 @@ SELECT id, kind, execution_id, status::text AS status, handed_out,
  CASE WHEN kind = 'start' AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}') = 'antigravity'
  THEN jsonb_build_object('settings', x.p #> '{agentConfig,settings}',
    'harnessSettings', jsonb_build_object('antigravity', x.p #> '{agentConfig,harnessSettings,antigravity}'))
- ELSE 'null'::jsonb END::jsonb AS antigravity_config
+ ELSE 'null'::jsonb END::jsonb AS antigravity_config,
+ CASE WHEN kind IN ('start', 'input') AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}', 'codex') = 'codex'
+ THEN jsonb_build_object('tools', x.p #> '{agentConfig,tools}') ELSE 'null'::jsonb END::jsonb AS codex_config
 FROM command CROSS JOIN LATERAL (SELECT payload->'payload' AS p) x
 WHERE host_id= $1::text AND status='pending' AND ($2::text IS NULL OR id=$2) ORDER BY seq
 `
@@ -109,6 +111,7 @@ type HostPollPendingRow struct {
 	RetentionTeardown    bool
 	ReleaseWorkspace     bool
 	AntigravityConfig    []byte
+	CodexConfig          []byte
 }
 
 // A host's pending commands in order (one of them with id), without their payloads: only what the poll's gates read of
@@ -138,6 +141,7 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 			&i.RetentionTeardown,
 			&i.ReleaseWorkspace,
 			&i.AntigravityConfig,
+			&i.CodexConfig,
 		); err != nil {
 			return nil, err
 		}

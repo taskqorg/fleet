@@ -300,10 +300,14 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err != nil {
 		return fail(1, err.Error())
 	}
+	codexNoNativeTools := name == "codex" && profile.Tools != nil && len(profile.Tools) == 0
+	if codexNoNativeTools {
+		p["gitNetwork"] = false
+	}
 	fleetTools := profile.FleetTools == nil || *profile.FleetTools
 	fleetDesigner := contract.IsFleetDesigner(str0(sp.ProjectId), profile.Id)
 	collaboration := profile.CollaborationTools == nil || *profile.CollaborationTools
-	if name == "codex" && !collaboration {
+	if name == "codex" && (!collaboration || codexNoNativeTools) {
 		cmd.Args = append(cmd.Args, "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	}
 	project, err := projectContext(sp.Project)
@@ -826,11 +830,11 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		observed["codeMode"], observed["codeTools"] = codeMode, jAt(servers, "code", "tools")
 		if codeMode == "only" {
 			connectionTools, fleetMCP = nil, []any{} // the fleet server is gone; its tools are reached through code
-			if name == "codex" {
-				// The shell is hidden: sh in code replaces it. Codex 0.167 has no switch for apply_patch.
-				cmd.Args = append(cmd.Args, "--disable", "shell_tool", "--disable", "unified_exec")
-			}
 		}
+	}
+	if name == "codex" && (codeMode == "only" || codexNoNativeTools) {
+		// In operations-only runs the read-only native sandbox also fences apply_patch.
+		cmd.Args = append(cmd.Args, "--disable", "shell_tool", "--disable", "unified_exec")
 	}
 	// Codex: the fleet server's tools; other harnesses: the launch's servers without the connection servers.
 	if name == "codex" {
@@ -845,8 +849,8 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		observed["fleetMcpTools"] = anyStrings(direct)
 	}
 	// Built-in web for pipeline agent steps: off unless the step's run sets webRoute builtin.
-	if name == "codex" && sp.WebRoute != nil {
-		if str0(sp.WebRoute) == "builtin" {
+	if name == "codex" && (sp.WebRoute != nil || codexNoNativeTools) {
+		if !codexNoNativeTools && str0(sp.WebRoute) == "builtin" {
 			cmd.Args = append(cmd.Args, "-c", `web_search="live"`)
 		} else {
 			cmd.Args = append(cmd.Args, "-c", `web_search="disabled"`)
