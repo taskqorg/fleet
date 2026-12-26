@@ -13,7 +13,7 @@ export type LiveRowProps = (
   | { kind: 'project'; name: string; running: number; open?: number; queued: number; done: number; trend: readonly (number | null)[]; trendLabel: string }
   /** A task in work: its state in the one vocabulary (OR-55), code and title. */
   | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: string }
-  | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage }
+  | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage; stageInFacts?: boolean }
   | { kind: 'runner'; name: string; fact: string; activity?: 'Busy' | 'Idle' }
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
   | { kind: 'route'; tone: Tone; name: string; fact: string }
@@ -29,6 +29,8 @@ export type LiveRowProps = (
   onOpen?: (opener: HTMLButtonElement) => void;
   /** Stable return target in the same Live list. */
   returnKey?: string;
+  expanded?: boolean;
+  details?: JSX.Element;
   stallReturnKey?: string;
 };
 
@@ -60,7 +62,7 @@ export function LiveRow(p: LiveRowProps) {
         <Show when={r.workStatus}>{status => <span class="lr-work-status">{status()}</span>}</Show>
       </>
     );
-    if (r.kind === 'delivery') return <><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><StageChip stage={r.stage} />{r.facts}</>;
+    if (r.kind === 'delivery') return <><Show when={r.expanded !== undefined}><LiveChevron /></Show><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><Show when={!r.stageInFacts}><StageChip stage={r.stage} /></Show>{r.facts}</>;
     if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><Show when={r.fact}><span class="lr-fact">{r.fact}</span></Show></>;
     if (r.kind === 'runner') return <>
       <i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span>
@@ -73,8 +75,9 @@ export function LiveRow(p: LiveRowProps) {
   return (
     <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
-        <button type="button" class="lr-in" data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
+        <button type="button" class="lr-in" aria-expanded={p.expanded === undefined ? undefined : p.expanded ? "true" : "false"} data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>
+      {p.details}
     </li>
   );
 }
@@ -132,6 +135,7 @@ export function LiveProjectRow(p: {
       return <span class="live-project-value">
         {label(name)}
         <span class="sr-only">{name}: </span><span class="mono" data-tip={index()===2?p.queueTip:projectTips[index()]} data-zero={value()===0?'':undefined}>{shown()}</span>
+        <Show when={index() === 2 && p.queueTip}><span class="sr-only"> · {p.queueTip}</span></Show>
       </span>;
     }}</For>
     <span class="live-project-value">{label('24h')}<Sparkline values={p.history} label={`${p.name} tasks done, last 24 hours`} /></span>

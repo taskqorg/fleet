@@ -16,7 +16,11 @@ export type HostSpan = {
   kind: 'task' | 'session' | 'job';
 };
 
-export type HostMark = { id: string; left: number; width: number; lane: number; span?: HostSpan; bin?: number; tone: string };
+export const hostJobsTrackHeight = 34;
+export type HostMark = {
+  id: string; left: number; width: number; lane: number; span?: HostSpan; bin?: number; tone: string;
+  bar?: { height: number; failedHeight: number };
+};
 type Track = { id: string; name: string; lanes: number; count: number | undefined; marks: HostMark[]; activeIds?: string[] };
 
 export function hostActivity(runs: readonly RunnerRun[], now: number, host?: HostRow) {
@@ -65,19 +69,21 @@ export function hostActivity(runs: readonly RunnerRun[], now: number, host?: Hos
   }
 
   const jobs = spans.filter(span => span.kind === 'job' && span.from >= from);
-  const bins = new Map<number, HostSpan[]>();
-  for (const job of jobs) {
-    const bin = Math.floor(job.from / hostActivityBucket) * hostActivityBucket;
-    const group = bins.get(bin) ?? [];
-    group.push(job);
-    bins.set(bin, group);
-  }
-  const binMarks = [...bins].map(([bin, jobs]): HostMark => ({
-    id: String(bin), bin, left: Math.min(99, x(bin)), width: 100 / rowsInWindow, lane: 0,
-    tone: jobs.some(job => job.failed) ? 'error' : 'job',
-  }));
+  const binAt = (time: number) => from + hostActivityBucket * Math.max(0, Math.min(rowsInWindow - 1,
+    Math.floor((time - from) / hostActivityBucket)));
+  const bins = Map.groupBy(jobs, job => binAt(job.from));
+  const maxStarts = Math.max(1, ...Array.from(bins.values(), group => group.length));
+  const binMarks = Array.from(bins, ([bin, group]): HostMark => {
+    const starts = group.length;
+    const failed = group.filter(job => job.failed).length;
+    const height = Math.max(3, Math.round(hostJobsTrackHeight * starts / maxStarts));
+    const failedHeight = failed ? Math.max(5, Math.round(height * failed / starts)) : 0;
+    const tickWidth = 100 / rowsInWindow;
+    return { id: String(bin), bin, left: x(bin) + tickWidth / 12, width: tickWidth * 10 / 12, lane: 0,
+      tone: failedHeight >= height ? 'error' : 'job', bar: { height: Math.max(height, failedHeight), failedHeight } };
+  });
   tracks.push({ id: 'jobs', name: 'Jobs', count: jobs.length, marks: binMarks, lanes: 1 });
 
   const axis = Array.from({ length: 5 }, (_, i) => i === 4 ? 'now' : clock(from + i * hostActivityWindow / 4).slice(0, 5));
-  return { tracks, spans, from, x, axis, bins };
+  return { tracks, spans, from, x, axis, bins, binAt };
 }

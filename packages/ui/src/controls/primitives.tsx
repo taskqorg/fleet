@@ -108,7 +108,7 @@ export function StateBadge<F extends Family>(p: BadgeProps<F>) {
 /* ---------- Numbers with basis, change tint (§2, OR-6, OR-7) ---------- */
 
 type NumProps = {
-  m: Measured; kind: Kind;
+  m: Measured; kind: Kind; suppressTip?: boolean;
   /** What a rise means: tint green/red only when known (OR-6). */
   rise?: 'good' | 'bad' | 'neutral';
 };
@@ -126,7 +126,7 @@ export function Num(p: NumProps) {
     const t = setTimeout(() => setTint(''), 2000);
     return () => clearTimeout(t);
   });
-  const tip = createMemo(() => p.m.basis === 'measured' && !p.m.partial ? undefined : f().long);
+  const tip = createMemo(() => p.suppressTip || p.m.basis === 'measured' && !p.m.partial ? undefined : f().long);
   return (
     <span
       data-ui="number"

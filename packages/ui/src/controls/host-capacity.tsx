@@ -85,12 +85,17 @@ export function HostCapacity(p: {
         </tr>
         <Show when={expanded() || p.passive && band()?.problem}><tr><td class="runlist" colspan={7}>
           <div class="slot-panel">
-            <div class="slot-summary"><strong>{state().text}</strong><span>{band()?.facts}</span>
-              <Show when={online(host()) && host().queued}><span>{host().queued} commands queued</span></Show>
-              <Show when={!p.passive && band()?.onOpen}>{open => <Button kind="quiet" label="System" onClick={open()} />}</Show>
+            <div class="slot-summary">
+              <div><strong>{state().text}</strong>
+                <Show when={online(host()) && host().queued}><span>{host().queued} commands queued</span></Show>
+              </div>
+              <span>{band()?.facts}</span>
             </div>
             <Show when={band()?.problem}>{problem => <p class="t-attention">{problem()}</p>}</Show>
-            {p.resources(host, true)}
+            <div class="slot-resources">
+              {p.resources(host, true)}
+              <Show when={!p.passive && band()?.onOpen}>{open => <Button cls="slot-system" kind="quiet" label="System" returnKey={`host-system:${id}`} onClick={open()} />}</Show>
+            </div>
             <Show when={!p.passive}>
               <HostTimeline host={online(host()) ? host() : undefined}
                 slots={band()?.slots?.filter(slot => slot.state !== 'idle') ?? []}

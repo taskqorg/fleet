@@ -54,7 +54,14 @@ export function TooltipLayer(p: { delay?: number }) {
       if (el.hasAttribute('data-tip-narrow') && el.nextElementSibling?.getClientRects().length) return;
       timer = window.setTimeout(() => { if (el.isConnected && el.dataset.tip) setTip({ text: el.dataset.tip, anchor: el }); }, delay);
     };
+    const activate = (e: MouseEvent) => {
+      const el = (e.target as HTMLElement).closest?.<HTMLElement>('[data-tip-activate][data-tip]');
+      if (!el?.dataset.tip) return;
+      hide();
+      setTip({ text: el.dataset.tip, anchor: el });
+    };
     const opts = { capture: true, passive: true };
+    document.addEventListener('click', activate, opts);
     document.addEventListener('pointerover', show, opts); document.addEventListener('focusin', show, opts);
     window.addEventListener('resize', hide);
     window.visualViewport?.addEventListener('resize', hide);
@@ -64,6 +71,7 @@ export function TooltipLayer(p: { delay?: number }) {
       hide();
       document.removeEventListener('pointerover', show, opts);
       document.removeEventListener('focusin', show, opts);
+      document.removeEventListener('click', activate, opts);
       window.removeEventListener('resize', hide);
       window.visualViewport?.removeEventListener('resize', hide);
       window.visualViewport?.removeEventListener('scroll', hide);
