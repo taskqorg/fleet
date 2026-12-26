@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -136,6 +137,7 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		}
 	})
 	defer obs.SetSink(nil)
+	var outside, signIn time.Duration // of the last traced call: what the latency rule leaves out, and its sign-in spans
 	traced := func(call string, want ...string) {
 		t.Helper()
 		mu.Lock()
@@ -143,9 +145,14 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		var parts []string
 		if n := len(spans); n > 0 {
 			route := spans[n-1] // it ends last
+			ns, _ := strconv.ParseInt(route.Attrs["fleet.outside_wait_ns"], 10, 64)
+			outside, signIn = time.Duration(ns), 0
 			for _, s := range spans[:n-1] {
 				if s.TraceID == route.TraceID && s.ParentSpanID == route.SpanID {
 					parts = append(parts, strings.TrimPrefix(s.Name, "site_access."))
+					if strings.HasPrefix(s.Name, "site_access.sign_in") {
+						signIn += time.Duration(s.DurationNs)
+					}
 				}
 			}
 		}
@@ -164,6 +171,9 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	signIns, spans = nil, nil
 	first := pass(nil)
 	traced("a new pass", "database", "sign_in", "database")
+	if signIn <= 0 || outside < signIn {
+		t.Errorf("a new pass leaves %v out of the latency rule, its sign-in took %v", outside, signIn)
+	}
 	pass(nil)
 	traced("a kept pass", "database", "database")
 	if pass(nil) != first || pass(doc{"renew": true}) != first || len(signIns) != 1 {
