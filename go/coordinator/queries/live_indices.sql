@@ -483,7 +483,7 @@ WITH relevant AS MATERIALIZED (
       AND (sqlc.narg(task_ids)::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY(sqlc.narg(task_ids)::text[]))
 -- Classify each relevant run once before the hourly fan-out and aggregation.
 ), rated AS MATERIALIZED (
-    SELECT e.*, site.landed AS site_at, coalesce(t.accepted_at, t.state_at) AS done_at,
+    SELECT e.*, site.landed AS site_at, site.timing_complete, coalesce(t.accepted_at, t.state_at) AS done_at,
            t.state = 'completed' AS completed, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
         WHEN e.state IN ('failed','cancelled')
@@ -503,17 +503,21 @@ WITH relevant AS MATERIALIZED (
     FROM relevant e
     LEFT JOIN task t ON t.id=e.task_id AND t.tombstoned_at IS NULL
     LEFT JOIN LATERAL (
-        SELECT max(CASE WHEN pg_input_is_valid(r.payload->>'uiOnSite', 'timestamp with time zone')
-                        THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END) AS landed
-        FROM task_site_release sr JOIN delivery_release r
+        SELECT max(timing.landed) AS landed,
+               bool_and(coalesce(isfinite(timing.landed), false)) AS timing_complete
+        FROM task_site_release sr LEFT JOIN delivery_release r
           ON r.tag=sr.release_tag AND r.payload->>'target'=sr.release_target
-        WHERE sr.task_id=t.id AND r.tombstoned_at IS NULL
-          AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+          AND r.tombstoned_at IS NULL AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN pg_input_is_valid(r.payload->>'uiOnSite', 'timestamp with time zone')
+                        THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END AS landed
+        ) timing
+        WHERE sr.task_id=t.id
     ) site ON true
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
-           r.category = 'unattributed' AND r.completed AND isfinite(r.site_at)
+           r.category = 'unattributed' AND r.completed AND r.timing_complete
              AND r.ended_at > r.site_at AND r.ended_at <= r.done_at AS post_site,
            r.billed,
            r.priced IS NOT TRUE AS incomplete_pricing,
