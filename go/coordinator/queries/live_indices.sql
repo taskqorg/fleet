@@ -203,6 +203,45 @@ SELECT date_bin('1 hour', at, 'epoch'::pg_catalog.timestamptz)::pg_catalog.times
        count(*) FILTER (WHERE bot)::bigint AS served_bot_requests
 FROM results GROUP BY 1 ORDER BY 1;
 
+-- name: LiveCompletedTaskSeries :many
+-- The task branch of LiveIndexResults supplies the completion time and eligibility.
+WITH bounds AS (
+    SELECT 'hour'::text AS kind, hour AS from_at, hour + interval '1 hour' AS to_at
+    FROM generate_series(sqlc.arg(win_from)::timestamptz,
+        sqlc.arg(win_to)::timestamptz - interval '1 hour', interval '1 hour') AS b(hour)
+    UNION ALL
+    SELECT 'current', date_bin('1 hour', sqlc.arg(as_of)::timestamptz, 'epoch'::timestamptz), sqlc.arg(as_of)::timestamptz
+    WHERE sqlc.narg(after_task_id)::text IS NULL
+    UNION ALL
+    SELECT 'recent', sqlc.arg(as_of)::timestamptz - interval '15 minutes', sqlc.arg(as_of)::timestamptz
+    WHERE sqlc.narg(after_task_id)::text IS NULL
+), samples AS MATERIALIZED (
+    SELECT b.kind, b.from_at, t.id, coalesce(t.accepted_at, t.state_at) AS completed_at,
+        (cardinality(sqlc.arg(focus)::text[]) = 0 OR coalesce(t.project_id, '-') = ANY(sqlc.arg(focus)::text[])) AS in_focus
+    FROM bounds b JOIN task t ON coalesce(t.accepted_at, t.state_at) >= b.from_at
+        AND coalesce(t.accepted_at, t.state_at) < b.to_at
+    WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
+      AND NOT coalesce(t.project_id, '-') = ANY(sqlc.arg(ignored)::text[])
+      AND (sqlc.narg(agent_projects)::text[] IS NULL OR coalesce(t.project_id, '-') = ANY(sqlc.narg(agent_projects)::text[]))
+), rollup AS (
+    SELECT kind, from_at, count(*) FILTER (WHERE in_focus) AS samples, count(*) FILTER (WHERE NOT in_focus) AS outside,
+        CASE WHEN kind = 'hour' THEN encode(sha256(convert_to(
+            (jsonb_agg(jsonb_build_array(id, extract(epoch FROM completed_at)) ORDER BY id COLLATE "C")
+                FILTER (WHERE in_focus))::text, 'UTF8')), 'hex') END AS revision
+    FROM samples GROUP BY kind, from_at
+)
+SELECT b.kind::text AS kind, b.from_at::timestamptz AS from_at, b.to_at::timestamptz AS to_at,
+    coalesce(r.samples, 0)::bigint AS samples, coalesce(r.outside, 0)::bigint AS outside,
+    coalesce(r.revision, '')::text AS revision,
+    ARRAY(SELECT id FROM samples WHERE in_focus AND id COLLATE "C" > sqlc.narg(after_task_id)::text
+        ORDER BY id COLLATE "C" LIMIT sqlc.arg(page_size)::integer)::text[] AS task_ids
+FROM bounds b LEFT JOIN rollup r USING (kind, from_at)
+ORDER BY b.kind, b.from_at;
+
+-- name: LiveSeriesFocusExists :one
+SELECT count(*) = cardinality(sqlc.arg(project_ids)::text[]) AS all_exist
+FROM definition WHERE kind = 'project' AND retired_at IS NULL AND id = ANY(sqlc.arg(project_ids)::text[]);
+
 -- name: LiveLeadTasks :many
 WITH eligible_tasks AS MATERIALIZED (
     SELECT t.id, t.code, t.title, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done

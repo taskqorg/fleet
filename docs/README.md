@@ -17,7 +17,7 @@
 | IA & user journeys | [designs/fleet-ia-and-journeys.md](designs/fleet-ia-and-journeys.md) | Closed navigation map, Lab-first evaluation model, Core Journeys `J1`–`J5`, and agentic method. | none |
 | Benchmarks & real-work cases | [benchmarks/llm-code-benchmarks.md](benchmarks/llm-code-benchmarks.md) | Coding benchmark tracks (`llm-code-benchmarks.json`) and Hermes real-work use cases ([real-work-use-cases.md](benchmarks/real-work-use-cases.md)); DAM use cases ([dam-use-cases.md](benchmarks/dam-use-cases.md)). | none |
 | Lab | [designs/fleet-lab.md](designs/fleet-lab.md) | Experiments over examples, variants, evaluators and budgets, Promote, the `/lab` screen, work analysis. | |
-| Analytics | [designs/fleet-analytics.md](designs/fleet-analytics.md) | `analytics_query` over work records and the price table for estimated money. | none |
+| Analytics | [designs/fleet-analytics.md](designs/fleet-analytics.md) | Work queries, live series and the price table for estimated money. | none |
 | Asset pipelines | [designs/fleet-asset-pipelines.md](designs/fleet-asset-pipelines.md) | Provider keys into connections, deleting AssetQ, registry statuses, Meshy and image pipelines with Blender, character. | |
 | Operator app | [designs/fleet-operator-app.md](designs/fleet-operator-app.md) | Operator and architect workflows, app sections, live change feed and retirement coverage. | none |
 | View URLs and list path | [designs/fleet-view-urls-and-list-path.md](designs/fleet-view-urls-and-list-path.md) | How a view URL is built and parsed; the filtered list path and its check. | none |

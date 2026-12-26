@@ -4,6 +4,8 @@
   "operations": {
     "analytics_live_indices": {"read": true, "view": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "problem", "trigger", "delivery"], "description": "Hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index."},
     "analytics_query": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "description": "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows"},
+    "analytics_series": {"read": true, "errors": [400, 404], "auth": "person", "agent": "bound:focus", "changes": ["task"], "description": "Read tasks_completed for the authorized project selection and its nonignored complement. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Returns closed hourly points, a separate open-hour count, and a rolling 15-minute count."},
+    "analytics_series_expand": {"read": true, "errors": [400, 404, 409], "auth": "person", "agent": "bound:focus", "description": "Read in-focus task references behind a closed analytics_series point. Send the same projectIds, excludeProjectIds and metric, the point's observation.fromMs and revision. Use nextAfterTaskId as afterTaskId for more. On 409, reread the series."},
     "analytics_task_time": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "description": "Recorded step and delay times of visible finished tasks for the current and immediately preceding equal window, using the Lead Time milestone."},
     "analytics_work_report": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "delivery"], "description": "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state; money is two figures never added: billedUsd paid through provider keys, subscriptionUsd the list-price value of subscription work, not a bill), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded."},
     "list_spend": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "session", "definition", "api-connection"], "description": "Cumulative visible spend for a batch of task, conversation or project list rows"},
@@ -11,6 +13,68 @@
     "spend_summary": {"read": true, "view": true, "errors": [400], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "session", "delivery", "artifact", "question", "managed-account", "setting-change", "definition"], "description": "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task"}
   },
   "$defs": {
+    "AnalyticsSeriesMetric": {"type": "string", "enum": ["tasks_completed"]},
+    "AnalyticsSeriesCoverage": {"type": "string", "enum": ["complete", "partial", "missing"]},
+    "AnalyticsSeriesRequest": {
+      "type": "object", "unevaluatedProperties": false, "required": ["metric", "hours", "toMs"],
+      "properties": {
+        "projectIds": {"type": "array", "items": {"type": "string"}, "description": "Focus selection. Empty means All. '-' means no project."},
+        "excludeProjectIds": {"type": "array", "items": {"type": "string"}, "description": "Ignored projects excluded from both counts."},
+        "metric": {"$ref": "#/$defs/AnalyticsSeriesMetric"},
+        "hours": {"type": "integer", "description": "24 or 168."}, "toMs": {"type": "integer", "description": "Exclusive UTC hour boundary in epoch milliseconds."}
+      }
+    },
+    "AnalyticsSeriesObservation": {
+      "type": "object", "additionalProperties": false, "required": ["fromMs", "toMs", "coverage", "value", "sampleCount"],
+      "properties": {
+        "fromMs": {"type": "integer"}, "toMs": {"type": "integer"}, "coverage": {"$ref": "#/$defs/AnalyticsSeriesCoverage"},
+        "value": {"type": ["number", "null"]}, "sampleCount": {"type": ["integer", "null"]}, "reason": {"type": "string"},
+        "outside": {"type": ["integer", "null"], "description": "Count of authorized, nonignored tasks outside the selection. Omitted in All mode."}
+      }
+    },
+    "AnalyticsSeriesPoint": {
+      "type": "object", "additionalProperties": false, "required": ["observation", "evidenceKey", "revision"],
+      "properties": {
+        "observation": {"$ref": "#/$defs/AnalyticsSeriesObservation"}, "evidenceKey": {"type": "string"}, "revision": {"type": "string"}
+      }
+    },
+    "AnalyticsSeriesScope": {
+      "type": "object", "additionalProperties": false, "required": ["projectIds", "excludeProjectIds"],
+      "properties": {
+        "projectIds": {"type": "array", "items": {"type": "string"}},
+        "excludeProjectIds": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "AnalyticsSeriesReply": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "scope", "metric", "unit", "source", "fromMs", "toMs", "asOfMs", "revision", "points", "current", "recent15m"],
+      "properties": {
+        "version": {"type": "integer"}, "scope": {"$ref": "#/$defs/AnalyticsSeriesScope"}, "metric": {"$ref": "#/$defs/AnalyticsSeriesMetric"},
+        "unit": {"type": "string", "const": "tasks"}, "source": {"type": "string", "const": "task"},
+        "fromMs": {"type": "integer"}, "toMs": {"type": "integer"}, "asOfMs": {"type": "integer"}, "revision": {"type": "string"},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/AnalyticsSeriesPoint"}},
+        "current": {"$ref": "#/$defs/AnalyticsSeriesObservation"}, "recent15m": {"$ref": "#/$defs/AnalyticsSeriesObservation"}
+      }
+    },
+    "AnalyticsSeriesExpandRequest": {
+      "type": "object", "unevaluatedProperties": false, "required": ["metric", "fromMs", "revision"],
+      "properties": {
+        "projectIds": {"type": "array", "items": {"type": "string"}, "description": "Same Focus selection as the series read."},
+        "excludeProjectIds": {"type": "array", "items": {"type": "string"}, "description": "Same ignored projects as the series read."},
+        "metric": {"$ref": "#/$defs/AnalyticsSeriesMetric"}, "fromMs": {"type": "integer"},
+        "revision": {"type": "string"}, "afterTaskId": {"type": "string"}
+      }
+    },
+    "AnalyticsSeriesTaskRef": {
+      "type": "object", "additionalProperties": false, "required": ["taskId"], "properties": {"taskId": {"type": "string"}}
+    },
+    "AnalyticsSeriesExpandReply": {
+      "type": "object", "additionalProperties": false, "required": ["point", "asOfMs", "tasks"],
+      "properties": {
+        "point": {"$ref": "#/$defs/AnalyticsSeriesPoint"}, "asOfMs": {"type": "integer"},
+        "tasks": {"type": "array", "items": {"$ref": "#/$defs/AnalyticsSeriesTaskRef"}}, "nextAfterTaskId": {"type": "string"}
+      }
+    },
     "AnalyticsTaskTimeRequest": {"type": "object", "additionalProperties": false, "required": ["window"], "properties": {"window": {"$ref": "#/$defs/AnalyticsWindow"}, "projectIds": {"type": "array", "items": {"type": "string"}}, "excludeProjectIds": {"type": "array", "items": {"type": "string"}}}},
     "AnalyticsTaskTimeReply": {"type": "object", "additionalProperties": false, "required": ["tasks"], "properties": {"tasks": {"type": "array", "items": {"$ref": "#/$defs/TaskTimeRow"}}}},
     "TaskTimeRow": {"type": "object", "additionalProperties": false, "required": ["id", "title", "at", "totalMs", "stages", "delays"], "properties": {
