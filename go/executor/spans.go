@@ -803,11 +803,7 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	// The next two counts are of this process's time: its start tells them from those of the process before.
 	hb.Set("fleet.process_started", spanProcessStarted)
 	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
-	var lost int64
-	if st, err := os.Stat(filepath.Join(spanDir, obs.SpoolLostFile)); err == nil {
-		lost = st.Size()
-	}
-	hb.Set("fleet.span_staging_dropped", strconv.FormatInt(lost, 10))
+	hb.Set("fleet.span_staging_dropped", strconv.FormatUint(obs.SpoolLost(spanDir), 10))
 	if lock := obs.LockSpool(spanDir); lock != nil {
 		if n, ok := obs.SpoolCapDrops(lock); ok {
 			hb.Set("fleet.span_staging_cap_dropped", strconv.FormatUint(n, 10))
