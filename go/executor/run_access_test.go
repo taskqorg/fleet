@@ -190,8 +190,8 @@ func acpPermissions(t *testing.T) {
 		{"code", request("mcp_code_code", "other", ""), M{"agentConfig": code}, true},
 		{"code when it is off", request("mcp_code_code", "other", ""), M{}, false},
 		{"command in Code Mode", request("run_command", "other", ""), M{"agentConfig": code}, false},
-		{"another session", strings.Replace(command, `"sessionId":"s"`, `"sessionId":"other"`, 1), M{"agentConfig": edits}, false},
-		{"persistent permission only", strings.Replace(command, "allow_once", "reject_once", 1), M{"agentConfig": edits}, false},
+		{"another session", strings.Replace(mcpCall(status, "execute", statusInput), `"sessionId":"s"`, `"sessionId":"other"`, 1), M{}, false},
+		{"persistent permission only", strings.Replace(command, `"allow_once","optionId":"once"`, `"reject_once","optionId":"deny"`, 1), M{"agentConfig": edits}, false},
 		{"command in the sandbox", command, M{"agentConfig": edits}, true},
 		{"command without sandbox", command, M{"agentConfig": settings("accept-edits", false)}, false},
 		{"command in plan mode", command, M{"agentConfig": settings("plan", true)}, false},
@@ -229,8 +229,15 @@ func acpPermissions(t *testing.T) {
 		s := newACPSession("/work", "", tc.profile, M{"code": M{}, "fleet": M{}, "tavily": M{}, "design-rules": M{}})
 		s.session, s.stage, s.readRoots = "s", 5, []string{input}
 		r, ev, _, err := s.Receive(j(tc.request))
-		if err != nil || (jStr(r[0], "result", "outcome", "optionId") == "once") != tc.want || (ev["type"] == "permission.granted") != tc.want {
-			t.Errorf("%s: granted = %t: %v %v %v", tc.name, !tc.want, r, ev, err)
+		// A refusal picks the offered "deny"; without it, and for another session, it cancels.
+		answer, outcome := "", "cancelled"
+		if tc.want {
+			answer, outcome = "once", "selected"
+		} else if tc.name != "another session" && strings.Contains(tc.request, `"deny"`) {
+			answer, outcome = "deny", "selected"
+		}
+		if err != nil || jStr(r[0], "result", "outcome", "outcome") != outcome || jStr(r[0], "result", "outcome", "optionId") != answer || (ev["type"] == "permission.granted") != tc.want {
+			t.Errorf("%s: want %s %q: %v %v %v", tc.name, outcome, answer, r, ev, err)
 		}
 	}
 	// Antigravity's auto mode runs commands without a question: only inside its sandbox, and never by the profile's own word.
