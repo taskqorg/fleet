@@ -941,7 +941,11 @@ function applyReceipt(name: OpName, body: unknown, reply: unknown) {
     const boundTask = unknownTask && d.name === 'task_get';
     if (!boundTask && !touchedBy(change, d.name, decisionRequest(d.name, d.request, data))) continue;
     invalidateDoc(d);
-    readDoc(key);
+    if (d.name === 'project_view') {
+      for (const reader of mounted) if (reader.key === key) readOrDefer(reader);
+    } else {
+      readDoc(key);
+    }
   }
   for (const [key, e] of lists) {
     if (!(unknownTask && e.kind === 'tasks') && affectedRow(change, e.kind) === undefined) continue;
