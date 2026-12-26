@@ -852,6 +852,10 @@ CREATE TABLE execution_totals (
   "api_ms_basis" text NOT NULL,
   "tokens_long" jsonb
 );
+CREATE TABLE execution_workspace (
+  "execution_id" text NOT NULL,
+  "workspace_key" text NOT NULL
+);
 CREATE TABLE experiment (
   "id" text NOT NULL,
   "project_id" text NOT NULL,
@@ -2341,6 +2345,7 @@ CREATE TABLE youtrack_task (
 CREATE FUNCTION bot_started_run(bot text, x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION bot_takes_questions(b bot) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION classify_question(kind text, data jsonb) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION execution_dispatch_workspace_key(payload jsonb) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION execution_never_started(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION execution_offline_reclaimable(x execution, offline_secs double precision) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conn_meta_all() RETURNS TABLE(id text, provider text) LANGUAGE sql AS $$ SELECT NULL $$;

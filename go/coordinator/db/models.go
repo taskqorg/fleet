@@ -1292,6 +1292,11 @@ type ExecutionTotal struct {
 	TokensLong            []byte
 }
 
+type ExecutionWorkspace struct {
+	ExecutionID  string
+	WorkspaceKey string
+}
+
 type Experiment struct {
 	ID                   string
 	ProjectID            string

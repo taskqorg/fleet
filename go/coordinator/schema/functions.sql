@@ -67,6 +67,14 @@ AS $function$
   END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.execution_dispatch_workspace_key(payload jsonb)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE STRICT
+AS $function$
+ SELECT jsonb_path_query_first(payload, 'strict $.dispatch.workspaceKey ? (@.type() == "string")', '{}'::jsonb, true) #>> '{}'
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_never_started(x execution)
  RETURNS boolean
  LANGUAGE sql
@@ -307,6 +315,32 @@ BEGIN
  RETURN NULL;
 END $function$;
 REVOKE ALL ON FUNCTION execution_spend_on_totals_upd() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.execution_workspace_write()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+DECLARE
+ workspace text;
+BEGIN
+ IF NEW.kind IN ('agent_run', 'host_job') THEN
+  workspace := public.execution_dispatch_workspace_key(NEW.data);
+ END IF;
+ IF workspace IS NULL OR workspace = '' THEN
+  IF TG_OP = 'UPDATE' THEN
+   DELETE FROM public.execution_workspace WHERE execution_id = NEW.id;
+  END IF;
+ ELSE
+  INSERT INTO public.execution_workspace AS w (execution_id, workspace_key) VALUES (NEW.id, workspace)
+  ON CONFLICT (execution_id) DO UPDATE SET workspace_key = excluded.workspace_key
+  WHERE w.workspace_key IS DISTINCT FROM excluded.workspace_key;
+ END IF;
+ RETURN NULL;
+END
+$function$;
+REVOKE ALL ON FUNCTION execution_workspace_write() FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.fleet_activity()
  RETURNS trigger
