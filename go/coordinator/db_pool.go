@@ -109,7 +109,7 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 
 func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	if running, _ := ctx.Value(dbStatementKey{}).(*runningStatement); running != nil {
-		t.meter.end(conn, running, data.Err)
+		t.meter.end(ctx, conn, running, data.Err)
 		obs.From(ctx).Statement(running.statement, time.Since(running.since))
 		reportStatementTimeout(ctx, t.name, running.statement, data.Err)
 	}
@@ -144,7 +144,7 @@ func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data p
 	if b == nil || !b.ended.CompareAndSwap(false, true) {
 		return
 	}
-	t.meter.end(conn, b.runningStatement, data.Err)
+	t.meter.end(ctx, conn, b.runningStatement, data.Err)
 	obs.From(ctx).Statement(b.statement, time.Since(b.since))
 	reportStatementTimeout(ctx, t.name, b.statement, data.Err)
 }
@@ -157,7 +157,7 @@ var commandWords = []string{"begin", "commit", "rollback", "savepoint", "release
 // statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), else "sql.<command word>" (transaction
 // control that pgx sends, settings, built SQL), or "unnamed".
 func statementTimeoutName(sql string) string {
-	if rest, ok := strings.CutPrefix(sql, "-- name: "); ok {
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(sql), "-- name: "); ok {
 		if name, _, _ := strings.Cut(rest, " "); name != "" {
 			return name
 		}

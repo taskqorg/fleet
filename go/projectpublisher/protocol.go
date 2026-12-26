@@ -165,7 +165,7 @@ var local = obs.Client("publisher", &http.Client{
 // DrainSpans takes the publisher's finished spans.
 func DrainSpans(ctx context.Context) ([]json.RawMessage, error) {
 	var spans []json.RawMessage
-	err := localCall(obs.Unrecorded(ctx), http.MethodGet, "/spans", "", nil, &spans)
+	err := localCall(obs.Unrecorded(ctx), http.MethodGet, "/spans", "", "", nil, &spans)
 	return spans, err
 }
 
@@ -184,7 +184,7 @@ func ProbePush(ctx context.Context) Readiness {
 
 func probe(ctx context.Context, endpoint string) Readiness {
 	v := Identity()
-	if err := localCall(ctx, http.MethodGet, endpoint, "", nil, &v); err != nil {
+	if err := localCall(ctx, http.MethodGet, endpoint, operationKind(endpoint), "", nil, &v); err != nil {
 		v.Reason = "publisher-service-unavailable"
 	}
 	return v
@@ -198,16 +198,16 @@ func Authorize(ctx context.Context, op Operation) (Reply, error) {
 	if op.Number > 0 {
 		ctx = obs.WithLabels(ctx, "fleet.pull", strconv.FormatInt(op.Number, 10))
 	}
-	return call(ctx, "/operation", "", bytes.NewReader(b))
+	return call(ctx, "/operation", op.Action, "", bytes.NewReader(b))
 }
 
 func Push(ctx context.Context, ticket string, pack io.Reader) (Reply, error) {
-	return call(ctx, "/push", ticket, pack)
+	return call(ctx, "/push", "push", ticket, pack)
 }
 
-func call(ctx context.Context, endpoint, ticket string, body io.Reader) (Reply, error) {
+func call(ctx context.Context, endpoint, kind, ticket string, body io.Reader) (Reply, error) {
 	var v Reply
-	err := localCall(ctx, http.MethodPost, endpoint, ticket, body, &v)
+	err := localCall(ctx, http.MethodPost, endpoint, kind, ticket, body, &v)
 	if err == nil && v.Error != "" {
 		err = errors.New(v.Error)
 	}
@@ -216,13 +216,23 @@ func call(ctx context.Context, endpoint, ticket string, body io.Reader) (Reply, 
 
 // operationKind names what a request to the publisher does; "" for the one that takes its spans.
 func operationKind(endpoint string) string {
+	switch endpoint {
+	case "/readiness?merge=main":
+		return "readiness.merge"
+	case "/readiness?push=dry-run":
+		return "readiness.push"
+	}
 	switch path, _, _ := strings.Cut(endpoint, "?"); path {
 	case "/push":
 		return "push"
 	case "/readiness":
 		return "readiness"
-	case "/operation", "/ci/prepare", "/ci/dispatch":
+	case "/operation":
 		return "operation"
+	case "/ci/prepare":
+		return "ci.prepare"
+	case "/ci/dispatch":
+		return "ci.dispatch"
 	}
 	return ""
 }
@@ -240,9 +250,13 @@ func namePull(ctx context.Context, number int64) context.Context {
 	return nameOnSpan(ctx, "fleet.pull", strconv.FormatInt(number, 10))
 }
 
-func localCall(ctx context.Context, method, endpoint, ticket string, body io.Reader, v any) error {
-	if kind := operationKind(endpoint); kind != "" {
+func localCall(ctx context.Context, method, endpoint, kind, ticket string, body io.Reader, v any) (err error) {
+	var span *obs.Span
+	if kind != "" {
 		ctx = obs.WithLabels(obs.WithLabels(ctx, "fleet.repo", Repo), "fleet.operation", kind)
+		ctx, span = obs.Start(ctx, "publisher."+kind, obs.KindClient)
+		span.Set("server.address", "publisher")
+		defer func() { span.End(err) }()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://publisher"+endpoint, body)
 	if err != nil {
@@ -253,9 +267,14 @@ func localCall(ctx context.Context, method, endpoint, ticket string, body io.Rea
 	}
 	resp, err := local.Do(req)
 	if err != nil {
+		span.End(err)
 		return errors.New("publisher-service-unavailable")
 	}
 	defer resp.Body.Close()
+	if span != nil {
+		span.Set("http.response.status_code", strconv.Itoa(resp.StatusCode))
+		span.Outcome, span.ErrorClass = obs.HTTPOutcome(resp.StatusCode, false)
+	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(v) != nil {
 		return errors.New("publisher-service-reply-unavailable")
 	}
@@ -269,7 +288,7 @@ type ciPublisherReply struct {
 
 func RecoverCI(ctx context.Context, ticket string, claim func([]contract.PublishingCIFailedJob) (bool, string)) (contract.PublishingCIObservation, bool) {
 	read := func(path, key string) (ciPublisherReply, bool) {
-		reply, err := call(ctx, path, key, nil)
+		reply, err := call(ctx, path, operationKind(path), key, nil)
 		var result ciPublisherReply
 		ok := err == nil && json.Unmarshal(reply.Result, &result) == nil
 		return result, ok

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fleet/contract"
+	"fleet/obs"
 	"fleet/projectpublisher"
 	"os"
 	"os/exec"
@@ -173,6 +174,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	}
 	// A repository with a checkout here is fetched into it, as the work does; without one it can only be listed.
 	checkRemote := func(r *contract.ProjectRepo, checkout string) contract.ReadinessCheck {
+		_, span := obs.Start(ctx, "project.repo.read", obs.KindInternal)
+		span.Set("fleet.repo", str0(r.Id))
 		args := []string{"ls-remote", "--exit-code", "--", str0(r.Remote), "HEAD"}
 		if checkout != "" {
 			args = []string{"-C", checkout, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
@@ -181,6 +184,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		remote := str0(r.Remote)
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
+		var probeErr error
 		switch {
 		case !validRemote(remote):
 			failed = "invalid-remote"
@@ -198,8 +202,10 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 					failed = gitReason("ls-remote", exit.ExitCode(), stderr.String())
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 					failed = "ls-remote-deadline"
+					probeErr = err
 				default:
 					failed = "git-unavailable"
+					probeErr = err
 				}
 			}
 		}
@@ -210,6 +216,11 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		result := check("remote", target, failed)
 		if failed == "" && checkout != "" {
 			result.Reason = new(contract.CheckFetched)
+		}
+		if probeErr != nil {
+			span.End(probeErr)
+		} else {
+			endReadinessSpan(ctx, span, failed == "")
 		}
 		return result
 	}

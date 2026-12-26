@@ -3,6 +3,7 @@
 package obs
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -107,11 +108,12 @@ func Spool(dir string) func(*Span) {
 // Buffer keeps the newest spans in memory until another process takes them (a service with no directory the reader can
 // open).
 type Buffer struct {
-	mu    sync.Mutex
-	lines []json.RawMessage
+	mu      sync.Mutex
+	lines   []json.RawMessage
+	dropped uint64
 }
 
-const bufferSpans = 5000 // ponytail: the oldest go first; a lost count if a reader is ever away that long
+const bufferSpans = 5000
 
 // Add is the sink.
 func (b *Buffer) Add(s *Span) {
@@ -123,17 +125,25 @@ func (b *Buffer) Add(s *Span) {
 	defer b.mu.Unlock()
 	if len(b.lines) >= bufferSpans {
 		b.lines = b.lines[1:]
+		b.dropped++
 	}
 	b.lines = append(b.lines, line)
 }
 
-// Take empties the buffer.
+// Take empties the buffer and includes its loss reading without adding to the buffer.
 func (b *Buffer) Take() []json.RawMessage {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := b.lines
+	out, dropped := b.lines, b.dropped
 	b.lines = nil
-	return out
+	b.mu.Unlock()
+	if len(out) == 0 && dropped == 0 {
+		return nil
+	}
+	_, reading := Start(context.Background(), "telemetry.drops", KindCheck)
+	reading.Start = reading.begin.UTC().Format(TimeFormat)
+	reading.Set("fleet.span_dropped", strconv.FormatUint(dropped, 10))
+	line, _ := json.Marshal(reading)
+	return append(out, line)
 }
 
 // batchKeep: how long a written batch file stays for its reader, and how many at most.
