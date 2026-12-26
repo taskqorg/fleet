@@ -251,6 +251,7 @@ func HostDiskReclaim(free, total *float64) bool {
 
 // StartNeeds: what a start or input asks of the executor that runs it.
 type StartNeeds struct {
+	CodexNoNativeTools      bool // an explicit empty Codex tool grant
 	ReviewBundle            bool // an immutable Git bundle for an unpublished recovery review
 	VerifyCheckoutOrigin    bool // the selected repository requires a physical Git origin comparison
 	ReadOnly                bool // read access: the executor must honour it
@@ -271,7 +272,7 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	for _, c := range []struct {
 		need bool
 		cap  Capability
-	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}, {n.AntigravitySandboxWrite, CapabilityAntigravitySandboxWriteV1}, {n.ReviewBundle, CapabilityReviewBundleCheckoutV1}, {n.VerifyCheckoutOrigin, CapabilityCheckoutOriginV1}} {
+	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}, {n.AntigravitySandboxWrite, CapabilityAntigravitySandboxWriteV1}, {n.ReviewBundle, CapabilityReviewBundleCheckoutV1}, {n.VerifyCheckoutOrigin, CapabilityCheckoutOriginV1}, {n.CodexNoNativeTools, CapabilityCodexNoNativeToolsV1}} {
 		if c.need && !HasCapability(caps, string(c.cap)) {
 			return c.cap, true
 		}
@@ -302,15 +303,18 @@ func ForgeCapability(repo string) string { return "forge:" + repo }
 func FfmpegCapability(version string) string { return "ffmpeg:" + version }
 
 // RunsWithoutCheckout: the agent configuration grants no shell and no file tool, so its run needs no checkout or
-// worktree. Only a Claude profile can say so: its explicit tools list is its whole native grant.
+// worktree. Codex accepts only an explicit empty list; Claude can also take a subset of tools.
 func RunsWithoutCheckout(harness string, agentConfig []byte) bool {
 	var c struct {
 		Tools []string `json:"tools"`
 	}
-	if harness != "claude" || json.Unmarshal(agentConfig, &c) != nil || c.Tools == nil {
+	if json.Unmarshal(agentConfig, &c) != nil || c.Tools == nil {
 		return false
 	}
-	return !slices.ContainsFunc(c.Tools, func(t string) bool {
+	if harness == "codex" {
+		return len(c.Tools) == 0
+	}
+	return harness == "claude" && !slices.ContainsFunc(c.Tools, func(t string) bool {
 		return slices.Contains([]string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}, t)
 	})
 }

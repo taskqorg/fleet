@@ -115,7 +115,7 @@ The runtime offers the agent's own file and shell tools as functions, with exact
 
 ### Authority per harness
 
-The host functions mirror what the harness's own tools may do in this execution:
+The host functions mirror what the harness's own tools may do in this execution. An explicit empty Codex tool grant leaves the runtime with only the Fleet operations and connections that the profile grants.
 
 | Harness | `read`, `glob`, `grep` | `write`, `edit` | `sh` |
 |---|---|---|---|

@@ -805,10 +805,11 @@ const (
 	CapabilityCodexHomeProvisionV1          Capability = "codex-home-provision-v1"
 	CapabilityPrepareCheckoutV1             Capability = "prepare-checkout-v1"
 	CapabilityCheckoutOriginV1              Capability = "checkout-origin-v1"
+	CapabilityCodexNoNativeToolsV1          Capability = "codex-no-native-tools-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {

@@ -697,6 +697,45 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) VALUES ('ask-duty','operator_decision',$1,'Which way?','fleet','open','bot:outcome-bot')", project)
+		// C-FLT-2186 has this stored shape: a standing Problems conversation whose fleet-ops profile
+		// is bound to Claude Sonnet through the earlier strong class.
+		rollbackWake := errors.New("rollback fleet operations wake")
+		wakeErr := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			bot, err := readBotFull(q, "outcome-bot")
+			if err != nil {
+				return err
+			}
+			bot.Settings.ProfileId = fleetOpsProfileID
+			session, err := botConversation(q, &bot, problemsSubject)
+			if err != nil {
+				return err
+			}
+			session.AgentConfig = json.RawMessage(`{"id":"fleet-ops","harness":"claude","model":"sonnet"}`)
+			session.ModelBinding = &modelClassBinding{Class: contract.DefinitionRef{Id: "strong"}}
+			if err := sessionPut(q, &session); err != nil {
+				return err
+			}
+			record, sid, sent, err := admitBotWake(q, &bot, botWakeReq{
+				Cause: "needs_you", DedupKey: newID(), SentBy: "Fleet", Source: "trigger", Thread: problemsSubject,
+			})
+			if err != nil {
+				return err
+			}
+			if !sent || record == nil || sid != session.ID {
+				t.Fatalf("fresh wake did not reuse its Problems conversation: %v %v", sent, record)
+			}
+			run, err := getExecution(q, record.Id)
+			if err != nil {
+				return err
+			}
+			if profile, _ := profileOf(run.AgentConfig); !run.FreshContext || profile.ModelClass != fleetOpsProfileID || run.Dispatch.Harness != "" {
+				t.Errorf("fresh wake retained its Claude binding: %s", run.AgentConfig)
+			}
+			return rollbackWake
+		})
+		if !errors.Is(wakeErr, rollbackWake) {
+			t.Fatal(wakeErr)
+		}
 		write(func(q *Request) error { // its trigger brings it in the batch only, not in a wake of its own too
 			wake, err := q.db().TriggerGet(q.ctx(), "outcome-bot-wake")
 			if err != nil {

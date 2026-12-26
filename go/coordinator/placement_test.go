@@ -86,6 +86,37 @@ func TestPlacement(t *testing.T) {
 	check("a missing project folder is a refusal", settingsRefuse([]*candidate{route("claude", "host:a:roots:x")}), true)
 	check("a missing project folder beside an offline host is a refusal", settingsRefuse([]*candidate{route("claude", "host:a:roots:x"), route("claude", "host:b:offline")}), false)
 
+	t.Run("PR reviewer order", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                  string
+			prefs                 contract.PersonSettings
+			codexRank, claudeRank int
+			codexSkip, claudeSkip string
+			want                  string
+		}{
+			{name: "Codex first", want: reviewCodex},
+			{name: "Claude avoided", prefs: contract.PersonSettings{HarnessPreferences: map[string]contract.BalancePreferenceSetting{
+				reviewClaude: {Value: contract.BalancePreferenceAvoid},
+			}}, codexRank: 1, want: reviewCodex},
+			{name: "Codex cannot start", codexRank: 4, codexSkip: "Codex quota", want: reviewClaude},
+			{name: "Claude near limit", claudeRank: 4, claudeSkip: "Claude quota", want: reviewCodex},
+			{name: "Requested Claude account", claudeRank: -1, want: reviewClaude},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				claude := &candidate{Harness: reviewClaude, Reviewer: reviewClaude, Model: "sonnet", reviewRank: tc.claudeRank, Skipped: tc.claudeSkip}
+				codex := &candidate{Harness: reviewCodex, Reviewer: reviewCodex, Model: "gpt-6.2-sol", reviewRank: tc.codexRank, Skipped: tc.codexSkip}
+				candidates := []*candidate{claude, codex}
+				for _, c := range candidates {
+					c.reviewPreference = modelPreference(tc.prefs, contract.ModelClassCandidate{Harness: contract.ProfileHarness(c.Harness), Model: c.Model}, 0)
+				}
+				sortReviewCandidates(candidates, reviewCodex)
+				if candidates[0].Reviewer != tc.want || candidates[0].Skipped != "" {
+					t.Errorf("first reviewer %s (%s), want %s", candidates[0].Reviewer, candidates[0].Skipped, tc.want)
+				}
+			})
+		}
+	})
+
 	// Models.
 	offers := accountBinding{Models: []string{"opus", "gemini-4-neon-medium"}}
 	for _, c := range []struct {
