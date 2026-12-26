@@ -35,8 +35,10 @@ type acpSession struct {
 	steers       map[int]acpSteer // by the id of the steer's prompt
 	steeredUsage any              // the usage of the prompts a steer ended
 	quotaText    strings.Builder
-	// refused: the last action Antigravity was refused and wrote no text after; continued: the prompts sent to go on.
+	// refused: the last action Antigravity was refused and wrote no text after; owed: no prompt to go on was sent for
+	// it yet; continued: the prompts sent.
 	refused   string
+	owed      bool
 	continued int
 	// readRoots: the run's staged inputs and, with a browser grant, staged captures. A read_file request for a path
 	// inside one is granted once, any other path is refused.
@@ -443,6 +445,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 			reply = M{"jsonrpc": "2.0", "id": id, "result": M{"outcome": outcome}}
 			if pharness(s.profile) == "antigravity" && s.stage == 5 && params.SessionID == s.session {
 				s.refused = cmp.Or(params.ToolCall.Title, params.ToolCall.Name, "a tool call")
+				s.owed = true
 			}
 		}
 		return []M{reply}, M{"type": "permission.refused", "native": v}, false, nil
@@ -591,7 +594,8 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 			return s.rejectQuota(reset, v)
 		}
 		// Antigravity can end its turn on a refusal although it was answered "deny": the same session is asked to go on.
-		if isStr(r.StopReason, "end_turn") && s.refused != "" && s.continued < 3 {
+		if isStr(r.StopReason, "end_turn") && s.refused != "" && s.owed && s.continued < 3 {
+			s.owed = false
 			s.continued++
 			s.steeredUsage = addCounts(s.steeredUsage, r.Usage)
 			s.quotaText.Reset()
