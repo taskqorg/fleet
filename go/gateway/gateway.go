@@ -30,9 +30,10 @@ const (
 	providerBytes   = 16 << 20
 	inFlightCalls   = 16
 	// File tools (fleet-connections.md §9): defaults for a connection's limits that leave stallMs or answerMs out.
-	defaultStall  = 60 * time.Second
-	defaultAnswer = 120 * time.Second
-	copyBytes     = 32 << 10
+	defaultStall    = 60 * time.Second
+	defaultAnswer   = 120 * time.Second
+	copyBytes       = 32 << 10
+	defaultSQLReads = 8
 )
 
 func nowMs() int64 { return time.Now().UnixMilli() }
@@ -85,15 +86,16 @@ func deref(s *string) string {
 // ---------------------------------------------------------------- configuration
 
 type config struct {
-	Listen           string `json:"listen"`
-	Snapshot         string `json:"snapshot"`
-	KeysDir          string `json:"keys_dir"`
-	StateDir         string `json:"state_dir"`
-	RequestTimeoutMs uint64 `json:"request_timeout_ms"`
-	DrainTimeoutMs   uint64 `json:"drain_timeout_ms"`
-	requestTimeout   time.Duration
-	drainTimeout     time.Duration
-	refreshEvery     time.Duration // snapshot poll; tests shorten it
+	Listen                string `json:"listen"`
+	Snapshot              string `json:"snapshot"`
+	KeysDir               string `json:"keys_dir"`
+	StateDir              string `json:"state_dir"`
+	RequestTimeoutMs      uint64 `json:"request_timeout_ms"`
+	DrainTimeoutMs        uint64 `json:"drain_timeout_ms"`
+	MaxConcurrentSQLReads int64  `json:"max_concurrent_sql_reads"`
+	requestTimeout        time.Duration
+	drainTimeout          time.Duration
+	refreshEvery          time.Duration // snapshot poll; tests shorten it
 }
 
 func loadConfig(path string) (*config, error) {
@@ -160,6 +162,7 @@ type gateway struct {
 	transfers       atomic.Int64
 	handling        atomic.Int64 // /v1/call requests in their handler
 	callSlots       chan struct{}
+	sqlReads        atomic.Int64 // admitted SQL reads through the response write
 	stagingLock     sync.Mutex
 	staging         map[string]func()
 	uploadLocks     sync.Map
@@ -448,6 +451,18 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a = refusal(400, "error", "file-expected", "an upload tool takes the file bytes as application/octet-stream with X-Fleet-Args")
 	}
 	if a == nil {
+		if q.isSQLRead() {
+			limit := g.config.MaxConcurrentSQLReads
+			if limit <= 0 {
+				limit = defaultSQLReads
+			}
+			if g.sqlReads.Add(1) > limit {
+				g.sqlReads.Add(-1)
+				g.finish(w, q, refusal(503, "error", contract.SQLReadBusy, "the gateway is busy with SQL reads; retry after earlier reads finish"), nil)
+				return
+			}
+			defer g.sqlReads.Add(-1)
+		}
 		if q.connection == "telegram" && q.tool == "get_updates" {
 			w.Header().Set(contract.GatewayAdmissionHeader, strconv.FormatInt(nowMs(), 10))
 		}

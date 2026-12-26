@@ -275,9 +275,26 @@ type accessArgs struct {
 
 var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
 
-// go-pgquery keeps every concurrently instantiated WASM parser in its pool.
-// ponytail: reuse one parser; parallelize only with a pool that can release idle instances.
-var postgresParser sync.Mutex
+func (q *request) isSQLRead() bool {
+	return q.p.Transport != nil &&
+		(*q.p.Transport == contract.GatewayTransportPostgres || *q.p.Transport == contract.GatewayTransportMysql) &&
+		(q.tool == "sql_query" || q.tool == "sql_schema")
+}
+
+// go-pgquery compiles and retains a separate WASM runtime for each overlapping parser call.
+var pgParserMu sync.Mutex
+
+func scanPostgres(text string) (*pg.ScanResult, error) {
+	pgParserMu.Lock()
+	defer pgParserMu.Unlock()
+	return pgquery.Scan(text)
+}
+
+func parsePostgres(text string) (*pg.ParseResult, error) {
+	pgParserMu.Lock()
+	defer pgParserMu.Unlock()
+	return pgquery.Parse(text)
+}
 
 // sqlText: one statement without a trailing semicolon; for read, it must start with a read keyword (the database
 // user's grants refuse the rest anyway). On PostgreSQL its own parser counts the statements when a ; is left, so one in
@@ -286,9 +303,7 @@ var postgresParser sync.Mutex
 func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (string, error) {
 	s := strings.TrimSpace(text)
 	if postgres { // leading comments as PostgreSQL reads them: block comments nest
-		postgresParser.Lock()
-		defer postgresParser.Unlock()
-		scan, err := pgquery.Scan(s)
+		scan, err := scanPostgres(s)
 		if err != nil {
 			return "", err
 		}
@@ -324,7 +339,7 @@ func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (str
 		if !postgres {
 			return "", errors.New("one statement per call (a ; inside a string literal counts too)")
 		}
-		tree, err := pgquery.Parse(s)
+		tree, err := parsePostgres(s)
 		if err != nil {
 			return "", err
 		}
@@ -386,16 +401,16 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 	if out.Columns, err = rows.Columns(); err != nil {
 		return out, err
 	}
+	vals := make([]any, len(out.Columns))
+	ptrs := make([]any, len(vals))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
 	size := int64(0)
 	for rows.Next() {
 		if maxRows > 0 && int64(len(out.Rows)) >= maxRows {
 			out.Truncated = true
 			break
-		}
-		vals := make([]any, len(out.Columns))
-		ptrs := make([]any, len(vals))
-		for i := range vals {
-			ptrs[i] = &vals[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return out, err
@@ -719,9 +734,7 @@ var writeDenied = []string{
 // writeStatement uses PostgreSQL's parser so quoting and statement boundaries agree with the server.
 func writeStatement(text string, deny []string) (string, error) {
 	s := strings.TrimSpace(text)
-	postgresParser.Lock()
-	defer postgresParser.Unlock()
-	tree, err := pgquery.Parse(s)
+	tree, err := parsePostgres(s)
 	if err != nil {
 		return "", err
 	}
