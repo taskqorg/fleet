@@ -331,6 +331,16 @@ Owner request 2026-11-11: see how much limit is left, how it burns, and when res
 - **PM agents** (built: trigger change kind `limits`, `go/coordinator/trigger_focus.go`). `subscription_limits {window?}` gains per harness and period `pool`, `burn`, `projection`, `pace`; a trigger treats "first empty before next reset" as a signal and may propose a refresh or `order: soonest_reset`, never set it.
 - **Reuse.** History and latest readings read the existing events. Run cost and tokens stay in execution records and the work query; telemetry spans are not used. New: the period table, the Claude percent, `read_limits`, `source`, `planWeight`, `lowPct`, `order`, and the derived pool, burn, projection and pace.
 
+#### Public limits snapshot
+
+The coordinator writes `limits.json` every 60 seconds when `FLEET_PUBLIC_LIMITS_DIR` names a dedicated, existing static directory. The file is replaced atomically after successful collection. On error the previous snapshot keeps its original timestamp. Caddy can serve the file on `limits.ufobe.com` directly.
+
+Version 1 exports only provider labels and provider-local subscription numbers for global Claude, Codex and Antigravity accounts. Verified quota links combine routing accounts into one subscription. Claude and Codex expose the weekly window. Antigravity exposes 5-hour and weekly windows for each of its two model groups. The snapshot publishes no stored account names, IDs, holder, host, provider error or other free text. Status is a fixed label derived from binding readiness and host connectivity.
+
+All numeric timestamps ending in `Ms` are Unix milliseconds, including the generation, reading and reset times. Percentages are percent used. The 24-hour and 7-day histories each contain 22 equal chronological buckets ending at the snapshot time. Each bucket uses its latest measured percentage. A bucket with no percentage is null.
+
+Each subscription has two UTC calendar rollups, current month first. USD is the recorded subscription list-price estimate from `execution_spend`, and tokens are input and output totals. Null denotes missing spend or token evidence. The partial flag indicates incomplete measurements in the recorded rows. Estimated resets count window resets evidenced by an advancing reset deadline after the previous deadline passes. The reset estimate is null if the month has no observed reset deadlines or inferred resets.
+
 ### 9. Budgets
 
 Built for persons, projects and connections (`go/coordinator/budgets.go`); experiments have their own `budgets` (`go/coordinator/lab.go`).

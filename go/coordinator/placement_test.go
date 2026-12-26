@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +16,8 @@ import (
 // L8 Placement: which route takes a run, and whether a run without a route waits or ends. The failures are a run on a
 // route that cannot serve it, and a queue that stops while a route is free.
 func TestPlacement(t *testing.T) {
+	t.Run("public limits snapshot", checkPublicLimitsSnapshot)
+
 	check := func(what string, got, want bool) {
 		t.Helper()
 		if got != want {
@@ -261,4 +267,53 @@ func TestPlacement(t *testing.T) {
 	defer cancel()
 	check("a poll whose pass is done waits for later requests", waiting.waitDispatchCaughtUp(late, 1) != nil, false)
 	check("a poll whose pass is not done goes on", waiting.waitDispatchCaughtUp(late, 2) == nil, false)
+}
+
+func checkPublicLimitsSnapshot(t *testing.T) {
+	now := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC).UnixMilli()
+	reset := now - 13*hourMs
+	samples := []limitObs{
+		{at: now - 23*hourMs, pct: ptr(96.0), resetsAt: &reset},
+		{at: now - 10*hourMs, status: ptr("allowed")},
+		{at: now - hourMs, pct: ptr(0.0), resetsAt: ptr(now + 2*hourMs)},
+		{at: now - 1, status: ptr("invented-secret@example.invalid raw vendor error")},
+	}
+	bars := publicLimitsFold(samples, now, 24*hourMs)
+	if valueOr(bars[0]) != 96 || bars[1] != nil || bars[12] != nil || bars[21] == nil || *bars[21] != 0 {
+		t.Fatalf("expected measured high and zero bars with empty and status-only gaps: %v", bars)
+	}
+	week := publicLimitsFold(samples, now, 7*24*hourMs)
+	if week[21] == nil || *week[21] != 0 || week[0] != nil {
+		t.Fatalf("expected measured zero and an uncovered bucket: %v", week)
+	}
+	var months [2]publicLimitsMonth
+	publicLimitsResets(samples, now, now-12*hourMs, now-31*24*hourMs, &months)
+	if months[0].EstimatedResets == nil || *months[0].EstimatedResets != 0 || valueOr(months[1].EstimatedResets) != 1 {
+		t.Fatalf("expected the reset to count once in November: %+v", months)
+	}
+	dir := t.TempDir()
+	snapshot := publicLimitsSnapshot{Version: 1, GeneratedMs: now, Accounts: []publicLimitsSubscription{
+		{Provider: "codex", Number: 1, Status: "Host offline", Windows: []publicLimitsWindow{{Period: "weekly", Day: bars, Week: week}}, Months: months},
+	}}
+	if err := writePublicLimits(dir, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(dir, "limits.json")
+	body, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"@", "raw vendor error", "holder", "hostId", "comment"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Errorf("public JSON contains %q", forbidden)
+		}
+	}
+	snapshot.Accounts[0].Windows[0].Pct = ptr(math.NaN())
+	if err := writePublicLimits(dir, snapshot); err == nil {
+		t.Fatal("non-JSON percentage published")
+	}
+	retained, err := os.ReadFile(filename)
+	if err != nil || string(retained) != string(body) {
+		t.Fatalf("failed update did not retain prior snapshot: %v", err)
+	}
 }

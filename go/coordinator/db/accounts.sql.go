@@ -824,16 +824,14 @@ func (q *Queries) AccountQuotaLinkSet(ctx context.Context, arg AccountQuotaLinkS
 
 const accountQuotaReadings = `-- name: AccountQuotaReadings :many
 WITH quota_commands AS MATERIALIZED (
- SELECT x.id, x.account_id, x.host_id, x.kind='agent_run' AS is_run
+ SELECT DISTINCT x.id, x.account_id, x.host_id, x.kind='agent_run' AS is_run
  FROM execution x JOIN command c ON c.execution_id=x.id
  WHERE x.account_id=ANY($2::text[]) AND c.host_id=x.host_id
  AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
   OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
-), readings AS NOT MATERIALIZED (
- SELECT c.account_id::text AS account_id, c.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq,
-  row_number() OVER (PARTITION BY c.account_id, coalesce(r.value->>'period','') ORDER BY e.seq DESC) AS recency
+), proven AS NOT MATERIALIZED (
+ SELECT c.account_id, c.host_id, e.id, e.payload, e.updated_at, e.seq, e.execution_id
  FROM quota_commands c JOIN event e ON e.execution_id=c.id
- CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
  WHERE e.type='limit_reading' AND NOT e.delta
  AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
       AND e.payload #>> '{data,quotaIdentityFingerprint}'=($3::jsonb->>c.account_id)
@@ -842,8 +840,26 @@ WITH quota_commands AS MATERIALIZED (
       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=($3::jsonb->>c.account_id)
      END
  AND ($1::timestamptz IS NULL OR e.updated_at >= $1::timestamptz)
+), readings AS (
+ -- The retained event supplies identity proof for both shapes. Keep its reading
+ -- when there is no exact hourly counterpart, including older unrolled events.
+ SELECT e.account_id::text AS account_id, e.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq
+ FROM proven e
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+ WHERE $1::timestamptz IS NULL OR NOT EXISTS (
+  SELECT 1 FROM limit_reading_hour h
+  WHERE h.execution_id=e.execution_id AND h.hour=date_trunc('hour', e.updated_at, 'UTC')
+   AND h.period=coalesce(r.value->>'period','') AND h.event_id=e.id AND h.event_seq=e.seq
+ )
+ UNION ALL
+ SELECT e.account_id::text AS account_id, e.host_id, h.reading, h.updated_at, h.event_seq
+ FROM limit_reading_hour h JOIN proven e ON e.id=h.event_id AND e.execution_id=h.execution_id AND e.seq=h.event_seq
+ WHERE $1::timestamptz IS NOT NULL AND h.updated_at >= $1::timestamptz
+), ranked AS (
+ SELECT account_id, host_id, reading, updated_at, event_seq, row_number() OVER (PARTITION BY account_id, coalesce(reading->>'period','') ORDER BY event_seq DESC) AS recency
+ FROM readings
 )
-SELECT account_id, host_id, reading, updated_at, event_seq FROM readings
+SELECT account_id, host_id, reading, updated_at, event_seq FROM ranked
  WHERE $1::timestamptz IS NOT NULL OR recency=1
  ORDER BY updated_at,event_seq
 `
@@ -1056,6 +1072,69 @@ func (q *Queries) LimitReadingsSince(ctx context.Context, arg LimitReadingsSince
 	for rows.Next() {
 		var i LimitReadingsSinceRow
 		if err := rows.Scan(&i.AccountID, &i.Reading, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const publicLimitsMonthlySpend = `-- name: PublicLimitsMonthlySpend :many
+SELECT account_id, date_trunc('month', started_at, 'UTC')::pg_catalog.timestamptz AS month,
+ coalesce(sum(cost_value) FILTER (WHERE cost_currency='USD' AND cost_basis='subscription' AND NOT has_direct_cost AND payload IS NULL),0)::float8 AS usd,
+ count(*) FILTER (WHERE cost_currency='USD' AND cost_basis='subscription' AND NOT has_direct_cost AND payload IS NULL AND cost_value IS NOT NULL)::bigint AS priced,
+ coalesce(sum(tokens_input),0)::bigint AS input_tokens, count(tokens_input)::bigint AS input_count,
+ coalesce(sum(tokens_output),0)::bigint AS output_tokens, count(tokens_output)::bigint AS output_count,
+ bool_or(stale OR has_direct_cost OR cost_unpriced > 0 OR payload IS NOT NULL
+  OR cost_currency IS DISTINCT FROM 'USD' OR cost_basis IS DISTINCT FROM 'subscription'
+  OR cost_value IS NULL OR tokens_input IS NULL OR tokens_output IS NULL)::bool AS partial
+FROM execution_spend
+WHERE account_id=ANY($1::text[]) AND is_sub AND tombstoned_at IS NULL
+ AND started_at >= $2::pg_catalog.timestamptz AND started_at < $3::pg_catalog.timestamptz
+GROUP BY account_id, month
+`
+
+type PublicLimitsMonthlySpendParams struct {
+	AccountIds []string
+	Since      time.Time
+	BeforeAt   time.Time
+}
+
+type PublicLimitsMonthlySpendRow struct {
+	AccountID    *string
+	Month        time.Time
+	Usd          float64
+	Priced       int64
+	InputTokens  int64
+	InputCount   int64
+	OutputTokens int64
+	OutputCount  int64
+	Partial      bool
+}
+
+func (q *Queries) PublicLimitsMonthlySpend(ctx context.Context, arg PublicLimitsMonthlySpendParams) ([]PublicLimitsMonthlySpendRow, error) {
+	rows, err := q.db.Query(ctx, publicLimitsMonthlySpend, arg.AccountIds, arg.Since, arg.BeforeAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PublicLimitsMonthlySpendRow
+	for rows.Next() {
+		var i PublicLimitsMonthlySpendRow
+		if err := rows.Scan(
+			&i.AccountID,
+			&i.Month,
+			&i.Usd,
+			&i.Priced,
+			&i.InputTokens,
+			&i.InputCount,
+			&i.OutputTokens,
+			&i.OutputCount,
+			&i.Partial,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
