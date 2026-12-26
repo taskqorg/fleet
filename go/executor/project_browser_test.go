@@ -409,6 +409,7 @@ const expected = {'x-dam-verification-token':token, 'x-dam-aux':auxToken};
 let socket;
 let requestID = 0;
 let lateTabReply;
+let createFixtureTab;
 const intercepted = new Map();
 const closedTargets = new Set();
 class Socket extends EventEmitter {
@@ -430,7 +431,9 @@ class Socket extends EventEmitter {
       return;
     }
     queueMicrotask(() => {
-      this.deliver({id, result: method === 'Page.getFrameTree' ? {frameTree:{frame:{id:'top'}}} : {}});
+      this.deliver({id, result: method === 'Page.getFrameTree' ? {frameTree:{frame:{id:'top'}}} :
+        method === 'Target.createTarget' ? {targetId:'extra'} : {}});
+      if (method === 'Target.createTarget') createFixtureTab();
       if (method === 'Target.setAutoAttach' && !sessionId) this.deliver({
         method:'Target.attachedToTarget', params:{sessionId:'fixture',targetInfo:{type:'page',targetId:'page'}}
       });
@@ -504,7 +507,17 @@ const browserInteractionFixture = `
 let resolveTab, activePage=page, extraClosed=0, touchEnabled=false;
 const extraPage={
   url:()=>origin+'/card',
-  waitForURL:async match=>assert.equal(match(new URL(origin+'/card')),true),
+  goto:async url=>{
+    assert.equal(url,origin+'/card');
+    refuses(await paused(origin+'/other',{resourceType:'Document'}, {},'GET','extra'));
+    sends(await paused(url,{resourceType:'Document'}, {},'GET','extra'),expected);
+    refuses(await paused(cfg.previewOrigins[0],{},expected,'GET','extra'));
+    assert.deepEqual([...closedTargets],['unsolicited']);
+    socket.deliver({method:'Fetch.requestPaused',sessionId:'extra',params:{
+      requestId:'in-flight',request:{url:origin+'/poll'},responseStatusCode:200,
+    }});
+    return {ok:()=>true};
+  },
   on:()=>{},
   bringToFront:async()=>{activePage=extraPage;},
   evaluate:async()=>activePage===extraPage,
@@ -518,32 +531,27 @@ const extraPage={
 page.bringToFront=async()=>{activePage=page;};
 page.evaluate=async (_,selector)=>{
   if (!selector) return activePage===page && extraClosed===1;
-  return {url:selector==='#outside'?cfg.previewOrigins[0]:origin+'/card',blank:true};
+  return selector==='#outside'?cfg.previewOrigins[0]:origin+'/card';
 };
 const select=page.locator;
 page.locator=selector=>({
   ...select(selector),
   click:async options=>{
     assert.equal(selector,'css=#card');
-    if (options.trial) return;
-    socket.deliver({method:'Target.attachedToTarget',params:{
-      sessionId:'extra',targetInfo:{type:'page',targetId:'extra'},
-    }});
-    socket.deliver({method:'Target.attachedToTarget',params:{
-      sessionId:'unsolicited',targetInfo:{type:'page',targetId:'unsolicited',openerId:'page'},
-    }});
-    refuses(await paused(origin+'/other',{resourceType:'Document'}, {},'GET','extra'));
-    sends(await paused(origin+'/card',{resourceType:'Document'}, {},'GET','extra'),expected);
-    refuses(await paused(cfg.previewOrigins[0],{},expected,'GET','extra'));
-    assert.deepEqual([...closedTargets],['unsolicited']);
-    socket.deliver({method:'Fetch.requestPaused',sessionId:'extra',params:{
-      requestId:'in-flight',request:{url:origin+'/poll'},responseStatusCode:200,
-    }});
-    resolveTab(extraPage);
+    assert.equal(options.trial,true);
   },
   boundingBox:async()=>({x:4,y:6,width:12,height:18}),
 });
 context.waitForEvent=()=>new Promise(resolve=>{resolveTab=resolve;});
+createFixtureTab=()=>{
+  socket.deliver({method:'Target.attachedToTarget',params:{
+    sessionId:'extra',targetInfo:{type:'page',targetId:'extra'},
+  }});
+  socket.deliver({method:'Target.attachedToTarget',params:{
+    sessionId:'unsolicited',targetInfo:{type:'page',targetId:'unsolicited',openerId:'page'},
+  }});
+  resolveTab(extraPage);
+};
 let touchEvents=[];
 context.newCDPSession=async current=>({
   detach:async()=>assert.equal(touchEnabled,false),

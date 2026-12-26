@@ -555,6 +555,7 @@ async function paused(sessionId,event) {
 async function attached(event, parentSession) {
   if(closing)return;
   const parentTab=tabSessions.get(parentSession);
+  const candidate=tab;
   if (parentTab?.retiring) return;
   const {sessionId,targetInfo}=event;
   if(targetInfo.type==='service_worker') {await targetSend(null,'Target.closeTarget',{targetId:targetInfo.targetId});return;}
@@ -562,19 +563,9 @@ async function attached(event, parentSession) {
     if (!primaryTarget) {
       primaryTarget=targetInfo.targetId;
       primarySession=sessionId;
-    } else if (tab?.opening && !tab.target && (!targetInfo.openerId || targetInfo.openerId===primaryTarget)) {
-      tab.target=targetInfo.targetId;
-      tab.session=sessionId;
-      tabSessions.set(sessionId,tab);
-      if (emulation) {
-        await targetSend(sessionId,'Emulation.setDeviceMetricsOverride',{
-          ...viewports[emulation.viewport],deviceScaleFactor:1,mobile:false,
-        });
-        await targetSend(sessionId,'Emulation.setEmulatedMedia',{features:[
-          {name:'prefers-color-scheme',value:emulation.colorScheme},
-          {name:'prefers-reduced-motion',value:'reduce'},
-        ]});
-      }
+    } else if (candidate?.created && targetInfo.targetId===(await candidate.created).targetId && candidate===tab && !closing) {
+      candidate.session=sessionId;
+      tabSessions.set(sessionId,candidate);
     } else {
       await targetSend(null,'Target.closeTarget',{targetId:targetInfo.targetId});
       return;
@@ -597,6 +588,7 @@ async function attached(event, parentSession) {
   await targetSend(sessionId,'Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
   await targetSend(sessionId,'Runtime.runIfWaitingForDebugger');
   if(targetInfo.targetId===primaryTarget)initialResolve();
+  if(tabSessions.get(sessionId)===tab && tab?.session===sessionId)tab.intercepted();
 }
 const fetchResolutions = new Set(['Fetch.continueRequest','Fetch.continueResponse','Fetch.failRequest']);
 async function targetMessage(event) {
@@ -958,30 +950,30 @@ async function openTab(current, args) {
     const link=links[0];
     if (links.length!==1 || !(link instanceof HTMLAnchorElement) ||
         !link.hasAttribute('href') || link.hasAttribute('download')) return null;
-    return {url:link.href,blank:link.target.toLowerCase()==='_blank'};
+    return link.href;
   },selector);
-  if (!link || !permitted(link.url) || requestOrigin(link.url)!==requestOrigin(source))
+  if (!link || !permitted(link) || requestOrigin(link)!==requestOrigin(source))
     throw new BrowserProblem('tab', true);
   requireScopedPage(current);
-  const destination=new URL(link.url);
+  const destination=new URL(link);
   destination.hash='';
-  tab={original:current,origin:requestOrigin(source),destination:destination.href,opening:true};
-  const [opened]=await Promise.all([
-    context.waitForEvent('page',{timeout}),
-    current.locator('css='+selector).click({timeout,modifiers:link.blank?[]:['ControlOrMeta']})
-  ]);
-  tab.opening=false;
+  tab={original:current,origin:requestOrigin(source),destination:destination.href};
+  const ready=new Promise(resolve=>{tab.intercepted=resolve;});
+  const pageEvent=context.waitForEvent('page',{timeout});
+  tab.created=targetSend(null,'Target.createTarget',{url:'about:blank'});
+  const [opened,{targetId}]=await Promise.all([pageEvent,tab.created,ready]);
   const cdp=await context.newCDPSession(opened);
   try {
     const {targetInfo}=await cdp.send('Target.getTargetInfo');
-    if (targetInfo.targetId!==tab.target) throw new BrowserProblem('tab');
+    if (targetInfo.targetId!==targetId) throw new BrowserProblem('tab');
   } finally {
     await cdp.detach();
   }
-  await opened.waitForURL(url=>url.href===link.url,{timeout,waitUntil:'domcontentloaded'});
-  if (tab.destination || current.url()!==source) throw new BrowserProblem('tab');
   observePage(opened);
   await applyEmulation(opened);
+  const response=await opened.goto(link,{waitUntil:'domcontentloaded'});
+  if (!response?.ok() || tab.destination || opened.url()!==link || current.url()!==source)
+    throw new BrowserProblem('tab');
   await opened.bringToFront();
   page=opened;
 }
