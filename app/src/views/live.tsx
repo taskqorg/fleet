@@ -602,22 +602,25 @@ export function Live(props: { wall: boolean }) {
     if (routeFailures()) return `${routeFailures()} need attention`;
     return `${rows.filter(r => r.provenBy === 'run').length} / ${rows.length} confirmed by run`;
   };
-  const ciUnknown = () => stale() || !!ciOp.error || kept(ciOp) || !ciOp.data?.runners;
+  const ciUnconfirmed = () => stale() || !!ciOp.error || kept(ciOp) || !ciOp.data;
+  const ciUnknown = () => ciUnconfirmed() || !ciOp.data?.runners;
   const offlineCI = () => ci().filter(r => r.trouble).length;
   const waitingCI = () => ciOp.data?.jobs.filter(j => j.status === 'queued').length ?? 0;
   const failedCI = () => ciOp.data?.failedJobs?.length ?? 0;
   const ciIssues = () => ciUnknown() || !!offlineCI() || !!waitingCI() ||
     !!ciOp.data?.problems.length || !!failedCI() || !!ciOp.data?.runsUncounted;
   const checksLabel = () => {
-    const ci = ciUnknown() ? 'CI unconfirmed' : [
+    const problems = ciOp.data?.problems.length ?? 0;
+    const ci = ciUnconfirmed() ? 'CI unconfirmed' : [
       failedCI() ? `${failedCI()} failed` : '',
       waitingCI() ? `${waitingCI()} queued` : '',
       offlineCI() ? `${offlineCI()} offline` : '',
-      ciOp.data?.problems.length ? `${ciOp.data.problems.length} problems` : '',
+      problems ? `${problems} ${problems === 1 ? 'problem' : 'problems'}` : '',
       ciOp.data?.runsUncounted ? `${ciOp.data.runsUncounted} uncounted` : '',
+      ciUnknown() ? 'runners unconfirmed' : '',
     ].filter(Boolean).join(' · ');
     const routes = routeUnknown() ? 'Routes unconfirmed' : routeFailures() ? `${routeFailures()} routes need attention` : '';
-    return [ci && (ciUnknown() ? ci : `CI · ${ci}`), routes].filter(Boolean).join(' · ') || 'CI & routes';
+    return [ci && (ciUnconfirmed() ? ci : `CI · ${ci}`), routes].filter(Boolean).join(' · ') || 'CI & routes';
   };
   const ciSummary = () => {
     const data = ciOp.data;

@@ -646,11 +646,11 @@
   @container live-charts (width < 20rem) {
     .live-machine { grid-template-columns: minmax(0, 1fr); }
   }
-  @container live-projects (width < 21rem) {
-    .live-project-head { display: none; }
-    .live-project-row .live-project-grid { grid-template-columns: repeat(auto-fit, minmax(4.5rem, 1fr)); text-align: start; }
-    .live-project-name { grid-column: 1 / -1; }
-    .live-project-label { display: block; color: var(--fg-muted); font-size: var(--font-size-xs); }
+  @container live-projects (width < 22rem) {
+    :where(.live-projects:not([data-icons=yes])) .live-project-head { display: none; }
+    :where(.live-projects:not([data-icons=yes])) .live-project-row .live-project-grid { grid-template-columns: repeat(auto-fit, minmax(4.5rem, 1fr)); text-align: start; }
+    :where(.live-projects:not([data-icons=yes])) .live-project-name { grid-column: 1 / -1; }
+    :where(.live-projects:not([data-icons=yes])) .live-project-label { display: block; color: var(--fg-muted); font-size: var(--font-size-xs); }
   }
   @container live (width < 23rem) {
     .live-resource-head { display: none; }
@@ -847,12 +847,12 @@
 .live .li-compact-facts dt i{border-radius:2px}
 .live .live-side>.live-projects,.live .live-side>.live-hosts{min-width:0}
 .live .live-project-head,.live .live-project-row .live-project-grid{grid-template-columns:minmax(0,1fr) 3.4rem 2.25rem 2.6rem 4.35rem minmax(2.7rem,.58fr)}
-@container live-projects (width < 21rem){
-  .live .live-project-head{display:none}
-  .live .live-project-row .live-project-grid{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:var(--space-1)}
-  .live .live-project-name{grid-column:1/4}
-  .live .live-project-row .live-project-value:last-child{grid-area:1/4}
-  .live .live-project-value:last-child .live-project-label{display:none}
+@container live-projects (width < 22rem){
+  .live :where(.live-projects:not([data-icons=yes])) .live-project-head{display:none}
+  .live :where(.live-projects:not([data-icons=yes])) .live-project-row .live-project-grid{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:var(--space-1)}
+  .live :where(.live-projects:not([data-icons=yes])) .live-project-name{grid-column:1/4}
+  .live :where(.live-projects:not([data-icons=yes])) .live-project-row .live-project-value:last-child{grid-area:1/4}
+  .live :where(.live-projects:not([data-icons=yes])) .live-project-value:last-child .live-project-label{display:none}
 }
 
 @container fleet-table (width < 29rem){
@@ -905,10 +905,6 @@
 .live .live-projects .live-project-head>span{display:inline-flex;align-items:center;justify-content:center;min-block-size:1.6rem}
 .live .live-projects[data-icons=yes] .live-project-grid{grid-template-columns:minmax(0,1fr) repeat(4,2.2rem) minmax(3rem,.42fr)}
 .live .live-project-head .icon{inline-size:1rem;block-size:1rem}
-@container live-projects (width < 21rem){
-  .live .live-projects[data-icons] .live-project-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
-  .live .live-projects[data-icons] .live-project-head{display:none}
-}
 .live .live-project-value .mono[data-tip]{display:inline-block;min-inline-size:1.4rem;text-align:center}
 .live .live-project-label .icon{inline-size:1rem;block-size:1rem}
 .live .live-project-grid .live-project-value{font-variant-numeric:tabular-nums}
@@ -1159,7 +1155,7 @@
   margin-inline-start: calc(-1 * (var(--rail) + var(--space-1)));
 }
 @container live-projects (width < 21rem) {
-  .live .live-projects[data-icons] .live-project-head:has(> .live-h) { display: grid; padding-inline-start: var(--edge); }
-  .live .live-project-head > .live-h { grid-column: 1 / -1; margin-inline-start: 0; }
-  .live .live-project-head:has(> .live-h) > span { display: none; }
+  .live .live-projects[data-icons=yes] .live-project-grid {
+    grid-template-columns: minmax(0,1fr) repeat(4,1.55rem) minmax(2.25rem,.42fr);
+  }
 }

@@ -67,10 +67,8 @@ export function DeliveryPace(p: {
     !last || point.cell.atMs! > last.cell.atMs! ? point : last, undefined));
   const selected = () => {
     const row = selection()?.row ?? latest()?.row ?? 0;
-    if (pinned()) return pinned();
     if (!p.cursor) return selection() ?? latest();
-    const kept = p.cursor.keptHour;
-    const shared = p.cursor.previewHour ?? kept;
+    const shared = p.cursor.previewHour ?? p.cursor.keptHour;
     const index = shared == null ? -1 : indexOf(shared);
     return { row, at: Number.isInteger(index) && index >= 0 && index < p.data.buckets ? shared! : at(p.data.buckets - 1) };
   };
@@ -85,7 +83,7 @@ export function DeliveryPace(p: {
   const index = () => selected() ? indexOf(selected()!.at) : p.data.buckets - 1;
   const point = () => points().find(item => item.at === selected()?.at && item.row === selected()?.row);
   const visiblePin = () => pinned() && points().find(item => sameObject(item, pinned()!));
-  const selectedPr = () => (pinned() ? visiblePin() : point())?.cell.pr;
+  const selectedPr = () => point()?.cell.pr;
   const x = (i: number) => (i + .5) * 100 / p.data.buckets;
   const onPlot = () => index() >= 0 && index() < p.data.buckets;
   const interval = (start: number) => `${day(start)} · ${hour(start)}–${hour(start + p.data.bucketMs)} UTC`;
@@ -124,9 +122,10 @@ export function DeliveryPace(p: {
       </>}</Show>
     </>;
   };
-  const candidates = () => points().filter(item => item.row === selected()?.row);
-  const previous = () => candidates().findLast(item => item.at < (selected()?.at ?? 0));
-  const next = () => candidates().find(item => item.at > (selected()?.at ?? 0));
+  const stepFrom = () => pinned() ?? selected();
+  const candidates = () => points().filter(item => item.row === stepFrom()?.row);
+  const previous = () => candidates().findLast(item => item.at < (stepFrom()?.at ?? 0));
+  const next = () => candidates().find(item => item.at > (stepFrom()?.at ?? 0));
   const move = (direction: number) => {
     const target = direction < 0 ? previous() : next();
     if (target) pinned() ? pinHour(target) : selectHour(target);
