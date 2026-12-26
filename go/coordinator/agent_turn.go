@@ -64,12 +64,13 @@ var (
 	errBotRuleDisabled      = errors.New("Bot automation rule is disabled")
 )
 
-func promoteHoldErr(err error, m agentQueued) bool {
+func promoteHoldErr(err error) bool {
 	if err == nil {
 		return false
 	}
 	var wait *botPermissionWait
-	return errors.Is(err, errBotAutomationsPaused) ||
+	return taskTurnStopped(err) ||
+		errors.Is(err, errBotAutomationsPaused) ||
 		errors.Is(err, errBotRuleDisabled) ||
 		errors.Is(err, errSessionTransitionPermission) ||
 		errors.Is(err, errTaskMessagePermission) ||
@@ -77,8 +78,8 @@ func promoteHoldErr(err error, m agentQueued) bool {
 		errors.Is(err, errBotPendingTransition)
 }
 
-func endPromoteSpan(span *obs.Span, err error, m agentQueued) {
-	if promoteHoldErr(err, m) {
+func endPromoteSpan(span *obs.Span, err error) {
+	if promoteHoldErr(err) {
 		span.Set("fleet.hold", err.Error())
 		span.End(nil)
 		return
@@ -305,7 +306,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
-			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
+			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw, OOMRetry: q.oomRetry},
 		FreshContext:       freshContext,
 		YieldsToOwnerInput: yieldsToOwnerInput(prov), AutomaticStart: automaticStart}
 	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
@@ -1343,10 +1344,10 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
 			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
-			endPromoteSpan(call, err, m)
+			endPromoteSpan(call, err)
 			return e, err
 		}()
-		endPromoteSpan(es, err, m)
+		endPromoteSpan(es, err)
 		if err != nil {
 			if errors.Is(err, errDesignImpactReduced) || errors.Is(err, errBotRuleDisabled) ||
 				(errors.Is(err, errBotAutomationsPaused) && !addressedBotRequest(m.TriggerID, m.RequestID, m.BotWake)) {

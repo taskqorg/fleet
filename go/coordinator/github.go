@@ -608,7 +608,7 @@ func isTransientForgeGatewayFailure(code string, status int) bool {
 	switch code {
 	case "provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
 		"client-timeout", "unreachable", "connection-lost",
-		"draining", "all-keys-cooling-down", "spool-failed":
+		"draining", contract.GatewayBusyCode, "all-keys-cooling-down", "spool-failed":
 		return true
 	}
 	if code == fmt.Sprintf("http-%d", status) || code == fmt.Sprintf("provider-%d", status) || code == fmt.Sprintf("edge-%d", status) {
@@ -639,7 +639,7 @@ func isTransientObservationCause(cause string) bool {
 	lower := strings.ToLower(cause)
 	for _, token := range []string{
 		"provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
-		"client-timeout", "connection-lost", "draining", "all-keys-cooling-down", "spool-failed",
+		"client-timeout", "connection-lost", "draining", contract.GatewayBusyCode, "all-keys-cooling-down", "spool-failed",
 		": unreachable ",
 	} {
 		if strings.Contains(lower, token) {

@@ -213,7 +213,7 @@ jobs:
           key: ui-stability-chromium-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Run scripts/check.sh smoke
         if: needs.reuse.outputs.evidence == ''
-        run: scripts/check.sh smoke
+        run: timeout --verbose --kill-after=10s 10m scripts/check.sh smoke
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.

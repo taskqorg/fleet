@@ -24,6 +24,39 @@ Scene discovery uses `packages/ui/book/scenes/<area>/<surface>/<scenario>/scene.
 
 The designer takes the pictures in its own run with the managed browser: the [book capture](../../packages/ui/book/README.md#capture) for a standalone scene, or the application shell on the normal route with synthetic fixtures. Label a demo shell as one in its option. The card says the pictures were taken by the designer. Fleet checks only that each is a stored artifact of the task; it renders no second copy and compares no pixels before the owner chooses.
 
+### Reproduce a selected design
+
+An open design choice compares meaningful alternatives. Once the owner selects a revision, reproduce that revision. Use the same retained handoff for the designer, writer and reviewer. Keep exploratory drafts and screenshots as task artifacts as soon as they can be resumed. Download and hash-check retained files before presenting the card, at handoff and after recovery. A missing artifact or an unrecoverable fixture is a gap.
+
+- Pin the source revision, component and dependency versions, executable launch and probe instructions, and normalized fixture bytes in a handoff manifest. Re-create realistic distributions, density, identities and relationships, including absent values and actual zeroes. Record coverage and gaps. Keep only anonymized data. Review the package for secrets, personal data and raw provider replies before uploading.
+- Select card pictures by the operator's action. Start with a readable overview in context. Follow with a large before and after detail of the same object, and at phone width show the bottleneck and the result of a tap. Match the fixture, viewport, theme, zoom and crop across alternatives. Check access denied, empty, partial, longest labels, both themes and zoom in the verification set. Keep additional diagnostic frames outside the option pictures. Inspect each selected frame for clipping, duplicates and whether its caption describes the observed action and object. Test external links against the destination identity, including run attempt and job where relevant.
+- Before opening the draft comparison, replay the selected reference. Before ready, replay the same actions against the exact candidate, retain the comparison and give the reviewer the same manifest and artifacts. Repeat on a changed candidate or queue tree and at delivery where the existing live procedure applies. Missing required evidence or a required difference blocks ready through the writer and independent review procedure. Resolve it with a repair or an explicit owner decision for the affected case and revision. Cite that decision with the diff. The checker still reports the difference.
+- For an existing selection, use the stored decision and artifacts. Add the comparison as supplemental evidence on that task, with the original decision code and artifact hashes. Keep the stored choice and admission. If an original observation cannot be restored, say which case is unproved. A reconstructed fixture can exercise the scenario and state the limits of the comparison.
+
+Run the [handoff checker and pilot](#run-the-handoff-check) from the repository checkout.
+
+#### Run the handoff check
+
+1. Put a JSON manifest beside the anonymized inputs. Use `version: 1`, a `referenceHead` (full source commit), `components` (version or dependency lock reference) and `coverage` (fixture distributions, density, relations, states and reconstruction limits). List `files` with unique `role` entries for `source`, `fixture`, `recipe` and any extra input. Each entry has `path` and `sha256`. The recipe identifies the commands, normal routes and browser probes. Review the source and recipes before executing them.
+2. List `cases` in the manifest. Each has a unique `id`, a `route`, a `viewport` with `width` and `height`, a `theme`, a `zoom` percentage, and ordered `steps`. A step has an `action`, the stable `object` it addresses and an `expect` object projecting visible values, states, link targets and any required measurements. Use JSON null for a measured missing value. Use `required: false` on an optional case. For a retained card frame, also set `frame` on the step to its caption. Include an overview and the before/after pair in the comparable cases.
+3. Run `node scripts/fdesign-check.mjs handoff handoff.json`. Retain the manifest hash and associate the manifest and inputs with the same selection as its pictures. Record each bundle path, artifact ID and hash in the task handoff. For existing selections, cite the selected artifact hashes and the supplemental manifest hash separately. Transfer these exact artifacts as reviewer attachments. Fleet prefixes staged filenames. Copy the staged files into private scratch at the recorded bundle paths and verify the reconstructed directory before replaying it.
+4. Replay the recipe against the reference, then against the clean, exact candidate checkout. Save each observation JSON with the served `head`, the `handoffSha256` returned by step 3, and ordered `cases` with the same IDs and environment fields. Steps record `action`, `object` and observed `values`. A frame step records `frame: {caption, path, sha256}` for the original PNG alongside the observation file. A measurement that cannot be taken uses `unavailable` with the reason on its case. Capture observed values from the rendered state or the destination, including a returned object's identity. Record normal app-shell routes, focus, scroll and state after return. Independently inspect image content, cropping, readability and touch interaction.
+5. Run the comparison with both observation files and the retained manifest hash. Before handoff, use the reference observation in both positions and supply its recorded commit. Before ready, use the candidate observation in the second position and use Git to obtain its exact head.
+
+   ```sh
+   node scripts/fdesign-check.mjs compare handoff.json reference.json candidate.json RETAINED_MANIFEST_SHA256 "$(git rev-parse HEAD)"
+   ```
+
+   Save the JSON output with the observation, original images and commands. A nonzero result prevents ready until resolved. Optional gaps remain visible in the result. The reviewer compares the manifest hash with the retained handoff, reruns the checker with its own `HEAD` or inspects the exact-head checker output and source observations, and checks any cited owner decision. The CLI verifies declarations and hashes. Browser observations and owner authority come from the recorded browser runs and Fleet selection.
+
+Run the anonymized Queue and Hosts replay from a committed checkout:
+
+```sh
+node scripts/fdesign-pilot.mjs
+```
+
+The replay demonstrates the evidence format and rejects lost job/attempt fields with identical image bytes. It uses synthetic equivalents of the December 18 UTC window and reports genuine browser and historical-data gaps separately.
+
 ### Task stages
 
 At intake, the ops API and MCP require `completionRequirements.visualImpact` for new Fleet tasks (`visual`, `unknown`, `minor-ui` or `nonvisual`). The creator supplies the classification with the scope. Omission returns a validation error before a task is created. Existing callers add the field to their next create and use `unknown` for scope that still needs design triage. A legacy Fleet task without a declaration needs `task_update.visualImpact` before its first writer. Writers that already started on legacy tasks retain their history and continuation rules. Fleet’s internal definition publishing declares `nonvisual`. Held YouTrack intake and retries of older tasks without an impact declaration require classification before a writer can start.

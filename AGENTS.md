@@ -4,6 +4,8 @@ Every agent attempt: read [fleet.md](fleet.md) first, then every shared-core fil
 
 For feature and bugfix work, find the affected topic in the [specification guide](docs/README.md) and read and edit its owning specification. Change `fleet.md` for core invariants, architecture boundaries or the subsystem map. The domain contracts under `docs/contracts/` are binding subsystem specifications.
 
+On Linux Fleet, use the [heavy-check path](docs/designs/fleet-host-cleanup.md#linux-fleet-heavy-checks) for temporary PostgreSQL fixtures and full Go checks. Keep heavy checks in sequence and use the runner's `TMPDIR` for temporary files.
+
 Architecture standard: docs/designs/fleet-standard.md; rules checked by go/coordinator/design_rules_test.go. Its [engineering principles](docs/designs/fleet-standard.md#engineering-principles) bind every attempt.
 
 Design or UI work: run `node scripts/ui-context.ts <page>` and read the principles card and the linked specifications. For work across pages, start with [owner rules](docs/design-system/owner-rules.md) and [Design first](docs/design-system/README.md#design-first). Follow the applicable procedure there before production coding, including for restorations. The [Design-First UI skill](config/skills/design-first-ui/SKILL.md) covers the preview stage. Build screens from `packages/ui`. Run `pnpm run check:design` and read its report.

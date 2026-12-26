@@ -239,7 +239,10 @@ for name, way in expected.items():
 `
 
 func copyLeavesTheHostAlone(t *testing.T, run func(command string) (status string, exitCode int, output string)) {
-	folder, abstract, marker := t.TempDir(), "fleet-review-run-"+newID(), "MARKER_"+newID()
+	folder, err := os.MkdirTemp("/tmp", "fleet-review-") // the pathname socket must fit in sockaddr_un
+	noErr(t, err)
+	t.Cleanup(func() { noErr(t, os.RemoveAll(folder)) })
+	abstract, marker := "fleet-review-run-"+newID(), "MARKER_"+newID()
 	port := func(l net.Listener, err error) string {
 		noErr(t, err)
 		t.Cleanup(func() { l.Close() })

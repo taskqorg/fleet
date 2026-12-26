@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,6 +52,19 @@ func browserThatDidNotStartSaysSo(t *testing.T) {
 	if got := jStr(decM(strings.TrimSpace(string(out))), "error", "message"); got != want {
 		t.Errorf("reply: %s", got)
 	}
+	for _, probe := range []struct {
+		marker string
+		want   error
+	}{
+		{"probe_timeout", context.DeadlineExceeded},
+		{"identity_mismatch", browserProbeError("identity_mismatch")},
+	} {
+		cmd := exec.Command("/bin/sh", "-c", `printf '%s\n' "$1"; exit 1`, "probe", probe.marker)
+		if err := browserProbeCommand(t.Context(), cmd, true); !errors.Is(err, probe.want) {
+			t.Errorf("probe %s returned %v, want %v", probe.marker, err, probe.want)
+		}
+	}
+
 }
 
 func browserFixture(t *testing.T, script, bindings string) (dir string) {

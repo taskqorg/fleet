@@ -10,7 +10,29 @@ set -eo pipefail
 cd "$(dirname "$0")/.."
 pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
-step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
+if [[ $(uname -s) == Linux && -n ${FLEET_EXECUTION_ID:-} && ${FLEET_CHECK_SCRATCH:-} != 1 ]]; then
+  case ${1:-all} in
+    go-build) exec scripts/check-scratch.sh -- scripts/check.sh "$@" ;;
+    go|go-test|smoke|all) exec scripts/check-scratch.sh --pg -- scripts/check.sh "$@" ;;
+  esac
+fi
+step() {
+  local t=$SECONDS
+  echo "check: starting $*"
+  "$@"
+  echo "check: $* ($((SECONDS - t)) s)"
+}
+in_dir() (cd "$1" || exit; shift; "$@")
+# The build and run stages each own their job list. In a Fleet execution, finish
+# each job before starting the next, including the PostgreSQL-using shards.
+check_job() {
+  if [[ ${FLEET_CHECK_SCRATCH:-} == 1 ]]; then
+    "$@" || failed=1
+  else
+    "$@" &
+    pids+=("$!")
+  fi
+}
 # The expected wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU). It is a signal, not a
 # limit: a slower run passes with a warning (docs/designs/fleet-delivery-pipeline.md#checks-per-change; owner 2026-12-23).
 # Compiling the test binaries happens first and is printed on its own. The package timeout only ends a stalled test, with
@@ -27,9 +49,8 @@ go_test_build() {
   echo "$rest" > "$out/bin/rest.packages"
   # go test -c -o <dir>/ names each binary after the last element of its package path.
   [ -z "$(echo "$rest" | sed 's,.*/,,' | sort | uniq -d)" ] || { echo "check: two test packages share a last path element"; return 1; }
-  (cd go && go test -c -o "$out/bin/" $rest) &
-  pids+=($!)
-  for pkg in coordinator executor; do (cd go && go test -c -o "$out/bin/$pkg.test" "./$pkg") & pids+=($!); done
+  check_job in_dir go go test -c -o "$out/bin/" $rest
+  for pkg in coordinator executor; do check_job in_dir go go test -c -o "$out/bin/$pkg.test" "./$pkg"; done
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
   [ "$failed" = 0 ] || return 1
   for pkg in coordinator executor; do
@@ -50,17 +71,15 @@ go_test_run() {
   local out=$1 pkg i pids=() p failed=0 bin
   for pkg in coordinator executor; do
     for ((i = 0; i < 4; i++)); do
-      (cd "go/$pkg" && FLEET_REQUIRE_PG=1 go tool test2json -t -p "fleet/$pkg" "$out/bin/$pkg.test" -test.v=test2json -test.paniconexit0 \
-        -test.timeout "$gotimeout" -test.run "$(cat "$out/$pkg-shard-$i.regex")" > "$out/$pkg-$i.json") &
-      pids+=($!)
+      check_job in_dir "go/$pkg" env FLEET_REQUIRE_PG=1 go tool test2json -t -p "fleet/$pkg" "$out/bin/$pkg.test" -test.v=test2json -test.paniconexit0 \
+        -test.timeout "$gotimeout" -test.run "$(cat "$out/$pkg-shard-$i.regex")" > "$out/$pkg-$i.json"
     done
   done
   for pkg in $(cat "$out/bin/rest.packages"); do
     bin=$out/bin/${pkg##*/}.test
     [ -x "$bin" ] || { echo "check: no test binary for $pkg"; failed=1; continue; }
-    (cd "go/${pkg#fleet/}" && FLEET_REQUIRE_PG=1 go tool test2json -t -p "$pkg" "$bin" -test.v=test2json -test.paniconexit0 \
-      -test.timeout "$gotimeout" > "$out/${pkg##*/}.json") &
-    pids+=($!)
+    check_job in_dir "go/${pkg#fleet/}" env FLEET_REQUIRE_PG=1 go tool test2json -t -p "$pkg" "$bin" -test.v=test2json -test.paniconexit0 \
+      -test.timeout "$gotimeout" > "$out/${pkg##*/}.json"
   done
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
   return "$failed"

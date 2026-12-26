@@ -28,6 +28,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/stdlib"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -248,9 +249,21 @@ func (g *gateway) accessPG(name string, l *accessLink, a *contract.GatewayAccess
 		return cur.client.DialContext(ctx, "tcp", addr)
 	}
 	cfg.LookupFunc = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+	boundPostgresReply(cfg)
 	l.db = stdlib.OpenDB(*cfg)
 	l.db.SetConnMaxIdleTime(5 * time.Minute)
 	return l.db, nil
+}
+
+func boundPostgresReply(cfg *pgx.ConnConfig) {
+	build := cfg.BuildFrontend
+	cfg.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		f := build(r, w)
+		// The driver reads an entire message before the row budget can be checked.
+		// Leave room above the JSON cap for PostgreSQL's field and wire overhead.
+		f.SetMaxBodyLen(2 * providerBytes)
+		return f
+	}
 }
 
 // accessArgs: the arguments of a project access tool.
@@ -262,6 +275,27 @@ type accessArgs struct {
 
 var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
 
+func (q *request) isSQLRead() bool {
+	return q.p.Transport != nil &&
+		(*q.p.Transport == contract.GatewayTransportPostgres || *q.p.Transport == contract.GatewayTransportMysql) &&
+		(q.tool == "sql_query" || q.tool == "sql_schema")
+}
+
+// go-pgquery compiles and retains a separate WASM runtime for each overlapping parser call.
+var pgParserMu sync.Mutex
+
+func scanPostgres(text string) (*pg.ScanResult, error) {
+	pgParserMu.Lock()
+	defer pgParserMu.Unlock()
+	return pgquery.Scan(text)
+}
+
+func parsePostgres(text string) (*pg.ParseResult, error) {
+	pgParserMu.Lock()
+	defer pgParserMu.Unlock()
+	return pgquery.Parse(text)
+}
+
 // sqlText: one statement without a trailing semicolon; for read, it must start with a read keyword (the database
 // user's grants refuse the rest anyway). On PostgreSQL its own parser counts the statements when a ; is left, so one in
 // a string, quoted identifier, dollar quote or comment is not a second statement; the server refuses a second one too,
@@ -269,7 +303,7 @@ var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|
 func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (string, error) {
 	s := strings.TrimSpace(text)
 	if postgres { // leading comments as PostgreSQL reads them: block comments nest
-		scan, err := pgquery.Scan(s)
+		scan, err := scanPostgres(s)
 		if err != nil {
 			return "", err
 		}
@@ -305,7 +339,7 @@ func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (str
 		if !postgres {
 			return "", errors.New("one statement per call (a ; inside a string literal counts too)")
 		}
-		tree, err := pgquery.Parse(s)
+		tree, err := parsePostgres(s)
 		if err != nil {
 			return "", err
 		}
@@ -354,20 +388,29 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 			return out, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, text)
+	queryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rows, err := tx.QueryContext(queryCtx, text)
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
+	defer func() {
+		cancel()
+		rows.Close()
+	}()
 	if out.Columns, err = rows.Columns(); err != nil {
 		return out, err
 	}
+	vals := make([]any, len(out.Columns))
+	ptrs := make([]any, len(vals))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
 	size := int64(0)
 	for rows.Next() {
-		vals := make([]any, len(out.Columns))
-		ptrs := make([]any, len(vals))
-		for i := range vals {
-			ptrs[i] = &vals[i]
+		if maxRows > 0 && int64(len(out.Rows)) >= maxRows {
+			out.Truncated = true
+			break
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return out, err
@@ -387,15 +430,18 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 			}
 		}
 		b, _ := json.Marshal(row)
-		if (maxRows > 0 && int64(len(out.Rows)) >= maxRows) || size+int64(len(b)) > cap {
+		if size+int64(len(b)) > cap {
 			out.Truncated = true
-			out.Note = fmt.Sprintf("stopped after %d rows: maxRows or the reply size limit of %d bytes; narrow the query or page with LIMIT/OFFSET", len(out.Rows), cap)
 			break
 		}
 		size += int64(len(b)) + 1
 		out.Rows = append(out.Rows, row)
 	}
 	out.RowCount = len(out.Rows)
+	if out.Truncated {
+		out.Note = fmt.Sprintf("stopped after %d rows: maxRows or the reply size limit of %d bytes; narrow the query or page with LIMIT/OFFSET", out.RowCount, cap)
+		return out, nil
+	}
 	return out, rows.Err()
 }
 
@@ -467,10 +513,13 @@ func (g *gateway) queryColumns(ctx context.Context, db *sql.DB, text string) str
 func accessQueryError(err error) string {
 	var pe *pgconn.PgError
 	var my *mysql.MySQLError
+	var tooLarge *pgproto3.ExceededMaxBodyLenErr
 	var state string
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "caller-cancelled"
+	case errors.As(err, &tooLarge):
+		return "reply-too-large"
 	case errors.As(err, &pe):
 		state = pe.Code
 	case errors.As(err, &my):
@@ -538,6 +587,10 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 	ctx, cancel := context.WithTimeout(callerCtx, g.config.requestTimeout*4)
 	defer cancel()
 	failed := func(status int, code string, err error, detail string) *answer {
+		if code == "reply-too-large" {
+			status = 413
+			err = errors.New("a PostgreSQL reply message exceeds 32 MiB; select fewer fields or smaller values")
+		}
 		if code == "caller-cancelled" || errors.Is(callerCtx.Err(), context.Canceled) {
 			status, code, err = 499, "caller-cancelled", context.Canceled
 		}
@@ -681,7 +734,7 @@ var writeDenied = []string{
 // writeStatement uses PostgreSQL's parser so quoting and statement boundaries agree with the server.
 func writeStatement(text string, deny []string) (string, error) {
 	s := strings.TrimSpace(text)
-	tree, err := pgquery.Parse(s)
+	tree, err := parsePostgres(s)
 	if err != nil {
 		return "", err
 	}

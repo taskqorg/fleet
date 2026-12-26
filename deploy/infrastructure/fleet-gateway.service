@@ -13,6 +13,8 @@ Restart=always
 RestartSec=1
 TimeoutStopSec=45
 NoNewPrivileges=true
+MemoryMax=2G
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

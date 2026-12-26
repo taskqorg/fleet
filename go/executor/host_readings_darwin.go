@@ -12,10 +12,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"fleet/contract"
 	"fleet/obs"
 )
 
 type hostMemoryActivity struct{}
+
+func (*hostMemoryActivity) placement(*contract.HostLoad) {}
 
 func (*hostMemoryActivity) sample(*obs.Span) {}
 

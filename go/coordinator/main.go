@@ -571,6 +571,7 @@ type Request struct {
 	agentRunProject  string    // set only after proving the project execution and its conversation match
 	agentRunTask     string    // the task of that proven execution, set with agentRunProject
 	taskWakeEvidence *kitClaim // external evidence for the current task wake
+	oomRetry         *oomRetry // placement constraint for one automatically recovered OOM run
 	avoidHost        string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
 	personDecision   bool      // the message sent now carries a person's own decision (sendsPersonDecision)
 	decided          bool      // Fleet carries out what somebody else decided, a machine login or an outside agent too (fleetFor)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -15,11 +16,11 @@ type knownRepository struct{ top, common string }
 
 // Checkouts come from the host configuration and the same journaled project
 // environments and working directories used to prepare native and script runs.
-func (e *executor) knownRepositories() []knownRepository {
-	if e.db == nil {
+func (e *executor) knownRepositories(ctx context.Context) []knownRepository {
+	if e.cleanupDB == nil {
 		return nil
 	}
-	rows, err := e.db.Query(`SELECT 1, json_extract(env.value, '$.checkoutPath')
+	rows, err := e.cleanupDB.QueryContext(ctx, `SELECT 1, json_extract(env.value, '$.checkoutPath')
 		FROM commands, json_each(body, '$.payload.project.environments') env
 		WHERE json_extract(env.value, '$.hostId') = ? AND json_type(env.value, '$.checkoutPath') = 'text'
 		UNION SELECT 0, json_extract(body, '$.payload.workingDirectory')
@@ -57,6 +58,9 @@ func (e *executor) knownRepositories() []knownRepository {
 	var repos []knownRepository
 	seen := make(map[string]bool)
 	for path := range checkouts {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if !withinProjectRoots(path, roots) || overlaps(path, e.forbidden()) {
 			continue
 		}
@@ -74,9 +78,9 @@ func (e *executor) knownRepositories() []knownRepository {
 	return repos
 }
 
-func (e *executor) sweepWorktreeRegistrations(sessionRoots []string) cleanupLedger {
+func (e *executor) sweepWorktreeRegistrations(sessionRoots []string, repos []knownRepository) cleanupLedger {
 	var ledger cleanupLedger
-	for _, repo := range e.knownRepositories() {
+	for _, repo := range repos {
 		common := repo.common
 		registry := filepath.Join(common, "worktrees")
 		if !realDirectory(registry) {

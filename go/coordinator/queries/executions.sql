@@ -85,9 +85,10 @@ ORDER BY seq;
 -- to pick the last run per workspace; it reads only those runs whole. It runs under GLOBAL during a host's
 -- inventory, and reading every run's whole record there held GLOBAL for 29-36 s per inventory (A11, 2026-12-21:
 -- 12-26 long bot sessions, 1.2-2.6 s each). A blank host reads every host's runs.
-SELECT e.id, coalesce(e.host_id, '')::text AS host_id,
-  (CASE WHEN jsonb_typeof(x.dispatch->'workspaceKey') = 'string' THEN x.dispatch->>'workspaceKey' ELSE '' END)::text AS workspace_key
-FROM execution e, jsonb_to_record(e.data) AS x(dispatch jsonb)
+-- The workspace relation keeps the dispatch key available without reading the execution JSON.
+SELECT e.id, coalesce(e.host_id, '')::text AS host_id, coalesce(w.workspace_key, '')::text AS workspace_key
+FROM execution e
+LEFT JOIN execution_workspace w ON w.execution_id = e.id
 WHERE e.kind IN ('agent_run','host_job') AND e.session_id=sqlc.arg(session_id)::text
  AND (sqlc.arg(host_id)::text = '' OR e.host_id=sqlc.arg(host_id)::text)
 ORDER BY e.seq;

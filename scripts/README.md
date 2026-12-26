@@ -9,6 +9,7 @@ Build, CI, documentation, Lab import and delivery tools run from the repository 
 | Source | Entry or exported boundary |
 |---|---|
 | [check.sh](check.sh) | Every check of a change, the same in CI (jobs `go` and `app`) and locally: `scripts/check.sh [go|app|smoke]` ([checks per change](../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). |
+| [check-scratch.sh](check-scratch.sh) | Linux disk scratch for heavy commands and optional disposable PostgreSQL. See [Linux Fleet heavy checks](../docs/designs/fleet-host-cleanup.md#linux-fleet-heavy-checks). |
 | [go-test-cost.ts](go-test-cost.ts) | `shards`, `classify`, `summarize`; CLI `shards`, `summary` or `--self-check`: the interim `fleet/coordinator` and `fleet/executor` shards of `check.sh`, the `go test -json` summary (`cost.json`, fails on a failed test or a listed test no shard ran). |
 | [docs-report.ts](docs-report.ts) | `kind`, `linkFixOnly`, `anchors`, `links`; CLI `--base <ref>` or `--self-check`. |
 | [ui-context.ts](ui-context.ts) | `rules`, `principles`, `cited`, `refs`, `links`, `section`, `context`; CLI `<page>` prints the minimal reading for one page (spec, canvas, blocks, controls, patterns, cited rule texts, the data-layer rules). |
@@ -44,6 +45,8 @@ Omit `--fixture` for read-only production probes. Source the Access service toke
 `check.sh` installs dependencies, builds binaries, starts a test database and runs checks. Lab example checks execute shell commands in temporary directories; import sends approved examples to the coordinator. Registry `--write` and `--pin` edit configuration. Key tools write secret files or call the deployed app. Delivery tools read GitHub/site/journal data and fetch Git refs. Do not run mutating commands merely to inspect their interface.
 
 ## Verification
+
+Selected design evidence: [handoff checker and Queue/Hosts replay](../docs/design-system/README.md#run-the-handoff-check).
 
 Documentation changes: `node scripts/docs-report.ts --base origin/main` and `git diff --check`.
 Every change: `scripts/check.sh` (about a minute; [fleet.md](../fleet.md#verification)).

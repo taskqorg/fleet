@@ -11,7 +11,7 @@
 
 Each Fleet run carries one marker, its execution id, in the environment of every process it starts. It also gets its own temporary directory. When the run ends, and when the executor starts, the executor kills every process that carries the marker of a run that is no longer live, and removes the run's temporary directory. Close releases settled working areas and the hourly inventory retries missed releases; `fleet-update` keeps only the releases rollback needs. Each cleanup pass records what it removed. Host readings gain swap, compressed memory, `/tmp` use and the top memory and CPU consumers. Host pressure findings name both rankings.
 
-Tests use one long-lived PostgreSQL cluster per machine and one template database per schema version, so a test run never creates or leaves a cluster.
+Tests reuse one template database per schema version. They normally share a long-lived PostgreSQL cluster. The Linux Fleet heavy-check path creates and removes its own cluster.
 
 ## The Problem
 
@@ -34,7 +34,7 @@ Process ownership has gaps. The executor tracks a run's descendants by parent li
 5.  Host readings show swap, compressed memory (macOS), `/tmp` tmpfs use and the top five memory consumers, each flagged as Fleet's or not.
 6.  `host-saturation` fires on swap pressure too, and its finding names the top consumers.
 7.  Each cleanup pass records what it removed (`host.cleanup` span); each execution span carries `fleet.orphans`.
-8.  Tests never run `initdb` per run and never leave a cluster behind.
+8.  Shared tests reuse their cluster. A heavy check's temporary cluster goes with that check.
 9.  A host keeps only the releases rollback needs, and a session directory goes once it holds no worktree and nothing uses it.
 10. A worktree goes once its session is settled and its work is closed; a run's outputs never stay in a worktree after they are stored, and a `personal` project's run-local staging goes at confirmed run end after its outputs are queued.
 11. A worktree the coordinator does not know, or no longer needs, is found and removed without a person.
@@ -99,7 +99,7 @@ Linux heartbeats also report [paging and memory stalls](fleet-telemetry.md#linux
 
 The rule fires when each heartbeat in the configured consecutive window crosses at least one pressure threshold. The thresholds are one-minute load above the CPU count, free memory below `ruleMemFreeShare` (0.05) of total memory, and swap use above `ruleSwapUsedShare` (0.8) of positive swap capacity. On macOS, swap use does not count while [reported memory pressure](fleet-telemetry.md#host-health-and-pressure-attribution) is normal. The alert counts how many heartbeats crossed each threshold. One heartbeat can contribute to several counts. The exemplar points to the latest heartbeat, which supplies the swap reading when it exceeds the threshold and the latest top three CPU and top three RAM consumers with Fleet or external attribution.
 
-Dispatch applies the free-memory threshold to a single fresh observation for an immediate placement decision. Load above the CPU count does not refuse a host: placement prefers an eligible host without it and takes the loaded one when no other can start the run (a pinned run and a continuation's home host keep their place). It also checks the [disk floor for new work](#disk-capacity) and subtracts memory reservations. Swap occupancy can persist on macOS after pressure clears, so dispatch includes it as context in an overload reason. See [host health](fleet-telemetry.md#host-health-and-pressure-attribution) for the independent sustained signals used to diagnose and attribute pressure.
+Dispatch uses the [host overload admission rules](../work-allocation.md#host-overload), checks the [disk floor for new work](#disk-capacity) and subtracts memory reservations. Swap occupancy can persist on macOS after pressure clears, so dispatch includes it as context in an overload reason. See [host health](fleet-telemetry.md#host-health-and-pressure-attribution) for the independent sustained signals used to diagnose and attribute pressure.
 
 #### Memory reservations for placement
 
@@ -136,15 +136,28 @@ On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so t
 
 ### 8. Test PostgreSQL
 
-*   **One cluster per machine.** The Go schema drift checks and `tests/harness.ts` (the smoke `tests/trial/run.ts`) use one data directory, `~/.cache/fleet-test/pg` (`FLEET_TEST_PGDATA`), started on first use and left running. `initdb` runs only when the directory is empty ([checks per change](fleet-delivery-pipeline.md#checks-per-change)).
+*   **Shared default.** Outside the Linux Fleet heavy-check path, the Go schema drift checks and `tests/harness.ts` use `~/.cache/fleet-test/pg` (`FLEET_TEST_PGDATA`), started on first use and left running. `initdb` runs only when the directory is empty ([checks per change](fleet-delivery-pipeline.md#checks-per-change)).
 *   **One template per schema version.** The first Go test that needs a database migrates `fleet_tmpl_<hash of schema.sql>` once. Each Go test gets `CREATE DATABASE ... TEMPLATE` (a file copy taking milliseconds) and drops it at test end. At start a test process drops test databases older than a day, so one killed run does not leave databases behind.
 *   **Later:** tests isolated by their own ids in one shared database, in a separate task.
+
+### Linux Fleet heavy checks
+
+Run the repository's Go checks with `scripts/check.sh go-test`, `go-build` or `smoke`, one at a time. In Linux Fleet executions these paths use [the disk scratch runner](../../scripts/check-scratch.sh). Test compiles finish before test shards start, and the runner executes each of those jobs in order. Limits and memory admission belong to the executor's work scopes and placement.
+
+For an ad hoc heavy command, use `scripts/check-scratch.sh -- command …`. In the native Fleet shell with PostgreSQL tools on `PATH`, add `--pg` for a fresh Unix-socket-only fixture and use `PGHOST` (also wired into the Go and Node fixtures). Sandboxed Code Mode blocks Unix socket creation, so run PostgreSQL checks in the native shell. Replace literal `/tmp` in native fixture and build commands with `"$TMPDIR"` inside the runner. Sandboxed Code Mode binds its private `/tmp` from the execution's temp directory, so its backing filesystem follows the execution's. Native host `/tmp` remains outside the runner's control.
+
+The runner requires an absolute `TMPDIR` on a recognized disk filesystem and at least 8 GiB free before starting. This is startup headroom for the observed roughly 4.9 GB fixture plus build scratch. It is neither a disk reservation nor a quota. A check that writes a separate output directory must put it on disk too. The runner makes a private directory, sets the Go and general temporary paths, and stops only its own PostgreSQL before removing scratch. Abrupt execution termination uses the existing run marker and run-directory cleanup. Keep any requested artifacts in the worktree or the output directory.
+
+Run one heavy check in the foreground of its Fleet shell call. Cancel the owned call with its process-group control, or stop that specific Fleet execution and wait for its cleanup result. Sending TERM to the `go test` PID alone can leave compiler processes running.
+
+If you supervise the command from a shell, start it in a dedicated group with `setsid` and record the group's identity when it starts. Verify the leader and group with `ps -o pid=,pgid=,sid=,lstart=,comm= -p "$leader"` before using `kill -TERM -- "-$pgid"`. After waiting for the command, check the recorded group with `ps -eo pid=,ppid=,pgid=,stat=,comm= | awk -v group="$pgid" '$3 == group && $4 !~ /^Z/'`. Expect no live members, including reparented compilers. Check the runner's PostgreSQL stop result separately, since the postmaster starts its own session. If group ownership or cleanup is uncertain, use the specific Fleet execution's stop and cleanup result.
 
 ### 9. Retention: releases and session directories
 
 * **Releases.** `fleet-update` keeps `current` and `previous`, with the harness versions they use. See [self-update](fleet-self-update.md).
 * **Session directories.** Release the working area when the session is settled and its work is closed. The teardown command removes the owned worktree and session directory once no other workspace needs that directory. Keep unresolved runs’ local evidence, and remove local output only when verified transfer receipts match its bytes. The hourly inventory retries missed or blocked teardown. Its local sweep also handles legacy directories that hold no worktree and have no live or unresolved journal entry.
 * **Local safeguards.** Both the effective sessions root and legacy root are covered. A worktree or set-aside copy stays until teardown verifies ownership and recovery. The journal protects open commands, launches and personal script staging. A socket protects its directory. Quarantine renames an eligible directory to `.sweep-<session>` before removal so a later command prepares into a fresh directory. Legacy output receipts without byte digests leave local output in place.
+* **Journal isolation.** The startup, hourly and disk-pressure sweeps read historical output receipts and repository declarations on a separate WAL reader. Session eligibility, command history for a session, and uploads for an execution use journal indexes, built once from the existing rows during upgrade. The age sweep checks retained bytes outside the command admission lock. Before quarantine it takes the lock, checks the current journal guards and latest accepted command for that session, and rechecks the directory. A command accepted during verification leaves the directory for a later pass even if the command has already finished. Cancellation or an unreadable guard or proof keeps the directory. Finishing a run reads its upload declarations and refusals by execution inside the transaction that queues its final receipt.
 * **Run files.** The executor uses a private cache root per host and project, `<data dir>/go-cache/<sha256(project)>`, for writable turns of every harness (Codex, Claude, antigravity). It sets `GOCACHE`, `GOMODCACHE`, `GOPATH`, `XDG_CACHE_HOME`, `npm_config_cache`, the pnpm store (`PNPM_STORE_DIR`, `npm_config_store_dir`, `pnpm_config_store_dir`) and `PLAYWRIGHT_BROWSERS_PATH` to folders in it, passes them to MCP children and Code Mode, and makes the root writable (Codex sandbox and Code Mode sh, Claude `--add-dir`). `HOME` stays the account home, which holds the logins. The hourly and disk-pressure sweeps also remove files older than 24 hours (`FLEET_GO_CACHE_TRIM_AGE_HOURS`) from the Go build cache of each project and from the user's default one (Go's default place, `<user cache dir>/go-build`; a configured `GOCACHE` elsewhere is left alone). A confirmed run end discards the raw `native.jsonl` and `protocol-out.jsonl` logs and retains the final 1 MB of stderr until release.
 * **Retained records.** Keep results, telemetry and work history, including messages, questions, events and the transcript. Keep native transcripts outside the working area. Diagnostic artifact retention follows [artifact roles](fleet-data-foundation.md#3-artifact-store).
 
@@ -184,6 +197,8 @@ The hourly pass of section 9 also lists every session directory that still holds
 *   **unknown:** no session row, or a tombstoned one. The executor uses the journal and registered Git checkout to establish ownership. It keeps bot worktrees and files whose ownership or recovery evidence is missing.
 
 Sessions with open work and worktrees blocked by a verified keep reason stay in place. The coordinator retains confirmed merges by project, session and branch beyond the delivery display window. Fleet rebuilds historical merge evidence from its paginated delivery history. Other repositories retain the merges observed by their delivery pass. Forcing deletion of a merged branch requires the original workspace branch and a local HEAD covered by the recorded merge head. The inventory routes each workspace to the host and launch settings that own it. It retries failed ref or directory removal using teardown receipts even after the worktree disappears from the host report.
+
+Inventory and delivery read each run's ID, host and workspace key to select the latest launch per workspace. The coordinator stores each nonempty dispatch workspace key transactionally with its execution so the history query can read it without opening the execution payload. Only the selected launches are read in full.
 
 When teardown reports `output-unverified`, inventory counts the workspace as kept and delivery also skips dispatch while the last launch and the output proof supplied to teardown stay the same. Teardown can retry when the effective proof changes, the host confirms there is no remaining output, or a later run supplies a new workspace launch. An older refusal without its original command can be retried to establish that evidence. Every retry applies the same workspace ownership and local byte checks before any removal.
 
