@@ -116,7 +116,9 @@ export function Live(props: { wall: boolean }) {
   const dangerCount = createMemo(() => stallGroups().filter(g => g.cause.tone === 'danger').reduce((n, g) => n + g.rows.length, 0));
   const stallsConfirmed = () => !!stalls.data && !stalls.restored && !stalls.error && stalls.state !== 'offline' && stalls.state !== 'signed-out';
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
-  const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
+  const indices = useView('analytics_live_indices', () => access.value.state === 'open' && prefsRead.value
+    ? {triad: true, ...scopeIds(), ...scopeIds(false)} : null,
+  { quiet: 60_000, revalidate: true });
 
   const me = useOp('me', {});
   const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');

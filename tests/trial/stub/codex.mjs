@@ -28,6 +28,14 @@ createInterface({input: process.stdin}).on('line', line => {
       const {call, reply} = JSON.parse(line);
       if (call) return tell(await tool(...call).then(result => ({result}), e => ({error: String(e)})));
       played = true;
+      if (params.input.some(i => i.text?.includes('smoke:file'))) {
+        // The two shapes are from retained Codex observations. The counts are fixture inputs for the receipt path.
+        const request = (last, total) => say({method: 'thread/tokenUsage/updated', params: {threadId: thread, turnId: turn, tokenUsage: {last, total}}});
+        const first = {inputTokens: 34430, outputTokens: 194, totalTokens: 34624, cachedInputTokens: 10752, cacheWriteInputTokens: 0, reasoningOutputTokens: 0};
+        request(first, first);
+        request({inputTokens: 42629, outputTokens: 67, totalTokens: 42696, cachedInputTokens: 34427, cacheWriteInputTokens: 0, reasoningOutputTokens: 0},
+          {inputTokens: 77059, outputTokens: 261, totalTokens: 77320, cachedInputTokens: 45179, cacheWriteInputTokens: 0, reasoningOutputTokens: 0});
+      }
       say({method: 'item/completed', params: {threadId: thread, turnId: turn, item: {type: 'agentMessage', id: turn + '-reply', text: reply}}});
       say({method: 'turn/completed', params: {threadId: thread, turn: {id: turn, status: 'completed', durationMs: 1}}});
       smoke.end();

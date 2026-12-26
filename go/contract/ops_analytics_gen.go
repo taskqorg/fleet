@@ -310,15 +310,31 @@ func (v AnalyticsSeriesCoverage) Valid() bool {
 	return false
 }
 
+type AnalyticsSeriesExecutionRef struct {
+	ExecutionId string `json:"executionId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsSeriesExecutionRef) Validate() error {
+	return nil
+}
+
 type AnalyticsSeriesExpandReply struct {
-	AsOfMs          int64                    `json:"asOfMs"`
-	NextAfterTaskId *string                  `json:"nextAfterTaskId,omitempty"`
-	Point           AnalyticsSeriesPoint     `json:"point"`
-	Tasks           []AnalyticsSeriesTaskRef `json:"tasks"`
+	AsOfMs               int64                         `json:"asOfMs"`
+	Executions           []AnalyticsSeriesExecutionRef `json:"executions,omitempty"`
+	NextAfterExecutionId *string                       `json:"nextAfterExecutionId,omitempty"`
+	NextAfterTaskId      *string                       `json:"nextAfterTaskId,omitempty"`
+	Point                AnalyticsSeriesPoint          `json:"point"`
+	Tasks                []AnalyticsSeriesTaskRef      `json:"tasks"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AnalyticsSeriesExpandReply) Validate() error {
+	for i := range v.Executions {
+		if err := Check(&v.Executions[i], "executions"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Point, "point"); err != nil {
 		return err
 	}
@@ -334,6 +350,7 @@ func (v *AnalyticsSeriesExpandReply) Validate() error {
 }
 
 type AnalyticsSeriesExpandRequest struct {
+	AfterExecutionId  *string               `json:"afterExecutionId,omitempty"`
 	AfterTaskId       *string               `json:"afterTaskId,omitempty"`
 	ExcludeProjectIds []string              `json:"excludeProjectIds,omitempty"`
 	FromMs            int64                 `json:"fromMs"`
@@ -356,11 +373,18 @@ func (*AnalyticsSeriesExpandRequest) Closed() bool { return true }
 type AnalyticsSeriesMetric string
 
 const (
-	AnalyticsSeriesMetricTasksCompleted AnalyticsSeriesMetric = "tasks_completed"
+	AnalyticsSeriesMetricTasksCompleted    AnalyticsSeriesMetric = "tasks_completed"
+	AnalyticsSeriesMetricExecutionsStarted AnalyticsSeriesMetric = "executions_started"
+	AnalyticsSeriesMetricExecutionsWorking AnalyticsSeriesMetric = "executions_working"
+	AnalyticsSeriesMetricExecutionsFailed  AnalyticsSeriesMetric = "executions_failed"
+	AnalyticsSeriesMetricTokensStarted     AnalyticsSeriesMetric = "tokens_started"
+	AnalyticsSeriesMetricTokensObserved    AnalyticsSeriesMetric = "tokens_observed"
+	AnalyticsSeriesMetricSpendStarted      AnalyticsSeriesMetric = "spend_started"
+	AnalyticsSeriesMetricSpendObserved     AnalyticsSeriesMetric = "spend_observed"
 )
 
 // AnalyticsSeriesMetricValues lists every AnalyticsSeriesMetric in schema order.
-var AnalyticsSeriesMetricValues = []AnalyticsSeriesMetric{AnalyticsSeriesMetricTasksCompleted}
+var AnalyticsSeriesMetricValues = []AnalyticsSeriesMetric{AnalyticsSeriesMetricTasksCompleted, AnalyticsSeriesMetricExecutionsStarted, AnalyticsSeriesMetricExecutionsWorking, AnalyticsSeriesMetricExecutionsFailed, AnalyticsSeriesMetricTokensStarted, AnalyticsSeriesMetricTokensObserved, AnalyticsSeriesMetricSpendStarted, AnalyticsSeriesMetricSpendObserved}
 
 // Valid: v is one of the schema's values.
 func (v AnalyticsSeriesMetric) Valid() bool {
@@ -372,20 +396,56 @@ func (v AnalyticsSeriesMetric) Valid() bool {
 	return false
 }
 
+type AnalyticsSeriesMoney struct {
+	EstimatedProviderUsd *float64 `json:"estimatedProviderUsd"`
+	IncompleteExecutions int64    `json:"incompleteExecutions"`
+	MeasuredProviderUsd  *float64 `json:"measuredProviderUsd"`
+	SubscriptionUsd      *float64 `json:"subscriptionUsd"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsSeriesMoney) Validate() error {
+	return nil
+}
+
 type AnalyticsSeriesObservation struct {
-	Coverage    AnalyticsSeriesCoverage `json:"coverage"`
-	FromMs      int64                   `json:"fromMs"`
-	Outside     *int64                  `json:"outside,omitempty"`
-	Reason      *string                 `json:"reason,omitempty"`
-	SampleCount *int64                  `json:"sampleCount"`
-	ToMs        int64                   `json:"toMs"`
-	Value       *float64                `json:"value"`
+	Coverage      AnalyticsSeriesCoverage `json:"coverage"`
+	FromMs        int64                   `json:"fromMs"`
+	Money         *AnalyticsSeriesMoney   `json:"money,omitempty"`
+	Outside       *int64                  `json:"outside,omitempty"`
+	Reason        *string                 `json:"reason,omitempty"`
+	SampleCount   *int64                  `json:"sampleCount"`
+	ToMs          int64                   `json:"toMs"`
+	Tokens        *AnalyticsSeriesTokens  `json:"tokens,omitempty"`
+	UntimedMoney  *AnalyticsSeriesMoney   `json:"untimedMoney,omitempty"`
+	UntimedTokens *AnalyticsSeriesTokens  `json:"untimedTokens,omitempty"`
+	Value         *float64                `json:"value"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AnalyticsSeriesObservation) Validate() error {
 	if err := Check(&v.Coverage, "coverage"); err != nil {
 		return err
+	}
+	if v.Money != nil {
+		if err := Check(v.Money, "money"); err != nil {
+			return err
+		}
+	}
+	if v.Tokens != nil {
+		if err := Check(v.Tokens, "tokens"); err != nil {
+			return err
+		}
+	}
+	if v.UntimedMoney != nil {
+		if err := Check(v.UntimedMoney, "untimedMoney"); err != nil {
+			return err
+		}
+	}
+	if v.UntimedTokens != nil {
+		if err := Check(v.UntimedTokens, "untimedTokens"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -485,6 +545,19 @@ type AnalyticsSeriesTaskRef struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AnalyticsSeriesTaskRef) Validate() error {
+	return nil
+}
+
+type AnalyticsSeriesTokens struct {
+	CacheRead            *int64 `json:"cacheRead"`
+	CacheWrite           *int64 `json:"cacheWrite"`
+	IncompleteExecutions int64  `json:"incompleteExecutions"`
+	Input                *int64 `json:"input"`
+	Output               *int64 `json:"output"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsSeriesTokens) Validate() error {
 	return nil
 }
 
@@ -1935,8 +2008,8 @@ func init() {
 	for n, o := range map[string]Operation{
 		"analytics_live_indices":  {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Scoped hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index.", View: true, Changes: []string{"execution", "task", "question", "session", "problem", "trigger", "delivery", "setting-change"}, InputSchema: json.RawMessage("{\"properties\":{\"excludeProjectIds\":{\"description\":\"Exclusions in addition to the caller's saved ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"description\":\"Legacy single project. Cannot be combined with either Focus array.\",\"type\":\"string\"},\"projectIds\":{\"description\":\"Focus selection. Empty or omitted selects All. A dash selects unassigned work.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"triad\":{\"description\":\"Include hourly task lead time and spend attribution.\",\"type\":\"boolean\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"analytics_query":         {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\",\"trigger\",\"quiet\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quiet\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"trigger\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
-		"analytics_series":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "bound:focus", Description: "Read tasks_completed for the authorized project selection and its nonignored complement. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Returns closed hourly points, a separate open-hour count, and a rolling 15-minute count.", Changes: []string{"task", "setting-change"}, InputSchema: json.RawMessage("{\"properties\":{\"excludeProjectIds\":{\"description\":\"Additional exclusions on top of saved ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"hours\":{\"description\":\"24 or 168.\",\"type\":\"integer\"},\"metric\":{\"enum\":[\"tasks_completed\"],\"type\":\"string\"},\"projectIds\":{\"description\":\"Focus selection. Empty means All. '-' means no project.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"toMs\":{\"description\":\"Exclusive UTC hour boundary in epoch milliseconds.\",\"type\":\"integer\"}},\"required\":[\"metric\",\"hours\",\"toMs\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"analytics_series_expand": {Read: true, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "bound:focus", Description: "Read in-focus task references behind a closed analytics_series point. Send the same projectIds, excludeProjectIds and metric, the point's observation.fromMs and revision. Use nextAfterTaskId as afterTaskId for more. On 409, reread the series.", InputSchema: json.RawMessage("{\"properties\":{\"afterTaskId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"description\":\"Same additional exclusions as the series read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"fromMs\":{\"type\":\"integer\"},\"metric\":{\"enum\":[\"tasks_completed\"],\"type\":\"string\"},\"projectIds\":{\"description\":\"Same Focus selection as the series read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"revision\":{\"type\":\"string\"}},\"required\":[\"metric\",\"fromMs\",\"revision\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"analytics_series":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "bound:focus", Description: "Read hourly task and execution counts, started and observed tokens, or started spend in the authorized project selection. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Compare observed tokens with started-work totals and their untimed remainder separately. Money is a USD breakdown with distinct provider and subscription bases.", Changes: []string{"task", "execution", "setting-change"}, InputSchema: json.RawMessage("{\"properties\":{\"excludeProjectIds\":{\"description\":\"Additional exclusions on top of saved ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"hours\":{\"description\":\"24 or 168.\",\"type\":\"integer\"},\"metric\":{\"enum\":[\"tasks_completed\",\"executions_started\",\"executions_working\",\"executions_failed\",\"tokens_started\",\"tokens_observed\",\"spend_started\",\"spend_observed\"],\"type\":\"string\"},\"projectIds\":{\"description\":\"Focus selection. Empty means All. '-' means no project.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"toMs\":{\"description\":\"Exclusive UTC hour boundary in epoch milliseconds.\",\"type\":\"integer\"}},\"required\":[\"metric\",\"hours\",\"toMs\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"analytics_series_expand": {Read: true, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "bound:focus", Description: "Read in-focus task or execution references behind a closed analytics_series point. Send the same projectIds, excludeProjectIds and metric, the point's observation.fromMs and revision. Continue with afterTaskId or afterExecutionId. On 409, reread the series.", InputSchema: json.RawMessage("{\"properties\":{\"afterExecutionId\":{\"type\":\"string\"},\"afterTaskId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"description\":\"Same additional exclusions as the series read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"fromMs\":{\"type\":\"integer\"},\"metric\":{\"enum\":[\"tasks_completed\",\"executions_started\",\"executions_working\",\"executions_failed\",\"tokens_started\",\"tokens_observed\",\"spend_started\",\"spend_observed\"],\"type\":\"string\"},\"projectIds\":{\"description\":\"Same Focus selection as the series read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"revision\":{\"type\":\"string\"}},\"required\":[\"metric\",\"fromMs\",\"revision\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"analytics_task_time":     {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Recorded step and delay times of visible finished tasks for the current and immediately preceding equal window, using the Lead Time milestone.", Changes: []string{"setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
 		"analytics_work_report":   {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state; money is two figures never added: billedUsd paid through provider keys, subscriptionUsd the list-price value of subscription work, not a bill), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded.", Changes: []string{"execution", "task", "question", "session", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"from\":{\"$comment\":\"Explicit start (inclusive). Use instead of hours.\"},\"hours\":{\"$comment\":\"The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window.\",\"minimum\":1,\"type\":\"integer\"},\"thresholds\":{\"$comment\":\"Every threshold is a parameter; the reply returns the values it used.\",\"additionalProperties\":false,\"properties\":{\"cacheReadPerTurn\":{\"$comment\":\"A run with more cache-read tokens per turn than this is context-heavy; default 400000.\",\"minimum\":0,\"type\":\"integer\"},\"repeatedFailures\":{\"$comment\":\"A failed-launch reason seen more often than this is flagged repeated; default 5.\",\"minimum\":1,\"type\":\"integer\"},\"reviewProfile\":{\"$comment\":\"A profile is a review profile when a part of its id (between - or _) starts with this text; default review.\",\"type\":\"string\"},\"reviewSessionsPerTask\":{\"$comment\":\"A task with at least this many review sessions in the window is counted; default 2.\",\"minimum\":1,\"type\":\"integer\"},\"sessionsPerTask\":{\"$comment\":\"A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2.\",\"minimum\":2,\"type\":\"integer\"},\"smallRunOutputTokens\":{\"$comment\":\"A bot run with fewer output tokens than this is a small run (polling); default 300.\",\"minimum\":0,\"type\":\"integer\"},\"stuckHours\":{\"$comment\":\"An agent run not started for longer than this is stuck; default 2.\",\"minimum\":0,\"type\":\"number\"}},\"required\":[],\"type\":\"object\"},\"to\":{\"$comment\":\"The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now.\"},\"top\":{\"$comment\":\"Rows in the top lists (sessions, context weight, duplicate work); default 10.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"list_spend":              {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Cumulative visible spend for a batch of task, conversation or project list rows", Changes: []string{"execution", "task", "session", "definition", "api-connection"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"tasks\",\"sessions\",\"projects\"],\"type\":\"string\"},\"rowIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"kind\",\"rowIds\"],\"type\":\"object\"}")},

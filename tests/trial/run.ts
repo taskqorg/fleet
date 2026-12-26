@@ -120,6 +120,19 @@ await step('S4 main chain: a queued task is started, run by the executor, return
     await op('person_settings_set', {focus: livePrefs.focus, ignored: livePrefs.ignored});
   }
   const [executionId, sessionId] = sql(`SELECT id, session_id FROM execution WHERE kind='agent_run' AND task_id=${lit(task.id)}`).split('|');
+  await until('the confirmed start', 5_000, () => count(`execution WHERE id=${lit(executionId)} AND started_at IS NOT NULL`) === 1);
+  const startSeries = {...seriesArgs, metric: 'executions_started', projectIds: [B]};
+  assert.ok((await turn.tool('fleet', 'analytics_series', startSeries)).recent15m.value > 0);
+  const prefs = await op('person_settings_get', {});
+  await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+  try {
+    assert.equal((await turn.tool('fleet', 'analytics_series', startSeries)).recent15m.value, 0);
+    await assert.rejects(turn.tool('fleet', 'analytics_series_expand', {
+      metric: seriesArgs.metric, fromMs: point.observation.fromMs, revision: point.revision,
+    }), /Point revision changed/);
+  } finally {
+    await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+  }
   writeFileSync(join(turn.output, 'result.txt'), `invented ${MARK} result`);
   await turn.tool('fleet', 'worker_done', {outcome: 'succeeded', summary: `The ${MARK} file is ready.`});
   turn.finish(`The ${MARK} file is ready.`);
@@ -236,7 +249,7 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     assert.equal(after.recent15m.toMs, after.asOfMs);
     assert.equal(after.points.at(-2).observation.toMs, midnight);
     assert.equal(after.points.at(-2).observation.value, 0);
-    assert.deepEqual(point.observation, {fromMs: midnight, toMs: midnight + HOUR_MS, value: 1, sampleCount: 1, outside: 0, coverage: 'complete'});
+    assert.deepEqual(point.observation, {fromMs: midnight, toMs: midnight + HOUR_MS, value: 1, sampleCount: 1, coverage: 'complete'});
     assert.equal(point.evidenceKey, oldPoint.evidenceKey);
     assert.notEqual(point.revision, oldPoint.revision);
     assert.equal((await op('analytics_series', request)).revision, after.revision);
@@ -250,15 +263,15 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     const outside = await observation(['desiign']);
     assert.deepEqual([outside.value, outside.outside], [0, 1]);
     const multi = await observation(['desiign', B]);
-    assert.deepEqual([multi.value, multi.outside], [1, 0]);
+    assert.deepEqual([multi.value, multi.outside], [1, undefined]);
     const all = await observation([]);
     assert.deepEqual([all.value, all.outside], [1, undefined]);
     const ignoredAll = await observation([], [B]);
     assert.deepEqual([ignoredAll.value, ignoredAll.outside], [0, undefined]);
     const ignoredFocus = await observation([B], [B]);
-    assert.deepEqual([ignoredFocus.value, ignoredFocus.outside], [0, 0]);
+    assert.deepEqual([ignoredFocus.value, ignoredFocus.outside], [0, undefined]);
     const own = await observation(['desiign'], [], MEMBER);
-    assert.deepEqual([own.value, own.outside], [0, 0]);
+    assert.deepEqual([own.value, own.outside], [0, undefined]);
     const window = {from: request.toMs - 24 * HOUR_MS, to: request.toMs};
     const getLive = (ids: string[], person = OWNER) => op('analytics_live_indices', {window, triad: true, projectIds: ids}, person);
     const a = await getLive(['desiign']);
@@ -292,7 +305,7 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
       await until('the Ignore change invalidates Live and Time reads', 5_000, () => w.changes.seen.slice(settingReadFrom).some(c =>
         c.kind === 'setting-change' && c.touches?.includes('analytics_live_indices') && c.touches?.includes('analytics_task_time')));
       const saved = await op('analytics_series', {...request, projectIds: ['desiign']});
-      assert.equal(saved.points.at(-1).observation.outside, 0);
+      assert.equal(saved.points.at(-1).observation.outside, undefined);
       assert.deepEqual(saved.scope.excludeProjectIds, [B]);
       const savedLive = await getLive(['desiign']);
       assert.deepEqual(savedLive.scope.excludeProjectIds, [B]);
@@ -316,7 +329,7 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     c.sql(`UPDATE task SET project_id=NULL WHERE id=${lit(first.taskId)}`);
     assert.equal((await getLive(['-'])).flow.at(-1).closedTasks, 1);
     const unassigned = await observation(['-']);
-    assert.deepEqual([unassigned.value, unassigned.outside], [1, 0]);
+    assert.deepEqual([unassigned.value, unassigned.outside], [1, undefined]);
     const excludedUnassigned = await observation([], ['-']);
     assert.deepEqual([excludedUnassigned.value, excludedUnassigned.outside], [0, undefined]);
   } finally {
@@ -409,6 +422,96 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     }
   } finally {
     setStart(startedAt);
+  }
+
+  // Replay the real S4 execution and the two persisted Codex receipts across a closed UTC midnight.
+  // Age them into archive eligibility and let the ordinary coordinator job compact them.
+  const ageMidnight = midnight - 3 * 24 * HOUR_MS, id = lit(first.executionId);
+  const time = (offset: number) => lit(iso(ageMidnight + offset * 60_000));
+  assert.equal(count(`event WHERE execution_id=${id} AND type='usage.observation'`), 2, 'S5 retries kept two observations');
+  const model = sql(`SELECT model FROM execution_spend WHERE execution_id=${id}`);
+  assert.ok(model);
+  for (const unit of ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens']) {
+    await op('price_add', {subject: model, unit, price: 0.00001, currency: 'USD', source: 'owner', effectiveFrom: ageMidnight - 2 * HOUR_MS});
+  }
+  c.sql(`UPDATE execution SET started_at=${time(-25)}, ended_at=${time(15)}, last_seen_at=${time(15)} WHERE id=${id};
+    WITH receipts AS (SELECT id, row_number() OVER (ORDER BY event_seq) AS n FROM event WHERE execution_id=${id} AND type='usage.observation')
+    UPDATE event v SET updated_at=${time(10)}::timestamptz,
+      at=CASE WHEN r.n=1 THEN ${time(-5)}::timestamptz ELSE ${time(5)}::timestamptz END
+    FROM receipts r WHERE r.id=v.id`);
+  const historical = {projectIds: [B], hours: 168, toMs: ageMidnight + HOUR_MS};
+  const series = (metric: string, extra = {}, person = OWNER) => op('analytics_series', {...historical, metric, ...extra}, person);
+  const two = (reply: any) => reply.points.slice(-2).map((p: any) => p.observation);
+  const started = await series('executions_started');
+  assert.deepEqual(two(started).map((o: any) => o.value), [1, 0]);
+  assert.deepEqual(two(await series('executions_working')).map((o: any) => o.value), [1, 1]);
+  assert.deepEqual(two(await series('executions_failed')).map((o: any) => o.value), [0, 0]);
+  c.sql(`UPDATE execution SET state='failed' WHERE id=${id}`);
+  try {
+    assert.deepEqual(two(await series('executions_failed')).map((o: any) => o.value), [0, 1]);
+  } finally {
+    c.sql(`UPDATE execution SET state='succeeded' WHERE id=${id}`);
+  }
+  const tokenStarts = two(await series('tokens_started'));
+  assert.deepEqual(tokenStarts[0].tokens, {input: 31880, output: 261, cacheRead: 45179, cacheWrite: 0, incompleteExecutions: 0});
+  assert.equal(tokenStarts[0].value, 32141);
+  assert.deepEqual(tokenStarts[0].untimedTokens, {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, incompleteExecutions: 0});
+  const observed = await series('tokens_observed');
+  assert.deepEqual(two(observed).map((o: any) => [o.fromMs, o.value, o.tokens.cacheRead]), [
+    [ageMidnight - HOUR_MS, 23872, 10752], [ageMidnight, 8269, 34427],
+  ]);
+  const spend = two(await series('spend_started'))[0];
+  const summary = await op('spend_summary', {window: {from: ageMidnight - HOUR_MS, to: ageMidnight}, by: 'project', projectIds: [B]});
+  const usdFor = (basis: string) => summary.totals.cost.find((c: any) => c.currency === 'USD' && c.basis === basis)?.value ?? null;
+  assert.ok(summary.totals.cost.some((c: any) => c.currency === 'USD' && c.value > 0), JSON.stringify(summary.totals.cost));
+  assert.equal(spend.money.subscriptionUsd, usdFor('subscription'));
+  assert.equal(spend.money.measuredProviderUsd, usdFor('measured'));
+  assert.equal(spend.money.estimatedProviderUsd, usdFor('estimated'));
+  assert.deepEqual(spend.untimedMoney, spend.money);
+  assert.deepEqual(two(await series('spend_observed')).map((o: any) => o.coverage), ['missing', 'missing']);
+  c.sql(`UPDATE execution SET observation='unconfirmed' WHERE id=${id}`);
+  try {
+    const provisional = two(await series('tokens_started'))[0];
+    assert.deepEqual([provisional.value, provisional.coverage], [32141, 'partial']);
+    assert.equal(two(await series('spend_started'))[0].coverage, 'partial');
+  } finally {
+    c.sql(`UPDATE execution SET observation='confirmed' WHERE id=${id}`);
+  }
+  const seriesPoint = observed.points.at(-1);
+  const executionExpand = {...historical, metric: 'tokens_observed', fromMs: ageMidnight, revision: seriesPoint.revision};
+  const {hours: _hours, toMs: _toMs, ...executionEvidence} = executionExpand;
+  assert.deepEqual((await op('analytics_series_expand', executionEvidence)).executions, [{executionId: first.executionId}]);
+
+  const withoutB = {projectIds: ['desiign']};
+  assert.equal(two(await series('executions_started', withoutB))[0].outside, 1);
+  assert.equal(two(await series('executions_started', withoutB, MEMBER))[0].outside, undefined);
+  await op('person_settings_set', {focus: ['desiign'], ignored: []});
+  try {
+    const chartWindow = {from: ageMidnight - HOUR_MS, to: ageMidnight};
+    const focused = await op('analytics_live_indices', {triad: true, window: chartWindow, projectIds: ['desiign']});
+    const all = await op('analytics_live_indices', {triad: true, window: chartWindow, projectIds: []});
+    assert.ok(focused.cost[0].known == null);
+    assert.ok(all.cost[0].known);
+    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+    assert.equal(two(await series('executions_started', withoutB))[0].outside, undefined);
+    assert.equal(two(await series('tokens_started'))[0].value, 0);
+    assert.equal((await ask('analytics_series_expand', executionEvidence)).status, 409);
+    const indices = await op('analytics_live_indices', {projectIds: [B], window: {from: ageMidnight - HOUR_MS, to: ageMidnight}});
+    assert.ok(indices.cost[0].known == null);
+  } finally {
+    await op('person_settings_set', {focus: [], ignored: []});
+  }
+  await w.registerStore('pds18');
+  await until('archived usage receipts', 20_000, () =>
+    count(`event WHERE execution_id=${id} AND type='usage.observation' AND archive_sha256 IS NOT NULL`) === 2);
+  assert.equal((await series('tokens_observed')).revision, observed.revision, 'archiving preserves every closed hour');
+  c.sql(`UPDATE execution_totals SET tokens_input=1 WHERE execution_id=${id}`);
+  try {
+    const corrected = two(await series('tokens_observed'));
+    assert.deepEqual(corrected.map((o: any) => [o.coverage, o.tokens.input]), [['partial', null], ['partial', null]]);
+    assert.equal((await ask('analytics_series_expand', executionEvidence)).status, 409);
+  } finally {
+    c.sql(`SELECT fleet_write_tokens(${id})`);
   }
 });
 

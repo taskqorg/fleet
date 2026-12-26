@@ -43,7 +43,8 @@ func runnerF(v *int64) *float64 {
 	return &f
 }
 
-// runnerTokens: input + output + cache; nil when none of them was measured (unknown, never 0).
+// runnerTokens preserves the Runners row's sum of all four normalized token components.
+// The hourly series reports input + output with cache reads and writes alongside it.
 func runnerTokens(in, out, read, write *int64) *float64 {
 	if in == nil && out == nil && read == nil && write == nil {
 		return nil

@@ -5,7 +5,7 @@ import { registerAccessValidator, registerAccessBaseline, ensureAccessGeneration
 registerAccessValidator(async () => ({ identityKey: 'unit@fixture.test', grantsVersion: 'one' }));
 registerAccessBaseline(async () => ({ cursor: 0, activate() {}, dispose() {} }));
 await ensureAccessGeneration();
-import { loadList, nextPage, applyChanges, peek, holdDoc, readDoc, sharedThrottle } from '../../app/src/store.ts';
+import { loadList, nextPage, applyChanges, peek, holdDoc, opKey, readDoc, sharedThrottle } from '../../app/src/store.ts';
 import { clearAll } from '../../app/src/offline.ts';
 
 type Call = { name: string; body: any };
@@ -64,6 +64,45 @@ test('feed IDs delivered while a snapshot is in flight are reconciled once after
       assert.equal(docData(name).v, 'newer', 'an answer after the last release is discarded');
       readDoc(name); await turn(); assert.equal(waiting.length, 3, 'no reads once every reader released');
     } finally { focus(); projects(); }
+  }
+
+  // Live loses its warmed reply and outstanding requests at a Focus change, even when the old key returns.
+  {
+    const a = opKey('analytics_live_indices', {triad: true, projectIds: ['a'], excludeProjectIds: ['c']});
+    const b = opKey('analytics_live_indices', {triad: true, projectIds: ['b'], excludeProjectIds: ['c']});
+    const ignoredB = opKey('analytics_live_indices', {triad: true, projectIds: ['a'], excludeProjectIds: ['b', 'c']});
+    const delays = [deferred(), deferred(), deferred(), deferred(), deferred()];
+    const releases: (() => void)[] = [];
+    const mount = (key: string, step: number) => {
+      const release = holdDoc(key, () => delays[step].p, { revalidate: true, maxAge: 0 });
+      releases.push(release);
+      return release;
+    };
+    try {
+      const first = mount(a, 0);
+      delays[0].ok({ v: 'warm' }); await turn();
+      assert.equal(docData(a).v, 'warm');
+      // A read started before the switch must be fenced even if A is selected again immediately.
+      first();
+      const oldA = mount(a, 1); await turn();
+      oldA();
+      const oldB = mount(b, 2); await turn();
+      oldB();
+      const newA = mount(a, 3);
+      assert.equal(docData(a), undefined);
+      delays[1].ok({ v: 'late A' }); delays[2].ok({ v: 'late B' }); await turn();
+      assert.equal(docData(a), undefined);
+      assert.equal(docData(b), undefined);
+      delays[3].ok({ v: 'current A' }); await turn();
+      assert.equal(docData(a).v, 'current A');
+      newA();
+      mount(ignoredB, 4); await turn();
+      assert.equal(docData(ignoredB), undefined);
+      invalidateAccess('fixture grants or actor changed');
+      delays[4].ok({ v: 'previous access' }); await turn();
+      assert.equal(docData(ignoredB), undefined);
+      await ensureAccessGeneration();
+    } finally { releases.forEach(release => release()); }
   }
 
   // A late list answer of the old access scope brings no row back.
