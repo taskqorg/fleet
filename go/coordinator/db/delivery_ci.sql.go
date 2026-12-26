@@ -123,6 +123,14 @@ func (q *Queries) ColdLinkedPublishingReceiptSeeds(ctx context.Context, identiti
 }
 
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
+WITH sources AS MATERIALIZED (
+ SELECT e.id, e.project_id, e.task_id, e.session_id, md5(e.id) AS receipt_key
+ FROM task t
+ JOIN execution e ON e.task_id = t.id AND e.project_id = t.project_id
+ WHERE t.project_id = ANY($4::text[])
+  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+)
 SELECT latest.number, latest.branch, latest.head, latest.base_branch, latest.project_id,
  latest.task_id, latest.session_id, latest.execution_id,
  coalesce(readiness.ready_at, latest.observed_at)::timestamptz AS ready_at,
@@ -140,18 +148,22 @@ SELECT DISTINCT ON (a.project_id, a.value->>'number')
  coalesce(a.value->>'headSha', '')::text AS head, coalesce(a.value->>'baseBranch', '')::text AS base_branch,
  a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS observed_at, a.seq,
  lower(a.value->>'state') AS state
-FROM audit_log a
-JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
-JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
-WHERE a.target = 'publishing:' || $3::text
- AND a.project_id = ANY($4::text[])
+FROM sources e
+CROSS JOIN LATERAL (
+ SELECT a.project_id, a.target, a.value, a.at, a.seq
+ FROM audit_log a
+ WHERE a.publishing_receipt_source_key = e.receipt_key AND a.project_id = e.project_id
+  AND a.target LIKE 'publishing:%'
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+ -- Keep the per-source index probe ahead of the exact receipt filters under RLS.
+ OFFSET 0
+) a
+WHERE a.value->>'sourceExecutionId' = e.id
+ AND a.target = 'publishing:' || $3::text
  AND a.value->>'provider' = $1::text AND a.value->>'host' = $2::text
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> ''
  AND coalesce(a.value->>'error', '') = ''
  AND coalesce(a.value->>'number', '') <> ''
- AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
- AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
 ) latest
 LEFT JOIN LATERAL (
