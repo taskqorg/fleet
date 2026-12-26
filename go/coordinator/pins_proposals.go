@@ -35,6 +35,10 @@ func pinsKind(ref string) string {
 	return ""
 }
 
+func pinsProblemCause(kind string, number int64) string {
+	return fmt.Sprintf("pins:%s:%d", kind, number)
+}
+
 // pinsProblems: one line per open proposal that does not go on: its offline qualification failed or got no runner for
 // pinsNoRunnerDays, or waits says why the hosts hold its head. A normal Problem without a bot is on the coordinator's
 // list and never asks the owner.
@@ -61,7 +65,7 @@ func pinsProblems(open []ghPull, waits map[string]string) []Problem {
 		if at, err := time.Parse(time.RFC3339, pr.CreatedAt); err == nil {
 			since = at.UTC().Format("2 January 2006")
 		}
-		out = append(out, Problem{Cause: fmt.Sprintf("pins:%s:%d", kind, pr.Number), Unowned: true, RefreshText: true, Count: 1,
+		out = append(out, Problem{Cause: pinsProblemCause(kind, pr.Number), Unowned: true, RefreshText: true, Count: 1,
 			Text: name + " waits since " + since + ", because " + why + " (" + pr.URL + ")."})
 	}
 	return out
@@ -90,9 +94,10 @@ func pinsPass(ctx context.Context, a *App, open []ghPull) error {
 	if err := pinsEndStale(ctx, a, open); err != nil {
 		return err
 	}
-	current := pinsProblems(open, pinsHostPass(ctx, a, open))
+	waits, unverified := pinsHostPass(ctx, a, open)
+	current := pinsProblems(open, waits)
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		if err := problemsSet(q, "pins", "^pins:[a-z]+:[0-9a-f]+$", current); err != nil {
+		if err := problemsSetObserved(q, "pins", "^pins:[a-z]+:[0-9a-f]+$", current, unverified); err != nil {
 			return err
 		}
 		for _, p := range current { // an open line keeps its place and takes the new reason

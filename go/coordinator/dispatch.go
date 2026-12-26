@@ -3221,7 +3221,7 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 		return err
 	}
 	// A busy session can hide a placement refusal. Such a sweep cannot establish recovery.
-	return reconcileProblemSet(q, "", held, stalls, !st.skipped)
+	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
 func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {

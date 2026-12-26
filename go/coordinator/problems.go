@@ -530,14 +530,24 @@ func closeProblems(q *Request, ids []string, reason, note, because string, coold
 
 // problemsSet reconciles a complete observation of one producer group.
 func problemsSet(q *Request, source, pattern string, current []Problem) error {
+	return problemsSetObserved(q, source, pattern, current, nil)
+}
+
+func problemsSetObserved(q *Request, source, pattern string, current []Problem, unverified map[string]bool) error {
 	held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Pattern: &pattern, Source: &source})
 	if err != nil {
 		return err
 	}
-	return reconcileProblemSet(q, source, held, current, true)
+	return reconcileProblemSet(q, source, held, current, true, unverified)
 }
 
-func reconcileProblemSet(q *Request, source string, held []db.ProblemsOpenOfRow, current []Problem, complete bool) error {
+func reconcileProblemSet(q *Request, source string, held []db.ProblemsOpenOfRow, current []Problem, complete bool, unverified map[string]bool) error {
+	cleanRuns := problemCleanRuns
+	switch source {
+	case "price-refresh", "paid-check", "reconcile":
+		// These daily producers close on the first verified clean result.
+		cleanRuns = 1
+	}
 	now, have := map[string]bool{}, map[string]bool{}
 	var gone []string
 	for _, p := range current {
@@ -545,7 +555,7 @@ func reconcileProblemSet(q *Request, source string, held []db.ProblemsOpenOfRow,
 	}
 	for _, h := range held {
 		have[h.Cause] = true
-		clean := complete && !now[h.Cause]
+		clean := complete && !now[h.Cause] && !unverified[h.Cause]
 		if clean && h.DefectClass == "route-down" && h.TargetKind == "host" {
 			// Legacy dispatch Problems have no observation of their own after route health took ownership.
 			recovered, err := q.db().DispatchRouteRecovered(q.ctx(), db.DispatchRouteRecoveredParams{
@@ -560,7 +570,7 @@ func reconcileProblemSet(q *Request, source string, held []db.ProblemsOpenOfRow,
 		if clean {
 			misses = h.Misses + 1
 		}
-		if int(misses) >= problemCleanRuns {
+		if int(misses) >= cleanRuns {
 			gone = append(gone, h.ID)
 		} else if misses != h.Misses {
 			if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: misses}); err != nil {
