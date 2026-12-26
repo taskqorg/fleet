@@ -16,6 +16,7 @@ import (
 type taskDeliveryHostProof struct {
 	Target          string `json:"target"`
 	Version         string `json:"version"`
+	SHA             string `json:"sha,omitempty"`
 	RequiredVersion string `json:"requiredVersion,omitempty"`
 }
 

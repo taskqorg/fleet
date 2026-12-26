@@ -98,12 +98,20 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 }
 
 func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
+	return retainTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
+}
+
+func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) error {
 	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
 		return err
 	}
 	var err error
 	t, err = taskLoad(q, t.ID)
 	if err != nil {
+		return err
+	}
+	verdict, err := deliveryProofVerdict(q, t, deliveryProofFingerprint(pr))
+	if err != nil || verdict.ID != "" {
 		return err
 	}
 	previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
@@ -130,7 +138,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObserv
 	if previous.TaskID != "" && old.URL == incoming.URL && len(sourceObservation) > 0 && !taskDeliveryInstalled(incoming) && !(incoming.MergedAt != "" && validCommitSHA(incoming.MergeSHA)) {
 		// Keep the failed receipt as the confirmation premise while the poll
 		// observes a replacement head. Terminal evidence can still replace it.
-		if deref(previous.ProjectID) == deref(t.ProjectID) && old.Repo == incoming.Repo && old.Number == incoming.Number &&
+		if !reconciled && deref(previous.ProjectID) == deref(t.ProjectID) && old.Repo == incoming.Repo && old.Number == incoming.Number &&
 			old.Branch == incoming.Branch && old.HeadSHA != incoming.HeadSHA &&
 			failedRecoveryDeliveryStage(contract.DeliveryStage(old.Stage)) &&
 			openRecoveryDeliveryStage(contract.DeliveryStage(incoming.Stage)) && taskDeliveryPending(contract.DeliveryStage(incoming.Stage)) {

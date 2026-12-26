@@ -470,3 +470,9 @@ FROM candidates k CROSS JOIN LATERAL (
     )
  OFFSET 0
 ) a;
+
+-- name: DeliveryProofVerdict :one
+SELECT id, value FROM audit_log
+WHERE project_id = @project_id::text AND target = @target::text
+  AND field = 'delivery-proof-reconcile:' || @fingerprint::text
+ORDER BY seq LIMIT 1;

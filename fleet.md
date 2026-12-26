@@ -241,6 +241,7 @@ Every stored reconciliation fact names its live subject, key, re-check trigger a
 | Delivery recovery and its decision | Published change and primary worker | Task, repository, change, branch and head | Delivery observation, card read and answer | Delivery recovery pass |
 | Publishing authority decision | Project grant and exact delivery target | Problem cause, policy and target | Publishing observation, reader watchdog, card read and answer | Publishing blocker reconciliation |
 | CI retry receipt | Required check on the published head | Repository, change, head, workflow run and attempt | Answer, CI work kit dispatch and provider readback | Publishing CI recovery |
+| Delivery proof verdict | Task and exact published head | Task and proof fingerprint | Explicit settlement after live provider readback | Task lifecycle and delivery observer |
 | Installation and verification gap | Installed change and required live check | Task, published head, installation and check key | Delivery and worker result wakes | Task lifecycle reducer |
 
 ## Stack
