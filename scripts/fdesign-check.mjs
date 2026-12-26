@@ -28,6 +28,7 @@ function readHandoff(path) {
   const bytes = readFileSync(path);
   const manifest = JSON.parse(bytes);
   assert.equal(manifest.version, 1, 'Unsupported handoff version');
+  assert(manifest.managedReplay === undefined || manifest.managedReplay === true, 'Invalid managedReplay flag');
   assert(commit.test(manifest.referenceHead ?? ''), 'Missing reference commit');
   assert(nonempty(manifest.components) && nonempty(manifest.coverage), 'Missing component version or fixture coverage');
   assert(Array.isArray(manifest.files) && Array.isArray(manifest.cases) && manifest.cases.length,
@@ -47,6 +48,7 @@ function readHandoff(path) {
       ['dark', 'light'].includes(scenario.theme) && Number.isFinite(scenario.zoom) && scenario.zoom > 0 &&
       [scenario.viewport?.width, scenario.viewport?.height].every(n => Number.isInteger(n) && n > 0),
     `Missing capture environment for ${scenario.id}`);
+    if (manifest.managedReplay) assert(nonempty(scenario.timeZone), `Missing time zone for ${scenario.id}`);
     assert(scenario.required === undefined || typeof scenario.required === 'boolean', `Invalid required flag for ${scenario.id}`);
     assert(Array.isArray(scenario.steps) && scenario.steps.length, `Missing steps for ${scenario.id}`);
     for (const step of scenario.steps) {
@@ -103,7 +105,7 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
   assert.equal(observed.head, head, 'Observations are from another commit');
   assert.equal(observed.handoffSha256, handoffSha256, 'Observations used another handoff');
   const restoration = Boolean(manifest.original);
-  if (restoration) {
+  if (restoration || manifest.managedReplay) {
     assert.equal(observed.fixtureSha256, manifest.files.find(file => file.role === 'fixture').sha256,
       'Observations used another fixture');
   }
@@ -128,6 +130,7 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
     }
     const environment = ['route', 'viewport', 'theme', 'zoom'];
     if (restoration) environment.push('navOpen');
+    if (manifest.managedReplay) environment.push('timeZone');
     for (const key of environment) {
       try {
         assert.deepEqual(actual[key], expected[key]);
@@ -145,6 +148,10 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
       if (got?.action !== step.action || got.object !== step.object) {
         finding(at, 'Action or object differs');
         return;
+      }
+      if (manifest.managedReplay) {
+        if (got.readiness?.bodyReady !== true) finding(at, 'Loaded application body was not verified');
+        if (got.readiness?.unexpectedRequests !== 0) finding(at, 'Zero unexpected requests was not verified');
       }
       for (const [key, value] of Object.entries(step.expect)) {
         if (!object(got.values) || !Object.hasOwn(got.values, key)) {
