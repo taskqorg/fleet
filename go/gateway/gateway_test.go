@@ -255,6 +255,7 @@ func TestAccess(t *testing.T) {
 		{"unknown column", unknownColumn},
 		{"token, key and snapshot", tokenKeyAndSnapshot},
 		{"path value", pathValues},
+		{"GitHub compare refs", githubCompareRefs},
 		{"loopback only", loopbackOnly},
 		{"key split across reads", keySplitAcrossReads},
 		{"key in an upload", keyInUpload},
@@ -503,8 +504,8 @@ func downloadWithoutKey(t *testing.T) {
 	expect(t, []any{fetches, p.other.Load()}, []any{[]string{"", ""}, 0}, "authorization of file fetches, requests elsewhere")
 }
 
-// A run reads only the Bugsink project that its Fleet project names.
-func projectErrors(t *testing.T) {
+func testProviderCatalogue(t *testing.T) map[string]map[string]any {
+	t.Helper()
 	src, err := os.ReadFile("../coordinator/providers.go")
 	if err != nil {
 		t.Fatal(err)
@@ -515,6 +516,12 @@ func projectErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &catalogue); err != nil {
 		t.Fatal(err)
 	}
+	return catalogue
+}
+
+// A run reads only the Bugsink project that its Fleet project names.
+func projectErrors(t *testing.T) {
+	catalogue := testProviderCatalogue(t)
 	const issue, event = "0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	var first atomic.Value
 	first.Store("other")
@@ -597,6 +604,57 @@ func pathValues(t *testing.T) {
 	}
 	if _, err := fillPath(tool{Path: "/t/{jobId}"}, map[string]json.RawMessage{"jobId": json.RawMessage(`"a/b"`)}); err == nil {
 		t.Fatal("an unpatterned field took a slash")
+	}
+}
+
+func githubCompareRefs(t *testing.T) {
+	entry := testProviderCatalogue(t)["github"]["tools"].(map[string]any)["compare_commits"]
+	data, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compare tool
+	if err := json.Unmarshal(data, &compare); err != nil {
+		t.Fatal(err)
+	}
+	// Refs from the Fleet checkout used to verify this change.
+	const (
+		tag           = "v1.261226.59"
+		tagSHA        = "7a33bce75c7c8352db05fe2c083177ff3816e91f"
+		mainSHA       = "700c307e2497ac92f76b6daf2b9b5d125102062a"
+		branch        = "fleet/3e187f25-5720-4cd4-aa02-0c5f5f946ff7"
+		escapedBranch = "fleet%2F3e187f25-5720-4cd4-aa02-0c5f5f946ff7"
+	)
+	for _, c := range []struct {
+		base, head, comparison, rejectedField string
+	}{
+		{tag, "main", tag + "...main", ""},
+		{tag, branch, tag + "..." + escapedBranch, ""},
+		{branch, tag, escapedBranch + "..." + tag, ""},
+		{tagSHA, mainSHA, tagSHA + "..." + mainSHA, ""},
+		{"refs/../main", "main", "", "base"},
+		{tag, "main...other", "", "head"},
+		{tag, "fleet%2Fbranch", "", "head"},
+		{tag, "main?per_page=100", "", "head"},
+	} {
+		args, err := json.Marshal(map[string]string{"owner": "taskqorg", "repo": "fleet", "base": c.base, "head": c.head})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(args, &body); err != nil {
+			t.Fatal(err)
+		}
+		path, err := fillPath(compare, body)
+		if c.rejectedField != "" {
+			if err == nil || path != "" || !strings.Contains(err.Error(), fmt.Sprintf("invalid path argument %q", c.rejectedField)) {
+				t.Errorf("%q vs %q: path %q, error %v, want refusal for %s", c.base, c.head, path, err, c.rejectedField)
+			}
+			continue
+		}
+		if want := "/repos/taskqorg/fleet/compare/" + c.comparison + "?per_page=1"; err != nil || path != want {
+			t.Errorf("%q vs %q: path %q, error %v, want %q", c.base, c.head, path, err, want)
+		}
 	}
 }
 
