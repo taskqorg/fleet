@@ -75,19 +75,26 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 			continue // the deadline prevented the checks from running
 		}
 		bound[host] = true
-		policyChecks := map[string]contract.ReadinessCheck{}
+		reported := map[string]bool{}
 		for _, c := range checks {
 			if c.ProjectPolicy() {
-				policyChecks[c.Target] = c
+				reported[c.Target] = true
 			}
 		}
 		for _, target := range order {
-			c, reported := policyChecks[target]
-			i := targets[target]
+			if !reported[target] {
+				checks = append(checks, contract.ReadinessCheck{Check: contract.CheckForgePipeline, Target: target})
+			}
+		}
+		for _, c := range checks {
+			i, known := targets[c.Target]
+			if !known || !c.ProjectPolicy() {
+				continue
+			}
 			at := row.ObservedAtMs
 			// Keep an explicit refusal. Otherwise a safe read must be newer than any unavailable reading.
 			if i.State == itemRefused || c.Status != contract.CheckStatusFailed &&
-				(at < observed[target] || at == observed[target] && c.Status == contract.CheckStatusOk) {
+				(at < observed[c.Target] || at == observed[c.Target] && c.Status == contract.CheckStatusOk) {
 				continue
 			}
 			const test = "GitLab repository settings read"
@@ -99,7 +106,7 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 				readinessProve(&i, test, row.ObservedAtMs)
 				i.Note = nil
 			default:
-				if reported {
+				if reported[c.Target] {
 					readinessFail(&i, itemNoAnswer, test, at, "Fleet", "Repeats at the next readiness check")
 					i.Note = optStr(firstString(deref(c.Reason), "GitLab pipeline merge policy unavailable"))
 				} else {
@@ -107,7 +114,7 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 					i.Next = "The readiness check did not report this policy"
 				}
 			}
-			targets[target], observed[target] = i, at
+			targets[c.Target], observed[c.Target] = i, at
 		}
 	}
 	held := slices.Contains(slices.Collect(maps.Values(bound)), false)
