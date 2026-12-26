@@ -64,7 +64,9 @@ func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLead
 		switch row.Milestone {
 		case "on_site":
 			milestones.OnSite++
-			releases = append(releases, row)
+			if row.ReleaseSample {
+				releases = append(releases, row)
+			}
 		case "merged":
 			milestones.Merged++
 		case "done":

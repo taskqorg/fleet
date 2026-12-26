@@ -285,7 +285,10 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     try {
       const time = await op('analytics_task_time', {window, projectIds: [B, 'desiign']});
       assert.ok(time.tasks.some((row: any) => row.id === first.taskId));
+      const settingReadFrom = w.changes.seen.length;
       await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+      await until('the Ignore change invalidates Live and Time reads', 5_000, () => w.changes.seen.slice(settingReadFrom).some(c =>
+        c.kind === 'setting-change' && c.touches?.includes('analytics_live_indices') && c.touches?.includes('analytics_task_time')));
       const saved = await op('analytics_series', {...request, projectIds: ['desiign']});
       assert.equal(saved.points.at(-1).observation.outside, 0);
       assert.deepEqual(saved.scope.excludeProjectIds, [B]);

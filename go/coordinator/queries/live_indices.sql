@@ -311,24 +311,6 @@ WITH eligible_tasks AS MATERIALIZED (
       AND dr.proof->>'stage' IS DISTINCT FROM 'ambiguous'
       AND dr.proof->>'stage' IS DISTINCT FROM 'closed'
       AND (dr.proof->>'stage' = 'merged' OR dr.proof->>'delivered' = 'true' OR nullif(dr.proof->>'mergedAt', '') IS NOT NULL)
-), completed AS MATERIALIZED (
-    -- A task can complete outside the hour of its merge or release. Seed the window
-    -- from all three timestamps on the eligible tasks before choosing the canonical milestone.
-    SELECT t.* FROM eligible_tasks t
-    WHERE (t.done >= sqlc.arg(win_from)::pg_catalog.timestamptz AND t.done < sqlc.arg(win_to)::pg_catalog.timestamptz)
-       OR t.id = ANY(sqlc.narg(explain_task_ids)::text[])
-       OR EXISTS (
-           SELECT 1
-           FROM task_site_release sr JOIN release_timing r ON r.tag = sr.release_tag AND r.target = sr.release_target
-           WHERE sr.task_id = t.id
-             AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
-             AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
-             AND r.landed >= sqlc.arg(win_from)::pg_catalog.timestamptz AND r.landed < sqlc.arg(win_to)::pg_catalog.timestamptz
-       )
-       OR EXISTS (
-           SELECT 1 FROM merge_times m WHERE m.task_id = t.id
-             AND m.merged >= sqlc.arg(win_from)::pg_catalog.timestamptz AND m.merged < sqlc.arg(win_to)::pg_catalog.timestamptz
-       )
 ), site_releases AS MATERIALIZED (
     -- Pick the first valid release even when it is outside the requested window.
     SELECT DISTINCT ON (t.id) t.id, r.landed, r.published,
@@ -336,8 +318,8 @@ WITH eligible_tasks AS MATERIALIZED (
                 THEN (p.payload->>'opened')::pg_catalog.timestamptz END AS opened,
            CASE WHEN pg_input_is_valid(p.payload->>'merged', 'timestamp with time zone')
                 THEN (p.payload->>'merged')::pg_catalog.timestamptz END AS merged,
-           p.number, p.payload, p.last_error, sr.head_sha
-    FROM completed t JOIN task_site_release sr ON sr.task_id = t.id
+           p.number, p.payload, p.last_error, sr.head_sha, lower(sr.pr_url) AS pr_url
+    FROM eligible_tasks t JOIN task_site_release sr ON sr.task_id = t.id
       AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
       AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
     JOIN delivery_pr p ON p.number = sr.pr_number AND p.payload->>'url' = sr.pr_url
@@ -347,6 +329,26 @@ WITH eligible_tasks AS MATERIALIZED (
       AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(p.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
       AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(p.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
     ORDER BY t.id, r.landed, sr.release_tag, sr.pr_number
+), ranked_site_releases AS (
+    -- Choose one representative per repository PR before the window cuts the cohort.
+    SELECT s.*, row_number() OVER (PARTITION BY s.pr_url ORDER BY s.landed, s.id) = 1 AS release_sample
+    FROM site_releases s
+), completed AS MATERIALIZED (
+    -- A task can complete outside the hour of its merge or release. Seed the window
+    -- from all three timestamps on the eligible tasks before choosing the canonical milestone.
+    SELECT t.* FROM eligible_tasks t
+    WHERE (t.done >= sqlc.arg(win_from)::pg_catalog.timestamptz AND t.done < sqlc.arg(win_to)::pg_catalog.timestamptz)
+       OR t.id = ANY(sqlc.narg(explain_task_ids)::text[])
+       OR EXISTS (
+           SELECT 1
+           FROM site_releases sr
+           WHERE sr.id = t.id
+             AND sr.landed >= sqlc.arg(win_from)::pg_catalog.timestamptz AND sr.landed < sqlc.arg(win_to)::pg_catalog.timestamptz
+       )
+       OR EXISTS (
+           SELECT 1 FROM merge_times m WHERE m.task_id = t.id
+             AND m.merged >= sqlc.arg(win_from)::pg_catalog.timestamptz AND m.merged < sqlc.arg(win_to)::pg_catalog.timestamptz
+       )
 ), merged_delivery AS MATERIALIZED (
     SELECT t.id, CASE WHEN isfinite(m.merged) AND m.merged >= t.created_at THEN m.merged END AS merged,
            CASE WHEN pg_input_is_valid(o.opened, 'timestamp with time zone')
@@ -364,12 +366,12 @@ WITH eligible_tasks AS MATERIALIZED (
     SELECT t.id, t.code, t.title, t.project_id, t.created_at, t.done, s.published, coalesce(s.landed, m.merged, t.done) AS landed,
            CASE WHEN s.id IS NOT NULL THEN s.opened ELSE m.opened END AS opened,
            CASE WHEN s.id IS NOT NULL THEN s.merged ELSE m.merged END AS merged,
-           coalesce(s.number, m.number) AS number, s.payload, s.last_error,
+           coalesce(s.number, m.number) AS number, s.payload, s.last_error, coalesce(s.release_sample, false) AS release_sample,
            coalesce(s.head_sha, m.head_sha) AS head_sha,
            CASE WHEN s.id IS NOT NULL THEN 'taskqorg/fleet' ELSE m.repo END AS repo,
            CASE WHEN s.id IS NOT NULL THEN 'github.com' ELSE m.host END AS host,
            (CASE WHEN s.id IS NOT NULL THEN 'on_site' WHEN m.id IS NOT NULL THEN 'merged' ELSE 'done' END)::text AS milestone
-    FROM completed t LEFT JOIN site_releases s ON s.id = t.id
+    FROM completed t LEFT JOIN ranked_site_releases s ON s.id = t.id
     LEFT JOIN merged_delivery m ON m.id = t.id
 ), classified AS (
     SELECT c.*, (CASE
@@ -511,7 +513,7 @@ SELECT i.id AS task_id,
        coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.agent_part) x), 0)::float8 AS agent_ms,
        coalesce((SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(i.delivery_part) x), 0)::float8 AS delivery_ms,
        (i.delivery IS NOT NULL)::bool AS delivery_known, i.milestone::text AS milestone,
-       i.timing_known::bool AS timing_known,
+       i.timing_known::bool AS timing_known, i.release_sample::bool AS release_sample,
        (CASE
           WHEN sqlc.arg(time_view)::bool THEN 'unknown'
           WHEN i.rework OR i.first_retry_at <= i.landed
@@ -553,7 +555,7 @@ LEFT JOIN LATERAL (
 UNION ALL
 -- Diagnostic rows share the canonical selection but skip all duration and attempt work.
 SELECT c.id, date_bin('1 hour', c.landed, 'epoch'::pg_catalog.timestamptz),
-       0, 0, 0, 0, false, c.milestone, false, 'unknown', c.code, c.done, c.landed, c.exclusion, c.title, NULL::float8[], NULL::float8[]
+       0, 0, 0, 0, false, c.milestone, false, false, 'unknown', c.code, c.done, c.landed, c.exclusion, c.title, NULL::float8[], NULL::float8[]
 FROM classified c WHERE c.exclusion <> '' AND c.id = ANY(sqlc.narg(explain_task_ids)::text[])
 ORDER BY 1;
 
