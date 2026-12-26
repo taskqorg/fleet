@@ -150,38 +150,43 @@ func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementB
 	return i, err
 }
 
-const forgeRetirementClosedAt = `-- name: ForgeRetirementClosedAt :one
+const forgeRetirementClosureTimes = `-- name: ForgeRetirementClosureTimes :many
 SELECT coalesce((
-  SELECT closed_at FROM forge_retirement
-  WHERE project_id=$1 AND forge_host=$2
-    AND (repo=$3::text OR (provider='github' AND lower(repo)=lower($3::text)))
-    AND request_number=$4 AND source_ref=$5
-    AND expected_head_sha=$6 AND closed_at IS NOT NULL AND deleted_at IS NULL
-  ORDER BY closed_at::timestamptz DESC LIMIT 1
-), '')::text
+  SELECT r.closed_at FROM forge_retirement r
+  WHERE r.project_id=$1 AND r.forge_host=c.host
+    AND (r.repo=c.repo OR (r.provider='github' AND lower(r.repo)=lower(c.repo)))
+    AND r.request_number=c.number AND r.source_ref=c.branch
+    AND r.expected_head_sha=c.head AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+  ORDER BY r.closed_at::timestamptz DESC LIMIT 1
+), '')::text AS closed_at
+FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(revision, position)
+CROSS JOIN LATERAL jsonb_to_record(input.revision) AS c(host text, repo text, number bigint, branch text, head text)
+ORDER BY input.position
 `
 
-type ForgeRetirementClosedAtParams struct {
-	ProjectID     string
-	ForgeHost     string
-	Repo          string
-	RequestNumber int64
-	SourceRef     string
-	HeadSha       string
+type ForgeRetirementClosureTimesParams struct {
+	ProjectID string
+	Revisions []byte
 }
 
-func (q *Queries) ForgeRetirementClosedAt(ctx context.Context, arg ForgeRetirementClosedAtParams) (string, error) {
-	row := q.db.QueryRow(ctx, forgeRetirementClosedAt,
-		arg.ProjectID,
-		arg.ForgeHost,
-		arg.Repo,
-		arg.RequestNumber,
-		arg.SourceRef,
-		arg.HeadSha,
-	)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) ForgeRetirementClosureTimes(ctx context.Context, arg ForgeRetirementClosureTimesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, forgeRetirementClosureTimes, arg.ProjectID, arg.Revisions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var closed_at string
+		if err := rows.Scan(&closed_at); err != nil {
+			return nil, err
+		}
+		items = append(items, closed_at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const forgeRetirementCommandActive = `-- name: ForgeRetirementCommandActive :one

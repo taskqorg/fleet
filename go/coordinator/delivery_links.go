@@ -405,7 +405,13 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 	if err != nil {
 		return nil, err
 	}
-	var successor *selectedDeliveryChange
+	type candidate struct {
+		pr
+		task       string
+		retirement int
+	}
+	var candidates []candidate
+	var revisions []retirementRevision
 	for _, p := range prs {
 		if recovery != nil && recovery.onlyRetainedChange && (p.repoKey != recovery.retainedRepo || p.number != recovery.retainedNumber || p.branch != recovery.retainedBranch) {
 			continue
@@ -421,18 +427,34 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		if !ok || !slices.Contains(taskIDs, t) {
 			continue
 		}
+		c := candidate{pr: p, task: t, retirement: -1}
+		if recovery != nil && openRecoveryDeliveryStage(p.stage) && validCommitSHA(p.head) &&
+			!recovery.matchesRetained(p.repoKey, p.number, p.branch, p.head) {
+			host := "github.com"
+			if path, gitlab := strings.CutPrefix(p.repoKey, "gitlab:"); gitlab {
+				host, _, _ = strings.Cut(path, "/")
+			}
+			c.retirement = len(revisions)
+			revisions = append(revisions, retirementRevision{Host: host, Repo: p.repo, Number: p.number, Branch: p.branch, Head: p.head})
+		}
+		candidates = append(candidates, c)
+	}
+	var closureTimes []string
+	if len(revisions) > 0 {
+		closureTimes, err = q.db().ForgeRetirementClosureTimes(q.ctx(), db.ForgeRetirementClosureTimesParams{
+			ProjectID: recovery.project, Revisions: jsonBytes(revisions),
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	var successor *selectedDeliveryChange
+	for _, p := range candidates {
+		t := p.task
 		if recovery != nil && openRecoveryDeliveryStage(p.stage) && validCommitSHA(p.head) {
 			retiredAt := recovery.retainedClosedAt
-			if !recovery.matchesRetained(p.repoKey, p.number, p.branch, p.head) {
-				host := "github.com"
-				if path, gitlab := strings.CutPrefix(p.repoKey, "gitlab:"); gitlab {
-					host, _, _ = strings.Cut(path, "/")
-				}
-				var err error
-				retiredAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
-					ProjectID: recovery.project, ForgeHost: host, Repo: p.repo,
-					RequestNumber: p.number, SourceRef: p.branch, HeadSha: p.head,
-				})
+			if p.retirement >= 0 {
+				retiredAt, err = parseRetirementTime(closureTimes[p.retirement])
 				if err != nil {
 					return nil, err
 				}

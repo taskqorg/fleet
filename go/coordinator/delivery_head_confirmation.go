@@ -206,7 +206,7 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 			return none, false, nil
 		}
 	}
-	retired, err := recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{ProjectID: project, ForgeHost: ref.Hostname(), Repo: old.Repo, RequestNumber: old.Number, SourceRef: old.Branch, HeadSha: deref(r.HeadSha)})
+	retired, err := recoveryRetirementClosedAt(q, project, retirementRevision{Host: ref.Hostname(), Repo: old.Repo, Number: old.Number, Branch: old.Branch, Head: deref(r.HeadSha)})
 	if err != nil {
 		return none, false, err
 	}

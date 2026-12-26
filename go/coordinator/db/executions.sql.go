@@ -937,6 +937,73 @@ func (q *Queries) Executions(ctx context.Context, sessionID *string) ([]Executio
 	return items, nil
 }
 
+const executionsByID = `-- name: ExecutionsByID :many
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution WHERE id=ANY($1::text[]) AND kind IN ('agent_run','host_job')
+`
+
+func (q *Queries) ExecutionsByID(ctx context.Context, ids []string) ([]Execution, error) {
+	rows, err := q.db.Query(ctx, executionsByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Execution
+	for rows.Next() {
+		var i Execution
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.State,
+			&i.Observation,
+			&i.LastSeenAt,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExperimentID,
+			&i.Variant,
+			&i.ParentExecutionID,
+			&i.SessionID,
+			&i.AccountID,
+			&i.HostID,
+			&i.EnvironmentID,
+			&i.Harness,
+			&i.HarnessVersion,
+			&i.Model,
+			&i.ConfigRef,
+			&i.Problem,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.UpdatedAt,
+			&i.Delegation,
+			&i.Data,
+			&i.Seq,
+			&i.RequestID,
+			&i.DirectedBy,
+			&i.WaitReason,
+			&i.Definitions,
+			&i.ProfileID,
+			&i.ProfileRevision,
+			&i.PipelineID,
+			&i.PipelineRevision,
+			&i.StepID,
+			&i.TombstonedAt,
+			&i.SystemActor,
+			&i.BotID,
+			&i.AppID,
+			&i.ReviewTaskID,
+			&i.SpendBotID,
+			&i.WorksForBotID,
+			&i.WaitSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pMRolloverBoundary = `-- name: PMRolloverBoundary :one
 SELECT next.seq
 FROM execution next
