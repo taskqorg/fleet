@@ -972,7 +972,9 @@ async function openTab(current, args) {
   observePage(opened);
   await applyEmulation(opened);
   const response=await opened.goto(link,{waitUntil:'domcontentloaded'});
-  if (!response?.ok() || tab.destination || opened.url()!==link || current.url()!==source)
+  // The loaded document may already have changed its address through the History API.
+  if (!response?.ok() || response.url().split('#',1)[0]!==destination.href || tab.destination ||
+      requestOrigin(opened.url())!==tab.origin || current.url()!==source)
     throw new BrowserProblem('tab');
   await opened.bringToFront();
   page=opened;

@@ -192,14 +192,34 @@ func browserInteractionSmoke(t *testing.T) {
 			http.Redirect(w, r, outside.URL, http.StatusFound)
 			return
 		}
+		if r.URL.Path == "/tasks/T-FLT-993" {
+			// Fleet normalizes the legacy task link during document startup.
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Task</title><script>history.replaceState(null, '', '/projects/tasks/T-FLT-993')</script>`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `<!doctype html><title>Browser smoke</title>
-<div style="height:3000px"><details id="card" open style="position:fixed;top:0">
-<summary>Card</summary>
-<button id="tap" onpointerup="this.dataset.observed = event.pointerType + ':' + event.isTrusted">Tap</button>
-<a id="next" href="/next" target="_blank">Next</a>
-<a id="outside" href="%s" target="_blank">Outside</a>
-<div id="pane" style="height:40px;overflow:auto"><div style="height:240px">Pane</div></div>
-</details></div>`, outside.URL)
+<div style="height:3000px">
+  <div id="pane" style="height:120px;overflow:auto;position:fixed;top:0;width:400px">
+    <div class="dv-grid" style="height:400px">
+      <div class="dv-fields dv-cols">Stage</div>
+      <div class="dv-stage">PR checks
+        <div class="dv-graph" style="position:relative;height:44px">
+          <canvas style="width:100%%;height:100%%"></canvas>
+          <i class="dv-point" style="position:absolute;left:40px;top:15px;width:7px;height:7px;background:black"
+            onpointerup="this.dataset.observed = event.pointerType + ':' + event.isTrusted"></i>
+        </div>
+      </div>
+      <div class="dv-stage"><button id="queue" popovertarget="card">Queue</button></div>
+    </div>
+  </div>
+  <div id="card" class="chart-details" popover="auto" role="dialog" aria-label="Queue">
+    <strong>Queue</strong>
+    <div class="dv-inspect">
+      <a href="/tasks/T-FLT-993" target="_blank" rel="noopener noreferrer">Task</a>
+      <a id="outside" href="%s" target="_blank" rel="noopener noreferrer">PR</a>
+    </div>
+  </div>
+</div>`, outside.URL)
 	}))
 	defer fixture.Close()
 	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": executable,
@@ -212,19 +232,23 @@ func browserInteractionSmoke(t *testing.T) {
 	}
 	emulate := browserStep{"emulate", M{"viewport": "desktop", "colorScheme": "light"}, `{"width":1440,"height":900,"colorScheme":"light","deviceScaleFactor":1}`}
 	closeBrowser := browserStep{"close", M{}, "Browser closed"}
-	focus := `[document.activeElement.id, scrollY, document.querySelector('#pane').scrollTop, document.querySelector('#card').open]`
+	const marker = `.dv-grid > .dv-stage:nth-of-type(2) .dv-graph > .dv-point:nth-child(2)`
+	const task = `.chart-details a[href="/tasks/T-FLT-993"]`
+	focus := `[document.activeElement.getAttribute('href'), document.hasFocus(), scrollY, document.querySelector('#pane').scrollTop, document.querySelector('#card:popover-open')?.getAttribute('aria-label')]`
+	const focused = `["/tasks/T-FLT-993",true,321,77,"Queue"]`
 	browserReplies(t, cfg, dir, nil, []browserStep{
 		emulate, navigate("/"),
-		{"tap", M{"selector": "#tap"}, fmt.Sprintf(`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
-		evaluate(`document.querySelector('#tap').dataset.observed`, `"touch:true"`),
+		{"tap", M{"selector": marker}, fmt.Sprintf(`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
+		evaluate(`document.querySelector('.dv-point').dataset.observed`, `"touch:true"`),
+		{"click", M{"selector": "#queue"}, fmt.Sprintf(`{"result":null,"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
 		{"open_tab", M{"selector": "#outside"}, ""},
-		evaluate(`(() => { document.querySelector('#next').focus(); window.scrollTo(0,321); document.querySelector('#pane').scrollTop=77; return `+focus+`; })()`, `["next",321,77,true]`),
-		{"open_tab", M{"selector": "#next"}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/next")},
-		{"open_tab", M{"selector": "#next"}, ""},
+		evaluate(`(() => { document.querySelector(`+enc(task)+`).focus(); window.scrollTo(0,321); document.querySelector('#pane').scrollTop=77; return `+focus+`; })()`, focused),
+		{"open_tab", M{"selector": task}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/projects/tasks/T-FLT-993")},
+		{"open_tab", M{"selector": task}, ""},
 		{"return_tab", M{}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/")},
-		evaluate(focus, `["next",321,77,true]`),
+		evaluate(focus, focused),
 		{"zoom", M{"percent": 200}, `{"status":"unsupported","reason":"page-zoom-runtime-unqualified"}`},
-		evaluate(focus, `["next",321,77,true]`),
+		evaluate(focus, focused),
 		{"return_tab", M{}, ""},
 		{"navigate", M{"url": fixture.URL + "/redirect"}, ""},
 		closeBrowser,
@@ -277,7 +301,7 @@ func browserKeepsCredentials(t *testing.T) {
 		{"navigate", M{"url": browserTestOrigin + ".evil.invalid"}, ""},
 		{"open_tab", M{"selector": "#outside"}, ""},
 		{"return_tab", M{}, ""},
-		{"open_tab", M{"selector": "#card"}, `{"url":"https://dam.invalid/card","focused":true}`},
+		{"open_tab", M{"selector": "#card"}, `{"url":"https://dam.invalid/canonical-card","focused":true}`},
 		{"navigate", M{"url": browserTestPreview}, ""},
 		{"open_tab", M{"selector": "#card"}, ""},
 		{"return_tab", M{}, `{"url":"https://dam.invalid/","focused":true}`},
@@ -506,7 +530,7 @@ module.exports = {chromium:{connectOverCDP:async()=>({contexts:()=>[context]})}}
 const browserInteractionFixture = `
 let resolveTab, activePage=page, extraClosed=0, touchEnabled=false;
 const extraPage={
-  url:()=>origin+'/card',
+  url:()=>origin+'/canonical-card',
   goto:async url=>{
     assert.equal(url,origin+'/card');
     refuses(await paused(origin+'/other',{resourceType:'Document'}, {},'GET','extra'));
@@ -516,7 +540,7 @@ const extraPage={
     socket.deliver({method:'Fetch.requestPaused',sessionId:'extra',params:{
       requestId:'in-flight',request:{url:origin+'/poll'},responseStatusCode:200,
     }});
-    return {ok:()=>true};
+    return {ok:()=>true,url:()=>url};
   },
   on:()=>{},
   bringToFront:async()=>{activePage=extraPage;},
