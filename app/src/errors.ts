@@ -78,8 +78,8 @@ let release: () => string | null = () => null;
 /** What is not reported (an operation's own failure, an access change), the Fleet version and the route this tab shows. */
 export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null; route: () => string }) { ignored = o.ignore; release = o.release; routeName = o.route; }
 
-// Requests made until the page has loaded are children of the page load's span.
-let pageLink = enabled ? newLink() : undefined;
+// The traces of the requests made until the page has loaded: the page load's span names them.
+let loadTraces: string[] | undefined = enabled ? [] : undefined;
 
 if (enabled) {
   window.addEventListener('pagehide', event => { if (!event.persisted) departure.abort(departureReason); });
@@ -88,8 +88,8 @@ if (enabled) {
   window.addEventListener('load', () => setTimeout(() => {
     const ms = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.loadEventEnd;
     const hidden = performance.getEntriesByType('visibility-state').some(e => e.name === 'hidden' && e.startTime < (ms ?? 0));
-    if (ms && !hidden) reportWait({ kind: 'page', ms, link: pageLink });
-    pageLink = undefined;
+    if (ms && !hidden) reportWait({ kind: 'page', ms, requests: loadTraces });
+    loadTraces = undefined;
   }), { once: true });
   const dedupe = dedupeIntegration();
   init({
@@ -127,7 +127,8 @@ if (enabled) {
           tags: { source: 'wait', wait_kind: wait.kind, route: wait.route, duration_ms: String(Math.round(wait.ms)),
             ...(wait.kind === 'action' ? { ok: String(wait.ok) } : {}),
             ...(wait.operation ? { operation: wait.operation } : {}),
-            ...(wait.link ? { trace_id: wait.link.traceId, span_id: wait.link.spanId } : {}) },
+            ...(wait.link ? { trace_id: wait.link.traceId, span_id: wait.link.spanId } : {}),
+            ...(wait.requests ? { requests: wait.requests.join(',') } : {}) },
         };
       }
       const edge: EdgeFailure | undefined = hint.data?.fleetRequestEdge;
@@ -177,7 +178,7 @@ function captureEdge(edge: EdgeFailure) {
  * A wait the person saw: the page's load, or an action until its reply. It goes through the tunnel, the coordinator
  * records it as a span and Bugsink never gets it. Names, milliseconds and the trace link only.
  */
-export type Wait = { kind: 'page' | 'action'; ms: number; ok?: boolean; operation?: keyof Ops; link?: TraceLink };
+export type Wait = { kind: 'page' | 'action'; ms: number; ok?: boolean; operation?: keyof Ops; link?: TraceLink; requests?: string[] };
 const WAIT = 'Fleet wait';
 let routeName: () => string = () => 'other';
 export function reportWait(wait: Wait) {
@@ -228,12 +229,13 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   captureEdge({ target, kind: 'http', status: r.status, traceId });
 }
 
-export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit, link = pageLink) {
+export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit, link?: TraceLink) {
   let traceId: string | undefined;
   if (enabled && init.redirect === 'manual' && URL.parse(url, document.baseURI)?.origin === location.origin) {
     const sent = link ?? newLink();
     if (sent) {
       traceId = sent.traceId;
+      loadTraces?.push(traceId);
       const headers = new Headers(init.headers);
       headers.set('traceparent', `00-${traceId}-${sent.spanId}-01`);
       init = { ...init, headers };

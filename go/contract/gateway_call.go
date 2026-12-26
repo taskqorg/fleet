@@ -50,6 +50,8 @@ type GatewayTarget struct {
 	Idempotent bool
 	// Stall and Answer override the client waits when longer (a connection's raised stallMs/answerMs); 0 keeps them.
 	Stall, Answer time.Duration
+	// Unnamed keeps the connection and tool off the spans: the caller passes on text that no list of tools vouched for.
+	Unnamed bool
 	// ObserveAdmission optionally observes a gateway-confirmed admission on the response path.
 	ObserveAdmission func(time.Time)
 }
@@ -196,7 +198,10 @@ func (x *exchange) close() {
 // and the write run under the stall wait.
 func send(ctx context.Context, t GatewayTarget, connection, tool string, open func() io.Reader, length int64, file bool, headers map[string]string, wait time.Duration) *exchange {
 	stall, _ := t.waits()
-	ctx, cancel := context.WithCancel(nameGatewayCall(ctx, connection, tool))
+	if !t.Unnamed {
+		ctx = nameGatewayCall(ctx, connection, tool)
+	}
+	ctx, cancel := context.WithCancel(ctx)
 	x := &exchange{line: CallLine{Tool: tool, Connection: connection, Outcome: CallOutcomeError}, stall: stall, cancel: cancel}
 	x.dog = newWatchdog(cancel, stall)
 	if t.URL == "" || t.Token == "" {

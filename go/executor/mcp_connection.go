@@ -96,11 +96,11 @@ type connectionSpec struct {
 
 // connectionCall is one call of a spec tool ({name, file?, idempotent}) with this process's token: a JSON call, an
 // upload or a download by the tool's file mode. Its output is what the agent reads.
-func connectionCall(connection string, spec any, arguments any) contract.CallLine {
+func connectionCall(connection string, spec any, arguments any, unnamed ...bool) contract.CallLine {
 	tool := typed[connectionTool](spec)
 	name := tool.Name
 	t := gatewayTarget()
-	t.Idempotent = tool.Idempotent
+	t.Idempotent, t.Unnamed = tool.Idempotent, len(unnamed) > 0
 	if t.Header == nil {
 		t.Header = map[string]string{}
 	}
@@ -382,7 +382,7 @@ func connectionCommand(args []string, stdin io.Reader, stdout io.Writer) (bool, 
 			return false, fmt.Errorf("arguments: %w", err)
 		}
 	}
-	line := connectionCall(connection, tool, arguments)
+	line := connectionCall(connection, tool, arguments, true) // typed at a command line
 	fmt.Fprintln(stdout, enc(line))
 	return line.Outcome == contract.CallOutcomeOk, nil
 }

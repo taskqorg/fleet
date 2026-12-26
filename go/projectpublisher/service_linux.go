@@ -290,7 +290,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-ci-ticket-invalid"))
 			return
 		}
-		p.runCI(w, r, op)
+		p.runCI(w, r.WithContext(namePull(r.Context(), op.Number)), op)
 	case r.Method == http.MethodPost && r.URL.Path == "/push" && uid == p.executor:
 		// A push must not move the head between mark_ready's review check and mutation.
 		p.recoveryMu.Lock()
