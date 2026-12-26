@@ -13,7 +13,7 @@ test('service worker build inventory and cleanup switch', { skip: !existsSync('d
   const precache = JSON.parse(sw.match(/^const PRECACHE = (.*);$/m)?.[1] ?? 'null');
   const integrity = (path: string) => 'sha256-' + createHash('sha256').update(readFileSync('dist/app/' + path)).digest('base64');
   assert.deepEqual(precache, [
-    ['/home', integrity('index.html')],
+    ['/live', integrity('index.html')],
     ...readdirSync('dist/app/assets').sort().map(name => ['/assets/' + name, integrity('assets/' + name)]),
   ]);
 });

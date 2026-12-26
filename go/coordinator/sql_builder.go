@@ -608,22 +608,22 @@ func sqlMeasureSelect(wantP50, wantP95 bool) string {
 // syntax (search.go parseSearchQuery); Archived: archived sessions instead of the others. Sessions only: BotIDs,
 // Subjects, Rooms and Origins (each matches any of its values) and Listed (false: the hidden conversations instead).
 type rowFilter struct {
-	Untriaged      bool
-	CompletedSince *time.Time
-	HasProjects    bool
-	Projects       []string
-	ProjectsNull   bool
-	HasExclude     bool
-	Exclude        []string
-	States         []string
-	Search         *string
-	Archived       bool
-	BotIDs         []string
-	Subjects       []string
-	Rooms          []string
-	Origins        []string
-	Listed         *bool
-	PMProject      string
+	Untriaged    bool
+	ChangedSince *time.Time
+	HasProjects  bool
+	Projects     []string
+	ProjectsNull bool
+	HasExclude   bool
+	Exclude      []string
+	States       []string
+	Search       *string
+	Archived     bool
+	BotIDs       []string
+	Subjects     []string
+	Rooms        []string
+	Origins      []string
+	Listed       *bool
+	PMProject    string
 	// Pins: the caller's pinned Tasks rows (rowPins.tasks, OR-12), which join the list inside its project scope whatever its
 	// states, search and triage; rows and counts read the same condition (design-system/README.md#counts-are-views).
 	Pins []string
@@ -664,6 +664,13 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 			ok = jsonKind(v) == '"'
 			if ok && k == "pmProject" {
 				ok = json.Unmarshal(v, &f.PMProject) == nil && idOK(f.PMProject)
+			}
+		case "changedSince":
+			var epoch int64
+			ok = json.Unmarshal(v, &epoch) == nil && epoch > 0 && epoch <= 999999999999999
+			if ok {
+				at := time.UnixMilli(epoch)
+				f.ChangedSince = &at
 			}
 		case "archived", "listed", "untriaged", "pins":
 			ok = jsonKind(v) == 't' || jsonKind(v) == 'f'
@@ -913,8 +920,8 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	scope := f.projectConds(p, "t.project_id", "", []string{})
 	c := []string{}
-	if f.CompletedSince != nil {
-		*p = append(*p, *f.CompletedSince)
+	if f.ChangedSince != nil {
+		*p = append(*p, *f.ChangedSince)
 		c = append(c, fmt.Sprintf("t.state_at >= $%d", len(*p)))
 	}
 	if f.Untriaged {

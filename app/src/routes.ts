@@ -14,7 +14,6 @@ import { cell } from './signal.ts';
 
 /** Earlier path prefix and its target route, most specific first. Each pair maps one way and back. */
 export const ROUTES: readonly (readonly [earlier: string, target: string])[] = [
-  ['/overview', '/home'],
   ['/hosts/limits', '/system/accounts'],
   ['/hosts', '/system/hosts'],
   ['/runners', '/system/runners'],
@@ -120,7 +119,16 @@ const facetOf = (f: string | undefined) => (f && FACET_MOVED[f]) || f;
 /** The path and query a view understands for an address-bar path and query. */
 export function internalUrl(url: string): string {
   const { path, query } = split(url);
-  if (path === '/' || path === '') return join({ path: '/overview', query });
+  const home = /^\/(?:home|overview)(?:\/([^/]+))?\/?$/.exec(path);
+  if (home?.[1]) return join({ path: '/conversations/' + home[1], query });
+  if (home) {
+    const question = valueOf(query, 'question');
+    if (question) return join({ path: '/questions/' + enc(question), query: without(query, 'question') });
+    if (valueOf(query, 'all') !== undefined) {
+      return join({ path: '/questions', query: [...parts(without(without(query, 'all'), 'scope')), 'scope=outside'].join('&') });
+    }
+  }
+  if (home || path === '' || path === '/' || /^\/index\/?$/.test(path)) return join({ path: '/live', query });
   const seg = path.split('/');
   if (seg[1] === 'projects' && seg[2] && !isListFacet(seg[2])) {
     const id = projectIdOf(dec(seg[2]));

@@ -19,6 +19,11 @@ import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
+import { inboxRequest } from '../nav-counts.ts';
+import { ShellStatus } from '../../../packages/ui/src/patterns.tsx';
+import { op } from '../api.ts';
+import { previousVisit } from '../dashboard-visit.ts';
+import { problemPath } from './problem-signals.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
@@ -109,6 +114,49 @@ export function Live(props: { wall: boolean }) {
   const stallsConfirmed = () => !!stalls.data && !stalls.restored && !stalls.error && stalls.state !== 'offline' && stalls.state !== 'signed-out';
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
   const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
+
+  const me = useOp('me', {});
+  const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');
+  const checks = useOp('problems_list', () => canShowChecks()
+    ? { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 } : null);
+  const inbox = useOp('questions_list', () => canShowChecks() && prefsRead.value ? inboxRequest() : null);
+  const escalation = createMemo(() => inbox.state === 'current' && !inbox.error && !inbox.stale
+    ? inbox.data?.questions.find(q => q.cause && !prefs.value.ignored.includes(q.projectId ?? '-')) : undefined);
+  const pausedCheck = createMemo(() => {
+    if (checks.error || checks.stale) return;
+    const { projectIds, excludeProjectIds } = scopeIds();
+    return checks.data?.problems.find(p => {
+      const project = p.projectId ?? '-';
+      const inScope = projectIds ? projectIds.includes(project) : !excludeProjectIds?.includes(project);
+      const taskId = (p.data as { taskId?: unknown } | null)?.taskId;
+      return inScope && p.ownerPaused && p.severity === 'critical' && !p.questionId
+        && !p.source.startsWith('host-') && !stalls.data?.stalls.some(stall => stall.taskId === taskId);
+    });
+  });
+  const liveCheck = createMemo(() => {
+    const critical = pausedCheck();
+    if (critical) return {
+      path: problemPath(critical.code),
+      label: 'Open critical problem with paused owner',
+      kind: 'danger' as const,
+    };
+    const question = escalation();
+    if (!question) return;
+    const problem = !checks.error && !checks.stale && checks.data?.problems.find(p => p.questionId === question.id);
+    return {
+      path: problem ? problemPath(problem.code) : '/questions/' + encodeURIComponent(question.code ?? question.id),
+      label: 'Open problem awaiting a decision',
+      kind: 'attention' as const,
+    };
+  });
+  let visitRecorded = false;
+  createEffect(() => !props.wall && !!me.data?.roles?.some(role => role !== 'viewer') && !me.error &&
+    !!liveTasks.data && liveTasks.state === 'current' && !liveTasks.stale && !liveTasks.error, ready => {
+    if (!ready || visitRecorded) return;
+    visitRecorded = true;
+    // The legacy cursor already represents the Fleet entry screen for existing clients.
+    void op('person_visit', { page: 'home' }).then(r => { previousVisit.value = r.previousAt ?? undefined; }).catch(() => {});
+  });
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
@@ -619,6 +667,18 @@ export function Live(props: { wall: boolean }) {
   return (
     <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
+      <Show when={canShowChecks()}>
+        <ShellStatus>
+          <span class={liveCheck() ? undefined : 'live-quiet-check'}>
+            <Button label={liveCheck()?.label ?? "Open critical problem with paused owner"}
+              icon="triangle-alert" iconOnly kind={liveCheck()?.kind ?? "danger"}
+              onClick={e => {
+                const path = liveCheck()?.path;
+                if (path) go(path, { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined });
+              }} />
+          </span>
+        </ShellStatus>
+      </Show>
       <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
         wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }}
         composition={{

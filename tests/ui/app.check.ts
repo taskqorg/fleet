@@ -22,6 +22,11 @@ try {
   seed.sql(`INSERT INTO question(id,kind,project_id,task_id,text,addressed_to,state,data) VALUES('fixture-question','operator_decision','fleet','fixture-asks','Which one?',${lit(OWNER)},'open','{"need":"lost_result"}'),
     ('fixture-installed-question','operator_decision','fleet','fixture-installed','Which one?',NULL,'open','{"need":"lost_result"}'),
     ('fixture-coordinator-question','operator_decision','fleet','fixture-coordinator','Which one?',NULL,'open','{}')`);
+  // Match problem_escalate: QuestionSetCause writes the column and ProblemUpdate links the open decision.
+  seed.sql(`INSERT INTO question(id,kind,project_id,text,state,addressed_to,cause,data)
+    VALUES('fixture-standalone','operator_decision','fleet','Standalone approval','open',${lit(OWNER)},'fixture:escalated','{"need":"lost_result"}');
+    INSERT INTO problem(id,cause,project_id,text,phase,question_id)
+    VALUES('fixture-problem','fixture:escalated','fleet','Escalated fixture','escalated','fixture-standalone')`);
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -48,6 +53,37 @@ try {
       for (const t of json.open) if (t.id === 'fixture-installed') t.outcome = { state: 'delivered', delivery: 'installed', proof: 'cannot_be_proven' };
       await route.fulfill({ response, json });
     });
+    await page.goto(`${origin}/?source=default#entry`);
+    await page.waitForURL(`${origin}/live?source=default#entry`);
+    assert.equal(await page.getByRole('navigation').getByText('Home', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Open problem awaiting a decision' }).click();
+    await page.waitForURL(/\/system\/problems\/P-\d+$/);
+    await page.getByRole('button', { name: 'Open decision' }).click();
+    await page.waitForURL(`${origin}/questions/fixture-standalone`);
+    await page.getByRole('article', { name: 'Question' }).getByText('Standalone approval', { exact: true }).first().waitFor();
+    await page.goto(`${origin}/live?source=default#entry`);
+    await page.goto(`${origin}/overview/${session}?message=4#entry`);
+    await page.waitForURL(`${origin}/conversations/${session}?message=4#entry`);
+    await page.goBack();
+    await page.waitForURL(`${origin}/live?source=default#entry`);
+    await page.goto(`${origin}/home?question=fixture-question&source=telegram`);
+    await page.waitForURL(`${origin}/questions/fixture-question?source=telegram`);
+    await page.getByRole('article', { name: 'Question' }).getByText('Which one?', { exact: true }).first().waitFor();
+    const standalonePath = await page.evaluate(async () => {
+      const response = await fetch('/api/ops/entity_card', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'question', id: 'fixture-standalone' }),
+      });
+      if (!response.ok) throw Error(`Standalone question card: ${response.status}`);
+      return (await response.json()).path as string;
+    });
+    assert.match(standalonePath, /^\/questions\/[^/]+$/);
+    await page.goto(origin + standalonePath);
+    await page.getByRole('article', { name: 'Question' }).getByText('Standalone approval', { exact: true }).first().waitFor();
+    await page.goto(`${origin}/index?wall`);
+    await page.waitForURL(`${origin}/live?wall`);
+    await page.locator('[data-ui=live][data-wall]').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Talk / New' }).count(), 0);
     await page.goto(`${origin}/live`);
     await page.getByRole('group', { name: /^Failed starts 6h: 1(,|$)/ }).waitFor();
     const dot = (task: string) => page.locator('.live-main .lrow', { hasText: task }).locator('[data-ui=state-dot]').innerText();

@@ -139,7 +139,8 @@ export function authorizedDraftScope(target: DraftScope['target']): DraftScope {
   const s = access.value; assertAccessGeneration(s.generation);
   return { ...s.identity!, target, generation: s.generation };
 }
-type Submission = { text: string; requestId: string; operation?: 'message_send' | 'session_start'; body?: unknown; bodySha?: string };
+type TalkDestination = { sessionId: string; code?: string | null } | { preset: string };
+type Submission = { talkDestination?: TalkDestination; text: string; requestId: string; operation?: 'message_send' | 'session_start'; body?: unknown; bodySha?: string };
 type DraftRecord = { text?: string; sending?: Submission; uncertain?: Submission[]; grantsVersion: string; generation: number };
 const inputMemory = new Map<string, DraftRecord>();
 function readInput(s: DraftScope): DraftRecord {
@@ -188,6 +189,16 @@ export function sendingId(scope: DraftScope, text: string | null, expectedText?:
   const uncertain = [...(r.uncertain ?? []).filter(item => item.requestId !== requestId), ...(r.sending ? [r.sending] : [])];
   try { writeInput(scope, { ...r, uncertain, sending: retained ?? { text, requestId } }); } catch (e) { if (e instanceof AccessChanged) throw e; /* retained in memory; Composer reports storage failure */ }
   return requestId;
+}
+
+/** Retain the resolved PM destination of an uncertain send, including across reopening Talk. */
+export function talkDestination(scope: DraftScope, text: string, destination?: TalkDestination): TalkDestination | undefined {
+  const id = sendingId(scope, text), record = readInput(scope);
+  if (record.sending?.requestId !== id) throw Error('Submission was superseded before sending');
+  if (record.sending.talkDestination || !destination) return record.sending.talkDestination;
+  try { writeInput(scope, { ...record, sending: { ...record.sending, talkDestination: destination } }); }
+  catch (e) { if (e instanceof AccessChanged) throw e; }
+  return destination;
 }
 
 /** The identity of a submission for its frozen request: its text, and its files when it has any, so the same text with

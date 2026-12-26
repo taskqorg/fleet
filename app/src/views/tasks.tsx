@@ -21,6 +21,7 @@ import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/op
 import { ExecutionHealth } from './host-health.tsx';
 import { HistoryFeed } from './history.tsx';
 import { DEFAULT_TASK_SORT, DEFAULT_TASK_GROUP, toPageParams, type View } from '../../../packages/view-url/view-url.ts';
+import { previousVisit } from '../dashboard-visit.ts';
 import { usePins, prefs, setFocus, withFocus } from '../prefs.ts';
 import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-page.tsx';
 import { useItemId } from '../codes.ts';
@@ -65,13 +66,17 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
     view: 'tasks', entity: 'task', kind: 'tasks', defaultGroup: DEFAULT_TASK_GROUP, defaultSort: DEFAULT_TASK_SORT, system: SYSTEM_VIEWS.tasks, groupLabel,
     scope: () => props.project, focusOf: r => r.code ?? r.id,
     pinRead: v => { const f = toPageParams(withFocus(v)).filter; return { filter: { projectId: f.projectId, excludeProjectId: f.excludeProjectId, pins: true } }; },
-    saveExtra: v => ({ triage: v.triage }), pickExtra: v => ({ triage: v.triage }),
+    saveExtra: v => ({ triage: v.triage }), pickExtra: v => ({ triage: v.triage, changedSince: undefined }),
     savedView, saveGroup: DEFAULT_TASK_GROUP,
     // Completed (7) and cancelled (8) start collapsed under state grouping (the state group keys of task_page, attention
     // order). A filter to those states alone is a context of its own, where they start open.
     closedGroups: { state: ['7', '8'] }, groupsContext: v => v.state?.length && v.state.every(s => s === 'completed' || s === 'cancelled') ? 'done' : undefined,
   });
   const { set } = page;
+  const me = useOp('me', {});
+  const stoppedOpen = () => !!me.data?.owner && page.view.extra?.stopped === '1';
+  const stopped = useOp('daily_summary_view', () => stoppedOpen() ? {} : null);
+  const showStopped = (open: boolean) => set({ extra: { ...page.view.extra, stopped: open ? '1' : undefined } });
   const spend = useRowSpend('tasks', () => page.displayed);
   const canPause = (t: TaskRow) => !TERMINAL.includes(t.state as (typeof TERMINAL)[number]) && t.state !== 'paused';
   const canResume = (t: TaskRow) => t.state === 'paused';
@@ -89,14 +94,23 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   const focused = createMemo(() => !page.view.project?.length && prefs.value.focus.length > 0);
   const listPane = (
     <>
-      <Show when={page.view.triage && hasWorkOrigin() && !props.id}><WorkReturn parent="/home" close={false} /></Show>
+      <Show when={page.view.triage && hasWorkOrigin() && !props.id}><WorkReturn parent="/live" close={false} /></Show>
       <ShellStatus><OfflineMarker state={page.list.state} since={page.list.at || undefined} now={now()} /></ShellStatus>
-      <ListPagePanel
+      <Show when={stoppedOpen()} fallback={<ListPagePanel
         page={page}
         noun="Tasks"
         placeholder="Search tasks, agent:claude host:mac"
         family="task"
         countsWithinView
+        tools={<>
+          <Show when={me.data?.owner}><Button label="Lost or stopped" kind="quiet" onClick={() => showStopped(true)} /></Show>
+          <Button label="Untriaged failures" kind="quiet" pressed={!!page.view.triage}
+            onClick={() => set({ state: page.view.triage ? [] : ['failed'], triage: page.view.triage ? undefined : 'unacknowledged', preset: undefined })} />
+          <Show when={previousVisit.value || page.view.changedSince}>
+            <Button label="Since last visit" kind="quiet" pressed={!!page.view.changedSince}
+              onClick={() => set({ changedSince: page.view.changedSince ? undefined : String(previousVisit.value), preset: undefined })} />
+          </Show>
+        </>}
         groups={GROUPS}
         sorts={SORTS}
         focused={taskId() ?? props.id}
@@ -168,7 +182,23 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
             }
           />
         )}
-      />
+      />}>
+        <section class="detail stack" aria-label="Lost or stopped">
+          <Button label="Tasks" icon="arrow-left" kind="quiet" onClick={() => showStopped(false)} />
+          <DetailSection title="Lost or stopped">
+            <OfflineMarker state={stopped.state} now={now()} />
+            <Show when={stopped.error}><ErrorBanner text={stopped.error!} onRetry={stopped.reload} /></Show>
+            <Show when={stopped.data?.lostOrStopped} fallback={<Show when={!stopped.error}><Skeleton rows={3} /></Show>}>{rows =>
+              <Show when={rows().length} fallback={<Empty text="No lost or stopped work in this summary window." />}>
+                <For each={rows()}>{row => <KvRow label={row.title} meta={row.reason}
+                  value={row.taskRef ? <Button label="Open task" icon="list" iconOnly tip={row.title}
+                    onClick={e => go('/tasks/' + encodeURIComponent(row.taskRef!), { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined })} /> : undefined} />}
+                </For>
+              </Show>}
+            </Show>
+          </DetailSection>
+        </section>
+      </Show>
     </>
   );
   const close = () => {

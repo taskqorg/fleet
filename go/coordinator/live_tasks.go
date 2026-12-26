@@ -42,7 +42,7 @@ func liveTasks(q *Request, r *contract.LiveTasksRequest) (contract.LiveTasksRepl
 		from = rolling
 	}
 	filter.States = []string{"completed"}
-	filter.CompletedSince = &from
+	filter.ChangedSince = &from
 	sql, args, err = sqlTaskPage(filter, taskGroups["none"], "-"+taskSorts["changed"], nil, 0)
 	out.Completed, err = taskListRows(q, sql, args, err)
 	return out, err

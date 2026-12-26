@@ -4,7 +4,9 @@ Workspace navigation and installation, the operator and architect workflows, sha
 
 ## Operator interface
 
-The seven [navigation sections](../designs/fleet-ia-and-journeys.md#1-closed-information-architecture) are Home, Live, Conversations, Projects, Lab, Library and System. Every signed-in person sees Library › Bots. The owner also sees System › People.
+The [navigation sections](../designs/fleet-ia-and-journeys.md#1-closed-information-architecture) start with Live, the Fleet dashboard. History, Conversations, Questions, Projects, Lab, Library and System follow.
+
+The root, logo and default installed app open Live. The browser replaces old Home, Overview and Index addresses with Live, preserving query and fragment. An old Home or Overview conversation address opens that conversation. On the old list address, `question` opens that question and takes precedence over `all`, which otherwise opens Questions outside focus. The outside-focus view leaves the saved focus alone and excludes ignored projects. Explicit links take precedence over saved views. Passive wall and viewer access retain their existing restrictions. The bot's home conversation remains a Library route. Every signed-in person sees Library › Bots. The owner also sees System › People.
 
 Chromium can install each built workspace with its Fleet name and shared icon and open its start URL standalone. Scope `/` keeps built workspace navigation in the installed window. Advertise the current workspace's manifest on direct entry, in-app navigation, Back and Forward.
 

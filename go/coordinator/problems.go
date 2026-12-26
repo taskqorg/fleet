@@ -1028,6 +1028,14 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	out.Recovery, err = memoReads(q, func(q *Request) (*contract.ProblemRecoveryEligibility, error) {
 		return problemRecovery(q, p, r)
 	})
+	if err == nil && p.State == "open" && out.Problem.OwnerPaused != nil && *out.Problem.OwnerPaused && p.OwnerBotID != nil {
+		if problemRecoveryRetryEligible(q, p) {
+			out.CanRetryPausedOwner = ptr(true)
+		}
+		if isBotResumableByCaller(q, *p.OwnerBotID) {
+			out.CanResumeOwner = ptr(true)
+		}
+	}
 	return out, err
 }
 

@@ -243,7 +243,7 @@ func (q *Queries) TaskReviewPublishedChanges(ctx context.Context, taskID string)
 }
 
 const taskReviewReplanChanges = `-- name: TaskReviewReplanChanges :many
-SELECT a.project_id, a.value, a.at, a.field::text AS field FROM audit_log a
+SELECT a.project_id, a.value, a.at, a.field::text AS field, a.target FROM audit_log a
 WHERE a.field IN ('review-replan', 'review-replan-owner-amendment', 'task_remainder') AND a.at >= $1 AND a.at < $2
 ORDER BY at DESC
 `
@@ -258,6 +258,7 @@ type TaskReviewReplanChangesRow struct {
 	Value     []byte
 	At        time.Time
 	Field     string
+	Target    string
 }
 
 // What changed under an agreed task, told in the daily summary: replans, and parts a task closed without.
@@ -275,6 +276,7 @@ func (q *Queries) TaskReviewReplanChanges(ctx context.Context, arg TaskReviewRep
 			&i.Value,
 			&i.At,
 			&i.Field,
+			&i.Target,
 		); err != nil {
 			return nil, err
 		}

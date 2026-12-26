@@ -60,6 +60,13 @@ func TestIndependentUIStatic(t *testing.T) {
 			t.Fatalf("%s: %d %q", path, w.Code, w.Body.String())
 		}
 	}
+	rootRequest := httptest.NewRequest("GET", "/?source=pwa&wall", nil)
+	rootReply := httptest.NewRecorder()
+	mux.ServeHTTP(rootReply, rootRequest)
+	if rootReply.Code != http.StatusFound || rootReply.Header().Get("Location") != "/live?source=pwa&wall" {
+		t.Fatalf("entry redirect: %d %q", rootReply.Code, rootReply.Header().Get("Location"))
+	}
+	request("/home", "independent")
 	request("/overview", "independent")
 	request("/newscreen", "independent")
 	request("/assets/old.js", "old chunk")

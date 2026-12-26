@@ -54,7 +54,7 @@
     "DailySummaryViewRequest": {"type": "object", "additionalProperties": false, "required": [], "properties": {}},
     "DailySummaryOwnerAction": {"type": "object", "additionalProperties": false, "required": ["text", "href"], "properties": {"text": {"type": "string"}, "href": {"type": "string"}}},
     "DailySummaryDegraded": {"type": "object", "additionalProperties": false, "required": ["work", "since"], "properties": {"work": {"type": "string"}, "since": {"type": "string"}}},
-    "DailySummaryStopped": {"type": "object", "additionalProperties": false, "required": ["title", "reason"], "properties": {"title": {"type": "string"}, "reason": {"type": "string"}}},
+    "DailySummaryStopped": {"type": "object", "additionalProperties": false, "required": ["title", "reason"], "properties": {"title": {"type": "string"}, "reason": {"type": "string"}, "taskRef": {"type": "string", "description": "Task code or ID to open in the browser. For a carried remainder, the continuation task."}}},
     "DailySummaryMoreActions": {"type": "object", "additionalProperties": false, "required": ["count", "href"], "properties": {"count": {"type": "integer"}, "href": {"type": "string"}}},
     "DailySummaryDelivery": {"type": "object", "additionalProperties": false, "required": ["title"], "properties": {"title": {"type": "string"}, "unproven": {"type": "boolean"}}},
     "DailySummaryDelivered": {"type": "object", "additionalProperties": false, "required": ["count", "rows"], "properties": {"count": {"type": "integer"}, "rows": {"type": "array", "items": {"$ref": "#/$defs/DailySummaryDelivery"}}}},

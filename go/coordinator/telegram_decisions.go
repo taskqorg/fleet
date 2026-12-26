@@ -667,7 +667,7 @@ func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecis
 	case strings.HasPrefix(data.CoverageSignInPath, "/system/accounts/") || strings.HasPrefix(data.CoverageSignInPath, "/system/access?host="):
 		return telegramFleetLink(data.CoverageSignInPath, "")
 	case len(data.SiteAccessKeys) > 0:
-		return telegramFleetLink("/home?question=", row.ID)
+		return telegramFleetLink("/questions/", row.ID)
 	case data.StallTaskCode != "":
 		return telegramFleetLink("/tasks/", data.StallTaskCode)
 	case data.BudgetAsk != nil:
@@ -676,13 +676,13 @@ func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecis
 		return telegramFleetLink("/system/access", "")
 	case data.ProductChoice != nil || data.DesignOffer != nil ||
 		row.OutsideProject && row.Kind == "operator_decision" && data.Approval == nil && data.DeliveryAuthority == nil:
-		return telegramFleetLink("/home?question=", row.ID)
+		return telegramFleetLink("/questions/", row.ID)
 	case row.TaskID != nil:
 		return telegramFleetLink("/tasks/", *row.TaskID)
 	case row.SessionID != nil:
 		return conversationLink(*row.SessionID)
 	default:
-		return telegramFleetLink("/live", "")
+		return telegramFleetLink("/questions/", row.ID)
 	}
 }
 

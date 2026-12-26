@@ -12,6 +12,7 @@ import { online, writeOnce, sendingId, prepareSending, submissionKey, authorized
 import { useOp } from '../store.ts';
 import { workFault } from '../work-return.tsx';
 import { prefs } from '../prefs.ts';
+import { pmQuery, talkDraftTarget } from './quick-talk.tsx';
 import { useAttachments } from '../uploads.ts';
 
 type Preset = Ops['session_presets']['reply']['presets'][number];
@@ -28,7 +29,7 @@ function factsOf(p: Preset, inProject: boolean): string[] {
 /** A start fact as a chip in the composer's bottom row, where a conversation shows its profile and permissions. */
 const chipOf = (f: StartFact): ComposerChip => ({ key: f.key, icon: f.icon, harness: f.harness, label: f.text, tip: f.tip, onClick: f.onClick });
 
-export function NewConversation(props: { initialProject: string | null; initialRole?: string | null; initialPreset?: string | null; noDefault?: boolean; talk?: boolean; onClose: () => void; onStarted: (sessionId: string) => void }) {
+export function NewConversation(props: { initialProject: string | null; initialRole?: string | null; initialPreset?: string | null; noDefault?: boolean; talk?: boolean; keepTalkDraft?: boolean; onClose: () => void; onStarted: (sessionId: string) => void }) {
   const alive = useAlive();
   const projects = useOp('project_list', {});
   // Recent: the projects of the latest conversations, newest first (sessions_list, latest activity first).
@@ -88,7 +89,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
     && (props.initialRole === 'pm' || chosen()?.id === 'discuss' || chosen()?.id === 'pm');
   const pm = useOp('sessions_list', () => {
     const p = project();
-    return p && talkPM() ? { filter: { pmProject: p }, group: 'none', sort: '-activity', limit: 1 } : null;
+    return p && talkPM() ? pmQuery(p) : null;
   });
   const destination = () => pm.data?.sessions[0];
   const checkingPM = () => !!project() && talkPM() && (!pm.data || !!pm.error);
@@ -181,7 +182,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
       setError(e instanceof Error ? e.message : String(e)); throw e;
     }
   };
-  const draftPersistence = createMemo(() => createDraftPersistence(authorizedDraftScope(page)));
+  const draftPersistence = createMemo(() => createDraftPersistence(authorizedDraftScope(props.keepTalkDraft ? talkDraftTarget : page)));
 
   return (
     <article class="detail new-conversation" data-ui="detail" tabindex={-1} aria-label="New conversation">

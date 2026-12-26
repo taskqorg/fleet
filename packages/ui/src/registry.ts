@@ -17,7 +17,6 @@ import { states, type Tone, type Family, type StateOf, type StateDef } from './s
  * id is the first segment of the path its view speaks, which the coordinator's view links share (contracts/vocabulary.json
  * views). The manifests are the sections' (app/build.mjs). */
 export const workspaces = [
-  { id: 'home', label: 'Home', icon: 'house', section: 'home', root: 'overview', nav: true },
   { id: 'live', label: 'Live', icon: 'activity', section: 'live', root: 'live', nav: true },
   { id: 'history', label: 'History', icon: 'history', section: 'history', root: 'history', nav: true },
   { id: 'conversations', label: 'Conversations', icon: 'messages-square', section: 'conversations', root: 'conversations', nav: true },
@@ -26,7 +25,6 @@ export const workspaces = [
   { id: 'lab', label: 'Lab', icon: 'chart-no-axes-column', section: 'lab', root: 'lab', nav: true },
   { id: 'library', label: 'Library', icon: 'rows-3', section: 'library', root: 'library', nav: true },
   { id: 'system', label: 'System', icon: 'settings', section: 'system', root: 'hosts', nav: true },
-  { id: 'overview', label: 'Home', icon: 'house', section: 'home', nav: false },
   { id: 'tasks', label: 'Tasks', icon: 'list', section: 'projects', nav: false },
   { id: 'results', label: 'Results', icon: 'file-text', section: 'projects', nav: false },
   { id: 'delivery', label: 'Delivery', icon: 'git-merge', section: 'projects', nav: false },
@@ -46,7 +44,7 @@ export const workspaces = [
 ] as const satisfies readonly { id: string; label: string; icon: IconName; section: string; root?: string; nav: boolean }[];
 export type AppScreen = Extract<(typeof workspaces)[number], { nav: false }>['id'];
 /** The phone bottom bar's four section tabs (OR-60, patterns/app-shell.md); More holds the other sections. */
-export const barTabs = ['home', 'live', 'conversations', 'projects'] as const satisfies readonly Extract<(typeof workspaces)[number], { nav: true }>['id'][];
+export const barTabs = ['live', 'conversations', 'questions', 'projects'] as const satisfies readonly Extract<(typeof workspaces)[number], { nav: true }>['id'][];
 
 /** What an entity reference names (EntityCode, EntityCard; the coordinator's EntityKind): its word, icon and the state
  *  family of its card's state. A D17 code's letter names T task, Q question, C conversation. */

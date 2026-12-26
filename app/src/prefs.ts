@@ -132,7 +132,7 @@ export const setIgnored = (project: string, ignored: boolean) => savePrefs(s => 
  * server leaves out (questions_list, executions_list, delivery_status, artifact_list; task_page, sessions_list and
  * list_membership take them as filter.projectId and filter.excludeProjectId). A focus never holds an ignored project, so
  * the exclusion is sent only without one; work outside projects and projects missing from the project list stay visible.
- * withFocus false: every project but the ignored ones (the Overview's ?all, which the outside-focus count opens).
+ * withFocus false: every project except ignored projects.
  */
 export function scopeIds(withFocus = true): { projectIds?: string[]; excludeProjectIds?: string[] } {
   const { focus, ignored } = prefs.value, f = withFocus ? focus.filter(p => !ignored.includes(p)) : [];

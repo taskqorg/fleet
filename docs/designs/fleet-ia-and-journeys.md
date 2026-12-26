@@ -8,11 +8,10 @@ This specification establishes the closed top-level navigation map, column contr
 
 ## 1. Closed Information Architecture
 
-Fleet is used by talking to sessions ([owner principles](../design-system/owner-rules.md#principles-card)). The rail includes ordinary Questions; the owner also sees System › People. Home, Live and History are full-width pages; the other sections are catalogue sections with `CatalogueTree` or `ListPagePanel` in the control column (`OR-24`, `OR-46`, `OR-48`). The shell header keeps the focus chip and Spotlight (`OR-32`, `OR-34`, `OR-43`).
+Fleet is used by talking to sessions ([owner principles](../design-system/owner-rules.md#principles-card)). The rail includes ordinary Questions; the owner also sees System › People. Live and History are full-width pages; the other sections are catalogue sections with `CatalogueTree` or `ListPagePanel` in the control column (`OR-24`, `OR-46`, `OR-48`). The shell header keeps the focus chip and Spotlight (`OR-32`, `OR-34`, `OR-43`).
 
 | Section | Core question answered | Control column | Work area (idle) | Work area (open item) |
 |---|---|---|---|---|
-| **Home** | Who works for me, and what do they need from me? | none (full width) | Session cards: Waiting for you, Failed, Working, Queued; asleep bots with Wake; a composer that picks who to talk to; one pulse line (`OR-50`) | The session's conversation (`OR-51`) |
 | **Live** | What runs where right now, and what is broken? | none (full width) | Hosts with worker slots and 24 h run strips, projects in flight, delivery, CI, recent events; red only for trouble (`OR-56`); readable on a wall screen | Host, task or pull request detail |
 | **Conversations** | Every session, past and present | Session list with saved views and query search | Summary by project and state | The session's conversation (`OR-51`) |
 | **Questions** | What decisions need my attention? | Scoped open questions | Queue scope | The named decision and its receipt |
@@ -33,12 +32,12 @@ Earlier rails had 15, then 9 sections. Legacy routes remain reachable as deep li
 
 | Earlier section (`registry.ts`) | Destination | Target route | Notes |
 |---|---|---|---|
-| `Overview` | `Home` (sessions and their questions) and `Live` (the technical picture) | `/home`, `/live` | The Needs-you inbox becomes questions on session cards (`OR-40`, `OR-53`). |
-| `Conversations` | `Conversations`; one session view everywhere | Standalone `/conversations/C-FLT-12`, Home `/home/C-FLT-12`, Library bot entry `/conversations/C-FLT-12/from/B-FLT-1` | [Session view](../design-system/pages/session.md) (`OR-51`). |
+| `Index`, `Home`, `Overview` | Live | `/live` | See the [legacy links](../design-system/pages/home.md#legacy-links) for conversations, questions and outside focus. |
+| `Conversations` | `Conversations`; one session view everywhere | Standalone `/conversations/C-FLT-12`, Library bot entry `/conversations/C-FLT-12/from/B-FLT-1` | [Session view](../design-system/pages/session.md) (`OR-51`). |
 | `Projects` | `Projects` with facets | `/projects/FLT` | Sessions · Tasks · Delivery · Results · Rules & methods. |
 | `Tasks`, `Results`, `Delivery` (and `/publishing`) | Facets of `Projects` and of the session that does the work; Spotlight finds them | `/projects/FLT/tasks/T-FLT-42`, `/projects/FLT/results/<id>`, `/projects/FLT/delivery/<n>` | Work is reached through who does it; across projects, the facet tabs of `/projects`. |
 | `Lab` | `Lab` | `/lab`, `/lab/E-FLT-7` | `/personal-lab` opens `/lab`. |
-| `Bots` | Active bots on `Home`; definitions in `Library › Bots` | `/library/bots/<name>` | A bot is a session you talk to. |
+| `Bots` | `Library › Bots` | `/library/bots/<name>` | A bot is a session you talk to. |
 | `Catalogue`, `Agents`, `Pipelines`, `Changes` | `Library` (`CatalogueTree` roots) | `/library/methods/<id>`, `/library/agents/<id>`, `/library/pipelines/<id>`, `/library/changes` | Host and pin drift shows on the host in `System`. |
 | `Hosts`, `Runners`, `API keys`, `Spend`, `Humans` | `System` | `/system/hosts/<name>`, `/system/accounts`, `/system/connections/<id>`, `/system/runners`, `/system/spend`, `/system/people/<id>` | Runners data also feeds `Live`. |
 

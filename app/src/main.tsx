@@ -34,7 +34,6 @@ declare global {
 
 const ProducingRun = lazy(() => import('./views/results.tsx'), { export: 'ProducingRun' });
 const Projects = lazy(() => import('./views/projects.tsx'), { export: 'Projects' });
-const Home = lazy(() => import('./views/home.tsx'), { export: 'Home' });
 const Conversations = lazy(() => import('./views/conversations.tsx'), { export: 'Conversations' });
 const BotConversation = lazy(() => import('./views/session.tsx'), { export: 'BotConversation' });
 const StandaloneConversation = lazy(() => import('./views/standalone-conversation.tsx'), { export: 'StandaloneConversation' });
@@ -68,7 +67,7 @@ const History = lazy(() => import('./views/history.tsx'), { export: 'History' })
 // The route name of the address bar, never its ids or codes: a known screen, with "/:id" when an item of it is open.
 const routeName = () => {
   const [, screen, item] = toInternal(location.pathname).split('/');
-  const known = !screen ? 'overview' : screen === 'access' || workspaces.some(w => w.id === screen) ? screen : 'other';
+  const known = !screen ? 'live' : screen === 'access' || workspaces.some(w => w.id === screen) ? screen : 'other';
   return item && known !== 'other' ? known + '/:id' : known;
 };
 configureErrors({ ignore: e => e instanceof OpError || e instanceof AccessChanged, release: () => tabVersion.value, route: routeName });
@@ -131,7 +130,6 @@ const viewerOnly = (roles: readonly string[] | undefined) => !!roles && roles.le
 const SCREENS = [
   { id: 'live', focus: false, view: () => <Live wall={isWall(useSearch()())} /> },
   { id: 'history', focus: false, view: () => <History /> },
-  { id: 'overview', focus: true, view: (p: { id?: string }) => <Home id={p.id} /> },
   { id: 'conversations', focus: false, view: () => <Conversations /> },
   { id: 'questions', focus: true, view: (p: { id?: string }) => <Questions id={p.id} /> },
   { id: 'lab', focus: true, view: (p: { id?: string }) => <LabWorkspace id={p.id} /> },
@@ -217,7 +215,7 @@ const found = (kind: Hit['kind'], go: ReturnType<typeof useLocation>[1]): Spotli
 function App() {
   const [loc, go] = useLocation();
   const query = useSearch();
-  const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().startsWith('/executions/') ? 'results' : loc().split('/')[1] || 'overview');
+  const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().startsWith('/executions/') ? 'results' : loc().split('/')[1] || 'live');
   createEffect(() => current() === 'questions', enterQuestions);
   const activeNav = createMemo(() => sectionOf(current()));
   const shellTitle = createMemo(() => NAV.find(w => w.id === activeNav())?.label ?? '');
@@ -364,13 +362,15 @@ function App() {
   // A rail section opens the screen of it last open in this tab (Projects returns to its Tasks facet), else its first
   // screen, each with its list as left (prefs.ts sectionPath).
   const lastScreen = new Map<string, string>();
-  const openSection = (id: string) => go(sectionPath(lastScreen.get(id) ?? ROOT[id] ?? id));
+  const openSection = (id: string) => {
+    if (id !== 'live') go(sectionPath(lastScreen.get(id) ?? ROOT[id] ?? id));
+    else if (loc() !== '/live' || query() || location.hash) go('/live');
+  };
   createEffect(() => [loc(), query(), access.value.state, prefsRead.value, current()] as const, ([l, q, st, pr, cur]) => {
     // A viewer may only read: its views are not kept (person_settings_set answers 403).
-    if (st !== 'open' || !pr || !sectionOf(cur) || viewer()) return;
+    if (st !== 'open' || !pr || !sectionOf(cur) || viewer() || wall()) return;
     const parsed = (VIEWS as string[]).includes(cur) ? parseView(l + (q ? '?' + q : '')) : null;
-    // Home keeps no view of its own: /overview?all (every project, from the outside-focus count) is never kept.
-    noteView(cur, parsed && cur !== 'overview' ? formatView({ ...parsed, focus: undefined, sel: undefined }) : '/' + cur);
+    if (cur !== 'questions' || new URLSearchParams(q).get('scope') !== 'outside') noteView(cur, parsed ? formatView({ ...parsed, focus: undefined, sel: undefined }) : '/' + cur);
     lastScreen.set(sectionOf(cur), cur);
     if (left && left !== cur) saveOnLeave(left, false);
     left = cur;
@@ -378,8 +378,8 @@ function App() {
   onSettled(() => {
     // Unsent list group toggles go with them, in one keepalive request: a hidden tab may be closed without pagehide
     // (prefs.ts saveOnLeave; a section leave sends the same request without keepalive above).
-    const flush = () => { if (document.visibilityState === 'hidden' && !viewer()) saveOnLeave(left); };
-    const leave = () => { if (!viewer()) saveOnLeave(left); };
+    const flush = () => { if (document.visibilityState === 'hidden' && !viewer() && !wall()) saveOnLeave(left); };
+    const leave = () => { if (!viewer() && !wall()) saveOnLeave(left); };
     setBeforeReload(leave);
     document.addEventListener('visibilitychange', flush); addEventListener('pagehide', leave);
     return () => { setBeforeReload(null); document.removeEventListener('visibilitychange', flush); removeEventListener('pagehide', leave); };
@@ -387,7 +387,7 @@ function App() {
   // Profile timezone is never auto-written on page load (neither for shared/agent identities nor for people without
   // explicit consent or an explicit setting; person_settings_set updates it explicitly).
   // Each section's counter (nav-rail.md, Counters); Needs you is the head chip, not a counter.
-  const { sections: counts, outside } = useNavCounts(() => access.value.state === 'open');
+  const { sections: counts, outside } = useNavCounts(() => access.value.state === 'open' && !wall() && !viewer());
   const nav = createMemo(() => {
     const c = counts();
     return NAV.filter(n => !viewer() || n.id === 'live').map(n => c[COUNTER[n.id]] ? { ...n, count: { ...c[COUNTER[n.id]], icon: counterGlyph(n.id, c[COUNTER[n.id]].label) } } : n);
@@ -417,7 +417,7 @@ function App() {
     ] as const) if (value) params.set(key, value);
     go('/conversations/new' + (params.size ? '?' + params : ''));
   };
-  return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={loc() + '?' + query()} nav={nav()} current={activeNav()} title={shellTitle()} waiting={0} onGo={openSection} pins={pins()} onPins={savePins} search={isOpen() && !viewer() ? search : []} ready={shown()} wall={wall()} pinnedZone={isOpen() ? railPinned : undefined}
+  return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={loc() + '?' + query()} nav={nav()} current={activeNav()} title={shellTitle()} onGo={openSection} pins={pins()} onPins={savePins} search={isOpen() && !viewer() ? search : []} ready={shown()} wall={wall()} pinnedZone={isOpen() ? railPinned : undefined}
     onTalk={isOpen() && !viewer() && !wall() ? talk : undefined}
     searchIdle={<FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} />}
     focus={isOpen() && !viewer() ? <Focus go={go} outside={outside()} /> : undefined}
@@ -432,7 +432,7 @@ function App() {
           <div class="work-routes"><For each={routeFrames()}>{frame => <PrivateWorkRoute frame={frame} />}</For></div>
         }</Show>
       </RenderBoundary>
-    ) : current() === 'overview' ? <Empty text="Validating access…" /> : <ListDetail list={<Empty text="Validating access…" />}
+    ) : current() === 'live' ? <Empty text="Validating access…" /> : <ListDetail list={<Empty text="Validating access…" />}
       detail={current() === 'questions' && questionsAccessFailed() && !signedOut.value && stranger() === null
         ? <ErrorBanner text="Questions unavailable." onRetry={() => retryQuestionsAccess()} />
         : <Empty text="Waiting for authorized data." />} detailKey="access" />}
@@ -454,12 +454,12 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     delete props.frame.opener;
     delete props.frame.openerLabel;
     const route = url.split('?')[0];
-    if (!opener && !label && !/^\/(?:questions(?:\/|$)|(?:conversations|overview)\/[^/]+)/.test(route)) return;
+    if (!opener && !label && !/^\/(?:questions(?:\/|$)|conversations\/[^/]+)/.test(route)) return;
     const raf = requestAnimationFrame(() => {
       if (!active() || props.frame.url.peek() !== url) return;
       const fallback = label && [...document.querySelectorAll<HTMLElement>('.shell-h button[aria-label]')]
         .find(el => el.getAttribute('aria-label') === label);
-      const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane;
+      const focus = opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : fallback || pane?.querySelector<HTMLElement>('[data-initial-focus] textarea') || pane;
       focus?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(raf);
@@ -531,7 +531,7 @@ function PrivateRoutes() {
     const path = loc();
     return botConversationRoute(path) ? botConversationOrigin() ?? previous ?? null : null;
   });
-  const conversation = createMemo(() => /^\/(conversations|overview)\/([^/]+)\/?$/.exec(loc()));
+  const conversation = createMemo(() => /^\/(conversations)\/([^/]+)\/?$/.exec(loc()));
   // The method of a purpose (pages/laboratory.md): the address names its project, so a person of that project opens it from a link.
   const labMethod = createMemo(() => /^\/lab\/methods\/([^/]+)\/([^/]+)\/?$/.exec(loc()));
   const run = createMemo(() => /^\/executions\/([^/]+)\/?$/.exec(loc())?.[1]);
@@ -556,7 +556,7 @@ function PrivateRoutes() {
         <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
           suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />
       </Show>
-      <Switch fallback={<Empty text="This page does not exist." action={<Button label="Home" icon="house" onClick={() => go('/home')} />} />}>
+      <Switch fallback={<Empty text="This page does not exist." action={<Button label="Live" icon="activity" onClick={() => go('/live')} />} />}>
         <Match when={codesPending()}>
           <Empty text="Loading…" />
         </Match>
@@ -564,7 +564,7 @@ function PrivateRoutes() {
         <Match when={botConversation()} keyed>{route => <BotConversation {...route} />}</Match>
         <Match when={conversation()?.[1] === 'conversations' && conversation()?.[2] === 'new'}><StartConversation /></Match>
         <Match when={conversation()} keyed>{m =>
-          <StandaloneConversation id={decodeSegment(m[2])} home={m[1] === 'overview'} />
+          <StandaloneConversation id={decodeSegment(m[2])} />
         }</Match>
         <Match when={run()} keyed>{id => <ProducingRun id={decodeSegment(id)} />}</Match>
         <Match when={labMethod()}>{m => <LabMethod projectId={decodeSegment(m()[1])} capability={decodeSegment(m()[2])} />}</Match>
@@ -588,13 +588,12 @@ function PrivateRoutes() {
 }
 
 /** The focus chip with its own project list, so a definition change re-renders only the chip. */
-function Focus(props: { go: (to: string) => void; outside: number }) {
+function Focus(props: { go: ReturnType<typeof useLocation>[1]; outside?: number }) {
   const projects = useOp('project_list', {});
   const list = createMemo<{ id: string; name: string }[]>(() => (projects.data?.projects ?? []).map(p => ({ id: String(p.id), name: String(p.name ?? p.id) })));
-  // Not shown where it leads: Home without the focus.
   const [loc] = useLocation(), search = useSearch();
-  const here = createMemo(() => loc() === '/overview' && new URLSearchParams(search()).has('all'));
-  return <FocusControl projects={list()} value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} outside={{ n: here() ? 0 : props.outside, onOpen: () => props.go('/overview?all') }}
+  const here = createMemo(() => loc() === '/questions' && new URLSearchParams(search()).get('scope') === 'outside');
+  return <FocusControl projects={list()} value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} outside={props.outside === undefined ? undefined : { n: props.outside, onOpen: () => { if (!here()) props.go('/questions?scope=outside'); } }}
     onChange={setFocus} onSavePreset={n => saveFocusPreset(n)} onRemovePreset={removeFocusPreset} onIgnore={setIgnored} />;
 }
 

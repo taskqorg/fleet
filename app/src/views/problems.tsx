@@ -3,10 +3,12 @@
 // conversation. The Snoozed group folds by default and offers Unsnooze to people with full access.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  Button, Composer, DetailHead, DetailSection, Empty, ErrorBanner, GapRow, GroupHeader, KvRow, ListDetail, OfflineMarker,
+  Button, Composer, DetailHead, DetailSection, Empty, ErrorBanner, ProblemRow as ProblemNotice, GapRow, GroupHeader, KvRow, ListDetail, OfflineMarker,
   ShellStatus, Skeleton, day, dayStart, moment, useTick, type Tone,
 } from '../../../packages/ui/src/index.ts';
-import { op } from '../api.ts';
+import { online, op } from '../api.ts';
+import { closeWork, hasWorkOrigin, useLocation, useSearch } from '../router.ts';
+import { outsideFocus } from '../prefs.ts';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
 import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
@@ -79,9 +81,12 @@ function headOf(rows: readonly ProblemRow[]): string {
 
 export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: string) => void }) {
   const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 });
+  const search = useSearch();
+  const [, go] = useLocation();
+  const outside = () => new URLSearchParams(search()).get('scope') === 'outside';
   const tick = useTick(60_000);
   const now = () => tick();
-  const rows = createMemo(() => read.data?.problems ?? []);
+  const rows = createMemo(() => (read.data?.problems ?? []).filter(x => !outside() || outsideFocus(x.projectId)));
   const active = createMemo(() => rows().filter(x => x.phase !== 'snoozed'));
   const groups = createMemo(() => groupsOf(active(), rows().filter(x => x.phase === 'snoozed')));
   // New folds once other groups show; while it is the only group it stays open.
@@ -102,6 +107,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
       <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
       <Show when={read.data} fallback={<Show when={!read.error}><Skeleton rows={8} /></Show>}>
         <section class="panel stack" aria-label="Problems" tabindex={-1} ref={el => { panel = el; }}>
+          <Button label={outside() ? 'All problems' : 'Outside focus'} kind="quiet" onClick={() => go(outside() ? '/problems' : '/problems?scope=outside')} />
           <p><b>{rows().length.toLocaleString('en')} {rows().length === 1 ? 'problem' : 'problems'}</b> <span class="muted">{headOf(rows())}</span></p>
           <Show when={unsnooze.error()}>{error => <ErrorBanner text={error()} />}</Show>
           <Show when={rows().length} fallback={<Empty text="No open problem: nothing is failing that a bot does not already handle." />}>
@@ -139,15 +145,15 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
       list={list}
       detailKey={p.id ? `problem:${p.id}` : undefined}
       detail={p.id ? (
-        <Show when={open()} fallback={
+        <Show when={open()?.id} keyed fallback={
           <article class="detail stack" data-ui="detail" tabindex={-1} aria-label={p.id}>
             <DetailHead crumb="system · problems" title={p.id} onClose={() => p.onOpen('/problems')} />
             <Show when={read.data && (single.data || single.error)} fallback={<Skeleton rows={6} />}><Empty text={`${p.id} is not yours to see.`} /></Show>
           </article>
-        }>{x => <ProblemDetail p={x()} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
+        }>{_ => <ProblemDetail p={open()!} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
       ) : undefined}
-      idle={<Show when={idle()} fallback={<Show when={read.data}><Empty text="Bots have nothing to fix right now." /></Show>}>
-        {x => <ProblemDetail p={x()} reload={read.reload} />}
+      idle={<Show when={idle()?.id} keyed fallback={<Show when={read.data}><Empty text="Bots have nothing to fix right now." /></Show>}>
+        {_ => <ProblemDetail p={idle()!} reload={read.reload} />}
       </Show>}
     />
   );
@@ -187,10 +193,40 @@ function subjectOf(p: ProblemRow): string {
 
 function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () => void }) {
   const p = () => props.p;
+  const [, go] = useLocation();
   const full = useOp('problem_get', () => ({ id: p().id }));
   const conv = () => full.data?.problem.conversationId ?? p().conversationId ?? undefined;
   const [err, setErr] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+  const [action, setAction] = createSignal<'retry' | 'resume'>();
+  const [receipt, setReceipt] = createSignal('');
+  const retried = () => receipt().startsWith('Retry ');
+
+  const fresh = () => online.value && full.state === 'current' && !full.error && !full.stale;
+  const canRetry = () => fresh() && full.data?.canRetryPausedOwner;
+  const canResume = () => fresh() && full.data?.canResumeOwner;
+  const recover = async (kind: 'retry' | 'resume') => {
+    const record = full.data?.problem;
+    if (action() || !record || (kind === 'retry' ? !canRetry() : !canResume() || !record.ownerBotId)) return;
+    setAction(kind);
+    setErr('');
+    setReceipt('');
+    try {
+      if (kind === 'retry') {
+        const reply = await op('problem_recover', { id: record.id, action: 'retry', reason: 'Operator retried while owner bot is paused' });
+        setReceipt(reply.executionId ? 'Retry queued' : 'Retry requested');
+      } else {
+        await op('bot_pause', { botId: record.ownerBotId!, paused: false });
+        setReceipt(`${record.ownerName ?? 'Owner bot'} resumed`);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      await full.refresh().catch(() => {});
+      props.reload();
+      setAction(undefined);
+    }
+  };
   const send = async (text: string) => {
     setErr(''); setBusy(true);
     try { await op('problem_talk', { id: p().id, text, requestId: crypto.randomUUID() }); full.reload(); props.reload(); }
@@ -199,7 +235,7 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
   };
   return (
     <article class="detail stack" data-ui="detail" tabindex={-1} aria-label={p().code}>
-      <DetailHead crumb={`system · problems · ${p().code}`} title={p().count > 1 ? `${problemTitle(p().text)} ×${p().count}` : problemTitle(p().text)} onClose={props.onClose} />
+      <DetailHead crumb={`system · problems · ${p().code}`} title={p().count > 1 ? `${problemTitle(p().text)} ×${p().count}` : problemTitle(p().text)} onClose={hasWorkOrigin() ? () => closeWork("/problems") : props.onClose} />
       <KvRow icon="bot" label={p().ownerName ?? 'No bot owns it'} meta={<span class="muted">{p().note}</span>}
         value={<span>{p().state === 'closed' ? `Closed · ${p().closeReason ?? 'cleared'}` : phaseOf(p()).text}</span>} />
       <Show when={p().waitsFor}>{what => <KvRow icon="clock" label="Waits for" value={<span>{what()}{p().snoozedUntil ? `, until ${moment(t(p().snoozedUntil!), Date.now())}` : ''}</span>} />}</Show>
@@ -208,6 +244,20 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
           <For each={linksOf(p())}>{l => <KvRow icon="link" label={l.label} value={<a href={l.href} target="_blank" rel="noreferrer">Open</a>} />}</For>
         </DetailSection>
       </Show>
+      <Show when={full.data?.problem.ownerPaused || receipt()}>
+        <ProblemNotice severity="warning" title={problemTitle(p().text)}
+          facts={`${p().code} · ${full.data?.problem.ownerPaused ? 'Owner bot paused' : 'Owner active'}`}
+          actions={[
+            ...(canRetry() || retried() ? [{ label: retried() ? receipt() : action() === 'retry' ? 'Retrying…' : 'Retry',
+              primary: !retried(), onClick: () => { if (!retried()) void recover('retry'); } }] : []),
+            ...(canResume() ? [{ label: action() === 'resume' ? 'Resuming…' : `Resume ${p().ownerName ?? 'owner bot'}`, onClick: () => void recover('resume') }] : []),
+          ]} />
+        <p role="status">{receipt()}</p>
+      </Show>
+      <Show when={full.error}><ErrorBanner text={full.error!} onRetry={full.reload} /></Show>
+      <Show when={full.data?.problem.questionId}>{id =>
+        <Button label="Open decision" icon="circle-question-mark" onClick={() => go('/questions/' + encodeURIComponent(id()))} />
+      }</Show>
       <Show when={err()}><ErrorBanner text={err()} /></Show>
       <Show when={conv()} fallback={
         <DetailSection title="Conversation">

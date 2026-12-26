@@ -39,7 +39,7 @@ const own = () => assetsOf(document.head.innerHTML);
 async function servedAssets(): Promise<string | null> {
   try {
     const target = 'GET /{screen...}';
-    const r = await fleetRead(target, '/home', { cache: 'no-store', credentials: 'same-origin', headers: { accept: 'text/html' } });
+    const r = await fleetRead(target, '/live', { cache: 'no-store', credentials: 'same-origin', headers: { accept: 'text/html' } });
     if (!r.ok) return null;
     let rejection: { error: unknown } | undefined;
     const html = r.headers.get('content-type')?.startsWith('text/html') ? await r.text().catch(error => {
