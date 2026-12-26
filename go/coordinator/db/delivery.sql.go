@@ -850,6 +850,18 @@ func (q *Queries) DeliverySnapshotPut(ctx context.Context, state []byte) error {
 	return err
 }
 
+const deliverySnapshotRepos = `-- name: DeliverySnapshotRepos :one
+SELECT (state->'repos')::jsonb FROM delivery_snapshot WHERE id = 'last'
+`
+
+// Replaying task delivery only needs repository observations, without the chart history.
+func (q *Queries) DeliverySnapshotRepos(ctx context.Context) ([]byte, error) {
+	row := q.db.QueryRow(ctx, deliverySnapshotRepos)
+	var column_1 []byte
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliverySourceTasks = `-- name: DeliverySourceTasks :many
 SELECT e.id, coalesce(e.session_id, '')::text AS session_id, coalesce(e.task_id, s.task_id)::text AS task_id
 FROM execution e LEFT JOIN session s ON s.id = e.session_id

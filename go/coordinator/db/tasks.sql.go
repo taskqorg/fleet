@@ -738,12 +738,15 @@ func (q *Queries) TaskDeliveryRejections(ctx context.Context, taskID string) ([]
 }
 
 const taskDeliverySessions = `-- name: TaskDeliverySessions :many
+WITH bound_sessions AS MATERIALIZED (
+ SELECT id FROM session WHERE task_id=ANY($1::text[]) AND tombstoned_at IS NULL
+ UNION
+ SELECT session_id FROM execution WHERE task_id=ANY($1::text[]) AND session_id IS NOT NULL
+)
 SELECT s.id AS session_id,coalesce(s.task_id,'')::text AS task_id,
  coalesce((SELECT array_agg(DISTINCT e.task_id) FROM execution e WHERE e.session_id=s.id AND e.task_id IS NOT NULL),'{}')::text[] AS exec_task_ids
-FROM session s
+FROM bound_sessions b JOIN session s ON s.id=b.id
 WHERE s.tombstoned_at IS NULL
- AND (s.task_id = ANY( $1::text[])
-  OR EXISTS (SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.task_id = ANY( $1::text[])))
 `
 
 type TaskDeliverySessionsRow struct {
@@ -753,6 +756,7 @@ type TaskDeliverySessionsRow struct {
 }
 
 // Sessions bound to candidate tasks, with all distinct task IDs of their executions.
+// Start from the task indexes. A correlated OR over session probes unrelated execution history.
 func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([]TaskDeliverySessionsRow, error) {
 	rows, err := q.db.Query(ctx, taskDeliverySessions, taskIds)
 	if err != nil {
