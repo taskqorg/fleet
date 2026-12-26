@@ -22,6 +22,16 @@ import (
 type bgTrackerKey struct{}
 type backgroundReadKey struct{}
 
+func startGoProfiles(ctx context.Context) {
+	bg := backgroundTracker(ctx)
+	if bg.tryAdd() {
+		go func() {
+			defer bg.done()
+			obs.RunGoProfiles(ctx)
+		}()
+	}
+}
+
 // bgTracker coordinates graceful shutdown of background goroutines without racing WaitGroup.Add against Wait.
 type bgTracker struct {
 	mu     sync.Mutex

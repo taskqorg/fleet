@@ -57,7 +57,7 @@ const (
 	spanStagingBytes = 32 * maxRequestBytes // the file of one minute, shared with the sidecars
 )
 
-func startTelemetry(root string, db *sql.DB, host string) {
+func startTelemetry(root string, db *sql.DB, host string) bool {
 	obs.Service, obs.HostID, obs.Version = "executor", host, version
 	// Unexpected errors and panics go to Bugsink (docs/designs/fleet-error-tracking.md): FLEET_BUGSINK_DSN, else the
 	// release default; none, no events.
@@ -66,7 +66,7 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	}
 	spanDir = filepath.Join(root, "spans")
 	if os.MkdirAll(spanDir, 0o700) != nil {
-		return
+		return false
 	}
 	// The count of lost lines is this process's, as fleet.process_started says.
 	_ = os.Remove(filepath.Join(spanDir, obs.SpoolLostFile))
@@ -88,6 +88,7 @@ func startTelemetry(root string, db *sql.DB, host string) {
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
 	})
+	return true
 }
 
 // appendSpan: the sink. One line per span; a failed write loses the span (help, never block).

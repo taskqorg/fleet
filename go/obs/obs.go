@@ -305,10 +305,20 @@ func StoreKey(id string) string {
 // spanName: names are stable identifiers (route patterns, pass and call names), never free text.
 var spanName = regexp.MustCompile(`^[A-Za-z0-9 _.:/{}@+-]{1,200}$`)
 
+// Go symbols can include receiver parentheses, generic instantiations and Unicode.
+var goProfileName = regexp.MustCompile(`^go\.profile\.(cpu|block|mutex)(/\P{C}+)?$`)
+
 // Valid: a span row from outside (a host's batch) fits the span table: hex ids, known kind and outcome, a start in
 // TimeFormat, a stable name; its attributes pass the same allow list and cap as Set.
 func Valid(s *Span) bool {
-	if !hex32.MatchString(s.TraceID) || !hex16.MatchString(s.SpanID) || s.SpanID == "" || !hex16.MatchString(s.ParentSpanID) || !spanName.MatchString(s.Name) {
+	if !hex32.MatchString(s.TraceID) || !hex16.MatchString(s.SpanID) || s.SpanID == "" || !hex16.MatchString(s.ParentSpanID) {
+		return false
+	}
+	if strings.HasPrefix(s.Name, GoProfilePrefix) {
+		if s.Kind != KindCheck || s.Service != "executor" || s.ExecutionID != nil || !goProfileName.MatchString(s.Name) {
+			return false
+		}
+	} else if !spanName.MatchString(s.Name) {
 		return false
 	}
 	if _, err := time.Parse(TimeFormat, s.Start); err != nil {

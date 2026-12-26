@@ -301,7 +301,11 @@ func runExecutor() error {
 	releaseHarnesses()
 	releaseTools()
 	e.platform = platform()
-	startTelemetry(root, odb, host)
+	stopCtx, cancelStop := context.WithCancel(context.Background())
+	defer cancelStop()
+	if startTelemetry(root, odb, host) {
+		errtrack.Go("telemetry.go-profile", func() { obs.RunGoProfiles(stopCtx) })
+	}
 	spawnOutbox(odb, url, token, host)
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		return err
@@ -309,8 +313,6 @@ func runExecutor() error {
 	if err := os.Chmod(sessions, 0o700); err != nil {
 		return err
 	}
-	stopCtx, cancelStop := context.WithCancel(context.Background())
-	defer cancelStop()
 	e.stopCtx = stopCtx
 	defer e.stopLocalBrowserProbe()
 	defer e.stopReadinessWork()
