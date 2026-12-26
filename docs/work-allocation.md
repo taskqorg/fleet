@@ -85,6 +85,8 @@ The balance view shows each subscription group's holder, harness, intake, prefer
 
 Placement picks a routing record and a ready login. Fleet groups records linked by `account_quotas_link` while their native identity proof remains valid. The canonical record supplies combined readings and subscription preference. Intake effects for the quota group and each routing record follow the [canonical terms](designs/fleet-people-access.md#terms). The read reports holder and take rules from visible records.
 
+Binding identity lookup checks eligible commands newest first and stops at the newest command with a qualifying limits event.
+
 ### Model classes
 
 A model class is a named, ordered list of candidates, each `{harness, model, effort?}`. The ordinary coding class (`coding`) has Codex, Antigravity and Claude in that order. The recovery class (`coding-recovery`) has Codex and Claude. Delivery recovery still uses it for a stronger model on the existing harness. The PM class (`strong`) has Codex and Claude and serves the `pm` profile and project PM bots using it. Fleet operations duty has its own class (`fleet-ops`) with Codex GPT-6.2 Sol first and Claude Sonnet as fallback.
