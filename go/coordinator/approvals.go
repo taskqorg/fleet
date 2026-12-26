@@ -85,7 +85,7 @@ func approvers(q *Request, projectID, action string) []*Person {
 		switch {
 		case p.Owner:
 			out = append(out, p)
-		case action == serviceGrantApproval:
+		case action == serviceGrantApproval || action == botSettingsApproval:
 		case hasNamed && slices.Contains(named, p.Email):
 			out = append(out, p)
 		case hasNamed || slices.Contains(approvalOwnerOnly, action):
@@ -136,6 +136,9 @@ func approvalText(a approvalScope, waiting []string) string {
 
 func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalAskReply, error) {
 	out := contract.ApprovalAskReply{WaitingFor: []string{}}
+	if string(r.Action) == botSettingsApproval {
+		return out, fail(400, "Use bot_settings_save to request this approval")
+	}
 	if r.RequestId == "" || strings.TrimSpace(r.What) == "" || strings.TrimSpace(r.Where) == "" {
 		return out, fail(400, "Expected requestId, what and where")
 	}
@@ -159,9 +162,14 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 		out.State = contract.ApprovalStateNotNeeded
 		return out, nil
 	}
+	return requestApproval(q, e, project, scope)
+}
+
+func requestApproval(q *Request, e agentExecution, project string, scope approvalScope) (contract.ApprovalAskReply, error) {
+	out := contract.ApprovalAskReply{Risk: contract.ApprovalRisk(scope.Risk)}
 	ps := approvers(q, project, scope.Action)
 	out.WaitingFor = approverNames(ps)
-	prev, err := q.db().ApprovalByRequest(q.ctx(), db.ApprovalByRequestParams{SessionID: &s.ID, RequestID: r.RequestId})
+	prev, err := q.db().ApprovalByRequest(q.ctx(), db.ApprovalByRequestParams{SessionID: &e.SessionID, RequestID: scope.RequestID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
@@ -193,11 +201,16 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	asked := "execution:" + e.ID
 	if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "agent_question", Text: approvalText(scope, out.WaitingFor), ProjectID: project,
 		TaskID: e.TaskID, ExecutionID: &e.ID, SessionID: &e.SessionID, AskedBy: &asked,
-		Options: jsonBytes([]string{approvalYes, approvalNo}), Data: jsonBytes(map[string]approvalScope{"approval": scope})}); err != nil {
+		Options: jsonBytes([]string{approvalYes, approvalNo}), Data: jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: scope.Action == botSettingsApproval})}); err != nil {
 		return out, err
 	}
 	out.QuestionId, out.State = &id, contract.ApprovalStateOpen
 	return out, nil
+}
+
+type approvalQuestionData struct {
+	Approval  approvalScope `json:"approval"`
+	HumanOnly bool          `json:"humanOnly,omitempty"`
 }
 
 // approvalMayAnswer checks the grant or setting for the underlying approval action.
@@ -211,6 +224,12 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	}
 	var scope approvalScope
 	_ = json.Unmarshal(a.Approval, &scope)
+	if scope.Action == botSettingsApproval {
+		if !personRequests(q) || byAgent(q) || !q.person.Owner {
+			return fail(403, "Bot settings approval requires the Fleet owner in person")
+		}
+		return nil
+	}
 	if scope.Action == serviceGrantApproval {
 		return serviceGrantApprovalAuthority(q)
 	}

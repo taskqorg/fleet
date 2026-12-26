@@ -156,6 +156,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "transport_inspect",
   "trigger_list",
   "trigger_overview",
+  "trigger_revision_get",
   "view_link",
   "work_board_get",
   "work_stalls_view",

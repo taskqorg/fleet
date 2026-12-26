@@ -94,14 +94,20 @@ VALUES ($1, $2, $3, 1)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: BotSettingsRevisionInsert :exec
-INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host)
-VALUES ($1, $2, $3, $4, $5, $6, $7, @duty::jsonb, @home_host, @spare_host);
+INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host, provenance)
+VALUES ($1, $2, $3, $4, $5, $6, $7, @duty::jsonb, @home_host, @spare_host, @provenance);
 
 -- name: BotSettingsAdvance :execrows
 UPDATE bot SET revision = revision + 1 WHERE id = $1 AND revision = $2;
 
+-- name: BotSettingsRevisionGet :one
+SELECT * FROM bot_revision WHERE bot_id = $1 AND revision = $2;
+
 -- name: BotMemoryRevisionInsert :exec
-INSERT INTO bot_memory_revision(bot_id, revision, memory) VALUES ($1, $2, $3);
+INSERT INTO bot_memory_revision(bot_id, revision, memory, provenance) VALUES ($1, $2, $3, $4);
+
+-- name: BotMemoryRevisionGet :one
+SELECT * FROM bot_memory_revision WHERE bot_id = $1 AND revision = $2;
 
 -- name: BotMemoryAdvance :execrows
 UPDATE bot SET memory_revision = memory_revision + 1 WHERE id = $1 AND memory_revision = $2;

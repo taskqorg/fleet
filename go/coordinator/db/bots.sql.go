@@ -555,18 +555,46 @@ func (q *Queries) BotMemoryAdvance(ctx context.Context, arg BotMemoryAdvancePara
 	return result.RowsAffected(), nil
 }
 
+const botMemoryRevisionGet = `-- name: BotMemoryRevisionGet :one
+SELECT bot_id, revision, memory, created_at, provenance FROM bot_memory_revision WHERE bot_id = $1 AND revision = $2
+`
+
+type BotMemoryRevisionGetParams struct {
+	BotID    string
+	Revision int32
+}
+
+func (q *Queries) BotMemoryRevisionGet(ctx context.Context, arg BotMemoryRevisionGetParams) (BotMemoryRevision, error) {
+	row := q.db.QueryRow(ctx, botMemoryRevisionGet, arg.BotID, arg.Revision)
+	var i BotMemoryRevision
+	err := row.Scan(
+		&i.BotID,
+		&i.Revision,
+		&i.Memory,
+		&i.CreatedAt,
+		&i.Provenance,
+	)
+	return i, err
+}
+
 const botMemoryRevisionInsert = `-- name: BotMemoryRevisionInsert :exec
-INSERT INTO bot_memory_revision(bot_id, revision, memory) VALUES ($1, $2, $3)
+INSERT INTO bot_memory_revision(bot_id, revision, memory, provenance) VALUES ($1, $2, $3, $4)
 `
 
 type BotMemoryRevisionInsertParams struct {
-	BotID    string
-	Revision int32
-	Memory   string
+	BotID      string
+	Revision   int32
+	Memory     string
+	Provenance []byte
 }
 
 func (q *Queries) BotMemoryRevisionInsert(ctx context.Context, arg BotMemoryRevisionInsertParams) error {
-	_, err := q.db.Exec(ctx, botMemoryRevisionInsert, arg.BotID, arg.Revision, arg.Memory)
+	_, err := q.db.Exec(ctx, botMemoryRevisionInsert,
+		arg.BotID,
+		arg.Revision,
+		arg.Memory,
+		arg.Provenance,
+	)
 	return err
 }
 
@@ -988,9 +1016,41 @@ func (q *Queries) BotSettingsAdvance(ctx context.Context, arg BotSettingsAdvance
 	return result.RowsAffected(), nil
 }
 
+const botSettingsRevisionGet = `-- name: BotSettingsRevisionGet :one
+SELECT bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, created_at, duty, home_host, spare_host, provenance FROM bot_revision WHERE bot_id = $1 AND revision = $2
+`
+
+type BotSettingsRevisionGetParams struct {
+	BotID    string
+	Revision int32
+}
+
+func (q *Queries) BotSettingsRevisionGet(ctx context.Context, arg BotSettingsRevisionGetParams) (BotRevision, error) {
+	row := q.db.QueryRow(ctx, botSettingsRevisionGet, arg.BotID, arg.Revision)
+	var i BotRevision
+	err := row.Scan(
+		&i.BotID,
+		&i.Revision,
+		&i.Name,
+		&i.Purpose,
+		&i.ProfileID,
+		&i.Instructions,
+		&i.Soul,
+		&i.ScheduleTime,
+		&i.ScheduleZone,
+		&i.WakeOnNeedsYou,
+		&i.CreatedAt,
+		&i.Duty,
+		&i.HomeHost,
+		&i.SpareHost,
+		&i.Provenance,
+	)
+	return i, err
+}
+
 const botSettingsRevisionInsert = `-- name: BotSettingsRevisionInsert :exec
-INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+INSERT INTO bot_revision(bot_id, revision, name, purpose, profile_id, instructions, soul, duty, home_host, spare_host, provenance)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
 `
 
 type BotSettingsRevisionInsertParams struct {
@@ -1004,6 +1064,7 @@ type BotSettingsRevisionInsertParams struct {
 	Duty         []byte
 	HomeHost     string
 	SpareHost    string
+	Provenance   []byte
 }
 
 func (q *Queries) BotSettingsRevisionInsert(ctx context.Context, arg BotSettingsRevisionInsertParams) error {
@@ -1018,6 +1079,7 @@ func (q *Queries) BotSettingsRevisionInsert(ctx context.Context, arg BotSettings
 		arg.Duty,
 		arg.HomeHost,
 		arg.SpareHost,
+		arg.Provenance,
 	)
 	return err
 }

@@ -40,6 +40,7 @@ func init() {
 	op("trigger_list", triggerList)
 	op("trigger_overview", triggerOverview)
 	op("trigger_save", triggerSaveOp)
+	op("trigger_revision_get", triggerRevisionGet)
 	op("trigger_delete", triggerDeleteOp)
 	op("trigger_run", triggerRunOp)
 	onStart(func(ctx context.Context, a *App) {
@@ -97,12 +98,12 @@ func triggerTargetOfRow(q *Request, t db.Trigger) (triggerTarget, error) {
 
 // manages checks the trigger target and the projects its change watch could read.
 func (t triggerTarget) manages(q *Request) error {
-	if q.agent != "" {
-		run, err := q.db().ExecutionByID(q.ctx(), strings.TrimPrefix(q.agent, "execution:"))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if byAgent(q) {
+		run, err := revisionWriteRun(q, deref(t.projectID))
+		if err != nil {
 			return err
 		}
-		if err != nil || (t.bot != nil && deref(run.BotID) != t.botID) || (t.bot == nil && deref(run.SessionID) != t.sessionID) {
+		if (t.bot != nil && deref(run.BotID) != t.botID) || (t.bot == nil && deref(run.SessionID) != t.sessionID) {
 			return fail(403, "Agent trigger settings require the calling conversation or its own bot")
 		}
 	}
@@ -434,11 +435,12 @@ func normalizeTriggerSettings(s *contract.TriggerSettings) error {
 
 // triggerSaveIn: one save, from trigger_save or session_command.
 type triggerSaveIn struct {
-	id           string
-	baseRevision int64
-	target       triggerTarget
-	presetID     string // create: the preset its absent fields come from
-	input        *contract.TriggerSettingsInput
+	id              string
+	baseRevision    int64
+	restoreRevision *int64
+	target          triggerTarget
+	presetID        string // create: the preset its absent fields come from
+	input           *contract.TriggerSettingsInput
 }
 
 // saveTrigger: create (baseRevision 0) or change one trigger. A change of when, the condition or enabling starts its
@@ -457,6 +459,15 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	}
 	var s contract.TriggerSettings
 	switch {
+	case in.restoreRevision != nil:
+		if !exists || in.input != nil || in.presetID != "" {
+			return none, fail(400, "Restore an existing trigger without settings or a preset")
+		}
+		revision, err := readTriggerRevision(q, current, *in.restoreRevision)
+		if err != nil {
+			return none, err
+		}
+		s = revision.Settings
 	case exists:
 		s = triggerSettingsOf(current)
 	case in.presetID != "":
@@ -486,6 +497,9 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		return none, fail(400, "Change kind problem wakes a bot only: a problem goes to the bot that owns it")
 	}
 	if w := s.DeliveryWatch; w != nil {
+		if byAgent(q) && w.ProjectId != deref(in.target.projectID) {
+			return none, fail(403, "An agent can watch deliveries only in its execution project")
+		}
 		if in.target.bot != nil && w.ProjectId != in.target.bot.ProjectId {
 			return none, fail(400, "Delivery watch project must match the bot project")
 		}
@@ -548,6 +562,23 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	if changed != 1 {
 		return none, fail(409, "Trigger changed. Reload before saving")
 	}
+	if exists {
+		// Keep the last pre-history revision before its settings leave the live row.
+		if err := q.db().TriggerRevisionInsert(q.ctx(), db.TriggerRevisionInsertParams{
+			TriggerID: in.id, Revision: current.Revision, Settings: jsonBytes(triggerSettingsOf(current)),
+		}); err != nil {
+			return none, err
+		}
+	}
+	provenance, err := revisionProvenance(q)
+	if err != nil {
+		return none, err
+	}
+	if err := q.db().TriggerRevisionInsert(q.ctx(), db.TriggerRevisionInsertParams{
+		TriggerID: in.id, Revision: int32(in.baseRevision + 1), Settings: jsonBytes(s), Provenance: provenance,
+	}); err != nil {
+		return none, err
+	}
 	if err := audit(q, "trigger:"+in.id, "revision", in.baseRevision, in.baseRevision+1, auditExtra{ProjectID: in.target.projectID}); err != nil {
 		return none, err
 	}
@@ -602,6 +633,45 @@ func triggerList(q *Request, r *contract.TriggerListRequest) (contract.TriggerLi
 	return out, nil
 }
 
+func triggerRevisionGet(q *Request, r *contract.TriggerRevisionGetRequest) (contract.TriggerRevisionGetReply, error) {
+	current, err := q.db().TriggerGet(q.ctx(), r.Id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errNotFound
+	}
+	if err != nil {
+		return contract.TriggerRevisionGetReply{}, err
+	}
+	target, err := triggerTargetOfRow(q, current)
+	if err != nil {
+		return contract.TriggerRevisionGetReply{}, err
+	}
+	if err := target.manages(q); err != nil {
+		return contract.TriggerRevisionGetReply{}, err
+	}
+	return readTriggerRevision(q, current, r.Revision)
+}
+
+func readTriggerRevision(q *Request, current db.Trigger, revision int64) (contract.TriggerRevisionGetReply, error) {
+	out := contract.TriggerRevisionGetReply{Id: current.ID, Revision: revision}
+	if revision < 1 || revision > int64(current.Revision) {
+		return out, errNotFound
+	}
+	row, err := q.db().TriggerRevisionGet(q.ctx(), db.TriggerRevisionGetParams{TriggerID: current.ID, Revision: int32(revision)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if revision == int64(current.Revision) {
+			out.Settings = triggerSettingsOf(current)
+			return out, nil
+		}
+		return out, errNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	out.Provenance = revisionProvenanceOf(row.Provenance)
+	err = json.Unmarshal(row.Settings, &out.Settings)
+	return out, err
+}
+
 func triggerSaveOp(q *Request, r *contract.TriggerSaveRequest) (contract.TriggerSaveReply, error) {
 	var out contract.TriggerSaveReply
 	if deref(r.PresetId) == youtrackPreset {
@@ -626,7 +696,7 @@ func triggerSaveOp(q *Request, r *contract.TriggerSaveRequest) (contract.Trigger
 	if err := t.writable(q); err != nil {
 		return out, err
 	}
-	saved, err := saveTrigger(q, triggerSaveIn{id: r.Id, baseRevision: r.BaseRevision, target: t, presetID: deref(r.PresetId), input: r.Settings})
+	saved, err := saveTrigger(q, triggerSaveIn{id: r.Id, baseRevision: r.BaseRevision, restoreRevision: r.RestoreRevision, target: t, presetID: deref(r.PresetId), input: r.Settings})
 	if err != nil {
 		return out, err
 	}

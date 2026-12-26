@@ -335,7 +335,8 @@ CREATE TABLE bot_memory_revision (
   "bot_id" text NOT NULL,
   "revision" integer NOT NULL,
   "memory" text NOT NULL,
-  "created_at" timestamp with time zone NOT NULL
+  "created_at" timestamp with time zone NOT NULL,
+  "provenance" jsonb
 );
 CREATE TABLE bot_revision (
   "bot_id" text NOT NULL,
@@ -351,7 +352,8 @@ CREATE TABLE bot_revision (
   "created_at" timestamp with time zone NOT NULL,
   "duty" jsonb NOT NULL,
   "home_host" text NOT NULL,
-  "spare_host" text NOT NULL
+  "spare_host" text NOT NULL,
+  "provenance" jsonb
 );
 CREATE TABLE bot_run (
   "id" text NOT NULL,
@@ -2220,6 +2222,12 @@ CREATE TABLE trigger_log (
   "trigger_name" text,
   "trigger_revision" integer,
   "bot_id" text
+);
+CREATE TABLE trigger_revision (
+  "trigger_id" text NOT NULL,
+  "revision" integer NOT NULL,
+  "settings" jsonb NOT NULL,
+  "provenance" jsonb
 );
 CREATE TABLE upload (
   "id" text NOT NULL,

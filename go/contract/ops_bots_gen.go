@@ -134,10 +134,12 @@ func (v *BotDuty) Validate() error {
 }
 
 type BotGetReply struct {
-	Bot     BotRecord          `json:"bot"`
-	CanEdit *bool              `json:"canEdit,omitempty"`
-	Model   *BotModel          `json:"model,omitempty"`
-	Waiting *PausedBotRequests `json:"waiting,omitempty"`
+	Bot              BotRecord            `json:"bot"`
+	CanEdit          *bool                `json:"canEdit,omitempty"`
+	MemoryRevision   *BotMemoryRevision   `json:"memoryRevision,omitempty"`
+	Model            *BotModel            `json:"model,omitempty"`
+	SettingsRevision *BotSettingsRevision `json:"settingsRevision,omitempty"`
+	Waiting          *PausedBotRequests   `json:"waiting,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -145,8 +147,18 @@ func (v *BotGetReply) Validate() error {
 	if err := Check(&v.Bot, "bot"); err != nil {
 		return err
 	}
+	if v.MemoryRevision != nil {
+		if err := Check(v.MemoryRevision, "memoryRevision"); err != nil {
+			return err
+		}
+	}
 	if v.Model != nil {
 		if err := Check(v.Model, "model"); err != nil {
+			return err
+		}
+	}
+	if v.SettingsRevision != nil {
+		if err := Check(v.SettingsRevision, "settingsRevision"); err != nil {
 			return err
 		}
 	}
@@ -159,7 +171,9 @@ func (v *BotGetReply) Validate() error {
 }
 
 type BotGetRequest struct {
-	BotId string `json:"botId"`
+	BotId            string `json:"botId"`
+	MemoryRevision   *int64 `json:"memoryRevision,omitempty"`
+	SettingsRevision *int64 `json:"settingsRevision,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -244,6 +258,22 @@ type BotListRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BotListRequest) Validate() error {
+	return nil
+}
+
+type BotMemoryRevision struct {
+	Memory     string              `json:"memory"`
+	Provenance *RevisionProvenance `json:"provenance,omitempty"`
+	Revision   int64               `json:"revision"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotMemoryRevision) Validate() error {
+	if v.Provenance != nil {
+		if err := Check(v.Provenance, "provenance"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -581,12 +611,38 @@ func (v *BotSettings) Validate() error {
 	return nil
 }
 
+type BotSettingsRevision struct {
+	Provenance *RevisionProvenance `json:"provenance,omitempty"`
+	Revision   int64               `json:"revision"`
+	Settings   BotSettings         `json:"settings"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotSettingsRevision) Validate() error {
+	if v.Provenance != nil {
+		if err := Check(v.Provenance, "provenance"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Settings, "settings"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type BotSettingsSaveReply struct {
-	Bot BotRecord `json:"bot"`
+	ApprovalQuestionId *string        `json:"approvalQuestionId,omitempty"`
+	ApprovalState      *ApprovalState `json:"approvalState,omitempty"`
+	Bot                BotRecord      `json:"bot"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BotSettingsSaveReply) Validate() error {
+	if v.ApprovalState != nil {
+		if err := Check(v.ApprovalState, "approvalState"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Bot, "bot"); err != nil {
 		return err
 	}
@@ -790,6 +846,16 @@ func (v *PausedBotRequests) Validate() error {
 	return nil
 }
 
+type RevisionProvenance struct {
+	Actor       string  `json:"actor"`
+	ExecutionId *string `json:"executionId,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *RevisionProvenance) Validate() error {
+	return nil
+}
+
 type YoutrackCommentState string
 
 const (
@@ -965,14 +1031,14 @@ func init() {
 	for n, o := range map[string]Operation{
 		"bot_avatar_clear":            {Read: false, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Clear a bot's avatar: the bot shows its letter again.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_avatar_set":              {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's avatar to a stored image or video artifact of the bot's project: any still or animated picture (PNG, JPEG, WebP, AVIF, GIF, APNG, SVG) or a muted loop (WebM, MP4). stillArtifactId is an optional still frame that lists show in place of an animated file; glow (#RRGGBB) colours the activity light. Make one with the avatar-make pipeline or upload it (artifact_upload_begin).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"glow\":{\"type\":\"string\"},\"stillArtifactId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"artifactId\"],\"type\":\"object\"}")},
-		"bot_get":                     {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Read saved settings, scoped memory and runtime status by bot id. When editing bot.memory, use bot.memoryRevision as the baseRevision for bot_memory_save.", Changes: []string{"bot", "execution", "setting-change", "question", "task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
+		"bot_get":                     {Read: true, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback.", Changes: []string{"bot", "execution", "setting-change", "question", "task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"memoryRevision\":{\"minimum\":1,\"type\":\"integer\"},\"settingsRevision\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_identity_set":            {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's identity colour and pattern (OR-72): color one of rose, violet, sky, teal, lime, sand, coral, slate, or '' for the automatic one; pattern solid, hatch or '' (solid).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"color\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"botId\",\"color\",\"pattern\"],\"type\":\"object\"}")},
 		"bot_list":                    {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "List bot settings and runtime status visible in granted projects, optionally for one project.", Changes: []string{"bot", "execution", "setting-change", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[],\"type\":\"object\"}")},
-		"bot_memory_save":             {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Save the full project-scoped bot memory text. Set baseRevision to bot.memoryRevision from the bot_get response whose memory you edited. On 409 Bot memory changed. Reload before saving, call bot_get again, reconcile your edits with the latest bot.memory, then save the reconciled text using the latest bot.memoryRevision.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"memory\":{\"type\":\"string\"}},\"required\":[\"botId\",\"baseRevision\",\"memory\"],\"type\":\"object\"}")},
+		"bot_memory_save":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Save working memory using bot.memoryRevision as baseRevision. On 409, read bot_get and reconcile your edits with current bot.memory before retrying. A run can save only for the bot it works for in the bot project. Save historical text at the current baseRevision to restore it. Operator directives are stored independently in bot settings.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"memory\":{\"type\":\"string\"}},\"required\":[\"botId\",\"baseRevision\",\"memory\"],\"type\":\"object\"}")},
 		"bot_pause":                   {Read: false, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Pause or resume a bot's future scheduled and Needs-you wakes. A run pauses only the bot it works for, and does not resume its own.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"paused\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"botId\",\"paused\"],\"type\":\"object\"}")},
 		"bot_run":                     {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Run a bot now in its conversation without a subject (with automationId: the trigger's conversation), pinning settings, memory and project. A busy conversation queues the message as its next turn: the reply then has no run. A bot's run does not start its own bot while it is paused.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"automationId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_runs":                    {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "List bot wakes and runs, including retained trigger skips without an execution, quiet wakes, and queued, failed and unconfirmed work.", Changes: []string{"execution", "session", "trigger"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"after\":{\"type\":\"string\"},\"automationId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"cause\":{\"enum\":[\"manual\",\"schedule\",\"needs_you\",\"message\",\"trigger\"],\"type\":\"string\"},\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"observation\":{\"enum\":[\"confirmed\",\"unconfirmed\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quiet\":{\"type\":\"boolean\"},\"runId\":{\"type\":\"string\"},\"state\":{\"enum\":[\"queued\",\"running\",\"waiting\",\"succeeded\",\"failed\",\"cancelled\",\"skipped\",\"unknown\"],\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}")},
-		"bot_settings_save":           {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Save a new settings revision. A caller-generated botId and baseRevision 0 create a bot and its conversation without a subject. A bot's run does not save its own bot.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"settings\":{\"additionalProperties\":false,\"properties\":{\"duty\":{\"$comment\":\"Which problems the bot owns (docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). Absent: none.\",\"additionalProperties\":false,\"properties\":{\"problems\":{\"additionalProperties\":false,\"properties\":{\"projects\":{\"$comment\":\"project ids whose problems this bot owns\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"owns every problem without a project and those of projects no other bot claims\",\"type\":\"boolean\"}},\"type\":\"object\"}},\"type\":\"object\"},\"homeHost\":{\"$comment\":\"the host the bot runs on; absent is the Fleet server\",\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"purpose\":{\"type\":\"string\"},\"soul\":{\"type\":\"string\"},\"spareHost\":{\"$comment\":\"the one other host, when the home cannot take the run\",\"type\":\"string\"}},\"required\":[\"name\",\"purpose\",\"profileId\",\"instructions\",\"soul\"],\"type\":\"object\"}},\"required\":[\"botId\",\"projectId\",\"baseRevision\",\"settings\"],\"type\":\"object\"}")},
+		"bot_settings_save":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Save bot settings at baseRevision. A person creates a bot and its Home conversation with a new UUID and baseRevision 0. Instructions and SOUL are operator directives. A run may edit an existing bot in its execution project, subject to the configuration grant and the own-bot restriction. A profile, duty or host change returns an owner approval card. Retry the same save in the same conversation after approval.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"settings\":{\"additionalProperties\":false,\"properties\":{\"duty\":{\"$comment\":\"Which problems the bot owns (docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). Absent: none.\",\"additionalProperties\":false,\"properties\":{\"problems\":{\"additionalProperties\":false,\"properties\":{\"projects\":{\"$comment\":\"project ids whose problems this bot owns\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"owns every problem without a project and those of projects no other bot claims\",\"type\":\"boolean\"}},\"type\":\"object\"}},\"type\":\"object\"},\"homeHost\":{\"$comment\":\"the host the bot runs on; absent is the Fleet server\",\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"purpose\":{\"type\":\"string\"},\"soul\":{\"type\":\"string\"},\"spareHost\":{\"$comment\":\"the one other host, when the home cannot take the run\",\"type\":\"string\"}},\"required\":[\"name\",\"purpose\",\"profileId\",\"instructions\",\"soul\"],\"type\":\"object\"}},\"required\":[\"botId\",\"projectId\",\"baseRevision\",\"settings\"],\"type\":\"object\"}")},
 		"bot_stop":                    {Read: false, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Request cancellation of a bot's active execution through the execution lifecycle and report the observed stop outcome. A run stops only the bot it works for.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_task_link":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Link a Fleet task in the bot's project as a managed task of the bot without attaching the Home conversation.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"executionId\":{\"$comment\":\"the bot run (execution) the link names; default the calling run\",\"type\":\"string\"},\"linkKind\":{\"enum\":[\"created\",\"continued\",\"managed\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"taskId\"],\"type\":\"object\"}")},
 		"bot_tasks":                   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "List managed Fleet tasks linked to a bot, keeping each task's own Fleet state and independent history.", Changes: []string{"bot", "task", "execution", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"after\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"state\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},

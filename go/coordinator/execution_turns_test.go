@@ -1366,7 +1366,7 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,created_by_execution_id) VALUES ($1,'desiign',$1,'in_progress',$2,nullif($3,''))`, id, testOwnerEmail, creator)
 			return id
 		}
-		foreignWorker := started(doc{"taskId": foreignTask(botRun)}, "", fleet)
+		foreignWorker := started(doc{"taskId": foreignTask(botRun), "projectId": "desiign"}, "", fleet)
 		pipelineRun := started(doc{"kind": "pipeline_run", "parentExecutionId": foreignWorker}, "", bot(foreignWorker))
 		person := func(x doc) string { return started(x, "", starter{testOwnerEmail}) }
 		lent := foreignTask("")
@@ -1380,8 +1380,9 @@ func TestSQLRules(t *testing.T) {
 		opened := sessionOf(taken)
 		lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES ($1,$2,'desiign','managed','invented')`, own, lent)
 		// A run that the bot's message started in a person's conversation, and what goes on from it there.
-		lastly := started(doc{"taskId": foreignTask(seed("", "", "", ""))}, "", bot(botRun))
+		lastly := started(doc{"taskId": foreignTask(seed("", "", "", "")), "projectId": "desiign"}, "", bot(botRun))
 		there := sessionOf(lastly)
+		lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=$1`, there)
 		const machine, outside = "site-agents", "agent-connection:invented" // logins without an e-mail address: the coordinator's and an outside agent of the owner
 		lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT $1,$1,roles FROM person WHERE email=$2`, machine, testOwnerEmail)
 		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'*','')`, machine)
@@ -1672,6 +1673,77 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
+		t.Run("scoped revisions", func(t *testing.T) {
+			call := func(run, op string, body any, want int) any {
+				t.Helper()
+				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+				if run != "" {
+					q.agent = "execution:" + run
+				}
+				reply, err := e.app.runOp(q, op, jsonBytes(body), nil)
+				var status *HTTPError
+				if want == 200 && err != nil || want != 200 && (!errors.As(err, &status) || status.Code != want) {
+					t.Fatalf("%s returned %v, wanted %d", op, err, want)
+				}
+				return reply
+			}
+
+			proposal := contract.BotSettingsSaveRequest{ProjectId: "specq", BotId: other, BaseRevision: 1,
+				Settings: contract.BotSettings{Name: "Invented", ProfileId: "coding-worker", Duty: &contract.BotDuty{Problems: &contract.BotProblemDuty{}}}}
+			call(foreignWorker, "bot_settings_save", proposal, 403)
+			open := call(botRun, "bot_settings_save", proposal, 200).(contract.BotSettingsSaveReply)
+			if open.Bot.Revision != 1 || (open.ApprovalState == nil || *open.ApprovalState != contract.ApprovalStateOpen) || open.ApprovalQuestionId == nil {
+				t.Fatalf("expected one approval without a settings change: %+v", open)
+			}
+			var humanOnly bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data @> '{"humanOnly":true}'::jsonb FROM question WHERE id=$1`, *open.ApprovalQuestionId).Scan(&humanOnly); err != nil || !humanOnly {
+				t.Fatalf("expected a human-only approval: %v, %v", humanOnly, err)
+			}
+			answer := doc{"questionId": *open.ApprovalQuestionId, "answer": "Approve"}
+			call(otherRun, "question_answer", answer, 403)
+			call("", "question_answer", answer, 200)
+			changed := proposal
+			changed.Settings.Purpose = "Different proposal"
+			if got := call(botRun, "bot_settings_save", changed, 200).(contract.BotSettingsSaveReply); got.Bot.Revision != 1 || deref(got.ApprovalQuestionId) == *open.ApprovalQuestionId {
+				t.Fatalf("approval escaped its proposed settings: %+v", got)
+			}
+			if got := call(botRun, "bot_settings_save", proposal, 200).(contract.BotSettingsSaveReply); got.Bot.Revision != 2 || got.Bot.Settings.ProfileId != "coding-worker" || got.Bot.Settings.Duty == nil {
+				t.Fatalf("approved update was not saved: %+v", got)
+			}
+			operation := contract.BotSettingsSaveRequest{ProjectId: "specq", BotId: own, BaseRevision: 1,
+				Settings: contract.BotSettings{Name: "Invented", ProfileId: "pm", Instructions: "Operator guidance"}}
+			call(otherRun, "bot_settings_save", operation, 403)
+			call("", "bot_settings_save", operation, 200)
+			memory := contract.BotMemorySaveRequest{BotId: own, Memory: "Working notes"}
+			call(otherRun, "bot_memory_save", memory, 403)
+			call(botRun, "bot_memory_save", memory, 200)
+			operation.BaseRevision = 2
+			operation.Settings.Instructions = "Updated guidance"
+			call("", "bot_settings_save", operation, 200)
+			got := call("", "bot_get", contract.BotGetRequest{BotId: own, SettingsRevision: ptr(int64(2)), MemoryRevision: ptr(int64(1))}, 200).(contract.BotGetReply)
+			if got.Bot.Settings.Instructions != "Updated guidance" || got.Bot.Memory != "Working notes" ||
+				got.SettingsRevision == nil || got.SettingsRevision.Settings.Instructions != "Operator guidance" ||
+				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" ||
+				got.MemoryRevision == nil || got.MemoryRevision.Provenance == nil ||
+				got.MemoryRevision.Provenance.Actor != "bot:"+own || deref(got.MemoryRevision.Provenance.ExecutionId) != botRun {
+				t.Fatalf("directives, memory or provenance changed unexpectedly: %+v", got)
+			}
+			approved := call("", "bot_get", contract.BotGetRequest{BotId: other, SettingsRevision: ptr(int64(2))}, 200).(contract.BotGetReply)
+			if p := approved.SettingsRevision.Provenance; p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun {
+				t.Fatalf("settings lost the saving execution: %+v", p)
+			}
+			update := contract.TriggerSaveRequest{Id: trigger, BaseRevision: 1, Settings: &contract.TriggerSettingsInput{Text: ptr("Automation notes")}}
+			call(otherRun, "trigger_save", update, 403)
+			call(botRun, "trigger_save", update, 200)
+			snapshot := call("", "trigger_revision_get", contract.TriggerRevisionGetRequest{Id: trigger, Revision: 2}, 200).(contract.TriggerRevisionGetReply)
+			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun {
+				t.Fatalf("trigger history lost the revision: %+v", snapshot)
+			}
+			restored := call("", "trigger_save", contract.TriggerSaveRequest{Id: trigger, BaseRevision: 2, RestoreRevision: ptr(int64(1))}, 200).(contract.TriggerSaveReply)
+			if restored.Trigger.Revision != 3 || restored.Trigger.Settings.Text != "" {
+				t.Fatalf("trigger rollback failed: %+v", restored)
+			}
+		})
 		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.
 		for _, name := range strings.Fields(`people_set access_grant_revoke connections_key_move connections_token_revoke budget_set
 			balance_set object_delete system_purge hosts_remove project_archive`) {

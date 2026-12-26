@@ -902,6 +902,13 @@ ALTER TABLE trigger ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON trigger;
 CREATE POLICY project_scope ON trigger FOR ALL TO public USING (fleet_visible(project_id));
 
+-- trigger_revision
+ALTER TABLE trigger_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON trigger_revision;
+CREATE POLICY project_scope ON trigger_revision FOR ALL TO public USING (EXISTS (
+ SELECT 1 FROM trigger t WHERE t.id = trigger_revision.trigger_id
+));
+
 -- trigger_log
 ALTER TABLE trigger_log ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON trigger_log;

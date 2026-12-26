@@ -1,3 +1,10 @@
+-- name: TriggerRevisionGet :one
+SELECT settings, provenance FROM trigger_revision WHERE trigger_id = $1 AND revision = $2;
+
+-- name: TriggerRevisionInsert :exec
+INSERT INTO trigger_revision(trigger_id, revision, settings, provenance) VALUES ($1, $2, $3, $4)
+ON CONFLICT (trigger_id, revision) DO NOTHING;
+
 -- Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
 
 -- name: TriggerGet :one

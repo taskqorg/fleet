@@ -615,6 +615,49 @@ func (q *Queries) TriggerRecordScheduledFire(ctx context.Context, arg TriggerRec
 	return err
 }
 
+const triggerRevisionGet = `-- name: TriggerRevisionGet :one
+SELECT settings, provenance FROM trigger_revision WHERE trigger_id = $1 AND revision = $2
+`
+
+type TriggerRevisionGetParams struct {
+	TriggerID string
+	Revision  int32
+}
+
+type TriggerRevisionGetRow struct {
+	Settings   []byte
+	Provenance []byte
+}
+
+func (q *Queries) TriggerRevisionGet(ctx context.Context, arg TriggerRevisionGetParams) (TriggerRevisionGetRow, error) {
+	row := q.db.QueryRow(ctx, triggerRevisionGet, arg.TriggerID, arg.Revision)
+	var i TriggerRevisionGetRow
+	err := row.Scan(&i.Settings, &i.Provenance)
+	return i, err
+}
+
+const triggerRevisionInsert = `-- name: TriggerRevisionInsert :exec
+INSERT INTO trigger_revision(trigger_id, revision, settings, provenance) VALUES ($1, $2, $3, $4)
+ON CONFLICT (trigger_id, revision) DO NOTHING
+`
+
+type TriggerRevisionInsertParams struct {
+	TriggerID  string
+	Revision   int32
+	Settings   []byte
+	Provenance []byte
+}
+
+func (q *Queries) TriggerRevisionInsert(ctx context.Context, arg TriggerRevisionInsertParams) error {
+	_, err := q.db.Exec(ctx, triggerRevisionInsert,
+		arg.TriggerID,
+		arg.Revision,
+		arg.Settings,
+		arg.Provenance,
+	)
+	return err
+}
+
 const triggerSetError = `-- name: TriggerSetError :exec
 UPDATE trigger SET last_error = $1::text WHERE id = $2::text
 `

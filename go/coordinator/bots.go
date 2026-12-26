@@ -2,8 +2,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -182,10 +184,47 @@ func readBot(q *Request, id string) (contract.BotRecord, error) {
 func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error) {
 	bot, err := readBot(q, r.BotId)
 	canEdit := botDirects(q, bot) == nil && agentMayEditBot(q, bot.Id) == nil
-	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
-	if err == nil {
-		out.Model, err = botModel(q, bot)
+	if canEdit && byAgent(q) {
+		_, scopeErr := revisionWriteRun(q, bot.ProjectId)
+		canEdit = scopeErr == nil
 	}
+	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
+	if err != nil {
+		return out, err
+	}
+	if r.SettingsRevision != nil || r.MemoryRevision != nil {
+		if err := botDirects(q, bot); err != nil {
+			return out, err
+		}
+		if byAgent(q) {
+			if _, err := revisionWriteRun(q, bot.ProjectId); err != nil {
+				return out, err
+			}
+		}
+	}
+	if r.SettingsRevision != nil {
+		if *r.SettingsRevision < 1 || *r.SettingsRevision > bot.Revision {
+			return out, errNotFound
+		}
+		row, err := q.db().BotSettingsRevisionGet(q.ctx(), db.BotSettingsRevisionGetParams{BotID: bot.Id, Revision: int32(*r.SettingsRevision)})
+		if err != nil {
+			return out, err
+		}
+		out.SettingsRevision = &contract.BotSettingsRevision{Revision: int64(row.Revision), Provenance: revisionProvenanceOf(row.Provenance),
+			Settings: contract.BotSettings{Name: row.Name, Purpose: row.Purpose, ProfileId: row.ProfileID, Instructions: row.Instructions,
+				Soul: row.Soul, Duty: botDutyOf(row.Duty), HomeHost: nonEmptyPtr(row.HomeHost), SpareHost: nonEmptyPtr(row.SpareHost)}}
+	}
+	if r.MemoryRevision != nil {
+		if *r.MemoryRevision < 1 || *r.MemoryRevision > bot.MemoryRevision {
+			return out, errNotFound
+		}
+		row, err := q.db().BotMemoryRevisionGet(q.ctx(), db.BotMemoryRevisionGetParams{BotID: bot.Id, Revision: int32(*r.MemoryRevision)})
+		if err != nil {
+			return out, err
+		}
+		out.MemoryRevision = &contract.BotMemoryRevision{Revision: int64(row.Revision), Memory: row.Memory, Provenance: revisionProvenanceOf(row.Provenance)}
+	}
+	out.Model, err = botModel(q, bot)
 	if err != nil || !bot.Paused {
 		return out, err
 	}
@@ -213,10 +252,74 @@ func pausedBotRequests(q *Request, botID *string, resuming bool) ([]contract.Pau
 }
 
 func botDirects(q *Request, bot contract.BotRecord) error {
-	if q.person != nil && (q.person.Email == bot.Director || fullAccess(q.person)) {
+	if q.person != nil && !isViewer(q.person) &&
+		(bot.ProjectId == "" || mayAccessProjectID(q.person, bot.ProjectId)) &&
+		(q.person.Email == bot.Director || fullAccess(q.person)) {
 		return nil
 	}
 	return fail(403, "Bot controls require the bot’s configuration grant or Fleet administration access")
+}
+
+// revisionWriteRun scopes configuration writes to the actual execution, even for an owner-directed agent.
+func revisionWriteRun(q *Request, project string) (db.Execution, error) {
+	var none db.Execution
+	id, ok := strings.CutPrefix(q.agent, "execution:")
+	if !ok || id == "" {
+		return none, fail(403, "An agent revision requires a Fleet execution")
+	}
+	run, err := q.db().ExecutionByID(q.ctx(), id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	if err != nil || run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != project ||
+		(project != "" && !mayAccessProjectID(q.person, project)) {
+		return none, fail(403, "An agent revision requires the calling execution's project")
+	}
+	return run, nil
+}
+
+func revisionProvenance(q *Request) ([]byte, error) {
+	p := contract.RevisionProvenance{Actor: "fleet"}
+	if id, ok := strings.CutPrefix(q.agent, "execution:"); ok {
+		bot, err := callingBot(q)
+		if err != nil {
+			return nil, err
+		}
+		p.Actor, p.ExecutionId = "agent", &id
+		if bot.Bot != "" {
+			p.Actor = "bot:" + bot.Bot
+		}
+	} else if byAgent(q) {
+		p.Actor = "agent"
+	} else if personRequests(q) {
+		p.Actor = "human"
+	}
+	return jsonBytes(p), nil
+}
+
+func revisionProvenanceOf(raw []byte) *contract.RevisionProvenance {
+	var p *contract.RevisionProvenance
+	if json.Unmarshal(raw, &p) != nil || p == nil || p.Actor == "" {
+		return nil
+	}
+	return p
+}
+
+const botSettingsApproval = "bot-settings-change"
+
+func approveBotSettings(q *Request, run db.Execution, bot contract.BotRecord, proposed contract.BotSettings) (contract.ApprovalAskReply, error) {
+	previous := bot.Settings
+	digest := fmt.Sprintf("%x", sha256.Sum256(jsonBytes(proposed)))
+	where := fmt.Sprintf("Bot %q (%s) in %s, settings revision %d", previous.Name, bot.Id, bot.ProjectId, bot.Revision)
+	scope := approvalScope{
+		RequestID: fmt.Sprintf("%s:%s:%d:%s", botSettingsApproval, bot.Id, bot.Revision, digest),
+		Action:    botSettingsApproval, Risk: "radical", Where: where,
+		What: fmt.Sprintf("Change bot settings from profile %q, duty %s, home %q and spare %q to profile %q, duty %s, home %q and spare %q. Proposed name %q and purpose %q",
+			previous.ProfileId, botDutyJSON(previous.Duty), deref(previous.HomeHost), deref(previous.SpareHost),
+			proposed.ProfileId, botDutyJSON(proposed.Duty), deref(proposed.HomeHost), deref(proposed.SpareHost), proposed.Name, proposed.Purpose),
+		Rollback: fmt.Sprintf("Read settings revision %d with bot_get and save it at the current base revision", bot.Revision),
+	}
+	return requestApproval(q, agentExecution{ID: run.ID, SessionID: deref(run.SessionID), TaskID: deref(run.TaskID)}, bot.ProjectId, scope)
 }
 
 func validateBotSettings(q *Request, settings contract.BotSettings) error {
@@ -290,8 +393,15 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	if projectSettingsOf(q, r.ProjectId) == nil {
 		return out, errNotFound
 	}
+	var run db.Execution
+	if byAgent(q) {
+		var err error
+		run, err = revisionWriteRun(q, r.ProjectId)
+		if err != nil {
+			return out, err
+		}
+	}
 	var prevName string
-	var prevDuty *contract.BotDuty
 	bot, err := readBot(q, r.BotId)
 	switch {
 	case err == nil:
@@ -307,10 +417,13 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 		if bot.Revision != r.BaseRevision {
 			return out, fail(409, "Bot settings changed. Reload before saving")
 		}
-		prevName, prevDuty = bot.Settings.Name, bot.Settings.Duty
+		prevName = bot.Settings.Name
 	case errors.Is(err, errNotFound):
 		if r.BaseRevision != 0 {
 			return out, err
+		}
+		if !personRequests(q) || byAgent(q) {
+			return out, fail(403, "A person with project access must create the bot")
 		}
 	default:
 		return out, err
@@ -318,9 +431,32 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	if err := validateBotSettings(q, r.Settings); err != nil {
 		return out, err
 	}
-	// A duty decides who owns problems across projects: only the owner (a person with full access) changes it.
-	if string(botDutyJSON(prevDuty)) != string(botDutyJSON(r.Settings.Duty)) && !fullAccess(q.person) {
-		return out, fail(403, "Only the owner changes a bot's duty")
+	dutyChanged := string(botDutyJSON(bot.Settings.Duty)) != string(botDutyJSON(r.Settings.Duty))
+	authorityChanged := r.Settings.ProfileId != bot.Settings.ProfileId ||
+		deref(r.Settings.HomeHost) != deref(bot.Settings.HomeHost) || deref(r.Settings.SpareHost) != deref(bot.Settings.SpareHost)
+	human := personRequests(q) && !byAgent(q)
+	if !human && (r.Settings.Instructions != bot.Settings.Instructions || r.Settings.Soul != bot.Settings.Soul) {
+		return out, fail(403, "Operator directives and SOUL require a person with the configuration grant")
+	}
+	if byAgent(q) && (dutyChanged || authorityChanged) {
+		if deref(run.SessionID) == "" {
+			return out, fail(403, "Bot settings approval requires a calling conversation")
+		}
+		approval, err := approveBotSettings(q, run, bot, r.Settings)
+		if err != nil {
+			return out, err
+		}
+		if approval.State != contract.ApprovalStateApproved {
+			return contract.BotSettingsSaveReply{Bot: bot, ApprovalQuestionId: approval.QuestionId, ApprovalState: &approval.State}, nil
+		}
+	} else if dutyChanged && (!human || !q.person.Owner) {
+		return out, fail(403, "Only the Fleet owner in person changes a bot's duty")
+	} else if authorityChanged && !human {
+		return out, fail(403, "Changing a bot's profile or execution hosts requires a person or a scoped approval")
+	}
+	provenance, err := revisionProvenance(q)
+	if err != nil {
+		return out, err
 	}
 	var changed int64
 	if r.BaseRevision == 0 {
@@ -342,7 +478,7 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	err = q.db().BotSettingsRevisionInsert(q.ctx(), db.BotSettingsRevisionInsertParams{
 		BotID: r.BotId, Revision: int32(revision), Name: settings.Name, Purpose: settings.Purpose,
 		ProfileID: settings.ProfileId, Instructions: settings.Instructions, Soul: settings.Soul, Duty: botDutyJSON(settings.Duty),
-		HomeHost: deref(settings.HomeHost), SpareHost: deref(settings.SpareHost),
+		HomeHost: deref(settings.HomeHost), SpareHost: deref(settings.SpareHost), Provenance: provenance,
 	})
 	if err != nil {
 		return out, err
@@ -384,11 +520,27 @@ func botMemorySave(q *Request, r *contract.BotMemorySaveRequest) (contract.BotMe
 	if err := botDirects(q, bot); err != nil {
 		return out, err
 	}
+	if byAgent(q) {
+		if _, err := revisionWriteRun(q, bot.ProjectId); err != nil {
+			return out, err
+		}
+		caller, err := callingBot(q)
+		if err != nil {
+			return out, err
+		}
+		if caller.Bot != bot.Id {
+			return out, fail(403, "An agent can save working memory only for the bot it works for")
+		}
+	}
 	if (bot.MemoryRevision == r.BaseRevision || bot.MemoryRevision-1 == r.BaseRevision) && bot.Memory == r.Memory {
 		return contract.BotMemorySaveReply{Bot: bot}, nil
 	}
 	if bot.MemoryRevision != r.BaseRevision {
 		return out, fail(409, "Bot memory changed. Reload before saving")
+	}
+	provenance, err := revisionProvenance(q)
+	if err != nil {
+		return out, err
 	}
 	changed, err := q.db().BotMemoryAdvance(q.ctx(), db.BotMemoryAdvanceParams{ID: r.BotId, MemoryRevision: int32(r.BaseRevision)})
 	if err != nil {
@@ -398,7 +550,7 @@ func botMemorySave(q *Request, r *contract.BotMemorySaveRequest) (contract.BotMe
 		return out, fail(409, "Bot memory changed. Reload before saving")
 	}
 	revision := r.BaseRevision + 1
-	if err := q.db().BotMemoryRevisionInsert(q.ctx(), db.BotMemoryRevisionInsertParams{BotID: r.BotId, Revision: int32(revision), Memory: r.Memory}); err != nil {
+	if err := q.db().BotMemoryRevisionInsert(q.ctx(), db.BotMemoryRevisionInsertParams{BotID: r.BotId, Revision: int32(revision), Memory: r.Memory, Provenance: provenance}); err != nil {
 		return out, err
 	}
 	if err := audit(q, "bot:"+r.BotId, "memoryRevision", r.BaseRevision, revision, auditExtra{ProjectID: &bot.ProjectId}); err != nil {
