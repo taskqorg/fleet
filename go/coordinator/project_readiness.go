@@ -872,6 +872,9 @@ func publishingOff(bundle []byte) bool {
 	return json.Unmarshal(bundle, &b) == nil && b.Settings.Execution.Forge != nil && !*b.Settings.Execution.Forge
 }
 
+// publishingRefusal names no host or account: every reader of the run sees it (preparingStallReason).
+const publishingRefusal = "This project does not publish (execution.forge is false), so work that publishes does not start"
+
 // publishingRefused: why a queued run must not start: it publishes (a pipeline step that does, or a publishing profile
 // with write access) and the project, as it is saved now, never does. A pipeline run's frozen definition does not count.
 func publishingRefused(q *Request, e *dispatchExecution) (string, error) {
@@ -885,7 +888,7 @@ func publishingRefused(q *Request, e *dispatchExecution) (string, error) {
 	if err != nil || !publishingOff(head) {
 		return "", err
 	}
-	return "This project does not publish (execution.forge is false), so work that publishes does not start", nil
+	return publishingRefusal, nil
 }
 
 // projectReadinessOf is the one judgement: project -> ready, not ready or not proven, with its items.

@@ -342,6 +342,9 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 		return row.HostID + " · Preparing"
 	}
 	detail := row.WaitDetail
+	if detail == publishingRefusal {
+		return "No host assigned · " + detail
+	}
 	_, refusals, hasRefusals := strings.Cut(detail, hostRefusalSeparator)
 	if len(row.QuotaWait) > 0 {
 		var quota dispatchQuotaWait
