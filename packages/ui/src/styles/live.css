@@ -1093,9 +1093,11 @@
 .av-detail p{margin:0;overflow-wrap:anywhere}
 .live .live-side .av-list summary{list-style:none;display:flex;padding:var(--space-2)}
 .live .live-side .av-list summary>.av-line{display:grid;grid-template-columns:var(--rail) auto 1fr;gap:var(--space-1);width:100%}
-@media (pointer:coarse), (max-width:38rem) {
-  .live .live-hosts .host-checks,
-  .live .host-capacity .host-line button { min-block-size: 44px; }
+@container fleet-table (width < 29rem) {
+  .live .host-capacity .host-line > th > button {
+    block-size: 100%;
+    min-block-size: var(--size-chip);
+  }
 }
 
 .host-capacity .host-label { white-space:normal; overflow-wrap:anywhere; text-align:start; }

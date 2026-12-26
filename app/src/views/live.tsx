@@ -13,7 +13,7 @@ import {
   AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, HostCapacity, DeliveryPace, LiveChevron, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, zone,
-  timeOf, zonedTime, billedText, notBilledText, spendOf, type SpendPair,
+  timeOf, billedText, notBilledText, spendOf, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
@@ -932,7 +932,7 @@ export function Live(props: { wall: boolean }) {
                             : d().branch ? `From ${d().branch}` : `To ${d().baseBranch}`}</span>
                         </Show>
                         <Show when={started() !== null}>
-                          <time datetime={d().since}>{zonedTime(started()!, 'UTC')}</time>
+                          <time datetime={d().since}>{new Date(started()!).toISOString().slice(0, 16).replace('T', ' ')} UTC</time>
                         </Show>
                         <div class="dp-links">
                           <Button kind="quiet" label="Open delivery" returnKey={`${key()}:open`} onClick={event =>
