@@ -4,7 +4,7 @@
 // gauges, slots in start order), executions_runners (figures, timeline, slot details), executions_list (failures in
 // plain words), live_tasks (task codes and projects, done today), live_host_history (intake starts and host
 // resource history), delivery_status, executions_ci, project_list.
-import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
@@ -22,6 +22,7 @@ import { prefs, prefsRead, scopeIds } from '../prefs.ts';
 import { inboxRequest } from '../nav-counts.ts';
 import { ShellStatus } from '../../../packages/ui/src/patterns.tsx';
 import { op } from '../api.ts';
+import { access } from '../access.ts';
 import { previousVisit } from '../dashboard-visit.ts';
 import { problemPath } from './problem-signals.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
@@ -213,6 +214,31 @@ export function Live(props: { wall: boolean }) {
   const entry = nav?.currentEntry;
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
   const expanded = new Set(returning?.expanded);
+  const [checksOpen, setChecksOpen] = createSignal(expanded.has('checks'));
+  const hostSelectionKey = () => {
+    const auth = access.value;
+    if (props.wall || auth.state !== 'open' || !auth.identity) return;
+    return 'fleet:live:host:' + encodeURIComponent(auth.identity.identityKey);
+  };
+  const [hostSelection, setHostSelection] = createSignal<{key: string; id: string}>();
+  const savedHost = createMemo(() => {
+    const key = hostSelectionKey();
+    if (!key) return;
+    const own = hostSelection();
+    if (own?.key === key) return own.id;
+    try { return localStorage.getItem(key) ?? undefined; } catch { return undefined; }
+  });
+  const selectedHost = () => {
+    const id = savedHost();
+    return hostsOp.data?.hosts.some(host => host.id === id) ? id : undefined;
+  };
+  const selectHost = (id: string | undefined) => {
+    const key = hostSelectionKey();
+    if (!key) return;
+    const selected = id ?? '';
+    setHostSelection({key, id: selected});
+    try { localStorage.setItem(key, selected); } catch { /* Keep the current page choice. */ }
+  };
   const rememberExpanded = (key: string, open: boolean) => {
     if (open) expanded.add(key);
     else expanded.delete(key);
@@ -483,7 +509,7 @@ export function Live(props: { wall: boolean }) {
       { key: 'runs', stale: kept(runnersOp), label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingAgentRuns, t, 2 * HOUR, r => r.startedAt, undefined, runsCapped()), trendLabel: 'agent runs started, last 24 hours' + historyNote },
       { key: 'done', stale: kept(liveTasks), label: 'Tasks done today', value: liveTasks.data ? m(done().length) : m(null, { reason: liveTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · '), trend: liveBuckets(liveTasks.data?.completed ?? null, t, 2 * HOUR, x => ms(x.stateAt)), trendLabel: 'tasks done, last 24 hours' },
       { key: 'tokens', stale: kept(runnersOp), label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') + kindRuns('child_agent') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(tokens, t, 2 * HOUR, r => r.startedAt, r => r.tokens, runsCapped()), trendLabel: 'known tokens, last 24 hours' + historyNote },
-      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', note: notBilledText(spentToday.subscriptionUsd, unpriced() > 0), value: runsGone() ? m(null, { reason: runsGone() }) : nothingPriced ? m(null, { reason: `No price for ${unpricedText()}` }) : m(spentToday.billedUsd, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }), kind: 'money' as const, sub: [`month: ${billedText(spentMonth.billedUsd, spentMonth.partial)}, ${notBilledText(spentMonth.subscriptionUsd, spentMonth.partial)}`, unpriced() > 0 && !nothingPriced ? `no price for ${unpricedText()}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingRuns, t, 2 * HOUR, r => r.startedAt, spendSample, runsCapped()), trendLabel: 'known billed spend, last 24 hours' + historyNote },
+      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', note: `${unpriced() > 0 ? '≥' : '≈'}${money(spentToday.subscriptionUsd).text}`, noteLabel: notBilledText(spentToday.subscriptionUsd, unpriced() > 0), value: runsGone() ? m(null, { reason: runsGone() }) : nothingPriced ? m(null, { reason: `No price for ${unpricedText()}` }) : m(spentToday.billedUsd, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }), kind: 'money' as const, sub: [`month: ${billedText(spentMonth.billedUsd, spentMonth.partial)}, ${notBilledText(spentMonth.subscriptionUsd, spentMonth.partial)}`, unpriced() > 0 && !nothingPriced ? `no price for ${unpricedText()}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingRuns, t, 2 * HOUR, r => r.startedAt, spendSample, runsCapped()), trendLabel: 'known billed spend, last 24 hours' + historyNote },
       { key: 'failed', stale: kept(runnersOp), label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length, failedCapped() ? { partial: 'at least' } : {}), alert: !!cause, sub: cause?.text, trend: liveBuckets(rollingRuns ? fs : null, t, 30 * MIN, r => r.startedAt ?? r.endedAt, undefined, runsCapped()), trendLabel: 'failed starts, last 6 hours' + historyNote },
     ];
   });
@@ -667,7 +693,7 @@ export function Live(props: { wall: boolean }) {
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
       <For each={figures()}>{f => (
-        <FigureTile label={f.label} shortLabel={figureNames[f.key]} value={f.value} kind={f.kind ?? 'count'} of={f.of} note={f.note} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || f.stale} />
+        <FigureTile label={f.label} shortLabel={figureNames[f.key]} value={f.value} kind={f.kind ?? 'count'} of={f.of} note={f.note} noteLabel={f.noteLabel} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || f.stale} />
       )}</For>
     </section>
   );
@@ -752,37 +778,44 @@ export function Live(props: { wall: boolean }) {
           <section class="live-hosts" aria-label="Hosts">
             <h2 class="live-h">Hosts <span class="mono">{hostsOp.data ? bands().length : '–'}</span>
               <span class="live-resource-time mono">1h · {historyInterval(hostHistory.data, resourceCursor.selected())}<Show when={kept(hostHistory)}> · stale</Show></span>
+              <Show when={!props.wall}>
+                <Button cls={checkIssues() ? 'host-checks alerted' : 'host-checks'} kind="quiet" label="Checks"
+                  name={checkIssues() ? 'Checks need attention' : undefined} tip={checkIssues() ? 'Checks need attention' : 'Route and CI checks'}
+                  expanded={checksOpen()} controls={checksOpen() ? 'live-host-checks' : undefined} returnKey="checks"
+                  onClick={() => { const next = !checksOpen(); setChecksOpen(next); rememberExpanded('checks', next); }} />
+              </Show>
             </h2>
-            <Disclosure summary={<span class={checkIssues() ? 't-attention' : undefined}><LiveChevron /> Checks{checkIssues() ? ' · attention' : ''}</span>}
-              open={props.wall || expanded.has('checks')} onToggle={props.wall ? undefined : next => rememberExpanded('checks', next)}>
-              <Show when={routes().length || routesOp.error}>
-                <section aria-label="Where agents can work">
-                  <h2 class="live-h">Where agents can work <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
-                  <Show when={routesOp.error}><ErrorBanner text="Route health could not be confirmed." onRetry={props.wall ? undefined : routesOp.reload} /></Show>
-                  <Show when={routesOp.data}>
-                    <ul class="live-list">
-                      <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.key === 'healthy' ? '' : r.fact} trouble={r.trouble} stale={stale() || kept(routesOp)} />; }}</For>
-                    </ul>
-                  </Show>
-                </section>
-              </Show>
-              <Show when={ci().length || ciOp.error}>
-                <section aria-label="CI runners">
-                  <Show when={ciOp.error}><ErrorBanner text="CI runner status could not be read." onRetry={props.wall ? undefined : ciOp.reload} /></Show>
-                  <h2 class="live-h">CI runners <span class="mono">{ci().length}</span></h2>
-                  <For each={['Self-hosted', 'Hosted'] as const}>{kind => {
-                    const rows = () => ci().filter(row => row.kind === kind);
-                    return <Show when={rows().length}>
-                      <h3 class="live-h">{kind}</h3>
-                      <ul class="live-list"><For each={rows()} keyed={r => r.key}>{r => <LiveRow kind="runner" returnKey={`ci:${r().key}`} name={r().name}
-                        fact={r().fact} activity={r().activity} trouble={r().trouble} stale={stale()} onOpen={open('/runners')} />}</For></ul>
-                    </Show>;
-                  }}</For>
-                </section>
-              </Show>
-              <Show when={ciOp.data?.failedJobs?.length}><p class="t-attention">{ciOp.data?.failedJobs?.length} recent failed CI jobs</p></Show>
-              <For each={ciOp.data?.problems ?? []}>{problem => <p class="t-attention">{problem}</p>}</For>
-            </Disclosure>
+            <Show when={props.wall || checksOpen()}>
+              <div id="live-host-checks" class="live-checks">
+                <Show when={routes().length || routesOp.error}>
+                  <section aria-label="Where agents can work">
+                    <h2 class="live-h">Where agents can work <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
+                    <Show when={routesOp.error}><ErrorBanner text="Route health could not be confirmed." onRetry={props.wall ? undefined : routesOp.reload} /></Show>
+                    <Show when={routesOp.data}>
+                      <ul class="live-list">
+                        <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.key === 'healthy' ? '' : r.fact} trouble={r.trouble} stale={stale() || kept(routesOp)} />; }}</For>
+                      </ul>
+                    </Show>
+                  </section>
+                </Show>
+                <Show when={ci().length || ciOp.error}>
+                  <section aria-label="CI runners">
+                    <Show when={ciOp.error}><ErrorBanner text="CI runner status could not be read." onRetry={props.wall ? undefined : ciOp.reload} /></Show>
+                    <h2 class="live-h">CI runners <span class="mono">{ci().length}</span></h2>
+                    <For each={['Self-hosted', 'Hosted'] as const}>{kind => {
+                      const rows = () => ci().filter(row => row.kind === kind);
+                      return <Show when={rows().length}>
+                        <h3 class="live-h">{kind}</h3>
+                        <ul class="live-list"><For each={rows()} keyed={r => r.key}>{r => <LiveRow kind="runner" returnKey={`ci:${r().key}`} name={r().name}
+                          fact={r().fact} activity={r().activity} trouble={r().trouble} stale={stale()} onOpen={open('/runners')} />}</For></ul>
+                      </Show>;
+                    }}</For>
+                  </section>
+                </Show>
+                <Show when={ciOp.data?.failedJobs?.length}><p class="t-attention">{ciOp.data?.failedJobs?.length} recent failed CI jobs</p></Show>
+                <For each={ciOp.data?.problems ?? []}>{problem => <p class="t-attention">{problem}</p>}</For>
+              </div>
+            </Show>
             <Show when={hostHistory.error || hostHistory.data?.resourceError}>
               <ErrorBanner text={hostHistory.data?.resourceError ?? 'Host history unavailable.'} onRetry={props.wall ? undefined : hostHistory.reload} />
             </Show>
@@ -791,7 +824,7 @@ export function Live(props: { wall: boolean }) {
                 <HostCapacity hosts={bands().map(b => b.host)} band={id => bands().find(b => b.id === id)?.props}
                   history={hostHistory.data} fresh={fresh} now={now()} cursor={resourceCursor}
                   stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall}
-                  expanded={id => expanded.has(`host:${id}`)} onExpanded={(id, next) => rememberExpanded(`host:${id}`, next)}
+                  opened={selectedHost()} onOpened={selectHost}
                   names={hostNames} runs={runs()} partial={runsCapped() || !runnersOp.data || !!runnersOp.error}
                   interval={historyInterval} stateFor={liveIntake}
                   resources={(host, info) => <LiveHostResources host={host()} now={now()} history={hostHistory.data}
@@ -828,11 +861,16 @@ export function Live(props: { wall: boolean }) {
             </section>
           </Show>
           <Show when={delivery().length || deliveryHistory.data || (deliveryHistory.error && deliveryHistory.status !== 404)}>
-            <section aria-label="Delivery">
+            <section aria-label="Delivery" class="live-delivery">
               {head('Delivery', delivery().length, '/delivery')}
               <ul class="live-list">
-                <For each={feed(delivery())} keyed={d => `${d.repo}#${d.number}`}>{dd => { const d = dd(); return <LiveRow kind="delivery" returnKey={`delivery:${d.repo}#${d.number}`} tone={(states.delivery[d.stage]?.tone ?? 'neutral') as Tone} code={`#${d.number}`} title={d.title} stage={STAGE[d.stage] ?? 'pr_open'} trouble={d.stage.endsWith('failed')} stale={stale()} onOpen={open(`/delivery/${encodeURIComponent(`${d.repo.replace('/', '~')}~${d.number}`)}`)}
-                  facts={<WorkFacts workAt={timeAt(d.opened) - offset()} state={{ label: states.delivery[d.stage]?.label ?? d.stage, at: timeAt(d.since) - offset() }} />} />; }}</For>
+                <For each={feed(delivery())} keyed={d => `${d.repo}#${d.number}`}>{d => <LiveRow kind="delivery"
+                  returnKey={`delivery:${d().repo}#${d().number}`} tone={(states.delivery[d().stage]?.tone ?? 'neutral') as Tone}
+                  code={`${d().repo.split('/').at(-1)} ${d().provider === 'gitlab' ? '!' : '#'}${d().number}`}
+                  title={d().title} stage={STAGE[d().stage] ?? 'pr_open'} trouble={d().stage.endsWith('failed')} stale={stale()}
+                  onOpen={open(`/delivery/${encodeURIComponent(`${d().repo.replace('/', '~')}~${d().number}`)}`)}
+                  facts={<WorkFacts workAt={timeAt(d().opened) - offset()}
+                    state={{ label: states.delivery[d().stage]?.label ?? d().stage, at: timeAt(d().since) - offset() }} />} />}</For>
               </ul>
               <Show when={deliveryHistory.error || deliveryHistory.data?.problem}>
                 <ErrorBanner text="Delivery history could not be confirmed." onRetry={props.wall ? undefined : deliveryHistory.reload} />

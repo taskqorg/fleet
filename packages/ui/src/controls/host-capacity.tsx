@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { HostRow, LiveHostHistoryReply, RunnerRun } from '../../../../contracts/generated/ops.ts';
 import { LiveChevron } from './live-chevron.tsx';
@@ -27,14 +27,12 @@ export function HostCapacity(p: {
   stale: boolean;
   historyStale: boolean;
   passive: boolean;
-  expanded: (id: string) => boolean;
-  onExpanded: (id: string, open: boolean) => void;
+  opened?: string;
+  onOpened: (id?: string) => void;
 }) {
   const namedOrder = [...p.names.keys()];
   const order = (id: string) => namedOrder.includes(id) ? namedOrder.indexOf(id) : namedOrder.length;
   const hosts = () => p.hosts.toSorted((a, b) => order(a.id) - order(b.id) || a.id.localeCompare(b.id));
-  const [opened, setOpened] = createSignal(p.hosts.find(host => p.expanded(host.id))?.id ??
-    (p.passive ? undefined : hosts().find(host => p.fresh(host) && host.running > 0)?.id));
   const online = (host: HostRow) => !p.stale && p.fresh(host);
   const sum = (value: (host: HostRow) => number | null | undefined) => {
     const values = p.hosts.map(value);
@@ -63,17 +61,12 @@ export function HostCapacity(p: {
       const name = () => p.names.get(id) ?? host().id;
       const state = () => p.stale ? { text: 'Status unconfirmed', tone: 'neutral' } : p.stateFor(host(), online(host()), p.now);
       const band = () => p.band(id);
-      const expanded = () => opened() === id;
+      const expanded = () => !p.passive && p.opened === id;
       const describe = (index?: number) => {
         const n = starts(id, index);
         return `${index == null ? 'Last hour' : p.interval(p.history, index)} · ${n == null ? 'Launches unavailable' : n + ' launches'}${p.historyStale ? ' · stale' : ''}`;
       };
-      const toggle = () => {
-        const previous = opened();
-        if (previous) p.onExpanded(previous, false);
-        setOpened(expanded() ? undefined : id);
-        if (opened()) p.onExpanded(id, true);
-      };
+      const toggle = () => p.onOpened(expanded() ? undefined : id);
       const heading = () => <><LiveChevron /><span class="host-dot" aria-hidden="true" /><span class="host-label">{name()}</span></>;
       return <>
         <tr class="host-line" data-tone={band()?.problem && state().tone !== 'danger' ? 'attention' : state().tone}>
