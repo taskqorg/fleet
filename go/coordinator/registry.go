@@ -457,13 +457,17 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 	}
 	var out any
 	pt.enter(q.ctx(), "auth")
+	authDone := timeStoreReportStage(q, "auth")
 	err := a.authorize(q)
+	authDone()
 	if err == nil && pt != nil {
 		pt.hostID = hostOf(q)
 	}
 	if err == nil {
 		pt.enter(q.ctx(), "body")
+		bodyDone := timeStoreReportStage(q, "body")
 		err = a.readBody(q)
+		bodyDone()
 	}
 	if err == nil {
 		err = a.guard(q)

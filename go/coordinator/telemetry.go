@@ -305,6 +305,25 @@ func timeSpanBody(q *Request, r io.Reader) (io.Reader, func()) {
 
 func durationMs(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 
+func storeReportServerSpan(q *Request) *obs.Span {
+	if q.r.Method == http.MethodPost && q.r.URL.Path == contract.RouteStoresReport.Path {
+		if s := obs.From(q.ctx()); s != nil && s.Kind == obs.KindServer {
+			return s
+		}
+	}
+	return nil
+}
+
+func timeStoreReportStage(q *Request, stage string) func() {
+	if span := storeReportServerSpan(q); span != nil {
+		start := time.Now()
+		return func() {
+			span.Set("fleet.store_report."+stage+"_us", strconv.FormatInt(time.Since(start).Microseconds(), 10))
+		}
+	}
+	return func() {}
+}
+
 func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 	start := time.Now()
 	if !q.bodyReadAt.IsZero() {
