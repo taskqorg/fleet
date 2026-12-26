@@ -144,10 +144,11 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 		return out
 	}
 	if p.Op == "provision" {
-		if err := onVia("jump-allow", label, body, target.hostPort()); err != nil {
+		// os-user first: a folder list it refuses changes nothing on the jump server either.
+		if err := run("", "os-user", p.OSUser, body, paths); err != nil {
 			return failed(err)
 		}
-		if err := run("", "os-user", p.OSUser, body, paths); err != nil {
+		if err := onVia("jump-allow", label, body, target.hostPort()); err != nil {
 			return failed(err)
 		}
 		out.Credential = fingerprint
