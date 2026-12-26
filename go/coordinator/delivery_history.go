@@ -128,12 +128,21 @@ func dhPut(q *Request, kind, id string, v any) error {
 
 // dhLoad: the records of kind in id order; one that does not decode as T is left out.
 func dhLoad[T any](q *Request, kind string) ([]T, error) {
-	read := map[string]func(context.Context) ([][]byte, error){"delivery-pr": q.db().DeliveryPrPayloads, "delivery-run": q.db().DeliveryRunPayloads,
-		"delivery-release": q.db().DeliveryReleasePayloads, "delivery-baseline": q.db().DeliveryBaselinePayloads}[kind]
-	if read == nil {
+	d, ctx := q.db(), q.ctx()
+	var rs [][]byte
+	var err error
+	switch kind {
+	case "delivery-pr":
+		rs, err = d.DeliveryPrPayloads(ctx, ciProject)
+	case "delivery-run":
+		rs, err = d.DeliveryRunPayloads(ctx, ciProject)
+	case "delivery-release":
+		rs, err = d.DeliveryReleasePayloads(ctx)
+	case "delivery-baseline":
+		rs, err = d.DeliveryBaselinePayloads(ctx)
+	default:
 		return nil, fmt.Errorf("unknown delivery record kind %s", kind)
 	}
-	rs, err := read(q.ctx())
 	return decodeDeliveryRecords[T](rs), err
 }
 

@@ -246,11 +246,11 @@ func (q *Queries) DeliveryHostsSeen(ctx context.Context) ([]DeliveryHostsSeenRow
 }
 
 const deliveryPrPayloads = `-- name: DeliveryPrPayloads :many
-SELECT payload FROM delivery_pr ORDER BY id
+SELECT payload FROM delivery_pr WHERE project_id = $1 ORDER BY id
 `
 
-func (q *Queries) DeliveryPrPayloads(ctx context.Context) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, deliveryPrPayloads)
+func (q *Queries) DeliveryPrPayloads(ctx context.Context, projectID string) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, deliveryPrPayloads, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -489,11 +489,11 @@ func (q *Queries) DeliveryReplacementPublications(ctx context.Context, projectId
 }
 
 const deliveryRunPayloads = `-- name: DeliveryRunPayloads :many
-SELECT payload FROM delivery_run ORDER BY id
+SELECT payload FROM delivery_run WHERE project_id = $1 ORDER BY id
 `
 
-func (q *Queries) DeliveryRunPayloads(ctx context.Context) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, deliveryRunPayloads)
+func (q *Queries) DeliveryRunPayloads(ctx context.Context, projectID string) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, deliveryRunPayloads, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,6 +1047,31 @@ func (q *Queries) DeliveryUISeen(ctx context.Context) ([]DeliveryUISeenRow, erro
 		return nil, err
 	}
 	return items, nil
+}
+
+const liveDeliveryHistoryCoverage = `-- name: LiveDeliveryHistoryCoverage :one
+SELECT coalesce(backfilled_from, '')::text AS backfilled_from, coalesce(installs_from, '')::text AS installs_from,
+  coalesce(refreshed_at, '')::text AS refreshed_at, coalesce(problem, '')::text AS problem
+FROM delivery_history_state WHERE project_id = $1 AND id = 'delivery-history'
+`
+
+type LiveDeliveryHistoryCoverageRow struct {
+	BackfilledFrom string
+	InstallsFrom   string
+	RefreshedAt    string
+	Problem        string
+}
+
+func (q *Queries) LiveDeliveryHistoryCoverage(ctx context.Context, projectID string) (LiveDeliveryHistoryCoverageRow, error) {
+	row := q.db.QueryRow(ctx, liveDeliveryHistoryCoverage, projectID)
+	var i LiveDeliveryHistoryCoverageRow
+	err := row.Scan(
+		&i.BackfilledFrom,
+		&i.InstallsFrom,
+		&i.RefreshedAt,
+		&i.Problem,
+	)
+	return i, err
 }
 
 const liveDeliveryTaskLinks = `-- name: LiveDeliveryTaskLinks :many

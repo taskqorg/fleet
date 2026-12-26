@@ -1,16 +1,21 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const liveDeliveryBucket = 6 * time.Hour
 const liveDeliveryBuckets = 26 * 4
+const liveDeliveryBaselineN = 12
+const liveDeliveryBaselineVersion = "prior-12-v1"
 
 func init() { op("live_delivery_history", liveDeliveryHistory) }
 
@@ -25,11 +30,19 @@ type liveDeliverySample struct {
 
 func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (contract.LiveDeliveryHistoryReply, error) {
 	out := contract.LiveDeliveryHistoryReply{}
-	if err := deliveryMay(q); err != nil {
-		return out, err
-	}
-	if (len(req.ProjectIds) > 0 && !slices.Contains(req.ProjectIds, ciProject)) || slices.Contains(req.ExcludeProjectIds, ciProject) {
+	priorBaseline := req.SeriesVersion != nil
+	allProjects := req.ProjectIds == nil || !priorBaseline && len(req.ProjectIds) == 0
+	inScope := (allProjects || slices.Contains(req.ProjectIds, ciProject)) && !slices.Contains(req.ExcludeProjectIds, ciProject)
+	if !inScope && !priorBaseline {
 		return out, fail(404, "Unknown project")
+	}
+	if inScope {
+		if err := deliveryMay(q); err != nil {
+			return out, err
+		}
+	}
+	if priorBaseline && (*req.SeriesVersion != 1 || req.Hours == nil || req.ToMs == nil) {
+		return out, fail(400, "seriesVersion must be 1 and requires hours and toMs")
 	}
 	now := time.Now().UTC()
 	bucket, buckets := liveDeliveryBucket, liveDeliveryBuckets
@@ -42,8 +55,13 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 		bucket, buckets = time.Hour, int(hours)
 		from, now = to.Add(-time.Duration(buckets)*bucket), to
 	}
-	state, err := dhStateOf(q)
-	if err != nil {
+	if !inScope {
+		out = liveDeliveryWindowReply(from, bucket, buckets)
+		out.Coverage = &contract.LiveDeliveryCoverage{ProjectIds: []string{}}
+		return out, nil
+	}
+	state, err := q.db().LiveDeliveryHistoryCoverage(q.ctx(), ciProject)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
 	prs, err := dhLoad[contract.DeliveryPr](q, "delivery-pr")
@@ -54,8 +72,11 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	if err != nil {
 		return out, err
 	}
-	out = aggregateLiveDelivery(prs, runs, from, now, bucket, buckets)
+	out = aggregateLiveDelivery(prs, runs, from, now, bucket, buckets, priorBaseline)
 	out.Repo = ciOwner + "/" + ciRepo
+	if priorBaseline {
+		out.Coverage = &contract.LiveDeliveryCoverage{ProjectIds: []string{ciProject}}
+	}
 	numbers := make([]string, 0, len(out.Subjects))
 	for number := range out.Subjects {
 		numbers = append(numbers, number)
@@ -159,9 +180,13 @@ func liveDeliverySamples(prs []contract.DeliveryPr, runs []contract.DeliveryRun)
 	return stages
 }
 
-func liveDeliveryMedian(values []int64) *float64 {
-	if len(values) == 0 {
+func liveDeliveryMedian(samples []liveDeliverySample) *float64 {
+	if len(samples) == 0 {
 		return nil
+	}
+	values := make([]int64, len(samples))
+	for i, sample := range samples {
+		values[i] = sample.ms
 	}
 	slices.Sort(values)
 	middle := len(values) / 2
@@ -172,11 +197,18 @@ func liveDeliveryMedian(values []int64) *float64 {
 	return &value
 }
 
-func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from, now time.Time, bucket time.Duration, buckets int) contract.LiveDeliveryHistoryReply {
-	out := contract.LiveDeliveryHistoryReply{
+func liveDeliveryWindowReply(from time.Time, bucket time.Duration, buckets int) contract.LiveDeliveryHistoryReply {
+	return contract.LiveDeliveryHistoryReply{
 		FromMs: from.UnixMilli(), BucketMs: bucket.Milliseconds(), Buckets: int64(buckets),
 		Rows: []contract.LiveDeliveryStage{}, Paths: map[string][]contract.LiveDeliveryMarker{},
 		Subjects: map[string]contract.LiveDeliverySubject{},
+	}
+}
+
+func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from, now time.Time, bucket time.Duration, buckets int, priorBaseline bool) contract.LiveDeliveryHistoryReply {
+	out := liveDeliveryWindowReply(from, bucket, buckets)
+	if priorBaseline {
+		out.BaselineVersion = ptr(liveDeliveryBaselineVersion)
 	}
 	if bucket == time.Hour {
 		// PRs in one release can share a timestamp. Use delivery_history's
@@ -186,30 +218,23 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 	samples := liveDeliverySamples(prs, runs)
 	labels := [...]string{"PR checks", "Queue", "Release", "Install", "go-test"}
 	peaks := map[int64]bool{}
-	to := from.Add(time.Duration(buckets) * bucket)
 	for row, series := range samples {
 		slices.SortStableFunc(series, func(a, b liveDeliverySample) int { return a.at.Compare(b.at) })
 		stage := contract.LiveDeliveryStage{Label: labels[row], Cells: []contract.LiveDeliveryCell{}}
-		var window []int64
-		visible := slices.DeleteFunc(series, func(sample liveDeliverySample) bool {
-			return sample.at.Before(from) || !sample.at.Before(to) || sample.at.After(now)
+		first, _ := slices.BinarySearchFunc(series, from, func(sample liveDeliverySample, boundary time.Time) int {
+			return sample.at.Compare(boundary)
 		})
-		samples[row] = visible
-		for _, sample := range visible {
-			window = append(window, sample.ms)
-		}
-		stage.BaselineMs = liveDeliveryMedian(window)
-		end := 0
+		end := first
 		for i := range buckets {
 			start := end
 			until := from.Add(time.Duration(i+1) * bucket)
-			for end < len(visible) && visible[end].at.Before(until) {
+			for end < len(series) && series[end].at.Before(until) && !series[end].at.After(now) {
 				end++
 			}
 			if start == end {
 				continue
 			}
-			peak := slices.MaxFunc(visible[start:end], func(a, b liveDeliverySample) int {
+			peak := slices.MaxFunc(series[start:end], func(a, b liveDeliverySample) int {
 				if a.ms == b.ms {
 					return a.at.Compare(b.at)
 				}
@@ -221,12 +246,16 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 			cell := contract.LiveDeliveryCell{
 				Index: int64(i), N: int64(end - start), PeakMs: peak.ms, AtMs: peak.at.UnixMilli(),
 			}
-			if end >= 12 {
-				tail := make([]int64, 0, 12)
-				for _, sample := range visible[end-12 : end] {
-					tail = append(tail, sample.ms)
+			if priorBaseline {
+				// start is the first completion at or after this hour's start.
+				cell.BaselineN = ptr(int64(min(start, liveDeliveryBaselineN)))
+				if start >= liveDeliveryBaselineN {
+					cell.MedianMs = liveDeliveryMedian(series[start-liveDeliveryBaselineN : start])
+					threshold := 3 * (*cell.MedianMs)
+					cell.Spike = ptr(float64(peak.ms) >= threshold)
 				}
-				cell.MedianMs = liveDeliveryMedian(tail)
+			} else if end-first >= liveDeliveryBaselineN {
+				cell.MedianMs = liveDeliveryMedian(series[end-liveDeliveryBaselineN : end])
 			}
 			if peak.pr > 0 {
 				cell.Pr = ptr(peak.pr)
@@ -243,6 +272,10 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 				}
 			}
 			stage.Cells = append(stage.Cells, cell)
+		}
+		samples[row] = series[first:end]
+		if !priorBaseline {
+			stage.BaselineMs = liveDeliveryMedian(samples[row])
 		}
 		out.Rows = append(out.Rows, stage)
 	}
