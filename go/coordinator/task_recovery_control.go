@@ -1324,36 +1324,7 @@ func retryTaskRecoveryFor(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if err != nil {
 		return nil, err
 	}
-	if operatorRequestID == "" {
-		run, err := executionMaybe(q, latest.ID)
-		if err != nil {
-			return nil, err
-		}
-		if run != nil && run.Dispatch != nil {
-			if run.Dispatch.OOMRetry != nil || run.OOMRetryStarted {
-				return nil, fail(409, "The automatic retry after running out of memory was already used")
-			}
-			if run.State == "failed" && run.Observation == "confirmed" && run.Error == contract.RunOutOfMemory {
-				return retryOOM(q, t, latest, s, run, dutyReason)
-			}
-		}
-	}
 	return retryTaskRecoveryInSession(q, t, latest, s, dutyReason, operatorRequestID)
-}
-
-func retryOOM(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, run *agentExecution, dutyReason string) (*string, error) {
-	if run.OOMFree == nil || deref(run.HostID) == "" {
-		return nil, fail(409, "The run ran out of memory and its host's free memory at failure is unknown")
-	}
-	q.oomRetry = &oomRetry{Host: *run.HostID, Free: *run.OOMFree}
-	defer func() { q.oomRetry = nil }()
-	id, err := retryTaskRecoveryInSession(q, t, latest, s, dutyReason, "")
-	if err == nil && id != nil {
-		run.OOMRetryStarted = true
-		err = executionPutSettling(q, run, false)
-	}
-	return id, err
-
 }
 
 func legacyTaskResultRetry(row db.Question, data questionData) bool {
