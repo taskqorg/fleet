@@ -65,6 +65,8 @@ type kitQueue struct {
 	Step   func(q *Request, now time.Time, c *kitClaim) error
 	Batch  func(q *Request, now time.Time, cs []*kitClaim) error
 	Retry  kitRetry
+	// RetryStep uses Store.Write for a single step that needs to read and revalidate outside its write transaction.
+	RetryStep bool
 	// Workers (queues without Batch): how many claims of one pass run at once, so one slow Call (a provider call, a
 	// script check) does not hold the others; 0 or 1 runs them one by one.
 	Workers int
@@ -514,7 +516,7 @@ func (k *workKit) tx(ctx context.Context, fn func(q *Request) error) error {
 	return k.a.store.writeOnce(ctx, backgroundRequest(ctx, k.a, nil), nil, fn)
 }
 
-// txRetried runs fn in one write transaction, retried on serialization failures and deadlocks.
+// txRetried uses Store.Write for transaction retries and unlocked reads needed before revalidation.
 func (k *workKit) txRetried(ctx context.Context, fn func(q *Request) error) error {
 	return k.a.store.Write(ctx, backgroundRequest(ctx, k.a, nil), nil, fn)
 }
@@ -745,7 +747,7 @@ func (k *workKit) step(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 	for try, calls, lockRetries := 0, 0, 0; ; {
 		c.Call = nil
 		run := k.tx
-		if c.Result != nil {
+		if q.RetryStep || c.Result != nil {
 			run = k.txRetried
 		}
 		err = run(stepCtx, func(r *Request) error {
