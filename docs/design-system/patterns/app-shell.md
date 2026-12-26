@@ -43,6 +43,17 @@ At phone width (760 px and below) the toggle hides, the section actions, the foc
 
 **Private transient state.** Access invalidation removes Spotlight results as well as routed/focus data. `AppShell` keeps its non-private geometry, but closes private search content while validation is pending and keys Spotlight by access generation. The palette's kept query, results, highlighted row and recent items ([Spotlight](../controls/spotlight.md)) belong to one access generation: a new generation starts them empty. The caller also clears its shared search-result cache before identity validation.
 
+## Person preferences
+
+This interface-wide target covers block visibility, column widths, meaningful toggles, saved views and group disclosures. See [the existing settings operations and fields](../../designs/fleet-people-access.md#limit-history-pool-and-projection) for shipped behavior.
+
+- Read and write durable choices through `person_settings_get` and `person_settings_set`. Reuse `listGroups`, `panels`, `widths` and `views` according to their purpose. Use stable keys namespaced by surface and control or grouping context, independent of translated labels, position and data order.
+- Restore the signed-in person's choices across devices. A stored explicit open or closed takes precedence over the default. A missing setting uses the documented default. Discard cached values and pending writes when the account changes.
+- Persist deliberate preference changes only. Hover, loading, live refresh, return navigation and opening a deep link never write a preference. Commit a resize when the action completes. A route can supply transient view state for the current visit.
+- Patch each preference independently so changes to other keys survive concurrent saves. An explicit reset clears only the selected override and restores its default. Wall mode stays stable and passive, independent of interactive preferences and without preference writes.
+
+Not built: uniform application of this contract across all surfaces, including the [Live defaults and persistence](../pages/live.md#disclosure-defaults).
+
 ## Board
 
 **Outside focus.** The indicator opens [Questions outside focus](../controls/focus-control.md).

@@ -17,6 +17,18 @@ The normal route uses a full-width composition beside the app rail. Wall mode fi
 5. **Projects and Hosts.** Projects links to its catalogue from the count and arrow in the first cell of the shared header. Hosts shows its count in the first cell of its shared header. Projects aligns Running, Open, Queue, Done today and 24 h under shared headings. Count each open task once. Queue shows one total with the queued and held counts in its description. In `live_tasks`, a held task has `state: paused` and `pauseReason: held`, regardless of execution activity. Running includes other tasks with an active preparing or running execution, including paused tasks. A task whose [outcome](../../contracts/task-lifecycle.md#delivery-and-proof-states) is Waiting, because no host takes its run, counts as one without an active execution. Open includes the remaining tasks, including paused tasks without an active execution. Open the project from its name and reveal its completed tasks separately. Hosts aligns CPU (load per CPU), RAM and disk histories on five-minute intervals over one hour. Show units and gaps. Swap stands before the free disk space, in the attention tone and without a row of its own, only while it is trouble: above 80% of its capacity (the threshold of `host-saturation`), or up by a tenth of the capacity or more since the hour began ("Swap 4.6 GB / 8.6 GB, growing"). Swap in use alone is not trouble, because a host keeps there what it once moved out; on macOS it never counts under normal memory pressure. A host still opens System and reveals slot tiles, failure details and the two-hour activity timeline inline.
 6. **Diagnostics.** Same-kind rows share the same controls. Keep Delivery stages and age, route causes and retry, Hosted and Self-hosted CI, and event destinations. Fold a repeated status into a heading only when every row has that exact status and the heading remains in context.
 
+## Visual hierarchy
+
+Use the [shared typography tokens](../tokens.md#type) and OR-19. The Live target at a 16 px root is 12 px for supporting text, 14 px for body text and 18 px for key figures. Express these roles through relative shared tokens. [Figure tiles](../controls/figure-tile.md) own the summary layout. OR-68 governs shared context in the top strip and legends, with precise values and timestamps in standalone details. The [Live row contract](../controls/live-row.md#work-and-event-rows) owns In work and Just now. Follow OR-49 for each repeated block.
+
+Not built: the full Live type scale and summary hierarchy.
+
+## Disclosure defaults
+
+Open PRs and Stale start expanded. Hosts starts collapsed. Apply the [person preference contract](../patterns/app-shell.md#person-preferences) to deliberate choices in normal Live. Wall follows its passive composition.
+
+Not built: these server-backed Live disclosure preferences. The host-by-ID browser behavior below describes the existing implementation.
+
 ## Live charts and history details
 
 Billed shows one amount, the metered charge. Its description starts with the day in UTC, for example `Billed $0.05 · Subscription ≈$401.53 · UTC`. The monthly amounts follow. Both use Fleet’s money format. For incomplete coverage, show the lower bounds and name the unpriced uses for today. If today’s amount is unavailable, give the reason. Hover, focus or activate the amount to read the description, including on touch. A tap keeps the description open through live updates. Tap the amount again, tap outside or press Escape to close it. The three hourly charts keep their narrow legends beside their plots where space permits and mark estimated or wait series with diagonal hatching. Figures and chart legends reserve space as measurements change.
@@ -121,6 +133,7 @@ Settled on 25 Nov ([FLT-47](https://youtrack.ufobe.com/issue/FLT-47)): CPU load 
 
 ## Blocks
 
+* [Person preferences](../patterns/app-shell.md#person-preferences): durable choices on normal Live.
 * [Status bar](../controls/status-pill.md#status-bar) with the [status pill](../controls/status-pill.md): the top line.
 * [Navigation rail](../controls/nav-rail.md#board) and [shell header](../patterns/app-shell.md#board): the frame outside wall mode.
 * [Figure tile](../controls/figure-tile.md): the six figures with sparklines.
@@ -137,6 +150,14 @@ Settled on 25 Nov ([FLT-47](https://youtrack.ufobe.com/issue/FLT-47)): CPU load 
 The rendered states are on the [design board](../README.md#design-board), canvas [screens/live.bl](../board/screens/live.bl): normal and "something breaks" in wall mode at 1920 px, then Live inside the app shell at 1440 px. Every part is an instance of a block on [blocks.bl](../board/blocks.bl) (see Blocks above). Totals were taken from the live Runners screen on 24 Nov; slot contents are illustrative. An approved state is rebuilt from `packages/ui` and the book (OR-13).
 
 ## Hourly charts
+
+**Plot target.** Charts of the same role and period use equal plot widths and aligned plot edges within a group, independent of the length of values, badges or legends. Comparable series share a scale by unit and domain. Keep 24 or 168 fixed complete UTC hourly buckets, the same cursor position for the same hour, and stable geometry during live updates (OR-6, OR-23). Key series and their legend entries by stable series identity so reordering or missing data preserves the mapping.
+
+**Data states.** Draw missing intervals with a 45° diagonal hatch, with .375rem pitch measured perpendicular to the lines and 1 CSS px strokes in the rendered chart, independent of SVG scaling. Keep semantic status hatching distinct. Use a quiet baseline for a measured zero and a dash for an unavailable series, with accessible names for the states. Tighten gaps before giving up temporal detail (OR-66).
+
+**Verification.** On matched data, measure plot width and edge alignment, bucket and cursor placement, hatch angle, pitch and stroke, and time alignment of rows. Check mobile and desktop, zoom, both themes, long values and titles, badges, and empty, partial and realtime states. Include zeros and unavailable values. Follow the [selected-design handoff](../README.md#reproduce-a-selected-design).
+
+Not built: the complete plot alignment, hatch and reflow target above.
 
 Flow, Lead Time and Cost & Waste share one cursor and axis. Normal Live starts at 24 h and can switch to 7 d while keeping an hour that is still visible. Hover previews, leaving restores the kept hour, and click or touch keeps an hour. Arrow keys move by an hour, Page Up and Page Down by a day, Home to the first visible hour, and End, Escape or Latest to the latest complete hour. Back and reload restore the window, kept hour, Human wait and Releases only settings, scroll and focus when available.
 
