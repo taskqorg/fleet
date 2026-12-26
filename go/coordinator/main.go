@@ -677,6 +677,14 @@ func (a *App) readBody(q *Request) error {
 		return nil
 	}
 	var body io.Reader = http.MaxBytesReader(nil, q.r.Body, 1<<20)
+	if span := storeReportServerSpan(q); span != nil && q.host != nil {
+		t := &timedReader{r: body}
+		body = t
+		span.Set("fleet.sender_host", q.host.HostID)
+		defer func() {
+			span.Set("fleet.store_report.body_read_us", strconv.FormatInt(t.wait.Microseconds(), 10))
+		}()
+	}
 	if q.host != nil && q.r.URL.Path == contract.RouteSpans.Path {
 		var done func()
 		body, done = timeSpanBody(q, body)
@@ -735,7 +743,10 @@ func (a *App) authorize(q *Request) error {
 	h := q.r.Header
 	supplied := strings.TrimPrefix(h.Get("Authorization"), "Bearer ")
 	_, named := h["X-Fleet-Person"]
-	if err := a.refreshPeople(q.ctx()); err != nil {
+	rosterDone := timeStoreReportStage(q, "roster")
+	err := a.refreshPeople(q.ctx())
+	rosterDone()
+	if err != nil {
 		return err
 	}
 	if strings.HasPrefix(q.r.URL.Path, "/api/hosts/") {
@@ -809,7 +820,6 @@ func (a *App) authorize(q *Request) error {
 	if p.Email == "fleet-design-verifier" {
 		return fail(403, "This machine identity is retired")
 	}
-	var err error
 	q.person, err = a.resolveAccess(q.ctx(), p.Email)
 	if err != nil {
 		return err

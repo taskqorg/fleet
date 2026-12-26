@@ -28,16 +28,17 @@ func hostRouteObserved[Req, Rep any, P interface {
 	}
 	_, closed := any(P(nil)).(interface{ Closed() bool })
 	serve := func(q *Request) (any, error) {
+		decodeDone := timeStoreReportStage(q, "decode")
 		b := new(Req)
+		var err error
 		if r.Plain {
-			if err := decode(q.body, b); err != nil {
-				return nil, err
-			}
+			err = decode(q.body, b)
 		} else {
-			var err error
-			if b, err = decodeValid[Req, P](q.body, closed); err != nil {
-				return nil, err
-			}
+			b, err = decodeValid[Req, P](q.body, closed)
+		}
+		decodeDone()
+		if err != nil {
+			return nil, err
 		}
 		out, err := h(q, b)
 		if err != nil {
