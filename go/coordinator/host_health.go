@@ -167,21 +167,22 @@ func hostHealthWindows(samples []hostHealthSample, policy hostHealthPolicy) []pr
 
 func hostHealth(q *Request, r *contract.HostHealthRequest) (contract.HostHealthReply, error) {
 	now := nowMs()
-	if strings.TrimSpace(r.HostId) == "" || r.FromMs <= 0 || r.ToMs < r.FromMs || r.ToMs > now {
-		return contract.HostHealthReply{}, fail(400, "Specify hostId and a past interval with fromMs <= toMs")
+	to := min(r.ToMs, now)
+	if strings.TrimSpace(r.HostId) == "" || r.FromMs <= 0 || r.FromMs > to {
+		return contract.HostHealthReply{}, fail(400, "Specify a nonblank hostId and a positive fromMs at or before both toMs and the server's current time. A future toMs is capped at the server's current time.")
 	}
-	rows, policy, err := hostHealthForInterval(q.ctx(), r.HostId, r.FromMs, r.ToMs, now)
+	rows, policy, err := hostHealthForInterval(q.ctx(), r.HostId, r.FromMs, to, now)
 	if err != nil {
 		return contract.HostHealthReply{}, fail(503, "Host health unavailable")
 	}
-	reply := contract.HostHealthReply{HostId: r.HostId, FromMs: r.FromMs, ToMs: r.ToMs,
+	reply := contract.HostHealthReply{HostId: r.HostId, FromMs: r.FromMs, ToMs: to,
 		Points: []contract.HostHealthPoint{}, Pressure: []contract.HostPressureWindow{}}
 	for _, row := range rows {
-		if at := row.atMs(); at >= r.FromMs && at <= r.ToMs {
+		if at := row.atMs(); at >= r.FromMs && at <= to {
 			reply.Points = append(reply.Points, row.HostHealthPoint)
 		}
 	}
-	reply.Pressure = hostHealthOverlap(rows, policy, r.FromMs, r.ToMs)
+	reply.Pressure = hostHealthOverlap(rows, policy, r.FromMs, to)
 	return reply, nil
 }
 
