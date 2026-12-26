@@ -107,22 +107,31 @@ SELECT EXISTS(SELECT 1 FROM managed_account
 -- name: AccountBindingQuotaIdentity :one
 -- Use only a native limits response for this exact account, host and binding.
 -- Check the newest matching commands first so older proof history can be skipped.
-WITH binding_commands AS MATERIALIZED (
- SELECT x.id, x.kind='agent_run' AS is_run, x.started_at, x.data, c.seq
- FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
- AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
-       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits')
-  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
-      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
-), latest_command_proofs AS (
- SELECT c.is_run, c.started_at, c.data, e.payload, e.seq AS event_seq
- FROM (SELECT id, is_run, started_at, data, seq FROM binding_commands ORDER BY seq DESC) c
+WITH latest_command_proofs AS (
+ SELECT x.kind='agent_run' AS is_run, x.started_at, x.data, e.payload, e.seq AS event_seq
+ FROM (
+  SELECT c.execution_id, c.host_id, c.kind, c.seq
+  FROM command c
+  WHERE c.host_id=sqlc.arg(host_id)::text
+    AND ((c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
+      OR (c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+    AND CASE WHEN c.kind='start' THEN c.payload #>> '{payload,account}'
+        ELSE c.payload #>> '{payload,binding}' END=sqlc.arg(binding)::text
+  ORDER BY c.seq DESC
+ ) c
+ CROSS JOIN LATERAL (
+  SELECT x.id, x.kind, x.started_at, x.data
+  FROM execution x
+  WHERE x.id=c.execution_id AND x.host_id=c.host_id AND x.account_id=sqlc.arg(account_id)::text
+    AND ((c.kind='account-inspect' AND x.kind IN ('host_job','tool_run'))
+      OR (c.kind='start' AND x.kind='agent_run'))
+  OFFSET 0 -- keep the ordered command scan outside the execution lookup
+ ) x
  CROSS JOIN LATERAL (
   SELECT e.payload, e.seq
   FROM event e
-  WHERE e.execution_id=c.id AND e.type='limit_reading' AND NOT e.delta
-  AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
+  WHERE e.execution_id=x.id AND e.type='limit_reading' AND NOT e.delta
+  AND CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,source}'='execution'
        AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'
       ELSE e.payload #>> '{data,source}'='probe' END
   ORDER BY e.seq DESC LIMIT 1
