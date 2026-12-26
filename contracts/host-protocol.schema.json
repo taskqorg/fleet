@@ -776,7 +776,7 @@
       "type": "object",
       "required": ["keep", "teardown", "unknown"],
       "properties": {
-        "budgetSweep": { "type": "boolean" },
+        "budgetSweepBytes": { "type": "integer", "minimum": 1 },
         "inventoryAt": { "$comment": "timestamp in ms of the coordinator's saved inventory, absent on older coordinators", "type": "integer" },
         "keep": { "type": "integer" },
         "deferred": { "$comment": "settled execution state with a pending command, question or artifact", "type": "integer" },

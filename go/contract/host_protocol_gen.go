@@ -2095,13 +2095,13 @@ func (v *HostEvents) Validate() error {
 }
 
 type HostInventoryReply struct {
-	BudgetSweep     *bool    `json:"budgetSweep,omitempty"`
-	Deferred        *int64   `json:"deferred,omitempty"`
-	InventoryAt     *int64   `json:"inventoryAt,omitempty"`
-	Keep            int64    `json:"keep"`
-	Teardown        []string `json:"teardown"`
-	TranscriptsDrop []string `json:"transcriptsDrop,omitempty"`
-	Unknown         []string `json:"unknown"`
+	BudgetSweepBytes *int64   `json:"budgetSweepBytes,omitempty"`
+	Deferred         *int64   `json:"deferred,omitempty"`
+	InventoryAt      *int64   `json:"inventoryAt,omitempty"`
+	Keep             int64    `json:"keep"`
+	Teardown         []string `json:"teardown"`
+	TranscriptsDrop  []string `json:"transcriptsDrop,omitempty"`
+	Unknown          []string `json:"unknown"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

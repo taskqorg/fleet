@@ -342,11 +342,12 @@ func (e *executor) startSweep() {
 			repos := e.knownRepositories(ctx)
 			if ctx.Err() == nil {
 				c.add(e.sweepWorktreeRegistrations(roots, repos))
-				inventory, budgetSweep := e.inventoryPass(roots, tmp, repos, false)
+				inventory, budgetBytes := e.inventoryPass(roots, tmp, repos, false)
 				c.add(inventory)
-				if budgetSweep && ctx.Err() == nil && e.sweeping.CompareAndSwap(false, true) {
+				if budgetBytes > 0 && ctx.Err() == nil && e.sweeping.CompareAndSwap(false, true) {
 					// The existing guarded sweep and inventory teardown own all removal decisions.
-					c.add(e.sweepLocal(roots, tmp, 1))
+					c.add(e.sweepLocal(roots, tmp, 0))
+					c.add(e.evictCacheBytes(e.root, maxEvictionTier, float64(budgetBytes), true))
 					e.sweeping.Store(false)
 					remeasured, _ := e.inventoryPass(roots, tmp, repos, true)
 					c.add(remeasured)

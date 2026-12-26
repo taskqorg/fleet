@@ -286,7 +286,7 @@ func snake(s string) string {
 }
 
 // inventoryPass: one hourly inventory; answers the ledger of the worktrees torn down here.
-func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRepository, swept bool) (cleanupLedger, bool) {
+func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRepository, swept bool) (cleanupLedger, int64) {
 	startedAt := nowMs()
 	scan := make(diskFileScan)
 	entries, disk, otherSessions := takeInventory(roots, scan)
@@ -294,7 +294,7 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRep
 	complete := measureData(&disk, e.root, tmpOwned, scan, projects) && basesComplete
 	diskSpan(disk)
 	if e.url == "" {
-		return cleanupLedger{}, false
+		return cleanupLedger{}, 0
 	}
 	req := contract.HostInventoryRequest{Sessions: make([]contract.HostInventorySession, 0, len(entries)), Disk: &disk, RetentionTeardown: new(true), DiskProjects: projects, DiskSessionBytes: otherSessions, BudgetSwept: &swept}
 	if complete {
@@ -365,7 +365,10 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRep
 		c.add(deleteTranscripts(e.baseCtx(), transcripts, ids, filepath.Join(e.root, "codex-instructions")))
 	}
 	e.lastInventory.Store(report)
-	return c, a.kind == answerOK && reply.BudgetSweep != nil && *reply.BudgetSweep
+	if a.kind != answerOK || reply.Validate() != nil {
+		return c, 0
+	}
+	return c, derefInt64(reply.BudgetSweepBytes)
 }
 
 func inventoryWorkspaceDirectory(worktree, direct string) string {
@@ -492,7 +495,8 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 		return projects, 0, false
 	}
 	rows, err := e.cleanupDB.QueryContext(e.baseCtx(), `SELECT DISTINCT json_extract(body, '$.payload.projectId'),
-		coalesce(json_extract(env.value, '$.checkoutPath'), '')
+		coalesce(json_extract(env.value, '$.checkoutPath'), ''),
+		coalesce(json_extract(body, '$.payload.workingDirectory'), '')
 		FROM commands LEFT JOIN json_each(body, '$.payload.project.environments') env
 		ON json_extract(env.value, '$.hostId') = ?
 		WHERE json_type(body, '$.payload.projectId') = 'text'
@@ -502,15 +506,39 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 	}
 	defer rows.Close()
 	owners := map[string]string{}
+	complete := repos != nil
+	bases := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		base := repo.top
+		if filepath.Base(repo.common) == ".git" {
+			base = filepath.Dir(repo.common)
+		}
+		bases = append(bases, base)
+	}
 	for rows.Next() {
-		var project, path string
-		if rows.Scan(&project, &path) != nil {
+		var project, declared, explicit string
+		if rows.Scan(&project, &declared, &explicit) != nil {
 			return projects, 0, false
 		}
 		projects[project] = contract.DiskProjectAllocation{}
-		if filepath.IsAbs(path) {
-			if absolute, err := canon(path); err == nil && owners[absolute] == "" {
-				owners[absolute] = project
+		for _, path := range []string{declared, explicit} {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			absolute, err := canon(path)
+			if err != nil {
+				continue
+			}
+			var closest string
+			for _, base := range bases {
+				if under(absolute, base) && len(base) > len(closest) {
+					closest = base
+				}
+			}
+			if closest == "" {
+				complete = complete && path != declared
+			} else if owners[closest] == "" {
+				owners[closest] = project
 			}
 		}
 	}
@@ -518,18 +546,11 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 		return projects, 0, false
 	}
 	var total int64
-	complete := repos != nil
-	for _, repo := range repos {
-		// The common .git directory identifies the base even when the journal also knows a linked worktree.
-		base := repo.top
-		if filepath.Base(repo.common) == ".git" {
-			base = filepath.Dir(repo.common)
-		}
-		project, declared := owners[base]
-		if !declared {
+	for _, base := range bases {
+		project, known := owners[base]
+		if !known {
 			continue
 		}
-		delete(owners, base)
 		n, measured := scan.measure(base, nil)
 		complete = complete && measured
 		total += n
@@ -537,5 +558,5 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan diskF
 		v.BaseCheckouts = new(n + derefInt64(v.BaseCheckouts))
 		projects[project] = v
 	}
-	return projects, total, complete && len(owners) == 0
+	return projects, total, complete
 }

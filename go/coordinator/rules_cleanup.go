@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -272,7 +274,7 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		}
 		out.Points = append(out.Points, p)
 	}
-	if err := readDiskProjectTrends(q.ctx(), where, params, &out); err != nil {
+	if err := readDiskProjectTrends(q, where, params, &out); err != nil {
 		return out, fail(400, "span store: "+err.Error())
 	}
 	// Run-end spans carry a project: a project-scoped reader would get a part of the host's figures as their total.
@@ -354,27 +356,69 @@ GROUP BY host_id, bucket, Source, Unreadable ORDER BY HostID, max(start) DESC, T
 
 // Compare the latest recent inventory with prior hourly observations in the 14-day rolling window.
 // This telemetry is advisory and never participates in dispatch or Problem creation.
-func readDiskProjectTrends(ctx context.Context, where string, params map[string]string, out *contract.TelemetryDiskReply) error {
-	return spanStore.Query(ctx, `WITH readings AS (
+func readDiskProjectTrends(q *Request, where string, params map[string]string, out *contract.TelemetryDiskReply) error {
+	current := map[string]int64{}
+	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+		hosts, err := q.db().HostLastSeen(q.ctx())
+		if err != nil {
+			return err
+		}
+		now := nowMs()
+		online := map[string]bool{}
+		for _, host := range hosts {
+			seen := q.app.effectiveHostSeen(host.ID, timeMs(host.LastSeenAt))
+			online[host.ID] = seen > 0 && now-int64(seen) < onlineMs
+		}
+		inventories, err := q.db().RulesInventories(q.ctx())
+		if err != nil {
+			return err
+		}
+		for _, row := range inventories {
+			var snapshot inventorySummary
+			if online[row.HostID] && json.Unmarshal(row.Inventory, &snapshot) == nil && snapshot.freshAllocation(now) {
+				current[row.HostID] = int64(snapshot.At)
+			}
+		}
+		return nil
+	})
+	if err != nil || len(current) == 0 {
+		return err
+	}
+	var rows []struct {
+		contract.DiskProjectTrend
+		ReportAt int64
+	}
+	params["projectDiskHosts"] = clickhouseStrings(slices.Sorted(maps.Keys(current)))
+	if err := spanStore.Query(q.ctx(), `WITH readings AS (
 		SELECT host_id, assumeNotNull(project_id) AS project, toStartOfHour(start) AS hour,
 			argMax(tuple(
 				toInt64OrZero(attrs['fleet.disk.worktrees']) + toInt64OrZero(attrs['fleet.disk.sessions']) +
 				toInt64OrZero(attrs['fleet.disk.project_go_cache']) + toInt64OrZero(attrs['fleet.disk.base_checkouts']),
-				trace_id), tuple(start, trace_id, span_id)) AS sample
-		FROM span WHERE name = 'host.disk' AND attrs['fleet.disk.scope'] = 'project' AND attrs['fleet.disk.coverage'] != 'partial' AND project_id IS NOT NULL
+				trace_id, toInt64OrZero(attrs['fleet.inventory.at']), attrs['fleet.disk.coverage'] = 'partial'),
+				tuple(start, trace_id, span_id)) AS sample
+		FROM span WHERE name = 'host.disk' AND attrs['fleet.disk.scope'] = 'project' AND project_id IS NOT NULL
+			AND host_id IN {projectDiskHosts:Array(String)}
 			AND start >= now64() - INTERVAL 14 DAY AND (`+where+`)
 		GROUP BY host_id, project, hour
 	), history AS (
 		SELECT host_id, project, max(hour) AS latest, argMax(sample, hour) AS current,
-			arraySort(groupArray(tuple(hour, sample.1))) AS series
+			groupArrayIf(tuple(hour, sample.1), NOT sample.4) AS series
 		FROM readings GROUP BY host_id, project
 	), compared AS (
 		SELECT host_id, project, current, arrayMap(x -> x.2, arrayFilter(x -> x.1 < latest, series)) AS prior
-		FROM history WHERE latest > toStartOfHour(now()) - INTERVAL 2 HOUR
+		FROM history WHERE NOT current.4 AND latest > toStartOfHour(now()) - INTERVAL 2 HOUR
 	)
 	SELECT host_id AS hostId, project AS projectId, current.1 AS allocatedBytes,
-		arrayReduce('medianExact', prior) AS medianBytes, current.2 AS traceId,
+		arrayReduce('medianExact', prior) AS medianBytes, current.2 AS traceId, current.3 AS ReportAt,
 		toBool(allocatedBytes > 2 * medianBytes AND allocatedBytes - medianBytes >= 1000000000) AS anomalous
 	FROM compared WHERE length(prior) > 0 ORDER BY hostId, projectId
-	SETTINGS output_format_json_quote_64bit_integers = 0, output_format_json_quote_64bit_floats = 0`, params, &out.Projects)
+	SETTINGS output_format_json_quote_64bit_integers = 0, output_format_json_quote_64bit_floats = 0`, params, &rows); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if at := current[row.HostId]; at != 0 && at == row.ReportAt {
+			out.Projects = append(out.Projects, row.DiskProjectTrend)
+		}
+	}
+	return nil
 }

@@ -126,7 +126,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		summary.AllocatedBytes = b.AllocatedBytes
 		summary.AllocationReported = b.BudgetSwept != nil
 		summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
-		out.BudgetSweep = nil
+		out.BudgetSweepBytes = nil
 		summary.IdleBytes = 0
 		attribution = make(map[string]contract.DiskProjectAllocation, len(b.DiskProjects))
 		for id, value := range b.DiskProjects {
@@ -318,7 +318,11 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				return err
 			}
 			if !summary.BudgetSwept && h != nil && summary.overDiskWatermark(h.FleetMaxBytes) {
-				out.BudgetSweep = new(true)
+				need := summary.IdleBytes
+				if h.FleetMaxBytes != nil {
+					need = max(need, *summary.AllocatedBytes-(*h.FleetMaxBytes-*h.FleetMaxBytes/5)+1)
+				}
+				out.BudgetSweepBytes = &need
 			}
 		}
 		summaryElapsed := time.Since(phaseStarted)

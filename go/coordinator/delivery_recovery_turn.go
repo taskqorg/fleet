@@ -109,6 +109,8 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 	if err != nil || e.Dispatch == nil {
 		return nil, err
 	}
+	// Ranking here is for the new recovery wake, even when the prior run was ordinary.
+	e.AutomationSource = "builtin:wake"
 	e.DirectedBy = optStr(s.DirectedBy)
 	spec := *e.Dispatch
 	e.Dispatch = &spec
