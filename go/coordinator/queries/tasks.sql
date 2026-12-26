@@ -487,6 +487,8 @@ FROM delivery_pr WHERE project_id= @project_id AND tombstoned_at IS NULL AND num
 -- or anything else (none); projects and excluded as in TaskQuestions. A pipeline step's end is its typed column or
 -- the millisecond end older steps kept in data (never inferred from duration, updated_at or the clock; bounds keep the
 -- timestamp representable, nested CASE protects casts of malformed legacy JSON).
+-- The inner query picks the page and passes data through as stored; only the outer list reads JSON inside it. In one
+-- level PostgreSQL unpacks data of every matching row before the sort and the limit drop all but the page (P-5129).
 SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
  environment_id,harness,harness_version,model,config_ref,problem,started_at,
  (CASE WHEN kind<>'pipeline_step' THEN ended_at
@@ -500,6 +502,9 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
  definitions,(CASE WHEN sqlc.narg(home_since)::timestamptz IS NULL THEN data->'report' END)::jsonb AS report,
  (CASE WHEN sqlc.narg(home_since)::timestamptz IS NULL THEN data#>'{runHealth,work}' END)::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail
+FROM (SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
+ account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,data,definitions,
+ system_actor,seq
 FROM execution_observation execution
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))
@@ -529,7 +534,8 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (sqlc.narg(after_seq)::bigint IS NULL OR (seq,id) > (sqlc.narg(after_seq)::bigint, sqlc.narg(after_id)::text))
 ORDER BY seq,id
-LIMIT sqlc.narg(lim)::int;
+LIMIT sqlc.narg(lim)::int) page
+ORDER BY seq,id;
 
 -- name: TaskView :one
 -- open_questions keeps only questions whose task and problem are live (question_subject_live), as the Questions list.
