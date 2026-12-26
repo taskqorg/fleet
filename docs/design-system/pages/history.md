@@ -12,6 +12,7 @@
 * **Rows:** the [live row](../controls/live-row.md) of Live's Just now: state icon, the subject and what happened, then the [work facts](../controls/work-facts.md) (×N for folded repeats, standing out against the page's rows, and the actor), and the age last ([OR-64](../owner-rules.md)). A work question row opens its decision in Questions. Other rows open their task, experiment, conversation or host. A run with no task, conversation title or experiment reads `<harness> run`. An experiment's trials are one row per experiment in a page, however their starts and ends alternate: `dam-doc-recognition: 24 trials, 22 finished, 2 failed`. At phone width the age stays last on the first line, and the actor and ×N wrap below it. The list loads older entries on scroll ([OR-65](../owner-rules.md)).
 
 **Elsewhere.**
+* [Time](time.md) opens from History and shows how long finished tasks took.
 * A task's History tab is this list scoped to the task (`taskId`); a row opens its conversation.
 * Live's Just now is its newest 5 entries in the focus; the heading opens this page.
 * Lab: the History view chip opens `/history?section=lab`. With nothing selected, Lab's detail pane shows the newest 8 entries under Waiting for you, and the heading opens the same page.

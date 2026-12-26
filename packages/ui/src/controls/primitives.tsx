@@ -22,7 +22,7 @@ export function Icon(p: { name: IconName; label?: string }) {
 }
 
 type ButtonProps = {
-  label: string; icon?: IconName; iconOnly?: boolean; kind?: 'primary' | 'default' | 'quiet' | 'attention' | 'danger';
+  label: string; children?: JSX.Element; icon?: IconName; iconOnly?: boolean; kind?: 'primary' | 'default' | 'quiet' | 'attention' | 'danger';
   type?: 'button' | 'submit'; kbd?: string; cls?: string; rowLink?: boolean; busy?: boolean; disabledReason?: string; tip?: string; pressed?: boolean;
   /** A fuller accessible name than the visible label ("Wake Release manager"). */
   name?: string;
@@ -54,7 +54,7 @@ export function Button(p: ButtonProps) {
       }}
     >
       <Show when={p.icon} keyed>{icon => <Icon name={icon} />}</Show>
-      <Show when={!p.iconOnly}>
+      <Show when={!p.iconOnly && p.children == null} fallback={p.children}>
         <Show when={p.busyLabel} fallback={<span>{p.label}</span>}>
           <span class="btn-label">
             <span aria-hidden={p.busy ? 'true' : undefined}>{p.label}</span>

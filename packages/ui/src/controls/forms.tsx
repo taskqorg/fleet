@@ -12,7 +12,7 @@ import { draftEpoch, draftPersistence } from '../drafts.ts';
 export function TextField(p: {
   label: string; value: string; onChange: (value: string) => void; multiline?: boolean; name?: string;
   /** password: a write-only value (an API key) typed once, never shown, never autofilled. */
-  type?: 'text' | 'number' | 'email' | 'password';
+  type?: 'text' | 'number' | 'email' | 'password' | 'datetime-local';
   help?: string; error?: string; disabledReason?: string; focus?: boolean;
 }) {
   const note = createMemo(() => p.error || p.disabledReason || p.help);

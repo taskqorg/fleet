@@ -197,6 +197,7 @@ export function History() {
               </Show>
             </>}</For>
           </nav>
+          <Button label="Time" icon="clock" kind="quiet" returnKey="history-time" onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
         <div class="fbar-line">
           <div class="presets" role="group" aria-label="Kinds">

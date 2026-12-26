@@ -198,15 +198,19 @@ FROM results GROUP BY 1 ORDER BY 1;
 
 -- name: LiveLeadTasks :many
 WITH eligible_tasks AS MATERIALIZED (
-    SELECT t.id, t.code, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done
+    SELECT t.id, t.code, t.title, t.project_id, t.created_at, coalesce(t.accepted_at, t.state_at) AS done
     FROM task t
     WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
       AND (t.created_at < sqlc.arg(win_to)::pg_catalog.timestamptz OR t.id = ANY(sqlc.narg(explain_task_ids)::text[]))
       AND (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id)::text)
+      AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(t.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+      AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(t.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
 ), release_timing AS NOT MATERIALIZED (
     SELECT r.tag, r.payload->>'target' AS target,
            CASE WHEN pg_input_is_valid(r.payload->>'uiOnSite', 'timestamp with time zone')
-                THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END AS landed
+                THEN (r.payload->>'uiOnSite')::pg_catalog.timestamptz END AS landed,
+           CASE WHEN pg_input_is_valid(r.payload->>'published', 'timestamp with time zone')
+                THEN (r.payload->>'published')::pg_catalog.timestamptz END AS published
     FROM delivery_release r
     WHERE r.tombstoned_at IS NULL AND r.payload->>'timingUnknown' IS DISTINCT FROM 'true'
       AND nullif(r.payload->>'uiOnSite', '') IS NOT NULL
@@ -238,7 +242,7 @@ WITH eligible_tasks AS MATERIALIZED (
        )
 ), site_releases AS MATERIALIZED (
     -- Pick the first valid release even when it is outside the requested window.
-    SELECT DISTINCT ON (t.id) t.id, r.landed,
+    SELECT DISTINCT ON (t.id) t.id, r.landed, r.published,
            CASE WHEN pg_input_is_valid(p.payload->>'opened', 'timestamp with time zone')
                 THEN (p.payload->>'opened')::pg_catalog.timestamptz END AS opened,
            CASE WHEN pg_input_is_valid(p.payload->>'merged', 'timestamp with time zone')
@@ -264,7 +268,7 @@ WITH eligible_tasks AS MATERIALIZED (
     CROSS JOIN LATERAL (SELECT coalesce(nullif(m.proof->>'openedAt', ''),
         nullif(m.proof->>'gitLabOpenedAt', ''), nullif(p.payload->>'opened', '')) AS opened) o
 ), canonical AS (
-    SELECT t.id, t.code, t.project_id, t.created_at, t.done, coalesce(s.landed, m.merged, t.done) AS landed,
+    SELECT t.id, t.code, t.title, t.project_id, t.created_at, t.done, s.published, coalesce(s.landed, m.merged, t.done) AS landed,
            CASE WHEN s.id IS NOT NULL THEN s.opened ELSE m.opened END AS opened,
            CASE WHEN s.id IS NOT NULL THEN s.merged ELSE m.merged END AS merged,
            coalesce(s.number, m.number) AS number, s.payload, s.last_error,
@@ -301,7 +305,7 @@ WITH eligible_tasks AS MATERIALIZED (
     FROM candidates c JOIN publishing_ci_recovery r ON r.project_id = c.project_id
         AND r.number = c.number AND lower(r.repo) = lower(c.repo) AND r.head_sha = c.head_sha
         AND coalesce(nullif(lower(r.payload->'target'->>'host'), ''), 'github.com') = c.host
-    WHERE c.milestone <> 'done' AND r.created_at <= c.landed AND r.tombstoned_at IS NULL
+    WHERE NOT sqlc.arg(time_view)::bool AND c.milestone <> 'done' AND r.created_at <= c.landed AND r.tombstoned_at IS NULL
     GROUP BY c.id
 ), task_intervals AS (
     SELECT c.*,
@@ -313,7 +317,12 @@ WITH eligible_tasks AS MATERIALIZED (
            coalesce(w.rework OR a.retry, w.rework, a.retry, false) AS rework,
            coalesce(a.success AND NOT a.unconfirmed, false) AS confirmed_attempt,
            coalesce(a.unconfirmed, false) AS unconfirmed_attempt,
-           ci.first_retry_at,
+           ci.first_retry_at, a.review, a.failed, a.unknown_failure,
+           checks.during AS checks, checks.failed AS failed_checks,
+           CASE WHEN isfinite(c.merged) AND c.merged < c.published AND c.published <= c.landed
+                THEN tstzmultirange(tstzrange(c.merged, c.published, '[)')) END AS release,
+           CASE WHEN isfinite(c.published) AND c.published < c.landed
+                THEN tstzmultirange(tstzrange(c.published, c.landed, '[)')) END AS proof,
            ((c.milestone <> 'on_site' OR coalesce(isfinite(c.opened) AND c.opened <= c.landed, false))
                 AND NOT coalesce(a.missing_time,false))::bool AS timing_known
     FROM candidates c
@@ -334,8 +343,12 @@ WITH eligible_tasks AS MATERIALIZED (
         ) q
     ) w ON true
     LEFT JOIN LATERAL (
-        SELECT range_agg(tstzrange(e.started_at, e.ended_at, '[)'))
-                   FILTER (WHERE e.observation = 'confirmed' AND e.ended_at > e.started_at) AS during,
+        SELECT range_agg(interval) AS during,
+               range_agg(interval) FILTER (WHERE sqlc.arg(time_view)::bool AND
+                   (e.review_task_id = c.id OR EXISTS (SELECT 1 FROM review_result_work w WHERE w.execution_id = e.id))) AS review,
+               range_agg(interval) FILTER (WHERE sqlc.arg(time_view)::bool AND e.state = 'failed') AS failed,
+               range_agg(interval) FILTER (WHERE sqlc.arg(time_view)::bool AND e.state = 'failed'
+                   AND coalesce(nullif(e.problem, ''), 'unknown:unreported') = 'unknown:unreported') AS unknown_failure,
                bool_or(e.observation = 'confirmed' AND e.state IN ('failed','cancelled')
                    AND coalesce(e.ended_at, e.updated_at) <= c.landed) AS retry,
                bool_or(e.observation = 'confirmed' AND e.state = 'succeeded' AND e.ended_at <= c.landed) AS success,
@@ -346,22 +359,46 @@ WITH eligible_tasks AS MATERIALIZED (
         -- The task's own runs and its sessions' other runs as two index lookups (FLT-91): an OR across execution and
         -- session read every agent run once per candidate.
         FROM (
-            SELECT e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at
+            SELECT e.id, e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.review_task_id, e.problem
             FROM execution e
             WHERE e.task_id = c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
             UNION ALL
-            SELECT e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at
+            SELECT e.id, e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.review_task_id, e.problem
             FROM session s JOIN execution e ON e.session_id = s.id
             WHERE s.task_id = c.id AND e.task_id IS DISTINCT FROM c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+            UNION ALL
+            SELECT e.id, e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.review_task_id, e.problem
+            FROM execution e LEFT JOIN session s ON s.id = e.session_id
+            WHERE sqlc.arg(time_view)::bool AND e.review_task_id = c.id AND e.task_id IS DISTINCT FROM c.id
+              AND s.task_id IS DISTINCT FROM c.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
         ) e
+        CROSS JOIN LATERAL (SELECT CASE WHEN e.observation = 'confirmed' AND e.ended_at > e.started_at
+            THEN tstzrange(e.started_at, e.ended_at, '[)') END AS interval) observed
         WHERE coalesce(e.started_at, e.ended_at, e.updated_at) < c.landed
     ) a ON true
     LEFT JOIN ci_attempts ci ON ci.id = c.id
+    LEFT JOIN LATERAL (
+        SELECT range_agg(tstzrange(started, ended, '[)')) AS during,
+               range_agg(tstzrange(started, ended, '[)')) FILTER (WHERE payload->>'conclusion' = 'failure') AS failed
+        FROM pr_runs r CROSS JOIN LATERAL (
+            SELECT CASE WHEN pg_input_is_valid(r.payload->>'started', 'timestamp with time zone') THEN (r.payload->>'started')::pg_catalog.timestamptz END AS started,
+                   CASE WHEN pg_input_is_valid(r.payload->>'completed', 'timestamp with time zone') THEN (r.payload->>'completed')::pg_catalog.timestamptz END AS ended
+        ) run
+        WHERE sqlc.arg(time_view)::bool AND c.milestone = 'on_site' AND r.pr = c.number
+          AND started >= c.opened AND ended <= c.merged AND ended > started
+    ) checks ON true
 ), partitioned AS (
     SELECT i.*, i.human * tstzmultirange(i.lifetime) AS wait_part,
            (i.agent - i.human) * tstzmultirange(i.lifetime) AS agent_part,
            i.delivery - (i.human + i.agent) AS delivery_part
     FROM task_intervals i
+), time_parts AS (
+    SELECT i.*,
+           (i.review * i.agent_part) AS review_part,
+           (i.checks * tstzmultirange(i.lifetime)) - (i.human + i.agent) AS check_part,
+           (i.release * tstzmultirange(i.lifetime)) - (i.human + i.agent + coalesce(i.checks, '{}'::tstzmultirange)) AS release_part,
+           (i.proof * tstzmultirange(i.lifetime)) - (i.human + i.agent + coalesce(i.checks, '{}'::tstzmultirange)) AS proof_part
+    FROM partitioned i
 )
 SELECT i.id AS task_id,
        date_bin('1 hour', i.landed, 'epoch'::pg_catalog.timestamptz)::pg_catalog.timestamptz AS hour_at,
@@ -372,6 +409,7 @@ SELECT i.id AS task_id,
        (i.delivery IS NOT NULL)::bool AS delivery_known, i.milestone::text AS milestone,
        i.timing_known::bool AS timing_known,
        (CASE
+          WHEN sqlc.arg(time_view)::bool THEN 'unknown'
           WHEN i.rework OR i.first_retry_at <= i.landed
             OR EXISTS (SELECT 1 FROM task_dependency d WHERE d.task_id=i.id AND d.kind='revision_of')
             OR (i.milestone = 'on_site' AND (
@@ -394,12 +432,22 @@ SELECT i.id AS task_id,
           ELSE 'unknown'
         END)::text AS attempt,
        i.code AS task_code, i.done::pg_catalog.timestamptz AS completed_at, i.landed::pg_catalog.timestamptz AS milestone_at,
-       i.exclusion
-FROM partitioned i
+       i.exclusion, i.title AS title, time_data.stages::float8[] AS stages, time_data.delays::float8[] AS delays
+FROM time_parts i
+LEFT JOIN LATERAL (
+    SELECT (array_agg(coalesce(elapsed, -1) ORDER BY n) FILTER (WHERE n <= 6))::float8[] AS stages,
+           (array_agg(coalesce(elapsed, 0) ORDER BY n) FILTER (WHERE n > 6))::float8[] AS delays
+    FROM (VALUES (1, i.wait_part), (2, i.agent_part - coalesce(i.review_part, '{}'::tstzmultirange)),
+        (3, i.review_part), (4, i.check_part), (5, i.release_part), (6, i.proof_part),
+        (7, i.wait_part), (8, (i.failed - coalesce(i.unknown_failure, '{}'::tstzmultirange)) * i.agent_part),
+        (9, i.failed_checks * i.check_part), (10, i.unknown_failure * i.agent_part)) AS parts(n, ranges)
+    CROSS JOIN LATERAL (SELECT (SELECT sum(extract(epoch FROM (upper(x) - lower(x)))*1000) FROM unnest(ranges) x) AS elapsed) durations
+    WHERE sqlc.arg(time_view)::bool
+) time_data ON true
 UNION ALL
 -- Diagnostic rows share the canonical selection but skip all duration and attempt work.
 SELECT c.id, date_bin('1 hour', c.landed, 'epoch'::pg_catalog.timestamptz),
-       0, 0, 0, 0, false, c.milestone, false, 'unknown', c.code, c.done, c.landed, c.exclusion
+       0, 0, 0, 0, false, c.milestone, false, 'unknown', c.code, c.done, c.landed, c.exclusion, c.title, NULL::float8[], NULL::float8[]
 FROM classified c WHERE c.exclusion <> '' AND c.id = ANY(sqlc.narg(explain_task_ids)::text[])
 ORDER BY 1;
 
