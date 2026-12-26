@@ -45,8 +45,9 @@ jobs:
             "entry":"chrome-linux64/chrome"
           }')
           profile="$RUNNER_TEMP/fleet-browser-ci.apparmor"
-          # Use the production profile's policy body. Only the two exact executable attachments differ.
-          sed "s|^profile .* flags=(unconfined) {|profile fleet-browser-ci {$shell,$full} flags=(unconfined) {|" \
+          # Keep the production policy body with Noble's AppArmor ABI and the two exact CI executable paths.
+          sed -e 's|^abi <abi/5.0>,$|abi <abi/4.0>,|' \
+            -e "s|^profile .* flags=(unconfined) {|profile fleet-browser-ci {$shell,$full} flags=(unconfined) {|" \
             ../deploy/infrastructure/fleet-browser-chrome.apparmor > "$profile"
           sudo apparmor_parser -r "$profile"
           trap 'sudo apparmor_parser -R "$profile"' EXIT
