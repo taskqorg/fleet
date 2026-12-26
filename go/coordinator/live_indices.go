@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const liveIndicesOperation = "analytics_live_indices"
+
 const (
 	liveCostHours = 24
 	liveBaseDays  = 7
@@ -24,7 +26,7 @@ const (
 )
 
 func init() {
-	op("analytics_live_indices", analyticsLiveIndices)
+	op(liveIndicesOperation, analyticsLiveIndices)
 }
 
 func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (contract.AnalyticsLiveIndicesReply, error) {
@@ -132,7 +134,7 @@ func liveIndexQuery[T any](ctx context.Context, name string, query func(context.
 
 // The name is a fixed sqlc identifier. Timing includes the database round trip and row scanning.
 func startLiveIndexQuery(ctx context.Context, name string) func(error) {
-	_, span := obs.Start(obs.WithRun(ctx, obs.Run{}), "analytics_live_indices."+name+".sql", obs.KindInternal)
+	_, span := obs.Start(obs.WithRun(ctx, obs.Run{}), liveIndicesOperation+"."+name+".sql", obs.KindInternal)
 	return func(err error) {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "57014" {
