@@ -71,8 +71,9 @@ function readHandoff(path) {
         `Missing frame caption or navigation state for ${step.area} in ${scenario.id}`);
       assert(object(step.dataSources), `Missing data sources for ${step.area} in ${scenario.id}`);
       for (const [key, source] of Object.entries(step.dataSources)) {
-        assert(nonempty(source) && Object.hasOwn(step.expect, key) && populated(step.expect[key]),
-          `Expected a fixture source and populated expectation for ${scenario.id} / ${step.area} / ${key}`);
+        assert(object(source) && [source.fixture, source.reference, source.candidate].every(nonempty) &&
+          Object.hasOwn(step.expect, key) && populated(step.expect[key]),
+        `Expected fixture and reply locators and a populated expectation for ${scenario.id} / ${step.area} / ${key}`);
       }
       if (scenario.required !== false) uncovered.delete(step.area);
     }
@@ -127,9 +128,10 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
   assert.equal(observed.head, head, 'Observations are from another commit');
   assert.equal(observed.handoffSha256, handoffSha256, 'Observations used another handoff');
   const restoration = Boolean(manifest.original);
+  const side = baseline ? 'reference' : 'candidate';
   if (restoration || manifest.managedReplay || manifest.changedAreas) {
     assert.equal(observed.fixtureSha256, manifest.files.find(file => file.role === 'fixture').sha256,
-      'Observations used another fixture');
+      `Missing or different fixture digest in ${side} observations`);
   }
   if (sourceSha256 !== undefined) {
     assert.equal(observed.sourceSha256, sourceSha256, 'Reference observations used another source');
@@ -142,9 +144,11 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
   }
   const findings = [];
   const images = new Set();
+  const optionalImages = new Set();
   for (const expected of manifest.cases) {
     const actual = cases.get(expected.id);
     const required = expected.required !== false;
+    const selectionImages = manifest.changedAreas && !required ? optionalImages : images;
     const disagreement = baseline ? 'baseline_disagreement' : 'mismatch';
     const finding = (at, detail, details) => findings.push({
       case: expected.id, required, at, detail, kind: disagreement, ...details,
@@ -187,24 +191,26 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
           continue;
         }
         const actualValue = got.values[key];
-        if (source !== undefined && !populated(actualValue)) {
-          finding(field, 'Missing populated value', { kind: 'missing' });
-          continue;
-        }
+        const approval = deltas?.get(deltaKey(expected.id, index + 1, key));
+        const approvedBy = approval && isDeepStrictEqual(approval.to, actualValue) ? approval.decision : undefined;
         if (source !== undefined) {
-          const observedSource = got.dataSources?.[key];
-          if (!nonempty(observedSource)) {
-            finding(field, 'Missing observed fixture source', { kind: 'missing' });
-          } else if (observedSource !== source) {
-            finding(field, 'Observed fixture source differs', { from: source, to: observedSource });
+          if (!populated(actualValue)) {
+            if (!approvedBy) {
+              finding(field, 'Missing populated value', { kind: 'missing' });
+              continue;
+            }
+          } else {
+            const { fixture, response } = got.dataSources?.[key] ?? {};
+            const expectedSource = { fixture: source.fixture, response: source[side] };
+            if (!nonempty(fixture) || !nonempty(response)) {
+              finding(field, 'Missing observed fixture source', { kind: 'missing' });
+            } else if (fixture !== expectedSource.fixture || response !== expectedSource.response) {
+              finding(field, 'Observed fixture source differs', { from: expectedSource, to: { fixture, response } });
+            }
           }
         }
         if (!isDeepStrictEqual(actualValue, value)) {
-          const approvedBy = deltas?.get(deltaKey(expected.id, index + 1, key));
-          finding(field, 'Observed value differs', {
-            from: value, to: actualValue,
-            approvedBy: approvedBy && isDeepStrictEqual(approvedBy.to, actualValue) ? approvedBy.decision : undefined,
-          });
+          finding(field, 'Observed value differs', { from: value, to: actualValue, approvedBy });
         }
       }
       if (step.frame !== undefined) {
@@ -212,8 +218,10 @@ function compare({ manifest, handoffSha256 }, observation, head, { sourceSha256,
           assert.equal(got.frame?.caption, step.frame, 'Frame caption differs or is missing');
           const bytes = checkedFile(observation, got.frame);
           assert(bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), 'Expected an original PNG');
-          assert(!images.has(got.frame.sha256), 'Duplicate selected frame');
-          images.add(got.frame.sha256);
+          if (step.area === undefined) {
+            assert(!selectionImages.has(got.frame.sha256), 'Duplicate selected frame');
+            selectionImages.add(got.frame.sha256);
+          }
         } catch (error) {
           finding(at, `Frame: ${error.message}`,
             !nonempty(got.frame?.path) || error.code === 'ENOENT' ? { kind: 'missing' } : undefined);
