@@ -375,9 +375,7 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 			}
 			candidate.Outcome = block
 			if block == "" {
-				var removed cleanupLedger
-				removed, candidate.Outcome = e.teardownUnknown(w, en.id)
-				c.add(removed)
+				candidate.Outcome = e.teardownUnknown(w, en.id)
 			}
 			report.Candidates = append(report.Candidates, candidate)
 		}
@@ -389,45 +387,41 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 // teardownUnknown: the worktree of a session the coordinator has no live row for goes through teardown with the
 // default keepWhen. Bot and ownership evidence come from the owning journal. The branch goes only when merged
 // (git branch -d).
-func (e *executor) teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcome) {
-	var c cleanupLedger
+func (e *executor) teardownUnknown(w, session string) contract.InventoryOutcome {
 	if privateGitPathExists(filepath.Dir(w)) {
 		// The private Git registration does not identify the owning project checkout.
-		return c, contract.InventoryOutcomeOwnershipUnverified
+		return contract.InventoryOutcomeOwnershipUnverified
 	}
 	common, err := hardenedGit("-C", w, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
-		return c, contract.InventoryOutcomeGitCommonDirError
+		return contract.InventoryOutcomeGitCommonDirError
 	}
 	top := filepath.Dir(strings.TrimSpace(string(common)))
 	dir := filepath.Dir(w)
 	bot, known, err := e.sessionBotStatus(session)
 	if err != nil {
-		return c, contract.InventoryOutcomeJournalReadError
+		return contract.InventoryOutcomeJournalReadError
 	}
 	if !known || !e.insideDirs(dir) {
-		return c, contract.InventoryOutcomeOwnershipUnverified
+		return contract.InventoryOutcomeOwnershipUnverified
 	}
 	if bot {
 		if err := cleanupWorkspaceFiles(dir, true); err != nil {
-			return c, contract.InventoryOutcomeTeardownFailed
+			return contract.InventoryOutcomeTeardownFailed
 		}
-		return c, contract.InventoryOutcomeBotRetained
+		return contract.InventoryOutcomeBotRetained
 	}
 	name := session
 	if filepath.Base(filepath.Dir(dir)) == "workspaces" { // a workspace's worktree: its branch names the workspace session
 		name = session + "-" + filepath.Base(dir)
 	}
-	size := treeSize(w)
 	t, outcome := teardownWithOutcome(dir, name, top, contract.ProjectContext{}, teardownOptions{})
 	if t.Removed {
 		if cleanupWorkspaceFiles(dir, false) != nil {
-			return c, contract.InventoryOutcomeTeardownFailed
+			return contract.InventoryOutcomeTeardownFailed
 		}
-		c.dirs++
-		c.bytes += size
 	}
-	return c, outcome
+	return outcome
 }
 
 // projectPersonal: the command's project has data: personal (docs/designs/fleet-project-access.md#personal-data).

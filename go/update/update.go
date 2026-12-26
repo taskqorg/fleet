@@ -1071,10 +1071,17 @@ func pruneReleases(r *os.Root, pinned map[string]bool, dataDir string) {
 		}
 	}
 	entries, _ := fs.ReadDir(r.FS(), ".")
+	var freed int64
+	defer func() { recordFreed(freed) }()
 	for _, e := range entries {
 		n := e.Name()
 		if strings.Contains(n, ".tmp") || (legacyRe.MatchString(n) || verRe.MatchString(n)) && !keep[n] && !pinned[n] {
-			if err := r.RemoveAll(n); err == nil && dataDir != "" && verRe.MatchString(n) {
+			size := rootSize(r, n)
+			err := r.RemoveAll(n)
+			if err == nil {
+				freed += size
+			}
+			if err == nil && dataDir != "" && verRe.MatchString(n) {
 				lockPath := filepath.Join(dataDir, "active-releases", n+".lock")
 				if f, err := os.Open(lockPath); err == nil {
 					if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {

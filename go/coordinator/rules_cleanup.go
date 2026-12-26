@@ -260,7 +260,58 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		}
 		out.Points = append(out.Points, p)
 	}
+	// Run-end spans carry a project: a project-scoped reader would get a part of the host's figures as their total.
+	if r.Host == nil || !fullAccess(q.person) || q.hubSpanProjects != nil {
+		return out, nil
+	}
+	if err := freedAndKept(q.ctx(), where, params, &out); err != nil {
+		return out, fail(400, "span store: "+err.Error())
+	}
 	return out, nil
+}
+
+// buildCategories: the fleet.cleanup.bytes.<category> names that are build caches (the executor's cache_sweep.go and
+// trimUserGoCache).
+var buildCategories = []string{"build", "user-go-build", "path", "modules", "xdg", "npm", "pnpm-store", "playwright"}
+
+// freedAndKept reads one host's host.cleanup spans (docs/designs/fleet-host-cleanup.md#freed-and-kept): the bytes of
+// the last 24 hours by kind, and the kept counts of the latest hourly sweep. where and params carry the caller's scope
+// and the host. A sweep that keeps or removes nothing writes no span, so only a sweep of the last two hours counts.
+func freedAndKept(ctx context.Context, where string, params map[string]string, out *contract.TelemetryDiskReply) error {
+	builds := make([]string, len(buildCategories))
+	for i, c := range buildCategories {
+		builds[i] = "toFloat64OrZero(attrs['fleet.cleanup.bytes." + c + "'])"
+	}
+	var freed []struct{ Spans, Bytes, Builds, Conversations float64 }
+	if err := spanStore.Query(ctx, `SELECT toFloat64(count()) AS Spans,
+	sum(toFloat64OrZero(attrs['fleet.cleanup.bytes'])) AS Bytes,
+	sum(`+strings.Join(builds, " + ")+`) AS Builds,
+	sum(toFloat64OrZero(attrs['fleet.cleanup.bytes.transcripts'])) AS Conversations
+	FROM span WHERE name = 'host.cleanup' AND start >= now64() - toIntervalHour(24) AND `+where, params, &freed); err != nil {
+		return err
+	}
+	if len(freed) == 1 && freed[0].Spans > 0 {
+		f := freed[0]
+		out.Freed = &contract.TelemetryDiskFreed{Builds: f.Builds, Conversations: f.Conversations, Other: max(f.Bytes-f.Builds-f.Conversations, 0)}
+	}
+	var sweeps []struct{ Attrs map[string]string }
+	if err := spanStore.Query(ctx, `SELECT attrs AS Attrs FROM span
+	WHERE name = 'host.cleanup' AND attrs['fleet.cleanup.trigger'] = 'sweep' AND start >= now64() - toIntervalHour(2) AND `+where+`
+	ORDER BY start DESC LIMIT 1`, params, &sweeps); err != nil {
+		return err
+	}
+	for _, s := range sweeps {
+		for k, v := range s.Attrs {
+			reason, ok := strings.CutPrefix(k, "fleet.cleanup.worktrees_kept.")
+			if n, err := strconv.ParseInt(v, 10, 64); ok && err == nil && n > 0 {
+				if out.Kept == nil {
+					out.Kept = map[string]int64{}
+				}
+				out.Kept[reason] = n
+			}
+		}
+	}
+	return nil
 }
 
 // Aggregate the same heartbeat observations for the chart and the short-window forecast.

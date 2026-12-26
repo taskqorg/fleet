@@ -42,7 +42,9 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 			head, _ := teardownGit(path, "rev-parse", "HEAD")
 			branch, _ := teardownGit(path, "symbolic-ref", "-q", "HEAD") // empty when detached
 			reason := keepReason(ctx, main, path, head, branch)
+			var size int64 // what the removal frees; measured before the second judgment, not between it and the removal
 			if reason == "" {
+				size = treeSize(path)
 				reason = keepReason(ctx, main, path, head, branch) // again, right before the removal
 			}
 			if now, err := teardownGit(path, "rev-parse", "HEAD"); reason == "" && (err != nil || now != head) {
@@ -56,6 +58,7 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 				continue
 			}
 			c.worktreesRemoved++
+			c.bytes += size
 			// update-ref deletes only a tip that is still head. A branch checked out elsewhere stays.
 			defaultRef, _ := teardownGit(main, "symbolic-ref", "refs/remotes/origin/HEAD")
 			used, err := teardownGit(main, "for-each-ref", "--format=%(worktreepath)", branch)

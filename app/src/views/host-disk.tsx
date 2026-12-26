@@ -15,6 +15,13 @@ export function fleetBytes(d: Disk['disk']): number {
     + (d.harnesses ?? 0) + (d.journal ?? 0) + (d.candidates ?? 0) + (d.spool ?? 0);
 }
 
+// Why a worktree made outside Fleet stays (keepReason, go/executor/foreign_worktrees.go).
+const KEPT: Record<string, [label: string, meta?: string]> = {
+  recent: ['Used in the last 2 days', 'checked again every hour'], unknown: ['Could not be checked'],
+  'ignored-files': ['Files that exist only there'], 'claude-session': ['Made by the Claude app'], changed: ['Unsaved changes'],
+  unmerged: ['Not merged'], 'in-use': ['In use now'], locked: ['Locked in Git'], 'remove-failed': ['Git refused to remove it'],
+};
+
 const DAY_KEYS = ['sessions_worktree', 'sessions_other', 'run_tmp', 'tmp_owned', 'releases', 'harnesses', 'journal', 'candidates', 'spool'];
 
 export function HostDisk(p: { host: HostRow; clockOffsetMs?: number }) {
@@ -35,7 +42,14 @@ export function HostDisk(p: { host: HostRow; clockOffsetMs?: number }) {
       { label: `Other sessions · ${k().sessionsOtherCount ?? 0}`, v: (k().sessionsOther ?? 0) + (k().candidates ?? 0) + (k().spool ?? 0) + (k().runTmp ?? 0) + (k().tmpOwned ?? 0), tone: 'd4' },
     ] satisfies SharePart[]).filter(x => x.v > 0);
     const left = () => (d().teardown ?? 0) + (d().unknown ?? 0);
-    return <DetailSection title="Disk" action={<span class="muted">inventory <AgeChip t={d().at} clockOffsetMs={p.clockOffsetMs} /></span>}>
+    const freed = (): SharePart[] => {
+      const f = trend.data?.freed;
+      return f ? ([{ label: 'Builds', v: f.builds, tone: 'd1' }, { label: 'Old conversations', v: f.conversations, tone: 'd2' },
+        { label: 'Other', v: f.other, tone: 'd3' }] satisfies SharePart[]).filter(x => x.v > 0) : [];
+    };
+    const kept = () => Object.entries(trend.data?.kept ?? {}).sort((a, b) => b[1] - a[1]);
+    const num = (v: number | string) => <span class="num">{v}</span>;
+    return <><DetailSection title="Disk" action={<span class="muted">inventory <AgeChip t={d().at} clockOffsetMs={p.clockOffsetMs} /></span>}>
       <div class="disk-head">
         <span class="disk-figure"><b>{gb(total())}</b> <span class="muted">Fleet on disk</span></span>
         <Show when={growth() != null && growth()! > 0}>
@@ -56,6 +70,21 @@ export function HostDisk(p: { host: HostRow; clockOffsetMs?: number }) {
         <ProblemRow title={`Leftovers: ${left()} worktrees nothing needs, ${gb(d().leftoverBytes)}`} severity="warning" actions={[]} code={`problem:host:${p.host.id}:leftovers`}
           facts={leftovers() ? <span class="muted">owned by {leftovers()!.ownerName ?? 'no bot'}</span> : <span class="muted">removed by the next inventory</span>} />
       </Show>
-    </DetailSection>;
+    </DetailSection>
+    <Show when={trend.data?.freed}>
+      <DetailSection title="Freed in 24 h" action={<b class="num">{gb(freed().reduce((s, x) => s + x.v, 0))}</b>}>
+        <ShareBar label="Freed in 24 hours by kind" parts={freed()} value={v => bytes(v).text} />
+      </DetailSection>
+    </Show>
+    <Show when={k().projectGoCache != null || k().other != null || kept().length}>
+      <DetailSection title="Kept">
+        <Show when={k().projectGoCache != null}><KvRow label="Build cache" meta="makes builds fast" value={num(gb(k().projectGoCache))} /></Show>
+        <Show when={k().other != null}><KvRow label="Everything else" meta="not Fleet's" value={num(gb(k().other))} /></Show>
+        <Show when={kept().length}>
+          <h4 class="disk-sub">Worktrees made outside Fleet</h4>
+          <For each={kept()}>{([reason, n]) => <KvRow label={KEPT[reason]?.[0] ?? reason} meta={KEPT[reason]?.[1]} value={num(n)} />}</For>
+        </Show>
+      </DetailSection>
+    </Show></>;
   }}</Show>;
 }

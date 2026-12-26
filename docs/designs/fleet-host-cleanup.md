@@ -116,7 +116,7 @@ Two additional findings use the same five most recent heartbeats. Each adjacent 
 
 ### 7. Cleanup ledger
 
-Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `pnpm-store`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `missing`, `refused` or `failed`) with `fleet.cleanup.fstrim_reason` when it is not `ok`. A pass that removed nothing writes no span.
+Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (also `transcripts`, `user-go-build` and `session`; bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `pnpm-store`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `missing`, `refused` or `failed`) with `fleet.cleanup.fstrim_reason` when it is not `ok`. A pass that removed nothing writes no span.
 
 ### Bounded directories and the free-space reserve
 
@@ -243,6 +243,15 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 | `fleet.disk.other` | used bytes (`total - free`) minus every Fleet category above, so growth outside Fleet's roots shows without walking the account home or asking macOS for access; unknown when the volume is unreadable. `disk-growth` watches it with Fleet's categories |
 
 `hosts_list` shows the latest reading as `disk`. `telemetry_disk {host?, project?, days}` returns the daily maximum per attribute from ClickHouse for trends. The artifact store keeps its own store readings.
+
+### Freed and kept
+
+`telemetry_disk` with a `host` also answers what the host page shows, for a reader with full system access (run-end spans carry a project, so a project-scoped sum would be a part shown as the total):
+
+* `freed`: the sum of `fleet.cleanup.bytes` of the host's `host.cleanup` spans of the last 24 hours, as `builds` (the bounded directories and `user-go-build`), `conversations` (`transcripts`) and `other`. Absent without one span.
+* `kept`: the `fleet.cleanup.worktrees_kept.<reason>` counts of the latest `sweep` span of the last two hours ([worktrees made outside Fleet](#worktrees-made-outside-fleet)).
+
+Every remover records its bytes: the executor's passes, a session teardown (`trigger: teardown`: the worktree, its caches, inputs and logs), a removed outside worktree, and the updater's pruning of old releases, managed CLIs and pre-deploy dumps (`trigger: update`). Sizes are file sizes, as in the inventory. Not counted: project environment databases, personal output and input removal, trial and review copies, and the updater's staged downloads and UI assets.
 
 ### Disk capacity
 

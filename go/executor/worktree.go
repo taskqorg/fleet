@@ -1144,6 +1144,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	if gap := teardownOwnershipGap(worktreeRepo, w); gap != "" {
 		return unownedTeardown(gap), contract.InventoryOutcomeGitCommonDirError
 	}
+	size := treeSize(w) // what a removal frees, output included
 	if err := removeRetainedOutput(w, opt.outputProof); err != nil {
 		return refusedTeardown("output-unverified"), contract.InventoryOutcomeUncommitted
 	}
@@ -1264,8 +1265,10 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		out.Reason = new("worktree-remove-failed")
 		return out, contract.InventoryOutcomeWorktreeRemoveFailed
 	}
+	freed := cleanupLedger{dirs: 1, bytes: size}
+	defer func() { freed.record("teardown") }()
 	if private {
-		if err := removeTree(worktreeRepo); err != nil {
+		if err := freed.removeDir(worktreeRepo); err != nil {
 			out.Reason = new("worktree-remove-failed")
 			return out, contract.InventoryOutcomeWorktreeRemoveFailed
 		}
