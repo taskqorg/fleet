@@ -262,6 +262,27 @@ type accessArgs struct {
 
 var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
 
+func (q *request) isSQLRead() bool {
+	return q.p.Transport != nil &&
+		(*q.p.Transport == contract.GatewayTransportPostgres || *q.p.Transport == contract.GatewayTransportMysql) &&
+		(q.tool == "sql_query" || q.tool == "sql_schema")
+}
+
+// go-pgquery compiles and retains a separate WASM runtime for each overlapping parser call.
+var pgParserMu sync.Mutex
+
+func scanPostgres(text string) (*pg.ScanResult, error) {
+	pgParserMu.Lock()
+	defer pgParserMu.Unlock()
+	return pgquery.Scan(text)
+}
+
+func parsePostgres(text string) (*pg.ParseResult, error) {
+	pgParserMu.Lock()
+	defer pgParserMu.Unlock()
+	return pgquery.Parse(text)
+}
+
 // sqlText: one statement without a trailing semicolon; for read, it must start with a read keyword (the database
 // user's grants refuse the rest anyway). On PostgreSQL its own parser counts the statements when a ; is left, so one in
 // a string, quoted identifier, dollar quote or comment is not a second statement; the server refuses a second one too,
@@ -269,7 +290,7 @@ var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|
 func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (string, error) {
 	s := strings.TrimSpace(text)
 	if postgres { // leading comments as PostgreSQL reads them: block comments nest
-		scan, err := pgquery.Scan(s)
+		scan, err := scanPostgres(s)
 		if err != nil {
 			return "", err
 		}
@@ -305,7 +326,7 @@ func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (str
 		if !postgres {
 			return "", errors.New("one statement per call (a ; inside a string literal counts too)")
 		}
-		tree, err := pgquery.Parse(s)
+		tree, err := parsePostgres(s)
 		if err != nil {
 			return "", err
 		}
@@ -362,12 +383,16 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 	if out.Columns, err = rows.Columns(); err != nil {
 		return out, err
 	}
+	vals := make([]any, len(out.Columns))
+	ptrs := make([]any, len(vals))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
 	size := int64(0)
 	for rows.Next() {
-		vals := make([]any, len(out.Columns))
-		ptrs := make([]any, len(vals))
-		for i := range vals {
-			ptrs[i] = &vals[i]
+		if maxRows > 0 && int64(len(out.Rows)) >= maxRows {
+			out.Truncated = true
+			break
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return out, err
@@ -387,15 +412,17 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 			}
 		}
 		b, _ := json.Marshal(row)
-		if (maxRows > 0 && int64(len(out.Rows)) >= maxRows) || size+int64(len(b)) > cap {
+		if size+int64(len(b)) > cap {
 			out.Truncated = true
-			out.Note = fmt.Sprintf("stopped after %d rows: maxRows or the reply size limit of %d bytes; narrow the query or page with LIMIT/OFFSET", len(out.Rows), cap)
 			break
 		}
 		size += int64(len(b)) + 1
 		out.Rows = append(out.Rows, row)
 	}
 	out.RowCount = len(out.Rows)
+	if out.Truncated {
+		out.Note = fmt.Sprintf("stopped after %d rows: maxRows or the reply size limit of %d bytes; narrow the query or page with LIMIT/OFFSET", out.RowCount, cap)
+	}
 	return out, rows.Err()
 }
 
@@ -681,7 +708,7 @@ var writeDenied = []string{
 // writeStatement uses PostgreSQL's parser so quoting and statement boundaries agree with the server.
 func writeStatement(text string, deny []string) (string, error) {
 	s := strings.TrimSpace(text)
-	tree, err := pgquery.Parse(s)
+	tree, err := parsePostgres(s)
 	if err != nil {
 		return "", err
 	}
