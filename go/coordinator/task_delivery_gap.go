@@ -582,25 +582,33 @@ func forgeChangeState(ctx context.Context, c forgeChange, read gitLabDeliveryRea
 	}
 	number := strconv.FormatInt(c.number, 10)
 	var m struct { // GitLab's fields and GitHub's
-		State    string     `json:"state"`
-		MergedAt *string    `json:"merged_at"`
-		ClosedAt string     `json:"closed_at"`
-		WebURL   string     `json:"web_url"`
-		HTMLURL  string     `json:"html_url"`
-		Source   string     `json:"source_branch"`
-		SHA      string     `json:"sha"`
-		Head     ghPullHead `json:"head"`
+		State     string     `json:"state"`
+		MergeSHA  string     `json:"merge_commit_sha"`
+		SquashSHA string     `json:"squash_commit_sha"`
+		CreatedAt string     `json:"created_at"`
+		MergedAt  *string    `json:"merged_at"`
+		ClosedAt  string     `json:"closed_at"`
+		WebURL    string     `json:"web_url"`
+		HTMLURL   string     `json:"html_url"`
+		Source    string     `json:"source_branch"`
+		SHA       string     `json:"sha"`
+		Head      ghPullHead `json:"head"`
 	}
 	if err := readGitLabDelivery(ctx, read, tool, map[string]string{arg: number}, &m); err != nil {
 		return deliveryMergedPR{}, err
 	}
 	pr := deliveryMergedPR{Repo: c.ref.Slug, Number: c.number, URL: firstString(m.HTMLURL, m.WebURL), Branch: firstString(m.Head.Ref, m.Source),
-		HeadSHA: firstString(m.Head.SHA, m.SHA), ClosedAt: deliveryTimestamp(m.ClosedAt)}
+		HeadSHA: firstString(m.Head.SHA, m.SHA), OpenedAt: deliveryTimestamp(m.CreatedAt), ClosedAt: deliveryTimestamp(m.ClosedAt)}
 	switch {
 	case !strings.EqualFold(pr.URL, "https://"+c.ref.Host+"/"+c.ref.Slug+path+number):
 		return pr, errors.New("the forge answered for another change")
 	case m.MergedAt != nil || m.State == "merged":
 		pr.Stage = "merged"
+		pr.MergedAt = deliveryTimestamp(deref(m.MergedAt))
+		pr.MergeSHA = m.MergeSHA
+		if c.ref.Provider == "gitlab" && pr.MergeSHA == "" {
+			pr.MergeSHA = firstString(m.SquashSHA, pr.HeadSHA)
+		}
 	case m.State == "closed":
 		pr.Stage = "closed"
 	case m.State == "open" || m.State == "opened" || m.State == "locked":
@@ -718,6 +726,11 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 		}
 		c := proofChange(pr)
 		c.state, c.at = stateOf(pr.Stage, pr.Stage), proof.StageSince
+		if c.state == "closed" {
+			if observed := deliveryProofObservedAt(proof); !observed.IsZero() {
+				c.at = observed
+			}
+		}
 		see(c)
 	}
 	receipts, err := q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})

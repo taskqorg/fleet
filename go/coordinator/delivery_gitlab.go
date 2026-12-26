@@ -292,7 +292,7 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 		seen[mr.Number] = true
 	}
 	var found []glMR
-	var closed []deliveryMergedPR
+	var closed, openRequests []deliveryMergedPR
 	for _, id := range linked {
 		revision, open := changes[id]
 		known := seen[id] || open && (!slices.Contains(blockers, id) || revision.Closed || revision.Pipeline != nil)
@@ -326,6 +326,11 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 		case "merged":
 			found = append(found, mr)
 		case "opened":
+			if !open && validCommitSHA(mr.SHA) {
+				openRequests = append(openRequests, deliveryMergedPR{Repo: repo, Number: id, URL: mr.WebURL,
+					Branch: mr.SourceBranch, HeadSHA: mr.SHA, Stage: string(contract.DeliveryStagePrOpen),
+					OpenedAt: deliveryTimestamp(mr.CreatedAt), linkedStartedAt: startedAt, linkedReadAt: readAt})
+			}
 			if open && revision.Head == mr.SHA && revision.Branch == mr.SourceBranch {
 				revision.Pipeline = mr.HeadPipeline
 				changes[id] = revision
@@ -338,7 +343,7 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 		}
 	}
 	_, observed := gitlabDeliveryStages("", host, repo, glRepo{merged: found}, time.Now())
-	return append(observed, closed...)
+	return append(append(observed, closed...), openRequests...)
 }
 
 func gitLabInstallationCandidates(ctx context.Context, a *App, project string, candidates []deliveryMergedPR) ([]deliveryMergedPR, error) {

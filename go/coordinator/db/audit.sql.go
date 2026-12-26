@@ -960,6 +960,31 @@ func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryPa
 	return items, nil
 }
 
+const deliveryProofVerdict = `-- name: DeliveryProofVerdict :one
+SELECT id, value FROM audit_log
+WHERE project_id = $1::text AND target = $2::text
+  AND field = 'delivery-proof-reconcile:' || $3::text
+ORDER BY seq LIMIT 1
+`
+
+type DeliveryProofVerdictParams struct {
+	ProjectID   string
+	Target      string
+	Fingerprint string
+}
+
+type DeliveryProofVerdictRow struct {
+	ID    string
+	Value []byte
+}
+
+func (q *Queries) DeliveryProofVerdict(ctx context.Context, arg DeliveryProofVerdictParams) (DeliveryProofVerdictRow, error) {
+	row := q.db.QueryRow(ctx, deliveryProofVerdict, arg.ProjectID, arg.Target, arg.Fingerprint)
+	var i DeliveryProofVerdictRow
+	err := row.Scan(&i.ID, &i.Value)
+	return i, err
+}
+
 const peopleCloudflareAudit = `-- name: PeopleCloudflareAudit :many
 SELECT DISTINCT ON (field) field, value
 FROM audit_log
