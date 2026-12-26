@@ -1380,8 +1380,9 @@ func (v *DailySummaryOwnerAction) Validate() error {
 }
 
 type DailySummaryStopped struct {
-	Reason string `json:"reason"`
-	Title  string `json:"title"`
+	Reason  string  `json:"reason"`
+	TaskRef *string `json:"taskRef,omitempty"`
+	Title   string  `json:"title"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -11,6 +11,7 @@ import { prefsRead, scopeIds } from '../prefs.ts';
 import { hasWorkOrigin, useLocation, useSearch, useTalkContext, useWorkSelection } from '../router.ts';
 import { useOp } from '../store.ts';
 import { useSearchBox } from '../url.ts';
+import { problemPath } from './problem-signals.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
 
 const sorts = [['asked', 'Asked']] as const;
@@ -24,6 +25,7 @@ function QuestionQueue(props: { detail?: string }) {
   const params = createMemo(() => new URLSearchParams(search()));
   const query = () => params().get('q') ?? '';
   const questionClass = () => params().get('class') ?? '';
+  const outside = () => params().get('scope') === 'outside';
   const sort = () => params().get('sort') === 'asked' ? 'asked' : '-asked';
   const change = (key: string, value: string) => {
     const q = new URLSearchParams(params());
@@ -32,6 +34,7 @@ function QuestionQueue(props: { detail?: string }) {
   };
   const [selected, select] = useWorkSelection();
   const [text, setText] = useSearchBox(query, value => change('q', value));
+  const me = useOp('me', {});
   const read = useOp('questions_list', () => prefsRead.value
     ? questionClass() === 'only-you'
       ? { ...scopeIds(false), state: 'open', ownerOnly: true, includeEligibility: false }
@@ -40,23 +43,31 @@ function QuestionQueue(props: { detail?: string }) {
   markContent('/questions', read, () => read.status !== 403);
   const all = createMemo(() => {
     const base = read.data?.questions ?? [];
-    const focus = scopeIds().projectIds;
-    return questionClass() === 'only-you' ? base : base.filter(q => inboxQuestion(q) && (!focus || focus.includes(q.projectId ?? '-')));
+    return questionClass() === 'only-you' && !outside() ? base : base.filter(q => inboxQuestion(q, outside()));
   });
   const rows = createMemo(() => all().filter(q => matchSearch(query(), q.text + ' ' + (q.code ?? ''), { project: q.projectId, state: q.state }))
     .sort((a, b) => (sort() === 'asked' ? 1 : -1) * a.askedAt.localeCompare(b.askedAt)));
   const error = () => workFault('Questions', read.status);
-  return <>{hasWorkOrigin() && !props.detail && <WorkReturn parent="/home" />}
+  return <>{hasWorkOrigin() && !props.detail && <WorkReturn parent="/live" />}
   <ListDetail detailKey={props.detail} detail={props.detail ? <Show when={props.detail} keyed>{id => <QuestionDetail id={id} />}</Show> : undefined} list={<ListFrame pending={!read.data && !read.error} bar={
+    <>
+    <Show when={outside()}>
+      <div class="detail-h"><b>Outside focus</b><Button label="In focus" kind="quiet" onClick={() => change('scope', '')} /></div>
+    </Show>
+    <Show when={me.data?.owner && !outside()}>
+      <Button label={questionClass() === 'only-you' ? 'Open questions' : 'Only you'} kind="quiet"
+        onClick={() => change('class', questionClass() === 'only-you' ? '' : 'only-you')} />
+    </Show>
     <FilterBar query={text()} onQuery={setText} placeholder="Search questions" shown={rows().length} total={all().length}
       tools={<><SortControl value={sort()} fields={sorts} onChange={value => change('sort', value)} /><OfflineMarker state={read.state} now={Date.now()} /></>} />
+    </>
   }>
     <Switch fallback={<Skeleton rows={6} />}>
       <Match when={read.error && (!read.data || read.status === 403)}>
         <ErrorBanner text={error().text} onRetry={error().retry ? read.reload : undefined} />
       </Match>
       <Match when={read.data}>
-        <Show when={rows().length} fallback={<Empty text={query() ? 'No questions match this search.' : 'No open questions.'} />}>
+        <Show when={rows().length} fallback={<Empty text={query() ? 'No questions match this search.' : outside() ? 'No open questions outside focus.' : 'No open questions.'} />}>
           <VirtualList items={rows()} getKey={q => q.id} rowHeight={catalogueRow()} follow="top" fill
             label="Open questions" columns="1.25rem minmax(0,1fr) auto" keepRowFocus
             rowClass={q => selected() === q.id ? 'sel' : ''}
@@ -89,6 +100,10 @@ function QuestionDetail(props: { id: string }) {
   const read = useOp('questions_list', () => id() ? { questionId: id()!, includeEligibility: true } : null);
   const answers = useAnswers(read.reload);
   const q = createMemo(() => id() && read.status !== 403 && read.status !== 404 ? read.data?.questions[0] : undefined);
+  const problem = useOp('problem_get', () => {
+    const cause = q()?.cause;
+    return typeof cause === 'string' && cause ? { cause } : null;
+  });
   const eligibility = () => decisionEligibility(read, q()?.answerEligibility);
   const recipientBot = () => q()?.addressedTo?.startsWith('bot:') ? q()?.addressedTo?.slice(4) : undefined;
   const bot = useOp('bot_get', () => recipientBot() ? { botId: recipientBot()! } : null);
@@ -108,6 +123,9 @@ function QuestionDetail(props: { id: string }) {
           <Show when={row().addressedTo}>{recipient => <p class="muted">Addressed to <Show when={recipient().startsWith('bot:')} fallback={actor(recipient())}>
             {bot.status === 403 || bot.status === 404 ? 'Assigned bot' : bot.data?.bot.settings.name ?? 'Assigned bot'}
           </Show></p>}</Show>
+          <Show when={problem.data?.problem}>{p =>
+            <Button label="Open problem" icon="circle-alert" onClick={() => go(problemPath(p().code), { retainSource: true })} />
+          }</Show>
           <Switch>
             <Match when={row().state === 'open'}>
               <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer />

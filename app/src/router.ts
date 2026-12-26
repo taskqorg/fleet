@@ -63,7 +63,7 @@ const marker = 'fleetWorkRoute';
 const run = crypto.randomUUID();
 const returnState = (): ReturnState | undefined => history.state?.[marker];
 const frameState = (ids: number[], parent?: string): ReturnState => ({ run, ids, parent });
-const workEntry = (url: string) => /^\/(?:questions(?:\/[^/]+)?|(?:conversations|overview)\/[^/]+)\/?$/.test(url.split('?')[0]);
+const workEntry = (url: string) => /^\/(?:questions(?:\/[^/]+)?|conversations\/[^/]+)\/?$/.test(url.split('?')[0]);
 
 export function hasWorkOrigin(): boolean {
   return !!returnState()?.parent;

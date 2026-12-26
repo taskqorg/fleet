@@ -75,10 +75,12 @@ const VIEWS = Object.fromEntries(workspaces.filter(w => w.nav).map(w => [w.id, [
 writeFileSync(new URL('screens.json', out), JSON.stringify(Object.keys(VIEWS)));
 const accent = tokens.color.light.accent;
 for (const [view, [name]] of Object.entries(VIEWS)) {
-  writeFileSync(new URL(`manifests/${view}.webmanifest`, out), JSON.stringify({ id: `/${view}`, name, short_name: name.replace('Fleet ', ''), start_url: `/${view}`, scope: '/', display: 'standalone', background_color: tokens.color.light.bg, theme_color: accent, icons: [
+  const manifest = JSON.stringify({ id: `/${view}`, name, short_name: name.replace('Fleet ', ''), start_url: `/${view}`, scope: '/', display: 'standalone', background_color: tokens.color.light.bg, theme_color: accent, icons: [
     { src: brand['fleet.svg'], sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
     ...[192, 512].map(size => ({ src: brand[`fleet-${size}.png`], sizes: `${size}x${size}`, type: 'image/png', purpose: 'any' })),
-  ] }, null, 1));
+  ] }, null, 1);
+  writeFileSync(new URL(`manifests/${view}.webmanifest`, out), manifest);
+  if (view === 'live') writeFileSync(new URL('manifests/home.webmanifest', out), JSON.stringify({ ...JSON.parse(manifest), id: '/home' }, null, 1));
 }
 
 const html = `<!doctype html>
@@ -95,7 +97,7 @@ const html = `<!doctype html>
   manifest.crossOrigin = 'use-credentials';
   function updateManifest() {
     const view = location.pathname.split('/')[1];
-    const href = '/manifests/' + (workspaces.includes(view) ? view : 'home') + '.webmanifest';
+    const href = '/manifests/' + (workspaces.includes(view) ? view : 'live') + '.webmanifest';
     if (manifest.getAttribute('href') !== href) manifest.href = href;
   }
   updateManifest();
@@ -112,7 +114,7 @@ const worker = new URL('sw.js', out);
 if (shellCacheEnabled) {
   const assets = [...files.filter(path => path.startsWith('assets/')), cssName];
   const integrity = bytes => 'sha256-' + createHash('sha256').update(bytes).digest('base64');
-  const precache = [['/home', integrity(html)], ...assets.sort().map(path => ['/' + path, integrity(readFileSync(new URL(path, out)))])];
+  const precache = [['/live', integrity(html)], ...assets.sort().map(path => ['/' + path, integrity(readFileSync(new URL(path, out)))])];
   const cacheName = 'fleet-shell-' + createHash('sha256').update(JSON.stringify(precache)).digest('hex');
   writeFileSync(worker, `const SHELL_CACHE = ${JSON.stringify(cacheName)};
 const PRECACHE = ${JSON.stringify(precache)};

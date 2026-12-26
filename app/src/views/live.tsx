@@ -19,6 +19,9 @@ import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
+import { op } from '../api.ts';
+import { previousVisit } from '../dashboard-visit.ts';
+import { problemPath } from './problem-signals.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
@@ -109,6 +112,29 @@ export function Live(props: { wall: boolean }) {
   const stallsConfirmed = () => !!stalls.data && !stalls.restored && !stalls.error && stalls.state !== 'offline' && stalls.state !== 'signed-out';
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
   const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
+
+  const me = useOp('me', {});
+  const checks = useOp('problems_list', () => props.wall || !me.data?.roles?.some(role => role !== 'viewer') ? null
+    : { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
+  const pausedCheck = createMemo(() => {
+    if (checks.error || checks.stale) return;
+    const { projectIds, excludeProjectIds } = scopeIds();
+    return checks.data?.problems.find(p => {
+      const project = p.projectId ?? '-';
+      const inScope = projectIds ? projectIds.includes(project) : !excludeProjectIds?.includes(project);
+      const taskId = (p.data as { taskId?: unknown } | null)?.taskId;
+      return inScope && p.ownerPaused && p.severity === 'critical' && !p.questionId
+        && !p.source.startsWith('host-') && !stalls.data?.stalls.some(stall => stall.taskId === taskId);
+    });
+  });
+  let visitRecorded = false;
+  createEffect(() => !props.wall && !!me.data?.roles?.some(role => role !== 'viewer') && !me.error &&
+    !!liveTasks.data && liveTasks.state === 'current' && !liveTasks.stale && !liveTasks.error, ready => {
+    if (!ready || visitRecorded) return;
+    visitRecorded = true;
+    // The legacy cursor already represents the Fleet entry screen for existing clients.
+    void op('person_visit', { page: 'home' }).then(r => { previousVisit.value = r.previousAt ?? undefined; }).catch(() => {});
+  });
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
@@ -643,6 +669,8 @@ export function Live(props: { wall: boolean }) {
           figures: figuresBlock(),
           diagnostics: <>
             <Show when={props.wall}><BalanceSummary passive /></Show>
+            <Show when={pausedCheck()}>{p => <Button label={firstSentence(p().text)[0]} icon="triangle-alert" kind="quiet"
+              onClick={e => go(problemPath(p().code), { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined })} />}</Show>
             <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
           </>,
         }} />

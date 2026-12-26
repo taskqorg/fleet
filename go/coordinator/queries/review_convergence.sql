@@ -111,6 +111,6 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: TaskReviewReplanChanges :many
 -- What changed under an agreed task, told in the daily summary: replans, and parts a task closed without.
-SELECT a.project_id, a.value, a.at, a.field::text AS field FROM audit_log a
+SELECT a.project_id, a.value, a.at, a.field::text AS field, a.target FROM audit_log a
 WHERE a.field IN ('review-replan', 'review-replan-owner-amendment', 'task_remainder') AND a.at >= sqlc.arg(window_start) AND a.at < sqlc.arg(window_end)
 ORDER BY at DESC;

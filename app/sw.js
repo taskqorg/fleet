@@ -1,12 +1,12 @@
 // The build prepends SHELL_CACHE, PRECACHE, WORKSPACES and the one-use update query key.
-const shellPath = '/home';
+const shellPath = '/live';
 const assets = new Set(PRECACHE.map(([path]) => path).filter(path => path !== shellPath));
 const workspaces = new Set(WORKSPACES);
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
-    // /home serves index.html. Verify the whole build before exposing it, including across a deployment or Access redirect.
+    // /live serves index.html. Verify the whole build before exposing it, including across a deployment or Access redirect.
     await cache.addAll(PRECACHE.map(([path, integrity]) => new Request(path, {
       integrity, redirect: 'error', cache: path === shellPath ? 'no-store' : 'default',
     })));

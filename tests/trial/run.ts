@@ -318,14 +318,17 @@ await step('S8 contention: more writers than connections wait on one lock; healt
   assert.equal(deadlocks(), before, 'no deadlock');
 });
 
-await step('S9 page: Home and Tasks open in Chromium with data and without a page error', async () => {
+await step('S9 page: Live, Conversations and Tasks open in Chromium with data and without a page error', async () => {
   const {chromium} = await import('playwright');
   const chrome = await chromium.launch();
   try {
     const page = await chrome.newPage(), errors: string[] = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('response', r => { if (r.status() >= 500) errors.push(`${r.status()} ${r.url()}`); });
-    await page.goto(w.site + '/home');
+    await page.goto(w.site + '/');
+    await page.waitForURL(w.site + '/live');
+    await page.locator('[data-ui=live]').waitFor({timeout: 20_000});
+    await page.goto(w.site + '/conversations');
     await page.getByText(MARK, {exact: false}).first().waitFor({timeout: 20_000});
     await page.goto(w.site + '/tasks');
     await page.getByText('Contention 1', {exact: false}).first().waitFor({timeout: 20_000});

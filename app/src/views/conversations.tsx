@@ -210,12 +210,24 @@ function ConversationsIdle(props: { page: ListPage<SessionRow>; filtered: boolea
   // A project group leads with the project's tile in its identity colour (OR-72), not the folder icon.
   const projectTiles = createMemo(() => new Map((projects.data?.projects ?? []).map(p => [String(p.id), { code: typeof p.code === 'string' ? p.code : '', color: (typeof p.color === 'string' && p.color) || (typeof p.autoColor === 'string' ? p.autoColor : ''), pattern: typeof p.pattern === 'string' ? p.pattern : '' }])));
   const groupTitle = createMemo(() => GROUPS.find(g => g[0] === props.page.rowsGroup)?.[1] ?? props.page.rowsGroup);
+  const failures = createMemo(() => {
+    const filter = props.page.view.state;
+    if (filter?.length !== 1 || filter[0] !== 'failed') return [];
+    const rows = props.page.rows.filter(row => row.state === 'failed');
+    return Object.entries(Object.groupBy(rows, row => row.failureText ?? 'Cause unknown'));
+  });
   const open = (id: string) => go(nextUrl(currentUrl(), 'conversations', { focus: id }));
   return (
     <article class="detail" aria-label="Conversations summary">
       <OpsSummary>
         <Show when={questions.error} keyed>{e => <ErrorBanner text={`Questions did not load: ${e}`} onRetry={questions.reload} />}</Show>
         <WaitingCards page={props.page} archived={props.archived} />
+        <Show when={failures().length}>
+          <DetailSection title="Causes in loaded conversations">
+            <For each={failures()}>{([cause, rows]) => <KvRow label={cause}
+              value={<Num m={{ value: rows?.length ?? 0, basis: 'measured' }} kind="count" />} />}</For>
+          </DetailSection>
+        </Show>
         <Show when={!(props.page.list.pending && !props.page.list.total)} fallback={<Skeleton rows={3} />}>
           <Switch fallback={<Show when={!waiting().length}><Empty text={props.filtered ? 'No matching conversations to summarize.' : props.archived ? 'Archived summary is empty.' : 'No conversations to summarize.'} /></Show>}>
             <Match when={groups().length > 0 && props.page.rowsGroup !== 'none'}>
@@ -311,7 +323,7 @@ function SessionFacts(props: { s: SessionRow; fences: SessionFences }) {
         <Show when={props.s.listed === false && props.s.origin}>
           {o => <span class="chip">{ORIGIN_LABEL[o() as SessionOrigin] ?? o()}</span>}
         </Show>
-        <Show when={props.s.now} keyed>
+        <Show when={props.s.failureText ?? props.s.now} keyed>
           {now => <span class="row-now" data-tip={now}>{now}</span>}
         </Show>
         <FactCount kind="questions" n={q()} />

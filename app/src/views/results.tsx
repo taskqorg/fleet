@@ -3,7 +3,7 @@
 import { Match, Switch, createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import {
   EntityCode, DetailHead, ListDetail, StateBadge, Button, ResultViewer, ArtifactView, Empty, ErrorBanner, Skeleton,
-  AgeChip, ShellStatus, OfflineMarker, RowFacts, Fact, DetailSection, Totals, Icon, KvRow, Num,
+  AgeChip, TaskDeliveryFacts, ShellStatus, OfflineMarker, RowFacts, Fact, DetailSection, Totals, Icon, KvRow, Num,
   bytes, fileLabel, formatLabel, renderOf, Disclosure, splitTerms, viewOf, states, actions, ARTIFACT_STATES,
   type StateOf, type Chip, type IconName, type SortField, type TotalItem,
   useTick, WorkFacts, peerFence, harnesses, type Harness,
@@ -11,6 +11,7 @@ import {
 import type { ArtifactRow } from '../../../contracts/generated/ops.ts';
 import { withFocus, prefsRead, listGroups, setListGroups } from '../prefs.ts';
 import { closedGroups, flipGroup } from '../lists.ts';
+import { previousVisit } from '../dashboard-visit.ts';
 import { useOp } from '../store.ts';
 import { ExecutionHealth } from './host-health.tsx';
 import { useUrlView } from '../url.ts';
@@ -82,7 +83,8 @@ function buildFilter(view: View, bucket: number) {
   const extra = { ...view.extra, ...typed.terms };
   const media = extra.media?.toLowerCase();
   const scoped = withFocus(view);
-  const since = extra.since && SINCE[extra.since] ? bucket - SINCE[extra.since] : undefined;
+  const since = extra.since && SINCE[extra.since] ? bucket - SINCE[extra.since]
+    : extra.since && /^[1-9]\d{0,14}$/.test(extra.since) ? Number(extra.since) : undefined;
   const filter = {
     q: typed.text || undefined,
     states: statesFilter.length ? statesFilter : undefined,
@@ -389,6 +391,10 @@ export function Results(props: { id?: string; project?: string; frame?: Frame })
       sorts={SORTS}
       focused={resultId() ?? props.id}
       countsUnknown={!replyCounts()}
+      tools={<Show when={previousVisit.value}>
+        <Button label="Since last visit" kind="quiet" pressed={basePage.view.extra?.since === String(previousVisit.value)}
+          onClick={() => set({ extra: { ...basePage.view.extra, since: basePage.view.extra?.since === String(previousVisit.value) ? undefined : String(previousVisit.value) } })} />
+      </Show>}
       chips={chips()}
       onRemoveChip={c => { const { [c.field]: _, ...rest } = basePage.view.extra ?? {}; set({ extra: rest }); }}
       listLabel="Results"
@@ -491,6 +497,7 @@ function Result(props: { id: string; onClose: () => void; onFilter: (field: stri
   const [tab, setTab] = createSignal('');
   const fault = () => workFault('Result', artOp.status);
   const result = () => artOp.status === 403 || artOp.status === 404 ? undefined : artOp.data;
+  const delivery = useOp('task_get', () => result()?.taskId ? { taskId: result()!.taskId! } : null);
   return <>
     <Show when={hasWorkOrigin()}><WorkReturn parent="/results" close={false} /></Show>
     <article class="detail" data-ui="detail" tabindex={-1} aria-label="Result">
@@ -538,6 +545,7 @@ function Result(props: { id: string; onClose: () => void; onFilter: (field: stri
             <OfflineMarker state={artOp.state} now={Date.now()} />
             <DetailSection title="Ownership">
               <KvRow label="Project" value={<Show when={a().projectId} fallback="No project">{pid => <EntityCode code={pid()} id={pid()} kind="project" />}</Show>} />
+              <Show when={!delivery.error && delivery.data?.outcome?.delivery !== 'not_delivered' && delivery.data?.outcome}>{outcome => <TaskDeliveryFacts outcome={outcome()} />}</Show>
               <KvRow label="Owning task" value={<Show when={a().taskId} fallback="No task">{tid => <EntityCode code={a().taskCode} id={tid()} kind="task" form="full" />}</Show>} />
               <KvRow label="Producing run" value={run()} />
             </DetailSection>

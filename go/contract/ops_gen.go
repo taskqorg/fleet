@@ -777,6 +777,7 @@ type SessionRow struct {
 	CreatedAt     *float64       `json:"createdAt"`
 	Executions    int64          `json:"executions"`
 	FailedStarts  *int64         `json:"failedStarts,omitempty"`
+	FailureText   *string        `json:"failureText,omitempty"`
 	Harness       *string        `json:"harness"`
 	Id            string         `json:"id"`
 	LastStartedAt *string        `json:"lastStartedAt,omitempty"`

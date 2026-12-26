@@ -32,8 +32,8 @@ export function SceneShell(props: { entries: SceneEntry[]; initial: string }) {
   const route = () => props.entries.find(entry => entry.states.includes(path()))
     ?? props.entries.find(entry => entry.details && detail() && entry.route === '/' + section());
   const detail = () => /^\/[^/]+\/([^/]+)$/.exec(path())?.[1];
-  return <CardsProvider><AppShell nav={NAV} current={section()} onGo={id => go('/' + id)} waiting={3}
-    focus={<FocusDemo />} user={{ name: 'Alex Kirs', onLogout: () => go('/overview'), version: BOOK_VERSION }}>
+  return <CardsProvider><AppShell nav={NAV} current={section()} onGo={id => go('/' + id)}
+    focus={<FocusDemo />} user={{ name: 'Alex Kirs', onLogout: () => go('/live'), version: BOOK_VERSION }}>
     <Show when={route()} keyed fallback={<Empty text="This section has no preview." action={<Button label="Overview" icon="house" onClick={() => go(props.initial)} />} />}>
       {entry => <Show when={detail()} fallback={<entry.view path={path()} />}>
         {id => <entry.view path={path()} detail={id()} />}

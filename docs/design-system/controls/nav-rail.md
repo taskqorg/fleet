@@ -2,7 +2,7 @@
 
 **Code.** `NavRail` in `packages/ui`. Demo: [book](../book/index.html#nav-rail).
 
-**Purpose.** Moves between the eight sections (OR-46): Home, Live, History, Conversations, Projects, Lab, Library, System. Each person may pin the ones they follow first ([D9](../decisions.md)); pinning everywhere follows [OR-12](row-pin.md#rules-kept-here).
+**Purpose.** Moves between the eight sections (OR-46): Live, History, Conversations, Questions, Projects, Lab, Library, System. Each person may pin the ones they follow first ([D9](../decisions.md)); pinning everywhere follows [OR-12](row-pin.md#rules-kept-here).
 
 **Anatomy.** A left column of width `size-rail`, from top to bottom:
 0. The head: the Fleet mark and name ([D23](../decisions.md#2026-11-11-d23-name-and-mark)) and the "N need you" chip. The collapse button, the search icon and the focus chip are not here: they sit in the shell header beside the rail (OR-42, OR-43, [app shell](../patterns/app-shell.md)).
@@ -23,7 +23,7 @@ Each item has a registry icon (OR-3), a name, an optional counter (**Counters** 
 * Collapsed and expanded map 1:1 (OR-42): the same rows with the same icons and heights; only names, pin buttons and the brand name go. Every icon (the mark, section icons, the avatar) keeps its exact position: the paddings do not change and the collapsed rail is just its icon column wide. The user block keeps its avatar. The toggle shows `panel-left-close` expanded and `panel-left-open` collapsed.
 * The rail is the left [side panel](side-panel.md): its toggle, divider and stored state are that control's. The divider on the rail's right edge resizes it (OR-41): drag, or focus it and press Left and Right; a double-click resets the width. Collapsed, the rail has no divider.
 * The collapse button shrinks the rail to icons: pins first and counters as badges on the icons. Names appear in tooltips, shown only while names are hidden (OR-20).
-* At phone width (760 px and below) the bottom bar of five replaces the rail ([OR-60](../patterns/app-shell.md#rules-kept-here), [app shell](../patterns/app-shell.md)): Home, Live, Conversations, Projects and More, whose short menu holds the Pinned zone when it is on, History, Questions, Lab, Library, System and the user block.
+* At phone width (760 px and below) the bottom bar of five replaces the rail ([OR-60](../patterns/app-shell.md#rules-kept-here), [app shell](../patterns/app-shell.md)): Live, Conversations, Questions, Projects and More, whose short menu holds the Pinned zone when it is on, History, Lab, Library, System and the user block.
 
 **Counters.** On its default view a counter leads with the [fact glyph](fact-count.md) of what it counts (Conversations running: `activity`; Questions open: `message-circle-question`; Projects tasks in flight: `list`; System hosts offline: `octagon-x`; OR-73), the words in its accessible name; a counter set to another view shows its number alone; the collapsed rail and the phone bar show the number only. For sections with a choice, the *counter view* is a person setting (`navCounters` in `person_settings_get`/`person_settings_set`; agents write it too):
 
@@ -36,7 +36,7 @@ Each item has a registry icon (OR-3), a name, an optional counter (**Counters** 
 
 `nav_counts` also counts Delivery (In flight) and Results (Last 24 h); they have no place on the rail until their facets get one.
 
-* Other sections have no counter: Home is answered by the "N need you" chip in the head, which is not a counter; Live, Lab and Library have no amount that changes often enough to watch.
+* Other sections have no counter: Live, Lab and Library have no navigation counter.
 * One read gives every counter: `nav_counts` (agents call the same tool). Each section counts with its list's own filters (the view's states, search and the projects it names), so a counter equals the list it stands for, with one exception: ignored projects are never counted, also when a saved view names one, which its list still shows (OR-34). A saved view that names its projects is that list whatever the focus, so it is one number with no split (`split` false in the reply). Removing a saved view removes its counter choice, and a view the list no longer takes (a state since renamed) counts the default: the section's default counts again.
 * Questions counts the open inbox before text search, with the same visibility as the list. It excludes bot-addressed questions and operational problems.
 * Without a focus a counter is one number: `12`. With a focus it splits: the count in the focus in the foreground colour, then `·` and the rest outside the focus (not ignored) in muted colour, `12·30`. With nothing in the focus but some outside it shows `·30` on no fill, so a bare number always means "in focus". Zero in and out shows nothing (OR-29). Hosts have no project and stay one number.

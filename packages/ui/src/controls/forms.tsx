@@ -109,7 +109,7 @@ export type ComposerAttachment = { id: string; name: string; size: number; media
 /** A fact of the composer's target in its bottom row (agent profile, permissions); a click acts when onClick is given. */
 export type ComposerChip = { key?: string; icon?: IconName; harness?: string | null; label: string; tip?: string; onClick?: () => void };
 export type ComposerProps = {
-  onSend: (text: string) => Promise<void> | void; disabledReason?: string; placeholder?: string; draftPersistence?: ComposerPersistence;
+  onSend: (text: string) => Promise<void> | void; disabledReason?: string; sendDisabledReason?: string; placeholder?: string; draftPersistence?: ComposerPersistence;
   /** Without app persistence, where the draft is kept in the draft store (drafts.ts), e.g. `home:talk`. */
   draftKey?: string;
   /** Files from the "+" picker or a paste (images, files, and text longer than longPaste characters as a .txt file). */
@@ -210,6 +210,7 @@ export function Composer(props: ComposerProps) {
         <ScopedComposer
           onSend={props.onSend}
           disabledReason={props.disabledReason}
+          sendDisabledReason={props.sendDisabledReason}
           placeholder={props.placeholder}
           draftPersistence={persistence()}
           onAttach={props.onAttach}
@@ -292,7 +293,7 @@ function ScopedComposer(p: ComposerProps) {
 
   const send = async () => {
     const original = text(), value = original.trim(), adapter = p.draftPersistence;
-    if ((!value && !files()) || busy() || p.disabledReason || failed()) return;
+    if ((!value && !files()) || busy() || p.disabledReason || p.sendDisabledReason || failed()) return;
     setBusy(true);
     try {
       // The app's onSend waits for uploads still running; the button stays busy until then.
@@ -399,7 +400,7 @@ function ScopedComposer(p: ComposerProps) {
               iconOnly
               kind="primary"
               busy={busy()}
-              disabledReason={p.disabledReason ?? (failed() ? 'Remove the failed file' : undefined)}
+              disabledReason={p.disabledReason ?? p.sendDisabledReason ?? (failed() ? 'Remove the failed file' : undefined)}
               onClick={send}
             />
           }

@@ -1,19 +1,21 @@
 import { Match, Show, Switch, createMemo, createSignal, onSettled, useContext } from 'solid-js';
 import { Composer, DetailHead, ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
-import { authorizedDraftScope, createDraftPersistence, online, sendingId, unknownOutcome, useAlive, writeOnce } from '../api.ts';
+import { authorizedDraftScope, createDraftPersistence, online, useAlive } from '../api.ts';
 import { isCode } from '../codes.ts';
 import { RouteFrameContext, closeWork, useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
+import { QuickTalk, sendToBot } from './quick-talk.tsx';
 import { NewConversation } from './conversation-new.tsx';
 import { SessionView } from './session.tsx';
 
-export function StandaloneConversation(props: { id: string; home: boolean }) {
+export function StandaloneConversation(props: { id: string }) {
   const search = useSearch();
   const message = () => new URLSearchParams(search()).get('message') ?? undefined;
   return <>
-    <WorkReturn parent={props.home ? '/home' : '/conversations'} />
-    <SessionView id={props.id} frame={props.home ? 'home' : 'conversations'} message={message()} />
+    <WorkReturn parent="/conversations" />
+    <Show when={history.state?.talkSent === props.id}><p role="status" class="muted">Message sent</p></Show>
+    <SessionView id={props.id} frame="conversations" message={message()} />
   </>;
 }
 
@@ -41,11 +43,14 @@ export function StartConversation() {
     addEventListener('keydown', escape);
     return () => removeEventListener('keydown', escape);
   });
-  const started = (id: string) => go('/conversations/' + encodeURIComponent(id), { replace: true });
+  const quick = () => args().has('talk') && !preset() && !args().get('role');
+  const started = (id: string) => go('/conversations/' + encodeURIComponent(id), {
+    replace: true, state: quick() || args().has('talkDraft') ? { talkSent: id } : undefined,
+  });
   return <>
     <WorkReturn parent="/conversations" close={false} />
     <Switch fallback={<NewConversation initialProject={chosen() ?? null} noDefault={project() === '-'}
-      talk={args().has('talk')} initialRole={args().get('role')} initialPreset={preset()} onClose={close} onStarted={started} />}>
+      talk={args().has('talk')} keepTalkDraft={args().has('talkDraft')} initialRole={args().get('role')} initialPreset={preset()} onClose={close} onStarted={started} />}>
       <Match when={project() && project() !== '-' && !chosen()}>
         <article class="detail" data-ui="detail" aria-label="New conversation">
           <DetailHead title="New conversation" onClose={close} />
@@ -55,6 +60,14 @@ export function StartConversation() {
           </Switch>
         </article>
       </Match>
+      <Match when={quick()}><QuickTalk project={chosen()} bot={bot()} onClose={close} onStarted={started}
+        onPreset={() => {
+          const next = new URLSearchParams(args());
+          next.delete('talk');
+          next.delete('bot');
+          next.set('talkDraft', '1');
+          go('/conversations/new' + (next.size ? '?' + next : ''), { replace: true });
+        }} /></Match>
       <Match when={bot()} keyed>{id => <BotTalk id={id} project={chosen()} onClose={close} onStarted={started} />}</Match>
     </Switch>
   </>;
@@ -74,17 +87,11 @@ function BotTalk(props: { id: string; project?: string; onClose: () => void; onS
   const mismatch = () => !!props.project && bot()?.projectId !== props.project;
   const send = async (text: string) => {
     const botId = id();
-    if (!botId || !bot() || mismatch() || failed()) throw Error('The bot is unavailable.');
-    const scope = authorizedDraftScope({ kind: 'project', id: botId, roleId: 'talk-to-bot' });
-    const requestId = sendingId(scope, text);
+    if (!botId || !bot() || !online.value || read.state !== 'current' || mismatch() || failed()) throw Error('The bot is unavailable.');
     setError(null);
     try {
-      const reply = await writeOnce('bot_run', { botId, text, requestId }, () => setError('Confirming send…'), { signal: alive });
-      sendingId(scope, null, text);
-      if (!reply.sessionId || reply.run?.state === 'failed') throw Error('The bot could not start.');
-      props.onStarted(reply.sessionId);
+      props.onStarted(await sendToBot(botId, text, alive, () => setError('Confirming send…')));
     } catch (e) {
-      if (!unknownOutcome(e)) sendingId(scope, null, text);
       setError(e instanceof Error ? e.message : 'The bot could not start.');
       throw e;
     }

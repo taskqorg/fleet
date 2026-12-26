@@ -154,6 +154,33 @@ func sessionListRows(q *Request, sql string, p []any, err error) ([]contract.Ses
 	return out, err
 }
 
+// sessionFailureFacts reads the stored failing run of each failed row in the page.
+func sessionFailureFacts(q *Request, rows []contract.SessionRow) error {
+	var failed []string
+	for _, row := range rows {
+		if row.State == "failed" {
+			failed = append(failed, row.Id)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	failures, err := q.db().HomeFailedSessions(q.ctx(), failed)
+	if err != nil {
+		return err
+	}
+	text := make(map[string]string, len(failures))
+	for _, failure := range failures {
+		if cause := contract.PlainCause(failure.Problem, ""); cause != nil {
+			text[failure.SessionID] = cause.Text
+		}
+	}
+	for i := range rows {
+		rows[i].FailureText = nonEmptyPtr(text[rows[i].Id])
+	}
+	return nil
+}
+
 // sessionSummary: counts per state (without the state filter, for the quick filter) and the groups of the filtered list,
 // in one pass over the sessions: rows match the filter without states, and the groups count those that also match the states.
 func sessionSummary(q *Request, f rowFilter, o sessionOrder) (map[string]int64, []contract.ListGroup, error) {
@@ -240,6 +267,9 @@ func sessionsPageOf(q *Request, r *contract.SessionsListRequest, filter json.Raw
 		return out, err
 	}
 	out.Sessions = rs[:min(limit, len(rs))]
+	if err = sessionFailureFacts(q, out.Sessions); err != nil {
+		return out, err
+	}
 	if len(rs) > limit {
 		out.NextAfter = jsonBytes(out.Sessions[len(out.Sessions)-1].SortKey)
 	}
@@ -1323,6 +1353,9 @@ func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.Lis
 			rs, err := sessionListRows(q, sql, p, err)
 			end(err, len(rs))
 			if err != nil {
+				return out, err
+			}
+			if err = sessionFailureFacts(q, rs); err != nil {
 				return out, err
 			}
 			for _, r := range rs {

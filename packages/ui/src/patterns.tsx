@@ -321,7 +321,7 @@ export function WorkRoute(p: { active: boolean; children: JSX.Element; ref?: (el
 }
 
 export function AppShell(p: {
-  nav: NavItem[]; current: string; onGo: (id: string) => void; waiting: number; children: JSX.Element;
+  nav: NavItem[]; current: string; onGo: (id: string) => void; children: JSX.Element;
   /** Spotlight providers after the built-in sections one (OR-32): codes, tasks, projects, hosts in the app. */ search?: SpotlightProvider[];
   /** What the palette shows while its query is empty, above the recent items (the app's focus presets). */ searchIdle?: JSX.Element;
   /** The project focus chip (OR-34), on the right of the shell header (OR-43). */ focus?: JSX.Element;
@@ -409,6 +409,7 @@ export function AppShell(p: {
         <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
         <NavRail
           items={p.nav}
+          first="live"
           pinned={pinned()}
           current={p.current}
           onGo={p.onGo}
@@ -416,14 +417,15 @@ export function AppShell(p: {
           onPins={setPinned}
           head={
             <>
-              <span class="brand-mark" role="img" aria-label="Fleet" />
-              <b class="brand">Fleet</b>
+              <a class="brand-link" href="/live" aria-label="Fleet Live" onClick={e => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                p.onGo('live');
+              }}>
+                <span class="brand-mark" aria-hidden="true" />
+                <b class="brand">Fleet</b>
+              </a>
               <span class="grow" />
-              <Show when={p.waiting > 0 && p.current !== 'home'}>
-                <a class="nav-count t-attention waiting" href="#/home" onClick={e => { e.preventDefault(); p.onGo('home'); }}>
-                  {p.waiting} need you
-                </a>
-              </Show>
             </>
           }
           foot={<Show when={p.user}>{u => <UserBlock name={u().name} onLogout={u().onLogout} version={u().version} pinned={zoneSwitch()} />}</Show>}

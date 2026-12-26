@@ -156,7 +156,7 @@ Every page follows the common set: UR-1 to UR-50, UR-62 to UR-93, and the owner 
 | Capability | Section | Route and screen | Built | Prod | Read or action |
 |---|---|---|---|---|---|
 | Start screen | Home | `/`, redirects to `/home` | built | checked: lands on `/home` | — |
-| Home: sessions, their questions, composer, pulse | Home | `/home`, Home | built (FLT-48) | checked at 1440 and 390 px: session cards, cause chips with `×N`, composer, pulse | `sessions_list`, `questions_list`, `executions_list`, `bot_list`, `bot_run`, `project_list`, `session_presets`, `session_start`, `message_send`, `questions_answer`, `person_visit`, `publishing_status` ([home](pages/home.md#data)) |
+| Fleet entry | Live | `/live` | Live dashboard | [Entry and action destinations](pages/home.md) | [Live reads](pages/live.md) |
 | Live: hosts, slots, delivery, CI, events | Live | `/live`, Live | built | checked at 1440 and 390 px: 3 hosts with CPU, memory and 24 h strips; cause line on top | `hosts_list`, `executions_runners`, `executions_list`, `task_page`, `delivery_status`, `executions_ci`, `project_list` ([live](pages/live.md#data)) |
 | Overview: Needs you, hosts, delivery in flight | Home and Live | `/overview`, redirects to `/home` | retired: Home replaces it (FLT-48) | — | — |
 | Session from Home | Home | `/home/<code>`, the session view in the Home frame | built (FLT-49) | checked: `C-FLT-592` working and done, rail keeps Home; 16 of 28 links carry a UUID ([FLT-63](https://youtrack.ufobe.com/issue/FLT-63)) | as one conversation |
@@ -248,7 +248,7 @@ The earlier screens have no route of their own: each is a facet, a root or a sav
 | Everything waiting for a person | Home | `/home` Waiting for you | built | checked: fixtures | `questions_list`, `sessions_list` |
 | Change priority; pause or continue work | Projects | `/projects/tasks/<id>` | built | not checked: action | `task_update` |
 | Problems aggregated by cause with count and newest time | Home, Live | `/home` blocker chips | built: Home chips with `×N`; the cause line on Live | checked | `executions_list`, `questions_list` |
-| Sessions with what each does now | Home | `/home` session cards | built | checked: fixtures | `sessions_list` `now` ([home](pages/home.md#data)) |
+| Sessions with what each does now | Conversations | `/conversations` | built | Conversation list and detail | `sessions_list` `now` |
 | Composer that picks who to talk to | Home | `/home` composer | built | checked: fixtures, picker | `session_presets`, `session_start`, `message_send`, `bot_run` |
 
 ### Live

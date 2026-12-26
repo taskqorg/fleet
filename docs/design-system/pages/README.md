@@ -6,7 +6,6 @@ The target interface is one end-to-end variant over the rail sections ([informat
 
 | Rail section | Target spec | Board | Earlier specs it absorbs |
 |---|---|---|---|
-| Home | [home.md](home.md) | [home](../board/screens/home.bl) | [overview.md](overview.md) (with Live) |
 | Live | [live.md](live.md) | [live](../board/screens/live.bl) | [overview.md](overview.md), parts of [hosts.md](hosts.md), [runners.md](runners.md), [delivery.md](delivery.md) |
 | History | [history.md](history.md) | [history](../board/screens/history.bl) | Live's Just now, the audit (`setting_changes`) |
 | (every section) | [session.md](session.md): the one session view | [session](../board/screens/session.bl) | the conversation page of [conversations.md](conversations.md) |
@@ -21,7 +20,7 @@ The earlier specs keep the content of each screen as it runs today; each names i
 
 | Page today | Workspace | Spec |
 |---|---|---|
-| Overview | Operator | [overview.md](overview.md) (retired: Home replaces it) |
+| Overview | Operator | [overview.md](overview.md) (legacy entry addresses → Live) |
 | Tasks (list and detail) | Operator | [tasks.md](tasks.md) |
 | Results | Operator | [results.md](results.md) |
 | Hosts, environments and stores | Architect | [hosts.md](hosts.md) |

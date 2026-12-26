@@ -3633,7 +3633,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
 func taskFilter(q *Request, raw json.RawMessage) (rowFilter, error) {
-	f, err := rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged", "view", "pins")
+	f, err := rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged", "view", "pins", "changedSince")
 	if err != nil {
 		return f, err
 	}

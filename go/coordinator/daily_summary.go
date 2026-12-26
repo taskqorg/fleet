@@ -259,7 +259,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 
 	// 4. Lost or stopped
 	done = dailySummarySection(q, "stopped")
-	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds)
+	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds, currentProof)
 	done()
 	if err != nil {
 		return out, err
@@ -282,7 +282,13 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 		if row.Field == remainderField { // told once, not asked
 			var told taskRemainder
 			if json.Unmarshal(row.Value, &told) == nil {
-				stopped = append(stopped, told.lines()...)
+				lines := told.lines()
+				if currentProof {
+					for i := range lines {
+						lines[i].TaskRef = nonEmptyPtr(told.Parts[i].Carrier)
+					}
+				}
+				stopped = append(stopped, lines...)
 			}
 			continue
 		}
@@ -294,11 +300,15 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 			continue
 		}
 		replanTasks[replan.Task] = true
-		stopped = append(stopped, contract.DailySummaryStopped{
+		line := contract.DailySummaryStopped{
 			Title: dailySummaryCleanLine(replan.Task),
 			Reason: dailySummaryCleanLine("Review replan · " + firstString(replan.Theme, "repeated Fail rounds") +
 				" · " + replan.Level + " · " + replan.Change),
-		})
+		}
+		if ref, ok := strings.CutPrefix(row.Target, "task:"); currentProof && ok {
+			line.TaskRef = nonEmptyPtr(ref)
+		}
+		stopped = append(stopped, line)
 	}
 	out.LostOrStopped = stopped
 
@@ -774,7 +784,7 @@ func dailySummaryDelivered(
 }
 
 func dailySummaryLostOrStopped(
-	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool, bounds dailySummaryBounds,
+	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool, bounds dailySummaryBounds, browserLinks bool,
 ) ([]contract.DailySummaryStopped, error) {
 	rows, err := q.db().DailySummaryLostOrStoppedTasks(q.ctx(), db.DailySummaryLostOrStoppedTasksParams{
 		Scoped:         scoped,
@@ -800,10 +810,11 @@ func dailySummaryLostOrStopped(
 		case "waiting":
 			reason = "Waiting for stopped " + firstString(row.StoppedAddressee, "addressee")
 		}
-		out = append(out, contract.DailySummaryStopped{
-			Title:  title,
-			Reason: reason,
-		})
+		line := contract.DailySummaryStopped{Title: title, Reason: reason}
+		if browserLinks {
+			line.TaskRef = ptr(firstString(row.Code, row.ID))
+		}
+		out = append(out, line)
 	}
 	return out, nil
 }

@@ -49,8 +49,9 @@ const SLOT_TEXTS = ['time', 'tokens', 'tokens unit'];
 /** The book's rail sections with their labels named `label` (the Nav item and Tab item masters). */
 const NAV_SLOTS: NavItem[] = NAV.map(i => ({ ...i, label: slot('label', i.label) }));
 /** The rail head and user block as the app shell draws them (patterns.tsx, AppShell and UserBlock). */
-const railHead = <><span class="brand-mark" role="img" aria-label="Fleet" /><b class="brand">{slot('brand', 'Fleet')}</b><span class="grow" />
-  <a class="nav-count t-attention waiting" href="#/home">{slot('need', '2 need you')}</a></>;
+const railHead = <a class="brand-link" href="/live" aria-label="Fleet Live">
+  <span class="brand-mark" aria-hidden="true" /><b class="brand">{slot('brand', 'Fleet')}</b>
+</a>;
 const railFoot = <div class="rail-user"><div class="rail-user-row"><button type="button" class="rail-user-b"><span class="rail-av" aria-hidden="true">A</span>
   <span class="nm">{slot('user', 'Alex')}</span></button></div></div>;
 /** Below 760 px the shell shows the bottom bar (layout.css, OR-60); the masters page is wider, so it is shown here. */
@@ -105,22 +106,22 @@ export const MASTERS_LIVE: MasterSpec[] = [
       <span class="live-focus muted">{slot('focus', 'focus: all projects')}</span>
       <time class="live-clock mono">{slot('clock', '22:47')}</time>
     </header> },
-  // One item of the rail: the first (Home), current or not.
+  // One item of the rail: the first (Live), current or not.
   { name: 'Nav item', axes: { state: ['default', 'current'] }, w: 196, pick: '.nav-i', texts: ['count'],
-    render: v => <NavRail items={[{ ...NAV_SLOTS[0]!, count: { n: 2, tone: 'neutral', label: 'need you' } }, ...NAV_SLOTS.slice(1)]} current={v.state === 'current' ? 'home' : 'live'}
+    render: v => <NavRail items={[{ ...NAV_SLOTS[0]!, count: { n: 2, tone: 'neutral', label: 'need you' } }, ...NAV_SLOTS.slice(1)]} current={v.state === 'current' ? 'live' : 'conversations'}
       onGo={() => {}} pinned={[]} onPins={() => {}} /> },
   // The current section is a property, so a screen of any section shows its own item current.
   { name: 'Nav rail', w: 220, texts: ['count', 'count', 'count', 'avatar'],
-    axes: { current: ['home', 'live', 'history', 'conversations', 'projects', 'lab', 'library', 'system'] },
-    render: v => <NavRail items={NAV_SLOTS} current={v.current} onGo={() => {}} pinned={[]} onPins={() => {}} head={railHead} foot={railFoot} /> },
-  // One tab of the bottom bar: the first (Home), current or not.
+    axes: { current: ['live', 'history', 'conversations', 'questions', 'projects', 'lab', 'library', 'system'] },
+    render: v => <NavRail items={NAV_SLOTS} first="live" current={v.current} onGo={() => {}} pinned={[]} onPins={() => {}} head={railHead} foot={railFoot} /> },
+  // One tab of the bottom bar: the first (Live), current or not.
   { name: 'Tab item', axes: { state: ['default', 'current'] }, pick: '.tab-i',
-    render: v => <div class="bm-phone"><style>{PHONE}</style><BottomBar items={NAV_SLOTS} tabs={barTabs} current={v.state === 'current' ? 'home' : 'live'} onGo={() => {}} /></div> },
-  { name: 'Bottom bar', w: 390, pick: '.bottom-bar', texts: ['count', 'count', 'more'], axes: { current: ['home', 'live', 'conversations', 'projects'] },
+    render: v => <div class="bm-phone"><style>{PHONE}</style><BottomBar items={NAV_SLOTS} tabs={barTabs} current={v.state === 'current' ? 'live' : 'conversations'} onGo={() => {}} /></div> },
+  { name: 'Bottom bar', w: 390, pick: '.bottom-bar', texts: ['count', 'count', 'more'], axes: { current: ['live', 'conversations', 'questions', 'projects'] },
     render: v => <div class="bm-phone"><style>{PHONE}</style><BottomBar items={NAV_SLOTS} tabs={barTabs} current={v.current} onGo={() => {}} /></div> },
   // The shell header of the app shell; the rail beside it takes 220 of the 1440, so the header is 1220 wide.
   { name: 'Shell header', w: 1440, pick: '.shell-h', texts: ['focus_text'],
-    render: () => <AppShell nav={NAV} current="home" onGo={() => {}} waiting={2} title={slot('title', 'Home')} focus={<FocusDemo />}>{null}</AppShell> },
+    render: () => <AppShell nav={NAV} current="live" onGo={() => {}} title={slot('title', 'Live')} focus={<FocusDemo />}>{null}</AppShell> },
   { name: 'Bot avatar', axes: { level: ['letter', 'image', 'eye'], size: ['sm', 'md', 'lg', 'xl'] }, texts: ['letter'],
     render: v => <Avatar letter="R" tone="success" size={v.size as 'sm'} picture={v.level === 'letter' ? undefined : PICTURE[v.level as 'image' | 'eye']} /> },
 ];

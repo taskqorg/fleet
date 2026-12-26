@@ -1068,7 +1068,13 @@ func appRoutes() {
 			w.Write(b)
 		}
 	}
-	publicRoute("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/home", http.StatusFound) })
+	publicRoute("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		target := "/live"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+	})
 	assets := http.StripPrefix("/assets/", http.FileServer(noDirs{http.Dir(filepath.Join(dir, "assets"))}))
 	publicRoute("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
 		aw := &assetCacheWriter{ResponseWriter: w}

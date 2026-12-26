@@ -8,6 +8,7 @@
   .shell.pending { visibility: hidden; }
   .shell-main:focus, .detail:focus { outline: none; }
 
+  .brand-link { display: inline-flex; align-items: center; gap: var(--space-2); color: inherit; text-decoration: none; }
   .brand { font-size: var(--font-size-lg); font-weight: var(--font-weight-bold); text-transform: uppercase; letter-spacing: .02em; }
   /* The Fleet mark (D23): six ink cells of a 3x3 grid, an F and a formation. A brand asset, not a registry icon. */
   .brand-mark {

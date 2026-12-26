@@ -109,8 +109,8 @@ export function FocusControl(p: {
         <button
           type="button"
           class="focus-outside t-attention"
-          aria-label={`${p.outside!.n} need you outside focus: show every project`}
-          data-tip="Show every project"
+          aria-label={`${p.outside!.n} need you outside focus: show questions`}
+          data-tip="Open questions outside focus"
           onClick={() => { setOpen(false); p.outside!.onOpen(); }}
         >
           <Icon name="bell" />
@@ -271,12 +271,13 @@ function NavCounter(p: { c: NavCount }) {
 export function NavRail(p: {
   items: NavItem[]; current: string; onGo: (id: string) => void;
   /** The person's pinned ids in their order; onPins gets the whole new list (pin, unpin, reorder). */ pinned: string[]; onPins: (ids: string[]) => void;
-  /** Collapsed to icons. */ mini?: boolean; /** Product name and need-you chip (app shell). */ head?: JSX.Element; /** The current user block, at the bottom. */ foot?: JSX.Element;
+  /** A section that stays above the pinned group. */ first?: string;
+  /** Collapsed to icons. */ mini?: boolean; /** Product link (app shell). */ head?: JSX.Element; /** The current user block, at the bottom. */ foot?: JSX.Element;
   /** The Pinned zone above the user block (RailPinned), when the person turned it on. */ zone?: JSX.Element;
   /** The person's Pinned-zone switch, offered in every item's context menu (nav-rail.md, Pinned). */ pinnedZone?: { on: boolean; set: (on: boolean) => void };
 }) {
   // Ids of sections that no longer exist are dropped here, so they never take a position and leave on the next save.
-  const pinned = createMemo(() => p.pinned.filter(id => p.items.some(i => i.id === id)));
+  const pinned = createMemo(() => p.pinned.filter(id => id !== p.first && p.items.some(i => i.id === id)));
   const [menu, setMenu] = createSignal<string | null>(null);
   let navRef: HTMLElement | undefined;
 
@@ -323,7 +324,7 @@ export function NavRail(p: {
         data-id={id}
         class={['nav-i', { cur: id === p.current, pinned: isPinned() }]}
         {...(inPinned ? reorder.item(id) : {})}
-        onContextMenu={e => { e.preventDefault(); setMenu(menuKey()); }}
+        onContextMenu={e => { if (id === p.first && !p.pinnedZone) return; e.preventDefault(); setMenu(menuKey()); }}
       >
         <a
           href={`#/${id}`}
@@ -332,8 +333,8 @@ export function NavRail(p: {
           aria-description={inPinned ? 'Space to reorder' : undefined}
           onClick={e => { e.preventDefault(); p.onGo(id); }}
           onKeyDown={e => {
-            if (e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(id, inPinned); }
-            else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); setMenu(menuKey()); }
+            if (id !== p.first && e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(id, inPinned); }
+            else if ((id !== p.first || p.pinnedZone) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); setMenu(menuKey()); }
           }}
         >
           <span data-tip={it().label} data-tip-narrow class="nav-ic"><Icon name={it().icon} /></span>
@@ -357,12 +358,14 @@ export function NavRail(p: {
         </Show>
         <Show when={menu() === menuKey()}>
           <span class="menu rail-menu" role="menu" aria-label={it().label}>
-            <button type="button" role="menuitem" ref={focusOnMount} onClick={act(() => toggle(id, inPinned))}>
-              <Icon name={idx() < 0 ? 'pin' : 'pin-off'} />{idx() < 0 ? 'Pin' : 'Unpin'}
-            </button>
+            <Show when={id !== p.first}>
+              <button type="button" role="menuitem" ref={focusOnMount} onClick={act(() => toggle(id, inPinned))}>
+                <Icon name={idx() < 0 ? 'pin' : 'pin-off'} />{idx() < 0 ? 'Pin' : 'Unpin'}
+              </button>
+            </Show>
             <Show when={p.pinnedZone} keyed>
               {b => (
-                <button type="button" role="menuitem" onClick={act(() => b.set(!b.on))}>
+                <button type="button" role="menuitem" ref={id === p.first ? focusOnMount : undefined} onClick={act(() => b.set(!b.on))}>
                   <Icon name={b.on ? 'pin-off' : 'pin'} />{b.on ? 'Hide pinned in navigation' : 'Show pinned in navigation'}
                 </button>
               )}
@@ -373,12 +376,15 @@ export function NavRail(p: {
     );
   };
 
-  const groups = createMemo(() => [...new Set(p.items.map(i => i.group))]);
+  const first = createMemo(() => p.items.find(i => i.id === p.first));
+  const sections = createMemo(() => p.items.filter(i => i.id !== p.first));
+  const groups = createMemo(() => [...new Set(sections().map(i => i.group))]);
   const pins = createMemo(() => reorder.order().map(id => p.items.find(i => i.id === id)).filter((x): x is NavItem => !!x));
 
   return (
     <nav class={['rail', { mini: !!p.mini }]} data-ui="nav-rail" aria-label="Sections" ref={el => { navRef = el; }}>
       <Show when={p.head} keyed>{h => <div class="rail-head">{h}</div>}</Show>
+      <Show when={first()}>{item => <ul class="rail-g" aria-label="Dashboard">{renderItem(item, false)}</ul>}</Show>
       <Show when={pins().length > 0}>
         <ul class="rail-g pinned" aria-label="Pinned" ref={el => { pinnedRef = el; }}>
           <For each={pins()} keyed={i => i.id}>{i => renderItem(i, true)}</For>
@@ -389,7 +395,7 @@ export function NavRail(p: {
         {g => (
           <ul class="rail-g" aria-label={g ?? 'All sections'}>
             <Show when={g}><li class="rail-h">{g}</li></Show>
-            <For each={p.items.filter(i => i.group === g)} keyed={i => i.id}>{i => renderItem(i, false)}</For>
+            <For each={sections().filter(i => i.group === g)} keyed={i => i.id}>{i => renderItem(i, false)}</For>
           </ul>
         )}
       </For>
@@ -414,7 +420,7 @@ function CompactNavCounter(p: { count?: NavCount; tab?: boolean }) {
  */
 export function BottomBar(p: {
   items: NavItem[]; current: string; onGo: (id: string) => void; foot?: JSX.Element;
-  /** The ids of the four tabs in bar order (OR-60: Home, Live, Conversations, Projects); the other items go into More in
+  /** The ids of the four tabs in bar order (OR-60: Live, Conversations, Questions, Projects); the other items go into More in
    *  their rail order. Without it, the first four items. */ tabs?: readonly string[];
   /** First in the More menu: the Pinned zone when it is on (RailPinnedStrip); done closes the menu. */ extra?: (done: () => void) => JSX.Element;
 }) {
