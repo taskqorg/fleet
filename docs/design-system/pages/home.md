@@ -19,7 +19,7 @@ Current and historical installed-app manifest IDs stay stable. Both entry manife
 
 | Former Home surface | Where to act |
 |---|---|
-| Waiting for you and standalone answers | Questions. The same decision card handles answers, rework and evidence. An open decision linked to a Problem lights the Live header indicator, including outside focus. The indicator opens the Problem or the decision if the Problem is absent from the current list. Ignored projects stay excluded. |
+| Waiting for you and standalone answers | Questions. The same decision card handles answers, rework and evidence. An open decision linked to a Problem lights the Live header indicator when no critical paused-owner problem needs it, including outside focus. The indicator opens the Problem or the decision if the Problem is absent from the current list. Ignored projects stay excluded. |
 | Only you | Questions › Only you, scoped by the existing owner-action authority. |
 | Outside focus | Focus indicator → Questions outside focus. The Questions rail badge counts in focus. Both use the ordinary people inbox. A separate outside-focus view in Problems leaves the saved focus alone. |
 | Pulse and Balance | Live shows workload, placement and outages. Conversations shows sessions by status, History shows executions, and Tasks shows work items. Counts describe those distinct records. |

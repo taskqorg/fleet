@@ -133,15 +133,22 @@ export function Live(props: { wall: boolean }) {
         && !p.source.startsWith('host-') && !stalls.data?.stalls.some(stall => stall.taskId === taskId);
     });
   });
-  const checkPath = () => {
+  const liveCheck = createMemo(() => {
+    const critical = pausedCheck();
+    if (critical) return {
+      path: problemPath(critical.code),
+      label: 'Open critical problem with paused owner',
+      kind: 'danger' as const,
+    };
     const question = escalation();
-    if (question) {
-      const problem = !checks.error && !checks.stale && checks.data?.problems.find(p => p.questionId === question.id);
-      return problem ? problemPath(problem.code) : '/questions/' + encodeURIComponent(question.code ?? question.id);
-    }
-    const problem = pausedCheck();
-    return problem && problemPath(problem.code);
-  };
+    if (!question) return;
+    const problem = !checks.error && !checks.stale && checks.data?.problems.find(p => p.questionId === question.id);
+    return {
+      path: problem ? problemPath(problem.code) : '/questions/' + encodeURIComponent(question.code ?? question.id),
+      label: 'Open problem awaiting a decision',
+      kind: 'attention' as const,
+    };
+  });
   let visitRecorded = false;
   createEffect(() => !props.wall && !!me.data?.roles?.some(role => role !== 'viewer') && !me.error &&
     !!liveTasks.data && liveTasks.state === 'current' && !liveTasks.stale && !liveTasks.error, ready => {
@@ -662,11 +669,11 @@ export function Live(props: { wall: boolean }) {
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <Show when={canShowChecks()}>
         <ShellStatus>
-          <span class={checkPath() ? undefined : 'live-quiet-check'}>
-            <Button label={escalation() ? "Open problem awaiting a decision" : "Open critical problem with paused owner"}
-              icon="triangle-alert" iconOnly kind={escalation() ? "attention" : "danger"}
+          <span class={liveCheck() ? undefined : 'live-quiet-check'}>
+            <Button label={liveCheck()?.label ?? "Open critical problem with paused owner"}
+              icon="triangle-alert" iconOnly kind={liveCheck()?.kind ?? "danger"}
               onClick={e => {
-                const path = checkPath();
+                const path = liveCheck()?.path;
                 if (path) go(path, { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined });
               }} />
           </span>
