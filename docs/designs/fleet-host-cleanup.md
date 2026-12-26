@@ -148,6 +148,10 @@ For an ad hoc heavy command, use `scripts/check-scratch.sh -- command …`. In t
 
 The runner requires an absolute `TMPDIR` on a recognized disk filesystem and at least 8 GiB free before starting. This is startup headroom for the observed roughly 4.9 GB fixture plus build scratch. It is neither a disk reservation nor a quota. A check that writes a separate output directory must put it on disk too. The runner makes a private directory, sets the Go and general temporary paths, and stops only its own PostgreSQL before removing scratch. Abrupt execution termination uses the existing run marker and run-directory cleanup. Keep any requested artifacts in the worktree or the output directory.
 
+Run one heavy check in the foreground of its Fleet shell call. Cancel the owned call with its process-group control, or stop that specific Fleet execution and wait for its cleanup result. Sending TERM to the `go test` PID alone can leave compiler processes running.
+
+If you supervise the command from a shell, start it in a dedicated group with `setsid` and record the group's identity when it starts. Verify the leader and group with `ps -o pid=,pgid=,sid=,lstart=,comm= -p "$leader"` before using `kill -TERM -- "-$pgid"`. After waiting for the command, check the recorded group with `ps -eo pid=,ppid=,pgid=,stat=,comm= | awk -v group="$pgid" '$3 == group && $4 !~ /^Z/'`. Expect no live members, including reparented compilers. Check the runner's PostgreSQL stop result separately, since the postmaster starts its own session. If group ownership or cleanup is uncertain, use the specific Fleet execution's stop and cleanup result.
+
 ### 9. Retention: releases and session directories
 
 * **Releases.** `fleet-update` keeps `current` and `previous`, with the harness versions they use. See [self-update](fleet-self-update.md).
