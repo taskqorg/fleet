@@ -48,7 +48,7 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
   };
   const fromMark = (trackId: string, mark: HostMark, button: HTMLElement): TrackPoint => {
     const bounds = button.getBoundingClientRect();
-    return { trackId, time: Math.max(plot().from, mark.span?.from ?? mark.bin ?? plot().from),
+    return { trackId, time: Math.max(plot().from, mark.span?.from ?? (mark.bin == null ? plot().from : mark.bin + hostActivityBucket / 2)),
       runId: mark.span?.run.id, bin: mark.bin, x: bounds.left + bounds.width / 2, y: bounds.top };
   };
   const marks = () => plot().tracks.find(track => track.id === position()?.trackId)?.marks ?? [];
@@ -88,7 +88,7 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
   const jobs = () => {
     const sample = position();
     if (!sample) return [];
-    if (!pinned()) return plot().bins.get(sample.bin ?? plot().binAt(sample.time)) ?? [];
+    if (!pinned()) return plot().bins.get(plot().binAt(sample.time)) ?? [];
     const from = sample.bin ?? plot().binAt(sample.time);
     return plot().spans.filter(span => span.kind === 'job' && span.from >= from && span.from < from + hostActivityBucket);
   };
@@ -176,7 +176,7 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
               }}
               onFocus={event => { if (!pinned()) setHover(fromMark(track().id, mark(), event.currentTarget)); }} onBlur={clear}
               data-ink={mark().tone} data-active={mark().span?.live ? 'yes' : undefined}
-              data-current={position()?.runId && mark().span?.run.id === position()?.runId || position()?.bin != null && mark().bin === position()?.bin ? 'yes' : undefined}
+              data-current={position()?.runId && mark().span?.run.id === position()?.runId || position()?.bin != null && mark().bin === currentBin() ? 'yes' : undefined}
               style={{ left: mark().left + '%', width: mark().width + '%',
                 top: (mark().bar ? hostJobsTrackHeight - mark().bar!.height : mark().lane * 11 + 2) + 'px',
                 height: (mark().bar?.height ?? 8) + 'px',
