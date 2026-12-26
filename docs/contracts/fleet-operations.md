@@ -25,6 +25,7 @@ The coordinator's watchdog, not HAL0, reports HAL0 itself down ([rule 6](../desi
 ## Payload retention
 
 - Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.
+- Full execution event reads hydrate and verify archived payloads concurrently, preserving the full records and their established order.
 
 ## Host diagnosis and capacity
 
