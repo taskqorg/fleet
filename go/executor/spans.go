@@ -948,6 +948,16 @@ func executionSpan(execution string, l *live) {
 	} else {
 		s.Set("missing.cpu_seconds", "no sample")
 	}
+	memory := l.workerExit.ScopeMemory
+	if memory.Peak > 0 {
+		s.Set("fleet.worker.memory_peak_bytes", strconv.FormatUint(memory.Peak, 10))
+	}
+	if memory.SampledPeak > 0 {
+		s.Set("fleet.worker.memory_sampled_peak_bytes", strconv.FormatUint(memory.SampledPeak, 10))
+	}
+	if memory.Limit > 0 {
+		s.Set("fleet.worker.memory_limit_bytes", strconv.FormatUint(memory.Limit, 10))
+	}
 	switch {
 	case l.workerExit.TimedOut:
 		s.Fail("timeout")

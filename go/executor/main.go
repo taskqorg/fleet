@@ -176,6 +176,8 @@ var subcommands = map[string]func(args []string) error{
 	"connection":     connectionCLI, // connection call <connection> <tool> [spec file]
 	"site-pass":      sitePassCLI,   // site-pass <project> <target> --out <file> [--curl] [--renew]
 	"local-agent":    localAgentCLI, // local-agent <claude|codex|antigravity> <token name> [< token]
+
+	"worker-scope-probe": workerScopeProbe,
 }
 
 // childSpans: a subcommand is a child of the executor; its spans join the executor's staged file, which the executor
