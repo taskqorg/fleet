@@ -46,7 +46,6 @@ type executor struct {
 	token         string
 	host          string
 	live          map[string]*live
-	scopeWorkers  bool
 	sessions      string
 	harnessCache  map[string]M
 	storeCfg      *storeFile
@@ -73,6 +72,10 @@ type executor struct {
 	loadPressure  contract.HostLoad // swap, compressor, tmpfs and top consumers, sampled with memory
 	loadMemTotal  float64
 	loadMemOK     bool
+
+	workerSlicePath       string
+	workerScopeProperties []string
+	workerScopeReadiness  *contract.HostReadinessEntry
 
 	storeProbeTrace json.RawMessage // paired with storeLast for the normal poll
 
@@ -258,7 +261,9 @@ func runExecutor() error {
 	}
 	logStatus(db, host)
 	e := &executor{db: db, ex: db, root: root, url: url, token: token, host: host, live: map[string]*live{}, sessions: sessions, harnessCache: map[string]M{}, storeCfg: storeConfig(), startedAt: logStarted.UnixMicro()}
-	e.scopeWorkers = runtime.GOOS == "linux"
+	if runtime.GOOS == "linux" {
+		e.initWorkerScope()
+	}
 	if err := requeueUnauthorized(db); err != nil {
 		return err
 	}
@@ -678,6 +683,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	hostPaths, _ := fresh(s, &s.hostPaths)
 	tools, _ := fresh(s, &s.tools)
 	readiness, _ := fresh(s, &s.readiness)
+	if e.workerScopeReadiness != nil {
+		readiness = append([]contract.HostReadinessEntry{*e.workerScopeReadiness}, readiness...)
+	}
 	gitConns, _ := fresh(s, &s.gitConns)
 	load, _ := fresh(s, &s.load)
 	update, _ := fresh(s, &s.update)
