@@ -91,6 +91,7 @@ CREATE OR REPLACE TRIGGER execution_spend_exec_upd AFTER UPDATE ON execution REF
 CREATE OR REPLACE TRIGGER execution_tombstone BEFORE INSERT ON execution FOR EACH ROW EXECUTE FUNCTION fleet_inherit_tombstone('parent_execution_id');
 CREATE OR REPLACE TRIGGER execution_touch BEFORE UPDATE ON execution FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE OR REPLACE TRIGGER execution_wait BEFORE UPDATE OF state, wait_reason ON execution FOR EACH ROW WHEN (old.wait_reason IS NOT NULL OR new.wait_reason IS NOT NULL) EXECUTE FUNCTION fleet_execution_wait();
+CREATE OR REPLACE TRIGGER inventory_execution_transcript AFTER INSERT OR UPDATE OF data ON execution FOR EACH ROW EXECUTE FUNCTION inventory_transcript_ref_sync();
 CREATE OR REPLACE TRIGGER lab_trial_execution AFTER INSERT OR UPDATE OF data, kind, experiment_id, state, ended_at, observation, variant ON execution FOR EACH ROW WHEN (new.kind = 'pipeline_run'::execution_kind AND new.experiment_id IS NOT NULL) EXECUTE FUNCTION fleet_lab_trial_execution();
 CREATE OR REPLACE TRIGGER resource_align_totals_owner AFTER UPDATE OF project_id ON execution FOR EACH ROW EXECUTE FUNCTION resource_align_totals_owner();
 CREATE OR REPLACE TRIGGER resource_capture_execution AFTER INSERT OR DELETE OR UPDATE ON execution FOR EACH ROW EXECUTE FUNCTION resource_capture_execution();
@@ -179,6 +180,7 @@ CREATE OR REPLACE TRIGGER run_token_tombstone BEFORE INSERT ON run_token FOR EAC
 CREATE OR REPLACE TRIGGER score_change AFTER INSERT OR DELETE OR UPDATE ON score FOR EACH ROW EXECUTE FUNCTION fleet_change();
 
 -- session
+CREATE OR REPLACE TRIGGER inventory_session_transcript AFTER INSERT OR UPDATE OF payload ON session FOR EACH ROW EXECUTE FUNCTION inventory_transcript_ref_sync();
 CREATE OR REPLACE TRIGGER session_change AFTER INSERT OR DELETE OR UPDATE ON session FOR EACH ROW EXECUTE FUNCTION fleet_change();
 CREATE OR REPLACE TRIGGER session_director_immutable BEFORE UPDATE ON session FOR EACH ROW EXECUTE FUNCTION fleet_session_director_immutable();
 CREATE OR REPLACE TRIGGER session_summary_session AFTER INSERT OR UPDATE ON session FOR EACH ROW EXECUTE FUNCTION fleet_session_summary_session();

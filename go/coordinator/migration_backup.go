@@ -109,6 +109,7 @@ var reviewedTriggers = map[string]string{
 	"fleet_task_derived_touch":         "ec9e021cb1e00e9d", // recomputes task_derived; derived
 	"fleet_task_span":                  "8393b7d72a562b1f", // appends to wake_outbox
 	"fleet_task_state_at":              "a03ee8c17d9327cd", // own row: state_at, only with a new state
+	"inventory_transcript_ref_sync":    "4e7ffc4880b9819f", // refreshes transcript lookup references; derived
 	"resource_capture_execution":       "4fa56e1d8d18c5ac", // queues resource_work
 	"resource_capture_metadata":        "33b4f59828e7e123", // queues resource_metadata_repair
 	"resource_capture_totals":          "2a15bab71aa4ddbc", // queues resource_work

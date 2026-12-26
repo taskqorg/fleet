@@ -375,6 +375,17 @@ ALTER TABLE host_update ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON host_update;
 CREATE POLICY project_scope ON host_update FOR ALL TO public USING ((fleet_visible(project_id) OR (holder = current_setting('fleet.person'::text, true))));
 
+-- inventory_transcript_ref
+ALTER TABLE inventory_transcript_ref ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS inventory_transcript_source ON inventory_transcript_ref;
+CREATE POLICY inventory_transcript_source ON inventory_transcript_ref FOR SELECT TO public USING (((EXISTS ( SELECT 1
+   FROM session s
+  WHERE (s.id = inventory_transcript_ref.session_id)
+ OFFSET 0)) OR (EXISTS ( SELECT 1
+   FROM execution e
+  WHERE (e.id = inventory_transcript_ref.execution_id)
+ OFFSET 0))));
+
 -- lab_trial
 ALTER TABLE lab_trial ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS visible ON lab_trial;
