@@ -572,17 +572,21 @@ func (q *Queries) BotMemoryRevisionInsert(ctx context.Context, arg BotMemoryRevi
 
 const botNativeWorkspaceSession = `-- name: BotNativeWorkspaceSession :one
 SELECT coalesce((
-  SELECT e.data->>'sessionId'
-  FROM execution e
-  WHERE e.session_id = $1 AND e.kind = 'agent_run'
-    AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
-    AND nullif(e.data->>'sessionId', '') IS NOT NULL
-    AND EXISTS (
-      SELECT 1 FROM event v
-      WHERE v.execution_id = e.id AND v.type = 'thread.started' AND v.tombstoned_at IS NULL
-        AND v.payload#>>'{data,thread_id}' = $2::text
-    )
-  ORDER BY e.seq DESC
+  SELECT started.data->>'sessionId'
+  FROM (
+    SELECT e.data, e.seq
+    FROM execution e
+    WHERE e.session_id = $1 AND e.kind = 'agent_run'
+      AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM event v
+        WHERE v.execution_id = e.id AND v.type = 'thread.started' AND NOT v.delta AND v.tombstoned_at IS NULL
+          AND v.payload#>>'{data,thread_id}' = $2::text
+      )
+    OFFSET 0
+  ) started
+  WHERE nullif(started.data->>'sessionId', '') IS NOT NULL
+  ORDER BY started.seq DESC
   LIMIT 1
 ), '')::text AS workspace_session_id
 `
@@ -594,6 +598,9 @@ type BotNativeWorkspaceSessionParams struct {
 
 // The retained execution snapshot names the session directory used by the host.
 // Migration 117 moved the relational session IDs while leaving the launch snapshot intact.
+// Dispatch runs this under the global write queue, and a conversation that holds no match is walked whole (P-5116).
+// NOT v.delta (a thread.started is no stream chunk) lets event_type find a run's thread.started without reading its
+// other events; OFFSET 0 keeps the large execution data unread for runs without a match.
 func (q *Queries) BotNativeWorkspaceSession(ctx context.Context, arg BotNativeWorkspaceSessionParams) (string, error) {
 	row := q.db.QueryRow(ctx, botNativeWorkspaceSession, arg.SessionID, arg.NativeID)
 	var workspace_session_id string
