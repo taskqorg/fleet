@@ -38,6 +38,7 @@ type executor struct {
 	snapshot      hostSnapshot // host facts for the poll, refreshed off it
 	platform      string       // platform(), read once at startup
 	obsDB         *sql.DB      // the host report's own journal reader: a WAL read never waits behind e.db's transaction
+	cleanupDB     *sql.DB      // historical sweep reads share neither the writer nor the report's connections
 	attemptProbe  attemptProbe
 	lastSendMs    atomic.Int64 // last command poll sent, in the watchdog’s monotonic clock
 	reporting     atomic.Bool  // one report-only poll at a time across both heartbeat loops
@@ -305,6 +306,12 @@ func runExecutor() error {
 	} else {
 		fmt.Fprintf(os.Stderr, "executor: report reader unavailable, the report reads the main journal handle: %v\n", err)
 	}
+	if r, err := openJournalReader(journal); err == nil {
+		defer r.Close()
+		e.cleanupDB = r
+	} else {
+		fmt.Fprintf(os.Stderr, "executor: cleanup journal reader unavailable: %v\n", err)
+	}
 	// The release paths are read once here, before any poll: the poll never makes the first read.
 	releaseHarnesses()
 	releaseTools()
@@ -560,8 +567,7 @@ const commandHeartbeatEvery = time.Second
 // journalReadTimeout bounds every journal read of the host report: a blocked journal costs the report a field, never the report.
 var journalReadTimeout = 3 * time.Second
 
-// sweepOffPoll is the low-disk sweep. It queries the journal writer, so it never runs inside the poll that reports the
-// pressure: one sweep at a time, on its own goroutine.
+// sweepOffPoll runs the low-disk sweep on its own goroutine so the filesystem work stays off the poll.
 func (e *executor) sweepOffPoll(gen int64, tier int) {
 	errtrack.Go("disk.sweep", func() {
 		for !e.sweeping.CompareAndSwap(false, true) { // another sweep runs: wait for it, the episode needs its own
@@ -575,7 +581,12 @@ func (e *executor) sweepOffPoll(gen int64, tier int) {
 		}
 		defer e.sweeping.Store(false)
 		_, turn := obs.Start(e.baseCtx(), "pass.disk-sweep", obs.KindPass)
-		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", tier).record("disk-pressure")
+		roots := e.sessionSweepRoots()
+		c := e.sweepLocal(roots, os.Getenv("FLEET_TMP_SWEEP") == "owned", tier)
+		if e.baseCtx().Err() == nil {
+			c.add(e.sweepWorktreeRegistrations(roots, e.knownRepositories(e.baseCtx())))
+		}
+		c.record("disk-pressure")
 		turn.End(nil)
 		finishUrgentSweep(gen)
 	})
