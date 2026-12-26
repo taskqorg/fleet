@@ -118,7 +118,11 @@ func startTelemetry(ctx context.Context, a *App) {
 		stopTelemetry = func() { a.store.meter.writeOut(); cancel(); spanWriter.Wait(2 * time.Second) }
 		spanWriter.Run(wctx)
 		obs.SetSink(spanWriter.Add)
-		startGoProfiles(ctx)
+		// Start once in the owned background loop. The profiler keeps its own cadence until shutdown.
+		everyWake(ctx, "", 0, ctx.Done(), true, func(ctx context.Context, _ bool) error {
+			obs.RunGoProfiles(ctx)
+			return nil
+		})
 		every(ctx, "", time.Minute, func(context.Context) error {
 			a.store.meter.writeOut()
 			if err := drainSpanFiles(); err != nil {

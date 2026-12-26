@@ -2,13 +2,11 @@ package obs
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"log"
 	"os"
 	"runtime"
 	"runtime/pprof"
-	"slices"
 	"strconv"
 	"time"
 )
@@ -82,39 +80,24 @@ func recordGoProfile(ctx context.Context, start time.Time, kind string, data []b
 	name := GoProfilePrefix + kind
 	_, marker := StartAt(ctx, name, KindCheck, start)
 	marker.EndReading()
-	type frame struct {
-		name string
-		functionTime
+	var totalSelf int64
+	for fn, value := range values {
+		totalSelf += max(0, value.self-previous[fn].self)
 	}
-	var frames []frame
+	// Rank on read. A fixed number of cumulative rows can fill with wrappers
+	// and hide meaningful work further down the same call stacks.
+	cutoff := max(1, totalSelf/100)
 	for fn, value := range values {
 		old := previous[fn]
-		self, cumulative := value.self-old.self, value.cumulative-old.cumulative
-		if cumulative > 0 {
-			frames = append(frames, frame{fn, functionTime{max(0, self), cumulative}})
+		cumulative := value.cumulative - old.cumulative
+		if cumulative < cutoff {
+			continue
 		}
-	}
-	seen := make(map[string]bool)
-	for _, weight := range []func(frame) int64{
-		func(f frame) int64 { return f.self },
-		func(f frame) int64 { return f.cumulative },
-	} {
-		slices.SortFunc(frames, func(a, b frame) int {
-			if byWeight := cmp.Compare(weight(b), weight(a)); byWeight != 0 {
-				return byWeight
-			}
-			return cmp.Compare(a.name, b.name)
-		})
-		for _, f := range frames[:min(10, len(frames))] {
-			if weight(f) == 0 || seen[f.name] {
-				continue
-			}
-			seen[f.name] = true
-			_, span := StartAt(ctx, name+"/"+f.name, KindCheck, start)
-			span.DurationNs = uint64(f.cumulative)
-			span.Set("fleet.profile.self_ms", strconv.FormatFloat(float64(f.self)/1e6, 'f', -1, 64))
-			span.EndReading()
-		}
+		_, span := StartAt(ctx, name+"/"+fn, KindCheck, start)
+		span.DurationNs = uint64(cumulative)
+		self := max(0, value.self-old.self)
+		span.Set("fleet.profile.self_ms", strconv.FormatFloat(float64(self)/1e6, 'f', -1, 64))
+		span.EndReading()
 	}
 	return values
 }
