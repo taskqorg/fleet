@@ -36,6 +36,7 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 		return nil, false
 	}
 	targets := map[string]readinessItem{}
+	observed := map[string]int64{}
 	var order []string
 	for _, repo := range cfg.Repos {
 		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
@@ -74,9 +75,19 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 			continue // the deadline prevented the checks from running
 		}
 		bound[host] = true
+		policyChecks := map[string]contract.ReadinessCheck{}
 		for _, c := range checks {
-			i, ok := targets[c.Target]
-			if !ok || !c.ProjectPolicy() || i.State == itemRefused {
+			if c.ProjectPolicy() {
+				policyChecks[c.Target] = c
+			}
+		}
+		for _, target := range order {
+			c, reported := policyChecks[target]
+			i := targets[target]
+			at := row.ObservedAtMs
+			// Keep an explicit refusal. Otherwise a safe read must be newer than any unavailable reading.
+			if i.State == itemRefused || c.Status != contract.CheckStatusFailed &&
+				(at < observed[target] || at == observed[target] && c.Status == contract.CheckStatusOk) {
 				continue
 			}
 			const test = "GitLab repository settings read"
@@ -88,12 +99,15 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 				readinessProve(&i, test, row.ObservedAtMs)
 				i.Note = nil
 			default:
-				if i.State == itemNotTested {
-					readinessFail(&i, itemNoAnswer, test, row.ObservedAtMs, "Fleet", "Repeats at the next readiness check")
+				if reported {
+					readinessFail(&i, itemNoAnswer, test, at, "Fleet", "Repeats at the next readiness check")
 					i.Note = optStr(firstString(deref(c.Reason), "GitLab pipeline merge policy unavailable"))
+				} else {
+					i = readinessNew(i.Kind, i.Label, "")
+					i.Next = "The readiness check did not report this policy"
 				}
 			}
-			targets[c.Target] = i
+			targets[target], observed[target] = i, at
 		}
 	}
 	held := slices.Contains(slices.Collect(maps.Values(bound)), false)
