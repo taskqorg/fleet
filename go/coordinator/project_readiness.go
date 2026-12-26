@@ -872,6 +872,22 @@ func publishingOff(bundle []byte) bool {
 	return json.Unmarshal(bundle, &b) == nil && b.Settings.Execution.Forge != nil && !*b.Settings.Execution.Forge
 }
 
+// publishingRefused: why a queued run must not start: it publishes (a pipeline step that does, or a publishing profile
+// with write access) and the project, as it is saved now, never does. A pipeline run's frozen definition does not count.
+func publishingRefused(q *Request, e *dispatchExecution) (string, error) {
+	profile := agentView[struct {
+		Publishing bool `json:"publishing"`
+	}](e.AgentConfig)
+	if !publishes(e) || deref(e.PipelineStepID) == "" && !profile.Publishing {
+		return "", nil
+	}
+	head, _, err := headText(q, "project", deref(e.projectID()))
+	if err != nil || !publishingOff(head) {
+		return "", err
+	}
+	return "This project does not publish (execution.forge is false), so work that publishes does not start", nil
+}
+
 // projectReadinessOf is the one judgement: project -> ready, not ready or not proven, with its items.
 func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObject) (readinessReport, error) {
 	settings := withResolvedRoles(q, raw) // grants and roles read the effective roles

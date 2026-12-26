@@ -2672,7 +2672,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := adoptCurrentProject(q, &e); err != nil { // the project as it is now (start_project.go)
 			return err
 		}
-		if msg, err := roleMappingRemoved(q, &e); err != nil || msg != "" {
+		msg, err := roleMappingRemoved(q, &e)
+		if err == nil && msg == "" {
+			msg, err = publishingRefused(q, &e)
+		}
+		if err != nil || msg != "" {
 			if err != nil {
 				return err
 			}

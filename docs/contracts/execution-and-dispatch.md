@@ -76,7 +76,7 @@ Only the owner or full access takes a needed item away: `access_grant_revoke` is
 - each declared site target, as the judged host verified it;
 - each outside service connection opened to the project, or named by its role and worker profiles and open to every project.
 
-Publishing that is not turned on, a missing repository and a project with no bound host are items that are not set up. A saved `execution.forge: false` is the decision that a project never publishes: it has no publishing item and no `Connection for` item (reading its code is still proven), and a pipeline step that publishes or a publishing profile with write access is refused there; a missing value is still a gap. Project policy (a merge that needs no green pipeline) and branch rules that cannot be read are shown and do not make a project unready.
+Publishing that is not turned on, a missing repository and a project with no bound host are items that are not set up. A saved `execution.forge: false` is the decision that a project never publishes: it has no publishing item and no `Connection for` item (reading its code is still proven), and a queued pipeline step that publishes, or publishing profile with write access, does not start there and says why; a missing value is still a gap. Project policy (a merge that needs no green pipeline) and branch rules that cannot be read are shown and do not make a project unready.
 
 The project is judged on its best bound host that `placement.only.hosts` allows: the fewest missing items, then the fewest unproven ones. Every known-missing item makes it `not_ready`; otherwise any unproven item makes it `not_proven`.
 
