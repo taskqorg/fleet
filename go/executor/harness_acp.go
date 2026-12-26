@@ -4,6 +4,7 @@ package main
 // AcpSessionRuntime. Behavioural reuse only; no source copied. Fleet owns admission, logs and process cleanup.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -34,6 +35,9 @@ type acpSession struct {
 	steers       map[int]acpSteer // by the id of the steer's prompt
 	steeredUsage any              // the usage of the prompts a steer ended
 	quotaText    strings.Builder
+	// refused: the last action Antigravity was refused and wrote no text after; continued: the prompts sent to go on.
+	refused   string
+	continued int
 	// readRoots: the run's staged inputs and, with a browser grant, staged captures. A read_file request for a path
 	// inside one is granted once, any other path is refused.
 	readRoots []string
@@ -106,37 +110,37 @@ func (s *acpSession) Steer(text, command string) map[string]any {
 
 // steerAnswer handles a response a steer changes: the refusal of a steer's prompt, and the end of a prompt a later one
 // replaced. handled false: this response ends the turn.
-func (s *acpSession) steerAnswer(f rpcFrame, v M) (ev M, done, handled bool, err error) {
+func (s *acpSession) steerAnswer(f rpcFrame, v M) (out []M, ev M, done, handled bool, err error) {
 	id, ok := num(f.ID.V)
 	if !ok || s.stage != 5 {
-		return nil, false, false, nil
+		return nil, nil, false, false, nil
 	}
 	if steer, ok := s.steers[int(id)]; ok && f.Error.Set && acpQuotaRejection(f, v) == nil {
 		delete(s.steers, int(id))
 		ev = M{"type": "steer.result", "commandId": steer.command, "ok": false, "native": v}
 		if int(id) != s.promptID {
-			return ev, false, true, nil
+			return nil, ev, false, true, nil
 		}
 		s.promptID = steer.previous
 		if steer.ended == nil {
-			return ev, false, true, nil
+			return nil, ev, false, true, nil
 		}
 		// The earlier prompt had already ended: its answer ends the turn.
-		_, turn, done, err := s.Receive(steer.ended)
+		out, turn, done, err := s.Receive(steer.ended)
 		if turn != nil {
 			turn["refusedSteer"] = steer.command
 		}
-		return turn, done, true, err
+		return out, turn, done, true, err
 	}
 	for next, steer := range s.steers {
 		if steer.previous == int(id) && !f.Error.Set {
 			steer.ended = v
 			s.steers[next] = steer
 			s.steeredUsage = addCounts(s.steeredUsage, jAt(v, "result", "usage"))
-			return nil, false, true, nil
+			return nil, nil, false, true, nil
 		}
 	}
-	return nil, false, false, nil
+	return nil, nil, false, false, nil
 }
 
 // taken marks the event that shows the agent working on a steer: the first one after the prompt it replaced ended, or
@@ -437,11 +441,14 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 				}
 			}
 			reply = M{"jsonrpc": "2.0", "id": id, "result": M{"outcome": outcome}}
+			if pharness(s.profile) == "antigravity" && s.stage == 5 && params.SessionID == s.session {
+				s.refused = cmp.Or(params.ToolCall.Title, params.ToolCall.Name, "a tool call")
+			}
 		}
 		return []M{reply}, M{"type": "permission.refused", "native": v}, false, nil
 	}
-	if ev, done, handled, err := s.steerAnswer(f, v); handled {
-		return nil, ev, done, err
+	if out, ev, done, handled, err := s.steerAnswer(f, v); handled {
+		return out, ev, done, err
 	}
 	if f.Error.Set {
 		ev := acpQuotaRejection(f, v)
@@ -583,6 +590,20 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		if reset := antigravityQuotaReset(s.quotaText.String(), nowMs()); reset != nil {
 			return s.rejectQuota(reset, v)
 		}
+		// Antigravity can end its turn on a refusal although it was answered "deny": the same session is asked to go on.
+		if isStr(r.StopReason, "end_turn") && s.refused != "" && s.continued < 3 {
+			s.continued++
+			s.steeredUsage = addCounts(s.steeredUsage, r.Usage)
+			s.quotaText.Reset()
+			next := max(s.promptID, 99) + 1
+			s.promptID = next
+			ev := M{"type": "turn.continued", "refused": s.refused, "native": v}
+			if id, ok := num(f.ID.V); ok {
+				s.taken(ev, int(id))
+			}
+			text := "Fleet refused this action: " + s.refused + "\nDo not retry it. Go on with the task without it and finish with your answer."
+			return []M{acpRequest(next, "session/prompt", M{"sessionId": s.session, "prompt": []any{M{"type": "text", "text": text}}})}, ev, false, nil
+		}
 		s.stage = 6
 		if r.StopReason == nil {
 			return nil, nil, false, errors.New("ACP stop reason missing")
@@ -597,6 +618,9 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 			ev["durationMs"] = max(nowMs()-s.promptStartedAtMs, int64(0))
 			s.promptStartedAtMs = 0
 		}
+		if stop == "end_turn" && s.refused != "" {
+			ev["endedAfterRefusal"] = s.refused
+		}
 		if id, ok := num(f.ID.V); ok {
 			s.taken(ev, int(id))
 		}
@@ -606,7 +630,11 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 			if pharness(s.profile) == "antigravity" && s.stage == 5 {
 				update := typed[acpUpdate](p.Update)
 				if update.SessionUpdate == "agent_message_chunk" {
-					s.quotaText.WriteString(textOf(update.Content.V))
+					text := textOf(update.Content.V)
+					s.quotaText.WriteString(text)
+					if text != "" {
+						s.refused = ""
+					}
 				}
 			}
 			ev := M{"type": "acp.update", "update": p.Update.V, "native": v}

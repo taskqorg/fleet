@@ -167,6 +167,20 @@ func TestRunOutcome(t *testing.T) {
 	if ended != nil || early || no["refusedSteer"] != "c2" || no["type"] != "turn.completed" || !done || err != nil {
 		t.Errorf("refused steer: %v %t, %v %t %v", ended, early, no, done, err)
 	}
+	// A turn that ends on a refusal without a word is continued three times, then ends and says so (T-FLT-1442).
+	denied := &acpSession{stage: 5, session: "s", profile: M{"harness": "antigravity"}}
+	denied.Receive(j(`{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"title":"File /etc/hostname"}}}`))
+	for i, id := range []string{"5", "100", "101"} {
+		out, ev, done, err := denied.Receive(j(`{"id":` + id + answer))
+		if err != nil || done || ev["type"] != "turn.continued" || len(out) != 1 || !strings.Contains(enc(out[0]["params"]), "File /etc/hostname") {
+			t.Errorf("continuation %d: %v %v %t %v", i+1, out, ev, done, err)
+		}
+	}
+	out, ev, done, err := denied.Receive(j(`{"id":102` + answer))
+	if reply := enc(new(blocks).Project("antigravity", ev, 1)["blocks"]); err != nil || !done || out != nil || enc(ev["usage"]) != `{"inputTokens":8}` ||
+		!strings.Contains(reply, "ended after a refusal: File /etc/hostname") {
+		t.Errorf("after three continuations: %v %v %t %v %s", out, ev, done, err, reply)
+	}
 	if (&acpSession{stage: 5, profile: M{"harness": "acp"}}).Steer("more", "c3") != nil {
 		t.Error("a generic ACP agent took a steer")
 	}

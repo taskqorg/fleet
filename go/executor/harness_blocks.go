@@ -406,6 +406,9 @@ func (b *blocks) own(h string, v M, e harnessEvent, at uint64) []any {
 			}
 		}
 	case isACP(h):
+		if action, ok := str(v["endedAfterRefusal"]); ok { // part of the run's reply (acpSession)
+			out = append(out, textBlock("text", "The run ended after a refusal: "+action)...)
+		}
 		if r := e.result().Response; r != nil {
 			out = append(out, textBlock("text", *r)...)
 		}
