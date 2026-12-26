@@ -1009,8 +1009,12 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
  definitions,(CASE WHEN $1::timestamptz IS NULL THEN data->'report' END)::jsonb AS report,
  (CASE WHEN $1::timestamptz IS NULL THEN data#>'{runHealth,work}' END)::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail
-FROM (SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
- account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,data,definitions,
+FROM (
+ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
+  account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,definitions,system_actor,seq,
+  CASE WHEN $1::timestamptz IS NULL AND kind<>'tool_run' THEN stored_data || '{}'::jsonb ELSE stored_data END AS data
+ FROM (SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
+ account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,data AS stored_data,definitions,
  system_actor,seq
 FROM execution_observation execution
 WHERE ($2::text IS NULL OR id = $2)
@@ -1041,7 +1045,10 @@ WHERE ($2::text IS NULL OR id = $2)
  AND NOT coalesce(project_id = ANY($13::text[]), false) AND (NOT $14::boolean OR project_id IS NOT NULL)
  AND ($15::bigint IS NULL OR (seq,id) > ($15::bigint, $16::text))
 ORDER BY seq,id
-LIMIT $17::int) page
+LIMIT $17::int) picked
+ ORDER BY seq,id
+ OFFSET 0
+) page
 ORDER BY seq,id
 `
 
@@ -1099,8 +1106,9 @@ type TaskExecutionsPageRow struct {
 // or anything else (none); projects and excluded as in TaskQuestions. A pipeline step's end is its typed column or
 // the millisecond end older steps kept in data (never inferred from duration, updated_at or the clock; bounds keep the
 // timestamp representable, nested CASE protects casts of malformed legacy JSON).
-// The inner query picks the page and passes data through as stored; only the outer list reads JSON inside it. In one
-// level PostgreSQL unpacks data of every matching row before the sort and the limit drop all but the page (P-5129).
+// Pick the page while data is still stored. Open each selected run payload once for the report and run work, with
+// OFFSET 0 to keep PostgreSQL from folding that work into each separate field read. Keep the stored payload for Home,
+// which skips both fields, and for tool calls, whose payloads are usually small.
 func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPageParams) ([]TaskExecutionsPageRow, error) {
 	rows, err := q.db.Query(ctx, taskExecutionsPage,
 		arg.HomeSince,

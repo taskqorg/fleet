@@ -4321,6 +4321,35 @@ func init() {
 		return questionRow(q, "", answeredID)
 	})
 	op("executions_list", func(q *Request, r *contract.ExecutionsListRequest) (contract.ExecutionsListReply, error) {
+		if span := obs.From(q.ctx()); span != nil {
+			var filters []string
+			for _, filter := range []struct {
+				name string
+				set  bool
+			}{
+				{"after", r.After != nil},
+				{"botId", r.BotId != nil},
+				{"excludeProjectIds", r.ExcludeProjectIds != nil},
+				{"needsYou", r.NeedsYou != nil},
+				{"parentExecutionId", r.ParentExecutionId != nil},
+				{"problem", r.Problem != nil},
+				{"projectId", r.ProjectId != nil},
+				{"projectIds", r.ProjectIds != nil},
+				{"sessionId", r.SessionId != nil},
+				{"system", r.System != nil},
+				{"taskId", r.TaskId != nil},
+			} {
+				if filter.set {
+					filters = append(filters, filter.name)
+				}
+			}
+			limit := "unbounded"
+			if r.Limit != nil {
+				limit = strconv.FormatInt(*r.Limit, 10)
+			}
+			span.Set("fleet.executions_list.filters", firstString(strings.Join(filters, ","), "none"))
+			span.Set("fleet.executions_list.limit", limit)
+		}
 		return executionsPage(q, *r)
 	})
 	op("task_page", func(q *Request, r *contract.TaskPageRequest) (contract.TaskPageReply, error) {

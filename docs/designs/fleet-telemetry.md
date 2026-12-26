@@ -312,6 +312,8 @@ Every Go program of Fleet enters through `obs.Main(service, version)` and names 
 | Wait (`obs.Wait`) | `wait.<name>` inside a span: lock waits of the work kit, retry pauses |
 | Database statement | no span of its own: the calling span and those above it get `pg_calls`, `pg_ms`, `db.slowest_statement` and `db.slowest_statement_us`. A batch counts as one call under the names of its statements: pgx reports only its end. |
 
+The `executions_list` span carries `fleet.executions_list.filters`, a comma-separated list of supplied filter and cursor field names or `none`, and `fleet.executions_list.limit`, the requested page limit or `unbounded` when omitted. These attributes omit filter values, cursor contents and additional request fields. Statement time includes waits, whose type is unknown for these reads.
+
 A delivery pass has a `delivery.repo` span per repository and recovery a `delivery.pull` span per pull request. Spans under them carry `fleet.repo` and `fleet.pull`, database blocks included.
 
 Host checks record `project.readiness` and a `project.repo.read` for each repository fetch or listing they check. Both carry host, project, duration and outcome. They use the readiness command's trace and project attribution. A completed check that reports a missing prerequisite has outcome `refused`.
