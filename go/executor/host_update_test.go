@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -45,6 +47,11 @@ func updateWaitsOnlyForLiveWork(t *testing.T) {
 		{name: "process alive after its worker", command: true, terminal: true, launch: true, process: true, activate: "launch execution (worker unconfirmed)", restart: "launch execution"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.cleanupUnknown && runtime.GOOS == "linux" {
+				oldSnapshot := snapshotPS
+				snapshotPS = func() ([]proc, error) { return nil, errors.New("process snapshot failed") }
+				t.Cleanup(func() { snapshotPS = oldSnapshot })
+			}
 			root, err := os.MkdirTemp("/tmp", "fleet-update-") // short: a socket path is limited to about 100 bytes
 			noErr(t, err)
 			t.Cleanup(func() { os.RemoveAll(root) })
