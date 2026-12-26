@@ -11,7 +11,7 @@
 
 Each Fleet run carries one marker, its execution id, in the environment of every process it starts. It also gets its own temporary directory. When the run ends, and when the executor starts, the executor kills every process that carries the marker of a run that is no longer live, and removes the run's temporary directory. Close releases settled working areas and the hourly inventory retries missed releases; `fleet-update` keeps only the releases rollback needs. Each cleanup pass records what it removed. Host readings gain swap, compressed memory, `/tmp` use and the top memory and CPU consumers. Host pressure findings name both rankings.
 
-Tests use one long-lived PostgreSQL cluster per machine and one template database per schema version, so a test run never creates or leaves a cluster.
+Tests reuse one template database per schema version. They normally share a long-lived PostgreSQL cluster. The Linux Fleet heavy-check path creates and removes its own cluster.
 
 ## The Problem
 
@@ -34,7 +34,7 @@ Process ownership has gaps. The executor tracks a run's descendants by parent li
 5.  Host readings show swap, compressed memory (macOS), `/tmp` tmpfs use and the top five memory consumers, each flagged as Fleet's or not.
 6.  `host-saturation` fires on swap pressure too, and its finding names the top consumers.
 7.  Each cleanup pass records what it removed (`host.cleanup` span); each execution span carries `fleet.orphans`.
-8.  Tests never run `initdb` per run and never leave a cluster behind.
+8.  Shared tests reuse their cluster. A heavy check's temporary cluster goes with that check.
 9.  A host keeps only the releases rollback needs, and a session directory goes once it holds no worktree and nothing uses it.
 10. A worktree goes once its session is settled and its work is closed; a run's outputs never stay in a worktree after they are stored, and a `personal` project's run-local staging goes at confirmed run end after its outputs are queued.
 11. A worktree the coordinator does not know, or no longer needs, is found and removed without a person.
@@ -136,9 +136,21 @@ On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so t
 
 ### 8. Test PostgreSQL
 
-*   **One cluster per machine.** The Go schema drift checks and `tests/harness.ts` (the smoke `tests/trial/run.ts`) use one data directory, `~/.cache/fleet-test/pg` (`FLEET_TEST_PGDATA`), started on first use and left running. `initdb` runs only when the directory is empty ([checks per change](fleet-delivery-pipeline.md#checks-per-change)).
+*   **Shared default.** Outside the Linux Fleet heavy-check path, the Go schema drift checks and `tests/harness.ts` use `~/.cache/fleet-test/pg` (`FLEET_TEST_PGDATA`), started on first use and left running. `initdb` runs only when the directory is empty ([checks per change](fleet-delivery-pipeline.md#checks-per-change)).
 *   **One template per schema version.** The first Go test that needs a database migrates `fleet_tmpl_<hash of schema.sql>` once. Each Go test gets `CREATE DATABASE ... TEMPLATE` (a file copy taking milliseconds) and drops it at test end. At start a test process drops test databases older than a day, so one killed run does not leave databases behind.
 *   **Later:** tests isolated by their own ids in one shared database, in a separate task.
+
+### Linux Fleet heavy checks
+
+Run the repository's Go checks with `scripts/check.sh go-test`, `go-build` or `smoke`, one at a time. In Linux Fleet executions these paths use [the disk scratch runner](../../scripts/check-scratch.sh). Test compiles finish before test shards start, and the runner executes each of those jobs in order. Limits and memory admission belong to the executor's work scopes and placement.
+
+For an ad hoc heavy command, use `scripts/check-scratch.sh -- command …`. In the native Fleet shell with PostgreSQL tools on `PATH`, add `--pg` for a fresh Unix-socket-only fixture and use `PGHOST` (also wired into the Go and Node fixtures). Sandboxed Code Mode blocks Unix socket creation, so run PostgreSQL checks in the native shell. Replace literal `/tmp` in native fixture and build commands with `"$TMPDIR"` inside the runner. Sandboxed Code Mode binds its private `/tmp` from the execution's temp directory, so its backing filesystem follows the execution's. Native host `/tmp` remains outside the runner's control.
+
+The runner requires an absolute `TMPDIR` on a recognized disk filesystem and at least 8 GiB free before starting. This is startup headroom for the observed roughly 4.9 GB fixture plus build scratch. It is neither a disk reservation nor a quota. A check that writes a separate output directory must put it on disk too. The runner makes a private directory, sets the Go and general temporary paths, and stops only its own PostgreSQL before removing scratch. Abrupt execution termination uses the existing run marker and run-directory cleanup. Keep any requested artifacts in the worktree or the output directory.
+
+Run one heavy check in the foreground of its Fleet shell call. Cancel the owned call with its process-group control, or stop that specific Fleet execution and wait for its cleanup result. Sending TERM to the `go test` PID alone can leave compiler processes running.
+
+If you supervise the command from a shell, start it in a dedicated group with `setsid` and record the group's identity when it starts. Verify the leader and group with `ps -o pid=,pgid=,sid=,lstart=,comm= -p "$leader"` before using `kill -TERM -- "-$pgid"`. After waiting for the command, check the recorded group with `ps -eo pid=,ppid=,pgid=,stat=,comm= | awk -v group="$pgid" '$3 == group && $4 !~ /^Z/'`. Expect no live members, including reparented compilers. Check the runner's PostgreSQL stop result separately, since the postmaster starts its own session. If group ownership or cleanup is uncertain, use the specific Fleet execution's stop and cleanup result.
 
 ### 9. Retention: releases and session directories
 
