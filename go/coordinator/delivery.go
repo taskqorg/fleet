@@ -349,14 +349,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 			for _, spec := range settingsRepos.Repos {
 				if ref, rok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); rok && ref.Provider == "gitlab" {
 					owner := strings.Split(ref.Slug, "/")[0]
-					_, conn, k, cerr := gitlabConnectionOf(q, ref.Host, owner, spec.Connection)
-					if cerr != nil {
-						return cerr
+					_, available, err := deliveryConnectionAvailable(q, id, ref, spec.Connection)
+					if err != nil {
+						return err
 					}
-					if !k {
-						continue
-					}
-					if grant, ok := connGrantOf(conn); !(ok && connAllowedFor(grant, mintRun{ProjectID: &id})) {
+					if !available {
 						continue
 					}
 					keyed = true
@@ -411,13 +408,12 @@ func deliveryPass(ctx context.Context, a *App) error {
 				if m == nil {
 					continue
 				}
-				_, conn, k, err := githubConnectionOf(q, m[1])
+				ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: m[1] + "/" + m[2]}
+				k, available, err := deliveryConnectionAvailable(q, id, ref, spec.Connection)
 				if err != nil {
 					return err
 				}
-				// A keyed read is shown only to projects its connection is granted to: a project that merely lists a
-				// private repository must not see what another project's grant read. Keyless, only the public repository.
-				if grant, ok := connGrantOf(conn); k && !(ok && connAllowedFor(grant, mintRun{ProjectID: &id})) || !k && !strings.EqualFold(m[1]+"/"+m[2], githubPublicRepo) {
+				if !available {
 					continue
 				}
 				keyed = keyed || k
@@ -477,7 +473,13 @@ func deliveryPass(ctx context.Context, a *App) error {
 	if byKey[strings.ToLower(githubPublicRepo)] != nil {
 		if rerr := a.store.Read(preflightCtx, nil, func(q *Request) error {
 			recordedUI, recordedNative = nil, nil // a retried transaction starts over
-			rs, err := q.db().DeliveryReleasePayloads(q.ctx())
+			var rs [][]byte
+			var err error
+			if len(exact[strings.ToLower(githubPublicRepo)]) > 0 {
+				rs, err = q.db().DeliveryReleasePayloads(q.ctx())
+			} else {
+				rs, err = q.db().DeliveryUIReleasePayloads(q.ctx())
+			}
 			for _, r := range rs {
 				var x contract.DeliveryRelease
 				if json.Unmarshal(r, &x) != nil {
@@ -741,20 +743,22 @@ func deliveryPass(ctx context.Context, a *App) error {
 			if err != nil {
 				log.Printf("delivery %s task merge history: %v", name, err)
 			}
-			if err := qualifyFleetTaskDeliveries(repoCtx, a, t.projects, merged, rollout); err != nil {
+			exactNative := map[int64]string{}
+			for _, change := range exact[key] {
+				exactNative[change.number] = change.project
+			}
+			if err := qualifyFleetTaskDeliveries(repoCtx, a, t.projects, merged, rollout, exactNative); err != nil {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
-		}
-		if strings.EqualFold(name, githubPublicRepo) && len(exact[key]) > 0 {
-			for _, change := range exact[key] {
-				for i := range merged {
-					pr := &merged[i]
-					if pr.Number != change.number || pr.Delivered {
-						continue
-					}
-					if err := fleetInstallationFromVersions(pollCtx, a, change.project, pr, rollout, append(slices.Clone(g.releases), recordedNative...)); err != nil {
-						log.Printf("delivery %s task installation for PR %d: %v", name, pr.Number, err)
-					}
+			releases := append(slices.Clone(g.releases), recordedNative...)
+			for i := range merged {
+				pr := &merged[i]
+				project, exact := exactNative[pr.Number]
+				if !exact || uiOnlyRelease(pr.Release) {
+					continue
+				}
+				if err := fleetInstallationFromVersions(pollCtx, a, project, pr, rollout, releases); err != nil {
+					log.Printf("delivery %s task installation for PR %d: %v", name, pr.Number, err)
 				}
 			}
 		}

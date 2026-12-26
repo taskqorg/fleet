@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -19,9 +20,13 @@ import (
 // Scope each requested number to a configured repository before any provider call.
 func taskExactChanges(q *Request, t db.Task) ([]forgeChange, error) {
 	project := deref(t.ProjectID)
-	req, err := taskAcceptancePolicy(t)
-	if err != nil {
-		return nil, err
+	// Legacy acceptance requirements do not prevent looking up a configured
+	// change. The ordinary acceptance path still decides result eligibility.
+	var req taskCompletionReq
+	if len(t.CompletionRequirements) > 0 {
+		if err := json.Unmarshal(t.CompletionRequirements, &req); err != nil {
+			req = taskCompletionReq{}
+		}
 	}
 	pull, _ := req.PullRequest.(string)
 	texts := []string{deref(t.ResultDestination), req.PrURL, pull}
@@ -90,6 +95,40 @@ func taskExactChanges(q *Request, t db.Task) ([]forgeChange, error) {
 		out = append(out, ref)
 	}
 	return out, nil
+}
+
+// deliveryConnectionAvailable applies the same local scope check for polling
+// and for the no-forge-call anomaly preview.
+func deliveryConnectionAvailable(q *Request, project string, ref contract.RepoRef, repoConnection string) (keyed, available bool, err error) {
+	owner, _, _ := strings.Cut(ref.Slug, "/")
+	var conn *apiConnection
+	switch ref.Provider {
+	case "github":
+		_, conn, keyed, err = githubConnectionOf(q, owner)
+	case "gitlab":
+		_, conn, keyed, err = gitlabConnectionOf(q, ref.Host, owner, repoConnection)
+	default:
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if !keyed {
+		return false, ref.Provider == "github" && strings.EqualFold(ref.Slug, githubPublicRepo), nil
+	}
+	grant, ok := connGrantOf(conn)
+	return true, ok && connAllowedFor(grant, mintRun{ProjectID: &project}), nil
+}
+
+func exactChangeReadAvailable(q *Request, change forgeChange) (bool, error) {
+	for _, spec := range projectRepoSpecs(q, change.project) {
+		ref, ok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host)
+		if ok && ref.Provider == change.ref.Provider && strings.EqualFold(ref.Host, change.ref.Host) && strings.EqualFold(ref.Slug, change.ref.Slug) {
+			_, available, err := deliveryConnectionAvailable(q, change.project, ref, spec.Connection)
+			return available, err
+		}
+	}
+	return false, nil
 }
 
 // A recent-list miss is a lookup hint, never a closure. Keep the existing stage

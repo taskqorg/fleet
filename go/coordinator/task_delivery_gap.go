@@ -726,6 +726,11 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 		}
 		c := proofChange(pr)
 		c.state, c.at = stateOf(pr.Stage, pr.Stage), proof.StageSince
+		if c.state == "closed" {
+			if observed := deliveryProofObservedAt(proof); !observed.IsZero() {
+				c.at = observed
+			}
+		}
 		see(c)
 	}
 	receipts, err := q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})

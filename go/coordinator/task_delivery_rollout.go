@@ -246,7 +246,7 @@ func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, r
 
 // Qualify current task candidates and linked Problem fixes outside PostgreSQL write locks. Timestamp ordering provides a candidate
 // release. GitHub's compare response or exact commit equality supplies the ancestry evidence used for acceptance.
-func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, prs []deliveryMergedPR, rollout taskDeliveryRollout) error {
+func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, prs []deliveryMergedPR, rollout taskDeliveryRollout, exactNative map[int64]string) error {
 	var matches []taskDeliveryMatch
 	var fixLinks []db.TaskLandedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
@@ -279,6 +279,11 @@ func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, 
 			continue
 		}
 		pr.Delivered = false
+		if exactNative[pr.Number] != "" && !uiOnlyRelease(pr.Release) {
+			// Exact native recovery checks the installed target of each required host.
+			pr.Stage, pr.DeliveredAt = string(contract.DeliveryStageInstalling), ""
+			continue
+		}
 		if !candidates[pr.Number] {
 			continue
 		}

@@ -19,13 +19,20 @@ func init() {
 	op("delivery_proof_reconcile", deliveryProofReconcile)
 }
 
-// A published head and its exact change are stable across snapshot age, stage,
-// and live-check rekeys. A newer head can still enter the normal reducer.
+// Identify the proof without snapshot age, CI progress or live-check rekeys.
+// Closure and merge are separate facts even if the published head stays put.
 func deliveryProofFingerprint(pr deliveryMergedPR) string {
 	if pr.URL == "" || !validCommitSHA(pr.HeadSHA) {
 		return ""
 	}
-	return frameHash([]string{strings.ToLower(pr.URL), strings.ToLower(pr.HeadSHA)})
+	state := "open"
+	switch {
+	case pr.MergedAt != "" && validCommitSHA(pr.MergeSHA):
+		state = "merged"
+	case pr.Stage == "closed":
+		state = "closed"
+	}
+	return frameHash([]string{strings.ToLower(pr.URL), strings.ToLower(pr.HeadSHA), state, strings.ToLower(pr.MergeSHA)})
 }
 
 func deliveryProofVerdict(q *Request, t db.Task, fingerprint string) (db.DeliveryProofVerdictRow, error) {
@@ -158,6 +165,19 @@ func deliveryProofReconcile(q *Request, req *contract.DeliveryProofReconcileRequ
 			return fail(409, "The task no longer has a delivery-proof stall")
 		}
 		anomaly.Since = rows[i].Since.Time.UnixMilli()
+		if string(*req.Verdict) == "superseded" {
+			publications, err := sub.db().DeliveryReplacementPublications(sub.ctx(), []string{req.ProjectId})
+			if err != nil {
+				return err
+			}
+			for _, publication := range publications {
+				if publication.TaskID == t.ID && (publication.Number != change.number ||
+					!strings.EqualFold(publication.Repo, change.ref.Slug) || !strings.EqualFold(publication.Host, change.ref.Host) ||
+					!strings.EqualFold(publication.HeadSha, live.pr.HeadSHA)) {
+					return fail(409, "The replacement head must first be recorded by managed publishing")
+				}
+			}
+		}
 		if err := deliveryReconcileReady(sub, t, string(*req.Verdict)); err != nil {
 			return err
 		}
@@ -168,7 +188,10 @@ func deliveryProofReconcile(q *Request, req *contract.DeliveryProofReconcileRequ
 		verdict.ProblemID, err = problemRaiseID(sub, "delivery-proof-reconcile", Problem{
 			Cause: "delivery-proof-reconcile:" + t.ID + ":" + fingerprint, ProjectID: req.ProjectId,
 			Text: fmt.Sprintf("%s delivery proof settled as %s. %s Reason: %s", firstString(deref(t.Code), t.Title), verdict.Verdict, anomaly.Message, reason),
-			Data: verdict,
+			Data: struct {
+				TaskID string `json:"taskId"`
+				deliveryReconcileVerdict
+			}{t.ID, verdict},
 		})
 		if err != nil {
 			return err
@@ -286,7 +309,7 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 		_, err = taskTransition(q, t.ID, "blocked", awaitingDeliveryProof)
 		return err
 	case "invalidated":
-		if old.MergedAt != "" || old.Delivered || old.Stage == "closed" || pr.Stage != "closed" || pr.HeadSHA != old.HeadSHA {
+		if old.MergedAt != "" || old.Delivered || pr.Stage != "closed" || pr.HeadSHA != old.HeadSHA {
 			return fail(409, "The provider must show the retained head closed without a merge")
 		}
 		if err := retainTaskDelivery(q, t, pr, live.at); err != nil {
@@ -319,6 +342,13 @@ func inspectDeliveryProof(q *Request, t db.Task, snapshot deliveryState) (contra
 			if c.ref.Provider == "gitlab" {
 				key = "gitlab:" + c.ref.Host + "/" + key
 			}
+			accessible, err := exactChangeReadAvailable(q, c)
+			if err != nil {
+				return out, proof, deliveryMergedPR{}, err
+			}
+			if !accessible {
+				out.Predicate, out.Message = "missing_tool_access", "No usable forge connection is granted for this change"
+			}
 			if repo := snapshot.repos[key]; repo != nil && slices.Contains(repo.projects, c.project) {
 				if repo.problem != "" {
 					out.Message += ". Last repository observation: " + repo.problem
@@ -349,6 +379,9 @@ func inspectDeliveryProof(q *Request, t db.Task, snapshot deliveryState) (contra
 	out.ProofFingerprint = optStr(deliveryProofFingerprint(pr))
 	out.PrUrl, out.Stage = optStr(pr.URL), optStr(pr.Stage)
 	out.Predicate, out.Message, err = deliveryProofBlocker(q, t, proof, pr)
+	if errors.Is(err, errAcceptancePolicy) {
+		out.Predicate, out.Message, err = "other_refusal", err.Error(), nil
+	}
 	return out, proof, pr, err
 }
 

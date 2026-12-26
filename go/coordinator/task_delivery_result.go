@@ -90,7 +90,11 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
 			return err
 		}
-		if err := retainTaskDelivery(q, t, pr, repo.ci.OpenListStartedAt); err != nil {
+		observedAt := pr.linkedStartedAt
+		if observedAt.IsZero() {
+			observedAt = repo.ci.OpenListStartedAt
+		}
+		if err := retainTaskDelivery(q, t, pr, observedAt); err != nil {
 			return err
 		}
 	}
