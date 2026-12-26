@@ -271,7 +271,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
-	run, hasProfile, err := sessionRunProfile(q, s, len(es) == 0)
+	run, hasProfile, err := sessionRunProfile(q, s)
 	if err != nil {
 		return none, err
 	}

@@ -2,7 +2,7 @@
 
 **Preview sources:** [scene directory](../../../packages/ui/book/scenes/pages/agents/definitions). Existing mockups are reference fixtures.
 
-**Target home.** [Library](library.md) › Agents and › Skills: `/library/agents/<id>`, `/library/skills/<id>`; `/agents` redirects there. The Library Summary breakdowns by harness and category and the Pipelines header link are dropped ([library](library.md#review-of-the-current-build)).
+**Target home.** [Library](library.md) › Agents and › Skills: `/library/agents/<id>`, `/library/skills/<id>`; `/agents` redirects there. The Pipelines header link is dropped ([library](library.md#review-of-the-current-build)).
 
 **App routes:** `/agents` and `/agents/<agent id>` (`app/src/views/agents.tsx` with `DefinitionDetail` from `app/src/views/definitions.tsx`). **Mockup routes:** `#/agents` in [mockups.html](mockups.html). Every page renders [app-shell](../patterns/app-shell.md) with the [nav rail](../controls/nav-rail.md).
 
@@ -14,7 +14,7 @@
 
 **Tabs.** Agents (Library Summary when idle) and Skills are two tabs of the library section; each keeps its own control-column list and idle work area. A `Pipelines` header action links directly to `/pipelines` instead of duplicating the Pipelines catalogue.
 
-**With nothing open.** The work area shows the Agent Library Summary (no duplicate agent table): concise totals (`agents`, active in 30d, 30d runs and tokens), breakdowns by harness and by category (with quick filter actions), pending repository-sync actions (`Take repo`) for agents waiting on a repository version, and folded Lab variants.
+**With nothing open.** The work area shows the Agent Library Summary (no duplicate agent table): concise totals (`agents`, active in 30d, 30d runs and tokens), pending repository-sync actions (`Take repo`) for agents waiting on a repository version, and folded Lab variants.
 
 **Opened agent (`OR-45 Diff from default`).** Head with `id`, path, active revision and state; Configuration tab shows **Identity** (`id`, category/project roles, `variantOf`/experiment link, custom `purpose`, tags), **Differences from default** (only fields differing from the `variantOf` base profile or system/harness defaults, rendered as `default → override` with an `override` badge), and a single collapsed `Inherited defaults (N)` disclosure holding all unchanged/inherited fields, followed by the Definition `CodeEditor`; then Effective, Diff, Compatibility, Usage and History tabs.
 

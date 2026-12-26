@@ -2,28 +2,21 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
-	"strings"
 
 	"fleet/contract"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // modelClassBinding retains the provenance of the fixed profile now stored on the session.
 type modelClassBinding struct {
 	Class   contract.DefinitionRef  `json:"class"`
 	Profile contract.DefinitionRef  `json:"profile"`
-	Routine *contract.DefinitionRef `json:"routine,omitempty"`
+	Routine *contract.DefinitionRef `json:"routine,omitempty"` // written by the removed routine tier; kept as stored
 }
 
-const (
-	codingClass        = "coding"
-	codingRoutineClass = "coding-routine"
-)
+const codingClass = "coding"
 
-// These models are routine-only, including in coding revisions pinned before the tier split.
+// These models take no coding work, including in coding revisions pinned before they left the class.
 func routineOnlyCodingModel(model string) bool {
 	switch model {
 	case "gemini-4-hydrogen-low", "gpt-6-luna", "claude-haiku-4-5-20251001":
@@ -31,37 +24,6 @@ func routineOnlyCodingModel(model string) bool {
 	default:
 		return false
 	}
-}
-
-func routineTaskTitle(title string) bool {
-	scope, outcome, ok := strings.Cut(title, ":")
-	if !ok || strings.TrimSpace(outcome) == "" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(scope)) {
-	case "routine rebase", "docs only", "docs-only", "docs", "simple ci fix", "initial triage":
-		return true
-	}
-	return false
-}
-
-func taskRoutineClass(q *Request, id string) (*contract.DefinitionRef, error) {
-	task, err := q.db().TaskGet(q.ctx(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil || !routineTaskTitle(task.Title) {
-		return nil, err
-	}
-	_, ref, err := readModelClass(q, codingRoutineClass, 0)
-	if err != nil {
-		var he *HTTPError
-		if asHTTP(err, &he) && he.Code == 404 {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &ref, nil
 }
 
 func readModelClass(q *Request, id string, revision int64) (contract.ModelClassDefinition, contract.DefinitionRef, error) {
@@ -149,12 +111,6 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		return []*candidate{{Skipped: "Model class revision is missing", Cause: "placement:model-class:" + p.ModelClass}}, nil
 	}
 	class, err := pinnedModelClass(q, *ref)
-	tiers := []contract.ModelClassDefinition{class}
-	if routineRef := modelClassRefOf(refs, codingRoutineClass); err == nil && p.ModelClass == codingClass && routineRef != nil {
-		var routine contract.ModelClassDefinition
-		routine, err = pinnedModelClass(q, *routineRef)
-		tiers = []contract.ModelClassDefinition{routine, class}
-	}
 	if err != nil {
 		var he *HTTPError
 		if asHTTP(err, &he) && he.Code < 500 {
@@ -170,7 +126,6 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	if err != nil {
 		return nil, err
 	}
-	var out []*candidate
 	var parentHarness string
 	// stopped writer as evidence, so it places on any harness of its model class.
 	if e.ParentExecutionID != nil {
@@ -180,18 +135,12 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		parentHarness = harnessOfProfile(parent.AgentConfig)
 	}
-	// Routine starts try their title-selected tier first, then fall back to standard coding.
-	// Keep each tier intact through both model and resource preference sorting.
 	now := nowMs()
 	ps = effectiveBalanceSettings(installation, ps, now)
-	for _, tier := range tiers {
-		ranked, err := a.rankModelTier(q, e, k, cfg, ref, tier, ps, now, parentHarness)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ranked...)
+	out, err := a.rankModelTier(q, e, k, cfg, ref, class, ps, now, parentHarness)
+	if err != nil {
+		return nil, err
 	}
-	ownBeforeLoans(out) // across tiers: a routine-tier loan never beats an own route of the kind
 	if len(out) == 0 {
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}
@@ -293,9 +242,6 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 		return fail(409, "Source profile revision is missing")
 	}
 	s.ModelBinding = &modelClassBinding{Class: *c.modelClassRef, Profile: refs[index]}
-	if p.ModelClass == codingClass {
-		s.ModelBinding.Routine = modelClassRefOf(refs, codingRoutineClass)
-	}
 	s.AgentConfig, e.AgentConfig = c.modelProfile, c.modelProfile
 	e.rest["profileSha256"] = jsonBytes(frameHash(jsonValue(e.AgentConfig)))
 	return dispatchSessionPut(q, &s)

@@ -53,8 +53,8 @@ func (b accountBinding) modelRefusal(model string) string {
 
 // modelUnprobed: model is a standard coding tier candidate on Antigravity (requireProbedModels) and this login reported no
 // model list, so nobody knows whether it offers model. The tier has other candidates to fall to, and Antigravity's list
-// depends on the login and its ids change between CLI releases. Codex and Claude logins without a list, the routine tier
-// and profiles that name one harness and model keep starting as before.
+// depends on the login and its ids change between CLI releases. Codex and Claude logins without a list and
+// profiles that name one harness and model keep starting as before.
 func (b accountBinding) modelUnprobed(harness, model string) bool {
 	return model != "" && harness == "antigravity" && b.Models == nil && b.modelRefusal(model) == ""
 }

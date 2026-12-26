@@ -94,8 +94,6 @@ A Fleet writer that cannot start while a required design selection is absent can
 
 The candidate executor reports startup health after an authenticated poll during journal and worker recovery. Commands wait for recovery. Inventory runs independently. Follow [Self-update](../designs/fleet-self-update.md#34-health-and-rollback).
 
-New task-bound coding workers prefer lower-cost models for [declared routine work](../work-allocation.md#model-classes).
-
 Every background pass must isolate independent items. An item failure rolls back that item's transactional work, records its identity and reason, and leaves other items' attempts and outcomes independent. Bounded scans advance across failed items and revisit them on the next sweep. See [coordinator passes and implementation coverage](../designs/fleet-telemetry.md#coordinator-passes).
 
 A taskless, unassigned agent run is orphaned when its pipeline owner is missing or terminal, or its conversation is missing or closed and it has no live pipeline owner. Placement rechecks that evidence and fails the unstarted run under its existing locks. An active pipeline or conversation can own queued work without a task.

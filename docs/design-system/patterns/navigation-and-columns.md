@@ -31,7 +31,7 @@ A panel never gets its own toggle in a page head, its own resize or state kept i
 
 ## 3. Idle vs open Work Area
 
-* **Idle (no item selected):** shows a concise section summary or reference — operational/resource `Totals`, breakdowns by harness or category, pending bulk sync or rollout actions (`Take repo`, Skills rollout), or a section reference such as Lab's Use-case registry. Never duplicate the Control Column list as a second `DataTable` in the idle Work Area ([list-detail](list-detail.md)).
+* **Idle (no item selected):** shows a concise section summary or reference — operational/resource `Totals`, pending bulk sync or rollout actions (`Take repo`, Skills rollout), or a section reference such as Lab's Use-case registry. Never duplicate the Control Column list as a second `DataTable` in the idle Work Area ([list-detail](list-detail.md)).
 * **Open (item selected, `/<section>/<id>`):** renders the item's detail view or editor (`DefinitionDetail`, `Experiment`, `TaskDetail`, `HostDetail`) in the `detail` slot of the same `ListDetail`, with an icon Close button (`OR-15`) returning to the section root.
 
 <a id="4-closed-8-section-ia-and-column-causality"></a>

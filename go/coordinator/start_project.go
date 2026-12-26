@@ -136,7 +136,7 @@ func adoptRoleProfile(q *Request, e *dispatchExecution) error {
 	if profile == nil {
 		return nil // the role names no readable profile: placement names that wait
 	}
-	before, _, err := sessionRunProfile(q, &s, true)
+	before, _, err := sessionRunProfile(q, &s)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func adoptRoleProfile(q *Request, e *dispatchExecution) error {
 	if err := sessionPut(q, &s); err != nil {
 		return err
 	}
-	run, _, err := sessionRunProfile(q, &s, true)
+	run, _, err := sessionRunProfile(q, &s)
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ type runProfile struct {
 
 // sessionRunProfile: the one derivation of a run's profile fields, for an enqueued turn (agentTurn) and for a first run
 // whose role mapping changed before it started (adoptRoleProfile). ok false when the session has no profile.
-func sessionRunProfile(q *Request, s *agentSession, firstTurn bool) (runProfile, bool, error) {
+func sessionRunProfile(q *Request, s *agentSession) (runProfile, bool, error) {
 	ac, ok := s.profile()
 	if !ok {
 		return runProfile{}, false, nil
@@ -279,9 +279,6 @@ func sessionRunProfile(q *Request, s *agentSession, firstTurn bool) (runProfile,
 	}
 	if s.ModelBinding != nil {
 		r.Definitions = []contract.DefinitionRef{s.ModelBinding.Profile, s.ModelBinding.Class}
-		if s.ModelBinding.Routine != nil {
-			r.Definitions = append(r.Definitions, *s.ModelBinding.Routine)
-		}
 	} else {
 		ref, err := definitionRef(q, "agent", ac.ID, jsonValue(s.AgentConfig))
 		if err != nil {
@@ -295,15 +292,6 @@ func sessionRunProfile(q *Request, s *agentSession, firstTurn bool) (runProfile,
 			return r, true, err
 		}
 		r.Definitions = append(r.Definitions, classRef)
-		if firstTurn && s.TaskID != "" && ac.ID == "coding-worker" && ac.ModelClass == "coding" {
-			routine, err := taskRoutineClass(q, s.TaskID)
-			if err != nil {
-				return r, true, err
-			}
-			if routine != nil {
-				r.Definitions = append(r.Definitions, *routine)
-			}
-		}
 		r.Harness, r.Model, r.Effort = "", "", nil
 	}
 	return r, true, nil

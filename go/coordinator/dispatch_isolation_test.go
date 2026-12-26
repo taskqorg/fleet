@@ -497,9 +497,18 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
 	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
 	var fixed contract.SessionStartReply
-	e.opInto(t, "session_start", doc{"projectId": bare, "profileId": "coding-worker", "hostId": host,
+	var docsTask struct{ ID string }
+	e.opInto(t, "task_create", doc{"title": "Docs: invented checkout note", "projectId": bare}, e.ownerHeaders(), &docsTask)
+	e.opInto(t, "session_start", doc{"projectId": bare, "profileId": "coding-worker", "hostId": host, "taskId": docsTask.ID,
 		"requestId": "bare-fixed", "text": "Run the invented checkout fixture."}, e.ownerHeaders(), &fixed)
 	missing("the project's checkout is configured", false)
+	// A "Docs:" task takes the ordinary coding order: no other model class is pinned to its run.
+	var classes string
+	fixedRun, _ := jsonText(fixed.ExecutionId)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(d->>'id', ',') FROM execution, jsonb_array_elements(definitions) d
+		WHERE execution.id=$1 AND d->>'kind'='model-class'`, fixedRun).Scan(&classes); err != nil || classes != "coding" {
+		t.Fatalf("model classes of a Docs: task: %q, err %v", classes, err)
+	}
 
 	// P-4663: one failed login check without a verdict is no defect while its retry is due, however many runs pass the
 	// login on their way to another subscription. The watchdog asks again after 5 minutes. A second failure, a retry
