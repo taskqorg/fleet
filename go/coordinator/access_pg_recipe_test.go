@@ -29,7 +29,11 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	if err != nil {
 		pgUnavailable(t, "postgres unavailable: %v", err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "fprov-") // a Unix socket path must stay short
+	socketRoot := os.Getenv("FLEET_CHECK_SOCKET_DIR")
+	if socketRoot == "" {
+		socketRoot = "/tmp" // the standalone recipe test needs a short Unix socket path
+	}
+	dir, err := os.MkdirTemp(socketRoot, "fprov-")
 	if err != nil {
 		t.Fatal(err)
 	}

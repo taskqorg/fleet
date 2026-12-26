@@ -53,17 +53,18 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A Fleet execution's real path can exceed the Unix socket path limit. Keep a
-# short descriptor path while the command runs, including for its own fixtures.
-exec 8<"$scratch"
-export TMPDIR="/proc/$$/fd/8" GOTMPDIR="/proc/$$/fd/8" FLEET_CHECK_SCRATCH=1
+export TMPDIR="$scratch" GOTMPDIR="$scratch" FLEET_CHECK_SCRATCH=1
 export TMP="$TMPDIR" TEMP="$TMPDIR"
 if $with_pg; then
   for tool in initdb pg_ctl psql; do
     command -v "$tool" >/dev/null || refuse "$tool is missing from PATH"
   done
   pgdata="$scratch/pg"
-  export PGHOST="$TMPDIR/pg" PGPORT=54339 PGUSER=postgres PGDATABASE=postgres
+  # Keep the descriptor path for sockets only. Sandboxes need real paths for
+  # their bind sources, and a Fleet execution's path can exceed sockaddr_un.
+  exec 8<"$scratch"
+  export FLEET_CHECK_SOCKET_DIR="/proc/$$/fd/8"
+  export PGHOST="$FLEET_CHECK_SOCKET_DIR/pg" PGPORT=54339 PGUSER=postgres PGDATABASE=postgres
   unset PGHOSTADDR PGSERVICE FLEET_TEST_PG_CLUSTER
   export FLEET_TEST_PGDATA="$PGHOST" FLEET_TRIAL_PGDATA="$PGHOST"
   export FLEET_TEST_PGPORT="$PGPORT" FLEET_TRIAL_PGPORT="$PGPORT"
