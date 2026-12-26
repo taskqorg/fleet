@@ -104,10 +104,15 @@ func reverifyProjectReadiness(q *Request, projectID, sessionID string, settings 
 }
 
 func projectReadinessPlacementWaits(q *Request, projectID string, settings rawObject) (map[string]bool, error) {
-	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), projectID)
+	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), []string{projectID})
 	if err != nil {
 		return nil, err
 	}
+	return placementWaits(rows, settings), nil
+}
+
+// placementWaits: by host, whether the latest jobs (ProjectHostPreparationLatest) of one project hold its placement.
+func placementWaits(rows []db.ProjectHostPreparationLatestRow, settings rawObject) map[string]bool {
 	waits := map[string]bool{}
 	for _, row := range rows {
 		if row.Kind != "readiness" {
@@ -125,7 +130,7 @@ func projectReadinessPlacementWaits(q *Request, projectID string, settings rawOb
 			waits[deref(row.HostID)] = !policyOnly && (row.ExecutionState != db.ExecutionStateSucceeded || !r.Ok)
 		}
 	}
-	return waits, nil
+	return waits
 }
 
 // readinessCommandProject: the project settings the readiness check of row was queued with.
@@ -222,7 +227,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 		if len(bound) == 0 {
 			continue
 		}
-		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), pid)
+		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), []string{pid})
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +297,11 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err := checkAccess(q, in, d.project, projectSettingsOf(q, d.project), false); err != nil {
+			accessMark, err := readinessAccessMarks(q)
+			if err != nil {
+				return err
+			}
+			if err := checkAccess(q, in, d.project, projectSettingsOf(q, d.project), false, accessMark); err != nil {
 				return err
 			}
 			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,
@@ -371,7 +380,7 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 	}
 	cfg := agentView[preparationSettings](settings)
 	latest, err := unscoped(q, func() ([]db.ProjectHostPreparationLatestRow, error) {
-		return q.db().ProjectHostPreparationLatest(q.ctx(), pid)
+		return q.db().ProjectHostPreparationLatest(q.ctx(), []string{pid})
 	})
 	if err != nil {
 		return nil, err
@@ -802,7 +811,7 @@ type readinessRetry struct {
 // settings that ended only on an unknown forge result, and whose pause (recheckPause) has passed. The latest check per
 // host is the only one read, so a newer check of any kind, or one still open, ends the repetition.
 func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject, now int64) (map[string]readinessRetry, error) {
-	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), projectID)
+	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), []string{projectID})
 	if err != nil {
 		return nil, err
 	}

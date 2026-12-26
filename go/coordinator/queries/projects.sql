@@ -57,8 +57,9 @@ WHERE selected_at > now() - make_interval(days => @days::integer)
 ORDER BY selected_at DESC, project_id;
 
 -- name: ProjectHostPreparationLatest :many
--- Latest prepare_checkout and readiness host jobs per host for a project, with the readiness event payload when present.
-SELECT DISTINCT ON (c.host_id, c.kind)
+-- Latest prepare_checkout and readiness host jobs per project and host, with the readiness event payload when present.
+SELECT DISTINCT ON (c.project_id, c.host_id, c.kind)
+  c.project_id::text AS project_id,
   c.host_id,
   c.kind,
   c.execution_id,
@@ -77,19 +78,20 @@ SELECT DISTINCT ON (c.host_id, c.kind)
   )::jsonb AS readiness_data
 FROM command c
 JOIN execution e ON e.id = c.execution_id
-WHERE c.project_id = @project_id::text
+WHERE c.project_id = ANY(@project_ids::text[])
   AND c.kind IN ('prepare-checkout', 'readiness')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
   AND c.payload->'payload'->>'routeTest' IS NULL
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
-ORDER BY c.host_id, c.kind, c.seq DESC;
+ORDER BY c.project_id, c.host_id, c.kind, c.seq DESC;
 
 -- name: ProjectHostReadinessDone :many
--- The latest finished readiness check per host of a project: a check in flight does not hide what the last one found,
+-- The latest finished readiness check per project and host: a check in flight does not hide what the last one found,
 -- nor does one that timed out as a whole.
-SELECT DISTINCT ON (c.host_id, c.kind)
+SELECT DISTINCT ON (c.project_id, c.host_id, c.kind)
+  c.project_id::text AS project_id,
   c.host_id,
   c.kind,
   c.execution_id,
@@ -108,7 +110,7 @@ SELECT DISTINCT ON (c.host_id, c.kind)
   )::jsonb AS readiness_data
 FROM command c
 JOIN execution e ON e.id = c.execution_id
-WHERE c.project_id = @project_id::text
+WHERE c.project_id = ANY(@project_ids::text[])
   AND c.kind = 'readiness'
   AND e.state IN ('succeeded', 'failed')
   AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
@@ -118,7 +120,7 @@ WHERE c.project_id = @project_id::text
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL
-ORDER BY c.host_id, c.kind, c.seq DESC;
+ORDER BY c.project_id, c.host_id, c.kind, c.seq DESC;
 
 -- name: ProjectsReadinessRetryCandidates :many
 -- Projects of @project_ids whose latest readiness check on some host is a finished placement check that failed: the

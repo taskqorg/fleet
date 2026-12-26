@@ -1357,3 +1357,32 @@ func (q *Queries) SystemSettingPut(ctx context.Context, arg SystemSettingPutPara
 	_, err := q.db.Exec(ctx, systemSettingPut, arg.Key, arg.Value, arg.UpdatedBy)
 	return err
 }
+
+const systemSettingsByKeys = `-- name: SystemSettingsByKeys :many
+SELECT key, value FROM system_setting WHERE key = ANY($1::text[])
+`
+
+type SystemSettingsByKeysRow struct {
+	Key   string
+	Value []byte
+}
+
+func (q *Queries) SystemSettingsByKeys(ctx context.Context, keys []string) ([]SystemSettingsByKeysRow, error) {
+	rows, err := q.db.Query(ctx, systemSettingsByKeys, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SystemSettingsByKeysRow
+	for rows.Next() {
+		var i SystemSettingsByKeysRow
+		if err := rows.Scan(&i.Key, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -46,6 +46,83 @@ type readinessInputs struct {
 	accounts []accountRec
 	refused  map[db.AccountHostHarnessRefusedRow]bool // harnesses a live host refuses
 	owner    *Person
+	stored   map[string]*readinessStored // by project, when read for all at once; else projectReadinessOf reads its own
+}
+
+// readinessStored: what is stored about one project.
+type readinessStored struct {
+	head         []byte // the saved bundle
+	latest, done []db.ProjectHostPreparationLatestRow
+	gate, since  []byte // system_setting values; nil when none
+	connections  []readinessConnection
+}
+
+// readinessConnection: the answer about one repository's named connection.
+type readinessConnection struct {
+	item readinessItem
+	name string
+}
+
+type readinessProject struct {
+	id    string
+	head  []byte // the saved bundle
+	repos []projectRepo
+}
+
+// readReadinessStored reads the stored state of all projects in one all-rows block and one statement per kind: a
+// row-scoped caller pays three statements for each such block.
+func readReadinessStored(q *Request, projects []readinessProject) (map[string]*readinessStored, error) {
+	out := map[string]*readinessStored{}
+	ids, keys := []string{}, []string{}
+	for _, p := range projects {
+		out[p.id] = &readinessStored{head: p.head}
+		ids = append(ids, p.id)
+		keys = append(keys, readinessGateKey+p.id, readinessSinceKey+p.id)
+	}
+	_, err := unscoped(q, func() (struct{}, error) {
+		var none struct{}
+		latest, err := q.db().ProjectHostPreparationLatest(q.ctx(), ids)
+		if err != nil {
+			return none, err
+		}
+		for _, row := range latest {
+			out[row.ProjectID].latest = append(out[row.ProjectID].latest, row)
+		}
+		done, err := q.db().ProjectHostReadinessDone(q.ctx(), ids)
+		if err != nil {
+			return none, err
+		}
+		for _, row := range done {
+			out[row.ProjectID].done = append(out[row.ProjectID].done, db.ProjectHostPreparationLatestRow(row))
+		}
+		settings, err := q.db().SystemSettingsByKeys(q.ctx(), keys)
+		if err != nil {
+			return none, err
+		}
+		for _, row := range settings {
+			if pid, ok := strings.CutPrefix(row.Key, readinessGateKey); ok {
+				out[pid].gate = row.Value
+			} else {
+				out[strings.TrimPrefix(row.Key, readinessSinceKey)].since = row.Value
+			}
+		}
+		for _, p := range projects {
+			// A repository's named connection serves publishing; the host's "remote" check proves reading the code.
+			neverPublishes := publishingOff(p.head)
+			for _, repo := range p.repos {
+				if repo.Connection == "" || neverPublishes {
+					continue
+				}
+				i, name, err := readinessRepoConnection(q, p.id, repo)
+				if err != nil {
+					return none, err
+				}
+				out[p.id].connections = append(out[p.id].connections, readinessConnection{i, name})
+			}
+		}
+		return none, nil
+	})
+	return out, err
 }
 
 func readReadinessInputs(q *Request, now int64) (*readinessInputs, error) {
@@ -263,24 +340,9 @@ func readinessAnswers(raw []byte) contract.Readiness {
 // readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories,
 // connections and checkouts. A check that timed out as a whole is no check (the query keeps the one before it), and a
 // restart voids none: keepProof ends a proof by its age.
-func readinessHostJobs(q *Request, in *readinessInputs, pid string, settings rawObject, cfg preparationSettings) (map[string]*readinessJobs, bool, error) {
-	var latest, done []db.ProjectHostPreparationLatestRow
-	_, err := unscoped(q, func() (struct{}, error) {
-		var err error
-		if latest, err = q.db().ProjectHostPreparationLatest(q.ctx(), pid); err != nil {
-			return struct{}{}, err
-		}
-		rows, err := q.db().ProjectHostReadinessDone(q.ctx(), pid)
-		for _, row := range rows {
-			done = append(done, db.ProjectHostPreparationLatestRow(row))
-		}
-		return struct{}{}, err
-	})
-	if err != nil {
-		return nil, false, err
-	}
+func readinessHostJobs(in *readinessInputs, stored *readinessStored, settings rawObject, cfg preparationSettings) (map[string]*readinessJobs, bool) {
 	out, wave := map[string]*readinessJobs{}, false
-	for _, row := range append(latest, done...) {
+	for _, row := range slices.Concat(stored.latest, stored.done) {
 		host := deref(row.HostID)
 		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) ||
 			row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
@@ -305,7 +367,7 @@ func readinessHostJobs(q *Request, in *readinessInputs, pid string, settings raw
 			jobs.prep = &row
 		}
 	}
-	return out, wave, nil
+	return out, wave
 }
 
 // readinessRoles: the harnesses the project's roles need, each with its roles.
@@ -601,31 +663,28 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 
 // readinessRepoConnection: the delivery reader's own answer for a repository: the connection it picks has an active key,
 // and a read token for the project is granted it (mintReadToken).
+// Its caller reads under the all-rows scope.
 func readinessRepoConnection(q *Request, pid string, repo projectRepo) (i readinessItem, name string, err error) {
 	slug, keyed := repo.ID, false
 	name = repo.Connection
-	var names []string
-	_, err = unscoped(q, func() (_ struct{}, err error) {
-		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok {
-			owner, _, _ := strings.Cut(ref.Slug, "/")
-			slug = ref.Slug
-			var picked string
-			if ref.Provider == "github" {
-				picked, _, keyed, err = githubConnectionOf(q, owner)
-			} else {
-				picked, _, keyed, err = gitlabConnectionOf(q, ref.Host, owner, name)
-			}
-			if err != nil {
-				return struct{}{}, err
-			}
-			if keyed {
-				name = picked
-			}
+	if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok {
+		owner, _, _ := strings.Cut(ref.Slug, "/")
+		slug = ref.Slug
+		var picked string
+		if ref.Provider == "github" {
+			picked, _, keyed, err = githubConnectionOf(q, owner)
+		} else {
+			picked, _, keyed, err = gitlabConnectionOf(q, ref.Host, owner, name)
 		}
-		m, err := mintSpecs(q, mintRun{ProjectID: &pid, Step: true, SystemActor: new("coordinator")}, []string{name})
-		names = m.names
-		return struct{}{}, err
-	})
+		if err != nil {
+			return i, name, err
+		}
+		if keyed {
+			name = picked
+		}
+	}
+	m, err := mintSpecs(q, mintRun{ProjectID: &pid, Step: true, SystemActor: new("coordinator")}, []string{name})
+	names := m.names
 	i = readinessNew(contract.ProjectReadinessItemKindCode, "Connection for "+slug, "")
 	if keyed && len(names) > 0 {
 		readinessProve(&i, "connection grant", 0)
@@ -899,9 +958,23 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	prep := agentView[preparationSettings](settings)
 	roles := readinessRoles(q, settings)
 	items := []readinessItem{}
-	stored, err := storedReadinessGate(q, pid)
-	if err != nil {
-		return report, err
+	saved := in.stored[pid]
+	if saved == nil {
+		head, _, err := headText(q, "project", pid)
+		if err != nil {
+			return report, err
+		}
+		got, err := readReadinessStored(q, []readinessProject{{id: pid, head: head, repos: cfg.Repos}})
+		if err != nil {
+			return report, err
+		}
+		saved = got[pid]
+	}
+	var stored readinessGate
+	if saved.gate != nil {
+		if err := json.Unmarshal(saved.gate, &stored); err != nil {
+			return report, err
+		}
 	}
 	report.gate = readinessGate{ReadyAt: stored.ReadyAt, Items: map[string]readinessProof{},
 		Inputs: sha256hex(jsonBytes([]any{settings["repos"], settings["environments"]}))}
@@ -928,11 +1001,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		readinessMissing(&i, "Fleet owner", "Add the project's repository")
 		global(i, "")
 	}
-	head, _, err := headText(q, "project", pid)
-	if err != nil {
-		return report, err
-	}
-	neverPublishes := publishingOff(head)
+	neverPublishes := publishingOff(saved.head)
 	if !neverPublishes && (cfg.Execution == nil || !cfg.Execution.Forge) {
 		i := readinessNew(contract.ProjectReadinessItemKindPublishing, "Publishing", "")
 		readinessMissing(&i, "Fleet owner", "Turn on publishing in the project's execution settings")
@@ -941,10 +1010,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 
 	jobs := map[string]*readinessJobs{}
 	if prep.primaryRepo() != nil {
-		var err error
-		if jobs, report.wave, err = readinessHostJobs(q, in, pid, settings, prep); err != nil {
-			return report, err
-		}
+		jobs, report.wave = readinessHostJobs(in, saved, settings, prep)
 	}
 	only := balanceOnly(settings)
 	site := agentView[siteAccessProject](settings)
@@ -975,16 +1041,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		global(i, "")
 	}
 
-	for _, repo := range cfg.Repos {
-		// A repository's named connection serves publishing; the host's "remote" check proves reading the code.
-		if repo.Connection == "" || neverPublishes {
-			continue
-		}
-		i, name, err := readinessRepoConnection(q, pid, repo)
-		if err != nil {
-			return report, err
-		}
-		global(i, "connection:"+name)
+	for _, c := range saved.connections {
+		global(c.item, "connection:"+c.name)
 	}
 
 	// A repository that publishes through the GitHub App is answered by the publisher host alone.
@@ -1067,9 +1125,11 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		items = append(items, hosts[best].Items...)
 	}
 
-	sinces, err := storedReadinessSince(q, pid)
-	if err != nil {
-		return report, err
+	var sinces map[string]readinessSince
+	if saved.since != nil {
+		if err := json.Unmarshal(saved.since, &sinces); err != nil {
+			return report, err
+		}
 	}
 	since := func(list []readinessItem) {
 		for n := range list {
@@ -1118,15 +1178,24 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 		if err != nil {
 			return nil, err
 		}
+		var projects []readinessProject
+		settings := map[string]rawObject{}
 		for _, head := range heads {
 			if !mayAccessProjectID(q.person, head.id) {
 				continue
 			}
-			r, err := projectReadinessOf(q, in, head.id, projectHeadSettings(head.id, head.text))
+			settings[head.id] = projectHeadSettings(head.id, head.text)
+			projects = append(projects, readinessProject{id: head.id, head: head.text, repos: agentView[runSettings](settings[head.id]).Repos})
+		}
+		if in.stored, err = readReadinessStored(q, projects); err != nil {
+			return nil, err
+		}
+		for _, p := range projects {
+			r, err := projectReadinessOf(q, in, p.id, settings[p.id])
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, readinessSummary(head.id, r.setup))
+			out = append(out, readinessSummary(p.id, r.setup))
 		}
 		return out, nil
 	})
