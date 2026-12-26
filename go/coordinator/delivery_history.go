@@ -1559,10 +1559,14 @@ func deliveryHistory(q *Request, r *contract.DeliveryHistoryRequest) (contract.D
 			out.Releases = append(out.Releases, x)
 		}
 	}
-	sort.Slice(out.Prs, func(i, j int) bool { return out.Prs[i].Merged < out.Prs[j].Merged })
-	sort.Slice(out.Runs, func(i, j int) bool { return out.Runs[i].Created < out.Runs[j].Created })
+	sortDeliveryEvents(out.Prs, out.Runs)
 	sort.Slice(out.Releases, func(i, j int) bool { return out.Releases[i].Published < out.Releases[j].Published })
 	return out, nil
+}
+
+func sortDeliveryEvents(prs []contract.DeliveryPr, runs []contract.DeliveryRun) {
+	sort.Slice(prs, func(i, j int) bool { return prs[i].Merged < prs[j].Merged })
+	sort.Slice(runs, func(i, j int) bool { return runs[i].Created < runs[j].Created })
 }
 
 func deliveryBaselineReply(q *Request, days int64) (contract.DeliveryBaselineReply, error) {

@@ -31,6 +31,17 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	if (len(req.ProjectIds) > 0 && !slices.Contains(req.ProjectIds, ciProject)) || slices.Contains(req.ExcludeProjectIds, ciProject) {
 		return out, fail(404, "Unknown project")
 	}
+	now := time.Now().UTC()
+	bucket, buckets := liveDeliveryBucket, liveDeliveryBuckets
+	from := now.Truncate(bucket).Add(-time.Duration(buckets-1) * bucket)
+	if req.Hours != nil || req.ToMs != nil {
+		hours, to := valueOr(req.Hours), time.UnixMilli(valueOr(req.ToMs)).UTC()
+		if (hours != 24 && hours != 168) || req.ToMs == nil || !to.Equal(to.Truncate(time.Hour)) || to.After(now) || to.Year() < 1 {
+			return out, fail(400, "hours must be 24 or 168 and toMs must end a complete UTC hour")
+		}
+		bucket, buckets = time.Hour, int(hours)
+		from, now = to.Add(-time.Duration(buckets)*bucket), to
+	}
 	state, err := dhStateOf(q)
 	if err != nil {
 		return out, err
@@ -43,9 +54,7 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	if err != nil {
 		return out, err
 	}
-	now := time.Now().UTC()
-	from := now.Truncate(liveDeliveryBucket).Add(-(liveDeliveryBuckets - 1) * liveDeliveryBucket)
-	out = aggregateLiveDelivery(prs, runs, from, now)
+	out = aggregateLiveDelivery(prs, runs, from, now, bucket, buckets)
 	out.Repo = ciOwner + "/" + ciRepo
 	numbers := make([]string, 0, len(out.Subjects))
 	for number := range out.Subjects {
@@ -163,21 +172,27 @@ func liveDeliveryMedian(values []int64) *float64 {
 	return &value
 }
 
-func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from, now time.Time) contract.LiveDeliveryHistoryReply {
+func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from, now time.Time, bucket time.Duration, buckets int) contract.LiveDeliveryHistoryReply {
 	out := contract.LiveDeliveryHistoryReply{
-		FromMs: from.UnixMilli(), BucketMs: liveDeliveryBucket.Milliseconds(), Buckets: liveDeliveryBuckets,
+		FromMs: from.UnixMilli(), BucketMs: bucket.Milliseconds(), Buckets: int64(buckets),
 		Rows: []contract.LiveDeliveryStage{}, Paths: map[string][]contract.LiveDeliveryMarker{},
 		Subjects: map[string]contract.LiveDeliverySubject{},
+	}
+	if bucket == time.Hour {
+		// PRs in one release can share a timestamp. Use delivery_history's
+		// event order for rolling medians and to pick the PR among equal peaks.
+		sortDeliveryEvents(prs, runs)
 	}
 	samples := liveDeliverySamples(prs, runs)
 	labels := [...]string{"PR checks", "Queue", "Release", "Install", "go-test"}
 	peaks := map[int64]bool{}
+	to := from.Add(time.Duration(buckets) * bucket)
 	for row, series := range samples {
 		slices.SortStableFunc(series, func(a, b liveDeliverySample) int { return a.at.Compare(b.at) })
 		stage := contract.LiveDeliveryStage{Label: labels[row], Cells: []contract.LiveDeliveryCell{}}
 		var window []int64
 		visible := slices.DeleteFunc(series, func(sample liveDeliverySample) bool {
-			return sample.at.Before(from) || sample.at.After(now)
+			return sample.at.Before(from) || !sample.at.Before(to) || sample.at.After(now)
 		})
 		samples[row] = visible
 		for _, sample := range visible {
@@ -185,9 +200,9 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 		}
 		stage.BaselineMs = liveDeliveryMedian(window)
 		end := 0
-		for i := range liveDeliveryBuckets {
+		for i := range buckets {
 			start := end
-			until := from.Add(time.Duration(i+1) * liveDeliveryBucket)
+			until := from.Add(time.Duration(i+1) * bucket)
 			for end < len(visible) && visible[end].at.Before(until) {
 				end++
 			}
@@ -242,7 +257,7 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 				continue
 			}
 			key := strconv.FormatInt(sample.pr, 10)
-			marker := contract.LiveDeliveryMarker{Row: int64(row), Index: int64(sample.at.Sub(from) / liveDeliveryBucket), ValueMs: sample.ms}
+			marker := contract.LiveDeliveryMarker{Row: int64(row), Index: int64(sample.at.Sub(from) / bucket), ValueMs: sample.ms}
 			out.Paths[key] = append(out.Paths[key], marker)
 		}
 	}

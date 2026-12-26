@@ -207,10 +207,15 @@ export function LiveIndices(p: {
   data?: Reply | null; error?: boolean; stale?: boolean;
   recentWorkExpired?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
   composition?: { intake: JSX.Element; figures: JSX.Element; diagnostics: JSX.Element };
-  initial?: LiveIndicesSelection; onSelection?: (selection: LiveIndicesSelection) => void;
+  initial?: LiveIndicesSelection; selection?: LiveIndicesSelection;
+  cursor?: {hour?: number; preview: (hour?: number) => void};
+  onSelection?: (selection: LiveIndicesSelection) => void;
 }) {
-  const [hover, setHover] = createSignal<number>();
-  const [selection, setSelection] = createSignal<LiveIndicesSelection>({ ...p.initial, window: p.initial?.window ?? 24 });
+  const [localHover, setLocalHover] = createSignal<number>();
+  const hover = () => p.cursor ? p.cursor.hour : localHover();
+  const setHover = (hour?: number) => p.cursor ? p.cursor.preview(hour) : setLocalHover(hour);
+  const [localSelection, setSelection] = createSignal<LiveIndicesSelection>(p.initial ?? {});
+  const selection = () => p.selection ?? localSelection();
   const details = () => Boolean(selection().details);
   const size = () => p.wall ? 24 : selection().window ?? 24;
   const withoutHuman = () => !p.wall && Boolean(selection().excludeHuman);
@@ -400,22 +405,22 @@ export function LiveIndices(p: {
     <div class="li-top">
       {p.composition?.intake}
       <div class="li-toolbar">
+        <Show when={p.composition && !p.wall}>
+          <Button kind="quiet" label="Details" cls="li-details" expanded={details()} controls="live-chart-diagnostics"
+            onClick={() => select({...selection(), details: !details()})} />
+        </Show>
+        <div class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
+          <Show when={!p.wall && (!p.composition || pickedIndex() >= 0)}>
+            <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
+          </Show>
+          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}>{formatHour()}</time></Show>
+        </div>
         <Show when={!p.wall} fallback={<span class="li-window-label">24 h</span>}>
           <div role="group" aria-label="Chart time window" class="li-window">
             <Button cls="li-window-day" kind="quiet" label="24 h" pressed={size() === 24} onClick={() => changeWindow(24)} />
             <Button cls="li-window-week" kind="quiet" label="7 d" pressed={size() === 168} onClick={() => changeWindow(168)} />
           </div>
         </Show>
-        <Show when={p.composition && !p.wall}>
-          <Button kind="quiet" label="Details" cls="li-details" expanded={details()} controls="live-chart-diagnostics"
-            onClick={() => select({...selection(), details: !details()})} />
-        </Show>
-        <div class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
-          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}>{formatHour()}</time></Show>
-          <Show when={!p.wall}>
-            <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
-          </Show>
-        </div>
       </div>
     </div>
     {p.composition?.figures}

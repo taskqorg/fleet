@@ -107,8 +107,8 @@ type ProjectColumn = typeof projectColumns[number];
 
 const projectIcons = ['activity','list','hourglass','circle-check'] as const;
 const projectTips = ['Running or preparing','Other open tasks','Queued or held','Done today · local time','Completed in the last 24 hours'];
-export function LiveProjectHeader(p:{icons?:boolean}={}) {
-  return <div class="live-project-grid live-project-head">
+export function LiveProjectHeader(p:{heading?:JSX.Element;icons?:boolean}={}) {
+  return <div class="live-project-grid live-project-head">{p.heading}
     <For each={projectColumns}>{(name,i) => <span data-tip={projectTips[i()]} aria-label={projectTips[i()]}>
       <Show when={p.icons && i() < 4} fallback={name}><Icon name={projectIcons[i()]} label={name}/></Show>
     </span>}</For>

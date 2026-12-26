@@ -12,6 +12,7 @@ const noHistory = Array<null>(12).fill(null);
 const harnessColumns = ['codex', 'claude', 'antigravity'] as const;
 
 export function HostCapacity(p: {
+  heading?: JSX.Element;
   cursor: { selected: () => number | undefined; preview: (i?: number) => void; keep: (i?: number) => void };
   resources: (host: () => HostRow, info: boolean) => JSX.Element;
   band: (id: string) => HostBandProps | undefined;
@@ -46,7 +47,7 @@ export function HostCapacity(p: {
   const value = (n?: number | null) => <span class="mono" data-zero={n === 0 ? '' : undefined}>{n ?? '–'}</span>;
   const slots = (used?: number, limit?: number | null) => <>{value(used)}<span class="slot-divider">/</span>{value(limit)}</>;
   return <DataTable label="Host capacity" cls="host-capacity" keepColumns head={<tr>
-    <th scope="col">Host</th><th scope="col">Slots</th>
+    <th scope="col">{p.heading ?? 'Host'}</th><th scope="col">Slots</th>
     <For each={harnessColumns}>{harness => <th scope="col"><HarnessMark h={harness} /></th>}</For>
     <th scope="col">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk</span></th>
   </tr>}>
