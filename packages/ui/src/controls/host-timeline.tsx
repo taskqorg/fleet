@@ -9,7 +9,7 @@ import { lifeOf } from '../registry.ts';
 import { WorkerSlot, type WorkerSlotProps } from './worker-slot.tsx';
 
 const runName = (run: RunnerRun) => run.taskTitle || run.sessionTitle || run.kind.replaceAll('_', ' ');
-const spanName = (span: HostSpan) => [span.run.taskCode || span.run.sessionCode, runName(span.run), span.phase].filter(Boolean).join(' · ');
+const spanName = (span: HostSpan) => [span.run.taskCode || span.run.sessionCode, runName(span.run), span.run.kind === 'child_agent' ? 'Child run' : undefined, span.phase].filter(Boolean).join(' · ');
 type TrackPoint = { trackId: string; time: number; runId?: string; bin?: number; x: number; y: number };
 
 export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: HostRow; runs: readonly RunnerRun[]; partial: boolean; now: number }) {
@@ -58,7 +58,23 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
     if (next && keep) pin({ ...keep, runId: next.span?.run.id, bin: next.bin, time: Math.max(plot().from, next.span?.from ?? next.bin ?? plot().from) });
   };
   const match = (ids?: string[]) => ids ? p.slots.filter(slot => slot.state === 'busy' && ids.some(id => slot.returnKey?.endsWith(':' + id))) : [];
-  const remaining = () => p.slots.filter(slot => !plot().tracks.some(track => match(track.activeIds).includes(slot)));
+  const cards = (track: ReturnType<typeof hostActivity>['tracks'][number]) => {
+    const slots = match(track.activeIds);
+    return track.marks[0]?.span?.kind === 'task' ? slots.slice(0, 1) : slots;
+  };
+  const taskForSlot = (slot: WorkerSlotProps) => slot.state === 'busy' ? p.host?.runs?.[slot.slot - 1]?.taskId : undefined;
+  const remaining = () => {
+    const tracked = new Set(plot().tracks.flatMap(track => match(track.activeIds)));
+    const tasks = new Set([...tracked].map(taskForSlot));
+    return p.slots.filter(slot => {
+      if (tracked.has(slot)) return false;
+      const task = taskForSlot(slot);
+      if (!task) return true;
+      if (tasks.has(task)) return false;
+      tasks.add(task);
+      return true;
+    });
+  };
   const jobs = () => {
     const sample = position();
     return sample ? plot().bins.get(sample.bin ?? Math.floor(sample.time / hostActivityBucket) * hostActivityBucket) ?? [] : [];
@@ -93,8 +109,8 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
     <Show when={plot().spans.length} fallback={<span class="muted">{p.partial ? 'Recent runs unconfirmed' : 'No recorded runs in the last two hours'}</span>}>
       <div class="ht-body">
         <For each={plot().tracks} keyed={track => track.id}>{track => <>
-          <Show when={match(track().activeIds).length}><div class="slot-jobs ht-current">
-            <For each={match(track().activeIds)} keyed={false}>{slot => <WorkerSlot {...slot()} code={undefined} />}</For>
+          <Show when={cards(track()).length}><div class="slot-jobs ht-current">
+            <For each={cards(track())} keyed={false}>{slot => <WorkerSlot {...slot()} code={undefined} />}</For>
           </div></Show>
           <span class={track().activeIds ? 'ht-label mono ht-code' : 'ht-label'}>{track().name}
             <b class="mono">{track().count == null ? '' : (p.partial ? '≥' : '') + track().count}</b>
