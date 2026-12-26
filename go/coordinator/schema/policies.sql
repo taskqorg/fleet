@@ -289,6 +289,13 @@ CREATE POLICY live ON execution AS RESTRICTIVE FOR SELECT TO public USING ((flee
 DROP POLICY IF EXISTS project_scope ON execution;
 CREATE POLICY project_scope ON execution FOR ALL TO public USING (fleet_visible(project_id));
 
+-- execution_problem_payload
+ALTER TABLE execution_problem_payload ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS execution_scope ON execution_problem_payload;
+CREATE POLICY execution_scope ON execution_problem_payload FOR SELECT TO public USING ((EXISTS ( SELECT 1
+   FROM execution
+  WHERE (execution.id = execution_problem_payload.execution_id))));
+
 -- execution_spend
 ALTER TABLE execution_spend ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS directed_spend ON execution_spend;

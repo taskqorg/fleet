@@ -121,6 +121,26 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.execution_problem_payload_write()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+BEGIN
+ IF NEW.problem IS NOT NULL AND NEW.kind <> 'tool_run' THEN
+  INSERT INTO public.execution_problem_payload AS p (execution_id, report, run_work)
+  VALUES (NEW.id, NEW.data->'report', NEW.data#>'{runHealth,work}')
+  ON CONFLICT (execution_id) DO UPDATE SET report = excluded.report, run_work = excluded.run_work
+  WHERE (p.report, p.run_work) IS DISTINCT FROM (excluded.report, excluded.run_work);
+ ELSIF TG_OP = 'UPDATE' AND OLD.problem IS NOT NULL AND OLD.kind <> 'tool_run' THEN
+  DELETE FROM public.execution_problem_payload WHERE execution_id = NEW.id;
+ END IF;
+ RETURN NULL;
+END
+$function$;
+REVOKE ALL ON FUNCTION execution_problem_payload_write() FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()
  RETURNS trigger
  LANGUAGE plpgsql

@@ -773,6 +773,11 @@ CREATE TABLE execution_observation (
   "app_id" text,
   "telemetry_wall_ms" bigint
 );
+CREATE TABLE execution_problem_payload (
+  "execution_id" text NOT NULL,
+  "report" jsonb,
+  "run_work" jsonb
+);
 CREATE TABLE execution_spend (
   "execution_id" text NOT NULL,
   "project_id" text,

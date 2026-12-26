@@ -1006,13 +1006,15 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
    AND trunc((data->>'finishedAt')::numeric)=(data->>'finishedAt')::numeric
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
- definitions,(CASE WHEN $1::timestamptz IS NULL THEN data->'report' END)::jsonb AS report,
- (CASE WHEN $1::timestamptz IS NULL THEN data#>'{runHealth,work}' END)::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
+ definitions,(CASE WHEN payload_id IS NOT NULL THEN problem_report WHEN $1::timestamptz IS NULL THEN data->'report' END)::jsonb AS report,
+ (CASE WHEN payload_id IS NOT NULL THEN problem_run_work WHEN $1::timestamptz IS NULL THEN data#>'{runHealth,work}' END)::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail
 FROM (
  SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
   account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,definitions,system_actor,seq,
-  CASE WHEN $1::timestamptz IS NULL AND kind<>'tool_run' THEN stored_data || '{}'::jsonb ELSE stored_data END AS data
+  payload.execution_id AS payload_id,payload.report AS problem_report,payload.run_work AS problem_run_work,
+  CASE WHEN payload.execution_id IS NULL AND $1::timestamptz IS NULL AND kind<>'tool_run'
+   THEN stored_data || '{}'::jsonb ELSE stored_data END AS data
  FROM (SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
  account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,data AS stored_data,definitions,
  system_actor,seq
@@ -1046,6 +1048,12 @@ WHERE ($2::text IS NULL OR id = $2)
  AND ($15::bigint IS NULL OR (seq,id) > ($15::bigint, $16::text))
 ORDER BY seq,id
 LIMIT $17::int) picked
+ LEFT JOIN LATERAL (
+  SELECT p.execution_id,p.report,p.run_work FROM execution_problem_payload p
+  WHERE $10::boolean AND $17::int IS NULL AND $2::text IS NULL
+   AND $1::timestamptz IS NULL AND p.execution_id=picked.id
+  OFFSET 0
+ ) payload ON true
  ORDER BY seq,id
  OFFSET 0
 ) page
@@ -1109,6 +1117,7 @@ type TaskExecutionsPageRow struct {
 // Pick the page while data is still stored. Open each selected run payload once for the report and run work, with
 // OFFSET 0 to keep PostgreSQL from folding that work into each separate field read. Keep the stored payload for Home,
 // which skips both fields, and for tool calls, whose payloads are usually small.
+// The unbounded Needs You list reads those two fields from the stored projection after selecting its rows.
 func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPageParams) ([]TaskExecutionsPageRow, error) {
 	rows, err := q.db.Query(ctx, taskExecutionsPage,
 		arg.HomeSince,
