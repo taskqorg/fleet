@@ -314,8 +314,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			return true // unknown without the registry: its own failed check says so
 		}
 		if h == "claude" {
-			// On a Linux server Claude serves bots only, so no project's work checks or waits for it there.
-			if pl, err := claudePlacementHere(); pl == "linux-server" || err != nil && err.Error() == "claude-placement-unset" {
+			if _, err := claudePlacementHere(); err != nil && err.Error() == "claude-placement-unset" {
 				return false
 			}
 		}
