@@ -1583,6 +1583,11 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 // spendSummary returns spend breakdown for the requested dimension, always accompanied by purpose totals and
 // completed-task efficiency ("what it bought") in a single rollup-backed pass.
 func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSummaryReply, error) {
+	scope, err := analyticsFocusScope(q, nil, r.ExcludeProjectIds)
+	if err != nil {
+		return contract.SpendSummaryReply{}, err
+	}
+	r.ExcludeProjectIds = scope.ExcludeProjectIds
 	return spendSummaryOutcome(q, r, true)
 }
 

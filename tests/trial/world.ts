@@ -134,7 +134,8 @@ export async function startWorld() {
   writeFileSync(at('host-secret'), token, {mode: 0o600});
   const host = (path: string, body: unknown, secret = token) => call('/api/hosts/' + path, body, {authorization: 'Bearer ' + secret});
   const endpoint = 'http://127.0.0.1:' + s3.port;
-  ok('store', await host('stores', {hostId: HOST, store: {id: 'trial-store', bucket: 'fleet', endpoint, localEndpoint: endpoint, accessKeyId: 'invented', secretAccessKey: 'invented'}}));
+  const registerStore = async (id: string) => ok('store', await host('stores', {hostId: HOST, store: {id, bucket: 'fleet', endpoint, localEndpoint: endpoint, accessKeyId: 'invented', secretAccessKey: 'invented'}}));
+  await registerStore('trial-store');
 
   let executor: ChildProcess;
   const startExecutor = () => { executor = spawn(join(root, 'go/bin/fleet-executor'), [], {cwd: dir, detached: true, stdio: ['ignore', 'ignore', process.env.FLEET_TRIAL_VERBOSE ? 'inherit' : 'ignore'], env: {
@@ -192,6 +193,6 @@ export async function startWorld() {
     await c.halt('SIGKILL', 5_000); await c.stop();
     try { rmSync(dir, {recursive: true, force: true, maxRetries: 5}); } catch {} // podman, which the executor probes for, can leave folders under home that only it may remove
   };
-  return {dir, at, c, halt, start, git, until, tick, call, as, ask, op, ok, stream, changes, turns, turn, hooks, host, startExecutor, killExecutor, session, site: `http://127.0.0.1:${(site.address() as any).port}`, stop};
+  return {dir, at, c, halt, start, git, until, tick, call, as, ask, op, ok, stream, changes, turns, turn, hooks, host, registerStore, startExecutor, killExecutor, session, site: `http://127.0.0.1:${(site.address() as any).port}`, stop};
 }
 export type World = Awaited<ReturnType<typeof startWorld>>;

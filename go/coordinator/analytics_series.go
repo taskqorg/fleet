@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,33 +30,35 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	rows, err := readCompletedTaskSeries(q, scope, from, to, asOf, nil)
+	rows, err := readAnalyticsSeries(q, req.Metric, scope, from, to, asOf, nil)
 	if err != nil {
 		return out, err
 	}
 	out = contract.AnalyticsSeriesReply{
-		Version: 1, Scope: scope, Metric: req.Metric, Unit: "tasks", Source: "task",
+		Version: 1, Scope: scope, Metric: req.Metric,
 		FromMs: from.UnixMilli(), ToMs: req.ToMs, AsOfMs: asOf.UnixMilli(),
 		Points: make([]contract.AnalyticsSeriesPoint, 0, req.Hours),
 	}
-	focused := len(scope.ProjectIds) > 0
+	out.Unit, out.Source = analyticsSeriesMeasure(req.Metric)
 	key := analyticsSeriesKey(scope, req.Metric)
 	var revisions strings.Builder
 	for _, row := range rows {
 		switch row.Kind {
 		case "hour":
-			point := completedTaskPoint(key, focused, row)
+			point := analyticsSeriesPoint(key, row)
 			out.Points = append(out.Points, point)
 			revisions.WriteString(point.Revision)
 			revisions.WriteByte(':')
 			revisions.WriteString(strconv.FormatInt(row.Outside, 10))
 			revisions.WriteByte('\n')
 		case "current":
-			out.Current = completedTaskObservation(row, focused)
-			out.Current.Coverage = contract.AnalyticsSeriesCoveragePartial
-			out.Current.Reason = ptr("open_hour")
+			out.Current = row.observation
+			if out.Current.Coverage == contract.AnalyticsSeriesCoverageComplete {
+				out.Current.Coverage = contract.AnalyticsSeriesCoveragePartial
+				out.Current.Reason = ptr("open_hour")
+			}
 		case "recent":
-			out.Recent15m = completedTaskObservation(row, focused)
+			out.Recent15m = row.observation
 		}
 	}
 	out.Revision = payloadSHA([]byte(revisions.String()))
@@ -88,24 +92,44 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	if err != nil {
 		return out, err
 	}
-	rows, err := readCompletedTaskSeries(q, scope, from, to, asOf, ptr(deref(req.AfterTaskId)))
+	tasks := req.Metric == contract.AnalyticsSeriesMetricTasksCompleted
+	if (tasks && req.AfterExecutionId != nil) || (!tasks && req.AfterTaskId != nil) {
+		return out, fail(400, "Continuation does not match the metric")
+	}
+	after := deref(req.AfterExecutionId)
+	if tasks {
+		after = deref(req.AfterTaskId)
+	}
+	rows, err := readAnalyticsSeries(q, req.Metric, scope, from, to, asOf, &after)
 	if err != nil {
 		return out, err
 	}
 	row := rows[0] // Expansion queries exactly one closed-hour interval, including empty hours.
-	point := completedTaskPoint(analyticsSeriesKey(scope, req.Metric), len(scope.ProjectIds) > 0, row)
+	point := analyticsSeriesPoint(analyticsSeriesKey(scope, req.Metric), row)
 	if point.Revision != req.Revision {
 		return out, fail(409, "Point revision changed. Reread analytics_series.")
 	}
 	out = contract.AnalyticsSeriesExpandReply{
-		Point: point, AsOfMs: asOf.UnixMilli(), Tasks: make([]contract.AnalyticsSeriesTaskRef, 0, min(len(row.TaskIds), analyticsSeriesPageSize)),
+		Point: point, AsOfMs: asOf.UnixMilli(), Tasks: []contract.AnalyticsSeriesTaskRef{},
 	}
-	for i, id := range row.TaskIds {
-		if i == analyticsSeriesPageSize {
-			out.NextAfterTaskId = &row.TaskIds[i-1]
+	if !tasks {
+		out.Executions = []contract.AnalyticsSeriesExecutionRef{}
+	}
+	for i, id := range row.ids {
+		if i >= analyticsSeriesPageSize {
+			previous := row.ids[i-1]
+			if tasks {
+				out.NextAfterTaskId = &previous
+			} else {
+				out.NextAfterExecutionId = &previous
+			}
 			break
 		}
-		out.Tasks = append(out.Tasks, contract.AnalyticsSeriesTaskRef{TaskId: id})
+		if tasks {
+			out.Tasks = append(out.Tasks, contract.AnalyticsSeriesTaskRef{TaskId: id})
+		} else {
+			out.Executions = append(out.Executions, contract.AnalyticsSeriesExecutionRef{ExecutionId: id})
+		}
 	}
 	return out, nil
 }
@@ -197,29 +221,138 @@ func analyticsSeriesKey(scope contract.AnalyticsSeriesScope, metric contract.Ana
 	return "v1:" + string(metric) + ":" + payloadSHA(jsonBytes(scope))
 }
 
-func readCompletedTaskSeries(q *Request, scope contract.AnalyticsSeriesScope, from, to, asOf time.Time, after *string) ([]db.LiveCompletedTaskSeriesRow, error) {
-	return q.db().LiveCompletedTaskSeries(q.ctx(), db.LiveCompletedTaskSeriesParams{
-		Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
-		WinFrom: tstz(from), WinTo: tstz(to), AsOf: tstz(asOf),
-		AfterTaskID: after, PageSize: analyticsSeriesPageSize + 1,
-	})
+func analyticsSeriesMeasure(metric contract.AnalyticsSeriesMetric) (unit, source string) {
+	switch metric {
+	case contract.AnalyticsSeriesMetricTasksCompleted:
+		return "tasks", "task"
+	case contract.AnalyticsSeriesMetricTokensStarted:
+		return "tokens", "execution_totals"
+	case contract.AnalyticsSeriesMetricTokensObserved:
+		return "tokens", "usage_observation"
+	case contract.AnalyticsSeriesMetricSpendStarted, contract.AnalyticsSeriesMetricSpendObserved:
+		return "USD", "execution_spend"
+	default:
+		return "executions", "execution"
+	}
 }
 
-func completedTaskObservation(row db.LiveCompletedTaskSeriesRow, focused bool) contract.AnalyticsSeriesObservation {
-	out := contract.AnalyticsSeriesObservation{
-		FromMs: row.FromAt.Time.UnixMilli(), ToMs: row.ToAt.Time.UnixMilli(),
-		Coverage: contract.AnalyticsSeriesCoverageComplete, Value: ptr(float64(row.Samples)), SampleCount: &row.Samples,
+type analyticsSeriesRow struct {
+	Kind, Revision string
+	Outside        int64
+	observation    contract.AnalyticsSeriesObservation
+	ids            []string
+}
+
+func readAnalyticsSeries(q *Request, metric contract.AnalyticsSeriesMetric, scope contract.AnalyticsSeriesScope, from, to, asOf time.Time, after *string) ([]analyticsSeriesRow, error) {
+	if metric == contract.AnalyticsSeriesMetricTasksCompleted {
+		rows, err := q.db().LiveCompletedTaskSeries(q.ctx(), db.LiveCompletedTaskSeriesParams{
+			Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
+			WinFrom: tstz(from), WinTo: tstz(to), AsOf: tstz(asOf),
+			AfterTaskID: after, PageSize: analyticsSeriesPageSize + 1,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]analyticsSeriesRow, 0, len(rows))
+		for _, row := range rows {
+			o := seriesCount(row.FromAt.Time, row.ToAt.Time, row.Samples, row.Outside)
+			out = append(out, analyticsSeriesRow{Kind: row.Kind, Revision: row.Revision, Outside: row.Outside, observation: o, ids: row.TaskIds})
+		}
+		return out, nil
 	}
-	if focused {
-		out.Outside = &row.Outside
+	rows, err := q.db().LiveExecutionSeries(q.ctx(), db.LiveExecutionSeriesParams{
+		Metric: string(metric), Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
+		WinFrom: tstz(from), WinTo: tstz(to), AsOf: tstz(asOf),
+		AfterExecutionID: after, PageSize: analyticsSeriesPageSize + 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analyticsSeriesRow, 0, len(rows))
+	for _, row := range rows {
+		o, err := executionSeriesObservation(metric, row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, analyticsSeriesRow{Kind: row.BKind, Revision: row.Revision, Outside: row.Outside, observation: o, ids: row.ExecutionIds})
+	}
+	return out, nil
+}
+
+func seriesCount(from, to time.Time, count, outside int64) contract.AnalyticsSeriesObservation {
+	out := contract.AnalyticsSeriesObservation{
+		FromMs: from.UnixMilli(), ToMs: to.UnixMilli(),
+		Coverage: contract.AnalyticsSeriesCoverageComplete, Value: ptr(float64(count)), SampleCount: &count,
+	}
+	if outside > 0 {
+		out.Outside = &outside
 	}
 	return out
 }
 
-func completedTaskPoint(seriesKey string, focused bool, row db.LiveCompletedTaskSeriesRow) contract.AnalyticsSeriesPoint {
-	observation := completedTaskObservation(row, focused)
-	key := seriesKey + ":" + strconv.FormatInt(observation.FromMs, 10)
+func executionSeriesObservation(metric contract.AnalyticsSeriesMetric, row db.LiveExecutionSeriesRow) (contract.AnalyticsSeriesObservation, error) {
+	out := seriesCount(row.BFromAt.Time, row.BToAt.Time, row.Known, row.Outside)
+	switch metric {
+	case contract.AnalyticsSeriesMetricTokensStarted, contract.AnalyticsSeriesMetricTokensObserved:
+		out.Tokens = &contract.AnalyticsSeriesTokens{}
+		if err := decodeSeriesEvidence(row.Usage, out.Tokens); err != nil {
+			return out, err
+		}
+		if metric == contract.AnalyticsSeriesMetricTokensStarted {
+			out.UntimedTokens = &contract.AnalyticsSeriesTokens{}
+			if err := decodeSeriesEvidence(row.Untimed, out.UntimedTokens); err != nil {
+				return out, err
+			}
+		}
+		in, output := out.Tokens.Input, out.Tokens.Output
+		if in != nil || output != nil {
+			out.Value = ptr(float64(deref64(in)) + float64(deref64(output)))
+		} else if row.Incomplete > 0 || row.Known > 0 {
+			out.Value = nil
+		}
+	case contract.AnalyticsSeriesMetricSpendStarted, contract.AnalyticsSeriesMetricSpendObserved:
+		out.Value = nil // The bases have different meanings and cannot be added.
+		out.Money = &contract.AnalyticsSeriesMoney{}
+		if err := decodeSeriesEvidence(row.Money, out.Money); err != nil {
+			return out, err
+		}
+		if metric == contract.AnalyticsSeriesMetricSpendStarted {
+			out.UntimedMoney = &contract.AnalyticsSeriesMoney{}
+			if err := decodeSeriesEvidence(row.UntimedMoney, out.UntimedMoney); err != nil {
+				return out, err
+			}
+		}
+	}
+	if row.Incomplete > 0 {
+		out.Coverage = contract.AnalyticsSeriesCoveragePartial
+		out.Reason = ptr("incomplete_source")
+		if metric == contract.AnalyticsSeriesMetricTokensObserved {
+			out.Reason = ptr("usage_time_incomplete")
+		}
+		if metric == contract.AnalyticsSeriesMetricSpendObserved {
+			out.Reason = ptr("spend_coverage_incomplete")
+		}
+		if row.Known == 0 {
+			out.Coverage = contract.AnalyticsSeriesCoverageMissing
+			out.SampleCount = nil
+		}
+	}
+	return out, nil
+}
+
+func decodeSeriesEvidence(raw []byte, out any) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("analytics series evidence: %w", err)
+	}
+	return nil
+}
+
+func analyticsSeriesPoint(seriesKey string, row analyticsSeriesRow) contract.AnalyticsSeriesPoint {
+	key := seriesKey + ":" + strconv.FormatInt(row.observation.FromMs, 10)
 	return contract.AnalyticsSeriesPoint{
-		Observation: observation, EvidenceKey: key, Revision: payloadSHA([]byte(key + ":" + row.Revision)),
+		Observation: row.observation, EvidenceKey: key, Revision: payloadSHA([]byte(key + ":" + row.Revision)),
 	}
 }
