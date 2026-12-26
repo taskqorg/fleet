@@ -153,6 +153,15 @@ func hostProjectRemove(q *Request, r *contract.HostProjectRemoveRequest) (contra
 		if err := refreshHostProjectDrain(q, &state); err != nil {
 			return err
 		}
+		if state.State == "cleaning" {
+			cleanup, err := getExecution(q, deref(state.ExecutionId))
+			if err != nil {
+				return err
+			}
+			if cleanup.terminal() {
+				state.Reason = ptr("Executor cleanup outcome is unconfirmed; placement remains fenced")
+			}
+		}
 		if isTrue(r.Cancel) {
 			switch state.State {
 			case "preview", "draining", "failed":
@@ -221,14 +230,6 @@ func (a *App) reconcileHostProjectDrains(ctx context.Context) error {
 			switch current.State {
 			case "draining":
 				return startHostProjectCleanup(q, current)
-			case "cleaning":
-				run, err := getExecution(q, deref(current.ExecutionId))
-				if err == nil && run.terminal() {
-					current.State = "failed"
-					current.Reason = ptr("Executor cleanup ended without a verified clean baseline")
-					return saveHostProjectDrain(q, current)
-				}
-				return err
 			}
 			return nil
 		})

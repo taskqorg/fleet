@@ -262,5 +262,5 @@ SELECT
 
 -- name: HostProjectDrainWork :many
 SELECT value FROM system_setting
-WHERE starts_with(key, 'host_project_drain:') AND value->>'state' IN ('draining', 'cleaning')
+WHERE starts_with(key, 'host_project_drain:') AND value->>'state' = 'draining'
 ORDER BY key;

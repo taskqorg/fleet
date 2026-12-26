@@ -156,5 +156,5 @@ JOIN task t ON t.id=coalesce(s.task_id, e.task_id,
   CASE WHEN starts_with(s.subject,'task:') THEN substr(s.subject,6) END)
 WHERE s.id=ANY(sqlc.arg(sessions)::text[]) AND s.project_id=t.project_id AND s.project_id=e.project_id
   AND t.state IN ('completed','failed','cancelled') AND t.state_at<=now()-interval '60 days'
-  AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.session_id=s.id AND x.state IN ('preparing','running','waiting'))
-  AND NOT EXISTS (SELECT 1 FROM command c WHERE c.session_id=s.id AND c.status IN ('pending','accepted','started','unknown'));
+  AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.session_id=(SELECT s.id) AND x.state IN ('preparing','running','waiting'))
+  AND NOT EXISTS (SELECT 1 FROM command c WHERE c.session_id=(SELECT s.id) AND c.status IN ('pending','accepted','started','unknown'));

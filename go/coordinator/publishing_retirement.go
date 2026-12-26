@@ -98,7 +98,7 @@ const retiredReviewClosePrefix = "review-convergence:close:"
 // General PR retirement requires full access.
 func mayRetirePublishingBranch(q *Request, operator *Person, p contract.PublishingCommandPayload) (bool, error) {
 	projectID, requestID := p.ProjectId, p.RequestId
-	if isViewer(operator) || !mayAccessProjectID(operator, projectID) {
+	if operator == nil || isViewer(operator) || !mayAccessProjectID(operator, projectID) {
 		return false, nil
 	}
 	if strings.HasPrefix(requestID, retiredReviewClosePrefix) || !isTrue(p.KeepBranch) {

@@ -38,7 +38,8 @@ func TestReadinessHarnessNotOffered(t *testing.T) {
 		t.Errorf("other host: %s", enc(c))
 	}
 	t.Setenv("FLEET_FORGE_REPOSITORIES", "github.com/"+projectpublisher.Repo)
-	if c := forgeReadinessChecks(app, projectpublisher.Executor); len(c) != 1 || c[0].Status != contract.CheckStatusUnknown {
+	if c := forgeReadinessChecks(app, projectpublisher.Executor); len(c) != 2 || c[0].Check != "forge-merge" || c[0].Status != contract.CheckStatusUnknown ||
+		c[1].Check != contract.CheckForgeHygiene || c[1].Status != contract.CheckStatusUnknown {
 		t.Errorf("publisher host: %s", enc(c))
 	}
 }

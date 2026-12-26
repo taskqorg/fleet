@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
