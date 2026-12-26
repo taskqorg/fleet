@@ -854,16 +854,29 @@ func (q *Queries) LiveLeadTasks(ctx context.Context, arg LiveLeadTasksParams) ([
 	return items, nil
 }
 
-const liveSeriesFocusExists = `-- name: LiveSeriesFocusExists :one
-SELECT count(*) = cardinality($1::text[]) AS all_exist
+const liveSeriesFocusProjects = `-- name: LiveSeriesFocusProjects :many
+SELECT id
 FROM definition WHERE kind = 'project' AND retired_at IS NULL AND id = ANY($1::text[])
 `
 
-func (q *Queries) LiveSeriesFocusExists(ctx context.Context, projectIds []string) (bool, error) {
-	row := q.db.QueryRow(ctx, liveSeriesFocusExists, projectIds)
-	var all_exist bool
-	err := row.Scan(&all_exist)
-	return all_exist, err
+func (q *Queries) LiveSeriesFocusProjects(ctx context.Context, projectIds []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, liveSeriesFocusProjects, projectIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const liveStatementTimeout = `-- name: LiveStatementTimeout :exec

@@ -143,7 +143,7 @@ DELETE FROM runner_call_hour_done WHERE hour < now() - interval '26 hours';
 -- RLS, saved exclusions and the agent boundary apply before any grouping.
 WITH eligible AS MATERIALIZED (
     SELECT host_id::text AS host_id, started_at, coalesce(nullif(harness, ''), 'unknown')::text AS harness,
-        (cardinality(@focus::text[]) = 0 OR coalesce(project_id, '-') = ANY(@focus::text[])) AS in_focus
+        (sqlc.narg(focus)::text[] IS NULL OR coalesce(project_id, '-') = ANY(sqlc.narg(focus)::text[])) AS in_focus
     FROM execution
     WHERE host_id = ANY(@hosts::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
       AND NOT coalesce(project_id, '-') = ANY(@ignored::text[])

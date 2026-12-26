@@ -38,7 +38,7 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 	}
 
 	useSavedFocus := !hourly && !byAgent(q) && !bodyKeys(q)["projectIds"]
-	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds, useSavedFocus)
+	scope, err := resolveAnalyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds, useSavedFocus)
 	if err != nil {
 		return reply, err
 	}
@@ -74,10 +74,14 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 	if len(ids) == 0 {
 		return reply, nil
 	}
-	focused := len(scope.ProjectIds) > 0
+	focused := len(scope.ProjectIds) > 0 || useSavedFocus && scope.ProjectIds != nil
+	var focus []string
+	if focused {
+		focus = scope.ProjectIds
+	}
 	args := db.LiveHostStartsParams{
 		Hosts: ids, FromAt: tstz(from), UntilAt: tstz(until), BucketSeconds: int32(reply.BucketMs / 1000),
-		Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
+		Focus: focus, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
 	}
 	if hourly {
 		args.CurrentFrom, args.RecentFrom, args.AsOf = tstz(now.Truncate(time.Hour)), tstz(now.Add(-15*time.Minute)), tstz(now)

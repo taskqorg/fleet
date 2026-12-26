@@ -24,7 +24,7 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds, false)
+	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
 	if err != nil {
 		return out, err
 	}
@@ -84,7 +84,7 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	if !validDigest(req.Revision) {
 		return out, fail(400, "Expected an analytics_series point revision")
 	}
-	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds, false)
+	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
 	if err != nil {
 		return out, err
 	}
@@ -110,7 +110,11 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	return out, nil
 }
 
-func analyticsSeriesScope(q *Request, ids, ignored []string, useSavedFocus bool) (contract.AnalyticsSeriesScope, error) {
+func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsSeriesScope, error) {
+	return resolveAnalyticsFocusScope(q, ids, ignored, false)
+}
+
+func resolveAnalyticsFocusScope(q *Request, ids, ignored []string, useSavedFocus bool) (contract.AnalyticsSeriesScope, error) {
 	var scope contract.AnalyticsSeriesScope
 	for _, field := range []string{"projectIds", "excludeProjectIds"} {
 		if raw := recOf(q.body)[field]; raw != nil && !jsonGiven(raw) {
@@ -151,18 +155,32 @@ func analyticsSeriesScope(q *Request, ids, ignored []string, useSavedFocus bool)
 		ProjectIds:        canonicalFocusProjectIDs(ids),
 		ExcludeProjectIds: canonicalFocusProjectIDs(slices.Concat(ignored, saved)),
 	}
-	named, _ := projectSplit(scope.ProjectIds)
-	for _, id := range named {
-		if !mayAccessProjectID(q.person, id) {
-			return scope, fail(404, "Unknown project")
+	if useSavedFocus && len(scope.ProjectIds) == 0 {
+		scope.ProjectIds = nil // All, distinct from a saved selection whose projects are all stale.
+		return scope, nil
+	}
+	if useSavedFocus {
+		scope.ProjectIds = slices.DeleteFunc(scope.ProjectIds, func(id string) bool {
+			return id != "-" && !mayAccessProjectID(q.person, id)
+		})
+	} else {
+		for _, id := range scope.ProjectIds {
+			if id != "-" && !mayAccessProjectID(q.person, id) {
+				return scope, fail(404, "Unknown project")
+			}
 		}
 	}
+	named, _ := projectSplit(scope.ProjectIds)
 	if len(named) != 0 {
-		exists, err := q.db().LiveSeriesFocusExists(q.ctx(), named)
+		live, err := q.db().LiveSeriesFocusProjects(q.ctx(), named)
 		if err != nil {
 			return scope, err
 		}
-		if !exists {
+		if useSavedFocus {
+			scope.ProjectIds = slices.DeleteFunc(scope.ProjectIds, func(id string) bool {
+				return id != "-" && !slices.Contains(live, id)
+			})
+		} else if len(live) != len(named) {
 			return scope, fail(404, "Unknown project")
 		}
 	}

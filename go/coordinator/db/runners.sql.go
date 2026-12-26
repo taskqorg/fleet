@@ -15,7 +15,7 @@ import (
 const liveHostStarts = `-- name: LiveHostStarts :many
 WITH eligible AS MATERIALIZED (
     SELECT host_id::text AS host_id, started_at, coalesce(nullif(harness, ''), 'unknown')::text AS harness,
-        (cardinality($1::text[]) = 0 OR coalesce(project_id, '-') = ANY($1::text[])) AS in_focus
+        ($1::text[] IS NULL OR coalesce(project_id, '-') = ANY($1::text[])) AS in_focus
     FROM execution
     WHERE host_id = ANY($2::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
       AND NOT coalesce(project_id, '-') = ANY($3::text[])

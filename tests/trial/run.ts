@@ -388,6 +388,21 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
       assert.equal((await legacyLast()).starts, 0);
       assert.equal((await legacyLast()).outsideStarts, 1);
       assert.equal((await legacyLast({projectIds: []})).starts, 1);
+      const memberPrefs = await op('person_settings_get', {}, MEMBER);
+      try {
+        setHost(MEMBER, priorName);
+        c.sql(`UPDATE execution SET project_id='desiign' WHERE id=${lit(first.executionId)}`);
+        await op('person_settings_set', {email: MEMBER, focus: ['desiign', B]});
+        const memberLast = async () =>
+          (await op('live_host_history', {}, MEMBER)).hosts.find((h: any) => h.hostId === HOST).buckets.at(-1);
+        assert.equal((await memberLast()).starts, 1, 'a stale Focus ID does not suppress the authorized host history');
+        await op('person_settings_set', {email: MEMBER, focus: [B]});
+        const stale = await memberLast();
+        assert.deepEqual([stale.starts, stale.outsideStarts], [0, 1], 'an entirely stale Focus stays empty');
+      } finally {
+        setHost(OWNER, priorName);
+        await op('person_settings_set', {email: MEMBER, focus: memberPrefs.focus});
+      }
     } finally {
       c.sql(`UPDATE execution SET project_id=${lit(B)} WHERE id=${lit(first.executionId)}`);
       await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});

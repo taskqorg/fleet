@@ -275,8 +275,8 @@ SELECT b.kind::text AS kind, b.from_at::timestamptz AS from_at, b.to_at::timesta
 FROM bounds b LEFT JOIN rollup r USING (kind, from_at)
 ORDER BY b.kind, b.from_at;
 
--- name: LiveSeriesFocusExists :one
-SELECT count(*) = cardinality(sqlc.arg(project_ids)::text[]) AS all_exist
+-- name: LiveSeriesFocusProjects :many
+SELECT id
 FROM definition WHERE kind = 'project' AND retired_at IS NULL AND id = ANY(sqlc.arg(project_ids)::text[]);
 
 -- name: LiveLeadTasks :many
