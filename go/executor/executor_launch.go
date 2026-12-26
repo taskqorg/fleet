@@ -303,6 +303,8 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	codexNoNativeTools := name == "codex" && profile.Tools != nil && len(profile.Tools) == 0
 	if codexNoNativeTools {
 		p["gitNetwork"] = false
+		// Codex 0.180 exposes local image reads separately from the shell features.
+		cmd.Args = append(cmd.Args, "--disable", "view_image")
 	}
 	fleetTools := profile.FleetTools == nil || *profile.FleetTools
 	fleetDesigner := contract.IsFleetDesigner(str0(sp.ProjectId), profile.Id)

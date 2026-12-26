@@ -345,7 +345,7 @@ func prepareInstructions(harness string, p M, projectInstructions string, contex
 	}
 	text := assembledInstructions(profileInstructions(base), p["skills"], projectInstructions, context)
 	text += workerFileRules
-	if harness == "codex" {
+	if harness == "codex" && !contract.RunsWithoutCheckout(harness, []byte(enc(base))) {
 		text += `
 
 # Image tools on Fleet hosts

@@ -14,7 +14,10 @@ type modelClassBinding struct {
 	Routine *contract.DefinitionRef `json:"routine,omitempty"` // written by the removed routine tier; kept as stored
 }
 
-const codingClass = "coding"
+const (
+	codingClass       = "coding"
+	fleetOpsProfileID = "fleet-ops"
+)
 
 // These models take no coding work, including in coding revisions pinned before they left the class.
 func routineOnlyCodingModel(model string) bool {
@@ -224,8 +227,15 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 	if err != nil {
 		return err
 	}
-	if p, _ := profileOf(s.AgentConfig); p.ModelClass != c.modelClassRef.Id || s.ModelBinding != nil {
+	sessionProfile, _ := profileOf(s.AgentConfig)
+	runProfile, _ := profileOf(e.AgentConfig)
+	freshOpsWake := e.FreshContext && runProfile.ID == fleetOpsProfileID && sessionProfile.ID == runProfile.ID
+	if !freshOpsWake && (sessionProfile.ModelClass != c.modelClassRef.Id || s.ModelBinding != nil) {
 		return fail(409, "Session model binding changed before placement")
+	}
+	if freshOpsWake && harnessOfProfile(s.AgentConfig) != c.Harness {
+		// A native thread belongs to its harness. NativeSessions still indexes the older threads.
+		s.NativeSessionID = nil
 	}
 	spec := *e.Dispatch
 	spec.selectHarness(c.Harness)
@@ -234,9 +244,8 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 	if err := json.Unmarshal(e.rest["definitions"], &refs); err != nil {
 		return err
 	}
-	p, _ := profileOf(e.AgentConfig)
 	index := slices.IndexFunc(refs, func(r contract.DefinitionRef) bool {
-		return r.Kind == contract.DefinitionKindAgent && r.Id == p.ID
+		return r.Kind == contract.DefinitionKindAgent && r.Id == runProfile.ID
 	})
 	if index < 0 {
 		return fail(409, "Source profile revision is missing")

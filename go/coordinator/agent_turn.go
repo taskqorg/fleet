@@ -255,11 +255,37 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
-	es, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
-	if err != nil {
-		return none, err
+	freshContext := false
+	if s.BotID != "" && prov != nil && !prov.Reply && (prov.Automatic == nil || *prov.Automatic) && strings.EqualFold(prov.SentBy, "fleet") {
+		// What Fleet sends by itself to a duty bot's list conversation starts without the earlier turns: the message is the
+		// dossier. The answer to a person, and the result of a run that a person asked for, keep the history.
+		list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &s.BotID, Subject: ptr(problemsSubject)})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		freshContext = list == s.ID
 	}
-	homes := conversationHomes(s, es)
+	runSession := s
+	current, _ := s.profile()
+	freshOpsWake := freshContext && current.ID == fleetOpsProfileID
+	if freshOpsWake {
+		profile, err := readTrustedProfile(q, current.ID)
+		if err != nil {
+			return none, err
+		}
+		fresh := *s
+		fresh.AgentConfig, fresh.ModelBinding = jsonBytes(profile), nil
+		runSession = &fresh
+	}
+	// A fresh operations dossier has no continuation route to hold.
+	var homes map[string]harnessHome
+	if !freshOpsWake {
+		es, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
+		if err != nil {
+			return none, err
+		}
+		homes = conversationHomes(s, es)
+	}
 	home := homes[s.harness()]
 	if host == "" {
 		host = s.HostID
@@ -272,7 +298,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
-	run, hasProfile, err := sessionRunProfile(q, s)
+	run, hasProfile, err := sessionRunProfile(q, runSession)
 	if err != nil {
 		return none, err
 	}
@@ -293,16 +319,6 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		payloadRaw = jsonBytes(payload)
 	}
 	id := newID()
-	freshContext := false
-	if s.BotID != "" && prov != nil && !prov.Reply && (prov.Automatic == nil || *prov.Automatic) && strings.EqualFold(prov.SentBy, "fleet") {
-		// What Fleet sends by itself to a duty bot's list conversation starts without the earlier turns: the message is the
-		// dossier. The answer to a person, and the result of a run that a person asked for, keep the history.
-		list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &s.BotID, Subject: ptr(problemsSubject)})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return none, err
-		}
-		freshContext = list == s.ID
-	}
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
