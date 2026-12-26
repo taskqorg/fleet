@@ -25,7 +25,7 @@ Current and historical installed-app manifest IDs stay stable. Both entry manife
 | Pulse and Balance | Live shows workload, placement and outages. Conversations shows sessions by status, History shows executions, and Tasks shows work items. Counts describe those distinct records. |
 | Failed conversations | Conversations › Failed. Open a conversation for its execution and diagnostic results. |
 | Failed tasks | Tasks › Untriaged failures. The task detail shows reason, partial work and the actions allowed for its current state. |
-| Paused problem owner | Problems detail, with separately authorized Retry and Resume. Critical paused-owner problems without an existing task-stall or question cue can link to Problems from Live diagnostics. |
+| Paused problem owner | Problems detail, with separately authorized Retry and Resume. Critical paused-owner problems without an existing task-stall or question cue open Problems through a fixed-size icon in the Live shell header. |
 | Talk to anyone | The shell opens Talk in Conversations. The composer accepts text before recipient selection. Send uses a current PM conversation or an available PM preset, or wakes or queues the selected bot. Failure keeps the text. |
 | Asleep | Library › Bots, where available bots can be woken. |
 | Daily summary › Degraded | Live and System › Hosts / Accounts show availability and reasons. |

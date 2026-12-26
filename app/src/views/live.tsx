@@ -19,6 +19,7 @@ import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
+import { ShellStatus } from '../../../packages/ui/src/patterns.tsx';
 import { op } from '../api.ts';
 import { previousVisit } from '../dashboard-visit.ts';
 import { problemPath } from './problem-signals.ts';
@@ -645,6 +646,17 @@ export function Live(props: { wall: boolean }) {
   return (
     <div ref={view} class="live" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
+      <Show when={!props.wall && me.data?.roles?.some(role => role !== 'viewer')}>
+        <ShellStatus>
+          <span class={pausedCheck() ? undefined : 'live-quiet-check'}>
+            <Button label="Open critical problem with paused owner" icon="triangle-alert" iconOnly kind="danger"
+              onClick={e => {
+                const problem = pausedCheck();
+                if (problem) go(problemPath(problem.code), { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined });
+              }} />
+          </span>
+        </ShellStatus>
+      </Show>
       <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
         wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }}
         composition={{
@@ -669,8 +681,6 @@ export function Live(props: { wall: boolean }) {
           figures: figuresBlock(),
           diagnostics: <>
             <Show when={props.wall}><BalanceSummary passive /></Show>
-            <Show when={pausedCheck()}>{p => <Button label={firstSentence(p().text)[0]} icon="triangle-alert" kind="quiet"
-              onClick={e => go(problemPath(p().code), { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined })} />}</Show>
             <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
           </>,
         }} />
