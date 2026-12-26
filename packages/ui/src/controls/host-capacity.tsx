@@ -13,7 +13,7 @@ const harnessColumns = ['codex', 'claude', 'antigravity'] as const;
 
 export function HostCapacity(p: {
   cursor: { selected: () => number | undefined; preview: (i?: number) => void; keep: (i?: number) => void };
-  resources: (host: HostRow, info: boolean) => JSX.Element;
+  resources: (host: () => HostRow, info: boolean) => JSX.Element;
   band: (id: string) => HostBandProps | undefined;
   names: ReadonlyMap<string, string>;
   stateFor: (host: HostRow, online: boolean, now: number) => { text: string; tone: string };
@@ -88,7 +88,7 @@ export function HostCapacity(p: {
               describe={describe} selected={p.cursor.selected()} onPreview={p.passive ? undefined : p.cursor.preview}
               onSelect={p.passive || !launches(id) ? undefined : p.cursor.keep} />
           </span></td>
-          <td class="metrics">{p.resources(host(), false)}</td>
+          <td class="metrics">{p.resources(host, false)}</td>
         </tr>
         <Show when={expanded() || p.passive && band()?.problem}><tr><td class="runlist" colspan={7}>
           <div class="slot-panel">
@@ -97,7 +97,7 @@ export function HostCapacity(p: {
               <Show when={!p.passive && band()?.onOpen}>{open => <Button kind="quiet" label="System" onClick={open()} />}</Show>
             </div>
             <Show when={band()?.problem}>{problem => <p class="t-attention">{problem()}</p>}</Show>
-            {p.resources(host(), true)}
+            {p.resources(host, true)}
             <Show when={!p.passive}>
               <HostTimeline host={online(host()) ? host() : undefined}
                 slots={band()?.slots?.filter(slot => slot.state !== 'idle') ?? []}

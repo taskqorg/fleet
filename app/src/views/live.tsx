@@ -734,9 +734,9 @@ export function Live(props: { wall: boolean }) {
                   expanded={id => expanded.has(`host:${id}`)} onExpanded={(id, next) => rememberExpanded(`host:${id}`, next)}
                   names={hostNames} runs={runs()} partial={runsCapped() || !runnersOp.data || !!runnersOp.error}
                   interval={historyInterval} stateFor={liveIntake}
-                  resources={(host, info) => <LiveHostResources host={host} now={now()} history={hostHistory.data}
+                  resources={(host, info) => <LiveHostResources host={host()} now={now()} history={hostHistory.data}
                     historyStale={stale() || kept(hostHistory)} info={info}
-                    cursor={resourceCursor} online={fresh(host) && !stale() && !kept(hostsOp)} passive={props.wall} />} />
+                    cursor={resourceCursor} online={fresh(host()) && !stale() && !kept(hostsOp)} passive={props.wall} />} />
               </Show>
             </Show>
           </section>
