@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/public-limits.md",
+  "route": "/public-limits",
+  "states": {
+    "default": "/public-limits/comparison",
+    "stale": "/public-limits/stale",
+    "cold": "/public-limits/cold",
+    "empty": "/public-limits/empty",
+    "loading": "/public-limits/loading"
+  },
+  "landmark": "[aria-label=\"Subscription limits\"]"
+}

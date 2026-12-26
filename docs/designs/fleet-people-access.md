@@ -333,7 +333,7 @@ Owner request 2026-11-11: see how much limit is left, how it burns, and when res
 
 #### Public limits snapshot
 
-The coordinator writes `limits.json` every 60 seconds when `FLEET_PUBLIC_LIMITS_DIR` names a dedicated, existing static directory. The file is replaced atomically after successful collection. On error the previous snapshot keeps its original timestamp. Caddy can serve the file on `limits.ufobe.com` directly.
+The coordinator writes `limits.json` every 60 seconds when `FLEET_PUBLIC_LIMITS_DIR` names a dedicated, existing static directory. The file is replaced atomically after successful collection. On error the previous snapshot keeps its original timestamp. The [public dashboard](../design-system/pages/public-limits.md) reads that file from the same origin. The static host serves the dashboard build and the exact snapshot path without proxying to the coordinator.
 
 Version 1 exports only provider labels and provider-local subscription numbers for global Claude, Codex and Antigravity accounts. Verified quota links combine routing accounts into one subscription. Claude and Codex expose the weekly window. Antigravity exposes 5-hour and weekly windows for each of its two model groups. The snapshot publishes no stored account names, IDs, holder, host, provider error or other free text. Status is a fixed label derived from binding readiness and host connectivity.
 

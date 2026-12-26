@@ -4,7 +4,7 @@
 #   deploy/build-release.sh <commit> <out-dir> <version> <previous version or ""> [os/arch ...]
 # default targets linux/amd64 darwin/arm64. Writes <out-dir>/fleet-<version>-<os>-<arch>.tgz and <out-dir>/SHA256SUMS.
 # Layout inside (the same on every host):
-#   fleet-coordinator  fleet-gateway  fleet-executor  fleet-update  dist/app/  config/  deploy/  scripts/lab/  release.json
+#   fleet-coordinator  fleet-gateway  fleet-executor  fleet-update  dist/app/  dist/public-limits/  config/  deploy/  scripts/lab/  release.json
 # Binaries are static (CGO_ENABLED=0). PDS18 and WSL use linux/amd64, the Mac darwin/arm64. Windows is not built.
 # RELEASE_PACING, when set, is a JSON object (deploy/release-pacing.sh: parts and executor) merged into release.json.
 # COPYFILE_DISABLE=1 keeps macOS tar from adding AppleDouble ._* files.
@@ -44,7 +44,7 @@ for target in "$@"; do
   (cd go && for cmd in coordinator gateway executor update; do
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-X main.version=$version" -o "$stage/fleet-$cmd" "./$cmd"
   done)
-  cp -R dist/app "$stage/dist/" && cp -R config deploy "$stage/" && mkdir -p "$stage/scripts" && cp -R scripts/lab "$stage/scripts/"
+  cp -R dist/app dist/public-limits "$stage/dist/" && cp -R config deploy "$stage/" && mkdir -p "$stage/scripts" && cp -R scripts/lab "$stage/scripts/"
   if [ -d "$work/capture" ]; then
     cp "$work/capture/"* "$stage/deploy/design-verifier/"
     if [ "$target" = linux/amd64 ]; then

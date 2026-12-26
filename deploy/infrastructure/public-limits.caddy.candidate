@@ -1,0 +1,30 @@
+# Install only on the dedicated public origin. Both roots must be readable by Caddy.
+limits.ufobe.com {
+	@manifest path /limits.webmanifest
+	header @manifest Content-Type application/manifest+json
+
+	@snapshot path /limits.json
+	handle @snapshot {
+		root * {$FLEET_PUBLIC_LIMITS_DIR:/srv/fleet-public-limits/snapshot}
+		header Cache-Control "no-store"
+		file_server
+	}
+
+	@shell path / /index.html /limits.webmanifest /sw.js /fleet.svg /fleet-180.png /fleet-192.png /fleet-512.png
+	handle @shell {
+		root * {$FLEET_PUBLIC_LIMITS_WEB_ROOT:/home/fleet/releases/current/dist/public-limits}
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	@assets path_regexp ^/limits-[0-9a-f]{12}\.(js|css)$
+	handle @assets {
+		root * {$FLEET_PUBLIC_LIMITS_WEB_ROOT:/home/fleet/releases/current/dist/public-limits}
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle {
+		respond 404
+	}
+}

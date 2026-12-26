@@ -32,6 +32,8 @@ export function SceneShell(props: { entries: SceneEntry[]; initial: string }) {
   const route = () => props.entries.find(entry => entry.states.includes(path()))
     ?? props.entries.find(entry => entry.details && detail() && entry.route === '/' + section());
   const detail = () => /^\/[^/]+\/([^/]+)$/.exec(path())?.[1];
+  const standalone = props.entries.find(entry => entry.route === '/public-limits' && entry.states.includes(path()));
+  if (standalone && props.entries.length === 1) return <standalone.view path={path()} />;
   return <CardsProvider><AppShell nav={NAV} current={section()} onGo={id => go('/' + id)}
     focus={<FocusDemo />} user={{ name: 'Alex Kirs', onLogout: () => go('/live'), version: BOOK_VERSION }}>
     <Show when={route()} keyed fallback={<Empty text="This section has no preview." action={<Button label="Overview" icon="house" onClick={() => go(props.initial)} />} />}>

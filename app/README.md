@@ -20,6 +20,8 @@
 
 - `build.mjs` deletes and writes generated files under `dist/app`.
 
+The public limits dashboard is bundled separately into `dist/public-limits`. Its [public snapshot contract](../docs/designs/fleet-people-access.md#public-limits-snapshot) defines the data it reads.
+
 ## Verification
 
 - Run: `pnpm run app:build`
