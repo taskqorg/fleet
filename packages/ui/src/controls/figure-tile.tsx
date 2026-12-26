@@ -32,6 +32,7 @@ export function FigureTile(p: {
   of?: number;
   suffix?: string;
   focusValue?: boolean;
+  valueDescription?: string;
   /** A second figure that must stay with the value: compact layouts hide `sub`, never this value. */
   note?: string;
   noteLabel?: string;
@@ -46,7 +47,8 @@ export function FigureTile(p: {
   /** Opens the list behind the figure. Omit in wall mode. */
   onOpen?: () => void;
 }) {
-  const name = () => `${p.label}: ${p.value.value !== null && p.value.partial ? `${p.value.partial} ` : ''}${p.value.value ?? `unknown${p.value.reason ? `, ${p.value.reason}` : ''}`}${p.value.value !== null && p.suffix ? ` ${p.suffix}` : ''}${p.of !== undefined ? ` of ${p.of}` : ''}${p.value.value !== null && p.note ? `, ${p.noteLabel ?? p.note}` : ''}${p.value.value !== null && p.sub ? `, ${p.sub}` : ''}${p.stale ? ', stale' : ''}`;
+  const defaultName = () => `${p.label}: ${p.value.value !== null && p.value.partial ? `${p.value.partial} ` : ''}${p.value.value ?? `unknown${p.value.reason ? `, ${p.value.reason}` : ''}`}${p.value.value !== null && p.suffix ? ` ${p.suffix}` : ''}${p.of !== undefined ? ` of ${p.of}` : ''}${p.value.value !== null && p.note ? `, ${p.noteLabel ?? p.note}` : ''}${p.value.value !== null && p.sub ? `, ${p.sub}` : ''}`;
+  const name = () => `${p.valueDescription ?? defaultName()}${p.stale ? ', stale' : ''}`;
   const body = () => (
     <>
       <span class="ft-text">
