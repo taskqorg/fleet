@@ -33,6 +33,8 @@ const problems = {
   navigation: ['failed', 'navigation-failed', 'Check the destination and inspect page state before another action.'],
   evaluate: ['failed', 'page-evaluation-failed', 'Check the expression and inspect page state before another action.'],
   interact: ['failed', 'page-interaction-failed', 'Open the page and verify the target before another action.'],
+  touch: ['failed', 'touch-unverified', 'Inspect the target and record the touch check as unverified.'],
+  tab: ['denied', 'tab-unavailable', 'Use a unique same-origin link with the original granted page active.'],
   read: ['failed', 'page-read-failed', 'Open the page again and verify that it has rendered.'],
   capture: ['failed', 'capture-failed', 'Check preview readiness and the capture target before capturing again.'],
   emulate: ['failed', 'emulation-failed', 'Open the page again and check its viewport and color scheme.'],
@@ -267,6 +269,7 @@ function damResponseAllowed(kind, sessionId, event) {
 let control, primaryTarget, primarySession, profileDir, initialResolve, initialReject, closing, nextCommand = 0;
 let usedProduction = false;
 let productionContext = false;
+let tab;
 // Session settings from `emulate`: reapplied to every page this session opens, including after a preview/production context switch.
 let emulation;
 async function applyEmulation(current) {
@@ -437,6 +440,8 @@ async function requireGeneration() {
   }
 }
 const pending = new Map();
+const tabSessions = new Map();
+const tabRetired = new BrowserProblem('closed');
 async function close() {
   if(closing)return closing;
   closing=(async()=>{
@@ -449,7 +454,8 @@ async function close() {
       requestOutcomes.incomplete += requestOutcomes.pending.size;
       requestOutcomes.pending.clear();
     }
-    browser=context=page=launched=profileDir=undefined;
+    browser=context=page=launched=profileDir=tab=undefined;
+    tabSessions.clear();
     for(const {reject} of pending.values())reject(new BrowserProblem('closed'));
     pending.clear();
     // The owned dependency wrapper can exit before its Chromium group has stopped.
@@ -476,22 +482,35 @@ async function close() {
   try {await closing;}finally{closing=undefined;}
 }
 function targetSend(sessionId,method,params={}) {
+  const ownerTab=tabSessions.get(sessionId);
+  if (ownerTab?.retiring) return Promise.reject(tabRetired);
   return new Promise((resolve,reject)=>{
     const id=++nextCommand;
     const timer=setTimeout(()=>{pending.delete(id);reject(new BrowserProblem('timeout'));failClosed('timeout');},timeout);
-    pending.set(id,{method,resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
+    pending.set(id,{method,ownerTab,resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
     try {control.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));}
     catch {const waiter=pending.get(id);pending.delete(id);waiter.reject(new BrowserProblem('protocol'));}
   });
 }
 async function paused(sessionId,event) {
   if(closing)return; // Leave requests paused until the owned browser exits.
+  const ownerTab=tabSessions.get(sessionId);
+  if (ownerTab?.retiring) return; // Closing the tab discards its paused requests.
   const request=event.request;
   const origin = requestOrigin(request.url);
   const production = origin === cfg.production?.origin;
   const blocked = () => targetSend(sessionId,'Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'});
-  if(!allowed.has(origin) || ((cfg.production?.managed || damOrigin) && production !== productionContext))
+  if(!allowed.has(origin) || (ownerTab && origin!==ownerTab.origin) ||
+      ((cfg.production?.managed || damOrigin) && production !== productionContext))
     return blocked();
+  if (ownerTab?.destination) {
+    if (sessionId!==ownerTab.session || event.resourceType!=='Document' ||
+        event.responseStatusCode || event.responseErrorReason) return blocked();
+    const url=new URL(request.url);
+    url.hash='';
+    if (url.href!==ownerTab.destination) return blocked();
+    ownerTab.destination=undefined;
+  }
   let kind;
   if (damOrigin && production) {
     kind = damRequestKind(sessionId,event);
@@ -525,7 +544,7 @@ async function paused(sessionId,event) {
   if(production) {
     const socket=control;
     await requireGeneration();
-    if(closing || control!==socket)return;
+    if(closing || control!==socket || ownerTab?.retiring)return;
     usedProduction = true;
     if(authenticated) requestHeaders.push(...privateHeaders);
     if(traceId) requestHeaders.push({name:'traceparent',value:`00-${traceId}-${randomBytes(8).toString('hex')}-01`});
@@ -533,15 +552,26 @@ async function paused(sessionId,event) {
   // CDP overrides only this request; redirected requests are paused and checked again.
   await targetSend(sessionId,'Fetch.continueRequest',{requestId:event.requestId,headers:requestHeaders,...(production?{interceptResponse:true}:{})});
 }
-async function attached(event) {
+async function attached(event, parentSession) {
   if(closing)return;
+  const parentTab=tabSessions.get(parentSession);
+  const candidate=tab;
+  if (parentTab?.retiring) return;
   const {sessionId,targetInfo}=event;
   if(targetInfo.type==='service_worker') {await targetSend(null,'Target.closeTarget',{targetId:targetInfo.targetId});return;}
   if(targetInfo.type==='page') {
-    if(primaryTarget) {await targetSend(null,'Target.closeTarget',{targetId:targetInfo.targetId});return;}
-    primaryTarget=targetInfo.targetId;
-    primarySession=sessionId;
+    if (!primaryTarget) {
+      primaryTarget=targetInfo.targetId;
+      primarySession=sessionId;
+    } else if (candidate?.created && targetInfo.targetId===(await candidate.created).targetId && candidate===tab && !closing) {
+      candidate.session=sessionId;
+      tabSessions.set(sessionId,candidate);
+    } else {
+      await targetSend(null,'Target.closeTarget',{targetId:targetInfo.targetId});
+      return;
+    }
   }
+  if (parentTab) tabSessions.set(sessionId,parentTab);
   // Children (including out-of-process frames/workers) must be intercepted before resuming.
   await targetSend(sessionId,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
   const observe = requestOutcomes && sessionId === primarySession &&
@@ -558,6 +588,7 @@ async function attached(event) {
   await targetSend(sessionId,'Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
   await targetSend(sessionId,'Runtime.runIfWaitingForDebugger');
   if(targetInfo.targetId===primaryTarget)initialResolve();
+  if(tabSessions.get(sessionId)===tab && tab?.session===sessionId)tab.intercepted();
 }
 const fetchResolutions = new Set(['Fetch.continueRequest','Fetch.continueResponse','Fetch.failRequest']);
 async function targetMessage(event) {
@@ -572,7 +603,8 @@ async function targetMessage(event) {
       waiter.reject(new BrowserProblem('protocol'));
     } else waiter.resolve(message.result);
   } else if(message.method==='Fetch.requestPaused') await paused(message.sessionId,message.params);
-  else if(message.method==='Target.attachedToTarget') await attached(message.params);
+  else if(message.method==='Target.attachedToTarget') await attached(message.params,message.sessionId);
+  else if(message.method==='Target.detachedFromTarget') tabSessions.delete(message.params.sessionId);
   else if(message.method?.startsWith('Network.')) observeNetwork(message);
 }
 function failClosed(reason = 'protocol') {
@@ -681,7 +713,9 @@ async function open(production = false) {
   const socket=control=new WebSocket('ws://127.0.0.1:'+port+socketPath);
   const failSocket=()=>{if(control===socket)failClosed();};
   await bounded(new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',()=>reject(Error('browser-protocol-failed')),{once:true});}));
-  socket.addEventListener('message',event=>{if(control===socket)targetMessage(event).catch(failSocket);});
+  socket.addEventListener('message',event=>{
+    if(control===socket)targetMessage(event).catch(error=>{if (error!==tabRetired) failSocket();});
+  });
   const disconnected=()=>{if(control===socket)failClosed('disconnected');};
   socket.addEventListener('error',disconnected);
   socket.addEventListener('close',disconnected);
@@ -704,13 +738,20 @@ function actionTool(name, description, properties, required) {
   };
 }
 const tools = [
-  actionTool('navigate', 'Open an explicitly granted project preview or production URL. Other origins, popups, downloads and WebSockets are blocked.', {url:{type:'string'}}, ['url']),
+  actionTool('navigate', 'Open an explicitly granted project preview or production URL. Unsolicited popups, ungranted origins, downloads and WebSockets are blocked.', {url:{type:'string'}}, ['url']),
   actionTool('evaluate', 'Evaluate JavaScript in the current granted page for DOM, manifest, image dimensions, display-mode and application assertions. Network remains origin-scoped; cookies and authority values are redacted from results.', {expression:{type:'string'}}, ['expression']),
   {name:'read',description:'Read current page title, URL and rendered body text; no network inspection.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
   actionTool('click', 'Click a unique Playwright locator selector on the current page.', {selector:{type:'string'}}, ['selector']),
   actionTool('fill', 'Fill a unique input locator on the current page.', {selector:{type:'string'},value:{type:'string'}}, ['selector','value']),
   actionTool('press', 'Send a trusted Playwright key or chord such as Escape, ArrowDown, Space, Enter or Shift+Tab. Optionally focus a unique locator first.', {key:{type:'string'},selector:{type:'string'}}, ['key']),
   actionTool('drag', 'Perform a trusted pointer drag from a unique source locator to a unique target locator. Optional steps interpolate pointer movement (default 10).', {source:{type:'string'},target:{type:'string'},steps:{type:'integer',minimum:1}}, ['source','target']),
+  actionTool('tap', 'Tap a unique main-document CSS selector with Chromium touch input. Returns observed pointerType and isTrusted for pointer down and up.', {selector:{type:'string',minLength:1}}, ['selector']),
+  {name:'open_tab',description:'Follow a unique same-origin link in a new tab. Returns the new tab URL and focus. See return_tab.',
+    inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},required:['selector'],additionalProperties:false}},
+  {name:'return_tab',description:'Close the extra tab and activate the original page. Returns its URL and focus. Use evaluate to compare control focus, scroll and card state.',
+    inputSchema:{type:'object',properties:{},additionalProperties:false}},
+  {name:'zoom',description:'Check managed browser page zoom support for 100% (reset), 125%, or 200%. Reports unsupported on the current runtime.',
+    inputSchema:{type:'object',properties:{percent:{enum:[100,125,200]}},required:['percent'],additionalProperties:false}},
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion. Page zoom is not supported.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
   {name:'screenshot',description:'Capture a granted loopback preview or opted-in HTTPS site as PNG. Pass a unique Playwright selector for an element. Use a fresh browser for previews after production. Returns a run-private path and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
@@ -822,6 +863,7 @@ function requireScopedPage(current) {
   if (crashedPages.has(current)) throw new BrowserProblem('crash');
   if (!current || current !== page || current.isClosed?.()) throw new BrowserProblem('closed');
   if (!(activeScene ? isSceneURL(current.url()) : permitted(current.url()))) throw new BrowserProblem('scope');
+  if (tab && current!==tab.original && requestOrigin(current.url())!==tab.origin) throw new BrowserProblem('scope');
 }
 function observePage(current) {
   current.on?.('crash', () => crashedPages.add(current));
@@ -839,6 +881,124 @@ async function drag(current, {source, target, steps = 10}) {
   await destination.waitFor({state:'visible',timeout});
   requireScopedPage(current);
   await current.locator(source).dragTo(destination,{steps,timeout});
+}
+async function tap(current, {selector, includeText, ...extra}) {
+  if (typeof selector !== 'string' || !selector || Object.keys(extra).length ||
+      (includeText !== undefined && typeof includeText !== 'boolean')) throw new BrowserProblem('invalid', true);
+  const locator=current.locator('css='+selector);
+  const cdp=await context.newCDPSession(current);
+  let executionContextId, enabled=false;
+  const evaluate=async expression=>{
+    const result=await cdp.send('Runtime.evaluate',{expression,contextId:executionContextId,returnByValue:true});
+    if (result.exceptionDetails) throw new BrowserProblem('touch');
+    return result.result.value;
+  };
+  try {
+    await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+    enabled=true;
+    await locator.click({trial:true,timeout});
+    const box=await locator.boundingBox({timeout});
+    if (!box) throw new BrowserProblem('touch');
+    const x=box.x+box.width/2, y=box.y+box.height/2;
+    const {frameTree}=await cdp.send('Page.getFrameTree');
+    ({executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:'fleet-touch-evidence'}));
+    const ready=await evaluate('('+((selector,x,y)=>{
+      const matches=document.querySelectorAll(selector);
+      const target=matches[0];
+      if (matches.length!==1 || !target.contains(document.elementFromPoint(x,y))) return false;
+      const events={};
+      const controller=new AbortController();
+      for (const type of ['pointerdown','pointerup']) {
+        target.addEventListener(type,event=>{
+          if (event.isTrusted) events[type]={pointerType:event.pointerType,isTrusted:event.isTrusted};
+        },{capture:true,signal:controller.signal});
+      }
+      globalThis.finishFleetTap=()=>{
+        controller.abort();
+        delete globalThis.finishFleetTap;
+        return events;
+      };
+      return true;
+    }).toString()+')('+[selector,x,y].map(value=>JSON.stringify(value)).join(',')+')');
+    if (!ready) throw new BrowserProblem('touch');
+    requireScopedPage(current);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    const events=await evaluate('finishFleetTap()');
+    if (!['pointerdown','pointerup'].every(type=>events[type]?.pointerType==='touch' && events[type]?.isTrusted))
+      throw new BrowserProblem('touch');
+    return events;
+  } finally {
+    try {
+      if (executionContextId!==undefined) await evaluate('globalThis.finishFleetTap?.()');
+    } finally {
+      try {
+        if (enabled) await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+      } finally {
+        await cdp.detach();
+      }
+    }
+  }
+}
+async function openTab(current, args) {
+  if (activeScene || tab) throw new BrowserProblem('tab', true);
+  const {selector}=args;
+  if (typeof selector!=='string' || !selector || Object.keys(args).length!==1) throw new BrowserProblem('invalid', true);
+  const source=current.url();
+  const link=await current.evaluate(selector=>{
+    const links=document.querySelectorAll(selector);
+    const link=links[0];
+    if (links.length!==1 || !(link instanceof HTMLAnchorElement) ||
+        !link.hasAttribute('href') || link.hasAttribute('download')) return null;
+    return link.href;
+  },selector);
+  if (!link || !permitted(link) || requestOrigin(link)!==requestOrigin(source))
+    throw new BrowserProblem('tab', true);
+  requireScopedPage(current);
+  const destination=new URL(link);
+  destination.hash='';
+  tab={original:current,origin:requestOrigin(source),destination:destination.href};
+  const ready=new Promise(resolve=>{tab.intercepted=resolve;});
+  const pageEvent=context.waitForEvent('page',{timeout});
+  tab.created=targetSend(null,'Target.createTarget',{url:'about:blank'});
+  const [opened,{targetId}]=await Promise.all([pageEvent,tab.created,ready]);
+  const cdp=await context.newCDPSession(opened);
+  try {
+    const {targetInfo}=await cdp.send('Target.getTargetInfo');
+    if (targetInfo.targetId!==targetId) throw new BrowserProblem('tab');
+  } finally {
+    await cdp.detach();
+  }
+  observePage(opened);
+  await applyEmulation(opened);
+  const response=await opened.goto(link,{waitUntil:'domcontentloaded'});
+  if (!response?.ok() || tab.destination || opened.url()!==link || current.url()!==source)
+    throw new BrowserProblem('tab');
+  await opened.bringToFront();
+  page=opened;
+}
+async function returnTab(args) {
+  if (Object.keys(args).length) throw new BrowserProblem('invalid', true);
+  if (!tab) throw new BrowserProblem('tab', true);
+  tab.retiring=true;
+  for (const [id,waiter] of pending) {
+    if (waiter.ownerTab!==tab) continue;
+    pending.delete(id);
+    waiter.reject(tabRetired);
+  }
+  await page.close();
+  page=tab.original;
+  tab=undefined;
+  requireScopedPage(page);
+  await page.bringToFront();
+}
+async function tabResult(current, production) {
+  requireScopedPage(current);
+  const focused=await current.evaluate(()=>document.hasFocus());
+  for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
+  if(production) await requireGeneration();
+  requireScopedPage(current);
+  return {content:[{type:'text',text:redactedJSON({url:current.url(),focused})}]};
 }
 function textResult(value) {
   return {content:[{type:'text',text:JSON.stringify(value)}]};
@@ -1020,7 +1180,10 @@ async function call(req, signal, progress = {}) {
   if(req.method==='tools/list') return {tools:projectTools};
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
-  if(name==='capture_matrix' && matrixEnabled) return captureMatrix(a,signal,progress);
+  if(name==='capture_matrix' && matrixEnabled) {
+    if (tab) throw new BrowserProblem('tab', true);
+    return captureMatrix(a,signal,progress);
+  }
   if(name==='request_outcomes') return requestOutcomeTool(a);
   if(name==='open_scene') {
     if (requestOutcomes) throw new BrowserProblem('deniedTool', true);
@@ -1054,6 +1217,19 @@ async function call(req, signal, progress = {}) {
     return textResult(result);
   }
   if(!tools.some(t=>t.name===name)) throw new BrowserProblem('deniedTool', true);
+  if(name==='zoom') {
+    if (!a || typeof a!=='object' || Array.isArray(a) || Object.keys(a).length!==1 || ![100,125,200].includes(a.percent))
+      throw new BrowserProblem('invalid', true);
+    return textResult({status:'unsupported',reason:'page-zoom-runtime-unqualified'});
+  }
+  if(name==='navigate' && tab && requestOrigin(a.url)!==tab.origin)
+    throw new BrowserProblem('tab', true);
+  if(['tap','open_tab','return_tab'].includes(name) && (!a || typeof a!=='object' || Array.isArray(a)))
+    throw new BrowserProblem('invalid', true);
+  if(name==='return_tab') {
+    await returnTab(a);
+    return tabResult(page,production);
+  }
   if(name==='emulate') return emulate(a);
   if(name!=='navigate' && (!page || page.url() === 'about:blank')) throw new BrowserProblem('noPage', true);
   if(name==='screenshot') return screenshot(page,a,signal);
@@ -1074,6 +1250,11 @@ async function call(req, signal, progress = {}) {
   else if(name==='fill') await current.locator(a.selector).fill(a.value);
   else if(name==='press') await press(current,a);
   else if(name==='drag') await drag(current,a);
+  else if(name==='tap') evaluated=await tap(current,a);
+  else if(name==='open_tab') {
+    await openTab(current,a);
+    return tabResult(page,production);
+  }
   requireScopedPage(current);
   const title = await current.title();
   const body = name === 'read' || a.includeText === true ? await current.locator('body').innerText() : undefined;
@@ -1098,7 +1279,8 @@ function describeFailure(error, name, previousPage) {
 }
 const operationFailures = new Map([
   ['navigate','navigation'], ['open_scene','scene'], ['close','close'], ['evaluate','evaluate'],
-  ['click','interact'], ['fill','interact'], ['press','interact'], ['drag','interact'],
+  ['click','interact'], ['fill','interact'], ['press','interact'], ['drag','interact'], ['tap','touch'],
+  ['open_tab','interact'], ['return_tab','interact'],
   ['screenshot','capture'], ['read','read'], ['assert','read'], ['emulate','emulate'],
 ]);
 // Private, fixed-purpose requests use the grant headers without inheriting a page's CSP or cookies.

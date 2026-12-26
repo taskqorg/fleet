@@ -21,4 +21,8 @@ Follow design-first-ui and the project's owner rules. Inspect the current page a
 
 Keep an interactive preview with reproducible data, state switches and a reset. Check zoom, overflow and movement during updates, including missing data and real zeroes. Review every repeated block for common labels, readable values, accessible names, consistent resource histories and stable placement. Record unavailable checks. Retain draft frames, their sources and the recipe incrementally. Download and verify them before the card or a resumed handoff. Run the selected-design handoff checker with the anonymized fixture and report gaps explicitly.
 
+For Live verification, follow [browser visual QA](../design-first-ui/SKILL.md#browser-for-fleet-visual-qa).
+Record the measured browser zoom, trusted touch result, new-tab return state and restricted-role result
+where the scenario calls for them. Mark each unavailable operation or target in the handoff.
+
 Use one question_ask decision card with retained draft pictures following design-first-ui. Link the interactive preview when accessible to the owner. An interim preference guides revisions. Request final selection on the exact revision and verify it with design_unsealed_get. Treat silence as pending. Never manufacture approval or start implementation from a chat preference.

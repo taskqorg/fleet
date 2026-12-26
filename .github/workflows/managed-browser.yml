@@ -1,0 +1,69 @@
+name: managed-browser
+on:
+  pull_request:
+    paths:
+      - .github/workflows/managed-browser.yml
+      - config/tool-pins.json
+      - deploy/infrastructure/fleet-browser-chrome.apparmor
+      - go/executor/project_browser*
+permissions: {}
+jobs:
+  fixture:
+    name: Managed browser fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go-cached
+        with:
+          name: test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Stage digest-pinned browsers and run the isolated fixture
+        shell: bash
+        run: |
+          cd go
+          go build -o "$RUNNER_TEMP/fleet-update" ./update
+          go test -c -o "$RUNNER_TEMP/executor.test" ./executor
+          stage="$RUNNER_TEMP/fleet-browser-candidates"
+          update="$RUNNER_TEMP/fleet-update"
+          pin() {
+            jq -ec --arg name "$1" '.targets["linux-amd64"][$name]' ../config/tool-pins.json
+          }
+          shell=$("$update" stage-candidate tool chromium "$stage/shell" "$(pin chromium)")
+          playwright=$("$update" stage-candidate tool playwright "$stage" "$(pin playwright)")
+          # Qualification pin only. The released tool-pins.json still selects headless shell.
+          full=$("$update" stage-candidate tool chromium "$stage/full" '{
+            "version":"158.0.8127.88",
+            "url":"https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-linux64.zip",
+            "sha256":"59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e",
+            "entry":"chrome-linux64/chrome"
+          }')
+          profile="$RUNNER_TEMP/fleet-browser-ci.apparmor"
+          # Keep the production policy body. Noble uses ABI 4.0 and each executable gets an exact attachment.
+          {
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\n'
+            for browser in "$shell" "$full"; do
+              printf 'profile "%s" flags=(unconfined) {\n' "$browser"
+              sed -n '/^  userns,$/p' ../deploy/infrastructure/fleet-browser-chrome.apparmor
+              printf '  "%s" mr,\n' "$browser"
+              printf '}\n'
+            done
+          } > "$profile"
+          sudo apparmor_parser -r "$profile"
+          trap 'sudo apparmor_parser -R "$profile"' EXIT
+          run_browser() {
+            sudo unshare --net bash -euc '
+              ip link set lo up
+              exec runuser -u "$1" -- env "PATH=$2" \
+                "FLEET_BROWSER_SMOKE_EXECUTABLE=$3" "FLEET_BROWSER_SMOKE_PLAYWRIGHT=$4" "FLEET_BROWSER_SMOKE_ZOOM=$5" \
+                "$6" -test.run "^TestProjectBrowser$/^Linux_browser_smoke$" -test.v -test.timeout 90s
+            ' bash "$USER" "$PATH" "$1" "${playwright%/*}/index.js" "$2" "$RUNNER_TEMP/executor.test"
+          }
+          run_browser "$shell" 0
+          run_browser "$full" 1

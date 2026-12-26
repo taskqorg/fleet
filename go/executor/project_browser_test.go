@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +35,9 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("revoked", browserStopsAfterRevocation)
 	t.Run("did not start", browserThatDidNotStartSaysSo)
 	t.Run("site pass", sitePassFollowsNoRedirect)
+	if os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE") != "" {
+		t.Run("Linux browser smoke", browserInteractionSmoke)
+	}
 }
 
 // The request's own timer ends a start that hangs: that is a launch failure, never a slow page.
@@ -162,14 +167,107 @@ module.exports={chromium:{}};
 	browserReplies(t, cfg, dir, nil, []browserStep{
 		{"navigate", M{"url": "http://127.0.0.1:9999/admin"}, ""},
 		{"screenshot", M{}, ""},
+		{"zoom", M{"percent": 125}, `{"status":"unsupported","reason":"page-zoom-runtime-unqualified"}`},
+		{"zoom", M{"percent": 150}, ""},
 	})
 	if exists(marker) {
 		t.Error("a refused call started the browser")
 	}
 }
 
+// This smoke uses the normal adapter and its launcher. CI gives it a real Chromium
+// binary and Playwright in a network namespace that has only its own loopback.
+func browserInteractionSmoke(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	executable := os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE")
+	var outsideRequests atomic.Int32
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outsideRequests.Add(1)
+	}))
+	defer outside.Close()
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, outside.URL, http.StatusFound)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<!doctype html><title>Browser smoke</title>
+<div style="height:3000px"><details id="card" open style="position:fixed;top:0">
+<summary>Card</summary>
+<button id="tap" onpointerup="this.dataset.observed = event.pointerType + ':' + event.isTrusted">Tap</button>
+<a id="next" href="/next" target="_blank">Next</a>
+<a id="outside" href="%s" target="_blank">Outside</a>
+<div id="pane" style="height:40px;overflow:auto"><div style="height:240px">Pane</div></div>
+</details></div>`, outside.URL)
+	}))
+	defer fixture.Close()
+	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": executable,
+		"previewOrigins": []string{fixture.URL}, "timeoutMs": 6000}
+	navigate := func(path string) browserStep {
+		return browserStep{"navigate", M{"url": fixture.URL + path}, fmt.Sprintf(`{"result":null,"url":%q,"title":"Browser smoke"}`, fixture.URL+path)}
+	}
+	evaluate := func(expression, value string) browserStep {
+		return browserStep{"evaluate", M{"expression": expression}, fmt.Sprintf(`{"result":%s,"url":%q,"title":"Browser smoke"}`, value, fixture.URL+"/")}
+	}
+	emulate := browserStep{"emulate", M{"viewport": "desktop", "colorScheme": "light"}, `{"width":1440,"height":900,"colorScheme":"light","deviceScaleFactor":1}`}
+	closeBrowser := browserStep{"close", M{}, "Browser closed"}
+	focus := `[document.activeElement.id, scrollY, document.querySelector('#pane').scrollTop, document.querySelector('#card').open]`
+	browserReplies(t, cfg, dir, nil, []browserStep{
+		emulate, navigate("/"),
+		{"tap", M{"selector": "#tap"}, fmt.Sprintf(`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
+		evaluate(`document.querySelector('#tap').dataset.observed`, `"touch:true"`),
+		{"open_tab", M{"selector": "#outside"}, ""},
+		evaluate(`(() => { document.querySelector('#next').focus(); window.scrollTo(0,321); document.querySelector('#pane').scrollTop=77; return `+focus+`; })()`, `["next",321,77,true]`),
+		{"open_tab", M{"selector": "#next"}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/next")},
+		{"open_tab", M{"selector": "#next"}, ""},
+		{"return_tab", M{}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/")},
+		evaluate(focus, `["next",321,77,true]`),
+		{"zoom", M{"percent": 200}, `{"status":"unsupported","reason":"page-zoom-runtime-unqualified"}`},
+		evaluate(focus, `["next",321,77,true]`),
+		{"return_tab", M{}, ""},
+		{"navigate", M{"url": fixture.URL + "/redirect"}, ""},
+		closeBrowser,
+	})
+	if n := outsideRequests.Load(); n != 0 {
+		t.Fatalf("the ungranted origin received %d requests", n)
+	}
+	if os.Getenv("FLEET_BROWSER_SMOKE_ZOOM") == "1" {
+		// The trial sets only full Chrome's default page-zoom preference in the
+		// adapter-created profile before exec. Each browser close removes that profile.
+		for _, percent := range []int{100, 125, 200, 100} {
+			cfg["executable"] = executable
+			if percent != 100 {
+				level := math.Log(float64(percent)/100) / math.Log(1.2)
+				prefs := enc(M{"partition": M{"default_zoom_level": M{"x": level}}})
+				wrapper := filepath.Join(dir, fmt.Sprintf("chrome-%d", percent))
+				noErr(t, os.WriteFile(wrapper, []byte(fmt.Sprintf(`#!/bin/sh
+set -eu
+for arg do
+  case "$arg" in --user-data-dir=*) profile=${arg#*=};; esac
+done
+mkdir -m 700 "$profile/Default"
+umask 077
+printf '%%s' %s > "$profile/Default/Preferences"
+exec %s "$@"
+`, shQuote(prefs), shQuote(executable))), 0o700))
+				cfg["executable"] = wrapper
+			}
+			t.Logf("measuring page zoom %d%% at the same device-independent viewport", percent)
+			browserReplies(t, cfg, dir, nil, []browserStep{emulate, navigate("/"),
+				evaluate(`[innerWidth, innerHeight, Math.round(devicePixelRatio * 100), visualViewport.scale]`,
+					fmt.Sprintf("[%d,%d,%d,1]", 144000/percent, 90000/percent, percent)),
+				closeBrowser,
+			})
+		}
+	}
+	if profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); err != nil || len(profiles) != 0 {
+		t.Fatalf("browser profiles remain after close: %v, %v", profiles, err)
+	}
+}
+
 func browserKeepsCredentials(t *testing.T) {
-	dir := browserFixture(t, browserSiteFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	dir := browserFixture(t, browserSiteFixture+browserInteractionFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
 	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
 	noErr(t, err)
 	cfg["timeoutMs"] = 3000
@@ -177,6 +275,17 @@ func browserKeepsCredentials(t *testing.T) {
 		{"navigate", M{"url": browserTestOrigin, "includeText": true},
 			`{"result":null,"url":"https://dam.invalid/","title":"[redacted]","text":"[redacted] [redacted] [redacted]"}`},
 		{"navigate", M{"url": browserTestOrigin + ".evil.invalid"}, ""},
+		{"open_tab", M{"selector": "#outside"}, ""},
+		{"return_tab", M{}, ""},
+		{"open_tab", M{"selector": "#card"}, `{"url":"https://dam.invalid/card","focused":true}`},
+		{"navigate", M{"url": browserTestPreview}, ""},
+		{"open_tab", M{"selector": "#card"}, ""},
+		{"return_tab", M{}, `{"url":"https://dam.invalid/","focused":true}`},
+		{"tap", M{"selector": "#card"},
+			`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":"https://dam.invalid/","title":"[redacted]"}`},
+		{"tap", M{"selector": "#card", "force": true}, ""},
+		{"close", M{}, "Browser closed"},
+		{"navigate", M{"url": browserTestOrigin}, `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`},
 		{"navigate", M{"url": browserTestOrigin + "/protocol-loss"}, ""},
 	})
 }
@@ -299,7 +408,10 @@ const cookie = 'invented-browser-cookie';
 const expected = {'x-dam-verification-token':token, 'x-dam-aux':auxToken};
 let socket;
 let requestID = 0;
+let lateTabReply;
+let createFixtureTab;
 const intercepted = new Map();
+const closedTargets = new Set();
 class Socket extends EventEmitter {
   static OPEN = 1;
   constructor() {
@@ -314,11 +426,18 @@ class Socket extends EventEmitter {
   deliver(message) { this.emit('message', {data:JSON.stringify(message)}); }
   send(raw) {
     const {id, sessionId, method, params} = JSON.parse(raw);
+    if (sessionId==='extra' && params.requestId==='in-flight') {
+      lateTabReply={id,error:{code:-32001,message:'Session with given id not found.'}};
+      return;
+    }
     queueMicrotask(() => {
-      this.deliver({id, result: method === 'Page.getFrameTree' ? {frameTree:{frame:{id:'top'}}} : {}});
+      this.deliver({id, result: method === 'Page.getFrameTree' ? {frameTree:{frame:{id:'top'}}} :
+        method === 'Target.createTarget' ? {targetId:'extra'} : {}});
+      if (method === 'Target.createTarget') createFixtureTab();
       if (method === 'Target.setAutoAttach' && !sessionId) this.deliver({
         method:'Target.attachedToTarget', params:{sessionId:'fixture',targetInfo:{type:'page',targetId:'page'}}
       });
+      if (method === 'Target.closeTarget') closedTargets.add(params.targetId);
       if (['Fetch.continueRequest','Fetch.failRequest','Fetch.continueResponse'].includes(method))
         intercepted.get(params.requestId)({method, params});
     });
@@ -326,10 +445,10 @@ class Socket extends EventEmitter {
 }
 global.WebSocket = Socket;
 // paused sends one request or response of the page to the browser's policy and returns the decision.
-async function paused(url, params = {}, headers = {}, method = 'GET') {
+async function paused(url, params = {}, headers = {}, method = 'GET', sessionId = 'fixture') {
   const requestId = String(++requestID);
   const decision = new Promise(resolve => intercepted.set(requestId, resolve));
-  socket.deliver({method:'Fetch.requestPaused',sessionId:'fixture',params:{requestId, frameId:'top', request:{url,method,headers}, ...params}});
+  socket.deliver({method:'Fetch.requestPaused',sessionId,params:{requestId, frameId:'top', request:{url,method,headers}, ...params}});
   const reply = await decision;
   intercepted.delete(requestId);
   return {requestId, method:reply.method, params:reply.params,
@@ -381,6 +500,84 @@ const page = {
 };
 const context = {pages:()=>[page],cookies:async()=>[{value:cookie}],routeWebSocket:async()=>{},close:async()=>{}};
 module.exports = {chromium:{connectOverCDP:async()=>({contexts:()=>[context]})}};
+`
+
+// The adapter fixture checks dispatch, scope and cleanup. Chromium event trust and foreground focus need live evidence.
+const browserInteractionFixture = `
+let resolveTab, activePage=page, extraClosed=0, touchEnabled=false;
+const extraPage={
+  url:()=>origin+'/card',
+  goto:async url=>{
+    assert.equal(url,origin+'/card');
+    refuses(await paused(origin+'/other',{resourceType:'Document'}, {},'GET','extra'));
+    sends(await paused(url,{resourceType:'Document'}, {},'GET','extra'),expected);
+    refuses(await paused(cfg.previewOrigins[0],{},expected,'GET','extra'));
+    assert.deepEqual([...closedTargets],['unsolicited']);
+    socket.deliver({method:'Fetch.requestPaused',sessionId:'extra',params:{
+      requestId:'in-flight',request:{url:origin+'/poll'},responseStatusCode:200,
+    }});
+    return {ok:()=>true};
+  },
+  on:()=>{},
+  bringToFront:async()=>{activePage=extraPage;},
+  evaluate:async()=>activePage===extraPage,
+  close:async()=>{
+    assert.ok(lateTabReply);
+    socket.deliver(lateTabReply);
+    socket.deliver({method:'Target.detachedFromTarget',params:{sessionId:'extra'}});
+    extraClosed++;
+  },
+};
+page.bringToFront=async()=>{activePage=page;};
+page.evaluate=async (_,selector)=>{
+  if (!selector) return activePage===page && extraClosed===1;
+  return selector==='#outside'?cfg.previewOrigins[0]:origin+'/card';
+};
+const select=page.locator;
+page.locator=selector=>({
+  ...select(selector),
+  click:async options=>{
+    assert.equal(selector,'css=#card');
+    assert.equal(options.trial,true);
+  },
+  boundingBox:async()=>({x:4,y:6,width:12,height:18}),
+});
+context.waitForEvent=()=>new Promise(resolve=>{resolveTab=resolve;});
+createFixtureTab=()=>{
+  socket.deliver({method:'Target.attachedToTarget',params:{
+    sessionId:'extra',targetInfo:{type:'page',targetId:'extra'},
+  }});
+  socket.deliver({method:'Target.attachedToTarget',params:{
+    sessionId:'unsolicited',targetInfo:{type:'page',targetId:'unsolicited',openerId:'page'},
+  }});
+  resolveTab(extraPage);
+};
+let touchEvents=[];
+context.newCDPSession=async current=>({
+  detach:async()=>assert.equal(touchEnabled,false),
+  send:async (method,params)=>{
+    if (current===extraPage) {
+      assert.equal(method,'Target.getTargetInfo');
+      return {targetInfo:{targetId:'extra'}};
+    }
+    if (method==='Page.getFrameTree') return {frameTree:{frame:{id:'top'}}};
+    if (method==='Page.createIsolatedWorld') return {executionContextId:15};
+    if (method==='Runtime.evaluate') {
+      assert.equal(params.contextId,15);
+      if (params.expression!=='finishFleetTap()') return {result:{value:true}};
+      assert.deepEqual(touchEvents,['touchStart','touchEnd']);
+      return {result:{value:{pointerdown:{pointerType:'touch',isTrusted:true},pointerup:{pointerType:'touch',isTrusted:true}}}};
+    }
+    if (method==='Emulation.setTouchEmulationEnabled') {
+      touchEnabled=params.enabled;
+      return {};
+    }
+    assert.equal(method,'Input.dispatchTouchEvent');
+    assert.equal(touchEnabled,true);
+    assert.deepEqual(params.touchPoints,params.type==='touchStart'?[{x:10,y:15}]:[]);
+    touchEvents.push(params.type);
+  },
+});
 `
 
 const browserPrivateFixture = `
