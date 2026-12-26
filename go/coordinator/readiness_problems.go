@@ -30,6 +30,120 @@ const (
 	readinessPipelineCausePrefix  = "problem:readiness:forge-pipeline:"
 )
 
+// readinessPipelinePolicies folds the latest eligible full-readiness receipts for the current GitLab targets.
+func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings rawObject, rows []db.ProjectHostPreparationLatestRow) ([]readinessItem, bool) {
+	if cfg.Execution == nil || !cfg.Execution.Forge {
+		return nil, false
+	}
+	targets := map[string]readinessItem{}
+	observed := map[string]int64{}
+	var order []string
+	for _, repo := range cfg.Repos {
+		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		if !ok || ref.Provider != "gitlab" {
+			continue
+		}
+		target := mergeTarget(repo)
+		if _, exists := targets[target]; exists {
+			continue
+		}
+		i := readinessNew(contract.ProjectReadinessItemKindPolicy, "GitLab pipeline policy for "+ref.Host+"/"+ref.Slug, "")
+		i.Next = "No current readiness check reported this policy"
+		targets[target] = i
+		order = append(order, target)
+	}
+	if len(targets) == 0 {
+		return nil, false
+	}
+	bound := map[string]bool{} // host -> answered a current full readiness check
+	only := balanceOnly(settings)
+	for _, env := range cfg.Environments {
+		if env.HostID != "" && placementHostAllowed(only, env.HostID) {
+			bound[env.HostID] = false
+		}
+	}
+	for _, row := range rows {
+		host := deref(row.HostID)
+		if _, ok := bound[host]; !ok || row.Kind != "readiness" || len(row.ReadinessData) == 0 ||
+			in.now-row.CreatedAtMs >= projectReadinessDailyMs ||
+			!slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host }) ||
+			projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
+			continue
+		}
+		checks := readinessAnswers(row.ReadinessData).Checks
+		if slices.ContainsFunc(checks, func(c contract.ReadinessCheck) bool { return c.Check == "project-readiness" }) {
+			continue // the deadline prevented the checks from running
+		}
+		bound[host] = true
+		reported := map[string]bool{}
+		for _, c := range checks {
+			if c.ProjectPolicy() {
+				reported[c.Target] = true
+			}
+		}
+		for _, target := range order {
+			if !reported[target] {
+				checks = append(checks, contract.ReadinessCheck{Check: contract.CheckForgePipeline, Target: target})
+			}
+		}
+		for _, c := range checks {
+			i, known := targets[c.Target]
+			if !known || !c.ProjectPolicy() {
+				continue
+			}
+			at := row.ObservedAtMs
+			// Keep an explicit refusal. Otherwise a safe read must be newer than any unavailable reading.
+			if i.State == itemRefused || c.Status != contract.CheckStatusFailed &&
+				(at < observed[c.Target] || at == observed[c.Target] && c.Status == contract.CheckStatusOk) {
+				continue
+			}
+			const test = "GitLab repository settings read"
+			switch c.Status {
+			case contract.CheckStatusFailed:
+				readinessFail(&i, itemRefused, test, row.ObservedAtMs, "GitLab maintainer", "Require a successful pipeline and disallow skipped pipelines")
+				i.Note = c.Reason
+			case contract.CheckStatusOk:
+				readinessProve(&i, test, row.ObservedAtMs)
+				i.Note = nil
+			default:
+				if reported[c.Target] {
+					readinessFail(&i, itemNoAnswer, test, at, "Fleet", "Repeats at the next readiness check")
+					i.Note = optStr(firstString(deref(c.Reason), "GitLab pipeline merge policy unavailable"))
+				} else {
+					i = readinessNew(i.Kind, i.Label, "")
+					i.Next = "The readiness check did not report this policy"
+				}
+			}
+			targets[c.Target], observed[c.Target] = i, at
+		}
+	}
+	held := slices.Contains(slices.Collect(maps.Values(bound)), false)
+	items := make([]readinessItem, 0, len(order))
+	for _, target := range order {
+		i := targets[target]
+		held = held || i.State != itemProven
+		items = append(items, i)
+	}
+	return items, held
+}
+
+func readinessPipelineProblem(project string, lines []string) Problem {
+	cause := readinessPipelineCausePrefix + project
+	title := "Merge does not require a green pipeline"
+	remedy := strings.Join(lines, "; ") + ". Require a successful, not skipped pipeline in the GitLab merge request settings."
+	actor := "GitLab maintainer"
+	return Problem{
+		Cause: cause, Rule: "readiness-project-pipeline", ProjectID: project, Severity: contract.ProblemSeverityNormal,
+		RefreshText: true, RefreshData: true,
+		Text: fmt.Sprintf("%s (%s). %s · %s", title, project, actor, remedy),
+		Data: readinessProblemData{
+			ProjectID: project, Check: contract.CheckForgePipeline,
+			Readiness: readinessFinding{ID: cause, Title: title, Scope: project, Remedy: remedy, Actor: actor,
+				Href: "/projects/" + url.PathEscape(project) + "?facet=setup", Label: "Open " + project},
+		},
+	}
+}
+
 func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "host-project-drains", time.Minute, a.reconcileHostProjectDrains)
@@ -496,16 +610,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 
 	// 2. A Claude login a host reports as failed: the account's state on that host, of no one project.
-	bound := map[string]bool{} // host|project
-	boundProjects := map[string]bool{}
-	for h, ts := range targetsByHost {
-		for _, t := range ts {
-			if placementHostAllowed(only[t.Project], h) {
-				bound[h+"|"+t.Project] = true
-				boundProjects[t.Project] = true
-			}
-		}
-	}
 	passed := map[string]bool{} // host|gap key: confirmed cleared
 	for hostID, o := range onlineHosts {
 		for _, entry := range o.Readiness {
@@ -522,80 +626,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 			case contract.ReadinessProbeStatePassed:
 				passed[hostID+"|"+gap.Key] = true
 			}
-		}
-	}
-
-	// 3. A project policy check is one Problem of the project: open while a host reports it failed, cleared only when
-	// every bound host of the project answered and each target was read.
-	evaluated := map[string]bool{}    // host|project: a finished check answered
-	pipelineHeld := map[string]bool{} // cause of the project's Problem: nothing confirms it cleared
-	for _, p := range slices.Sorted(maps.Keys(boundProjects)) {
-		settings := projectSettingsOf(q, p)
-		var lines []string
-		read := map[string]bool{} // policy target: whether some host could read it
-		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), []string{p})
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			hostID := deref(row.HostID)
-			if _, online := onlineHosts[hostID]; !online || row.Kind != "readiness" || !bound[hostID+"|"+p] ||
-				len(row.ReadinessData) == 0 || now-row.CreatedAtMs >= projectReadinessDailyMs || // too old to say
-				projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
-				continue
-			}
-			complete := true
-			for _, c := range agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Checks {
-				if c.ProjectPolicy() {
-					read[c.Target] = read[c.Target] || c.Status != contract.CheckStatusUnknown
-					if c.Status == contract.CheckStatusFailed {
-						lines = appendUnique(lines, deref(c.Reason)+" ("+c.Target+")")
-					}
-					continue
-				}
-				// the deadline: the other checks did not run
-				complete = complete && !(c.Check == "project-readiness" && c.Status == contract.CheckStatusFailed)
-			}
-			if complete {
-				evaluated[hostID+"|"+p] = true
-			}
-		}
-		slices.Sort(lines)
-		cause := readinessPipelineCausePrefix + p
-		for h := range targetsByHost {
-			if bound[h+"|"+p] && !evaluated[h+"|"+p] {
-				pipelineHeld[cause] = true
-			}
-		}
-		if slices.Contains(slices.Collect(maps.Values(read)), false) {
-			pipelineHeld[cause] = true
-		}
-		if len(lines) > 0 {
-			title := "Merge does not require a green pipeline"
-			remedy := strings.Join(lines, "; ") + ". Require a successful, not skipped pipeline in the GitLab merge request settings."
-			actor := "GitLab maintainer"
-			add(Problem{
-				Cause:       cause,
-				Rule:        "readiness-project-pipeline",
-				ProjectID:   p,
-				Severity:    contract.ProblemSeverityNormal,
-				RefreshText: true,
-				RefreshData: true,
-				Text:        fmt.Sprintf("%s (%s). %s · %s", title, p, actor, remedy),
-				Data: readinessProblemData{
-					ProjectID: p,
-					Check:     "forge-pipeline",
-					Readiness: readinessFinding{
-						ID:     cause,
-						Title:  title,
-						Scope:  p,
-						Remedy: remedy,
-						Actor:  actor,
-						Href:   "/projects/" + url.PathEscape(p),
-						Label:  "Open " + p,
-					},
-				},
-			})
 		}
 	}
 
@@ -623,7 +653,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 
 	// 4. Projects that are not ready, as projectReadinessOf answers.
-	projectProblems, err := projectReadinessProblems(q, now, open)
+	projectProblems, pipelineHeld, err := projectReadinessProblems(q, now)
 	if err != nil {
 		return err
 	}
@@ -679,7 +709,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 			return nil, !online, nil
 		}
 		if project, ok := strings.CutPrefix(open.Cause, readinessPipelineCausePrefix); ok {
-			return nil, boundProjects[project] && pipelineHeld[open.Cause], nil
+			return nil, pipelineHeld[project], nil
 		}
 		return nil, false, nil
 	}

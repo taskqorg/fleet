@@ -200,6 +200,7 @@ type readinessReport struct {
 	ownerMissing map[string][]string // by host: steps only the owner can take (the preparation question)
 	wave         bool                // a preparation or check is in flight
 	gate         readinessGate
+	pipelineHeld bool // the current readings do not prove every pipeline policy safe
 }
 
 func readinessItemKey(i readinessItem) string {
@@ -209,12 +210,12 @@ func readinessStateKey(i readinessItem) string { return fmt.Sprintf("%s|%t", i.S
 
 // readinessBad: known to be missing. readinessUnsure: no real test says either way.
 func readinessBad(i readinessItem) bool {
-	return !i.SetUp || i.State == itemRefused || i.State == itemExpired
+	return i.Kind != contract.ProjectReadinessItemKindPolicy && (!i.SetUp || i.State == itemRefused || i.State == itemExpired)
 }
 
 // An item with no actor that is not proven is one Fleet has no way to test: it is shown and holds nothing.
 func readinessUnsure(i readinessItem) bool {
-	return !readinessBad(i) && i.State != itemProven && i.Actor != ""
+	return i.Kind != contract.ProjectReadinessItemKindPolicy && !readinessBad(i) && i.State != itemProven && i.Actor != ""
 }
 
 // readinessUntestable marks such an item. A refusal it did get stands.
@@ -1160,6 +1161,10 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		items = append(items, hosts[best].Items...)
 	}
 
+	policies, held := readinessPipelinePolicies(in, cfg, settings, saved.latest)
+	items = append(items, policies...)
+	report.pipelineHeld = held
+
 	var sinces map[string]readinessSince
 	if saved.since != nil {
 		if err := json.Unmarshal(saved.since, &sinces); err != nil {
@@ -1194,7 +1199,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 func readinessSummary(pid string, setup contract.ProjectSetup) contract.ProjectReadinessSummary {
 	out := contract.ProjectReadinessSummary{ProjectId: pid, State: setup.State, Since: setup.Since, Missing: []readinessItem{}}
 	for _, i := range setup.Items {
-		if i.State != itemProven || !i.SetUp {
+		if i.Kind != contract.ProjectReadinessItemKindPolicy && (i.State != itemProven || !i.SetUp) {
 			out.Missing = append(out.Missing, i)
 		}
 	}
@@ -1239,23 +1244,25 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 // projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one
 // for a cause several projects share (a server, a host, a connection) that names them. They list what is known to be
 // missing on the judged host and in the project itself. It also keeps since when each state holds.
-func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSourceRow) ([]Problem, error) {
+func projectReadinessProblems(q *Request, now int64) ([]Problem, map[string]bool, error) {
 	in, err := readReadinessInputs(q, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	heads, err := headTexts(q, "project")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byCause := map[string][]hostGap{}
+	pipelineHeld := map[string]bool{}
+	var out []Problem
 	for _, head := range heads {
 		r, err := projectReadinessOf(q, in, head.id, projectHeadSettings(head.id, head.text))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := errors.Join(rememberReadinessSince(q, head.id, r, now), rememberReadinessGate(q, head.id, r)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		add := func(i readinessItem) {
 			key := head.id + "|" + readinessItemKey(i)
@@ -1273,16 +1280,24 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 			cause := r.causes[readinessItemKey(i)]
 			byCause[cause] = append(byCause[cause], hostGap{Key: key, Kind: string(i.Kind), Project: head.id, Line: line})
 		}
+		pipelineHeld[head.id] = r.pipelineHeld
+		var unsafe []string
 		for _, i := range r.setup.Items {
+			if i.Kind == contract.ProjectReadinessItemKindPolicy && i.State == itemRefused {
+				unsafe = appendUnique(unsafe, deref(i.Note)+" ("+i.Label+")")
+			}
 			// An expired sign-in already has the account's own Problem on its host.
 			if i.Kind != contract.ProjectReadinessItemKindAccount || i.State != itemExpired {
 				add(i)
 			}
 		}
+		if len(unsafe) > 0 {
+			slices.Sort(unsafe)
+			out = append(out, readinessPipelineProblem(head.id, unsafe))
+		}
 	}
 
 	shared := map[string][]hostGap{} // by project: what no other project shares
-	var out []Problem
 	for _, cause := range slices.Sorted(maps.Keys(byCause)) {
 		gaps := byCause[cause]
 		slices.SortFunc(gaps, func(a, b hostGap) int { return cmp.Compare(a.Key, b.Key) })
@@ -1316,7 +1331,7 @@ func projectReadinessProblems(q *Request, now int64, open []db.ProblemsOpenOfSou
 			RefreshText: true, RefreshData: true, Text: fmt.Sprintf("%s (%s). %s", finding.Title, project, finding.Remedy),
 			Data: readinessProblemData{ProjectID: project, Check: "readiness-project", Gaps: shared[project], Readiness: finding}})
 	}
-	return out, nil
+	return out, pipelineHeld, nil
 }
 
 const readinessCommonRule = "readiness-common-cause"
