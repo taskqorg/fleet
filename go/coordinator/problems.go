@@ -27,7 +27,8 @@ import (
 )
 
 const (
-	problemReopenHours = 24 // problems.reopenHours
+	problemReopenHours      = 24 // problems.reopenHours
+	problemDispositionHours = 2 * problemReopenHours
 	// problemQuietReopen: a cause returning this soon after a quiet-watch close reopens its row.
 	problemQuietReopen = 7 * 24 * time.Hour
 	problemCriticalSLA = 15 * time.Minute
@@ -35,6 +36,8 @@ const (
 
 // Problem is one current cause of a source.
 type Problem struct {
+	Lifecycle         problemLifecycle
+	Target            problemTarget
 	Cause, Text, Rule string
 	Severity          contract.ProblemSeverity
 	ProjectID         string          // "" for a system cause
@@ -87,6 +90,12 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	p = p.withLifecycle(source, data)
+	if p.Target.Kind == "task" && p.Target.Defect == deliveryVerificationDefect && source == "task-recovery" {
+		if err := retireDeliveryGapBlockers(q, p.Target.ID); err != nil {
+			return "", err
+		}
+	}
 	open, err := q.db().ProblemOpenByCause(q.ctx(), p.Cause)
 	if err == nil {
 		var text *string
@@ -119,12 +128,13 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	}
 	since := tsOf(new(time.Now().Add(-problemReopenHours * time.Hour)))
 	quietSince := tsOf(new(time.Now().Add(-problemQuietReopen)))
-	matchProject := source == "placement-defect" && strings.HasSuffix(p.Cause, ":"+string(RefusalHostForge))
-	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{
-		Cause: p.Cause, Since: since, QuietSince: quietSince, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
+	matchProject := p.Lifecycle == problemIncident || source == "placement-defect" && strings.HasSuffix(p.Cause, ":"+string(RefusalHostForge))
+	recent, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{
+		Cause: p.Cause, Since: since, Incident: p.Lifecycle == problemIncident && !p.KeepClosed, QuietSince: quietSince, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
 	})
 	if err == nil {
-		if p.KeepClosed {
+		id := recent.ID
+		if p.KeepClosed || recent.InCooldown {
 			return id, nil
 		}
 		if p.Cause == ownerQuestionCause {
@@ -155,9 +165,10 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	id = newID()
+	id := newID()
 	seq, err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
-		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
+		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(),
+		Lifecycle: string(p.Lifecycle), TargetKind: p.Target.Kind, TargetID: p.Target.ID, DefectClass: p.Target.Defect})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil // the project is deleted
 	}
@@ -381,30 +392,12 @@ func recordRecoveryWakeSkippedUnchanged(q *Request, open db.Problem, reason stri
 	span.End(nil)
 }
 
-func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
-	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
+func closeTerminalTaskProblems(q *Request, taskID string) error {
+	ids, err := q.db().OpenTaskWorkflowProblems(q.ctx(), taskID)
 	if err != nil {
 		return err
 	}
-	var ids []string
-	for _, row := range rows {
-		if row.QuestionID == nil {
-			ids = append(ids, row.ID)
-		}
-	}
-	return problemsClear(q, ids, "The task no longer needs this recovery.")
-}
-
-func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
-	rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
-	if err != nil {
-		return err
-	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return problemsClear(q, ids, "The task was cancelled.")
+	return problemsClear(q, ids, "The task reached a terminal state.")
 }
 
 func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
@@ -481,10 +474,14 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 }
 
 func problemsCloseBecause(q *Request, ids []string, reason, note, because string) error {
+	return closeProblems(q, ids, reason, note, because, 0, false)
+}
+
+func closeProblems(q *Request, ids []string, reason, note, because string, cooldown int32, bulk bool) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason, CloseNote: note})
+	rows, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason, CloseNote: note, CooldownHours: cooldown})
 	if err != nil {
 		return err
 	}
@@ -501,7 +498,7 @@ func problemsCloseBecause(q *Request, ids []string, reason, note, because string
 			if err := q.db().BotWakesAgain(q.ctx(), bot); err != nil {
 				return err
 			}
-			if q.app != nil {
+			if !bulk && q.app != nil {
 				afterCommit(q, q.app.wakeBots)
 			}
 		}
@@ -511,7 +508,7 @@ func problemsCloseBecause(q *Request, ids []string, reason, note, because string
 	if err != nil {
 		return err
 	}
-	if txHasLock(q.tx, DISPATCH) {
+	if !bulk && txHasLock(q.tx, DISPATCH) {
 		// The close already holds the dispatch fence: retire in the same transaction so no queued run starts in between.
 		for _, id := range closed {
 			if err := retireProblemTask(q, id); err != nil {
@@ -522,7 +519,7 @@ func problemsCloseBecause(q *Request, ids []string, reason, note, because string
 	if err := wakeFixedProblems(q, closed); err != nil {
 		return err
 	}
-	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{ProblemIds: ids}); err != nil {
+	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{ProblemIds: closed}); err != nil {
 		return err
 	}
 	if err := questionsWithdraw(q, asked); err != nil {
@@ -531,32 +528,56 @@ func problemsCloseBecause(q *Request, ids []string, reason, note, because string
 	return releaseBotSubjects(q, "problem", closed)
 }
 
-// problemsSet: the full current set of the causes matching pattern (a regular expression), one pass of a source that
-// sees all of them at once (dispatch, pins): an open cause no longer present closes at once, a new one opens.
+// problemsSet reconciles a complete observation of one producer group.
 func problemsSet(q *Request, source, pattern string, current []Problem) error {
-	held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Pattern: &pattern})
+	held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Pattern: &pattern, Source: &source})
 	if err != nil {
 		return err
 	}
-	now, have, gone := map[string]bool{}, map[string]bool{}, []string{}
+	return reconcileProblemSet(q, source, held, current, true)
+}
+
+func reconcileProblemSet(q *Request, source string, held []db.ProblemsOpenOfRow, current []Problem, complete bool) error {
+	now, have := map[string]bool{}, map[string]bool{}
+	var gone []string
 	for _, p := range current {
 		now[p.Cause] = true
 	}
 	for _, h := range held {
 		have[h.Cause] = true
-		if !now[h.Cause] {
+		clean := complete && !now[h.Cause]
+		if clean && h.DefectClass == "route-down" && h.TargetKind == "host" {
+			// Legacy dispatch Problems have no observation of their own after route health took ownership.
+			recovered, err := q.db().DispatchRouteRecovered(q.ctx(), db.DispatchRouteRecoveredParams{
+				RouteHost: h.TargetID, SeenAt: tstz(h.SeenAt),
+			})
+			if err != nil {
+				return err
+			}
+			clean = isTrue(recovered)
+		}
+		var misses int32
+		if clean {
+			misses = h.Misses + 1
+		}
+		if int(misses) >= problemCleanRuns {
 			gone = append(gone, h.ID)
+		} else if misses != h.Misses {
+			if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: misses}); err != nil {
+				return err
+			}
 		}
 	}
-	if err := problemsClear(q, gone, source+" no longer reports it."); err != nil {
+	if err := problemsClear(q, gone, "The source observed recovery."); err != nil {
 		return err
 	}
 	for _, p := range current {
-		if !have[p.Cause] {
-			have[p.Cause] = true
-			if err := problemRaise(q, source, p); err != nil {
-				return fmt.Errorf("problem %s: %w", p.Cause, err)
-			}
+		if have[p.Cause] {
+			continue
+		}
+		have[p.Cause] = true
+		if err := problemRaise(q, source, p.asCondition()); err != nil {
+			return fmt.Errorf("problem %s: %w", p.Cause, err)
 		}
 	}
 	return nil
@@ -577,10 +598,10 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 		}
 		observation, held := hold(p.Cause)
 		return observation, held, nil
-	}, nil)
+	})
 }
 
-func problemsSyncObserved(q *Request, source string, current []Problem, hold func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error), cleared func(string) bool) error {
+func problemsSyncObserved(q *Request, source string, current []Problem, hold func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error)) error {
 	now := map[string]Problem{}
 	for _, p := range current {
 		now[p.Cause] = p
@@ -632,7 +653,7 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			}
 			continue
 		}
-		if (cleared != nil && cleared(h.Cause)) || int(h.Misses)+1 >= problemCleanRuns {
+		if int(h.Misses)+1 >= problemCleanRuns {
 			if err := problemsClear(q, []string{h.ID}, source+" no longer reports it."); err != nil {
 				return err
 			}
@@ -646,7 +667,7 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 		if have[p.Cause] {
 			continue
 		}
-		if err := problemRaise(q, source, p); err != nil {
+		if err := problemRaise(q, source, p.asCondition()); err != nil {
 			return fmt.Errorf("problem %s: %w", p.Cause, err)
 		}
 	}
@@ -872,7 +893,8 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		Text: p.Text, Data: p.Data, State: contract.ProblemState(p.State), Phase: contract.ProblemPhase(p.Phase),
 		Severity: contract.ProblemSeverity(p.Severity), SnoozedUntil: formatTimePtr(p.SnoozedUntil),
 		OwnerBotId: p.OwnerBotID, Note: p.Note, Work: p.Work, QuestionId: p.QuestionID, Count: int64(p.Count),
-		Reopened: int64(p.Reopened), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
+		Reopened: int64(p.Reopened), Lifecycle: &p.Lifecycle, TargetKind: &p.TargetKind, TargetId: &p.TargetID,
+		DefectClass: &p.DefectClass, RecurrenceCount: ptr(int64(p.Reopened)), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
 	if p.Rule == indexCoverageRule && !fullAccess(q.person) {
 		out.Data = nil
@@ -1161,6 +1183,20 @@ func problemFindLocked(q *Request, id string) (db.Problem, error) {
 	return p, err
 }
 
+func checkProblemCloseQuestion(q *Request, row db.Question) error {
+	if row.State != db.QuestionStateOpen {
+		return nil
+	}
+	personal, err := personalDecisionOf(row)
+	if err != nil {
+		return err
+	}
+	if personal.any() && !personal.mayDecide(q) {
+		return fail(409, "The owner has not answered the linked question yet. Leave this problem open.")
+	}
+	return nil
+}
+
 func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.ProblemUpdateReply, error) {
 	p, err := problemFindLocked(q, r.Id)
 	if err != nil {
@@ -1180,13 +1216,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return contract.ProblemUpdateReply{}, err
 		}
-		if err == nil && row.State == db.QuestionStateOpen {
-			personal, err := personalDecisionOf(row)
-			if err != nil {
+		if err == nil {
+			if err := checkProblemCloseQuestion(q, row); err != nil {
 				return contract.ProblemUpdateReply{}, err
-			}
-			if personal.any() && !personal.mayDecide(q) {
-				return contract.ProblemUpdateReply{}, fail(409, "The owner has not answered the linked question yet. Leave this problem open.")
 			}
 		}
 	}
@@ -1324,6 +1356,10 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	if r.Close != nil {
 		reason := string(*r.Close)
+		disposition := reason == "cleared" || reason == "suppressed"
+		if disposition && (p.Lifecycle != string(problemIncident) || strings.TrimSpace(deref(r.Note)) == "") {
+			return contract.ProblemUpdateReply{}, fail(400, "An Incident disposition requires a reason in note")
+		}
 		if reason == "duplicate" {
 			if r.DuplicateOf == nil {
 				return contract.ProblemUpdateReply{}, fail(400, "Expected duplicateOf with close duplicate")
@@ -1351,7 +1387,11 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 				own, _, _ := strings.Cut(p.Text, databaseMark)
 				signal = "Signal at close, read " + p.SeenAt.UTC().Format("2006-01-02 15:04 UTC") + ": " + own
 			}
-			err = problemsCloseBecause(q, []string{p.ID}, reason, signal, "")
+			if disposition {
+				err = closeProblems(q, []string{p.ID}, reason, "", *r.Note, problemDispositionHours, false)
+			} else {
+				err = problemsCloseBecause(q, []string{p.ID}, reason, signal, "")
+			}
 		}
 		if err != nil {
 			return contract.ProblemUpdateReply{}, err

@@ -1289,7 +1289,12 @@ CREATE TABLE problem (
   "held_at" timestamp with time zone,
   "held_need" text,
   "given_to" text,
-  "empty_run_by" text
+  "empty_run_by" text,
+  "lifecycle" text NOT NULL,
+  "target_kind" text NOT NULL,
+  "target_id" text NOT NULL,
+  "defect_class" text NOT NULL,
+  "disposition_until" timestamp with time zone
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,

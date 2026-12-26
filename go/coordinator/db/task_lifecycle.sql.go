@@ -201,7 +201,7 @@ func (q *Queries) SessionEarlierReply(ctx context.Context, arg SessionEarlierRep
 
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
 SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
-SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
+SELECT q.id, q.project_id, q.seq, (CASE WHEN (p.state='closed' OR $1::boolean) THEN 'Recovery Problem closed: P-' || p.seq
   WHEN p.state='open' AND p.stall_since IS NULL AND coalesce(t.state::text,'') NOT IN ('completed','failed','cancelled') THEN 'The work stall is no longer current'
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
  (CASE WHEN t.id=q.task_id AND t.state='cancelled'
@@ -218,31 +218,31 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  AND NOT (q.data ? 'taskFailureTriage')
  AND (
   (q.data->>'stallEscalation'='true' AND q.data->>'escalation' IN ('work-stall','only-you')
-    AND (p.state='closed' OR t.state IN ('completed','failed','cancelled')
+    AND ((p.state='closed' OR $1::boolean) OR t.state IN ('completed','failed','cancelled')
       OR p.state='open' AND p.stall_since IS NULL AND p.question_id=q.id))
   OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
-  OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
+  OR (t.id=q.task_id AND (p.state='closed' OR $1::boolean) AND q.data ? 'closedChange')
   -- Fleet's own informational "only you" card (the 30-minute one, a critical alert) has no purpose without its Problem.
   -- A question of an agent or a person has its own asker, and holds work even where an older version kept Fleet as asker.
-  OR (p.state='closed' AND NOT q.holds_work AND q.data->>'escalation'='only-you')
+  OR ((p.state='closed' OR $1::boolean) AND NOT q.holds_work AND q.data->>'escalation'='only-you')
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
     AND q.data->>'escalation' IN ('authority','closed-change')
     AND p.source='task-recovery'
     AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence')
  )
- AND ($1::text IS NULL OR t.id=$1::text)
- AND ($2::text[] IS NULL OR p.id=ANY($2::text[]))
+ AND ($2::text IS NULL OR t.id=$2::text)
+ AND ($3::text[] IS NULL OR p.id=ANY($3::text[]))
 UNION ALL
 SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q JOIN task t ON t.id=q.task_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
  AND q.project_id IS NOT DISTINCT FROM t.project_id
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
+ AND ($2::text IS NULL OR t.id=$2::text)
+ AND $3::text[] IS NULL
 UNION ALL
 SELECT q.id,q.project_id,q.seq,'Design handoff withdrawn because its design task was cancelled'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q JOIN task t ON t.id=q.task_id AND t.project_id=q.project_id
@@ -250,29 +250,29 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled' AND t.t
  AND q.project_id='fleet' AND q.kind='operator_decision' AND q.class='owner_decision'
  AND jsonb_typeof(q.data->'productChoice'->'unsealedArtifacts')='object'
  AND q.data->'productChoice'->'unsealedArtifacts' <> '{}'::jsonb
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
+ AND ($2::text IS NULL OR t.id=$2::text)
+ AND $3::text[] IS NULL
 UNION ALL
 SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
  AND task_recovery_offer_retired(q.id)
- AND ($1::text IS NULL OR q.task_id=$1::text)
- AND $2::text[] IS NULL
+ AND ($2::text IS NULL OR q.task_id=$2::text)
+ AND $3::text[] IS NULL
 UNION ALL
 SELECT q.id,q.project_id,q.seq,'Fleet reconciled the installed delivery'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q JOIN task t ON t.id=q.task_id AND t.project_id IS NOT DISTINCT FROM q.project_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='completed' AND q.data ? 'taskFailureTriage'
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
+ AND ($2::text IS NULL OR t.id=$2::text)
+ AND $3::text[] IS NULL
 UNION ALL
 SELECT q.id,q.project_id,q.seq,
  (CASE WHEN q.data ? 'closedChange' THEN 'The task is no longer open for this closed-change decision'
    ELSE 'Task reached a terminal state: ' || t.state::text END)::text, ''::text, 1
 FROM question q JOIN task t ON t.id=q.task_id
 WHERE q.state='open' AND t.state IN ('completed','cancelled')
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
+ AND ($2::text IS NULL OR t.id=$2::text)
+ AND $3::text[] IS NULL
 UNION ALL
 SELECT q.id,q.project_id,q.seq,''::text,''::text, 2
 FROM question q
@@ -280,23 +280,24 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.task_id IS NOT NULL
  AND q.kind='operator_decision' AND q.asked_by='fleet'
  AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
       OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb))
- AND $1::text IS NULL AND $2::text[] IS NULL
- AND $3::boolean
+ AND $2::text IS NULL AND $3::text[] IS NULL
+ AND $4::boolean
 ) decision
-WHERE decision.seq > $4::bigint
- AND ($5::bigint IS NULL OR decision.seq <= $5::bigint)
- AND ($6::text IS NULL OR decision.id=$6::text)
-ORDER BY decision.seq, decision.priority LIMIT $7::int
+WHERE decision.seq > $5::bigint
+ AND ($6::bigint IS NULL OR decision.seq <= $6::bigint)
+ AND ($7::text IS NULL OR decision.id=$7::text)
+ORDER BY decision.seq, decision.priority LIMIT $8::int
 `
 
 type StaleLifecycleDecisionsParams struct {
-	TaskID        *string
-	ProblemIds    []string
-	AuditDelivery bool
-	AfterSeq      int64
-	ThroughSeq    *int64
-	DecisionID    *string
-	Lim           *int32
+	ClosingProblems bool
+	TaskID          *string
+	ProblemIds      []string
+	AuditDelivery   bool
+	AfterSeq        int64
+	ThroughSeq      *int64
+	DecisionID      *string
+	Lim             *int32
 }
 
 type StaleLifecycleDecisionsRow struct {
@@ -315,6 +316,7 @@ type StaleLifecycleDecisionsRow struct {
 // The audit rechecks the delivery premise in the write transaction against retained evidence.
 func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycleDecisionsParams) ([]StaleLifecycleDecisionsRow, error) {
 	rows, err := q.db.Query(ctx, staleLifecycleDecisions,
+		arg.ClosingProblems,
 		arg.TaskID,
 		arg.ProblemIds,
 		arg.AuditDelivery,
@@ -1859,10 +1861,10 @@ LEFT JOIN execution e ON e.id=p.data->>'executionId' AND e.task_id=$1::text
  AND e.project_id IS NOT DISTINCT FROM p.project_id AND e.kind='agent_run'
  AND e.data->'report'->>'liveCheck'=$2::text
  AND e.ended_at>=$3::timestamptz AND e.tombstoned_at IS NULL
-WHERE p.cause='delivery-verification-gap:'||$1::text
+WHERE p.target_kind='task' AND p.target_id=$1::text
  AND p.project_id IS NOT DISTINCT FROM $4::text
  AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
- AND p.data->>'taskId'=$1::text AND p.data->>'liveCheck'=$2::text
+ AND p.defect_class='delivery-verification' AND p.data->>'liveCheck'=$2::text
  AND p.opened_at>=$3::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
  AND (nullif(p.data->>'executionId', '') IS NULL OR e.id IS NOT NULL)
 `

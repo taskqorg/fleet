@@ -800,7 +800,7 @@ SELECT coalesce(max(seq),0)::bigint FROM question;
 -- A generated stall card can have only a problemId and stall key, without question.task_id.
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
 SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
-SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
+SELECT q.id, q.project_id, q.seq, (CASE WHEN (p.state='closed' OR sqlc.arg(closing_problems)::boolean) THEN 'Recovery Problem closed: P-' || p.seq
   WHEN p.state='open' AND p.stall_since IS NULL AND coalesce(t.state::text,'') NOT IN ('completed','failed','cancelled') THEN 'The work stall is no longer current'
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
  (CASE WHEN t.id=q.task_id AND t.state='cancelled'
@@ -817,15 +817,15 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  AND NOT (q.data ? 'taskFailureTriage')
  AND (
   (q.data->>'stallEscalation'='true' AND q.data->>'escalation' IN ('work-stall','only-you')
-    AND (p.state='closed' OR t.state IN ('completed','failed','cancelled')
+    AND ((p.state='closed' OR sqlc.arg(closing_problems)::boolean) OR t.state IN ('completed','failed','cancelled')
       OR p.state='open' AND p.stall_since IS NULL AND p.question_id=q.id))
   OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
-  OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
+  OR (t.id=q.task_id AND (p.state='closed' OR sqlc.arg(closing_problems)::boolean) AND q.data ? 'closedChange')
   -- Fleet's own informational "only you" card (the 30-minute one, a critical alert) has no purpose without its Problem.
   -- A question of an agent or a person has its own asker, and holds work even where an older version kept Fleet as asker.
-  OR (p.state='closed' AND NOT q.holds_work AND q.data->>'escalation'='only-you')
+  OR ((p.state='closed' OR sqlc.arg(closing_problems)::boolean) AND NOT q.holds_work AND q.data->>'escalation'='only-you')
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
     AND q.data->>'escalation' IN ('authority','closed-change')
@@ -1249,10 +1249,10 @@ LEFT JOIN execution e ON e.id=p.data->>'executionId' AND e.task_id=sqlc.arg(task
  AND e.project_id IS NOT DISTINCT FROM p.project_id AND e.kind='agent_run'
  AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
  AND e.ended_at>=sqlc.arg(installed_at)::timestamptz AND e.tombstoned_at IS NULL
-WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
+WHERE p.target_kind='task' AND p.target_id=sqlc.arg(task_id)::text
  AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
  AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
- AND p.data->>'taskId'=sqlc.arg(task_id)::text AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text
+ AND p.defect_class='delivery-verification' AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text
  AND p.opened_at>=sqlc.arg(installed_at)::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
  AND (nullif(p.data->>'executionId', '') IS NULL OR e.id IS NOT NULL);
 

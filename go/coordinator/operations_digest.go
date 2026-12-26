@@ -409,7 +409,7 @@ func digestProblemsSync(q *Request, current []Problem, flowKnown, questionsKnown
 		}
 		return nil, !flowKnown && strings.HasPrefix(p.Cause, digestCausePrefix+"flow-") ||
 			!questionsKnown && (p.Cause == ownerQuestionCause || strings.HasPrefix(p.Cause, ownerQuestionCause+":")), nil
-	}, isSubscription)
+	})
 }
 
 func clusterExamples(seqs []int64) string {

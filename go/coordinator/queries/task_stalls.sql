@@ -173,7 +173,7 @@ WHERE p.state='open' AND (p.stall_since IS NOT NULL
 ORDER BY p.seq;
 
 -- name: TaskWorkStallProblem :one
-SELECT * FROM problem WHERE data->>'taskId'=$1::text AND state='open' AND stall_since IS NOT NULL
+SELECT * FROM problem WHERE target_kind='task' AND target_id=$1::text AND state='open' AND stall_since IS NOT NULL
 ORDER BY seq LIMIT 1 FOR UPDATE;
 
 -- name: TaskStallBlockedTaskCodes :many

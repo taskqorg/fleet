@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -595,8 +596,6 @@ func bugsinkProblem(q *Request, issue, project, reason, title string) (bool, err
 		if open, err := q.db().ProblemIsOpen(q.ctx(), cause); err != nil || open {
 			return false, err
 		}
-	} else if err := problemClose(q, cause); err != nil {
-		return false, err
 	}
 	fleetProject, err := bugsinkFleetProject(q, project)
 	if err != nil {
@@ -664,54 +663,64 @@ func bugsinkFleetProject(q *Request, name string) (string, error) {
 
 // bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues. For a watching problem
 // it records the issue's last event as seen_at and the read time as seen_read_at, the observation the watch term needs
-// (problemsWatch), and dormancy closes nothing: the term closes it as quiet-watch. Without the bugsink connection (a
-// gateway, intake, an active key) problems close through their answers.
+// (problemsWatch), and dormancy closes nothing: the term closes it as quiet-watch. A missing connection or grant leaves the affected Problems open and fails the pass.
 func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var held []db.BugsinkHeldProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		held, err = q.db().BugsinkHeldProblems(q.ctx(), bugsinkCause)
+		held, err = q.db().BugsinkHeldProblems(q.ctx())
 		return err
 	}); err != nil || len(held) == 0 {
 		return err
 	}
-	if ok, err := bugsinkKeyed(ctx, a); err != nil || !ok {
+	if ok, err := bugsinkKeyed(ctx, a); err != nil {
 		return err
+	} else if !ok {
+		return errors.New("Cannot reconcile open Bugsink Problems: the Bugsink gateway or connection key is unavailable")
 	}
 	var failed error
+	unavailable := map[string]bool{}
 	for _, h := range held {
-		cause := h.Cause
+		if unavailable[h.Project] {
+			continue
+		}
 		readAt := time.Now()
-		is, ok := bugsinkPassRead(ctx, a, h.Project, cause, &failed)
-		if !ok {
-			continue
-		}
-		if h.Phase == "watching" && (!is.closed() || is.dormantOnly()) {
-			// A read with no last_seen is no observation of the issue's events: it stamps nothing.
-			if is.LastSeen != nil {
-				if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					return q.db().BugsinkProblemSeen(q.ctx(), db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen), ReadAt: tstz(readAt)})
-				}); err != nil {
-					failed = errors.Join(failed, err)
-				}
-			}
-			continue
-		}
-		if !is.closed() {
+		is, err := bugsinkIssueRead(ctx, a, h.Project, h.IssueID)
+		if err != nil {
+			unavailable[h.Project] = errors.Is(err, errConnUnavailable)
+			failed = errors.Join(failed, fmt.Errorf("Bugsink reconciliation for project %q: %w", h.Project, err))
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			// A regression or unmute may have reopened or replaced the problem during issue_get.
-			current, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			current, err := q.db().ProblemLock(q.ctx(), h.ID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
-			if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
+			if err != nil || current.State != "open" || current.Reopened != h.Reopened || !current.SeenAt.Equal(h.SeenAt) {
 				return err
 			}
-			if current.Phase == "watching" && is.dormantOnly() { // the owner started watching during issue_get
+			ignored, err := bugsinkIgnored(q, h.Project, is.Title)
+			if err != nil {
+				return err
+			}
+			if ignored {
+				const reason = "The issue now matches the project's Bugsink ignore rules."
+				return closeProblems(q, []string{current.ID}, "suppressed", reason, reason, problemDispositionHours, false)
+			}
+			if current.Phase == "watching" && (!is.closed() || is.dormantOnly()) {
+				// A read without a last event cannot prove a quiet watch.
+				if is.LastSeen != nil {
+					return q.db().BugsinkProblemSeen(q.ctx(), db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen), ReadAt: tstz(readAt)})
+				}
 				return nil
 			}
-			return problemsClear(q, []string{current.ID}, "The issue is resolved or gone in Bugsink.")
+			if !is.closed() {
+				return nil
+			}
+			if is.dormantOnly() {
+				return problemsCloseIDsWithNote(q, []string{current.ID}, problemCloseQuietWatch, quietWatchNote(bugsinkQuiet, *is.LastSeen))
+			}
+			return problemsClear(q, []string{current.ID}, "Bugsink reported the issue resolved, muted or gone.")
 		}); err != nil {
 			failed = errors.Join(failed, err)
 		}
@@ -792,11 +801,6 @@ func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) e
 	project := c.BugsinkProject
 	if !bugsinkProjectName.MatchString(project) {
 		project = ""
-	}
-	if c.CloseReason == "quiet-watch" && is.LastSeen != nil && is.LastSeen.Sub(c.ClosedAt.Time) > problemQuietReopen {
-		// An event later than 7 days after a quiet-watch close (by its own time, not the poll's) is a new occurrence.
-		_, err := bugsinkProblem(q, issue, project, bugsinkUnresolved, is.Title)
-		return err
 	}
 	p := Problem{Cause: c.Cause, Data: bugsinkProblemData{AlertReason: bugsinkUnresolved, BugsinkProject: project, IssueID: issue,
 		URL: bugsinkURL() + "/issues/issue/" + issue + "/"}}

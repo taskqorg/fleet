@@ -14,8 +14,8 @@ SELECT coalesce(r.content::jsonb #> '{settings,errors,ignore}', '[]'::jsonb)::js
 
 -- name: BugsinkHeldProblems :many
 -- The open problems of Bugsink issues, with their project ('' for none).
-SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project, phase, seen_at
- FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
+SELECT id, reopened, cause, target_id AS issue_id, coalesce(project_id,'')::text AS project, phase, seen_at
+ FROM problem WHERE target_kind = 'bugsink_issue' AND state = 'open' ORDER BY seq;
 
 -- name: BugsinkProblemSeen :exec
 -- A read of the issue: its last event becomes the watching problem's seen_at (Bugsink's time, not Fleet's receipt of an alert), and
@@ -31,8 +31,10 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
  FROM (SELECT DISTINCT ON (cause) * FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch') AND (p.closed_at > @since::timestamptz OR p.close_reason = 'quiet-watch')
- AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+ WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch','suppressed','cleared')
+ AND (p.close_reason NOT IN ('cleared','suppressed') OR p.disposition_until IS NOT NULL)
+ AND (p.disposition_until IS NULL OR p.disposition_until <= now()) AND (p.closed_at > @since::timestamptz OR p.close_reason = 'quiet-watch')
+ AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch','suppressed','cleared') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq;
 
@@ -40,8 +42,9 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
 -- The checked closed row, still the newest of its cause, closed at the same time and, for a duplicate, with its
 -- canonical problem still closed; no row when anything moved.
 SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_at = @closed_at::timestamptz
+ AND (p.disposition_until IS NULL OR p.disposition_until <= now())
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.id <> p.id AND (o.state = 'open' OR o.closed_at > p.closed_at))
- AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+ AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch','suppressed','cleared') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  FOR UPDATE OF p;
 
