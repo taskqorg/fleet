@@ -24,7 +24,7 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
+	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds, false)
 	if err != nil {
 		return out, err
 	}
@@ -84,7 +84,7 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	if !validDigest(req.Revision) {
 		return out, fail(400, "Expected an analytics_series point revision")
 	}
-	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
+	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds, false)
 	if err != nil {
 		return out, err
 	}
@@ -110,7 +110,7 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	return out, nil
 }
 
-func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsSeriesScope, error) {
+func analyticsSeriesScope(q *Request, ids, ignored []string, useSavedFocus bool) (contract.AnalyticsSeriesScope, error) {
 	var scope contract.AnalyticsSeriesScope
 	for _, field := range []string{"projectIds", "excludeProjectIds"} {
 		if raw := recOf(q.body)[field]; raw != nil && !jsonGiven(raw) {
@@ -139,6 +139,9 @@ func analyticsFocusScope(q *Request, ids, ignored []string) (contract.AnalyticsS
 	prefs, err := personSettings(q, q.person.Email)
 	if err != nil {
 		return scope, err
+	}
+	if useSavedFocus {
+		ids = prefs.Focus
 	}
 	saved := slices.DeleteFunc(prefs.Ignored, func(id string) bool {
 		return (id != "-" && !mayAccessProjectID(q.person, id)) ||

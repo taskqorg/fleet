@@ -375,13 +375,21 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     // The deployed request shape applies saved exclusions to its totals too.
     setStart(iso(Math.floor(Date.now() / 60_000) * 60_000 - 60_000));
     const prefs = await op('person_settings_get', {});
-    const legacyLast = async () =>
-      (await op('live_host_history', {projectIds: ['desiign']})).hosts.find((h: any) => h.hostId === HOST).buckets.at(-1);
-    assert.ok((await legacyLast()).outsideStarts > 0);
+    const legacyLast = async (args = {}) =>
+      (await op('live_host_history', args)).hosts.find((h: any) => h.hostId === HOST).buckets.at(-1);
+    const cursor = w.changes.seen.length;
     await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
     try {
+      await until('the feed invalidates host history for the saved scope', 10_000, () =>
+        w.changes.seen.slice(cursor).some(c => c.kind === 'setting-change' && c.touches?.includes('live_host_history')));
+      assert.equal((await legacyLast()).starts, 0);
       assert.equal((await legacyLast()).outsideStarts, 0);
+      c.sql(`UPDATE execution SET project_id='hello-world' WHERE id=${lit(first.executionId)}`);
+      assert.equal((await legacyLast()).starts, 0);
+      assert.equal((await legacyLast()).outsideStarts, 1);
+      assert.equal((await legacyLast({projectIds: []})).starts, 1);
     } finally {
+      c.sql(`UPDATE execution SET project_id=${lit(B)} WHERE id=${lit(first.executionId)}`);
       await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
     }
   } finally {

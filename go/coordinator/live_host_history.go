@@ -37,7 +37,8 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 		reply.FromMs, reply.BucketMs = from.UnixMilli(), time.Hour.Milliseconds()
 	}
 
-	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds)
+	useSavedFocus := !hourly && !byAgent(q) && !bodyKeys(q)["projectIds"]
+	scope, err := analyticsSeriesScope(q, req.ProjectIds, req.ExcludeProjectIds, useSavedFocus)
 	if err != nil {
 		return reply, err
 	}
