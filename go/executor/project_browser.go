@@ -706,12 +706,12 @@ func probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
 	return probeBrowserAsRun(ctx, cfg, runtime.path, home)
 }
 
-// probeBrowserAsRun opens the browser the way a Claude run on macOS does: project-browser as wrapMCPServers writes it,
-// started through the run's shell prefix, under an MCP owner (this process), and asked over MCP for one call that
-// needs a started browser. A guard or a prefix that breaks a run's browser turns this check red. The other checks
-// start Chromium directly and stay green then.
+// probeBrowserAsRun opens the browser the way a Claude run on macOS or Linux does: project-browser as
+// wrapMCPServers writes it, started through the run's shell prefix, under an MCP owner (this process), and asked over
+// MCP for one call that needs a started browser. A guard or a prefix that breaks a run's browser turns this check red.
+// The other checks start Chromium directly and stay green then.
 func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil
 	}
 	failed := errors.New("browser-check-failed")

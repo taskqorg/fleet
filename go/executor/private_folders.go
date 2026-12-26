@@ -6,6 +6,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -261,6 +262,21 @@ func browserLaunch(servers M, env []string, host string, ownerPID int) string {
 	return "[ \"$cmd\" = " + shQuote(line) + " ] && cd " + shQuote(host) + " && exec " + strings.Join(run, " ") + "\n"
 }
 
+// fleetLaunches are the Linux prefix lines for the MCP servers Fleet put into this run's configuration (servers, after
+// wrapMCPServers): each runs outside the guard, only as its whole command, and answers only to the MCP owner process
+// ownerPID. Inside bwrap Ubuntu's AppArmor refuses Chromium the user namespace of its own sandbox.
+func fleetLaunches(servers M, ownerPID int) (lines []string) {
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		command, _ := jAt(servers, name, "command").(string)
+		args := jStrings(jAt(servers, name, "args"))
+		if command == exe() && len(args) == 5 && args[0] == "mcp" && args[1] == "stdio" {
+			launch := claudeLine(append([]string{command}, args...)...)
+			lines = append(lines, "[ \"$cmd\" = "+shQuote(launch)+" ] && "+mcpOwnerPIDKey+"="+strconv.Itoa(ownerPID)+" exec /bin/bash -c \"$cmd\"\n")
+		}
+	}
+	return lines
+}
+
 // codeLaunch reads Code Mode's server from the run's servers as wrapMCPServers wrote them ("mcp stdio <socket> <server
 // spec> <root>"): Fleet's executable, the code spec path and the macOS prefix line that runs exactly that launch outside
 // the guard, because the server starts its own sandbox-exec and a sandbox cannot nest in another. As for the browser,
@@ -330,8 +346,8 @@ func writePrivateShell(dir, executor, spec string, folders []string, launches ..
 		for i, a := range argv {
 			argv[i] = shQuote(a)
 		}
-		// No launch leaves this guard: bwrap nests, so Code Mode's server starts its own sandbox inside it.
-		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec("", "", "exec "+strings.Join(argv, " ")+" "+shQuote(shellPath())+" -c \"$cmd\"\n")), 0o700)
+		// Only launches (fleetLaunches) leave this guard.
+		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec("", "", "exec "+strings.Join(argv, " ")+" "+shQuote(shellPath())+" -c \"$cmd\"\n", launches...)), 0o700)
 	}
 	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec", launches...)), 0o700)
 }
@@ -381,7 +397,11 @@ func claudeBindLaunches(c *exec.Cmd, servers M, folders []string) error {
 			return errors.New("project-browser cannot leave the shell guard, where Chromium does not start: Fleet's executable, Node, Playwright or Chromium is not in a trusted install path")
 		}
 	}
-	if spec == "" && browser == "" {
+	launches := []string{code, browser}
+	if runtime.GOOS == "linux" {
+		launches = fleetLaunches(servers, os.Getpid())
+	}
+	if spec == "" && strings.Join(launches, "") == "" {
 		return nil
 	}
 	if spec != "" {
@@ -394,7 +414,7 @@ func claudeBindLaunches(c *exec.Cmd, servers M, folders []string) error {
 		}
 		_ = os.Chmod(spec, 0o400)
 	}
-	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders, code, browser)
+	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders, launches...)
 	return err
 }
 
