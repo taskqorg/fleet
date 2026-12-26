@@ -35,6 +35,22 @@ An open design choice compares meaningful alternatives. Once the owner selects a
 
 Run the [handoff checker and pilot](#run-the-handoff-check) from the repository checkout.
 
+#### Restore an approved design
+
+Pin the original Fleet owner decision, source artifact link and SHA-256 from the originating task before building a revised preview. Keep them in the restoration task and pass them independently of the revised handoff to the writer and reviewer. Use the original artifact as the source for replay. A selection of restoration pictures keeps that reference. Replacing it requires an explicit Fleet owner decision naming the replacement and its scope. Retain the prior decision and source in the task history.
+
+Run the same anonymized fixture and ordered actions on the original and the exact candidate. Require a case at 1176 × 506 with navigation open, alongside the affected desktop and mobile states. Probe geometry, visible text and grouping, and behavior such as navigation and return. Capture stage labels as visible text as well as accessible names. Check categories and their counts independently of totals. Record the original observation even for a field the owner allows to change. Missing required evidence, denied screenshots and undeclared differences leave the affected claims unproved. DOM and action evidence can still prove their own observations.
+
+Use the handoff format below with `original: {decision, artifact}` for the originating decision and artifact link, and put the original artifact bytes under the `source` role. Each case records `navOpen` as a boolean in the manifest and in both observations. Both observations record `fixtureSha256` from the fixture used. The original observation also records `sourceSha256` from the replayed source. The retained manifest hash covers the cases and inputs. Obtain the original decision, artifact link and source hash independently from the originating task and decision record.
+
+```sh
+node scripts/fdesign-check.mjs restore handoff.json original.json candidate.json RETAINED_MANIFEST_SHA256 "$(git rev-parse HEAD)" ORIGINAL_DECISION ORIGINAL_ARTIFACT ORIGINAL_SOURCE_SHA256
+```
+
+For an approved difference, append `approvals.json RETAINED_APPROVALS_SHA256`. The retained file has `head`, `handoffSha256` and `deltas`, an array of `{decision, case, step, field, from, to}` entries. `step` is the one-based index in that case. Each decision links to the Fleet owner's approval of that exact change. The reviewer verifies the approval against the recorded answer and scope, and reads back all hashes and the candidate head independently. A delta applies only to the named observed value and reports its before and after. Missing observations, mismatched reference values and adjacent changes still fail the check. The checker verifies declared evidence. The owner decides visual acceptance.
+
+Before ready, attach the direct original-to-candidate report and its browser evidence. After landing, independently identify the installed SHA and repeat the applicable actions with live data. Record identity, release, observed states and any unavailable capture or action. Report fixture-dependent differences and live findings with their evidence. An installed live check never replaces the paired replay, and neither a replay nor matching PNGs proves what is installed.
+
 #### Run the handoff check
 
 1. Put a JSON manifest beside the anonymized inputs. Use `version: 1`, a `referenceHead` (full source commit), `components` (version or dependency lock reference) and `coverage` (fixture distributions, density, relations, states and reconstruction limits). List `files` with unique `role` entries for `source`, `fixture`, `recipe` and any extra input. Each entry has `path` and `sha256`. The recipe identifies the commands, normal routes and browser probes. Review the source and recipes before executing them.
@@ -55,7 +71,7 @@ Run the anonymized Queue and Hosts replay from a committed checkout:
 node scripts/fdesign-pilot.mjs
 ```
 
-The replay demonstrates the evidence format and rejects lost job/attempt fields with identical image bytes. It uses synthetic equivalents of the December 18 UTC window and reports genuine browser and historical-data gaps separately.
+The replay demonstrates the evidence format, rejects lost job/attempt fields with identical image bytes, and exercises the restoration check with a substituted source and a scoped approval. It uses synthetic equivalents of the December 18 UTC window and reports genuine browser and historical-data gaps separately.
 
 ### Task stages
 

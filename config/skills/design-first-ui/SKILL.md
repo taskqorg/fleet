@@ -45,6 +45,8 @@ Open every required original PNG at actual size and record its critique in both 
 
 On Fleet, use the [selected-design handoff](../../../docs/design-system/README.md#reproduce-a-selected-design) on the already chosen revision. Designers retain draft inputs as they go and verify the reference replay. Writers run `scripts/fdesign-check.mjs` against that handoff and the exact candidate, attach the comparison, and pass the original artifacts and observations to the independent reviewer. Reviewers check the exact head and the retained hash, and require each mandatory difference to be fixed or linked to an explicit owner decision. Missing evidence is a gap. For an existing selection, attach supplemental evidence without replacing the stored decision.
 
+For a [restoration](../../../docs/design-system/README.md#restore-an-approved-design), run `fdesign-check.mjs restore` with the original pins from the originating decision. Review the original-to-candidate report and verify each approved delta against its owner answer. Verify the installed SHA and live behavior in the separate after-landing check.
+
 ## Native design workflow
 
 Follow these steps only for Fleet visual work in the [Design-First workflow](../../../docs/design-system/README.md#design-first). The project contract records the rollout state. The designer and implementer run `node scripts/ui-context.ts <page>` and read the owner principles first. The designer follows steps 1–4; the admitted implementer uses the owner's selection that Fleet names in the turn text and follows step 5 without requesting a second choice. A reviewer reads the supplied page context, checks the evidence required by the relevant stage and reports gaps, without designing or deciding.
