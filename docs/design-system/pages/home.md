@@ -10,21 +10,21 @@
 
 A full-width page right of the navigation ([OR-24](../owner-rules.md)). The shell header holds only the section title, the focus chip and the search icon ([OR-43](../owner-rules.md)). From top to bottom:
 
-1. **Greeting and pulse line.**
-   * A greeting with the person's name.
-   * One pulse line, read left to right: working, queued, done today, the count of every open problem, the problem blockers and the stuck and down pills, then the failed-run blockers; the phases (count and oldest age) follow on their own row under `By phase · oldest opened`. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
+1. **Pulse line.**
+   * One pulse line, read left to right: working, queued, done today, the count of every open problem, the problem blockers and the stuck and down pills, then the failed-run blockers; the phases (count and oldest age) open under `Problem phases`. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
    * Each blocker is one chip in the danger tone, with its cause and `×N` ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)); a click opens [Live](live.md) at that host or cause.
-   * The line ends with `Live ›` or `Problems ›` when there are open problems. The full link stays visible when the line wraps.
+   * The line links to `Live ›` or to `Problems ›` when there are open problems. The full link stays visible when the line wraps.
    * The shared [Balance line](live.md#balance) sits directly under the pulse and opens System › Balancing. The line may show agent kinds and account names. The 2026-12-09 owner decision permits this display on Home. Cost belongs on Spend.
 2. **Composer.** Picks who to talk to and sends the first message; see **Composer** below.
-3. **Session groups.** Cards in this order, each group with its count; an empty group is hidden. A session's group is the word of its state (registry `life`, [OR-55](../controls/state-badge.md#dot-and-word)), the same word its view shows:
+3. **Session groups.** At a work-area width of 54rem or more, Waiting for you is on the left and failures and activity are on the right when both sides have content. Otherwise use the available width in reading order. Cards appear in this order, each group with its count. Hide empty groups. A session's group is the word of its state (registry `life`, [OR-55](../controls/state-badge.md#dot-and-word)), the same word its view shows:
    1. **Waiting for you:** sessions with an open question to this person, oldest question first.
-   2. **Failed:** operator-initiated sessions whose latest run failed with a product failure. Bot/HAL0-owned sessions and raw host/infrastructure failures (`preparation`, `unreported`, `host-not-ready`, `abandoned`, etc.) stay in Conversations and System › Problems; aggregated failures of one product cause (`×N`) also show on the pulse line.
-   3. **Working:** sessions whose agent run has started (running, or preparing on its host), or waiting on other work (a task, a worker, a review) and not on this person, most recent activity first. Their cards, and the head of the opened session, read Working, never "Waiting for you". The pulse line's working count is this group's card count, the same number as the group's header; its link opens Conversations preparing, running or waiting. Hosts' running count differs: it counts runs on every host and project, tool runs included.
+   2. **Failed conversations:** operator-initiated sessions whose latest run failed with a product failure. Bot/HAL0-owned sessions and raw host/infrastructure failures (`preparation`, `unreported`, `host-not-ready`, `abandoned`, etc.) stay in Conversations and System › Problems; aggregated failures of one product cause (`×N`) also show on the pulse line.
+   3. **Working:** sessions whose agent run has started (running, or preparing on its host), or waiting on other work (a task, a worker, a review) and not on this person, most recent activity first. The cards appear under Working, and the opened session reads Working. The pulse line's working count is this group's card count, the same number as the group's header; its link opens Conversations preparing, running or waiting. Hosts' running count differs: it counts runs on every host and project, tool runs included.
    4. **Queued:** preparing sessions whose run has not started yet (`runStartedAt` absent): they wait for a host, for example during an update drain, so they are not counted as working. The pulse line's queued count is this group's card count.
 4. **Asleep.** Bots with no active run, as one row of dashed tiles: name, what the bot is for, when it was last used, and a Wake button.
+5. **Delivered.** Links to delivered results follow the bot tiles when present.
 
-A group longer than one row shows its latest cards and `All N in Conversations ›`, which opens [Conversations](conversations.md) with the same filter (OR-30, OR-65). Waiting for you shows every card: a question no session asks is answered only on Home. One row is as many cards as the page width holds. Failed sessions whose newest run failed for the same plain cause (`failure.cause`) are one card with `×N`, the cause in words and their hosts; it opens Conversations with the Failed filter (OR-58). A failed session with a cause of its own, or none known, keeps its own card. A finished session leaves Home and stays in Conversations.
+Failed conversations, Working and Queued preview up to three cards each, and longer groups show `All N in Conversations ›`, which opens [Conversations](conversations.md) with the same filter (OR-30, OR-65). Waiting for you shows every card: a question no session asks is answered only on Home. Failed sessions whose newest run failed for the same plain cause (`failure.cause`) are one card with `×N`, the cause in words and their hosts; it opens Conversations with the Failed filter (OR-58). A failed session with a cause of its own, or none known, keeps its own card. A finished session leaves Home and stays in Conversations.
 
 The focus (OR-34) narrows every group. Ignored projects never show.
 
@@ -41,8 +41,8 @@ Waiting for you uses the [task recovery pattern](../patterns/stall-recovery.md).
 
 One card per session; the board shows its anatomy ([design board](#design-board)). Content, top to bottom:
 
-* **Head:** avatar (the bot's mark, or `P` for a project PM in the project's colour), name and project chip.
-* **State:** the word and dot from the [state vocabulary](../owner-rules.md) (OR-55).
+* **Head:** avatar (the bot's mark, or `P` for a project PM in the project's colour), name and project chip, with the project in the name for PMs.
+* **State:** the word and dot from the [state vocabulary](../owner-rules.md) (OR-55). The group heading carries the repeated Waiting for you, Working and Queued state. The card keeps its accessible state name and shows failures and task delivery states. A PM card names its project in its title.
   A task-linked card shows the [task delivery outcome and proof mark](../../contracts/task-lifecycle.md#delivery-and-proof-states) in the state line of its existing card. The card facts show a confirmed merge awaiting installation or the recorded proof reason. The group and border still follow the session. Addressed decisions and Problems keep their existing paths on Home. The [Home book scene](../../../packages/ui/book/scenes/pages/home/delivery-proof/scene.json) shows the four outcomes.
 * **Now:** one line saying what the session does now.
 * **Progress:** a thin bar, only when the session has a plan with steps.
@@ -73,7 +73,7 @@ Behaviour:
 * **Offline or failed read:** the last known cards stay, marked stale with their age and a retry ([offline marker](../controls/offline-marker.md)).
 * **Phone (390 px):**
   * The rail is the bottom bar of five (OR-60).
-  * The pulse line wraps.
+  * The pulse line wraps. Daily summary keeps Only you visible and puts the other populated sections under Summary details.
   * Cards are full width, and questions answer in place.
 
 ## Inventory

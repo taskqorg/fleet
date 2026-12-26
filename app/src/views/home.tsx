@@ -141,10 +141,6 @@ function HomeSession(props: { code: string }) {
   return <SessionView frame="home" id={props.code} />;
 }
 
-function greeting(now: Date) {
-  const h = now.getHours();
-  return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-}
 function HomePage() {
   const [, go] = useLocation();
   const search = useSearch();
@@ -228,29 +224,32 @@ function HomePage() {
     }),
   );
   const [closed, setClosed] = createSignal<(Group | 'asleep')[]>([]);
-  // One row per group (OR-30): as many cards (or tiles) as the grid's columns hold at this width, then +K. The grids
-  // lay out with auto-fill, so their column count is the row's capacity whatever the number of items.
+  // Asleep previews one row. Auto-fill keeps its column count independent of the number of tiles.
   let page: HTMLElement | undefined;
-  const [cols, setCols] = createSignal({ cards: 3, tiles: 4 });
+  const [tileColumns, setTileColumns] = createSignal(4);
   const measure = () => {
-    const count = (sel: string) => { const g = page?.querySelector(sel); return g ? getComputedStyle(g).gridTemplateColumns.split(' ').filter(Boolean).length : 0; };
-    const next = { cards: count('.home-cards') || untrack(cols).cards, tiles: count('.home-tiles') || untrack(cols).tiles };
-    if (next.cards !== untrack(cols).cards || next.tiles !== untrack(cols).tiles) setCols(next);
+    const grid = page?.querySelector('.home-tiles');
+    if (grid) setTileColumns(getComputedStyle(grid).gridTemplateColumns.split(' ').length);
   };
+  const narrow = matchMedia('(max-width: 45rem)');
+  const [compactSummary, setCompactSummary] = createSignal(narrow.matches);
   onSettled(() => {
-    const ro = new ResizeObserver(measure);
-    if (page) ro.observe(page);
-    return () => ro.disconnect();
+    const observer = new ResizeObserver(measure);
+    if (page) observer.observe(page);
+    const update = () => setCompactSummary(narrow.matches);
+    narrow.addEventListener('change', update);
+    return () => {
+      observer.disconnect();
+      narrow.removeEventListener('change', update);
+    };
   });
-  // Waiting opened past its row by its +K (OR-30 expander); the other groups stay one row.
-  // Waiting shows every card: a question no session asks is answered only here. The other groups preview one row of
-  // cards and link to their Conversations filter (OR-65).
-  const shown = (g: { id: Group; cards: Card[] }) => (g.id === 'waiting' ? g.cards : g.cards.slice(0, cols().cards));
+  // Every waiting card stays available because a question without a session can be answered only here.
+  const shown = (g: { id: Group; cards: Card[] }) => g.id === 'waiting' ? g.cards : g.cards.slice(0, 3);
   const loaded = () => !!view.data;
   const failedTasksHref = () => targetUrl(formatView({ view: 'tasks', state: ['failed'], triage: 'unacknowledged',
     project: scope().projectIds?.map(noProject), extra: all() ? { all: '1' } : undefined }));
   // A grid that appears later (the first cards, the asleep row) is measured once it is in the page.
-  createEffect(() => [loaded(), view.data?.bots] as const, () => { requestAnimationFrame(measure); });
+  createEffect(() => [loaded(), view.data?.bots, closed().includes('asleep')] as const, () => { requestAnimationFrame(measure); });
 
   // Pulse: the Working and Queued groups' card counts (one source with the groups below), done today, then problems.
   const rows = () => view.data?.sessions ?? [];
@@ -354,7 +353,6 @@ function HomePage() {
       throw e;
     }
   };
-  const name = createMemo(() => (me.data?.name ?? '').split(/\s+/)[0]);
   const state = createMemo(() => view.state);
 
   // Work facts (controls/work-facts.md): the time a card waits, is in work or failed, against the cards of its group
@@ -428,6 +426,7 @@ function HomePage() {
           project={x().projectId ?? undefined}
           avatar={{ letter: x().kind === 'acceptance' ? 'A' : 'Q', tone: 'attention' }}
           state="waiting"
+          stateInHeading
           now={x().kind === 'acceptance' ? 'Asks you to accept a result.' : 'Asks you to decide.'}
           facts={cardFacts(c())}
           question={question()}
@@ -446,9 +445,10 @@ function HomePage() {
     return (
       <SessionCard
         name={w().name}
-        project={s().projectId ?? undefined}
+        project={s().profileId === 'pm' ? undefined : s().projectId ?? undefined}
         avatar={w().avatar}
         state={c().qs.length && s().state !== 'failed' ? 'waiting' : inWork(lifeOfCard(s()))}
+        stateInHeading={s().state !== 'failed'}
         stateLabel={display()?.label}
         stateIndicator={display()?.indicator}
         now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || outcome()?.reason || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}
@@ -461,27 +461,86 @@ function HomePage() {
     );
   };
 
+  const renderGroup = (g: Accessor<ReturnType<typeof grouped>[number]>) => {
+    const label = () => g().id === 'failed' ? 'Failed conversations' : g().label;
+    return (
+      <>
+        <Show when={g().id === 'failed' && view.data?.failedTasks}>{failed => (
+          <FailedTasks total={failed().total} rows={failed().rows} href={failedTasksHref()}
+            taskHref={task => targetUrl(formatView({ view: 'tasks', focus: task.code }))}
+            onOpen={(href, opener) => go(href, { retainSource: true, opener })} />
+        )}</Show>
+        <Show when={g().cards.length > 0 || (g().id === 'waiting' && (recovery.state().value.open || pausedItems().length > 0))}>
+          <section class="home-group" aria-label={label()}>
+            <GroupHeader icon={g().icon} tone={g().tone} label={label()} count={g().cards.length + (g().id === 'waiting' ? pausedItems().length : 0)} open={!closed().includes(g().id)}
+              onToggle={() => setClosed(c => (c.includes(g().id) ? c.filter(x => x !== g().id) : [...c, g().id]))} />
+            <Show when={!closed().includes(g().id)}>
+              <Show when={g().id === 'waiting'}>
+                <RecoveryPanel rows={(view.data?.recovery ?? []).filter(item => !answers.answered(item.decisionId))}
+                  ready={view.state === 'current' && !view.error && !view.restored} reload={view.reload}
+                  page={recovery} />
+                <Show when={pausedErr()}>{e => <ErrorBanner text={e()} />}</Show>
+                <Show when={pausedItems().length > 0}>
+                  <div class="sys-problems">
+                    <For each={pausedItems()}>{item => {
+                      const actions = () => {
+                        const xs: { label: string; primary?: boolean; onClick: () => void }[] = [];
+                        if (item.canRetry) {
+                          xs.push({
+                            label: pausedBusy()[`retry:${item.id}`] ? 'Retrying…' : 'Retry',
+                            primary: true,
+                            onClick: () => void runPausedAction(`retry:${item.id}`, () => op('problem_recover', { id: item.id, action: 'retry', reason: 'Operator retried while owner bot is paused' }, { signal: alive })),
+                          });
+                        }
+                        if (item.canResume) {
+                          xs.push({
+                            label: pausedBusy()[`resume:${item.ownerBotId}`] ? 'Resuming…' : `Resume ${item.ownerName}`,
+                            primary: !item.canRetry,
+                            onClick: () => void runPausedAction(`resume:${item.ownerBotId}`, () => op('bot_pause', { botId: item.ownerBotId, paused: false }, { signal: alive })),
+                          });
+                        }
+                        return xs;
+                      };
+                      return (
+                        <ProblemRow severity="warning" title={headline(item.text)}
+                          facts={<>{item.code} · {problemPausedOwnerLabel({ ownerPaused: true, ownerName: item.ownerName, ownerBotId: item.ownerBotId })}</>}
+                          actions={actions()}
+                          link={{ label: 'Open problem', href: problemPath(item.code), onOpen: opener => go(problemPath(item.code), { retainSource: true, opener }) }} />
+                      );
+                    }}</For>
+                  </div>
+                </Show>
+              </Show>
+              <div class="home-cards">
+                <For each={shown(g())} keyed={c => c.key}>{c => renderCard(c)}</For>
+              </div>
+              <Show when={g().cards.length > shown(g()).length}>
+                {/* A preview, no toggle (OR-65): the rest is in Conversations under the group's filter. */}
+                <a class="home-more" href={formatView({ view: 'conversations', state: g().states })}
+                  onClick={e => { e.preventDefault(); go(formatView({ view: 'conversations', state: g().states })); }}>
+                  All {g().cards.length} in Conversations ›
+                </a>
+              </Show>
+            </Show>
+          </section>
+        </Show>
+      </>
+    );
+  };
+
   return (
-    <article ref={el => { page = el; }} class="detail home" data-ui="home" aria-label="Home">
+    <article ref={el => { page = el; }} class="detail home home-dashboard" data-ui="home" aria-label="Home">
       <ShellStatus><OfflineMarker state={state()} now={now()} /></ShellStatus>
       <Show when={me.data?.owner && summary.error}>
         <ErrorBanner text={summary.data ? 'Could not refresh the daily summary.' : 'Could not load the daily summary.'} onRetry={summary.reload} />
       </Show>
-      <Show when={summary.data}>{data => <DailySummary data={data()} onOpen={(href, opener) => go(href, { opener, retainSource: true })} />}</Show>
-      <Show when={view.data?.deliveredResults?.length}>
-        <DetailSection title="Delivered">
-          <ul>
-            <For each={view.data?.deliveredResults} keyed={row => row.code}>{row =>
-              <li><Button label={row().title} kind="quiet" onClick={event => go(`/tasks/${encodeURIComponent(row().code)}`, { opener: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined, retainSource: true })} /></li>
-            }</For>
-          </ul>
-        </DetailSection>
-      </Show>
+      <Show when={summary.data}>{data => <DailySummary data={data()} compactDetails={compactSummary()} onOpen={(href, opener) => go(href, { opener, retainSource: true })} />}</Show>
       <header class="home-head">
-        <h2 class="home-hello">{greeting(new Date())}{name() ? `, ${name()}` : ''}</h2>
         <Show when={all()}>
-          <span class="muted">Focus not applied</span>
-          <Button label="Apply the focus" icon="focus" iconOnly kind="quiet" onClick={() => go('/overview')} />
+          <div class="home-focus">
+            <span class="muted">Focus not applied</span>
+            <Button label="Apply the focus" icon="focus" iconOnly kind="quiet" onClick={() => go('/overview')} />
+          </div>
         </Show>
         <PulseLine
           working={grouped().find(g => g.id === 'working')?.cards.length ?? 0}
@@ -489,9 +548,11 @@ function HomePage() {
           done={view.data?.counts.doneToday ?? 0}
           blockers={chips()}
           problems={problems()}
+          foldPhases
           countHref={stateHref}
           liveHref="/live"
         />
+        <Show when={view.data && !problems()}><span class="muted">Problem count unavailable</span></Show>
         <BalanceSummary />
       </header>
       <Composer
@@ -515,69 +576,14 @@ function HomePage() {
           </section>
         </Match>
         <Match when={true}>
-          <For each={grouped()} keyed={g => g.id}>
-            {g => (<>
-              <Show when={g().id === 'failed' && view.data?.failedTasks}>{failed => (
-                <FailedTasks total={failed().total} rows={failed().rows} href={failedTasksHref()}
-                  taskHref={task => targetUrl(formatView({ view: 'tasks', focus: task.code }))}
-                  onOpen={(href, opener) => go(href, { retainSource: true, opener })} />
-              )}</Show>
-              <Show when={g().cards.length > 0 || (g().id === 'waiting' && (recovery.state().value.open || pausedItems().length > 0))}>
-                <section class="home-group" aria-label={g().label}>
-                  <GroupHeader icon={g().icon} tone={g().tone} label={g().label} count={g().cards.length + (g().id === 'waiting' ? pausedItems().length : 0)} open={!closed().includes(g().id)}
-                    onToggle={() => setClosed(c => (c.includes(g().id) ? c.filter(x => x !== g().id) : [...c, g().id]))} />
-                  <Show when={!closed().includes(g().id)}>
-                    <Show when={g().id === 'waiting'}>
-                      <RecoveryPanel rows={(view.data?.recovery ?? []).filter(item => !answers.answered(item.decisionId))}
-                        ready={view.state === 'current' && !view.error && !view.restored} reload={view.reload}
-                        page={recovery} />
-                      <Show when={pausedErr()}>{e => <ErrorBanner text={e()} />}</Show>
-                      <Show when={pausedItems().length > 0}>
-                        <div class="sys-problems">
-                          <For each={pausedItems()}>{item => {
-                            const actions = () => {
-                              const xs: { label: string; primary?: boolean; onClick: () => void }[] = [];
-                              if (item.canRetry) {
-                                xs.push({
-                                  label: pausedBusy()[`retry:${item.id}`] ? 'Retrying…' : 'Retry',
-                                  primary: true,
-                                  onClick: () => void runPausedAction(`retry:${item.id}`, () => op('problem_recover', { id: item.id, action: 'retry', reason: 'Operator retried while owner bot is paused' }, { signal: alive })),
-                                });
-                              }
-                              if (item.canResume) {
-                                xs.push({
-                                  label: pausedBusy()[`resume:${item.ownerBotId}`] ? 'Resuming…' : `Resume ${item.ownerName}`,
-                                  primary: !item.canRetry,
-                                  onClick: () => void runPausedAction(`resume:${item.ownerBotId}`, () => op('bot_pause', { botId: item.ownerBotId, paused: false }, { signal: alive })),
-                                });
-                              }
-                              return xs;
-                            };
-                            return (
-                              <ProblemRow severity="warning" title={headline(item.text)}
-                                facts={<>{item.code} · {problemPausedOwnerLabel({ ownerPaused: true, ownerName: item.ownerName, ownerBotId: item.ownerBotId })}</>}
-                                actions={actions()}
-                                link={{ label: 'Open problem', href: problemPath(item.code), onOpen: opener => go(problemPath(item.code), { retainSource: true, opener }) }} />
-                            );
-                          }}</For>
-                        </div>
-                      </Show>
-                    </Show>
-                    <div class="home-cards">
-                      <For each={shown(g())} keyed={c => c.key}>{c => renderCard(c)}</For>
-                    </div>
-                    <Show when={g().cards.length > shown(g()).length}>
-                      {/* A preview, no toggle (OR-65): the rest is in Conversations under the group's filter. */}
-                      <a class="home-more" href={formatView({ view: 'conversations', state: g().states })}
-                        onClick={e => { e.preventDefault(); go(formatView({ view: 'conversations', state: g().states })); }}>
-                        All {g().cards.length} in Conversations ›
-                      </a>
-                    </Show>
-                  </Show>
-                </section>
-              </Show>
-            </>)}
-          </For>
+          <div class="home-work">
+            <div class="home-inbox">
+              <For each={grouped().slice(0, 1)} keyed={g => g.id}>{renderGroup}</For>
+            </div>
+            <div class="home-activity">
+              <For each={grouped().slice(1)} keyed={g => g.id}>{renderGroup}</For>
+            </div>
+          </div>
         </Match>
       </Switch>
       <Show when={asleep().length > 0}>
@@ -586,7 +592,7 @@ function HomePage() {
             onToggle={() => setClosed(c => (c.includes('asleep') ? c.filter(x => x !== 'asleep') : [...c, 'asleep']))} />
           <Show when={!closed().includes('asleep')}>
             <div class="home-tiles">
-              <For each={asleep().slice(0, cols().tiles)} keyed={b => b.id}>
+              <For each={asleep().slice(0, tileColumns())} keyed={b => b.id}>
                 {b => (
                   <BotTile
                     name={b().name}
@@ -601,11 +607,20 @@ function HomePage() {
                 )}
               </For>
             </div>
-            <Show when={asleep().length > cols().tiles}>
+            <Show when={asleep().length > tileColumns()}>
               <a class="home-more" href="/bots" onClick={e => { e.preventDefault(); go('/bots'); }}>All {asleep().length} bots ›</a>
             </Show>
           </Show>
         </section>
+      </Show>
+      <Show when={view.data?.deliveredResults?.length}>
+        <DetailSection title="Delivered">
+          <ul>
+            <For each={view.data?.deliveredResults} keyed={row => row.code}>{row =>
+              <li><Button label={row().title} kind="quiet" onClick={event => go(`/tasks/${encodeURIComponent(row().code)}`, { opener: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined, retainSource: true })} /></li>
+            }</For>
+          </ul>
+        </DetailSection>
       </Show>
     </article>
   );

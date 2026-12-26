@@ -3,6 +3,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { type Life, states } from '../registry.ts';
 import { Ago, OfflineMarker } from './primitives.tsx';
 import { exact } from '../format.ts';
+import { Disclosure } from './tables.tsx';
 
 export type Blocker = { cause: string; n: number; href: string };
 
@@ -38,10 +39,23 @@ const COUNTS: { key: 'working' | 'queued' | 'done'; life: Life; word: string; ti
 export function PulseLine(p: {
   working: number; queued: number; done: number; blockers?: Blocker[]; chips?: number; problems?: PulseProblems;
   countHref: (state: Life) => string; liveHref: string; moreHref?: string;
+  foldPhases?: boolean;
   staleSince?: number; clock?: number;
 }) {
   const shown = createMemo(() => (p.blockers ?? []).slice(0, p.chips ?? 2));
   const more = createMemo(() => (p.blockers ?? []).length - shown().length);
+  const phases = (pr: () => PulseProblems) => (
+    <span class="pulse-phases" role="group" aria-label="By phase, oldest opened">
+      <span class="pulse-phases-h">By phase · oldest opened</span>
+      <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
+        return (
+          <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href} data-tip={x().oldest !== undefined ? `Oldest opened ${exact(x().oldest!)}` : undefined}>
+            <b class="num">{x().n}</b><span>{x().word}{x().oldest !== undefined ? <> · <Ago t={x().oldest!} clockOffsetMs={(p.clock ?? Date.now()) - Date.now()} /></> : ''}</span>
+          </a>
+        );
+      }}</For>
+    </span>
+  );
   return (
     <div class="pulse" data-ui="pulse-line" role="group" aria-label="Pulse">
       <For each={COUNTS}>
@@ -78,16 +92,9 @@ export function PulseLine(p: {
         <a class="pulse-live pulse-touch" href={p.problems!.href}>Problems ›</a>
       </Show>
       <Show when={p.problems && (p.problems.phases ?? []).length > 0 ? p.problems : undefined}>{pr => (
-        <span class="pulse-phases" role="group" aria-label="By phase, oldest opened">
-          <span class="pulse-phases-h">By phase · oldest opened</span>
-          <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
-            return (
-              <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href} data-tip={x().oldest !== undefined ? `Oldest opened ${exact(x().oldest!)}` : undefined}>
-                <b class="num">{x().n}</b><span>{x().word}{x().oldest !== undefined ? <> · <Ago t={x().oldest!} clockOffsetMs={(p.clock ?? Date.now()) - Date.now()} /></> : ''}</span>
-              </a>
-            );
-          }}</For>
-        </span>
+        <Show when={p.foldPhases} fallback={phases(pr)}>
+          <Disclosure summary="Problem phases">{phases(pr)}</Disclosure>
+        </Show>
       )}</Show>
     </div>
   );
