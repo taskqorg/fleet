@@ -276,14 +276,14 @@ var buildCategories = []string{"build", "user-go-build", "path", "modules", "xdg
 
 // freedAndKept reads one host's host.cleanup spans (docs/designs/fleet-host-cleanup.md#freed-and-kept): the bytes of
 // the last 24 hours by kind, and the kept counts of the latest hourly sweep. where and params carry the caller's scope
-// and the host. A sweep that keeps or removes nothing writes no span, so only a sweep of the last two hours counts.
+// and the host. Every hourly sweep writes a span; one older than two hours is not current.
 func freedAndKept(ctx context.Context, where string, params map[string]string, out *contract.TelemetryDiskReply) error {
 	builds := make([]string, len(buildCategories))
 	for i, c := range buildCategories {
 		builds[i] = "toFloat64OrZero(attrs['fleet.cleanup.bytes." + c + "'])"
 	}
 	var freed []struct{ Spans, Bytes, Builds, Conversations float64 }
-	if err := spanStore.Query(ctx, `SELECT toFloat64(count()) AS Spans,
+	if err := spanStore.Query(ctx, `SELECT toFloat64(countIf(mapContains(attrs, 'fleet.cleanup.bytes'))) AS Spans,
 	sum(toFloat64OrZero(attrs['fleet.cleanup.bytes'])) AS Bytes,
 	sum(`+strings.Join(builds, " + ")+`) AS Builds,
 	sum(toFloat64OrZero(attrs['fleet.cleanup.bytes.transcripts'])) AS Conversations

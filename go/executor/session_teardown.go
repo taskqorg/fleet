@@ -285,6 +285,14 @@ func (e *executor) compactRunLogs(dir, execution string) {
 	if !e.insideDirs(dir) {
 		return
 	}
+	size := func() (n int64) {
+		for _, suffix := range []string{".native.jsonl", ".protocol-out.jsonl", ".stderr"} {
+			n += treeSize(filepath.Join(dir, execution+suffix))
+		}
+		return n
+	}
+	before := size()
+	defer func() { cleanupLedger{bytes: before - size()}.record("confirmed-run-logs") }()
 	err := removeIfPresent(filepath.Join(dir, execution+".native.jsonl"))
 	err = errors.Join(err, removeIfPresent(filepath.Join(dir, execution+".protocol-out.jsonl")))
 	err = errors.Join(err, retainStderrTail(dir, execution+".stderr"))

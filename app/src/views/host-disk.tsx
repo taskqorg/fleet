@@ -79,7 +79,7 @@ export function HostDisk(p: { host: HostRow; clockOffsetMs?: number }) {
     <Show when={k().projectGoCache != null || k().other != null || kept().length}>
       <DetailSection title="Kept">
         <Show when={k().projectGoCache != null}><KvRow label="Build cache" meta="makes builds fast" value={num(gb(k().projectGoCache))} /></Show>
-        <Show when={k().other != null}><KvRow label="Everything else" meta="not Fleet's" value={num(gb(k().other))} /></Show>
+        <Show when={k().other != null && k().projectGoCache != null}><KvRow label="Everything else" meta="not Fleet's" value={num(gb(k().other))} /></Show>
         <Show when={kept().length}>
           <h4 class="disk-sub">Worktrees made outside Fleet</h4>
           <For each={kept()}>{([reason, n]) => <KvRow label={KEPT[reason]?.[0] ?? reason} meta={KEPT[reason]?.[1]} value={num(n)} />}</For>
