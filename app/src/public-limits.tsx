@@ -21,13 +21,38 @@ function Dashboard() {
 
   onSettled(() => {
     const controller = new AbortController();
-    let timer: number | undefined;
+    let refreshTimer: number | undefined;
+    let expiryTimer: number | undefined;
     let pending = false;
+
+    function markStale() {
+      window.clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+      setStale(Boolean(snapshot()));
+    }
+
+    function checkFreshness(generatedMs: number) {
+      window.clearTimeout(expiryTimer);
+      const remaining = generatedMs + 2 * refreshMs - Date.now();
+      if (!navigator.onLine || remaining <= 0) {
+        markStale();
+      } else {
+        setStale(false);
+        expiryTimer = window.setTimeout(() => checkFreshness(generatedMs), Math.min(remaining, refreshMs));
+      }
+    }
+
+    function checkVisibleSnapshot() {
+      const current = snapshot();
+      if (document.visibilityState === 'visible' && expiryTimer !== undefined && current) {
+        checkFreshness(current.generatedMs);
+      }
+    }
 
     async function refresh() {
       if (pending) return;
       pending = true;
-      window.clearTimeout(timer);
+      window.clearTimeout(refreshTimer);
       try {
         const response = await fetch('./limits.json', {
           cache: 'no-store',
@@ -46,27 +71,29 @@ function Dashboard() {
           }
         }
         setFailed(false);
-        setStale(!navigator.onLine || next.generatedMs < (previous?.generatedMs ?? 0)
-          || Date.now() - next.generatedMs >= 2 * refreshMs);
+        if (previous && next.generatedMs < previous.generatedMs) markStale();
+        else checkFreshness(next.generatedMs);
       } catch {
         if (controller.signal.aborted) return;
         setFailed(true);
-        setStale(Boolean(snapshot()));
+        markStale();
       } finally {
         pending = false;
-        if (!controller.signal.aborted) timer = window.setTimeout(refresh, refreshMs);
+        if (!controller.signal.aborted) refreshTimer = window.setTimeout(refresh, refreshMs);
       }
     }
 
-    const offline = () => setStale(Boolean(snapshot()));
     window.addEventListener('online', refresh);
-    window.addEventListener('offline', offline);
+    window.addEventListener('offline', markStale);
+    document.addEventListener('visibilitychange', checkVisibleSnapshot);
     void refresh();
     return () => {
       controller.abort();
-      window.clearTimeout(timer);
+      window.clearTimeout(refreshTimer);
+      window.clearTimeout(expiryTimer);
       window.removeEventListener('online', refresh);
-      window.removeEventListener('offline', offline);
+      window.removeEventListener('offline', markStale);
+      document.removeEventListener('visibilitychange', checkVisibleSnapshot);
     };
   });
 
