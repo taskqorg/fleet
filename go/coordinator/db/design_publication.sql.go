@@ -20,10 +20,16 @@ WITH sources AS MATERIALIZED (
 )
 SELECT sources.id AS execution, (a.value->>'number')::text AS number,
  (a.value->>'branch')::text AS branch, (a.value->>'headSha')::text AS head
-FROM audit_log a
-JOIN sources ON sources.id = a.value->>'sourceExecutionId'
-WHERE a.project_id = 'fleet' AND a.target = 'publishing:taskqorg/fleet'
- AND a.field IN ('publish_draft', 'republish_draft')
+FROM sources
+CROSS JOIN LATERAL (
+ SELECT a.seq, a.value FROM audit_log a
+ WHERE a.publishing_receipt_source_key = md5(sources.id) AND a.project_id = 'fleet'
+  AND a.target LIKE 'publishing:%' AND a.target = 'publishing:taskqorg/fleet'
+  AND a.field IN ('publish_draft', 'republish_draft')
+ -- Preserve the parameterized index probe before filtering exact receipt JSON.
+ OFFSET 0
+) a
+WHERE a.value->>'sourceExecutionId' = sources.id
  AND a.value->>'commandId' <> '' AND coalesce(a.value->>'error', '') = ''
  AND a.value->>'provider' = 'github' AND a.value->>'host' = 'github.com'
  AND a.value->>'kind' = 'pull_request' AND a.value->>'baseBranch' = 'main'
@@ -39,8 +45,7 @@ type TaskLatestVisualPublicationRow struct {
 }
 
 // Use the most recent exact managed push for this task, including rebases.
-// Scope sources before joining the audit JSON so RLS cannot lead to scanning
-// unrelated executions for every publishing record.
+// Probe receipts by the indexed source key before checking exact audit JSON under RLS.
 func (q *Queries) TaskLatestVisualPublication(ctx context.Context, taskID *string) (TaskLatestVisualPublicationRow, error) {
 	row := q.db.QueryRow(ctx, taskLatestVisualPublication, taskID)
 	var i TaskLatestVisualPublicationRow

@@ -83,6 +83,7 @@ var memoStatements = []string{
 	"-- name: AccessGrantOfSite ",
 	// The delivery, live check and acceptance facts that several actions of one Problem read (problem_get).
 	"-- name: TaskDeliveryVerifiedAt ", "-- name: TaskLiveCheckAttestations ", "-- name: TaskLatestPublishedPR ",
+	"-- name: TaskLatestVisualPublication ",
 	"-- name: TaskOpenAcceptances ", "-- name: TaskDeliveryRejections ", "-- name: ArtTaskArtifactRules ",
 }
 
