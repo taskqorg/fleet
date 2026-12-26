@@ -1144,3 +1144,5 @@
 }
 .ht-info .ht-failures::before { content: ""; display: inline-block; inline-size: .65em; block-size: .65em; margin-inline-end: 2px; background: var(--ink); }
 .ht-run-links { margin: 0; padding-inline-start: var(--space-4); overflow-wrap: anywhere; }
+
+.ft-value-tip { appearance: none; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }

@@ -1,6 +1,6 @@
 // "Where agents can work" on Live (docs/designs/fleet-route-health.md, The page): one line per route that is not healthy or
 // has only passed its test, `host · kind · account · project` with `state · cause · tested · next test · what happens now`,
-// and count lines for the routes a run proved and the routes nothing proved yet. Every fact is route_health_list's stored
+// and a count for the routes a run proved. Untried routes retain their names. Every fact is route_health_list's stored
 // row: only a route proven by a run or a passing test is shown as healthy, and only a run's proof is shown as good.
 import { causeText, clock } from '../format.ts';
 import type { Tone } from '../states.ts';
@@ -27,17 +27,16 @@ export const routeTrouble = (r: RouteRow, names: RouteNames = {}): string =>
  *  offset: the coordinator's clock minus the viewer's, so the times read on the viewer's clock. */
 export function routeLines(rows: readonly RouteRow[], now: number, offset: number, names: RouteNames = {}): RouteLine[] {
   const at = (t: string) => clock(Date.parse(t) - offset).slice(0, 5);
-  const shown = rows.filter(r => r.state !== 'healthy' || r.provenBy === 'test')
+  const shown = rows.filter(r => r.state !== 'healthy' || r.provenBy !== 'run')
     .sort((a, b) => (ORDER[a.state] ?? 3) - (ORDER[b.state] ?? 3) || a.host.localeCompare(b.host));
   const out: RouteLine[] = shown.map(r => {
     const next = r.nextTestAt ? Date.parse(r.nextTestAt) - offset : NaN;
-    const fact = [r.state, r.state === 'healthy' ? '' : causeOfRoute(r), r.lastTestAt ? `tested ${at(r.lastTestAt)}` : '',
+    const fact = [r.state === 'healthy' ? (r.provenBy === 'test' ? 'Test only' : 'Untried') : r.state, r.state === 'healthy' ? '' : causeOfRoute(r), r.lastTestAt ? `tested ${at(r.lastTestAt)}` : '',
       Number.isFinite(next) ? `${next <= now - offset ? 'test due since' : 'next test'} ${at(r.nextTestAt!)}` : '', r.note].filter(Boolean).join(' · ');
     return { key: [r.host, r.agentKind, r.account, r.project].join('|'), name: routeName(r, names), fact,
       tone: r.state === 'down' ? 'danger' : r.state === 'suspect' ? 'attention' : 'neutral', trouble: r.state === 'down' };
   });
   const count = (n: number, key: string, text: string, tone: Tone) => { if (n > 0) out.push({ key, name: `${n} ${n === 1 ? 'route' : 'routes'} ${text}`, fact: '', tone, trouble: false }); };
   count(rows.filter(r => r.state === 'healthy' && r.provenBy === 'run').length, 'working', 'working', 'success');
-  count(rows.filter(r => r.state === 'healthy' && r.provenBy !== 'run' && r.provenBy !== 'test').length, 'untried', 'not tried yet', 'neutral');
   return out;
 }

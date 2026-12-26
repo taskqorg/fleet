@@ -907,6 +907,7 @@ export function Live(props: { wall: boolean }) {
                   const key = () => `delivery:${d().repo}#${d().number}`;
                   const opened = () => !props.wall && deliveryOpen() === key();
                   const path = () => `/delivery/${encodeURIComponent(`${d().repo.replace('/', '~')}~${d().number}`)}`;
+                  const stopped = () => d().stage === 'pr_failed' && d().provider === 'gitlab';
                   const started = () => timeOf(d().since);
                   const age = () => started() === null ? '–' : duration(Math.max(0, now() - started()!) / 1000).text;
                   return <LiveRow kind="delivery" expanded={props.wall ? undefined : opened()} stageInFacts
@@ -922,11 +923,12 @@ export function Live(props: { wall: boolean }) {
                       setDeliveryOpen(next);
                     }}
                     facts={<span class="dp-stage">
-                      <span>{states.delivery[d().stage]?.label ?? d().stage}</span>
+                      <span>{stopped() ? 'CI stopped' : states.delivery[d().stage]?.label ?? d().stage}</span>
                       <b class="mono">{age()}</b>
                     </span>}
                     details={<Show when={opened() && !stale() && !kept(deliveryOp)}>
                       <div class="dp-details">
+                        <Show when={stopped()}><span>Pipeline failed or was canceled</span></Show>
                         <Show when={d().branch || d().baseBranch}>
                           <span class="mono">{d().branch && d().baseBranch ? `${d().branch} → ${d().baseBranch}`
                             : d().branch ? `From ${d().branch}` : `To ${d().baseBranch}`}</span>

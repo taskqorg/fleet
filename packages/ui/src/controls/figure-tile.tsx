@@ -52,7 +52,19 @@ export function FigureTile(p: {
       <span class="ft-text">
         <span class="ft-label">{p.shortLabel ?? p.label}</span>
         <span class="ft-values">
-          <span class="ft-value" tabindex={p.focusValue && !p.onOpen ? 0 : undefined} data-tip={p.shortLabel && p.value.value !== null ? name() : undefined}><Show when={p.value.value !== null} fallback={<span data-tip={p.value.reason}>–</span>}><Num m={p.value} kind={p.kind ?? 'count'} /><Show when={p.suffix}><span class="ft-sub"> {p.suffix}</span></Show></Show><Show when={p.of !== undefined}><span class="ft-of"> / {p.of}</span></Show></span>
+          <Show when={p.focusValue && !p.onOpen} fallback={
+            <span class="ft-value" data-tip={p.shortLabel && p.value.value !== null ? name() : undefined}>
+              <Show when={p.value.value !== null} fallback={<span data-tip={p.value.reason}>–</span>}>
+                <Num m={p.value} kind={p.kind ?? 'count'} />
+                <Show when={p.suffix}><span class="ft-sub"> {p.suffix}</span></Show>
+              </Show>
+              <Show when={p.of !== undefined}><span class="ft-of"> / {p.of}</span></Show>
+            </span>
+          }>
+            <button type="button" class="ft-value ft-value-tip" aria-label={name()} data-tip={name()} data-tip-activate>
+              <Show when={p.value.value !== null} fallback="–"><Num m={p.value} kind={p.kind ?? 'count'} suppressTip /></Show>
+            </button>
+          </Show>
           <Show when={p.value.value !== null && p.note}><span class="ft-note" data-tip={p.noteLabel}
             tabindex={p.noteLabel && !p.onOpen ? 0 : undefined}>{p.note}</span></Show>
         </span>

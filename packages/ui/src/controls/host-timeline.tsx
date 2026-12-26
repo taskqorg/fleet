@@ -3,7 +3,7 @@ import { Portal } from '@solidjs/web';
 import type { HostRow, RunnerRun } from '../../../../contracts/generated/ops.ts';
 import { clock, duration } from '../format.ts';
 import { ChartDetails } from './chart-details.tsx';
-import { hostActivity, hostJobsTrackHeight, hostActivityWindow, type HostMark, type HostSpan } from './host-activity.ts';
+import { hostActivity, hostActivityBucket, hostJobsTrackHeight, hostActivityWindow, type HostMark, type HostSpan } from './host-activity.ts';
 import { LiveRow } from './live-row.tsx';
 import { lifeOf } from '../registry.ts';
 import { WorkerSlot, type WorkerSlotProps } from './worker-slot.tsx';
@@ -43,7 +43,8 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
     const ratio = Math.max(0, Math.min(1, (x - bounds.left) / bounds.width));
     const mark = marks.find(mark => ratio * 100 >= mark.left && ratio * 100 <= mark.left + mark.width &&
       (mark.bar ? y - bounds.top >= hostJobsTrackHeight - mark.bar.height : y - bounds.top >= 2 + mark.lane * 11 && y - bounds.top <= 13 + mark.lane * 11));
-    return { trackId, time: plot().from + ratio * hostActivityWindow, runId: mark?.span?.run.id, bin: mark?.bin, x, y };
+    const time = plot().from + ratio * hostActivityWindow;
+    return { trackId, time, runId: mark?.span?.run.id, bin: trackId === 'jobs' ? mark?.bin ?? plot().binAt(time) : undefined, x, y };
   };
   const fromMark = (trackId: string, mark: HostMark, button: HTMLElement): TrackPoint => {
     const bounds = button.getBoundingClientRect();
@@ -51,7 +52,11 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
       runId: mark.span?.run.id, bin: mark.bin, x: bounds.left + bounds.width / 2, y: bounds.top };
   };
   const marks = () => plot().tracks.find(track => track.id === position()?.trackId)?.marks ?? [];
-  const markerIndex = () => marks().findIndex(mark => mark.span?.run.id === position()?.runId && mark.bin === position()?.bin);
+  const currentBin = () => {
+    const bin = position()?.bin;
+    return bin === undefined ? undefined : plot().binAt(bin + hostActivityBucket / 2);
+  };
+  const markerIndex = () => marks().findIndex(mark => mark.span?.run.id === position()?.runId && mark.bin === currentBin());
   const move = (direction: number) => {
     const next = marks()[markerIndex() + direction];
     const keep = pinned();
@@ -82,7 +87,10 @@ export function HostTimeline(p: { slots: readonly WorkerSlotProps[]; host?: Host
   };
   const jobs = () => {
     const sample = position();
-    return sample ? plot().bins.get(sample.bin ?? plot().binAt(sample.time)) ?? [] : [];
+    if (!sample) return [];
+    if (!pinned()) return plot().bins.get(sample.bin ?? plot().binAt(sample.time)) ?? [];
+    const from = sample.bin ?? plot().binAt(sample.time);
+    return plot().spans.filter(span => span.kind === 'job' && span.from >= from && span.from < from + hostActivityBucket);
   };
   const concurrent = () => plot().spans.filter(span => span.kind !== 'job' && span.from <= (time() ?? 0) && span.until >= (time() ?? 0));
   const phases = createMemo(() => (p.host?.runs ?? []).reduce((counts, run) => {
