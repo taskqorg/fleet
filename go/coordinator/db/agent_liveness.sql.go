@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -141,41 +142,66 @@ func (q *Queries) HasNativeLaunchWork(ctx context.Context, id *string) (bool, er
 }
 
 const silentNativeTurns = `-- name: SilentNativeTurns :many
-SELECT e.id, coalesce(e.project_id, '')::text AS project_id, coalesce(s.bot_id, '')::text AS bot_id
+SELECT e.id, coalesce(e.project_id, '')::text AS project_id, coalesce(s.bot_id, '')::text AS bot_id,
+ h.id AS host_id, h.last_seen_at,
+ coalesce(h.payload->>'lastCommandPollAt','')::text AS last_command_poll_at,
+ coalesce(h.payload->>'lastActivityListAt','')::text AS last_activity_list_at,
+ coalesce(h.payload->'attemptObservations'->e.id->>'state','')::text AS probe_state,
+ coalesce((SELECT c.id FROM command c WHERE $1::boolean
+   AND c.execution_id=e.id AND c.host_id=h.id AND c.kind IN ('start','script','input')
+   ORDER BY c.seq DESC LIMIT 1),'')::text AS command_id
 FROM execution e
 JOIN host_observation h ON h.id = e.host_id
 LEFT JOIN session s ON s.id = e.session_id
-WHERE e.kind = 'agent_run' AND e.state = 'running' AND e.observation = 'confirmed'
-  AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
-  AND e.started_at < $1::timestamptz
+WHERE e.state = 'running' AND (e.kind = 'agent_run' OR ($1::boolean AND e.kind = 'host_job'))
+  AND ($1::boolean OR e.observation = 'confirmed')
+  AND ($1::boolean OR e.data->>'stopRequested' IS DISTINCT FROM 'true')
+  AND e.started_at < $2::timestamptz
   AND h.last_seen_at > now() - interval '5 minutes'
-  AND h.payload->'activeExecutions' ? e.id
-  AND ($2::text IS NULL OR e.id = $2::text)
+  AND ($3::text IS NULL OR h.id=$3::text)
+  AND CASE WHEN $1::boolean
+    THEN jsonb_typeof(h.payload->'activeExecutions') IS DISTINCT FROM 'array'
+    ELSE h.payload->'activeExecutions' ? e.id
+  END
+  AND ($4::text IS NULL OR e.id = $4::text)
   AND NOT EXISTS (
-    SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= $1::timestamptz
+    SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= $2::timestamptz
       AND fleet_run_activity(ev.type, ev.delta, ev.payload)
   )
   AND NOT EXISTS (
-    SELECT 1 FROM closed_delta_identity cd WHERE cd.execution_id = e.id AND coalesce(cd.updated_at, cd.event_at) >= $1::timestamptz
+    SELECT 1 FROM closed_delta_identity cd WHERE cd.execution_id = e.id AND coalesce(cd.updated_at, cd.event_at) >= $2::timestamptz
       AND cd.event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
   )
 ORDER BY e.seq
 `
 
 type SilentNativeTurnsParams struct {
-	Cutoff pgtype.Timestamptz
-	ID     *string
+	MissingList bool
+	Cutoff      pgtype.Timestamptz
+	HostID      *string
+	ID          *string
 }
 
 type SilentNativeTurnsRow struct {
-	ID        string
-	ProjectID string
-	BotID     string
+	ID                 string
+	ProjectID          string
+	BotID              string
+	HostID             string
+	LastSeenAt         *time.Time
+	LastCommandPollAt  string
+	LastActivityListAt string
+	ProbeState         string
+	CommandID          string
 }
 
 // Polls confirm process ownership. Only retained native records advance progress.
 func (q *Queries) SilentNativeTurns(ctx context.Context, arg SilentNativeTurnsParams) ([]SilentNativeTurnsRow, error) {
-	rows, err := q.db.Query(ctx, silentNativeTurns, arg.Cutoff, arg.ID)
+	rows, err := q.db.Query(ctx, silentNativeTurns,
+		arg.MissingList,
+		arg.Cutoff,
+		arg.HostID,
+		arg.ID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +209,17 @@ func (q *Queries) SilentNativeTurns(ctx context.Context, arg SilentNativeTurnsPa
 	var items []SilentNativeTurnsRow
 	for rows.Next() {
 		var i SilentNativeTurnsRow
-		if err := rows.Scan(&i.ID, &i.ProjectID, &i.BotID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.BotID,
+			&i.HostID,
+			&i.LastSeenAt,
+			&i.LastCommandPollAt,
+			&i.LastActivityListAt,
+			&i.ProbeState,
+			&i.CommandID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

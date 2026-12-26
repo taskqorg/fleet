@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -121,9 +123,10 @@ func foreignWorktreesGoWhenMerged(t *testing.T) {
 	age(t, filepath.Join(main, ".git"), 72*time.Hour)
 	t.Setenv("FLEET_PROJECT_ROOTS", root)
 	e := &executor{db: journal(t), root: t.TempDir(), sessions: t.TempDir()}
+	e.cleanupDB = e.db
 	_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES('c',json_object('payload',json_object('workingDirectory',?)),1)`, main)
 	noErr(t, err)
-	c := e.sweepForeignWorktrees(t.Context(), nil)
+	c := e.sweepForeignWorktrees(t.Context(), nil, e.knownRepositories(t.Context()))
 	for name, kept := range map[string]bool{"merged": false, "squashed": false, "spaced": true, "changed": true, "ignored": true} {
 		if exists(filepath.Join(root, name)) != kept {
 			t.Errorf("%s kept = %t %v", name, !kept, c.worktreesKept)
@@ -176,35 +179,130 @@ func preparingSessionIsBusy(t *testing.T) {
 		}
 	}
 	for s, want := range map[string]bool{"prep": true, "run": true, "host-job": true, "done": false, "none": false} {
-		if e.sessionBusy(s) != want {
+		if (e.sessionCleanupBlock(s) != "") != want {
 			t.Errorf("session %s busy = %t", s, !want)
 		}
 	}
 	e.db.Close()
-	if !e.sessionBusy("none") {
+	if e.sessionCleanupBlock("none") != contract.InventoryOutcomeJournalReadError {
 		t.Error("an unreadable journal reads as an idle session")
 	}
 }
 
 func sweepKeepsUnstoredResults(t *testing.T) {
 	root := t.TempDir()
-	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), db: journal(t)}
+	path := filepath.Join(root, "journal.sqlite")
+	old, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
+	noErr(t, err)
+	t.Cleanup(func() { old.Close() })
+	sections, err := journalSections()
+	noErr(t, err)
+	// Version 14 predates the cleanup indexes. Use the actual journal writers on that schema, then upgrade.
+	_, err = old.Exec(strings.Join(sections[:14], "\n") + "\nPRAGMA user_version=14")
+	noErr(t, err)
+	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), db: old}
 	t.Setenv("FLEET_TMP_SWEEP_AGE_HOURS", "")
 	t.Setenv("HOME", t.TempDir()) // the sweep trims the Go cache of the user
-	for _, session := range []string{"stored", "missing-proof"} {
+	for _, session := range []string{"stored", "missing-proof", "legacy", "verifying"} {
 		mustWriteCleanup(t, filepath.Join(e.sessions, session, "output", "result.json"), "{}")
+		noErr(t, e.run(M{"kind": "stop", "id": "command-" + session, "executionId": "run-" + session, "sessionId": session}))
 	}
-	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES('c',?,1)", enc(M{"sessionId": "stored", "executionId": "run"})); err != nil {
-		t.Fatal(err)
+	for _, session := range []string{"stored", "legacy", "verifying"} {
+		job := transferJob{ExecutionId: "run-" + session, Name: "result.json", Size: new(uint64(2))}
+		if session != "legacy" {
+			job.Digest = retainedFixtureDigest
+		}
+		state := "stored"
+		if session == "verifying" {
+			state = "verifying"
+		}
+		noErr(t, enqueue(old, session, "upload", job))
+		noErr(t, settleJob(old, "local", session, "upload", job, 0, M{"state": state}, nil))
 	}
-	if _, err := e.db.Exec("INSERT INTO transfers(id,kind,state,body,response,created_at) VALUES('artifact','upload','done',?,?,0)",
-		enc(M{"executionId": "run", "name": "result.json", "size": 2, "sha256": retainedFixtureDigest}), enc(M{"state": "stored"})); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, old.Close())
+	db, err := openJournal(path)
+	noErr(t, err)
+	t.Cleanup(func() { db.Close() })
+	reader, err := openJournalReader(path)
+	noErr(t, err)
+	t.Cleanup(func() { reader.Close() })
+	e.db, e.ex, e.cleanupDB = db, db, reader
 	age(t, e.sessions, 90*time.Minute)
+
+	stored := filepath.Join(e.sessions, "stored")
+	quarantine := filepath.Join(e.sessions, ".sweep-stored")
+	observed, err := os.Lstat(stored)
+	noErr(t, err)
+	accepted, block := sessionCleanupState(t.Context(), reader, "stored", "")
+	if block != "" {
+		t.Fatal(block)
+	}
+	noErr(t, e.proveSessionOutputs(stored, "stored"))
+
+	other := typedCommand(M{"kind": "start", "id": "other-command", "executionId": "other-run", "sessionId": "other"})
+	wdir := workerDirFor(root, "other-run")
+	noErr(t, os.MkdirAll(wdir, 0o700))
+	events, err := os.Create(filepath.Join(wdir, "events.jsonl"))
+	noErr(t, err)
+	log := workerLogWriter{f: events}
+	noErr(t, log.emit(workerRecord{Kind: "native", Native: "worker-session"}))
+	noErr(t, events.Close())
+	noErr(t, e.launch("other-run", "other-command", "other"))
+
+	// Hold the sweep's reader so a real command and a detached worker's spool can advance before its read finishes.
+	reader.SetMaxOpenConns(1)
+	conn, err := reader.Conn(t.Context())
+	noErr(t, err)
+	t.Cleanup(func() { conn.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e.stopCtx = ctx
+	swept := make(chan bool, 1)
+	go func() { swept <- e.sweepSessionDirectory(stored, observed, quarantine) }()
+	for reader.Stats().WaitCount == 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	noErr(t, ctx.Err())
+
+	advanced := make(chan error, 1)
+	go func() {
+		if err := e.run(M{"kind": "stop", "id": "new-command", "executionId": "new-run", "sessionId": "stored"}); err != nil {
+			advanced <- err
+			return
+		}
+		advanced <- e.drainWorkerEvents("other-run", &live{command: other, worker: &liveWorker{dir: wdir}})
+	}()
+	select {
+	case err := <-advanced:
+		noErr(t, err)
+	case <-ctx.Done():
+		t.Fatal("command or worker spool waited for cleanup")
+	}
+	var seq, delivered int
+	noErr(t, db.QueryRow("SELECT worker_seq FROM launches WHERE execution='other-run'").Scan(&seq))
+	noErr(t, db.QueryRow(`SELECT count(*) FROM outbox WHERE route=? AND json_extract(body,'$.executionId')='other-run'
+		AND json_extract(body,'$.status')='started'`, contract.RouteReceipts.Path).Scan(&delivered))
+	if seq != 1 || delivered != 1 {
+		t.Fatalf("worker checkpoint = %d and started receipts = %d while cleanup was waiting", seq, delivered)
+	}
+	cancel()
+	if <-swept || !exists(stored) {
+		t.Fatal("cancelled sweep removed the directory")
+	}
+	noErr(t, conn.Close())
+	e.stopCtx = t.Context()
+	if e.quarantineIdleSession(stored, observed, quarantine, accepted, false) {
+		t.Fatal("quarantine reused proof from before an accepted and completed command")
+	}
+
 	e.sweepLocal(e.sessionSweepRoots(), false, 0)
-	if exists(filepath.Join(e.sessions, "stored")) || !exists(filepath.Join(e.sessions, "missing-proof", "output", "result.json")) {
-		t.Fatal("the sweep did not follow the proof of the upload")
+	if exists(stored) {
+		t.Fatal("the sweep kept an idle directory with matching stored bytes")
+	}
+	for _, session := range []string{"missing-proof", "legacy", "verifying"} {
+		if !exists(filepath.Join(e.sessions, session, "output", "result.json")) {
+			t.Fatalf("the sweep removed unproved output for %s", session)
+		}
 	}
 }
 
@@ -346,7 +444,8 @@ func registrationSweepKeepsProtectedSessions(t *testing.T) {
 	for i, work := range []string{lost, locked, busyWork, unmerged} { // the staged file is now only in Git's index
 		noErr(t, os.Rename(work, filepath.Join(root, strconv.Itoa(i))))
 	}
-	e.sweepWorktreeRegistrations(e.sessionSweepRoots())
+	e.cleanupDB = e.db
+	e.sweepWorktreeRegistrations(e.sessionSweepRoots(), e.knownRepositories(t.Context()))
 	if got := runGit(t, top, "show", "refs/fleet-kept/"+released+"^2:staged"); got != "only staged" {
 		t.Fatalf("saved file = %q", got)
 	}

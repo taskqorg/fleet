@@ -126,6 +126,7 @@ From migration 6, every Fleet table has `FORCE ROW LEVEL SECURITY`, so `pg_dump`
 
 - Key values: `/home/fleet/.config/fleet/secrets/connections/<connection>/<fingerprint>` (fleet, 0600), backed up encrypted by `fleet-backup.sh` (`backup-age.env`). The Tavily keys were moved there from Pipe on 2026-11-10 ([configuration](configuration.md#coordinator-settings-api-keys)).
 - `fleet-gateway` runs as user units of `fleet` (`fleet-gateway.socket` on `127.0.0.1:8742`, `fleet-gateway.service`), binary `/home/fleet/releases/current/fleet-gateway` from the release, config `/home/fleet/.config/fleet/gateway.json`; the coordinator sets `FLEET_GATEWAY_DIR` and `FLEET_GATEWAY_URL`.
+- Gateway serve defaults to a 1 GiB Go soft memory limit when `GOMEMLIMIT` is unset. The installed service unit caps cgroup memory at 2 GiB and disables swap for the cgroup so a runaway gateway cannot exhaust the host's swap. Apply the unit through infrastructure setup on existing hosts.
 - Remote hosts call `https://fleet.ufobe.com/v1/call/...`: Cloudflare Access app "Fleet gateway" (path `/v1/call`) admits only the `fleet-machines` service token; Caddy forwards the path to the gateway.
 - Pipe (its read lane, grants, units and public route) was deleted in stage C4 of [fleet-connections.md](designs/fleet-connections.md).
 

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -315,9 +316,11 @@ func (e *executor) startSweep() {
 		for ctx.Err() == nil {
 			_, turn := obs.Start(ctx, "pass.cleanup-sweep", obs.KindPass)
 			c := e.sweepLocal(roots, tmp, 0)
+			repos := e.knownRepositories(ctx)
 			if ctx.Err() == nil {
+				c.add(e.sweepWorktreeRegistrations(roots, repos))
 				c.add(e.inventoryPass(roots, tmp))
-				c.add(e.sweepForeignWorktrees(ctx, roots))
+				c.add(e.sweepForeignWorktrees(ctx, roots, repos))
 			}
 			c.record("sweep")
 			turn.End(nil)
@@ -343,20 +346,56 @@ func (e *executor) sweepLocal(roots []string, tmp bool, tier int) cleanupLedger 
 	now := time.Now()
 	age := time.Duration(setting("FLEET_TMP_SWEEP_AGE_HOURS", 1)) * time.Hour
 	c := sweepSessionRoots(roots, age, now, func(path string, st fs.FileInfo, gone string) bool {
-		e.cleanupMu.Lock()
-		defer e.cleanupMu.Unlock()
-		return !e.sessionBusy(filepath.Base(path)) && e.proveSweepOutputs(path) == nil && quarantineSweepDir(path, st, gone) == ""
+		return e.sweepSessionDirectory(path, st, gone)
 	})
 	trimAge := time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24)) * time.Hour
 	c.add(trimSharedGoCaches(e.root, trimAge, now))
 	c.add(trimUserGoCache(trimAge, now))
 	c.add(e.evictForReserve(e.root, tier))
-	c.add(e.sweepWorktreeRegistrations(roots))
 	if tmp {
 		c.add(sweepTmp("/tmp", age, now))
 	}
 	c.trimVolume(e.root)
 	return c
+}
+
+func (e *executor) sweepSessionDirectory(path string, observed fs.FileInfo, gone string) bool {
+	ctx := e.baseCtx()
+	session := strings.TrimPrefix(filepath.Base(path), ".sweep-")
+	accepted, block := sessionCleanupState(ctx, e.cleanupDB, session, "")
+	if block != "" {
+		return false
+	}
+	bot, _, err := sessionBotStatus(ctx, e.cleanupDB, session)
+	if err != nil || !bot && e.proveSessionOutputs(path, session) != nil {
+		return false
+	}
+	return e.quarantineIdleSession(path, observed, gone, accepted, bot)
+}
+
+func (e *executor) quarantineIdleSession(path string, observed fs.FileInfo, gone string, accepted int64, bot bool) bool {
+	e.cleanupMu.Lock()
+	defer e.cleanupMu.Unlock()
+	ctx := e.baseCtx()
+	session := strings.TrimPrefix(filepath.Base(path), ".sweep-")
+	latest, block := sessionCleanupState(ctx, e.db, session, "")
+	if block != "" || latest != accepted || ctx.Err() != nil || hasWorktree(path) {
+		return false
+	}
+	if bot {
+		// Bot logs are also a mutation. Confirm this is the directory observed before probing the journal.
+		if sameSweepDir(path, observed) {
+			if dirs, err := sessionWorkspaceDirs(path); err == nil {
+				for _, dir := range dirs {
+					if cleanupWorkspaceFiles(dir, true) != nil {
+						break
+					}
+				}
+			}
+		}
+		return false
+	}
+	return quarantineSweepDir(path, observed, gone) == ""
 }
 
 // trimSharedGoCaches removes Go build-cache entries under <root>/go-cache/<hash>/build
@@ -414,36 +453,39 @@ func (c *cleanupLedger) trimGoBuild(buildDir, category string, maxAge time.Durat
 	})
 }
 
-// sessionBusy: the journal holds an open command of the session (accepted, so preparation may be writing into its
-// directory) or a launch of it (a live run, or one whose end is not proven yet). A host job without a session keeps its
-// directory under its executionId (workID).
-func (e *executor) sessionBusy(session string) bool {
-	return e.sessionCleanupBlock(session) != ""
-}
-
-// sessionCleanupBlock classifies the same fail-closed journal guard for inventory and the age sweep.
+// sessionCleanupBlock classifies the fail-closed journal guard. A host job without a session uses its executionId.
 func (e *executor) sessionCleanupBlock(session string) contract.InventoryOutcome {
 	return e.sessionCleanupBlockExcept(session, "")
 }
 
 func (e *executor) sessionCleanupBlockExcept(session, command string) contract.InventoryOutcome {
-	if e.db == nil {
-		return contract.InventoryOutcomeJournalReadError
+	_, block := sessionCleanupState(e.baseCtx(), e.db, session, command)
+	return block
+}
+
+// Commands are retained, including after finish and across changes to their staging hold. Their latest rowid
+// fences a proof against commands accepted and finished while the cleanup lock was free.
+func sessionCleanupState(ctx context.Context, db *sql.DB, session, command string) (int64, contract.InventoryOutcome) {
+	if db == nil {
+		return 0, contract.InventoryOutcomeJournalReadError
 	}
-	var launches, commands int
-	err := e.db.QueryRow(`SELECT (SELECT count(*) FROM launches WHERE session=?1),
-		(SELECT count(*) FROM commands WHERE id<>?2 AND (terminal=0 OR script_staging_held=1) AND coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId'))=?1)`, session, command).Scan(&launches, &commands)
+	var accepted int64
+	var launched, held bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches WHERE session=?1),
+		EXISTS(SELECT 1 FROM commands WHERE id<>?2 AND (terminal=0 OR script_staging_held=1) AND coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId'))=?1),
+		coalesce((SELECT max(rowid) FROM commands WHERE coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId'))=?1),0)`,
+		session, command).Scan(&launched, &held, &accepted)
 	switch {
 	case err != nil:
-		return contract.InventoryOutcomeJournalReadError
-	case launches > 0 && commands > 0:
-		return contract.InventoryOutcomeBusyLaunchAndCommand
-	case launches > 0:
-		return contract.InventoryOutcomeBusyLaunch
-	case commands > 0:
-		return contract.InventoryOutcomeBusyCommand
+		return 0, contract.InventoryOutcomeJournalReadError
+	case launched && held:
+		return accepted, contract.InventoryOutcomeBusyLaunchAndCommand
+	case launched:
+		return accepted, contract.InventoryOutcomeBusyLaunch
+	case held:
+		return accepted, contract.InventoryOutcomeBusyCommand
 	default:
-		return ""
+		return accepted, ""
 	}
 }
 
@@ -492,8 +534,7 @@ func sweepSessionRoots(roots []string, age time.Duration, now time.Time,
 }
 
 func quarantineSweepDir(path string, observed fs.FileInfo, gone string) string {
-	current, err := os.Lstat(path)
-	if err != nil || !os.SameFile(current, observed) || !current.ModTime().Equal(observed.ModTime()) {
+	if !sameSweepDir(path, observed) {
 		return "recent"
 	}
 	if path != gone {
@@ -502,6 +543,11 @@ func quarantineSweepDir(path string, observed fs.FileInfo, gone string) string {
 		}
 	}
 	return ""
+}
+
+func sameSweepDir(path string, observed fs.FileInfo) bool {
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(current, observed) && current.ModTime().Equal(observed.ModTime())
 }
 
 func hasWorktree(dir string) bool {

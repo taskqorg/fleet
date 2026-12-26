@@ -1,14 +1,26 @@
 -- name: SilentNativeTurns :many
 -- Polls confirm process ownership. Only retained native records advance progress.
-SELECT e.id, coalesce(e.project_id, '')::text AS project_id, coalesce(s.bot_id, '')::text AS bot_id
+SELECT e.id, coalesce(e.project_id, '')::text AS project_id, coalesce(s.bot_id, '')::text AS bot_id,
+ h.id AS host_id, h.last_seen_at,
+ coalesce(h.payload->>'lastCommandPollAt','')::text AS last_command_poll_at,
+ coalesce(h.payload->>'lastActivityListAt','')::text AS last_activity_list_at,
+ coalesce(h.payload->'attemptObservations'->e.id->>'state','')::text AS probe_state,
+ coalesce((SELECT c.id FROM command c WHERE sqlc.arg(missing_list)::boolean
+   AND c.execution_id=e.id AND c.host_id=h.id AND c.kind IN ('start','script','input')
+   ORDER BY c.seq DESC LIMIT 1),'')::text AS command_id
 FROM execution e
 JOIN host_observation h ON h.id = e.host_id
 LEFT JOIN session s ON s.id = e.session_id
-WHERE e.kind = 'agent_run' AND e.state = 'running' AND e.observation = 'confirmed'
-  AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+WHERE e.state = 'running' AND (e.kind = 'agent_run' OR (sqlc.arg(missing_list)::boolean AND e.kind = 'host_job'))
+  AND (sqlc.arg(missing_list)::boolean OR e.observation = 'confirmed')
+  AND (sqlc.arg(missing_list)::boolean OR e.data->>'stopRequested' IS DISTINCT FROM 'true')
   AND e.started_at < @cutoff::timestamptz
   AND h.last_seen_at > now() - interval '5 minutes'
-  AND h.payload->'activeExecutions' ? e.id
+  AND (sqlc.narg(host_id)::text IS NULL OR h.id=sqlc.narg(host_id)::text)
+  AND CASE WHEN sqlc.arg(missing_list)::boolean
+    THEN jsonb_typeof(h.payload->'activeExecutions') IS DISTINCT FROM 'array'
+    ELSE h.payload->'activeExecutions' ? e.id
+  END
   AND (sqlc.narg(id)::text IS NULL OR e.id = sqlc.narg(id)::text)
   AND NOT EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= @cutoff::timestamptz

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -17,10 +19,16 @@ import (
 const (
 	agentLivenessSource = "agent-liveness"
 	nativeInactivity    = "native_inactivity"
+	attemptProbeSource  = "executor-attempt-observation"
+	attemptProbeSilence = 2 * time.Minute
+	attemptProbeEvery   = time.Minute
 )
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
+		every(ctx, attemptProbeSource, attemptProbeEvery, func(ctx context.Context) error {
+			return observeIncompleteAttempts(ctx, a, time.Now())
+		})
 		interval := envMs("FLEET_NATIVE_INACTIVITY_MS", int(time.Hour/time.Millisecond))
 		if interval > 0 {
 			every(ctx, agentLivenessSource, max(time.Millisecond, min(time.Minute, interval/4)), func(ctx context.Context) error {
@@ -78,6 +86,68 @@ func interruptSilentTurns(ctx context.Context, a *App, now time.Time, interval t
 		errs = errors.Join(errs, err)
 	}
 	return errs
+}
+
+func attemptProbeTargets(q *Request, host string, now time.Time) ([]contract.AttemptProbeTarget, error) {
+	cutoff := now.Add(-attemptProbeSilence)
+	var targets []contract.AttemptProbeTarget
+	err := q.app.store.Read(q.ctx(), nil, func(r *Request) error {
+		rows, err := r.db().SilentNativeTurns(r.ctx(), db.SilentNativeTurnsParams{
+			Cutoff: tsOf(&cutoff), HostID: &host, MissingList: true,
+		})
+		for _, row := range rows {
+			targets = append(targets, contract.AttemptProbeTarget{ExecutionId: row.ID, CommandId: row.CommandID})
+		}
+		return err
+	})
+	return targets, err
+}
+
+func observeIncompleteAttempts(ctx context.Context, a *App, now time.Time) error {
+	cutoff := now.Add(-attemptProbeSilence)
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		rows, err := q.db().SilentNativeTurns(q.ctx(), db.SilentNativeTurnsParams{
+			Cutoff: tsOf(&cutoff), MissingList: true,
+		})
+		if err != nil {
+			return err
+		}
+		var problems []Problem
+		for _, run := range rows {
+			detail := "No conclusive attempt probe. Check the executor journal reader and worker evidence."
+			switch contract.AttemptProbeState(run.ProbeState) {
+			case contract.AttemptProbeStateWorkerPresent:
+				detail = "The worker lock is held. Check worker progress and command-loop stalls on the executor."
+			case contract.AttemptProbeStateWorkerAbsent:
+				detail = "The worker lock is free. Check owned processes and reconcile the retained launch on the executor."
+			case contract.AttemptProbeStateDeliveryPending:
+				detail = "The executor reports a worker exit or undelivered work. Check journal import and receipt delivery for this attempt."
+			case contract.AttemptProbeStateJournalUnavailable:
+				detail = "The executor could not read the attempt journal. Check SQLite and executor resource pressure."
+			case contract.AttemptProbeStateSettled:
+				detail = "The executor reports confirmed local cleanup and no undelivered work. Check coordinator receipt reconciliation."
+			}
+			problems = append(problems, Problem{
+				Cause:     "problem:executor-attempt-observation:" + run.ID,
+				ProjectID: run.ProjectID, Rule: attemptProbeSource, RefreshText: true, RefreshData: true,
+				Text: fmt.Sprintf("Executor %s did not report an active execution list and run %s has no recent progress. %s Fleet checks again within one minute.", run.HostID, run.ID, detail),
+				Data: map[string]any{
+					"executionId": run.ID, "hostId": run.HostID, "probeState": firstString(run.ProbeState, "unknown"),
+					"lastHeartbeatAt": run.LastSeenAt, "lastCommandPollAt": pollEvidenceTime(run.LastCommandPollAt),
+					"lastActivityListAt": pollEvidenceTime(run.LastActivityListAt), "nextCheckAt": now.Add(attemptProbeEvery).UTC(),
+				},
+			})
+		}
+		return problemsSync(q, attemptProbeSource, problems)
+	})
+}
+
+func pollEvidenceTime(value string) *time.Time {
+	ms, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || ms <= 0 {
+		return nil
+	}
+	return new(time.UnixMilli(ms).UTC())
 }
 
 func botLaunchCause(bot string) string { return "problem:bot-launch:" + bot }

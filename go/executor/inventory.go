@@ -398,7 +398,7 @@ func (e *executor) teardownUnknown(w, session string) contract.InventoryOutcome 
 	}
 	top := filepath.Dir(strings.TrimSpace(string(common)))
 	dir := filepath.Dir(w)
-	bot, known, err := e.sessionBotStatus(session)
+	bot, known, err := sessionBotStatus(e.baseCtx(), e.db, session)
 	if err != nil {
 		return contract.InventoryOutcomeJournalReadError
 	}

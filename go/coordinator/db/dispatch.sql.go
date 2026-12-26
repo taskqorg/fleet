@@ -713,7 +713,8 @@ WITH flagged AS (
      AND ev.payload->'data'->>'route'='/api/hosts/receipts'
      AND ev.payload->'data'->>'receiptStatus' IN ('completed','failed','stopped')
      AND c.kind NOT IN ('input','steer','stop','teardown'))) AS is_outbox_failed,
-  execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
+  execution.host_id, ho.last_seen_at AS last_poll,
+  coalesce(proof.settled, false)::boolean AS targeted_settlement, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
   coalesce((queued.closed_at IS NOT NULL AND jsonb_typeof(ho.payload->'outbox'->'executions')='array') OR (
@@ -762,7 +763,8 @@ WITH flagged AS (
       OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
    AND EXISTS (
     SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
-     AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
+     AND ((jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id))
+       OR proof.settled)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => $2::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8))) AS is_missing_active,
   execution_offline_reclaimable(execution, $3::float8) AS is_host_offline,
@@ -775,7 +777,10 @@ WITH flagged AS (
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $5::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
     AND jsonb_typeof(h.payload->'activeExecutions')='array')) AS is_silent_host_job,
-  (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
+  (kind IN ('agent_run','host_job') AND NOT (state='running'
+   AND coalesce(ho.last_seen_at > now() - interval '300 seconds', false)
+   AND jsonb_typeof(ho.payload->'activeExecutions') IS DISTINCT FROM 'array')
+   AND (observation='unconfirmed' OR
    (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
    WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))
    AND coalesce(
@@ -789,6 +794,15 @@ WITH flagged AS (
    )) AS is_orphan_step
  FROM execution
  LEFT JOIN host_observation ho ON ho.id=execution.host_id
+ LEFT JOIN LATERAL (
+  SELECT true AS settled
+  WHERE jsonb_typeof(ho.payload->'activeExecutions') IS DISTINCT FROM 'array'
+   AND ho.payload->'attemptObservations'->execution.id->>'state'='settled'
+   AND ho.payload->'attemptObservations'->execution.id->>'commandId'=(
+    SELECT c.id FROM command c WHERE c.execution_id=execution.id AND c.host_id=execution.host_id
+     AND c.kind IN ('start','script','input') ORDER BY c.seq DESC LIMIT 1)
+   AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=execution.task_id AND (t.state='paused' OR t.held_by IS NOT NULL))
+ ) proof ON TRUE
  LEFT JOIN LATERAL (
   SELECT ev.updated_at,ev.event_seq,
    CASE WHEN ev.type='process.closed' THEN ev.payload->'data' ELSE ev.payload->'data'->'close' END AS close_data
@@ -821,7 +835,8 @@ SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolea
   WHEN is_host_removed THEN 'host_removed'
   WHEN closed_missing THEN 'process_closed_host_missing'
   WHEN closed_offline THEN 'process_closed_host_offline'
-  WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN
+    CASE WHEN targeted_settlement THEN 'executor_attempt_settled' ELSE 'missing_from_host_active_executions' END
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_silent_host_job THEN 'silent_host_job'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_host_offline THEN 'host_offline'
   WHEN closed_at IS NULL AND lost_retirement_host THEN 'retirement_host_offline'

@@ -316,7 +316,7 @@ func (q *Queries) ExecutionActivityRows(ctx context.Context, executionID string)
 const executionHostObservation = `-- name: ExecutionHostObservation :one
 SELECT
  h.last_seen_at,
- (h.payload ? 'activeExecutions')::boolean AS has_active_executions,
+ (jsonb_typeof(h.payload->'activeExecutions') IS NOT DISTINCT FROM 'array')::boolean AS has_active_executions,
  coalesce(h.payload->'activeExecutions' ? $1::text, false)::boolean AS execution_active
 FROM host_observation h
 WHERE h.id = $2::text
@@ -420,7 +420,7 @@ SELECT
  p.opened_at,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = p.id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS code
 FROM problem p
-WHERE p.cause IN ('problem:agent-inactivity:' || $1::text, 'problem:execution:' || $1::text || ':stuck')
+WHERE p.cause IN ('problem:agent-inactivity:' || $1::text, 'problem:executor-attempt-observation:' || $1::text, 'problem:execution:' || $1::text || ':stuck')
  AND p.state = 'open'
 ORDER BY p.opened_at DESC
 LIMIT 1

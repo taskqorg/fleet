@@ -72,7 +72,7 @@ func resumableUpload(ctx context.Context, t GatewayTarget, connection, tool stri
 			if x.line.ErrorCode != nil {
 				code = *x.line.ErrorCode
 			}
-			if code != "draining" && code != "upload-busy" && code != "upload-interrupted" &&
+			if !retryUploadAdmission(code) && code != "upload-interrupted" &&
 				code != "unreachable" && code != "client-timeout" && code != "connection-lost" &&
 				!(x.line.Status >= 500 && x.line.CallId == "") {
 				return offset, x.line
@@ -111,11 +111,16 @@ func resumableUpload(ctx context.Context, t GatewayTarget, connection, tool stri
 			line = x.answerJSON()
 		}
 		x.close()
-		if line.Outcome != CallOutcomeError || line.ErrorCode == nil ||
-			(*line.ErrorCode != "draining" && *line.ErrorCode != "upload-busy") || !retryUpload(ctx, &deadline, stall) {
+		if line.Outcome != CallOutcomeError || line.CallId == "" || line.ErrorCode == nil ||
+			!retryUploadAdmission(*line.ErrorCode) || !retryUpload(ctx, &deadline, stall) {
 			return line, false
 		}
 	}
+}
+
+// These refusals confirm that the provider was never called, so even commit can be retried.
+func retryUploadAdmission(code string) bool {
+	return code == "draining" || code == "upload-busy" || code == GatewayBusyCode
 }
 
 func retryUpload(ctx context.Context, deadline *time.Time, stall time.Duration) bool {
