@@ -38,7 +38,8 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 		if err := deliveryMay(q); err != nil {
 			return out, err
 		}
-		scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
+		// Fleet is the only source project for this history. The selection can include retired peers.
+		scope, err := analyticsFocusScope(q, []string{ciProject}, req.ExcludeProjectIds)
 		if err != nil {
 			return out, err
 		}

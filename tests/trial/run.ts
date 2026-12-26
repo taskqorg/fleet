@@ -527,9 +527,20 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
   const executionExpand = {...historical, metric: 'tokens_observed', fromMs: ageMidnight, revision: seriesPoint.revision};
   const {hours: _hours, toMs: _toMs, ...executionEvidence} = executionExpand;
   assert.deepEqual((await op('analytics_series_expand', executionEvidence)).executions, [{executionId: first.executionId}]);
+  const executionDetail = await op('analytics_series_expand', {...executionEvidence,
+    detail: {mode: 'same_object', executionId: first.executionId}});
+  assert.ok(executionDetail.detail.items.some((x: any) => x.executionId === first.executionId && x.taskId === first.taskId));
 
   const withoutB = {projectIds: ['desiign']};
-  assert.equal(two(await series('executions_started', withoutB))[0].outside, 1);
+  const focusedStarts = await series('executions_started', withoutB);
+  const startedOutside = focusedStarts.points.at(-2);
+  assert.equal(startedOutside.observation.outside, 1);
+  const outsideStarts = {...withoutB, metric: 'executions_started', fromMs: startedOutside.observation.fromMs,
+    group: 'outside', revision: startedOutside.outsideRevision};
+  assert.deepEqual((await op('analytics_series_expand', outsideStarts)).executions, [{executionId: first.executionId}]);
+  const outsideDetail = await op('analytics_series_expand', {...outsideStarts,
+    detail: {mode: 'same_object', executionId: first.executionId}});
+  assert.ok(outsideDetail.detail.items.some((x: any) => x.executionId === first.executionId && x.projectId === B));
   assert.equal(two(await series('executions_started', withoutB, MEMBER))[0].outside, undefined);
   await op('person_settings_set', {focus: ['desiign'], ignored: []});
   try {
@@ -539,7 +550,9 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     assert.ok(focused.cost[0].known == null);
     assert.ok(all.cost[0].known);
     await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
-    assert.equal(two(await series('executions_started', withoutB))[0].outside, undefined);
+    const ignoredStarts = (await series('executions_started', withoutB)).points.at(-2);
+    assert.equal(ignoredStarts.observation.outside, undefined);
+    assert.deepEqual((await op('analytics_series_expand', {...outsideStarts, revision: ignoredStarts.outsideRevision})).executions ?? [], []);
     assert.equal(two(await series('tokens_started'))[0].value, 0);
     assert.equal((await ask('analytics_series_expand', executionEvidence)).status, 409);
     const indices = await op('analytics_live_indices', {projectIds: [B], window: {from: ageMidnight - HOUR_MS, to: ageMidnight}});
@@ -739,7 +752,7 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
     await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
     const after = await readPoint();
     assert.deepEqual(after, (await op('analytics_series', series)).points.at(-1));
-    assert.equal(after.observation.outside, 0);
+    assert.equal(after.observation.outside, undefined);
     await assert.rejects(turn.tool('fleet', 'analytics_series_expand', {...expand, revision: before.outsideRevision}), /revision changed/i);
     const outside = await turn.tool('fleet', 'analytics_series_expand', {...expand, revision: after.outsideRevision});
     assert.deepEqual(outside.tasks, []);

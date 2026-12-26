@@ -238,11 +238,11 @@ WITH runs AS MATERIALIZED (
     WHERE coalesce(value->>'outcome','completed')='completed' AND coalesce(value->>'error','')=''
     UNION ALL
     SELECT 'task_delivery', d.stage_since, t.project_id,
-        CASE WHEN $4::text IS NOT NULL THEN t.id END, NULL,
+        CASE WHEN coalesce($4::text,$5::text) IS NOT NULL THEN t.id END, NULL,
         lower(split_part(d.proof->>'url', '/', 3)), lower(d.proof->>'repo'), d.proof->>'url',
         d.proof->>'headSha', CASE WHEN pg_input_is_valid(d.proof->>'number','bigint') THEN (d.proof->>'number')::bigint END
     FROM task t JOIN task_delivery_result d ON d.task_id = t.id AND d.project_id = t.project_id
-    WHERE (t.id = $4::text OR (
+    WHERE (t.id = $4::text OR t.id IN (SELECT task_id FROM runs) OR (
         $6::text IS NULL AND $4::text IS NULL AND $5::text IS NULL AND d.stage_since >= $7::timestamptz AND d.stage_since < $8::timestamptz
         AND NOT t.project_id = ANY($9::text[])
         AND ($10::text[] IS NULL OR t.project_id = ANY($10::text[]))
@@ -295,7 +295,8 @@ WITH runs AS MATERIALIZED (
         'status',CASE WHEN d.proof->>'stage' = 'ambiguous' THEN 'ambiguous' ELSE 'unavailable' END,
         'taskId',t.id,'projectId',t.project_id)
     FROM task t LEFT JOIN task_delivery_result d ON d.task_id = t.id AND d.project_id = t.project_id
-    WHERE t.id = $4::text AND (d.proof->>'stage' = 'ambiguous' OR NOT EXISTS (SELECT 1 FROM unique_changes))
+    WHERE (t.id = $4::text OR t.id IN (SELECT task_id FROM runs))
+        AND (d.proof->>'stage' = 'ambiguous' OR NOT EXISTS (SELECT 1 FROM unique_changes))
 )
 SELECT key::text, jsonb_strip_nulls(item)::jsonb AS item
 FROM items WHERE key COLLATE "C" > $1::text

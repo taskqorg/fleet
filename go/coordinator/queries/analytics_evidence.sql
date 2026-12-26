@@ -66,11 +66,11 @@ WITH runs AS MATERIALIZED (
     WHERE coalesce(value->>'outcome','completed')='completed' AND coalesce(value->>'error','')=''
     UNION ALL
     SELECT 'task_delivery', d.stage_since, t.project_id,
-        CASE WHEN sqlc.narg(task_id)::text IS NOT NULL THEN t.id END, NULL,
+        CASE WHEN coalesce(sqlc.narg(task_id)::text,sqlc.narg(execution_id)::text) IS NOT NULL THEN t.id END, NULL,
         lower(split_part(d.proof->>'url', '/', 3)), lower(d.proof->>'repo'), d.proof->>'url',
         d.proof->>'headSha', CASE WHEN pg_input_is_valid(d.proof->>'number','bigint') THEN (d.proof->>'number')::bigint END
     FROM task t JOIN task_delivery_result d ON d.task_id = t.id AND d.project_id = t.project_id
-    WHERE (t.id = sqlc.narg(task_id)::text OR (
+    WHERE (t.id = sqlc.narg(task_id)::text OR t.id IN (SELECT task_id FROM runs) OR (
         sqlc.narg(host_id)::text IS NULL AND sqlc.narg(task_id)::text IS NULL AND sqlc.narg(execution_id)::text IS NULL AND d.stage_since >= sqlc.arg(from_at)::timestamptz AND d.stage_since < sqlc.arg(to_at)::timestamptz
         AND NOT t.project_id = ANY(sqlc.arg(ignored)::text[])
         AND (sqlc.narg(agent_projects)::text[] IS NULL OR t.project_id = ANY(sqlc.narg(agent_projects)::text[]))
@@ -123,7 +123,8 @@ WITH runs AS MATERIALIZED (
         'status',CASE WHEN d.proof->>'stage' = 'ambiguous' THEN 'ambiguous' ELSE 'unavailable' END,
         'taskId',t.id,'projectId',t.project_id)
     FROM task t LEFT JOIN task_delivery_result d ON d.task_id = t.id AND d.project_id = t.project_id
-    WHERE t.id = sqlc.narg(task_id)::text AND (d.proof->>'stage' = 'ambiguous' OR NOT EXISTS (SELECT 1 FROM unique_changes))
+    WHERE (t.id = sqlc.narg(task_id)::text OR t.id IN (SELECT task_id FROM runs))
+        AND (d.proof->>'stage' = 'ambiguous' OR NOT EXISTS (SELECT 1 FROM unique_changes))
 )
 SELECT key::text, jsonb_strip_nulls(item)::jsonb AS item
 FROM items WHERE key COLLATE "C" > sqlc.arg(after_key)::text
