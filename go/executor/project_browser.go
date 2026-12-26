@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -717,15 +718,14 @@ func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil
 	}
-	failed := errors.New("browser-check-failed")
 	pid := os.Getpid()
 	id, err := identity(pid)
 	if err != nil {
-		return failed
+		return browserCheckStep("read MCP owner process identity", err)
 	}
 	owner, err := newLocalMCPOwner(&workerMCPStore{root: pid, rootID: id, groupsFile: filepath.Join(home, "mcp_groups.jsonl"), groups: map[int]string{}}, "browser-probe")
 	if err != nil {
-		return failed
+		return browserCheckStep("start MCP owner", err)
 	}
 	defer func() {
 		_ = owner.close()
@@ -734,9 +734,10 @@ func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
 	owner.readyOnce.Do(func() { close(owner.ready) })
 	cfg := maps.Clone(config)
 	cfg["ownedExecutor"], cfg["timeoutMs"] = exe(), (probeWait / 2).Milliseconds() // the adapter answers before the probe ends
-	servers, err := wrapMCPServers(M{"project-browser": projectBrowserServer(cfg, false)}, owner.socket, home)
+	receipts := filepath.Join(home, "mcp-diagnostics")
+	servers, err := wrapMCPServers(M{"project-browser": projectBrowserServer(cfg, false)}, owner.socket, home, receipts)
 	if err != nil {
-		return failed
+		return browserCheckStep("prepare project-browser MCP launch", err)
 	}
 	// One prefix per probe: the local and the production check can overlap, and each prefix names its own launch.
 	guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", filepath.Base(home))
@@ -748,34 +749,80 @@ func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
 	env := []string{"PATH=" + path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
 	bound := &exec.Cmd{Env: append([]string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}, env...)}
 	if err := claudePrivateLaunches(bound, servers); err != nil {
-		log.Printf("browser probe: the run's shell prefix cannot be bound: %v", err)
-		return errors.New("browser-prefix-unbound")
+		return browserCheckStep("bind the run's shell prefix", err)
 	}
 	command, _ := jAt(servers, "project-browser", "command").(string)
 	cmd := obs.Command(wrapper, claudeLine(append([]string{command}, jStrings(jAt(servers, "project-browser", "args"))...)...))
 	cmd.Env, cmd.Dir = env, home
-	return browserCallProbe(ctx, cmd.Cmd)
+	return browserCallProbe(ctx, cmd.Cmd, receipts)
+}
+
+// Only typed OS errors and fixed step names may leave the probe. Errors can contain local paths.
+func browserCheckStep(step string, err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return fmt.Errorf("%s: %s", step, errno)
+	}
+	return errors.New(step + " failed")
+}
+
+// The sidecar writes a private terminal receipt when it returns. A missing terminal receipt leaves the phase unknown.
+func browserMCPFailurePhase(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || !entries[0].Type().IsRegular() {
+		return ""
+	}
+	f, err := openInside(dir, []string{entries[0].Name()})
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	for {
+		var record struct {
+			Phase         string         `json:"phase"`
+			ReturnedError bool           `json:"returnedError"`
+			Status        guardianStatus `json:"status"`
+		}
+		if d.Decode(&record) != nil {
+			return ""
+		}
+		if record.ReturnedError {
+			switch record.Phase {
+			case "socket", "dependency", "child-home", "spawn", "transport", "forward":
+				detail := "; MCP sidecar failed in " + record.Phase
+				status := safeStatus(record.Status)
+				if code, ok := status["exitCode"].(float64); ok && status["outcome"] == "exited" {
+					return fmt.Sprintf("%s (server exit %d)", detail, int(code))
+				}
+				if signal, ok := status["signal"].(float64); ok && status["outcome"] == "signaled" {
+					return fmt.Sprintf("%s (server signal %d)", detail, int(signal))
+				}
+				return detail
+			}
+			return ""
+		}
+	}
 }
 
 // browserCallProbe starts an MCP server command and asks for one call that starts the browser.
-func browserCallProbe(ctx context.Context, cmd *exec.Cmd) error {
-	failed := errors.New("browser-check-failed")
+func browserCallProbe(ctx context.Context, cmd *exec.Cmd, receipts string) error {
 	in, input, err := os.Pipe()
 	if err != nil {
-		return failed
+		return browserCheckStep("open MCP request pipe", err)
 	}
 	defer in.Close()
 	defer input.Close()
 	output, out, err := os.Pipe()
 	if err != nil {
-		return failed
+		return browserCheckStep("open MCP response pipe", err)
 	}
 	defer output.Close()
 	defer out.Close()
 	cmd.Stdin, cmd.Stdout = in, out
 	process, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: probeWait, KillLeftovers: true})
 	if err != nil {
-		return failed
+		return browserCheckStep("start MCP shell command", err)
 	}
 	defer func() {
 		input.Close() // the server ends at the end of its input
@@ -790,15 +837,34 @@ func browserCallProbe(ctx context.Context, cmd *exec.Cmd) error {
 	out.Close()
 	stop := context.AfterFunc(ctx, process.Kill)
 	defer stop()
+	interrupted := func(step string) error {
+		input.Close()
+		_ = process.Wait()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if process.TimedOut() {
+			return context.DeadlineExceeded
+		}
+		phase := browserMCPFailurePhase(receipts)
+		if cmd.ProcessState == nil {
+			return errors.New(step + ": MCP shell command status unavailable" + phase)
+		}
+		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return fmt.Errorf("%s: MCP shell command ended on signal %d%s", step, status.Signal(), phase)
+		}
+		return fmt.Errorf("%s: MCP shell command exited with status %d%s", step, cmd.ProcessState.ExitCode(), phase)
+	}
 	for _, request := range []M{
 		{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": M{"protocolVersion": "2025-06-18", "capabilities": M{}, "clientInfo": M{"name": "fleet-readiness", "version": "1"}}},
 		{"jsonrpc": "2.0", "method": "notifications/initialized"},
 		{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": M{"name": "emulate", "arguments": M{"viewport": "desktop", "colorScheme": "light"}}},
 	} {
 		if _, err := io.WriteString(input, enc(request)+"\n"); err != nil {
-			return failed
+			return interrupted("MCP request could not be written")
 		}
 	}
+	waitingFor := "MCP initialize reply"
 	for replies := json.NewDecoder(output); ; {
 		var reply struct {
 			ID     int `json:"id"`
@@ -806,6 +872,7 @@ func browserCallProbe(ctx context.Context, cmd *exec.Cmd) error {
 				IsError bool `json:"isError"`
 			} `json:"result"`
 			Error *struct {
+				Code    int    `json:"code"`
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -816,18 +883,31 @@ func browserCallProbe(ctx context.Context, cmd *exec.Cmd) error {
 			if process.TimedOut() {
 				return context.DeadlineExceeded
 			}
-			return failed
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return interrupted(waitingFor + " was incomplete")
+			}
+			return errors.New(waitingFor + " was invalid")
 		}
 		switch {
+		case reply.ID == 1 && reply.Error != nil:
+			return fmt.Errorf("MCP initialize failed (JSON-RPC error %d)", reply.Error.Code)
+		case reply.ID == 1:
+			waitingFor = "MCP emulate reply"
 		case reply.ID != 2:
 		case reply.Error != nil:
 			_, cause, _ := strings.Cut(reply.Error.Message, "Cause: ")
 			if launch := browserLaunchProbeOutput.FindStringSubmatch("launch_failed: " + strings.TrimSuffix(cause, ".")); launch != nil {
 				return browserLaunchProbeError(launch[1])
 			}
-			return failed
+			_, reason, _ := strings.Cut(reply.Error.Message, "[")
+			reason, _, _ = strings.Cut(reason, "]")
+			switch reason {
+			case "emulation-failed", "operation-timeout", "launch-failed", "browser-disconnected", "browser-protocol-failed", "target-closed", "page-crashed":
+				return errors.New("MCP emulate failed: " + reason)
+			}
+			return fmt.Errorf("MCP emulate failed (JSON-RPC error %d)", reply.Error.Code)
 		case reply.Result == nil || reply.Result.IsError:
-			return failed
+			return errors.New("MCP emulate returned no successful result")
 		default:
 			return nil
 		}
@@ -1002,10 +1082,12 @@ func (e *executor) probeProductionBrowser() (bool, string) {
 	if local := configuredLocalBrowser(); local.node != "" {
 		cfg := M{"module": local.module, "executable": local.executable, "previewOrigins": []any{}}
 		if err := probeBrowserAsRun(e.baseCtx(), cfg, local.path, home); err != nil {
+			detail := "Production browser does not start the way a run starts it: " + err.Error()
 			if errors.Is(err, context.DeadlineExceeded) {
-				return false, productionBrowserTimeout
+				detail = productionBrowserTimeout
 			}
-			return false, "Production browser does not start the way a run starts it: " + err.Error()
+			log.Print(detail)
+			return false, detail
 		}
 	}
 	return true, ""

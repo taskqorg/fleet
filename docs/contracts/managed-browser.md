@@ -16,6 +16,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - Existing launch probes and browser calls may report a fixed spawn error code, exit status or signal before the
   browser endpoint is ready. They never report executable paths, error text or Chromium stderr. Readiness keeps
   the existing background target probes and execution checks, with no extra browser starts per account.
+  If the production check fails on the run-style launch, the executor logs the same safe detail it reports in
+  the host Problem. That detail names the failed setup or MCP step and includes an observed process status or
+  a fixed browser launch reason when available.
 - An explicit project readiness command for declared web access and applicable coding browser requirements waits for
   a shared local Playwright launch check. The existing checkout, account, instruction, tool and forge checks still
   apply. The launch check opens a blank page in a temporary profile without project credentials. Per-target
