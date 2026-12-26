@@ -407,7 +407,8 @@ func hubSummaryTool(name string, op contract.Operation, projects []string) mcpse
 	delete(props, "projectIds")
 	props["projectId"] = jsonBytes(hubProjectProp(projects))
 	description := op.Description
-	if name == "analytics_live_indices" {
+	if name == liveIndicesOperation {
+		delete(props, "excludeProjectIds")
 		triad := recOf(props["triad"])
 		triad["default"] = json.RawMessage("true")
 		props["triad"] = jsonBytes(triad)
@@ -1137,16 +1138,9 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 	case "projectIds":
 		args[focus] = jsonBytes([]string{pid})
 	}
-	if name == "analytics_live_indices" {
+	if name == liveIndicesOperation {
 		if args["triad"] == nil {
 			args["triad"] = json.RawMessage("true")
-		}
-		if !jsonGiven(args["window"]) {
-			// The native seven-day default exceeds the hub's reply cap even with no activity.
-			to := time.Now().UTC().Truncate(time.Hour)
-			args["window"] = jsonBytes(contract.AnalyticsWindow{
-				From: jsonBytes(to.Add(-24 * time.Hour)), To: jsonBytes(to),
-			})
 		}
 	}
 	q := &Request{

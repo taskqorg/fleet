@@ -14,22 +14,22 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func liveTriad(q *Request, from, to time.Time, project *string) ([]contract.LiveLeadPoint, []contract.LiveWastePoint, error) {
+func liveTriad(q *Request, from, to time.Time, projects, ignored []string, includeReleases bool) ([]contract.LiveLeadPoint, []contract.LiveWastePoint, error) {
 	d, ctx := q.db(), q.ctx()
 	tasks, err := liveIndexQuery(ctx, "LiveLeadTasks", func(ctx context.Context) ([]db.LiveLeadTasksRow, error) {
-		return d.LiveLeadTasks(ctx, db.LiveLeadTasksParams{WinFrom: from, WinTo: to, ProjectID: project})
+		return d.LiveLeadTasks(ctx, db.LiveLeadTasksParams{WinFrom: from, WinTo: to, ProjectIds: projects, ExcludeProjectIds: ignored})
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	spend, err := liveIndexQuery(ctx, "LiveWasteSpend", func(ctx context.Context) ([]db.LiveWasteSpendRow, error) {
-		return d.LiveWasteSpend(ctx, db.LiveWasteSpendParams{WinFrom: from, WinTo: to, ProjectID: project})
+		return d.LiveWasteSpend(ctx, db.LiveWasteSpendParams{WinFrom: from, WinTo: to, ProjectIds: projects, ExcludeProjectIds: ignored})
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	releases := liveReleaseCoverage{}
-	if (project == nil || *project == ciProject) && deliveryMay(q) == nil {
+	if includeReleases {
 		releases, err = readLiveReleaseCoverage(q)
 		if err != nil {
 			return nil, nil, err
@@ -64,7 +64,9 @@ func liveLeadPoint(hour time.Time, rows []db.LiveLeadTasksRow) contract.LiveLead
 		switch row.Milestone {
 		case "on_site":
 			milestones.OnSite++
-			releases = append(releases, row)
+			if row.ReleaseSample {
+				releases = append(releases, row)
+			}
 		case "merged":
 			milestones.Merged++
 		case "done":
