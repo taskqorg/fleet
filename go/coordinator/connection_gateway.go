@@ -553,6 +553,7 @@ func connReconcile(ctx context.Context, a *App) error {
 	defer func() { cursor.unavailable = false }()
 	connections, waiting := map[string]apiConnection{}, map[string]bool{}
 	reported, changed := map[string]int{}, false
+	observedKeys := make(map[string]bool, len(report.Keys))
 	// No GLOBAL: an item writes one key row under its row lock, as ingest does, and ConnRecorded reads the calls of a
 	// connection, which takes long.
 	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, nil,
@@ -571,6 +572,7 @@ func connReconcile(ctx context.Context, a *App) error {
 				}
 				if k != nil {
 					reported[k.ConnectionID]++
+					observedKeys[k.ID] = true
 				}
 			}
 			jobs, err := jobsUnread(q, time.Now())
@@ -625,7 +627,9 @@ func connReconcile(ctx context.Context, a *App) error {
 		schedulePublish(ctx, "reconcile")
 	}
 	if reconcileErr == nil {
-		reconcileErr = a.store.Write(ctx, nil, []string{GLOBAL}, usageProblems)
+		reconcileErr = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return usageProblems(q, observedKeys)
+		})
 	}
 	if cursor.unavailable && coverageErr == nil {
 		coverageErr = errors.New("usage unavailable for one or more keys")
@@ -743,12 +747,14 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 const dayMs = 24 * 60 * 60 * 1000
 
 // usageProblems keeps one Problem per provider whose last closed window has a difference.
-func usageProblems(q *Request) error {
+// Only current, comparable readings can clear a provider's Problem.
+func usageProblems(q *Request, observedKeys map[string]bool) error {
 	connections, err := apiConnectionAll(q)
 	if err != nil {
 		return err
 	}
 	parts, order := map[string][]string{}, []string{}
+	unverified := map[string]bool{}
 	for _, c := range connections {
 		source := gatewayProviders[c.Provider].Usage
 		if source == nil {
@@ -759,8 +765,14 @@ func usageProblems(q *Request) error {
 			return err
 		}
 		for _, k := range keys {
+			if k.State != "active" && k.State != "disabled" {
+				continue
+			}
 			rc := k.Reconcile
-			if k.State != "active" && k.State != "disabled" || rc == nil || rc.From == 0 || valueOr(rc.Difference) == 0 || valueOr(source.Balance) && *rc.Difference < 0 {
+			if !observedKeys[k.ID] || rc == nil || rc.From == 0 || rc.Unknown != nil || rc.Difference == nil {
+				unverified[usageCause+c.Provider] = true
+			}
+			if rc == nil || rc.From == 0 || valueOr(rc.Difference) == 0 || valueOr(source.Balance) && *rc.Difference < 0 {
 				continue
 			}
 			what := "used outside Fleet or not counted"
@@ -796,7 +808,7 @@ func usageProblems(q *Request) error {
 			}
 		}
 	}
-	return problemsSet(q, "reconcile", "^"+usageCause, problems)
+	return problemsSetObserved(q, "reconcile", "^"+usageCause, problems, unverified)
 }
 
 const usageCause = "problem:usage:"
