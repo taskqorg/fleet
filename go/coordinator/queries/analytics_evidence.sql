@@ -52,6 +52,8 @@ WITH runs AS MATERIALIZED (
     FROM audit_log a
     WHERE sqlc.narg(host_id)::text IS NULL AND sqlc.narg(task_id)::text IS NULL AND sqlc.narg(execution_id)::text IS NULL AND a.at >= sqlc.arg(from_at)::timestamptz AND a.at < sqlc.arg(to_at)::timestamptz
         AND split_part(a.target,':',1)='publishing'
+        -- Audit holders can see their old receipt. Series evidence still requires the current project grant.
+        AND fleet_visible(a.project_id)
         AND a.field IN ('publish_draft','republish_draft','publish_draft_superseded','republish_draft_superseded')
         AND NOT coalesce(a.project_id, '-') = ANY(sqlc.arg(ignored)::text[])
         AND (sqlc.narg(agent_projects)::text[] IS NULL OR coalesce(a.project_id, '-') = ANY(sqlc.narg(agent_projects)::text[]))

@@ -224,6 +224,8 @@ WITH runs AS MATERIALIZED (
     FROM audit_log a
     WHERE $6::text IS NULL AND $4::text IS NULL AND $5::text IS NULL AND a.at >= $7::timestamptz AND a.at < $8::timestamptz
         AND split_part(a.target,':',1)='publishing'
+        -- Audit holders can see their old receipt. Series evidence still requires the current project grant.
+        AND fleet_visible(a.project_id)
         AND a.field IN ('publish_draft','republish_draft','publish_draft_superseded','republish_draft_superseded')
         AND NOT coalesce(a.project_id, '-') = ANY($9::text[])
         AND ($10::text[] IS NULL OR coalesce(a.project_id, '-') = ANY($10::text[]))

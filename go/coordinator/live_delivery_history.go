@@ -30,21 +30,22 @@ type liveDeliverySample struct {
 
 func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (contract.LiveDeliveryHistoryReply, error) {
 	out := contract.LiveDeliveryHistoryReply{}
-	scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
-	if err != nil {
-		return out, err
-	}
 	priorBaseline := req.SeriesVersion != nil
 	allProjects := req.ProjectIds == nil || !priorBaseline && len(req.ProjectIds) == 0
-	inScope := (allProjects || slices.Contains(req.ProjectIds, ciProject)) && !slices.Contains(scope.ExcludeProjectIds, ciProject) &&
+	inScope := (allProjects || slices.Contains(req.ProjectIds, ciProject)) && !slices.Contains(req.ExcludeProjectIds, ciProject) &&
 		(q.seriesProjects == nil || slices.Contains(q.seriesProjects, ciProject))
-	if !inScope && !priorBaseline {
-		return out, fail(404, "Unknown project")
-	}
 	if inScope {
 		if err := deliveryMay(q); err != nil {
 			return out, err
 		}
+		scope, err := analyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds)
+		if err != nil {
+			return out, err
+		}
+		inScope = !slices.Contains(scope.ExcludeProjectIds, ciProject)
+	}
+	if !inScope && !priorBaseline {
+		return out, fail(404, "Unknown project")
 	}
 	if priorBaseline && (*req.SeriesVersion != 1 || req.Hours == nil || req.ToMs == nil) {
 		return out, fail(400, "seriesVersion must be 1 and requires hours and toMs")

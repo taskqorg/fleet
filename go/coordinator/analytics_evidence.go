@@ -243,12 +243,15 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 				Status: optStr(job.Conclusion), IdentityStatus: &identity, ReportStatus: ptr("unavailable")})
 		}
 	}
+	if pull.Number > 0 && prCI == "" {
+		appendItem("gap:pr_ci", contract.AnalyticsEvidenceItem{Kind: "gap", Source: "delivery_history", Name: ptr("pr_ci"), Status: ptr("unavailable")})
+	}
 	if prCI == "" && len(runs) == 0 && len(gitLabSeen) == 0 {
 		appendItem("gap:ci", contract.AnalyticsEvidenceItem{Kind: "gap", Source: "delivery_history", Name: ptr("ci"), Status: ptr("unavailable")})
 	}
 	type install struct {
-		source, release, target, version string
-		at                               *string
+		source, release, target, version, sha string
+		at                                    *string
 	}
 	var installs []install
 	releaseExact := release.Tag != "" && validCommitSHA(release.Target) &&
@@ -264,7 +267,7 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 		for target, at := range release.Installed {
 			ver := release.InstalledVersions[target]
 			if at != "" && ver != "" && ver == releaseVersionOf(release.Tag) {
-				installs = append(installs, install{"delivery_history", release.Tag, target, ver, &at})
+				installs = append(installs, install{"delivery_history", release.Tag, target, ver, release.Target, &at})
 			}
 		}
 	}
@@ -287,9 +290,22 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 		}
 		if pr.SnapDelivered {
 			for _, host := range pr.InstalledOn {
-				if host.Target != "" && host.Version != "" {
-					installs = append(installs, install{"task_delivery", pr.Release, host.Target, host.Version, nil})
+				if host.Target == "" || host.Version == "" {
+					continue
 				}
+				tag, sha := "", ""
+				if validCommitSHA(host.SHA) {
+					sha = host.SHA
+				}
+				if host.Version == releaseVersionOf(pr.Release) {
+					if sha == "" || sha == pr.ReleaseTarget {
+						tag, sha = pr.Release, pr.ReleaseTarget
+					}
+				} else if sha != "" && !uiOnlyRelease(pr.Release) && releaseVersionRe.MatchString(host.Version) {
+					// The exact-installation writer resolves this version's v-tag and stores its own target SHA.
+					tag = "v" + host.Version
+				}
+				installs = append(installs, install{"task_delivery", tag, host.Target, host.Version, sha, nil})
 			}
 		}
 	}
@@ -312,11 +328,15 @@ func analyticsChangeEvidence(q *Request, scope db.LiveEvidenceItemsParams, chang
 		if i.target != "coordinator" && i.target != "site" && !slices.Contains(hostIDs, i.target) {
 			continue
 		}
-		key := "install:" + i.release + ":" + i.target + ":" + i.version
+		key := "install:" + i.release + ":" + i.target + ":" + i.version + ":" + i.sha
 		if !seen[key] {
 			seen[key] = true
-			appendItem(key, contract.AnalyticsEvidenceItem{Kind: "install", Source: i.source,
-				Release: &i.release, Target: &i.target, Version: &i.version, At: i.at})
+			status := "installed"
+			if i.release == "" {
+				status = "release_unavailable"
+			}
+			appendItem(key, contract.AnalyticsEvidenceItem{Kind: "install", Source: i.source, Status: &status,
+				Release: optStr(i.release), HeadSha: optStr(i.sha), Target: &i.target, Version: &i.version, At: i.at})
 		}
 	}
 	if len(seen) == 0 && !hasInstall {
