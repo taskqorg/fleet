@@ -44,9 +44,15 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		}
 		return h(&sub)
 	}
-	// A balance preview uses the same authority and typed input as a write, in
+	// A preview uses the same authority and typed input as a write, in
 	// a read transaction with no write receipt or dispatch wake.
-	read := reg.read || name == "balance_set" && string(recOf(b)["dryRun"]) == "true"
+	read := reg.read
+	if name == "balance_set" {
+		read = string(recOf(b)["dryRun"]) == "true"
+	}
+	if name == "problems_batch_close" {
+		read = string(recOf(b)["preview"]) == "true"
+	}
 	if !read || sub.tx == nil {
 		sub.tx = nil
 		sub.accessTx = nil

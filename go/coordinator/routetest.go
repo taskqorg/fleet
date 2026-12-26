@@ -433,7 +433,7 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		return err
 	}
 	if err := problemsSyncObserved(q, routeProblemSrc, current,
-		func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, false, nil }, func(string) bool { return true }); err != nil {
+		func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, false, nil }); err != nil {
 		return err
 	}
 	opened := false

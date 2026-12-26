@@ -3232,27 +3232,12 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 		}
 		stalls = append(stalls, Problem{Cause: cause, Text: fmt.Sprintf("Work is waiting: %v.%s", c.reason, tail), ProjectID: c.projectID})
 	}
-	if st.skipped {
-		// A placement skipped for a busy session raised no cause: closing the causes this pass did not raise would close
-		// its stall and open it again next pass. Raise the new ones, close none.
-		held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Pattern: ptr(dispatchStallCauses)})
-		if err != nil {
-			return err
-		}
-		have := map[string]bool{}
-		for _, h := range held {
-			have[h.Cause] = true
-		}
-		for _, p := range stalls {
-			if !have[p.Cause] {
-				if err := problemRaise(q, "", p); err != nil {
-					return fmt.Errorf("problem %s: %w", p.Cause, err)
-				}
-			}
-		}
-		return nil
+	held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Pattern: ptr(dispatchStallCauses), Source: ptr("")})
+	if err != nil {
+		return err
 	}
-	return problemsSet(q, "", dispatchStallCauses, stalls)
+	// A busy session can hide a placement refusal. Such a sweep cannot establish recovery.
+	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
 func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {
@@ -3368,7 +3353,7 @@ func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
 }
 
 // dispatchStallCauses: the causes a dispatch pass raises and closes (problemsSet).
-const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:(` + antigravitySandboxWrite + `|` + antigravitySandboxMeasuring + `)$)|^budget:.*:reached$`
+const dispatchStallCauses = `^(subscription|placement|director|execution|route):|^host:(?![^:]+:(` + antigravitySandboxWrite + `|` + antigravitySandboxMeasuring + `)$)|^budget:.*:reached$`
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.

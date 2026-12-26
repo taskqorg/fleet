@@ -2243,9 +2243,12 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", w.run, project)
 			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'publish_draft',$2,
 				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'sourceExecutionId',$5::text))`, repo, project, branch, head, w.run)
-			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,$3,$4,'Invented',$5,'new',now()-interval '40 minutes')`,
-				w.problem, firstString(kind, taskRecoveryCause(w.task, code)), source, project,
-				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryDecision}))
+			cause := firstString(kind, taskRecoveryCause(w.task, code))
+			data := jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryDecision})
+			p := (Problem{Cause: cause}).withLifecycle(source, data)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at,lifecycle,target_kind,target_id,defect_class)
+				VALUES ($1,$2,$3,$4,'Invented',$5,'new',now()-interval '40 minutes',$6,$7,$8,$9)`,
+				w.problem, cause, source, project, data, string(p.Lifecycle), p.Target.Kind, p.Target.ID, p.Target.Defect)
 			return w
 		}
 		pass := func() {

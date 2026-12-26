@@ -682,6 +682,5 @@ func syncReadinessProblems(q *Request, now int64) error {
 		}
 		return nil, false, nil
 	}
-	cleared := func(string) bool { return true }
-	return problemsSyncObserved(q, readinessProblemSource, current, hold, cleared)
+	return problemsSyncObserved(q, readinessProblemSource, current, hold)
 }

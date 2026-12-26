@@ -14,8 +14,9 @@ import (
 
 const bugsinkClosedProblemLock = `-- name: BugsinkClosedProblemLock :one
 SELECT p.id FROM problem p WHERE p.id = $1 AND p.state = 'closed' AND p.closed_at = $2::timestamptz
+ AND (p.disposition_until IS NULL OR p.disposition_until <= now())
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.id <> p.id AND (o.state = 'open' OR o.closed_at > p.closed_at))
- AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+ AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch','suppressed','cleared') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  FOR UPDATE OF p
 `
@@ -37,10 +38,13 @@ func (q *Queries) BugsinkClosedProblemLock(ctx context.Context, arg BugsinkClose
 const bugsinkClosedProblems = `-- name: BugsinkClosedProblems :many
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
- FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
+ FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by, lifecycle, target_kind, target_id, defect_class, disposition_until FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch') AND (p.closed_at > $2::timestamptz OR p.close_reason = 'quiet-watch')
- AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+ WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch','suppressed','cleared')
+ AND (p.close_reason NOT IN ('cleared','suppressed') OR p.disposition_until IS NOT NULL)
+ AND (p.disposition_until IS NULL OR p.disposition_until <= now())
+ AND (p.closed_at > $2::timestamptz OR p.close_reason = 'quiet-watch' OR p.disposition_until IS NOT NULL)
+ AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch','suppressed','cleared') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq
 `
@@ -59,8 +63,9 @@ type BugsinkClosedProblemsRow struct {
 	BugsinkProject string
 }
 
-// The newest closed row of each Bugsink cause without an open row, closed as fixed, nothing-to-do, duplicate or quiet-watch after since: the
-// reopen check of the bugsink-reopen pass. A duplicate counts only while its canonical problem (the note
+// The newest closed row of each Bugsink cause without an open row. Quiet watches and audited
+// dispositions stay eligible because an unresolved issue may recur without an alert.
+// A duplicate counts only while its canonical problem (the note
 // "Duplicate of P-<seq>" problemUpdateOp writes) is closed too, so one error never holds two open problems.
 func (q *Queries) BugsinkClosedProblems(ctx context.Context, arg BugsinkClosedProblemsParams) ([]BugsinkClosedProblemsRow, error) {
 	rows, err := q.db.Query(ctx, bugsinkClosedProblems, arg.Prefix, arg.Since)
@@ -106,22 +111,23 @@ func (q *Queries) BugsinkFleetProject(ctx context.Context, name string) (string,
 }
 
 const bugsinkHeldProblems = `-- name: BugsinkHeldProblems :many
-SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project, phase, seen_at
- FROM problem WHERE cause LIKE $1::text || '%' AND state = 'open' ORDER BY seq
+SELECT id, reopened, cause, target_id AS issue_id, coalesce(project_id,'')::text AS project, phase, seen_at
+ FROM problem WHERE target_kind = 'bugsink_issue' AND state = 'open' ORDER BY seq
 `
 
 type BugsinkHeldProblemsRow struct {
 	ID       string
 	Reopened int32
 	Cause    string
+	IssueID  string
 	Project  string
 	Phase    string
 	SeenAt   time.Time
 }
 
 // The open problems of Bugsink issues, with their project (” for none).
-func (q *Queries) BugsinkHeldProblems(ctx context.Context, prefix string) ([]BugsinkHeldProblemsRow, error) {
-	rows, err := q.db.Query(ctx, bugsinkHeldProblems, prefix)
+func (q *Queries) BugsinkHeldProblems(ctx context.Context) ([]BugsinkHeldProblemsRow, error) {
+	rows, err := q.db.Query(ctx, bugsinkHeldProblems)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +139,7 @@ func (q *Queries) BugsinkHeldProblems(ctx context.Context, prefix string) ([]Bug
 			&i.ID,
 			&i.Reopened,
 			&i.Cause,
+			&i.IssueID,
 			&i.Project,
 			&i.Phase,
 			&i.SeenAt,

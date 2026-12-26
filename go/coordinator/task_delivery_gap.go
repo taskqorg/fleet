@@ -1057,12 +1057,34 @@ func finishedOutsidePublisher(q *Request, t db.Task, pr deliveryMergedPR) (strin
 
 func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 	pr := plan.delivery
-	open, err := q.db().ProblemOpenGet(q.ctx(), deliveryGapCause(t.ID))
+	current, err := taskLoad(q, t.ID)
+	if err != nil {
+		return err
+	}
+	blockers, err := q.db().OpenDeliveryVerificationBlockers(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	_, inRecovery := taskDeliveryRecoveryBlocker(blockers)
+	terminal := !openTask[string(current.State)]
+	settled := terminal || inRecovery
+	open, err := q.db().LatestDeliveryVerificationGap(q.ctx(), deliveryGapCause(t.ID))
+	if err == nil && open.State == "open" && inRecovery && !terminal {
+		busy, err := deliveryGapHasWork(q, open)
+		if err != nil {
+			return err
+		}
+		settled = !busy
+	}
 	if err == nil && jsonPathString(open.Data, "delivery.headSha") == pr.HeadSHA &&
 		jsonPathString(open.Data, "delivery.mergeSha") == pr.MergeSHA &&
 		jsonPathString(open.Data, "delivery.deliveredAt") == pr.DeliveredAt &&
 		jsonPathString(open.Data, "liveCheck") == plan.key &&
-		jsonPathString(open.Data, "gapKind") == plan.kind && jsonPathString(open.Data, "reason") == plan.detail {
+		jsonPathString(open.Data, "gapKind") == plan.kind && jsonPathString(open.Data, "reason") == plan.detail &&
+		(open.State == "open" || settled) {
+		if settled && open.State == "open" {
+			return problemsClear(q, []string{open.ID}, "The gap is retained in task delivery history.")
+		}
 		return nil
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1078,7 +1100,7 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 	if gap == "" {
 		gap = plan.kind
 	}
-	problemID, err := problemRaiseID(q, "delivery-verification-gap", Problem{
+	problemID, err := problemRaiseID(q, deliveryGapSource, Problem{
 		Cause: deliveryGapCause(t.ID), ProjectID: deref(t.ProjectID), RefreshText: true,
 		Text: fmt.Sprintf("%s was delivered with a verification gap. %s Gap: %s\nReason: %s",
 			firstString(deref(t.Code), t.Title), installation, gap, plan.detail),
@@ -1101,9 +1123,15 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 	if err != nil {
 		return err
 	}
-	return audit(q, t.ID, "delivery_reconciled", nil, pr, auditExtra{
+	if err := audit(q, t.ID, "delivery_reconciled", nil, pr, auditExtra{
 		ProjectID: t.ProjectID, Reason: "Delivered with verification gap · " + problemCode(p.Seq),
-	})
+	}); err != nil {
+		return err
+	}
+	if settled {
+		return problemsClear(q, []string{p.ID}, "The gap is retained in task delivery history.")
+	}
+	return nil
 }
 
 func hasDeliveryGapReport(e *agentExecution, key string) bool {

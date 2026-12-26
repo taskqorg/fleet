@@ -536,11 +536,17 @@ func pinsQualifyExampleID(q *Request) (string, error) {
 }
 
 // pinsHostPass: step 4 for the open CLI proposals whose head passed offline qualification and has no qualify-hosts yet.
-// Answers per proposal head why it does not go on, for the coordinator's list.
-func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string]string {
-	waits := map[string]string{}
+// Returns the blocking reasons and the proposal causes whose host recovery is still unverified.
+func pinsHostPass(ctx context.Context, a *App, open []ghPull) (waits map[string]string, unverified map[string]bool) {
+	waits = map[string]string{}
+	unverified = map[string]bool{}
 	for _, pr := range open {
-		if pinsKind(pr.Head.Ref) != "cli" || pinsWritable(pr) != nil {
+		if pinsKind(pr.Head.Ref) != "cli" || !strings.EqualFold(pr.Head.Repo.FullName, githubPublicRepo) {
+			continue
+		}
+		cause := pinsProblemCause("cli", pr.Number)
+		unverified[cause] = true
+		if pinsWritable(pr) != nil {
 			continue
 		}
 		statuses, err := pinsStatuses(ctx, a, pr.Head.SHA)
@@ -548,6 +554,7 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string]string 
 			continue
 		}
 		if s := statuses["qualify-hosts"]; s == "success" {
+			delete(unverified, cause)
 			continue
 		} else if s == "failure" || s == "error" { // a result is posted; its experiment still says why
 			waits[pr.Head.SHA] = "the host qualification did not pass (see qualify-hosts on the pull request)"
@@ -620,7 +627,7 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string]string 
 			waits[pr.Head.SHA] = strings.TrimPrefix(waits[pr.Head.SHA]+"; could not record the result on the pull request: "+err.Error(), "; ")
 		}
 	}
-	return waits
+	return waits, unverified
 }
 
 // pinsVerdictText: a verdict that is no pass, as the coordinator's line names it.

@@ -501,13 +501,8 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 			return "", err
 		}
-		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
+		if err := closeTerminalTaskProblems(q, id); err != nil {
 			return "", err
-		}
-		if trigger == "cancel" {
-			if err := closeCancelledDeliveryRecoveryProblems(q, &id); err != nil {
-				return "", err
-			}
 		}
 		// Nothing wakes a closed task: its design-stage problem closes with it.
 		if err := problemClose(q, designPicturesCause(id)); err != nil {

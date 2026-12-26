@@ -569,6 +569,24 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		return err
 	}
 	legacy, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if evidence.TaskID != "" && evidence.RecoveryKind == deliveryProofStall {
+		rows, lookupErr := q.db().OpenDeliveryVerificationBlockers(q.ctx(), evidence.TaskID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if blocker, ok := taskDeliveryRecoveryBlocker(rows); ok {
+			if blocker.QuestionID != nil {
+				if pending, err := q.db().ProblemQuestionOpen(q.ctx(), *blocker.QuestionID); err != nil || pending {
+					return err
+				}
+			}
+			legacy, err = blocker, nil
+			p.Cause = legacy.Cause
+			if err := retireDeliveryGapBlockers(q, evidence.TaskID); err != nil {
+				return err
+			}
+		}
+	}
 	if err == nil {
 		data, err := problemData(source, p)
 		if err != nil {

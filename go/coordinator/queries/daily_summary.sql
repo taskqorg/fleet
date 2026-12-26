@@ -32,6 +32,7 @@ WITH delivered AS MATERIALIZED (
       AND dr.proof->>'delivered' = 'true'
       AND dr.verification_key <> ''
       AND t.state <> 'completed'
+      OR nullif(t.acceptance_evidence->>'gap', '') IS NOT NULL
     ) AS unverified
   FROM task t
   LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
@@ -56,7 +57,7 @@ SELECT
       WHERE p.state = 'open'
         AND p.tombstoned_at IS NULL
         AND p.source = 'delivery-verification-gap'
-        AND (p.cause = 'delivery-verification-gap:' || d.task_id OR p.data->>'taskId' = d.task_id)
+        AND p.target_kind = 'task' AND p.target_id = d.task_id AND p.defect_class = 'delivery-verification'
     )
     OR d.unverified
   )::boolean AS unproven

@@ -6,15 +6,17 @@ SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' F
 
 -- name: ProblemRecentClosed :one
 -- The newest closed row of cause closed after since (after quiet_since for a quiet-watch close): a returning cause reopens it.
-SELECT id FROM problem WHERE cause = @cause AND state = 'closed'
- AND (closed_at > @since::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > @quiet_since::timestamptz))
+SELECT id, coalesce(disposition_until > now(), false)::bool AS in_cooldown
+FROM problem WHERE cause = @cause AND state = 'closed'
+ AND (sqlc.narg(lifecycle)::text IS NULL OR lifecycle = sqlc.narg(lifecycle)::text)
+ AND ((@incident::bool AND lifecycle = 'incident') OR disposition_until > now() OR closed_at > @since::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > @quiet_since::timestamptz))
  AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
 -- name: ProblemInsert :one
 -- No row for a deleted project: nobody would see it, and RETURNING an invisible row fails the caller's transaction.
-INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity)
-SELECT @id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity
+INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity, lifecycle, target_kind, target_id, defect_class)
+SELECT @id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity, @lifecycle, @target_kind, @target_id, @defect_class
 WHERE fleet_show_deleted() OR sqlc.narg(project_id)::text IS NULL OR sqlc.narg(project_id)::text <> ALL (fleet_deleted_projects())
 RETURNING seq;
 
@@ -32,7 +34,7 @@ WHERE id = @id AND state = 'open' AND trim(work) = '';
 -- Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
 -- only if severity gets worse, the linked task closed, or a non-task fix closed as fixed regresses (D3).
 UPDATE problem SET
- state = 'open',
+ state = 'open', disposition_until = NULL,
  phase = CASE
    WHEN @severity::text = 'critical' OR trim(work) = '' THEN 'new'
    WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
@@ -171,6 +173,8 @@ WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
  held_by = NULL, held_at = NULL, held_need = NULL,
+ disposition_until = CASE WHEN @cooldown_hours::int > 0 AND lifecycle = 'incident'
+   THEN now() + make_interval(hours => @cooldown_hours::int) END,
  watch_noisy_at = NULL,
  note = CASE WHEN @close_note::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), @close_note::text) END,
  data = CASE
@@ -195,12 +199,13 @@ WHERE id = @id AND state = 'open' AND source = 'reader-watch'
 
 -- name: ProblemsOpenOf :many
 -- Open problems holding one of causes, a cause starting with prefix, or a cause matching pattern.
-SELECT id, cause FROM problem WHERE state = 'open'
+SELECT id, cause, misses, target_kind, target_id, defect_class, seen_at FROM problem WHERE state = 'open'
+ AND (sqlc.narg(source)::text IS NULL OR source = sqlc.narg(source)::text)
  AND (cause = ANY(sqlc.narg(causes)::text[]) OR starts_with(cause, sqlc.narg(prefix)::text) OR cause ~ sqlc.narg(pattern)::text)
 ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
 
 -- name: ProblemsSlow :many
 -- The open slowness cards. What the database does names other projects' work, so a card of a project is left out.
@@ -345,7 +350,7 @@ WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::times
 -- Watches whose term ended with no event after the watch began: they close as quiet-watch. A Bugsink Problem needs a
 -- read of its issue made after the term ended: a stale or missing read proves nothing.
 SELECT id, seen_at FROM problem
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= phase_at
+WHERE state = 'open' AND lifecycle = 'incident' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= phase_at
  AND (cause NOT LIKE 'problem:bugsink:%' OR seen_read_at >= phase_at + make_interval(secs => @term_secs::float8))
 ORDER BY seq FOR UPDATE;
 
@@ -619,33 +624,57 @@ WHERE b.id = $1;
 
 -- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
-FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
+FROM problem WHERE state='open' AND source='task-recovery' AND target_kind='task' AND target_id=sqlc.arg(task_id)::text;
 
 -- name: ProblemSweepEnd :one
 SELECT coalesce(max(seq),0)::bigint FROM problem;
 
--- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id, p.seq FROM problem p
-JOIN task t ON t.id = p.data->>'taskId'
-LEFT JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL
- AND p.source = 'task-recovery'
- AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
- AND t.state = 'cancelled'
- AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
+-- name: OpenTaskWorkflowProblems :many
+SELECT id FROM problem
+WHERE state = 'open' AND target_kind = 'task' AND target_id = $1
+ AND (lifecycle = 'workflow_blocker' OR source = 'task-recovery' AND EXISTS (
+  SELECT 1 FROM task t WHERE t.id = problem.target_id AND t.state IN ('completed','cancelled')
+ ))
+ORDER BY id FOR UPDATE;
+
+-- name: ResolvedWorkflowProblems :many
+-- A generated duplicate with no open decision yields to the delivery blocker already carrying recovery.
+SELECT p.id, p.seq, (t.state IN ('completed', 'failed', 'cancelled'))::bool AS terminal FROM problem p
+JOIN task t ON t.id = p.target_id AND t.project_id IS NOT DISTINCT FROM p.project_id
+WHERE p.state = 'open' AND p.target_kind = 'task'
+ AND (
+  (t.state IN ('completed', 'failed', 'cancelled')
+   AND (p.lifecycle = 'workflow_blocker' OR p.source = 'task-recovery' AND t.state IN ('completed', 'cancelled')))
+  OR (p.lifecycle = 'workflow_blocker' AND p.defect_class = 'delivery-verification' AND trim(p.work) = ''
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+   AND EXISTS (
+    SELECT 1 FROM problem other
+    WHERE other.state = 'open' AND other.lifecycle = 'workflow_blocker' AND other.target_kind = p.target_kind
+     AND other.target_id = p.target_id AND other.defect_class = p.defect_class AND other.source = 'task-recovery'
+     AND other.id <> p.id AND (
+      p.source = 'delivery-verification-gap'
+      OR ROW(EXISTS (SELECT 1 FROM question q WHERE q.id = other.question_id AND q.state = 'open'),
+         other.stall_stage IS NOT NULL, -other.seq) > ROW(false, p.stall_stage IS NOT NULL, -p.seq)
+     )
+   ))
+ )
  AND (sqlc.narg(problem_id)::text IS NULL OR p.id = sqlc.narg(problem_id)::text)
  AND p.seq > sqlc.arg(after_seq)::bigint
  AND (sqlc.narg(through_seq)::bigint IS NULL OR p.seq <= sqlc.narg(through_seq)::bigint)
- AND (
-   p.question_id IS NULL
-   OR q.id IS NULL
-   OR (q.state <> 'open'
-     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
-     AND q.session_id IS NULL AND q.execution_id IS NULL
-     AND q.data->>'escalation' IN ('authority','closed-change'))
- )
 ORDER BY p.seq
-LIMIT sqlc.narg(lim)::int;
+LIMIT sqlc.arg(lim)::int;
+
+-- name: OpenDeliveryVerificationBlockers :many
+SELECT * FROM problem
+WHERE lifecycle = 'workflow_blocker' AND state = 'open' AND target_kind = 'task' AND target_id = $1
+ AND defect_class = 'delivery-verification'
+ORDER BY EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open') DESC,
+ (stall_stage IS NOT NULL) DESC, (source = 'task-recovery') DESC, seq
+FOR UPDATE;
+
+-- name: LatestDeliveryVerificationGap :one
+SELECT * FROM problem WHERE cause = $1
+ORDER BY (state = 'open') DESC, seq DESC LIMIT 1 FOR UPDATE;
 
 -- name: TaskStateShareNowait :one
 SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;
@@ -1004,3 +1033,14 @@ SELECT x.id, coalesce(x.project_id, '')::text AS project_id,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.session_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS conversation,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.task_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS task
 FROM execution x WHERE x.id = ANY(@ids::text[]);
+
+-- name: ProblemsBatchRows :many
+SELECT * FROM problem WHERE id = ANY(sqlc.arg(ids)::text[]) ORDER BY id FOR UPDATE;
+
+-- name: DispatchRouteRecovered :one
+SELECT EXISTS (
+ SELECT 1 FROM route_health AS r WHERE r.host_id = sqlc.arg(route_host)::text AND r.state = 'healthy'
+  AND greatest(last_success_at, passed_at) > @seen_at::timestamptz
+) AND NOT EXISTS (
+ SELECT 1 FROM route_health AS r WHERE r.host_id = sqlc.arg(route_host)::text AND r.state <> 'healthy'
+) AS recovered;

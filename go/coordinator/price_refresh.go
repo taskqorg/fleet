@@ -113,8 +113,9 @@ func pricePass(ctx context.Context, a *App, fetch providerFetcher, clock func() 
 			return err
 		}
 		problems := []Problem{}
+		unverified := map[string]bool{}
 		for i, p := range out.Providers {
-			problem, err := priceProblem(q, i, p, observations[i].rates, held[i])
+			problem, err := priceProblem(q, p, observations[i].rates, held[i], unverified)
 			if err != nil {
 				return err
 			}
@@ -122,7 +123,7 @@ func pricePass(ctx context.Context, a *App, fetch providerFetcher, clock func() 
 				problems = append(problems, *problem)
 			}
 		}
-		return problemsSet(q, "price-refresh", "^"+priceCause, problems)
+		return problemsSetObserved(q, "price-refresh", "^"+priceCause, problems, unverified)
 	}
 	for {
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, save); err != nil || !more {
@@ -137,7 +138,7 @@ type priceProblemData struct {
 	Seen map[string]int64 `json:"seen"`
 }
 
-func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held []contract.PriceRefreshChange) (*Problem, error) {
+func priceProblem(q *Request, p contract.PriceRefreshProvider, read, held []contract.PriceRefreshChange, unverified map[string]bool) (*Problem, error) {
 	cause := priceCause + strings.ReplaceAll(strings.ToLower(p.Provider), " ", "-")
 	var before priceProblemData
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
@@ -156,6 +157,7 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 	for key, at := range before.Seen {
 		if f := strings.Fields(key); len(f) > 1 && !answered[f[0]+" "+f[1]] {
 			now.Seen[key] = at // the page did not answer for it today
+			unverified[cause] = true
 		}
 	}
 	parts := p.Gaps

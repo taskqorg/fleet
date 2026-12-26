@@ -329,8 +329,8 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
 			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID, AuditDelivery: true})
 		})
-	closeErr := runPassItems(ctx, a, "cancelled-delivery-problems", &a.staleDeliveryProblemCursor, taskWakeCohort, []string{GLOBAL},
-		func(q *Request, page *passCursor) ([]db.CancelledDeliveryRecoveryProblemsRow, error) {
+	closeErr := runPassItems(ctx, a, "resolved-workflow-problems", &a.staleDeliveryProblemCursor, taskWakeCohort, []string{GLOBAL},
+		func(q *Request, page *passCursor) ([]db.ResolvedWorkflowProblemsRow, error) {
 			if page.after == 0 {
 				through, err := q.db().ProblemSweepEnd(q.ctx())
 				if err != nil {
@@ -338,19 +338,22 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 				}
 				page.through = through
 			}
-			return q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
-				AfterSeq: page.after, ThroughSeq: &page.through, Lim: ptr(int32(taskWakeCohort)),
+			return q.db().ResolvedWorkflowProblems(q.ctx(), db.ResolvedWorkflowProblemsParams{
+				AfterSeq: page.after, ThroughSeq: &page.through, Lim: int32(taskWakeCohort),
 			})
 		},
-		func(row db.CancelledDeliveryRecoveryProblemsRow) (int64, string) { return row.Seq, row.ID },
-		func(q *Request, row db.CancelledDeliveryRecoveryProblemsRow) error {
-			rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
-				ProblemID: &row.ID, Lim: ptr(int32(1)),
+		func(row db.ResolvedWorkflowProblemsRow) (int64, string) { return row.Seq, row.ID },
+		func(q *Request, row db.ResolvedWorkflowProblemsRow) error {
+			rows, err := q.db().ResolvedWorkflowProblems(q.ctx(), db.ResolvedWorkflowProblemsParams{
+				ProblemID: &row.ID, Lim: 1,
 			})
 			if err != nil || len(rows) == 0 {
 				return err
 			}
-			return problemsCloseIDs(q, []string{rows[0].ID}, "cleared")
+			if rows[0].Terminal {
+				return problemsClear(q, []string{row.ID}, "The task reached a terminal state.")
+			}
+			return problemsClear(q, []string{row.ID}, "An existing task recovery Problem tracks the same delivery verification blocker.")
 		})
 	return errors.Join(err, closeErr)
 }
@@ -2433,7 +2436,27 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	}
 	text := subject + " · " + strings.TrimSuffix(reason, ".") + "." + next + summary
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
+	if t.State == db.TaskStateFailed && kind == "delivery" {
+		// The retained installation is a new incident discovered after the task failed.
+		p.Lifecycle = problemIncident
+		p.Target = problemTarget{Kind: "task", ID: t.ID, Defect: deliveryVerificationDefect}
+	}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if t.ID != "" && kind == "delivery" {
+		rows, lookupErr := q.db().OpenDeliveryVerificationBlockers(q.ctx(), t.ID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if blocker, ok := taskDeliveryRecoveryBlocker(rows); ok {
+			open, err = blocker, nil
+			p.Cause = open.Cause
+		}
+		if err == nil {
+			if err := retireDeliveryGapBlockers(q, t.ID); err != nil {
+				return err
+			}
+		}
+	}
 	if err == nil {
 		if open.StallStage != nil {
 			return nil
@@ -2581,7 +2604,7 @@ func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {
 		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &t.ID}); err != nil {
 			return err
 		}
-		return closeUnescalatedTaskRecovery(q, t.ID)
+		return closeTerminalTaskProblems(q, t.ID)
 	}
 	legacy, err := q.db().TaskTechnicalRecoveryQuestions(q.ctx(), &t.ID)
 	if err != nil || len(legacy) == 0 {
