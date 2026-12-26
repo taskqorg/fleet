@@ -26,8 +26,8 @@ type proc struct {
 
 var processes = snapshotProcesses // Tests can inject a missed snapshot.
 
-// snapshotProcesses reads one ps snapshot: pid, parent and state.
-func snapshotProcesses() ([]proc, error) {
+// snapshotPS includes the executable names used by host telemetry.
+func snapshotPS() ([]proc, error) {
 	var out bytes.Buffer
 	cmd := obs.Command("/bin/ps", "-ww", "-axo", "pid=,ppid=,stat=,rss=,time=,args=")
 	cmd.Stdout = &out

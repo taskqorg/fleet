@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -98,20 +99,63 @@ func processIdentity(pid int) (string, error) {
 
 func processGroupReused(int, string) bool { return false }
 
-func linuxProcessIdentity(proc string, pid int) (string, error) {
-	s, err := os.ReadFile(fmt.Sprintf("%s/%d/stat", proc, pid))
+// Linux and WSL expose process state and accounting without starting ps or
+// reading each process's argument pages. The Linux procfs ABI uses 100 ticks/s
+// on the architectures Fleet supports.
+func snapshotProcesses() ([]proc, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	table := make([]proc, 0, len(entries))
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || !entry.IsDir() {
+			continue
+		}
+		fields, err := linuxProcessStat("/proc", pid)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue // exited between the directory read and the stat
+		}
+		if err != nil {
+			return nil, err
+		}
+		ppid, parentErr := strconv.Atoi(fields[1])
+		user, userErr := strconv.ParseUint(fields[11], 10, 64)
+		system, systemErr := strconv.ParseUint(fields[12], 10, 64)
+		rss, rssErr := strconv.ParseInt(fields[21], 10, 64)
+		if err := errors.Join(parentErr, userErr, systemErr, rssErr); err != nil {
+			return nil, fmt.Errorf("process %d stat: %w", pid, err)
+		}
+		table = append(table, proc{pid: pid, ppid: ppid, stat: fields[0],
+			rssKB: uint64(max(rss, 0)) * uint64(os.Getpagesize()/1024), cpu: float64(user+system) / 100})
+	}
+	return table, nil
+}
+
+func linuxProcessIdentity(procRoot string, pid int) (string, error) {
+	fields, err := linuxProcessStat(procRoot, pid)
 	if err != nil {
 		return "", err
 	}
-	i := strings.LastIndexByte(string(s), ')')
-	if i < 0 {
-		return "", errors.New("invalid stat")
+	return fields[19], nil
+}
+
+func linuxProcessStat(procRoot string, pid int) ([]string, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("%s/%d/stat", procRoot, pid))
+	if err != nil {
+		return nil, err
 	}
-	f := strings.Fields(string(s[i+1:]))
-	if len(f) < 20 {
-		return "", errors.New("start missing")
+	s := string(raw)
+	start, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("process %d: invalid stat", pid)
 	}
-	return f[19], nil
+	fields := strings.Fields(s[end+1:])
+	if len(fields) < 22 {
+		return nil, fmt.Errorf("process %d: incomplete stat", pid)
+	}
+	return fields, nil
 }
 
 // signalOwned: os.FindProcess holds a pidfd on Linux (Go 1.23+) and Signal uses pidfd_send_signal; the identity is checked

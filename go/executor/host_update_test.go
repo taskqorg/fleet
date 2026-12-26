@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"fleet/executor/supervise"
 	"fleet/updatedrain"
 
 	"golang.org/x/sys/unix"
@@ -29,16 +31,18 @@ func updateWaitsOnlyForLiveWork(t *testing.T) {
 		command, terminal bool
 		launch, worker    bool
 		process, transfer bool
-		activate, restart bool // the executor may replace itself under a running turn; it may restart
+		cleanupUnknown    bool
+		activate, restart string // empty means the drain can seal
 	}{
-		{name: "nothing open", activate: true, restart: true},
-		{name: "running turn", command: true, launch: true, worker: true, activate: true},
-		{name: "command in preparation", command: true},
-		{name: "worker gone", command: true, launch: true},
-		{name: "transfer in work", command: true, launch: true, worker: true, transfer: true},
-		{name: "dead launch without command", launch: true, restart: true},
-		{name: "dead launch of a finished command", command: true, terminal: true, launch: true, restart: true},
-		{name: "process alive after its worker", command: true, terminal: true, launch: true, process: true},
+		{name: "nothing open"},
+		{name: "running turn", command: true, launch: true, worker: true, restart: "start command command"},
+		{name: "command in preparation", command: true, activate: "start command command", restart: "start command command"},
+		{name: "worker gone", command: true, launch: true, activate: "launch execution (worker unconfirmed)", restart: "start command command"},
+		{name: "transfer in work", transfer: true, activate: "required upload transfer t", restart: "required upload transfer t"},
+		{name: "dead launch without command", launch: true, activate: "launch execution (command missing)"},
+		{name: "dead launch of a finished command", command: true, terminal: true, launch: true, activate: "launch execution (worker unconfirmed)"},
+		{name: "snapshot failure retained a closed worker", command: true, terminal: true, launch: true, cleanupUnknown: true, activate: "launch execution (worker unconfirmed)"},
+		{name: "process alive after its worker", command: true, terminal: true, launch: true, process: true, activate: "launch execution (worker unconfirmed)", restart: "launch execution"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := os.MkdirTemp("/tmp", "fleet-update-") // short: a socket path is limited to about 100 bytes
@@ -54,20 +58,38 @@ func updateWaitsOnlyForLiveWork(t *testing.T) {
 				}
 			}
 			if tc.command {
-				insert(`INSERT INTO commands(id,body,terminal) VALUES('command','{"executionId":"execution"}',?)`, tc.terminal)
+				insert(`INSERT INTO commands(id,body,terminal) VALUES('command','{"executionId":"execution","kind":"start"}',?)`, tc.terminal)
 			}
 			if tc.transfer {
-				insert("INSERT INTO transfers(id,kind,body,created_at) VALUES('t','artifact','{}',0)")
+				noErr(t, enqueue(e.db, "t", "upload", transferJob{Required: true}))
 			}
 			if tc.launch {
-				insert("INSERT INTO launches(execution,command,session) VALUES('execution','command','session')")
-				insert("INSERT INTO owned VALUES('execution',?,'dead')", 1<<30) // no host assigns this process ID
+				noErr(t, e.launch("execution", "command", "session"))
+				owned := map[int]string{1 << 30: "dead"} // outside the PID range
+				if tc.cleanupUnknown {
+					owned = make(map[int]string)
+					child, err := supervise.Spawn(supervise.Spec{Cmd: exec.Command("/bin/true"), Started: func(pid int) {
+						ident, err := identity(pid)
+						if err == nil {
+							owned[pid] = ident
+						}
+					}})
+					noErr(t, err)
+					noErr(t, child.Wait())
+					if len(owned) != 1 {
+						t.Fatal("could not record the exited process identity")
+					}
+				}
+				noErr(t, e.own("execution", &live{owned: owned}))
 				lock, err := os.Create(mustWriteCleanup(t, filepath.Join(workerDirFor(root, "execution"), "worker.lock"), ""))
 				noErr(t, err)
 				t.Cleanup(func() { lock.Close() })
 				if tc.worker {
 					noErr(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB))
 				}
+			}
+			if tc.cleanupUnknown {
+				noErr(t, writeWorkerExit(workerDirFor(root, "execution"), workerExit{CleanupUnknown: true, ProcessesUnresolved: true, CleanupCause: cleanupSettlementScan}))
 			}
 			if tc.process {
 				id, err := identity(os.Getpid())
@@ -76,19 +98,25 @@ func updateWaitsOnlyForLiveWork(t *testing.T) {
 				mustWriteCleanup(t, filepath.Join(workerDirFor(root, "execution"), "owned.jsonl"), enc(M{"pid": os.Getpid(), "identity": id})+"\n")
 			}
 			if got, err := e.activateIdle(t.Context()); err != nil || got != tc.activate {
-				t.Errorf("may replace itself = %t, %v", got, err)
+				t.Errorf("activation blocker = %q, %v, want %q", got, err, tc.activate)
 			}
 			noErr(t, updatedrain.Listen(t.Context(), "executor", &e.updateDrain, e.updateIdle, e.activateIdle))
 			conn, err := net.Dial("unix", filepath.Join(root, ".fleet-update", "executor.sock"))
 			noErr(t, err)
 			defer conn.Close()
 			noErr(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-			if ack, err := bufio.NewReader(conn).ReadString('\n'); err != nil || ack != "draining\n" {
+			reply := bufio.NewReader(conn)
+			if ack, err := reply.ReadString('\n'); err != nil || ack != "draining\n" {
 				t.Fatalf("drain acknowledgement %q, %v", ack, err)
 			}
 			noErr(t, e.tick())
 			if got, err := e.updateIdle(t.Context()); err != nil || got != tc.restart {
-				t.Errorf("may restart = %t, %v", got, err)
+				t.Errorf("restart blocker = %q, %v, want %q", got, err, tc.restart)
+			}
+			if tc.cleanupUnknown {
+				if ready, err := reply.ReadString('\n'); err != nil || ready != "ready\n" {
+					t.Fatalf("drain response after reaping the closed worker = %q, %v", ready, err)
+				}
 			}
 		})
 	}

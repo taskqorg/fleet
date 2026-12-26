@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,6 +85,52 @@ func TestUpdater(t *testing.T) {
 			}
 		})
 	}
+	t.Run("pending update names the launch", func(t *testing.T) {
+		f := newFixture(t)
+		f.release(old, 0)
+		f.release(next, 0)
+		if r := f.run(old); r == nil || r.State != "ok" {
+			t.Fatalf("baseline: %+v", r)
+		}
+		home, err := os.MkdirTemp("/tmp", "fleet-updater-") // keep the Unix socket path short
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(home)
+		dir := filepath.Join(home, ".fleet-update")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		f.p.drainHome, f.p.selfExec = home, true
+		for _, detail := range []string{"", "launch execution (worker unconfirmed)\n"} {
+			ln, err := net.Listen("unix", filepath.Join(dir, "activate.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				conn, err := ln.Accept()
+				if err == nil {
+					_, err = conn.Write([]byte("draining\ntimeout\n" + detail))
+					conn.Close()
+				}
+				done <- err
+			}()
+			before := f.restarts
+			r := f.run(next)
+			ln.Close()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			want := "executor work is draining"
+			if detail != "" {
+				want += ": " + detail[:len(detail)-1]
+			}
+			if r == nil || r.State != "pending" || r.Error == nil || *r.Error != want || f.current() != old || f.restarts != before {
+				t.Fatalf("pending result %+v, current %s, restarts %d, want reason %q without switching", r, f.current(), f.restarts-before, want)
+			}
+		}
+	})
 	// A start is healthy only when the new release itself answers.
 	f := newFixture(t)
 	f.files["/health"], f.files["/gateway"] = []byte(`{"database":"ok","version":"`+next+`"}`), nil

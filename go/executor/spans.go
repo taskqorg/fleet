@@ -902,7 +902,7 @@ func readHeartbeat(root string, activity hostMemoryActivity, cpu *hostCPUSampler
 	} else {
 		hb.Set("missing.work_disk_free", "unavailable")
 	}
-	readings.table, _ = processes()
+	readings.table, _ = snapshotPS()
 	return readings
 }
 

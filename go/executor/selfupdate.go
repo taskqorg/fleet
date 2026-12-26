@@ -216,16 +216,21 @@ func (e *executor) drainedExecTarget() string {
 // Best-effort telemetry cannot hold the drain, nor can a row with a server
 // error or timeout of its own (last_individual_retry) or the rows behind it in
 // its execution: the next executor sends them.
-func (e *executor) updateIdle(ctx context.Context) (bool, error) {
-	var busy bool
-	err := e.db.QueryRowContext(ctx, `WITH work AS MATERIALIZED (SELECT rowid AS id, body, last_individual_retry AS retry FROM outbox WHERE route<>?)
-		SELECT EXISTS(SELECT 1 FROM commands WHERE terminal=0)
-		OR EXISTS(SELECT 1 FROM launches)
-		OR EXISTS(SELECT 1 FROM work o WHERE NOT EXISTS(SELECT 1 FROM work f WHERE f.retry<>'' AND (f.id=o.id
-			OR f.id<o.id AND CASE WHEN json_valid(f.body) AND json_valid(o.body) THEN json_extract(f.body,'$.executionId')=json_extract(o.body,'$.executionId') END)))
-		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, spansRoute).Scan(&busy)
-	return !busy, err
+func (e *executor) updateIdle(ctx context.Context) (string, error) {
+	var blocker string
+	err := e.db.QueryRowContext(ctx, `WITH work AS MATERIALIZED (SELECT rowid AS id, route, body, last_individual_retry AS retry FROM outbox WHERE route<>?)
+		SELECT COALESCE(
+			(SELECT `+commandDrainLabel+` FROM commands c WHERE c.terminal=0 LIMIT 1),
+			(SELECT 'launch ' || execution FROM launches LIMIT 1),
+			(SELECT 'outbox delivery ' || o.id || ' to ' || o.route FROM work o WHERE NOT EXISTS(SELECT 1 FROM work f WHERE f.retry<>'' AND (f.id=o.id
+				OR f.id<o.id AND CASE WHEN json_valid(f.body) AND json_valid(o.body) THEN json_extract(f.body,'$.executionId')=json_extract(o.body,'$.executionId') END)) LIMIT 1),
+			(`+transferDrainBlocker+`), '')`, spansRoute).Scan(&blocker)
+	return blocker, err
 }
+
+const commandDrainLabel = `COALESCE(json_extract(c.body,'$.kind'), 'open') || ' command ' || c.id`
+const transferDrainBlocker = `SELECT 'required ' || kind || ' transfer ' || id FROM transfers
+	WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1 LIMIT 1`
 
 // activateIdle is readiness for in-place replacement of the poller. Runs live in detached workers, and the next
 // poller reattaches each launch whose worker holds its lock (reconcileProcesses), so a running turn does not hold the
@@ -234,36 +239,41 @@ func (e *executor) updateIdle(ctx context.Context) (bool, error) {
 // transfer that exists at the check. Outbox rows are durable and the next poller delivers them; so is a transfer a
 // run queues between the check and the replacement, which resumes from its journal row. The lock probe runs on the
 // drain goroutine and holds a free lock for an instant; a start is inside Gate.active until its worker has the lock.
-func (e *executor) activateIdle(ctx context.Context) (bool, error) {
-	var busy bool
-	if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c WHERE c.terminal=0
-			AND NOT EXISTS(SELECT 1 FROM launches l WHERE l.execution=json_extract(c.body,'$.executionId')))
-		OR EXISTS(SELECT 1 FROM launches l WHERE NOT EXISTS(SELECT 1 FROM commands c WHERE c.id=l.command))
-		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`).Scan(&busy); err != nil || busy {
-		return false, err
+func (e *executor) activateIdle(ctx context.Context) (string, error) {
+	var blocker string
+	if err := e.db.QueryRowContext(ctx, `SELECT COALESCE(
+			(SELECT `+commandDrainLabel+` FROM commands c WHERE c.terminal=0
+				AND NOT EXISTS(SELECT 1 FROM launches l WHERE l.execution=json_extract(c.body,'$.executionId')) LIMIT 1),
+			(SELECT 'launch ' || l.execution || ' (command missing)' FROM launches l
+				WHERE NOT EXISTS(SELECT 1 FROM commands c WHERE c.id=l.command) LIMIT 1),
+			(`+transferDrainBlocker+`), '')`).Scan(&blocker); err != nil || blocker != "" {
+		return blocker, err
 	}
 	rs, err := e.db.QueryContext(ctx, "SELECT execution FROM launches")
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	var executions []string
 	for rs.Next() {
 		var x string
 		if err := rs.Scan(&x); err != nil {
 			rs.Close()
-			return false, err
+			return "", err
 		}
 		executions = append(executions, x)
 	}
 	if err := rs.Close(); err != nil {
-		return false, err
+		return "", err
+	}
+	if err := rs.Err(); err != nil {
+		return "", err
 	}
 	for _, x := range executions {
 		if alive, _ := workerLockAlive(workerDirFor(e.root, x)); !alive {
-			return false, nil
+			return "launch " + x + " (worker unconfirmed)", nil
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 type drainLaunchProblem struct {
