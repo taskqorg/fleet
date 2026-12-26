@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -193,6 +195,9 @@ func (e *executor) releaseSessionDirectory(session, command string) error {
 		return errors.New("session directory is protected")
 	}
 	if err = e.proveSessionOutputs(dir, session); err == nil {
+		err = e.baseCtx().Err()
+	}
+	if err == nil {
 		if reason := quarantineSweepDir(dir, info, gone); reason != "" {
 			err = errors.New(reason)
 		}
@@ -343,27 +348,6 @@ func retainStderrTail(dir, name string) error {
 
 // The journal's successful artifact replies bind the exact bytes spooled for
 // a run. A legacy reply without a digest leaves its local output protected.
-func (e *executor) proveSweepOutputs(path string) error {
-	session := strings.TrimPrefix(filepath.Base(path), ".sweep-")
-	bot, _, err := e.sessionBotStatus(session)
-	if err != nil {
-		return err
-	}
-	dirs, err := sessionWorkspaceDirs(path)
-	if err != nil {
-		return err
-	}
-	if bot {
-		for _, dir := range dirs {
-			if err := cleanupWorkspaceFiles(dir, true); err != nil {
-				return err
-			}
-		}
-		return errors.New("bot conversation directory")
-	}
-	return e.proveSessionOutputs(path, session)
-}
-
 func (e *executor) proveSessionOutputs(path, session string) error {
 	dirs, err := sessionWorkspaceDirs(path)
 	if err != nil {
@@ -372,6 +356,9 @@ func (e *executor) proveSessionOutputs(path, session string) error {
 	var proof []contract.TeardownOutput
 	loaded := false
 	for _, dir := range dirs {
+		if err := e.baseCtx().Err(); err != nil {
+			return err
+		}
 		if _, err := os.Lstat(filepath.Join(dir, "output")); os.IsNotExist(err) {
 			continue
 		}
@@ -407,8 +394,8 @@ func sessionWorkspaceDirs(path string) ([]string, error) {
 	return dirs, nil
 }
 
-func (e *executor) sessionBotStatus(session string) (bot, known bool, err error) {
-	err = e.db.QueryRow(`SELECT coalesce(max(json_extract(body,'$.payload.botConversation')),0),
+func sessionBotStatus(ctx context.Context, db *sql.DB, session string) (bot, known bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT coalesce(max(json_extract(body,'$.payload.botConversation')),0),
         count(json_extract(body,'$.payload.botConversation')) > 0 FROM commands
         WHERE coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId')) = ?
           AND json_type(body,'$.payload.botConversation') IN ('true','false')
@@ -419,7 +406,10 @@ func (e *executor) sessionBotStatus(session string) (bot, known bool, err error)
 }
 
 func (e *executor) journaledOutputProof(session string) ([]contract.TeardownOutput, error) {
-	rows, err := e.db.Query(`SELECT json_extract(t.body,'$.name'), json_extract(t.body,'$.size'),
+	if e.cleanupDB == nil {
+		return nil, errors.New("cleanup journal reader unavailable")
+	}
+	rows, err := e.cleanupDB.QueryContext(e.baseCtx(), `SELECT json_extract(t.body,'$.name'), json_extract(t.body,'$.size'),
 		json_extract(t.body,'$.sha256')
 		FROM transfers t
 		WHERE t.kind='upload' AND t.state='done' AND json_extract(t.response,'$.state')='stored'

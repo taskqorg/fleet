@@ -16,7 +16,7 @@ import (
 
 var rebuildable = []string{"node_modules", "dist", ".next", ".turbo", ".vite", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store"}
 
-func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []string) cleanupLedger {
+func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []string, repos []knownRepository) cleanupLedger {
 	c := cleanupLedger{worktreesKept: map[string]int{}}
 	var owned []string // Fleet's own folders are teardown's
 	for _, root := range slices.Concat(e.forbidden(), sessionRoots) {
@@ -24,7 +24,7 @@ func (e *executor) sweepForeignWorktrees(ctx context.Context, sessionRoots []str
 			owned = append(owned, p)
 		}
 	}
-	for _, repo := range e.knownRepositories() {
+	for _, repo := range repos {
 		out, err := hardenedGit("-C", repo.top, "worktree", "list", "--porcelain", "-z").Output()
 		if err != nil {
 			continue

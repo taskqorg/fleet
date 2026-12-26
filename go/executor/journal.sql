@@ -101,3 +101,11 @@ ALTER TABLE commands ADD COLUMN stop_delivered INTEGER NOT NULL DEFAULT 0;
 -- version 14
 -- Host diagnosis reads recent failures in creation order, including on journals with many successful transfers.
 CREATE INDEX transfers_failed_by_created ON transfers(created_at DESC) WHERE state='failed';
+
+-- version 15
+-- The sweep needs both the complete session history and the much smaller set of commands that can hold a directory.
+CREATE INDEX commands_by_session ON commands(coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId')));
+CREATE INDEX commands_cleanup_hold ON commands(coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId')))
+  WHERE terminal=0 OR script_staging_held=1;
+CREATE INDEX launches_by_session ON launches(session);
+CREATE INDEX uploads_by_execution ON transfers(json_extract(body,'$.executionId')) WHERE kind='upload';
