@@ -1161,10 +1161,14 @@ func queueAllProjectChecks(q *Request, callerSession string) ([]contract.Project
 // queueProjectChecks: check mode of one project: its accesses' tests and a readiness check of each of its hosts.
 // known holds the hosts this request already looked up. The caller saves the project's access mark.
 func queueProjectChecks(q *Request, in *readinessInputs, pid, callerSession string, project rawObject, waits, known map[string]bool) ([]contract.ProjectReadinessHost, error) {
-	out := []contract.ProjectReadinessHost{}
 	if err := checkAccess(q, in, pid, project, true); err != nil {
 		return nil, err
 	}
+	return queueProjectHostChecks(q, pid, callerSession, project, waits, known)
+}
+
+func queueProjectHostChecks(q *Request, pid, callerSession string, project rawObject, waits, known map[string]bool) ([]contract.ProjectReadinessHost, error) {
+	out := []contract.ProjectReadinessHost{}
 	settings := agentView[struct {
 		Environments []struct {
 			HostID string `json:"hostId"`

@@ -25,6 +25,14 @@
       "agent": "bound:project",
       "description": "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first. No agent changes integration or approvals; a bot's run also cannot change access or routing."
     },
+    "project_forge_hygiene_apply": {
+      "read": false,
+      "long": true,
+      "errors": [400, 403, 404, 409, 502],
+      "auth": "owner",
+      "agent": "tool",
+      "description": "Preview or apply selected repository hygiene settings for one declared project repository. Supply preview true first, inspect the live settings and planned changes, then repeat the selection and reason with preview false and the returned previewToken. Apply reads back the settings, audits the change and queues project readiness."
+    },
     "project_prepare_checkout": {
       "read": false,
       "errors": [400, 403, 404, 409],
@@ -80,6 +88,34 @@
     "apps_ping": {"read": true, "errors": [], "auth": "person", "agent": "tool", "description": "The calling app and its project: the probe of the /api/apps route."}
   },
   "$defs": {
+    "ForgeHygieneSetting": {"type": "string", "enum": ["delete_branch_on_merge", "remove_source_branch_after_merge", "only_allow_merge_if_pipeline_succeeds"]},
+    "ProjectForgeHygieneApplyRequest": {
+      "type": "object", "unevaluatedProperties": false,
+      "required": ["projectId", "repoId", "settings", "preview", "reason"],
+      "properties": {
+        "projectId": {"type": "string"},
+        "repoId": {"type": "string"},
+        "settings": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ForgeHygieneSetting"}},
+        "preview": {"type": "boolean"},
+        "previewToken": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
+    "ProjectForgeHygieneApplyReply": {
+      "type": "object",
+      "required": ["repository", "before", "enable", "applied"],
+      "properties": {
+        "repository": {"type": "string"},
+        "before": {"type": "object", "additionalProperties": {"type": "boolean"}},
+        "enable": {"type": "array", "items": {"$ref": "#/$defs/ForgeHygieneSetting"}},
+        "applied": {"type": "boolean"},
+        "previewToken": {"type": "string"},
+        "after": {"type": "object", "additionalProperties": {"type": "boolean"}},
+        "auditId": {"type": "string"},
+        "readinessHosts": {"type": "array", "items": {"$ref": "ops-tasks.schema.json#/$defs/ProjectReadinessHost"}},
+        "readinessError": {"type": "string"}
+      }
+    },
     "HostProjectRemoveRequest": {
       "type": "object",
       "additionalProperties": false,

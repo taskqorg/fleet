@@ -283,7 +283,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 	var fileDownloads []string
 	for _, c := range granted {
 		names = append(names, c.Name)
-		if contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
+		if contract.ForgeHygieneProvider(c.Provider) || contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
 			continue // the trusted service gets the token, never an ordinary connection spec
 		}
 		p := gatewayProviders[c.Provider]
@@ -333,6 +333,12 @@ func connAllowedForPerson(q *Request, c apiConnection, run mintRun) bool {
 }
 
 func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {
+	if contract.ForgeHygieneProvider(c.Provider) || contract.ForgeHygieneProvider(c.Name) {
+		if !contract.ForgeHygieneService(c.Name, c.Provider, deref(run.ExecutionID), deref(run.ProjectID), deref(run.SystemActor), deref(run.DirectedBy)) ||
+			run.Personal != nil || run.PipelineRunID != nil || run.ExperimentID != nil {
+			return false
+		}
+	}
 	if !coordinatorOnlyAllowed(c.Name, run) || !(connAllowedForPerson(q, c, run) || accessTokenAllowed(q, c, run)) {
 		return false
 	}
