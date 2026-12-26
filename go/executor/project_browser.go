@@ -735,7 +735,12 @@ func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
 	if err != nil {
 		return failed
 	}
-	guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", "browser-probe")
+	// One prefix per probe: the local and the production check can overlap, and each prefix names its own launch.
+	guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", filepath.Base(home))
+	defer func() {
+		_ = freshHostDir(guard) // opens the read-only folders a killed wrapper left
+		_ = os.Remove(guard)
+	}()
 	wrapper := filepath.Join(guard, "private-shell.sh")
 	env := []string{"PATH=" + path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
 	bound := &exec.Cmd{Env: append([]string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}, env...)}
