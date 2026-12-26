@@ -8,6 +8,7 @@ SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' F
 -- The newest closed row of cause closed after since (after quiet_since for a quiet-watch close): a returning cause reopens it.
 SELECT id, coalesce(disposition_until > now(), false)::bool AS in_cooldown
 FROM problem WHERE cause = @cause AND state = 'closed'
+ AND (sqlc.narg(lifecycle)::text IS NULL OR lifecycle = sqlc.narg(lifecycle)::text)
  AND ((@incident::bool AND lifecycle = 'incident') OR disposition_until > now() OR closed_at > @since::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > @quiet_since::timestamptz))
  AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
@@ -673,7 +674,7 @@ FOR UPDATE;
 
 -- name: LatestDeliveryVerificationGap :one
 SELECT * FROM problem WHERE cause = $1
-ORDER BY (state = 'open') DESC, seq DESC LIMIT 1;
+ORDER BY (state = 'open') DESC, seq DESC LIMIT 1 FOR UPDATE;
 
 -- name: TaskStateShareNowait :one
 SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;

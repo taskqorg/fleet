@@ -130,7 +130,7 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	quietSince := tsOf(new(time.Now().Add(-problemQuietReopen)))
 	matchProject := p.Lifecycle == problemIncident || source == "placement-defect" && strings.HasSuffix(p.Cause, ":"+string(RefusalHostForge))
 	recent, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{
-		Cause: p.Cause, Since: since, Incident: p.Lifecycle == problemIncident && !p.KeepClosed, QuietSince: quietSince, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
+		Cause: p.Cause, Since: since, Incident: p.Lifecycle == problemIncident && !p.KeepClosed, Lifecycle: ptr(string(p.Lifecycle)), QuietSince: quietSince, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
 	})
 	if err == nil {
 		id := recent.ID
@@ -494,11 +494,11 @@ func closeProblems(q *Request, ids []string, reason, note, because string, coold
 		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, why); err != nil {
 			return err
 		}
-		if bot, ok := strings.CutPrefix(strings.TrimSuffix(p.Cause, ":down"), "duty:"); ok {
+		if bot, ok := strings.CutPrefix(strings.TrimSuffix(p.Cause, ":down"), "duty:"); ok && !bulk {
 			if err := q.db().BotWakesAgain(q.ctx(), bot); err != nil {
 				return err
 			}
-			if !bulk && q.app != nil {
+			if q.app != nil {
 				afterCommit(q, q.app.wakeBots)
 			}
 		}
@@ -2427,6 +2427,9 @@ func problemsWatch(q *Request) error {
 		if b.WakesFailing {
 			// Its items stand on the coordinator's list with it, and closing it wakes the bot once (BotWakesAgain).
 			down, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if errors.Is(err, pgx.ErrNoRows) { // A disposition can keep the Problem closed during its cooldown.
+				continue
+			}
 			if err != nil {
 				return err
 			}

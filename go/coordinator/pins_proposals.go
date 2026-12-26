@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -26,11 +25,6 @@ const (
 
 // pinsNoRunner: how many daily runs in a row GitHub gave the offline qualification no runner (pins-kind.yml, job decide).
 var pinsNoRunner = regexp.MustCompile(`<!-- fleet-pins-qualification:no-runner (\d+) ([A-Za-z ]+) -->`)
-
-var (
-	pinsMu   sync.Mutex
-	pinsLast *string // the lines last written; nil before the first pass, so a restart reconciles once
-)
 
 // pinsKind: the kind a proposal branch names ("cli" for automation/cli-pins), "" for any other branch.
 func pinsKind(ref string) string {
@@ -91,23 +85,13 @@ func pinsBodyFailures(body string) []string {
 	return failures
 }
 
-// pinsPass ends the qualifications of old heads, moves the current one and writes the lines when they changed since the
-// last pass.
+// pinsPass ends stale qualifications and reconciles each complete observation of the open proposals.
 func pinsPass(ctx context.Context, a *App, open []ghPull) error {
 	if err := pinsEndStale(ctx, a, open); err != nil {
 		return err
 	}
 	current := pinsProblems(open, pinsHostPass(ctx, a, open))
-	key := ""
-	for _, p := range current {
-		key += p.Cause + " " + p.Text + "\n"
-	}
-	pinsMu.Lock()
-	defer pinsMu.Unlock()
-	if pinsLast != nil && *pinsLast == key {
-		return nil
-	}
-	if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if err := problemsSet(q, "pins", "^pins:[a-z]+:[0-9a-f]+$", current); err != nil {
 			return err
 		}
@@ -117,9 +101,5 @@ func pinsPass(ctx context.Context, a *App, open []ghPull) error {
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	pinsLast = &key
-	return nil
+	})
 }

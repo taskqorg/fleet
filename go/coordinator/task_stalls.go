@@ -575,6 +575,11 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			return lookupErr
 		}
 		if blocker, ok := taskDeliveryRecoveryBlocker(rows); ok {
+			if blocker.QuestionID != nil {
+				if pending, err := q.db().ProblemQuestionOpen(q.ctx(), *blocker.QuestionID); err != nil || pending {
+					return err
+				}
+			}
 			legacy, err = blocker, nil
 			p.Cause = legacy.Cause
 			if err := retireDeliveryGapBlockers(q, evidence.TaskID); err != nil {

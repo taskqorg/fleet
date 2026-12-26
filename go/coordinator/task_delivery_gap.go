@@ -1066,15 +1066,23 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 		return err
 	}
 	_, inRecovery := taskDeliveryRecoveryBlocker(blockers)
-	settled := !openTask[string(current.State)] || inRecovery
+	terminal := !openTask[string(current.State)]
+	settled := terminal || inRecovery
 	open, err := q.db().LatestDeliveryVerificationGap(q.ctx(), deliveryGapCause(t.ID))
+	if err == nil && open.State == "open" && inRecovery && !terminal {
+		busy, err := deliveryGapHasWork(q, open)
+		if err != nil {
+			return err
+		}
+		settled = !busy
+	}
 	if err == nil && jsonPathString(open.Data, "delivery.headSha") == pr.HeadSHA &&
 		jsonPathString(open.Data, "delivery.mergeSha") == pr.MergeSHA &&
 		jsonPathString(open.Data, "delivery.deliveredAt") == pr.DeliveredAt &&
 		jsonPathString(open.Data, "liveCheck") == plan.key &&
 		jsonPathString(open.Data, "gapKind") == plan.kind && jsonPathString(open.Data, "reason") == plan.detail &&
 		(open.State == "open" || settled) {
-		if settled && open.State == "open" && (!openTask[string(current.State)] || strings.TrimSpace(open.Work) == "" && open.QuestionID == nil) {
+		if settled && open.State == "open" {
 			return problemsClear(q, []string{open.ID}, "The gap is retained in task delivery history.")
 		}
 		return nil

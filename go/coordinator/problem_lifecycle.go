@@ -77,6 +77,16 @@ func (p Problem) withLifecycle(source string, data []byte) Problem {
 	return p
 }
 
+func deliveryGapHasWork(q *Request, p db.Problem) (bool, error) {
+	if strings.TrimSpace(p.Work) != "" {
+		return true, nil
+	}
+	if p.QuestionID == nil {
+		return false, nil
+	}
+	return q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID)
+}
+
 func retireDeliveryGapBlockers(q *Request, taskID string) error {
 	rows, err := q.db().OpenDeliveryVerificationBlockers(q.ctx(), taskID)
 	if err != nil {
@@ -84,17 +94,15 @@ func retireDeliveryGapBlockers(q *Request, taskID string) error {
 	}
 	var ids []string
 	for _, row := range rows {
-		if row.Source != deliveryGapSource || strings.TrimSpace(row.Work) != "" {
+		if row.Source != deliveryGapSource {
 			continue
 		}
-		if row.QuestionID != nil {
-			open, err := q.db().ProblemQuestionOpen(q.ctx(), *row.QuestionID)
-			if err != nil {
-				return err
-			}
-			if open {
-				continue
-			}
+		busy, err := deliveryGapHasWork(q, row)
+		if err != nil {
+			return err
+		}
+		if busy {
+			continue
 		}
 		ids = append(ids, row.ID)
 	}

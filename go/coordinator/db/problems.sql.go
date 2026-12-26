@@ -239,7 +239,7 @@ func (q *Queries) DispatchRouteRecovered(ctx context.Context, arg DispatchRouteR
 
 const latestDeliveryVerificationGap = `-- name: LatestDeliveryVerificationGap :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by, lifecycle, target_kind, target_id, defect_class, disposition_until FROM problem WHERE cause = $1
-ORDER BY (state = 'open') DESC, seq DESC LIMIT 1
+ORDER BY (state = 'open') DESC, seq DESC LIMIT 1 FOR UPDATE
 `
 
 func (q *Queries) LatestDeliveryVerificationGap(ctx context.Context, cause string) (Problem, error) {
@@ -1499,13 +1499,15 @@ func (q *Queries) ProblemReassignOwner(ctx context.Context, arg ProblemReassignO
 const problemRecentClosed = `-- name: ProblemRecentClosed :one
 SELECT id, coalesce(disposition_until > now(), false)::bool AS in_cooldown
 FROM problem WHERE cause = $1 AND state = 'closed'
- AND (($2::bool AND lifecycle = 'incident') OR disposition_until > now() OR closed_at > $3::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > $4::timestamptz))
- AND (NOT $5::bool OR project_id IS NOT DISTINCT FROM $6::text)
+ AND ($2::text IS NULL OR lifecycle = $2::text)
+ AND (($3::bool AND lifecycle = 'incident') OR disposition_until > now() OR closed_at > $4::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > $5::timestamptz))
+ AND (NOT $6::bool OR project_id IS NOT DISTINCT FROM $7::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE
 `
 
 type ProblemRecentClosedParams struct {
 	Cause        string
+	Lifecycle    *string
 	Incident     bool
 	Since        pgtype.Timestamptz
 	QuietSince   pgtype.Timestamptz
@@ -1522,6 +1524,7 @@ type ProblemRecentClosedRow struct {
 func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClosedParams) (ProblemRecentClosedRow, error) {
 	row := q.db.QueryRow(ctx, problemRecentClosed,
 		arg.Cause,
+		arg.Lifecycle,
 		arg.Incident,
 		arg.Since,
 		arg.QuietSince,

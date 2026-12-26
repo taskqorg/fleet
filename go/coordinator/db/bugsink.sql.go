@@ -42,7 +42,8 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
   ORDER BY cause, closed_at DESC) p
  WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch','suppressed','cleared')
  AND (p.close_reason NOT IN ('cleared','suppressed') OR p.disposition_until IS NOT NULL)
- AND (p.disposition_until IS NULL OR p.disposition_until <= now()) AND (p.closed_at > $2::timestamptz OR p.close_reason = 'quiet-watch')
+ AND (p.disposition_until IS NULL OR p.disposition_until <= now())
+ AND (p.closed_at > $2::timestamptz OR p.close_reason = 'quiet-watch' OR p.disposition_until IS NOT NULL)
  AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch','suppressed','cleared') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq
@@ -62,8 +63,9 @@ type BugsinkClosedProblemsRow struct {
 	BugsinkProject string
 }
 
-// The newest closed row of each Bugsink cause without an open row, closed as fixed, nothing-to-do, duplicate or quiet-watch after since: the
-// reopen check of the bugsink-reopen pass. A duplicate counts only while its canonical problem (the note
+// The newest closed row of each Bugsink cause without an open row. Quiet watches and audited
+// dispositions stay eligible because an unresolved issue may recur without an alert.
+// A duplicate counts only while its canonical problem (the note
 // "Duplicate of P-<seq>" problemUpdateOp writes) is closed too, so one error never holds two open problems.
 func (q *Queries) BugsinkClosedProblems(ctx context.Context, arg BugsinkClosedProblemsParams) ([]BugsinkClosedProblemsRow, error) {
 	rows, err := q.db.Query(ctx, bugsinkClosedProblems, arg.Prefix, arg.Since)
