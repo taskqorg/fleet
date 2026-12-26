@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 import { lit } from '../harness.ts';
 import { checkServer, OWNER } from './seed.ts';
 
+process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
 const { origin, seed, close } = await checkServer();
 try {
   const session = 'fixture-smoke-session';

@@ -305,6 +305,8 @@ One pull request per item, in this order. Items 1 and 2 wait for #191: the rules
 
 ## Checks per change
 
+The hosted smoke command prints each phase before starting it and fails after 10 minutes if it stalls. The trial prints each scenario before running it. Its PostgreSQL sessions bound the statements used to observe held locks, so a missed lock observation can fail the scenario and release the fixture.
+
 Owner decision of 2026-11-25. It replaced the selected-gate qualification (test selection, `-race` runs and the test suites of the time).
 
 **Why.** Measured on the merge queue from 2026-11-16 to 2026-11-25: 500 runs, 148 failed (30 %); a run took 6 to 9 minutes (median about 6). The critical path was `go-tests (unit)` (about 300 s: the coordinator package 177 s and the executor 94 s under `-race`), the outside tests (278 tests, about 800 s of test time, 250 to 630 s per run) and the browser checks (about 170 s). The most frequent failures were flaky tests, not bugs (`TestDownloadEmptyFileProviderStalls` 8 times, the scaled definition-usage test 6, `TestAgentToolRowOvertakesOtherExecutionsEvents` 6, `TestForgeReviewRoute` 5). Every small change paid minutes of tests, and the suites filled the hosts with test clusters and caches.

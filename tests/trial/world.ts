@@ -157,12 +157,30 @@ export async function startWorld() {
 
   // One psql session: a transaction held open while the smoke works.
   const session = () => {
-    const p = spawn('psql', ['-X', '-At', '-h', pgdata, '-p', pgport, '-U', 'postgres', '-d', c.sql('SELECT current_database()').trim(), '-v', 'ON_ERROR_STOP=1'], {stdio: ['pipe', 'pipe', 'inherit']});
+    const p = spawn('psql', ['-X', '-At', '-h', pgdata, '-p', pgport, '-U', 'postgres', '-d', c.sql('SELECT current_database()').trim(), '-v', 'ON_ERROR_STOP=1'], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      // End a blocked SQL statement before the client's 30 s deadline. EOF alone cannot interrupt it.
+      env: {...process.env, PGOPTIONS: '-c statement_timeout=25000'},
+    });
+    const closed = new AbortController();
+    p.on('error', err => closed.abort(err));
+    p.stdin.on('error', err => closed.abort(err));
+    const ended = new Promise<void>(resolve => p.once('close', (code, signal) => {
+      closed.abort(Error(`psql session closed (${signal ?? code})`));
+      resolve();
+    }));
     let out = '', n = 0; const more = new EventEmitter();
     p.stdout.on('data', b => { out += b; more.emit('data'); });
     return {
-      query: async (text: string, ms = 30_000) => { const mark = `--${++n}--`, signal = AbortSignal.timeout(ms); out = ''; p.stdin.write(`${text}\n\\echo ${mark}\n`); while (!out.includes(mark)) await once(more, 'data', {signal}); return out.slice(0, out.indexOf(mark)).trim(); },
-      end: async () => { p.stdin.end(); if (p.exitCode === null) await once(p, 'exit'); },
+      query: async (text: string) => {
+        const mark = `--${++n}--`, signal = AbortSignal.any([closed.signal, AbortSignal.timeout(30_000)]);
+        signal.throwIfAborted();
+        out = '';
+        p.stdin.write(`${text}\n\\echo ${mark}\n`);
+        while (!out.includes(mark)) await once(more, 'data', {signal});
+        return out.slice(0, out.indexOf(mark)).trim();
+      },
+      end: async () => { p.stdin.end(); await ended; },
     };
   };
 
