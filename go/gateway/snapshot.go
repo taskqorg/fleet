@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -180,7 +182,8 @@ func parseSnapshot(data []byte) (*snapshot, error) {
 		}
 		s.tokens[t.Sha256] = t
 	}
-	s.revision = sha(string(data))[:12]
+	digest := sha256.Sum256(data)
+	s.revision = hex.EncodeToString(digest[:6])
 	return s, nil
 }
 
@@ -318,19 +321,13 @@ func (g *gateway) dropCounted(old, now *snapshot) {
 	}
 }
 
-// authenticate finds the token's run, else rereads the snapshot once (a token minted after the last adoption).
-// Rereads are coalesced: a caller that finds one running waits for it instead of starting another.
+// On a token miss, check for a snapshot published after the last adoption.
 func (g *gateway) authenticate(bearer string) *token {
 	hash := sha(bearer)
 	if t := g.snapshot.Load().tokens[hash]; t != nil {
 		return t
 	}
-	if g.reread.TryLock() {
-		g.refresh(true)
-	} else {
-		g.reread.Lock()
-	}
-	g.reread.Unlock()
+	g.refresh(false)
 	return g.snapshot.Load().tokens[hash]
 }
 

@@ -223,6 +223,9 @@ func (g *gateway) send(caller context.Context, method, url, keyHeader, value str
 	}
 	defer response.Body.Close()
 	timer.Reset(g.config.requestTimeout)
+	if response.ContentLength > providerBytes {
+		return response, nil, errBody{errors.New("too large")}
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, providerBytes+1))
 	if err == nil && len(data) > providerBytes {
 		err = errors.New("too large")
@@ -565,7 +568,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		}
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
-		data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
+		if bytes.Contains(data, []byte(value)) {
+			data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
+		}
 		if rejectedAppToken != "" {
 			data = bytes.ReplaceAll(data, []byte(rejectedAppToken), []byte("[key]"))
 		}
@@ -622,8 +627,16 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		}
 		if status == 401 || (installation != nil && status == 402) || (status == http.StatusForbidden && !callForbidden) || status == 432 || status == 433 {
 			// Redact over the whole body first, so a key cut at the 500-character mark cannot leave a prefix behind.
-			message := []rune(strings.ReplaceAll(strings.ToValidUTF8(string(data), "\ufffd"), value, "[key]"))
-			text := string(message[:min(len(message), 500)])
+			message := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\ufffd"), value, "[key]")
+			n := 0
+			for i := range message {
+				if n == 500 {
+					message = message[:i]
+					break
+				}
+				n++
+			}
+			text := strings.Clone(message)
 			a.problem, a.problemStatus = &text, status
 		}
 		return a
@@ -931,6 +944,9 @@ func (g *gateway) finish(w http.ResponseWriter, q *request, a *answer, transfer 
 	line := g.line(q, a)
 	line.Phase, line.Transfer = q.phase, transfer
 	g.spool.append(line)
+	controller := http.NewResponseController(w)
+	controller.SetWriteDeadline(time.Now().Add(g.config.requestTimeout))
+	defer controller.SetWriteDeadline(time.Time{})
 	replyCall(w, q, a)
 }
 

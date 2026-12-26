@@ -26,6 +26,9 @@ const (
 	CallNotEvidence CallClass = "not-evidence"
 )
 
+// GatewayBusyCode is a temporary refusal before the gateway sent the call upstream.
+const GatewayBusyCode = "gateway-busy"
+
 var callErrorCodes = map[CallClass][]string{
 	CallCaller: {
 		"bad-query", "query-refused", "bad-path", "file-not-found", "bad-request", "bad-telegram-media",
@@ -45,7 +48,7 @@ var callErrorCodes = map[CallClass][]string{
 		"download-cut", "download-unfinished", "upload-unfinished", "commit-unconfirmed",
 		"site-catalog-unavailable", "site-catalog-invalid", "server-command-unknown", "server-command-failed", "server-change-unconfirmed",
 	},
-	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted", "reply-not-stored", SQLReadBusy},
+	CallNotEvidence: {"intake-paused", "budget-reached", "draining", GatewayBusyCode, "upload-interrupted", "reply-not-stored", SQLReadBusy},
 }
 
 // CallErrorClass is the shared interpretation of a gateway error code.

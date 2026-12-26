@@ -28,6 +28,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/stdlib"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -248,9 +249,21 @@ func (g *gateway) accessPG(name string, l *accessLink, a *contract.GatewayAccess
 		return cur.client.DialContext(ctx, "tcp", addr)
 	}
 	cfg.LookupFunc = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+	boundPostgresReply(cfg)
 	l.db = stdlib.OpenDB(*cfg)
 	l.db.SetConnMaxIdleTime(5 * time.Minute)
 	return l.db, nil
+}
+
+func boundPostgresReply(cfg *pgx.ConnConfig) {
+	build := cfg.BuildFrontend
+	cfg.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		f := build(r, w)
+		// The driver reads an entire message before the row budget can be checked.
+		// Leave room above the JSON cap for PostgreSQL's field and wire overhead.
+		f.SetMaxBodyLen(2 * providerBytes)
+		return f
+	}
 }
 
 // accessArgs: the arguments of a project access tool.
@@ -375,11 +388,16 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 			return out, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, text)
+	queryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rows, err := tx.QueryContext(queryCtx, text)
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
+	defer func() {
+		cancel()
+		rows.Close()
+	}()
 	if out.Columns, err = rows.Columns(); err != nil {
 		return out, err
 	}
@@ -422,6 +440,7 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 	out.RowCount = len(out.Rows)
 	if out.Truncated {
 		out.Note = fmt.Sprintf("stopped after %d rows: maxRows or the reply size limit of %d bytes; narrow the query or page with LIMIT/OFFSET", out.RowCount, cap)
+		return out, nil
 	}
 	return out, rows.Err()
 }
@@ -494,10 +513,13 @@ func (g *gateway) queryColumns(ctx context.Context, db *sql.DB, text string) str
 func accessQueryError(err error) string {
 	var pe *pgconn.PgError
 	var my *mysql.MySQLError
+	var tooLarge *pgproto3.ExceededMaxBodyLenErr
 	var state string
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "caller-cancelled"
+	case errors.As(err, &tooLarge):
+		return "reply-too-large"
 	case errors.As(err, &pe):
 		state = pe.Code
 	case errors.As(err, &my):
@@ -565,6 +587,10 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 	ctx, cancel := context.WithTimeout(callerCtx, g.config.requestTimeout*4)
 	defer cancel()
 	failed := func(status int, code string, err error, detail string) *answer {
+		if code == "reply-too-large" {
+			status = 413
+			err = errors.New("a PostgreSQL reply message exceeds 32 MiB; select fewer fields or smaller values")
+		}
 		if code == "caller-cancelled" || errors.Is(callerCtx.Err(), context.Canceled) {
 			status, code, err = 499, "caller-cancelled", context.Canceled
 		}
