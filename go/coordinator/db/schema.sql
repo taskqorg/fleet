@@ -645,6 +645,24 @@ CREATE TABLE delivery_state (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE delivery_test_report (
+  "run_id" bigint NOT NULL,
+  "attempt" bigint NOT NULL,
+  "job_id" bigint NOT NULL,
+  "head" text NOT NULL,
+  "pr_number" bigint,
+  "event" text NOT NULL,
+  "runner" text NOT NULL,
+  "conclusion" text NOT NULL,
+  "completed_at" timestamp with time zone NOT NULL,
+  "state" text NOT NULL,
+  "artifact_id" bigint,
+  "archive_digest" text,
+  "compressed_report" bytea,
+  "summary" jsonb,
+  "source_run_id" bigint,
+  "source_attempt" bigint
+);
 CREATE TABLE delivery_ui_seen (
   "version" text NOT NULL,
   "seen_at" text NOT NULL,

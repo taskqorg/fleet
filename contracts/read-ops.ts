@@ -47,6 +47,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "delivery_history",
   "delivery_regressions",
   "delivery_status",
+  "delivery_test_report",
   "design_review_get",
   "design_unsealed_get",
   "entity_card",

@@ -850,6 +850,101 @@ func (v *DeliveryStatusRequest) Validate() error {
 	return nil
 }
 
+type DeliveryTestComparison struct {
+	Delta   *float64 `json:"delta,omitempty"`
+	Group   string   `json:"group"`
+	Median  *float64 `json:"median,omitempty"`
+	Now     *float64 `json:"now,omitempty"`
+	Outcome string   `json:"outcome"`
+	Package string   `json:"package"`
+	Repeat  int64    `json:"repeat"`
+	Samples int64    `json:"samples"`
+	Stream  string   `json:"stream"`
+	Test    string   `json:"test"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryTestComparison) Validate() error {
+	return nil
+}
+
+type DeliveryTestGroupSample struct {
+	Elapsed *float64               `json:"elapsed,omitempty"`
+	End     *string                `json:"end,omitempty"`
+	Id      int64                  `json:"id"`
+	Outcome string                 `json:"outcome"`
+	Parent  *int64                 `json:"parent,omitempty"`
+	Pauses  []DeliveryTestInterval `json:"pauses,omitempty"`
+	Repeat  int64                  `json:"repeat"`
+	Start   *string                `json:"start,omitempty"`
+	Test    *string                `json:"test,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryTestGroupSample) Validate() error {
+	for i := range v.Pauses {
+		if err := Check(&v.Pauses[i], "pauses"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type DeliveryTestInterval struct {
+	Cont  *string `json:"cont,omitempty"`
+	Pause *string `json:"pause,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryTestInterval) Validate() error {
+	return nil
+}
+
+type DeliveryTestReportReply struct {
+	Compile       *float64                  `json:"compile,omitempty"`
+	Execution     *float64                  `json:"execution,omitempty"`
+	GroupSamples  []DeliveryTestGroupSample `json:"groupSamples,omitempty"`
+	Increases     []DeliveryTestComparison  `json:"increases,omitempty"`
+	SourceAttempt *int64                    `json:"sourceAttempt,omitempty"`
+	SourceRun     *int64                    `json:"sourceRun,omitempty"`
+	State         string                    `json:"state"`
+	Tests         []DeliveryTestComparison  `json:"tests,omitempty"`
+	Url           *string                   `json:"url,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryTestReportReply) Validate() error {
+	for i := range v.GroupSamples {
+		if err := Check(&v.GroupSamples[i], "groupSamples"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Increases {
+		if err := Check(&v.Increases[i], "increases"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Tests {
+		if err := Check(&v.Tests[i], "tests"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type DeliveryTestReportRequest struct {
+	Attempt int64   `json:"attempt"`
+	Group   *string `json:"group,omitempty"`
+	Job     int64   `json:"job"`
+	Run     int64   `json:"run"`
+	Stream  *string `json:"stream,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryTestReportRequest) Validate() error {
+	return nil
+}
+
 type DeliveryTrendDay struct {
 	Day   string         `json:"day"`
 	Stats []DeliveryStat `json:"stats"`
@@ -4245,6 +4340,7 @@ func init() {
 		"delivery_history":      {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Delivered pull requests and releases with their checks, optionally of one number or release or a time range", Changes: []string{"delivery:delivery-pr:", "delivery:delivery-run:", "delivery:delivery-release:", "delivery:delivery-check:"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"number\":{\"$comment\":\"one pull request and its merge-queue runs\",\"type\":\"integer\"},\"release\":{\"$comment\":\"exact release tag; selects its pull requests regardless of the date window\",\"type\":\"string\"},\"since\":{\"$comment\":\"RFC 3339 time or YYYY-MM-DD; default 7 days ago. Pull requests by merge time, runs by creation, releases by publication\",\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"delivery_regressions":  {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Delivery checks that regressed against the baseline, optionally of one check", Changes: []string{"delivery:delivery-pr:", "delivery:delivery-run:", "delivery:delivery-release:", "delivery:delivery-check:"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"check\":{\"$comment\":\"run the check now (full access) instead of returning the last one\",\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"delivery_status":       {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "All projects the caller may see, narrowed to projectIds when given; a repository shows when a project the caller sees, in projectIds and not in excludeProjectIds, lists it.", Changes: []string{"delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"$comment\":\"All projects the caller may see, narrowed to projectIds when given; a repository shows when a project the caller sees, in projectIds and not in excludeProjectIds, lists it.\",\"additionalProperties\":true,\"properties\":{\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
+		"delivery_test_report":  {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read test telemetry for one Fleet CI run, attempt and job. With a group and stream, include that group’s detailed timings.", InputSchema: json.RawMessage("{\"properties\":{\"attempt\":{\"type\":\"integer\"},\"group\":{\"type\":\"string\"},\"job\":{\"type\":\"integer\"},\"run\":{\"type\":\"integer\"},\"stream\":{\"type\":\"string\"}},\"required\":[\"run\",\"attempt\",\"job\"],\"type\":\"object\"}")},
 		"execution_differences": {Read: true, Long: false, Errors: []int{403, 409, 503}, Auth: "person", Agent: "tool", Description: "previous: the earlier execution of the same session.", InputSchema: json.RawMessage("{\"$comment\":\"previous: the earlier execution of the same session.\",\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"},\"previous\":{\"type\":\"string\"}},\"required\":[\"executionId\",\"previous\"],\"type\":\"object\"}")},
 		"execution_events":      {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Read events in order for a visible agent_run or host_job by executionId. Inspect a pipeline_run with pipeline_get by runId. For a pipeline_step, pass its parent run's ID and find the step in plan.entries. Use pipeline_history to find run IDs by project. For a step's agent or host job events, use the plan entry's execution.nativeExecutionId when present and visible.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
 		"execution_status":      {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "bound:session", Description: "Read execution state, observation, report, stop outcome, next action and resume info. The direct API requires executionId. In a host agent call, omit arguments for your current run. Pass sessionId alone for the latest execution of your own session, a session you started, or a session owned by your bot or attached to a task it manages. The owner bot of an open Problem linked to the task and the project duty or PM bot may also pass a task sessionId within their director’s project grants. The caller may also look up a conversation in its own execution project with a current grant. Use executions_list when available to inspect other visible runs. For a project_readiness or project_prepare_checkout host job started from your session, pass its executionId alone. A host job has no sessionId. In host agent calls, other executionId values resolve to your current run.", Changes: []string{"event", "execution"}, AgentInputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"description\":\"Host-job execution ID returned by project_readiness for a check started from this session.\",\"type\":\"string\"},\"sessionId\":{\"description\":\"Conversation ID for the latest execution of an authorized session.\",\"type\":\"string\"}},\"type\":\"object\"}"), InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"description\":\"Execution ID of the run or host job to read.\",\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},

@@ -84,10 +84,10 @@ function testFiles(goDir: string): Map<string, Record<string, string>> {
   return out;
 }
 
-type Event = { Action: string; Package?: string; Test?: string; Elapsed?: number; Output?: string };
+export type GoTestEvent = { Action: string; Package?: string; Test?: string; Elapsed?: number; Output?: string; Time?: string };
 
 // listed: per package (fleet/<pkg>), the top-level tests its shards must run.
-export function summarize(events: Event[], listed: Map<string, string[]>) {
+export function summarize(events: GoTestEvent[], listed: Map<string, string[]>) {
   const pkgs = new Map<string, { seconds: number; cached: boolean; failed: boolean }>();
   const output = new Map<string, string[]>(), failedTests: string[] = [], ran = new Set<string>();
   for (const e of events) {
@@ -109,11 +109,11 @@ export function summarize(events: Event[], listed: Map<string, string[]>) {
 }
 
 function summaryCmd(out: string, wall: number, budget: number, compile?: number): number {
-  const events: Event[] = [];
+  const events: GoTestEvent[] = [];
   for (const f of readdirSync(out).filter(f => f.endsWith('.json') && f !== 'cost.json').sort())
     for (const line of readFileSync(join(out, f), 'utf8').split('\n')) {
       if (!line.startsWith('{')) { if (line.trim()) console.log(`${f}: ${line}`); continue; }
-      let e: Event;
+      let e: GoTestEvent;
       try { e = JSON.parse(line); } catch { console.log(`${f}: ${line}`); continue; }
       // A compile error has no package event of its own: print the compiler output as it comes.
       if (e.Action === 'build-output') process.stdout.write(e.Output ?? '');
@@ -165,7 +165,7 @@ function selfCheck() {
     'c_test.go': 'func TestD(t *testing.T) { helper(t) }\nfunc TestMain(m *testing.M) {}\n',
   });
   assert.deepEqual(c, { tests: 4, pg: 3, pure: 1 });
-  const ev: Event[] = [
+  const ev: GoTestEvent[] = [
     { Action: 'run', Package: 'fleet/coordinator', Test: 'TestA' }, { Action: 'run', Package: 'fleet/coordinator', Test: 'TestA/x' },
     { Action: 'pass', Package: 'fleet/coordinator', Elapsed: 2 }, { Action: 'pass', Package: 'fleet/coordinator', Elapsed: 3 },
     { Action: 'output', Package: 'fleet/x', Output: 'ok  \tfleet/x\t(cached)\n' }, { Action: 'pass', Package: 'fleet/x', Elapsed: 0 },

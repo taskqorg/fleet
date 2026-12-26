@@ -102,12 +102,15 @@ smoke_checks() {
 go_test_checks() {
   local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
   [ -n "$out" ] || out=$(mktemp -d)
-  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -rf "$out"/*.json "$out"/*.regex "$out"/*.list "$out/bin"
+  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -rf "$out"/*.json "$out"/*.regex "$out"/*.list "$out/bin" "$out/timing.tsv" "$out/go-tests-v1.json.gz"
+  [ -z "${FLEET_GO_TEST_REPORT:-}" ] || date -u +%FT%T.%NZ > "$out/timing.tsv" || true
   go_test_build "$out" || { echo "check: the Go test binaries did not build"; exit 1; }
   compile=$((SECONDS - t))
+  [ -z "${FLEET_GO_TEST_REPORT:-}" ] || date -u +%FT%T.%NZ >> "$out/timing.tsv" || true
   t=$SECONDS
   go_test_run "$out" || failed=1
   wall=$((SECONDS - t))
+  [ -z "${FLEET_GO_TEST_REPORT:-}" ] || date -u +%FT%T.%NZ >> "$out/timing.tsv" || true
   echo "check: go test compile $compile s (no limit), run $wall s (expected up to $expected s)"
   node scripts/go-test-cost.ts summary "$out" "$wall" "$expected" "$compile" || failed=1
   [ "$failed" = 0 ] || { echo "check: go test failed (output above; go test -json files in $out)"; exit 1; }

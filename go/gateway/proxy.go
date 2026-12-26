@@ -70,6 +70,7 @@ type body struct {
 	data                   []byte
 	uncertainOnServerError bool
 	ciLog                  *deliveryCILog
+	ciArtifact             *deliveryCIArtifact
 	// A file body: its reader, length and content type. stall bounds each read of it, answer the wait for the response
 	// headers after its last byte.
 	open          func() io.Reader
@@ -433,6 +434,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			}
 		}
 		send := func(ctx context.Context) (*http.Response, []byte, error) {
+			if b.ciArtifact != nil {
+				return g.readDeliveryCIArtifact(ctx, *b.ciArtifact, value)
+			}
 			if b.ciLog != nil {
 				return g.readDeliveryCILog(ctx, *b.ciLog, value)
 			}
@@ -824,6 +828,17 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		ciLog = &job
 	}
+	var ciArtifact *deliveryCIArtifact
+	if q.tool == "delivery_ci_artifact" {
+		if q.run == nil || q.run.ProjectId != "fleet" {
+			return refusal(403, "error", "project-scope", "CI artifact reads are restricted to the Fleet project")
+		}
+		artifact, ok := deliveryCIArtifactRequest(c.Provider, q.p.BaseUrl, raw)
+		if !ok {
+			return refusal(400, "error", "bad-request", "a positive Fleet CI run, attempt, job and supported artifact kind are required")
+		}
+		ciArtifact = &artifact
+	}
 	projectCreate := q.tool == "project_create" && (c.Provider == "youtrack" || c.Provider == "youtrack-legacy-attachments")
 	handoffResolve := c.Provider == "youtrack" && q.tool == "handoff_resolve"
 	outsideWrite := c.Provider == "youtrack" && (q.tool == "outside_comment_add" || q.tool == "outside_issue_create" || q.tool == "outside_issue_update")
@@ -874,7 +889,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		return g.serveDownload(w, r, q, path, sent)
 	}
-	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: singleWrite, ciLog: ciLog})
+	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: singleWrite, ciLog: ciLog, ciArtifact: ciArtifact})
 }
 
 // line is the spool record of an answered call.

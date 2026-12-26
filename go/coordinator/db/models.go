@@ -1077,6 +1077,25 @@ type DeliveryState struct {
 	TombstonedAt *time.Time
 }
 
+type DeliveryTestReport struct {
+	RunID            int64
+	Attempt          int64
+	JobID            int64
+	Head             string
+	PrNumber         *int64
+	Event            string
+	Runner           string
+	Conclusion       string
+	CompletedAt      time.Time
+	State            string
+	ArtifactID       *int64
+	ArchiveDigest    *string
+	CompressedReport []byte
+	Summary          []byte
+	SourceRunID      *int64
+	SourceAttempt    *int64
+}
+
 type DeliveryUiSeen struct {
 	Version      string
 	SeenAt       string

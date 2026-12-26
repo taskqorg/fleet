@@ -321,7 +321,7 @@ func downloadCITrace(get ciGet, target string, ref contract.RepoRef) ([]byte, co
 		// One signed storage hop, with no API headers. The shared HTTP client refuses subsequent redirects.
 		location, err := url.Parse(resp.Header.Get("Location"))
 		resp.Body.Close()
-		if err != nil || !ciSignedDownloadAllowed(location, ref.Host) {
+		if err != nil || !SignedDownloadAllowed(location, ref.Host) {
 			return nil, contract.PublishingCIScanStatusUnsupportedRedirect
 		}
 		resp, err = get(location.String(), false)
@@ -356,7 +356,8 @@ func downloadCITrace(get ciGet, target string, ref contract.RepoRef) ([]byte, co
 	return nil, contract.PublishingCIScanStatusUnavailable
 }
 
-func ciSignedDownloadAllowed(location *url.URL, forgeHost string) bool {
+// SignedDownloadAllowed verifies the storage destination before a credential-free CI download.
+func SignedDownloadAllowed(location *url.URL, forgeHost string) bool {
 	if location.Scheme != "https" || location.User != nil || location.Fragment != "" ||
 		(location.Port() != "" && location.Port() != "443") {
 		return false

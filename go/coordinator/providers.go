@@ -1219,6 +1219,13 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo", "run_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "run_id": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$"}
    },
+   "delivery_ci_artifact": {
+    "method": "GET",
+    "path": "/repos/taskqorg/fleet/actions/runs/{run_id}/attempts/{attempt}?job={job_id}&kind={kind}",
+    "coordinatorRequires": "run_jobs", "serviceActor": "coordinator",
+    "unit": "requests", "charge": "free", "idempotent": true, "forbiddenIsCall": true,
+    "pathPatterns": {"run_id": "^[0-9]+$", "attempt": "^[0-9]+$", "job_id": "^[0-9]+$", "kind": "^(go-test|fleet-ui)$"}
+   },
    "run_attempt": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}",
