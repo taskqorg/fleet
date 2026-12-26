@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -796,6 +797,14 @@ func spanUploadHistogram(hb *obs.Span) {
 	}
 }
 
+var heartbeatReadingsCall = &boundedCall[heartbeatReadings]{name: "heartbeat-readings"}
+
+type heartbeatReadings struct {
+	metrics  obs.Span
+	activity hostMemoryActivity
+	table    []proc
+}
+
 // heartbeat writes host.heartbeat with host readings and, as its children, one process.reading per running Fleet
 // process. prev holds each Fleet pid's CPU seconds at the previous beat.
 func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, memoryOnset *hostMemoryOnset, cpu *hostCPUSampler) {
@@ -811,12 +820,39 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		}
 		lock.Close()
 	}
+	hb.Set("fleet.cpus", strconv.Itoa(runtime.NumCPU()))
+	previousActivity := *memoryActivity
+	readings, ok := heartbeatReadingsCall.run(probeSlowAfter, func() heartbeatReadings {
+		return readHeartbeat(root, previousActivity, cpu)
+	})
+	if ok {
+		hb.Load1, hb.MemFree, hb.DiskFree = readings.metrics.Load1, readings.metrics.MemFree, readings.metrics.DiskFree
+		maps.Copy(hb.Attrs, readings.metrics.Attrs)
+		*memoryActivity = readings.activity
+		recordProcessReadings(ctx, prev, readings.table)
+	} else {
+		const reason = "heartbeat readings timed out or still running"
+		hb.Set("missing.load1", reason)
+		hb.Set("missing.mem_free", reason)
+		hb.Set("missing.swap", reason)
+		hb.Set("missing.disk_free", reason)
+		hb.Set("missing.work_disk_free", reason)
+		*memoryActivity = nil
+		clear(prev)
+	}
+	memoryOnset.record(ctx, hb, time.Now())
+	hb.End(nil)
+}
+
+// The collector owns its scratch readings and CPU sampler until it exits, even if the heartbeat has moved on.
+func readHeartbeat(root string, activity hostMemoryActivity, cpu *hostCPUSampler) heartbeatReadings {
+	var readings heartbeatReadings
+	hb := &readings.metrics
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
 	} else {
 		hb.Set("missing.load1", "unreadable")
 	}
-	hb.Set("fleet.cpus", strconv.Itoa(runtime.NumCPU()))
 	memAt := time.Now().UnixMilli()
 	if free, total, ok := memory(); ok {
 		hb.MemFree = &free
@@ -840,8 +876,8 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		hb.Set("fleet.top", topAttr(pressure.Top))
 	}
 	recordHostCPU(hb, pressure.TopCpu, workers)
-	memoryActivity.sample(hb)
-	memoryOnset.record(ctx, hb, time.Now())
+	activity.sample(hb)
+	readings.activity = activity
 	if pressure.SwapUsed == nil {
 		hb.Set("missing.swap", "unavailable")
 	}
@@ -866,7 +902,12 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	} else {
 		hb.Set("missing.work_disk_free", "unavailable")
 	}
-	if table, err := processes(); err == nil {
+	readings.table, _ = processes()
+	return readings
+}
+
+func recordProcessReadings(ctx context.Context, prev map[int]float64, table []proc) {
+	if table != nil {
 		// CPU per beat is summed per pid (CPU now minus at the last beat, all of it for a pid started since), so a
 		// child that exited does not pull the total down; its last minute is lost.
 		type sum struct {
@@ -911,7 +952,6 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 			prev[0] = 0 // a beat happened: the next one is not the first
 		}
 	}
-	hb.End(nil)
 }
 
 func commandSpanRun(run *contract.CommandRun, execution string) obs.Run {
