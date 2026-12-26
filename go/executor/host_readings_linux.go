@@ -5,11 +5,13 @@ package main
 import (
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"fleet/contract"
 	"fleet/obs"
 )
 
@@ -26,29 +28,64 @@ func load1() (float64, bool) {
 	return v, err == nil
 }
 
-// memory: MemAvailable and MemTotal of /proc/meminfo, bytes. In WSL this is the VM's memory.
+// memory reports the available and total bytes usable within the Linux memory domain.
 func memory() (free, total float64, ok bool) {
-	b, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
+	m, ok := meminfo("MemAvailable", "MemTotal")
+	free, total = m["MemAvailable"], m["MemTotal"]
+	if !ok || total <= 0 {
 		return 0, 0, false
 	}
-	for _, l := range strings.Split(string(b), "\n") {
-		f := strings.Fields(l)
-		if len(f) < 2 {
+	const root = "/sys/fs/cgroup"
+	membership, _ := os.ReadFile("/proc/self/cgroup")
+	for line := range strings.SplitSeq(string(membership), "\n") {
+		group, unified := strings.CutPrefix(line, "0::")
+		if !unified {
 			continue
 		}
-		v, err := strconv.ParseFloat(f[1], 64)
-		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			continue
+		for dir := filepath.Join(root, filepath.Clean("/"+group)); ; dir = filepath.Dir(dir) {
+			limit := cgroupMemoryBytes(dir, "memory.max")
+			if limit >= 0 {
+				total = min(total, limit)
+				if current := cgroupMemoryBytes(dir, "memory.current"); current >= 0 {
+					free = min(free, max(0, limit-current))
+				} else {
+					return 0, 0, false
+				}
+			}
+			if dir == root {
+				break
+			}
 		}
-		switch f[0] {
-		case "MemAvailable:":
-			free, ok = v*1024, true
-		case "MemTotal:":
-			total = v * 1024
+		break
+	}
+	return min(free, total), total, true
+}
+
+func cgroupMemoryBytes(dir, name string) float64 {
+	data, _ := os.ReadFile(filepath.Join(dir, name))
+	value, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return -1 // missing or unlimited
+	}
+	return float64(value)
+}
+
+func (previous *hostMemoryActivity) placement(out *contract.HostLoad) {
+	pressure, _ := os.ReadFile("/proc/pressure/memory")
+	if value, ok := pressureAverage(string(pressure), "some"); ok {
+		out.MemorySomeAvg10 = &value
+	}
+	vmstat, _ := os.ReadFile("/proc/vmstat")
+	current := make(hostMemoryActivity)
+	for row, target := range map[string]**int64{"pswpin": &out.SwapInPages, "pswpout": &out.SwapOutPages} {
+		if value, ok := kernelCounter(string(vmstat), row, ""); ok {
+			current[row] = value
+			if last, ok := (*previous)[row]; ok && value >= last && value-last <= math.MaxInt64 {
+				*target = new(int64(value - last))
+			}
 		}
 	}
-	return free, total, ok && total > 0 // no MemAvailable (old kernels): unknown, never 0
+	*previous = current
 }
 
 // processEnv: one variable of a process's environment (/proc/<pid>/environ), readable for the executor's own user.

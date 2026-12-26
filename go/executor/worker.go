@@ -131,13 +131,14 @@ type workerExit struct {
 	CPUSeconds          float64                            `json:"cpuSeconds"`
 	HasCPU              bool                               `json:"hasCpu"`
 	PeakRSS             uint64                             `json:"peakRss"`
+	ScopeMemory         workerScopeMemory                  `json:"scopeMemory,omitzero"`
 	Resources           *contract.ExecutionResourceSummary `json:"resources,omitempty"`
 	StderrTail          *string                            `json:"stderrTail,omitempty"`
 }
 
 func (ex *workerExit) failureReason() string {
 	if ex.OOMKilled {
-		return "out of memory"
+		return contract.RunOutOfMemory
 	}
 	if ex.QuotaRejected {
 		return antigravityQuotaStop
@@ -548,6 +549,7 @@ func runWorker(args []string) error {
 	}
 
 	cmd := &exec.Cmd{Path: spec.CmdPath, Args: append([]string(nil), spec.CmdArgs...), Env: append([]string(nil), spec.CmdEnv...), Dir: spec.CmdDir}
+	passEnv(cmd, "GOMAXPROCS")
 	if capturePipe != nil {
 		if spec.Kind != "script" || spec.UseMCP || cmd.Path != exe() || len(cmd.Args) != 3 || cmd.Args[1] != "design-capture-client" {
 			return errCaptureBroker
@@ -1286,6 +1288,11 @@ func runWorker(args []string) error {
 	if spec.Kind == "harness" {
 		ex.WorktreeObservation = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "exit")
 	}
+	if scope != "" {
+		ex.ScopeMemory = workerScopeMemory{
+			Peak: memoryBytes(cgroupValue(scope, "memory.peak")), Limit: memoryBytes(cgroupValue(scope, "memory.max")),
+		}
+	}
 	return writeWorkerExit(workerDir, ex)
 }
 
@@ -1320,6 +1327,7 @@ type liveWorker struct {
 	lastSeq      uint64
 	offset       int64
 	scoped       bool
+	scopePeak    uint64
 	noStartReply bool
 }
 
@@ -1328,7 +1336,7 @@ func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *b
 }
 
 func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, authority *browserAuthority, capture *captureUploadAuthority) (*live, error) {
-	spec.Scoped = e.scopeWorkers
+	spec.Scoped = e.workerSlicePath != ""
 	spec.Traceparent = str0(c.Traceparent())
 	if spec.Kind == "harness" {
 		// The worker's environment carries no PATH: hand it the Git the executor finds.
@@ -1355,6 +1363,7 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	defer pr.Close()
 	cmd := newCmd(exe(), e.root)
 	cmd.Args = append(cmd.Args, "run-worker", wdir)
+	setEnv(cmd, "GOMAXPROCS", workerGoProcs())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err == nil {
@@ -1401,7 +1410,7 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		}
 		defer lock.Close()
 		cmd.ExtraFiles = append(cmd.ExtraFiles, lock)
-		scopeWorkerCommand(cmd, wdir)
+		scopeWorkerCommand(cmd, wdir, e.workerScopeProperties...)
 	}
 	run := obs.Run{ExecutionID: spec.Execution}
 	tp, _, _ := strings.Cut(runTrace(&spec), " ")
@@ -1586,7 +1595,11 @@ func workerLockAlive(workerDir string) (alive bool, err error) {
 	}
 	defer f.Close()
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return true, nil
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return true, nil
+		}
+		// Existing cleanup callers treat a true result as a fence, even if the lock check failed.
+		return true, err
 	}
 	return false, nil
 }
@@ -1777,7 +1790,7 @@ func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord
 	})
 }
 
-func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool) (bool, error) {
+func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool, memory workerScopeMemory) (bool, error) {
 	orphans, cleanupErr := cleanupRun(e.root, execution)
 	status := "stopped"
 	switch {
@@ -1790,7 +1803,7 @@ func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool) (b
 	exit := workerExit{
 		Status: status, OOMKilled: oom, Stopped: l.stopped,
 		Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
-		Orphans: orphans,
+		Orphans: orphans, ScopeMemory: memory,
 	}
 	if cleanupErr != nil {
 		exit.CleanupUnknown = true

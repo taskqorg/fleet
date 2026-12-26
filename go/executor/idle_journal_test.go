@@ -42,7 +42,7 @@ func BenchmarkIdleJournal(b *testing.B) {
 		}
 		e := &executor{db: db}
 		for b.Loop() {
-			if len(e.activeExecutions()) != 0 {
+			if len(e.activeExecutions(b.Context())) != 0 {
 				b.Fatal("finished command reported as active")
 			}
 		}

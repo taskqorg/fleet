@@ -88,8 +88,8 @@ func TestOutbox(t *testing.T) {
 	noErr(t, err)
 	noErr(t, queue(e.obsDB, contract.RouteEvents.Path, M{"executionId": "done"}))
 	noErr(t, queue(e.obsDB, contract.RouteReceipts.Path, M{"executionId": "waits", "status": "completed"}))
-	if s, err := outboxSnapshot(t.Context(), e.obsDB); err != nil || !slices.Equal(e.activeExecutions(), []string{"waits"}) || len(s.Executions) != 2 || s.Executions[0].TerminalQueued || !s.Executions[1].TerminalQueued {
-		t.Errorf("a waiting completion is reported as %v, %+v, %v", e.activeExecutions(), s, err)
+	if s, err := outboxSnapshot(t.Context(), e.obsDB); err != nil || !slices.Equal(e.activeExecutions(t.Context()), []string{"waits"}) || len(s.Executions) != 2 || s.Executions[0].TerminalQueued || !s.Executions[1].TerminalQueued {
+		t.Errorf("a waiting completion is reported as %v, %+v, %v", e.activeExecutions(t.Context()), s, err)
 	}
 	// One slow row held 435 rows of other executions (2026-11-16).
 	if a, b := (outboxRow{route: "/r", execution: "a"}), (outboxRow{route: "/r", execution: "b"}); a.lane() == b.lane() {

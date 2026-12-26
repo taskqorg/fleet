@@ -14,6 +14,8 @@ const CallFailureClassesHeader = "X-Fleet-Call-Failure-Classes"
 // CallSQLStateHeader carries the SQLSTATE of a failed SQL call to the gateway client.
 const CallSQLStateHeader = "X-Fleet-Call-Sql-State"
 
+const SQLReadBusy = "sql-read-busy"
+
 type CallClass string
 
 const (
@@ -23,6 +25,9 @@ const (
 	CallKey         CallClass = "key"
 	CallNotEvidence CallClass = "not-evidence"
 )
+
+// GatewayBusyCode is a temporary refusal before the gateway sent the call upstream.
+const GatewayBusyCode = "gateway-busy"
 
 var callErrorCodes = map[CallClass][]string{
 	CallCaller: {
@@ -43,7 +48,7 @@ var callErrorCodes = map[CallClass][]string{
 		"download-cut", "download-unfinished", "upload-unfinished", "commit-unconfirmed",
 		"site-catalog-unavailable", "site-catalog-invalid", "server-command-unknown", "server-command-failed", "server-change-unconfirmed",
 	},
-	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted", "reply-not-stored"},
+	CallNotEvidence: {"intake-paused", "budget-reached", "draining", GatewayBusyCode, "upload-interrupted", "reply-not-stored", SQLReadBusy},
 }
 
 // CallErrorClass is the shared interpretation of a gateway error code.

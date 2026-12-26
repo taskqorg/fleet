@@ -11,6 +11,8 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/errtrack"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -52,9 +54,22 @@ func init() {
 	hostRoute(contract.RoutePublishingCiObservation, publishingCIReport)
 	kitRegister(&kitQueue{
 		Name: ciRecoveryQueue, Period: 5 * time.Second, Limit: 8, Due: ciRecoveryDue, Step: ciRecoveryStep,
+		RetryStep: true, // Automatic recovery may need Store.Write's unlocked publication read.
 		Retry: kitRetry{Table: "publishing_ci_recovery", Key: "id", Guard: "publishing_ci_recovery.attempts=$5::int",
-			Class: func(error) string { return "ci_recovery_unavailable" }},
+			Class: func(error) string { return "ci_recovery_unavailable" }, OnFail: reportCIRecoveryError},
 	})
+}
+
+func reportCIRecoveryError(q *Request, claim *kitClaim, cause error) error {
+	if code, _, _ := errorAnswer(cause); code < 500 {
+		return nil
+	}
+	tags := map[string]string{"span": "work." + ciRecoveryQueue, "item": claim.Key}
+	if span := obs.From(q.ctx()); span != nil {
+		tags["trace_id"] = span.TraceID
+	}
+	afterCommit(q, func() { errtrack.Capture(cause, tags) })
+	return nil
 }
 
 func publishingCIPolicy(s publishingProjectSettings, repoID string, ref contract.RepoRef) *contract.PublishingCIRerunPolicy {

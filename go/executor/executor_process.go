@@ -1075,6 +1075,10 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		}
 		return e.finishWorkerRun(execution, l, ex)
 	}
+	if l.worker.scoped && e.workerSlicePath != "" {
+		scope := filepath.Join(e.workerSlicePath, workerScope(l.worker.dir))
+		l.worker.scopePeak = max(l.worker.scopePeak, memoryBytes(cgroupValue(scope, "memory.peak")))
+	}
 	alive, lerr := workerLockAlive(l.worker.dir)
 	if lerr == nil && !alive {
 		ex, hasExit, err = readWorkerExit(l.worker.dir)
@@ -1085,12 +1089,15 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			return false, err
 		}
 		if l.worker.scoped {
-			pending, oom, settled := workerScopeExit(e.baseCtx(), l.worker.dir)
+			pending, oom, settled, memory := workerScopeExit(e.baseCtx(), l.worker.dir)
 			if pending {
 				return false, nil
 			}
 			if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
-				return e.finishScopedWorkerRun(execution, l, oom)
+				if memory.Peak == 0 {
+					memory.SampledPeak = l.worker.scopePeak
+				}
+				return e.finishScopedWorkerRun(execution, l, oom, memory)
 			}
 		}
 		if hasExit {

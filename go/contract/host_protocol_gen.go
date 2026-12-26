@@ -607,6 +607,54 @@ func (v *ArtifactVerifyCommand) Validate() error {
 	return nil
 }
 
+type AttemptObservation struct {
+	CommandId   string            `json:"commandId"`
+	ExecutionId string            `json:"executionId"`
+	State       AttemptProbeState `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AttemptObservation) Validate() error {
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type AttemptProbeState string
+
+const (
+	AttemptProbeStateWorkerPresent      AttemptProbeState = "worker_present"
+	AttemptProbeStateWorkerAbsent       AttemptProbeState = "worker_absent"
+	AttemptProbeStateDeliveryPending    AttemptProbeState = "delivery_pending"
+	AttemptProbeStateJournalUnavailable AttemptProbeState = "journal_unavailable"
+	AttemptProbeStateUnknown            AttemptProbeState = "unknown"
+	AttemptProbeStateSettled            AttemptProbeState = "settled"
+)
+
+// AttemptProbeStateValues lists every AttemptProbeState in schema order.
+var AttemptProbeStateValues = []AttemptProbeState{AttemptProbeStateWorkerPresent, AttemptProbeStateWorkerAbsent, AttemptProbeStateDeliveryPending, AttemptProbeStateJournalUnavailable, AttemptProbeStateUnknown, AttemptProbeStateSettled}
+
+// Valid: v is one of the schema's values.
+func (v AttemptProbeState) Valid() bool {
+	for _, x := range AttemptProbeStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type AttemptProbeTarget struct {
+	CommandId   string `json:"commandId"`
+	ExecutionId string `json:"executionId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AttemptProbeTarget) Validate() error {
+	return nil
+}
+
 type BrowserAccessReply struct {
 	ClientId     string                   `json:"clientId"`
 	ClientSecret string                   `json:"clientSecret"`
@@ -2100,20 +2148,23 @@ func (v *HostInventorySession) Validate() error {
 }
 
 type HostLoad struct {
-	Cpus          *int64            `json:"cpus,omitempty"`
-	DiskFree      *float64          `json:"diskFree,omitempty"`
-	DiskTotal     *float64          `json:"diskTotal,omitempty"`
-	Load1         *float64          `json:"load1,omitempty"`
-	MemCompressed *float64          `json:"memCompressed,omitempty"`
-	MemFree       *float64          `json:"memFree,omitempty"`
-	MemSampleAt   *int64            `json:"memSampleAt,omitempty"`
-	MemTotal      *float64          `json:"memTotal,omitempty"`
-	SwapTotal     *float64          `json:"swapTotal,omitempty"`
-	SwapUsed      *float64          `json:"swapUsed,omitempty"`
-	TmpTotal      *float64          `json:"tmpTotal,omitempty"`
-	TmpUsed       *float64          `json:"tmpUsed,omitempty"`
-	Top           []HostConsumer    `json:"top,omitempty"`
-	TopCpu        []HostCPUConsumer `json:"topCpu,omitempty"`
+	Cpus            *int64            `json:"cpus,omitempty"`
+	DiskFree        *float64          `json:"diskFree,omitempty"`
+	DiskTotal       *float64          `json:"diskTotal,omitempty"`
+	Load1           *float64          `json:"load1,omitempty"`
+	MemCompressed   *float64          `json:"memCompressed,omitempty"`
+	MemFree         *float64          `json:"memFree,omitempty"`
+	MemSampleAt     *int64            `json:"memSampleAt,omitempty"`
+	MemTotal        *float64          `json:"memTotal,omitempty"`
+	MemorySomeAvg10 *float64          `json:"memorySomeAvg10,omitempty"`
+	SwapInPages     *int64            `json:"swapInPages,omitempty"`
+	SwapOutPages    *int64            `json:"swapOutPages,omitempty"`
+	SwapTotal       *float64          `json:"swapTotal,omitempty"`
+	SwapUsed        *float64          `json:"swapUsed,omitempty"`
+	TmpTotal        *float64          `json:"tmpTotal,omitempty"`
+	TmpUsed         *float64          `json:"tmpUsed,omitempty"`
+	Top             []HostConsumer    `json:"top,omitempty"`
+	TopCpu          []HostCPUConsumer `json:"topCpu,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2678,6 +2729,7 @@ func (v Platform) Valid() bool {
 
 type PollReply struct {
 	AccountLoginCodes      []AccountLoginDelivery `json:"accountLoginCodes,omitempty"`
+	AttemptProbeTargets    []AttemptProbeTarget   `json:"attemptProbeTargets,omitempty"`
 	AutoUpdate             *string                `json:"autoUpdate,omitempty"`
 	Commands               []Command              `json:"commands"`
 	Diagnose               *bool                  `json:"diagnose,omitempty"`
@@ -2690,6 +2742,11 @@ type PollReply struct {
 func (v *PollReply) Validate() error {
 	for i := range v.AccountLoginCodes {
 		if err := Check(&v.AccountLoginCodes[i], "accountLoginCodes"); err != nil {
+			return err
+		}
+	}
+	for i := range v.AttemptProbeTargets {
+		if err := Check(&v.AttemptProbeTargets[i], "attemptProbeTargets"); err != nil {
 			return err
 		}
 	}
@@ -2714,6 +2771,7 @@ type PollRequest struct {
 	ActiveAccountLogins     []AccountLoginAttempt      `json:"activeAccountLogins,omitempty"`
 	ActiveExecutions        []string                   `json:"activeExecutions"`
 	AntigravitySandboxProbe *AntigravitySandboxProbe   `json:"antigravitySandboxProbe,omitempty"`
+	AttemptObservations     []AttemptObservation       `json:"attemptObservations,omitempty"`
 	BrowserProductionReady  *bool                      `json:"browserProductionReady,omitempty"`
 	BrowserTargets          []BrowserTargetObservation `json:"browserTargets,omitempty"`
 	Capabilities            []string                   `json:"capabilities"`
@@ -2749,6 +2807,11 @@ func (v *PollRequest) Validate() error {
 	}
 	if v.AntigravitySandboxProbe != nil {
 		if err := Check(v.AntigravitySandboxProbe, "antigravitySandboxProbe"); err != nil {
+			return err
+		}
+	}
+	for i := range v.AttemptObservations {
+		if err := Check(&v.AttemptObservations[i], "attemptObservations"); err != nil {
 			return err
 		}
 	}

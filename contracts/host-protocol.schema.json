@@ -503,6 +503,27 @@
         "close": {"$ref": "#/$defs/ProcessCloseObservation"}
       }
     },
+    "AttemptProbeTarget": {
+      "type": "object",
+      "required": ["executionId", "commandId"],
+      "properties": {
+        "executionId": {"type": "string"},
+        "commandId": {"type": "string"}
+      }
+    },
+    "AttemptProbeState": {
+      "type": "string",
+      "enum": ["worker_present", "worker_absent", "delivery_pending", "journal_unavailable", "unknown", "settled"]
+    },
+    "AttemptObservation": {
+      "type": "object",
+      "required": ["executionId", "commandId", "state"],
+      "properties": {
+        "executionId": {"type": "string"},
+        "commandId": {"type": "string"},
+        "state": {"$ref": "#/$defs/AttemptProbeState"}
+      }
+    },
     "PollRequest": {
       "type": "object",
       "required": [
@@ -517,6 +538,7 @@
       ],
       "properties": {
         "outbox": {"$ref": "#/$defs/OutboxSnapshot"},
+        "attemptObservations": {"type": "array", "items": {"$ref": "#/$defs/AttemptObservation"}},
         "antigravitySandboxProbe": {"$ref": "#/$defs/AntigravitySandboxProbe"},
         "readiness": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessEntry"}},
         "accountLoginPoll": {"type": "integer", "$comment": "Executor-local ordering for login delivery. A later poll still waiting for the same attempt confirms that its previous reply was not applied."},
@@ -681,6 +703,9 @@
         "memFree": { "type": "number", "minimum": 0 },
         "memTotal": { "type": "number", "minimum": 0 },
         "memSampleAt": { "$comment": "Memory sample acquisition time in Unix milliseconds", "type": "integer", "minimum": 1 },
+        "memorySomeAvg10": { "$comment": "Linux memory PSI some, percent averaged over 10 seconds", "type": "number", "minimum": 0 },
+        "swapInPages": { "$comment": "Linux pages swapped in since the previous sample", "type": "integer", "minimum": 0 },
+        "swapOutPages": { "$comment": "Linux pages swapped out since the previous sample", "type": "integer", "minimum": 0 },
         "swapUsed": { "type": "number", "minimum": 0 },
         "swapTotal": { "type": "number", "minimum": 0 },
         "diskFree": { "type": "number", "minimum": 0 },
@@ -1025,6 +1050,7 @@
           "$comment": "true when host_diagnose asked for a report since the host's latest one: the executor sends PollRequest.diagnosis in its next poll",
           "type": "boolean"
         },
+        "attemptProbeTargets": {"type": "array", "items": {"$ref": "#/$defs/AttemptProbeTarget"}},
         "accountLoginCodes": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginDelivery"}},
         "readinessTargets": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessTarget"}},
         "readinessTargetsSynced": {"type": "boolean"}

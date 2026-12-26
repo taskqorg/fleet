@@ -19,6 +19,8 @@ import {reads} from './reads.ts';
 import {HOST, MEMBER, OWNER, REPO, startWorld} from './world.ts';
 
 const t0 = performance.now();
+process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
+console.log('trial: starting setup');
 const w = await startWorld();
 const {c, op, ask, until} = w;
 const t1 = performance.now();
@@ -26,6 +28,7 @@ let failed = false;
 async function step(name: string, fn: () => Promise<void>) {
   if (failed) return;
   const at = performance.now();
+  console.log(`trial: starting ${name}`);
   try { await fn(); console.log(`ok   ${name} ${Math.round(performance.now() - at)} ms`); }
   catch (e) { failed = true; console.log(`FAIL ${name} ${Math.round(performance.now() - at)} ms\n`, e); }
 }
@@ -66,8 +69,10 @@ await step('S1 start: health while the startup work waits on a lock, a stop with
   try {
     await locker.query('BEGIN; LOCK TABLE task IN ACCESS EXCLUSIVE MODE;');
     const start = w.start(); start.catch(() => {});
+    // Any blocked coordinator query proves startup is running under contention. A named query can
+    // time out at pool admission when other startup reads hit this lock first.
     await locker.query(`DO $$ BEGIN
-      WHILE NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '-- name: TaskStartupSettlementIDs%' AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+      WHILE NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND usename = 'fleet_app' AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
       LOOP PERFORM pg_sleep(0.02), pg_stat_clear_snapshot(); END LOOP; END $$;`);
     assert.deepEqual(await health(), [200, 'ok']);
     await locker.query('ROLLBACK;');
@@ -310,7 +315,7 @@ await step('S8 contention: more writers than connections wait on one lock; healt
     events = Promise.all(Array.from({length: 16}, (_, i) => event(8 + i))); // each waits for the run's lock on a connection of its own
     events.catch(() => {});
     await healthy(x => x.poolInUse === 16);
-  } finally { await holder.query('COMMIT;'); await holder.end(); }
+  } finally { await holder.end(); } // disconnecting rolls back the lock-only transaction
   await writers; await events;
   await until('the due task wake', 20_000, () => count(`task_wake WHERE id=${lit(wake)} AND disposition IS NULL AND next_attempt_at <= now()`) === 0);
   assert.equal(count(`task_wake WHERE id=${lit(wake)} AND attempts > 0`), 0, 'the wake did not fail');
@@ -365,6 +370,7 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
 });
 
 const t2 = performance.now();
+console.log('trial: starting teardown');
 await w.stop();
 const t3 = performance.now();
 console.log(`trial-run setup_ms=${Math.round(t1 - t0)} tests_ms=${Math.round(t2 - t1)} teardown_ms=${Math.round(t3 - t2)} total_ms=${Math.round(t3 - t0)} result=${failed ? 'fail' : 'pass'}`);

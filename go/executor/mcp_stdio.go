@@ -142,12 +142,12 @@ func namedMCPBinding(registry, account, name, root string) (M, error) {
 // wrapperEnv: the variables a harness passes to the Fleet MCP wrapper, the project cache variables included, so Code
 // Mode's sh keeps the project cache (T-FLT-1232).
 func wrapperEnv() []any {
-	return append([]any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", runTraceEnv}, anyStrings(projectCacheVars())...)
+	return append([]any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", "GOMAXPROCS", runTraceEnv}, anyStrings(projectCacheVars())...)
 }
 
 func mcpChildEnv(path string) []string {
 	env := []string{"PATH=" + path}
-	for _, name := range append([]string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", mcpOwnerPIDKey, runTraceEnv}, projectCacheVars()...) {
+	for _, name := range append([]string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "GOMAXPROCS", mcpOwnerPIDKey, runTraceEnv}, projectCacheVars()...) {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}

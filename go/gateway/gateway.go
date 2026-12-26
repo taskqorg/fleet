@@ -28,10 +28,12 @@ const (
 	refusedBytes    = 64 << 10
 	refusedPatience = 2 * time.Second
 	providerBytes   = 16 << 20
+	inFlightCalls   = 16
 	// File tools (fleet-connections.md §9): defaults for a connection's limits that leave stallMs or answerMs out.
-	defaultStall  = 60 * time.Second
-	defaultAnswer = 120 * time.Second
-	copyBytes     = 32 << 10
+	defaultStall    = 60 * time.Second
+	defaultAnswer   = 120 * time.Second
+	copyBytes       = 32 << 10
+	defaultSQLReads = 8
 )
 
 func nowMs() int64 { return time.Now().UnixMilli() }
@@ -84,15 +86,16 @@ func deref(s *string) string {
 // ---------------------------------------------------------------- configuration
 
 type config struct {
-	Listen           string `json:"listen"`
-	Snapshot         string `json:"snapshot"`
-	KeysDir          string `json:"keys_dir"`
-	StateDir         string `json:"state_dir"`
-	RequestTimeoutMs uint64 `json:"request_timeout_ms"`
-	DrainTimeoutMs   uint64 `json:"drain_timeout_ms"`
-	requestTimeout   time.Duration
-	drainTimeout     time.Duration
-	refreshEvery     time.Duration // snapshot poll; tests shorten it
+	Listen                string `json:"listen"`
+	Snapshot              string `json:"snapshot"`
+	KeysDir               string `json:"keys_dir"`
+	StateDir              string `json:"state_dir"`
+	RequestTimeoutMs      uint64 `json:"request_timeout_ms"`
+	DrainTimeoutMs        uint64 `json:"drain_timeout_ms"`
+	MaxConcurrentSQLReads int64  `json:"max_concurrent_sql_reads"`
+	requestTimeout        time.Duration
+	drainTimeout          time.Duration
+	refreshEvery          time.Duration // snapshot poll; tests shorten it
 }
 
 func loadConfig(path string) (*config, error) {
@@ -134,7 +137,6 @@ type gateway struct {
 	snapshot    atomic.Pointer[snapshot]
 	refreshLock sync.Mutex
 	seen        os.FileInfo // the snapshot file last read
-	reread      sync.Mutex
 	rejected    atomic.Uint64
 	// Key values by fingerprint, read from <keys_dir>/<connection>/<fingerprint> when a snapshot names them.
 	values sync.Map
@@ -159,6 +161,8 @@ type gateway struct {
 	// refuses those with draining, since nothing reached the provider yet.
 	transfers       atomic.Int64
 	handling        atomic.Int64 // /v1/call requests in their handler
+	callSlots       chan struct{}
+	sqlReads        atomic.Int64 // admitted SQL reads through the response write
 	stagingLock     sync.Mutex
 	staging         map[string]func()
 	uploadLocks     sync.Map
@@ -181,7 +185,7 @@ func newGateway(c *config) (*gateway, error) {
 		}
 		logf("removed %d staged upload(s) left by an earlier process", len(left))
 	}
-	g := &gateway{config: c, disabled: map[string]disabledKey{}, cooldown: map[string]cooldownKey{}, used: map[string]int64{}, current: map[string]int{}, started: time.Now(), staging: map[string]func(){},
+	g := &gateway{config: c, disabled: map[string]disabledKey{}, cooldown: map[string]cooldownKey{}, used: map[string]int64{}, current: map[string]int{}, started: time.Now(), staging: map[string]func(){}, callSlots: make(chan struct{}, inFlightCalls),
 		// Redirects are never followed: a 307/308 resends the method and body, which could charge a call twice.
 		client: obs.Client("provider", &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64}})}
 	if err := os.MkdirAll(g.uploadDir(), 0o700); err != nil {
@@ -201,6 +205,7 @@ func newGateway(c *config) (*gateway, error) {
 	}
 	// The coordinator's file when valid, else this gateway's own retained copy of the last valid one.
 	good := filepath.Join(c.StateDir, "snapshot.good.json")
+	g.seen, _ = os.Stat(c.Snapshot) // stat before reading so a concurrent rename cannot hide a newer snapshot
 	data, s, err := readSnapshot(c.Snapshot)
 	if err == nil {
 		if err := writeAtomic(good, data); err != nil {
@@ -212,9 +217,6 @@ func newGateway(c *config) (*gateway, error) {
 			return nil, fmt.Errorf("no usable snapshot: coordinator: %v; retained: %v", err, retained)
 		}
 		logf("snapshot refused (%v); serving the retained copy", err)
-	}
-	if info, err := os.Stat(c.Snapshot); err == nil {
-		g.seen = info
 	}
 	if g.spool, err = openSpool(c.StateDir); err != nil {
 		return nil, err
@@ -397,6 +399,23 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			q.id = contract.GatewayWriteCallID(t, nonce)
 		}
 	}
+	if q.run != nil {
+		// Take a slot before reading the body, and keep it through the spool and reply.
+		// A slow provider or caller must not multiply the gateway's largest working buffers.
+		wait, cancel := context.WithTimeout(r.Context(), g.config.requestTimeout)
+		defer cancel()
+		select {
+		case g.callSlots <- struct{}{}:
+			defer func() { <-g.callSlots }()
+			cancel()
+		case <-wait.Done():
+			if r.Context().Err() == nil {
+				w.Header().Set("Connection", "close")
+				g.finish(w, q, refusal(503, "error", contract.GatewayBusyCode, "the gateway is busy; retry later"), nil)
+			}
+			return
+		}
+	}
 	// The tool is resolved before the body is read: an upload's body is the file, read only once the call is admitted.
 	q.fileClient = r.Header.Get("X-Fleet-File-Client") == "1"
 	g.resolve(q)
@@ -432,6 +451,18 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a = refusal(400, "error", "file-expected", "an upload tool takes the file bytes as application/octet-stream with X-Fleet-Args")
 	}
 	if a == nil {
+		if q.isSQLRead() {
+			limit := g.config.MaxConcurrentSQLReads
+			if limit <= 0 {
+				limit = defaultSQLReads
+			}
+			if g.sqlReads.Add(1) > limit {
+				g.sqlReads.Add(-1)
+				g.finish(w, q, refusal(503, "error", contract.SQLReadBusy, "the gateway is busy with SQL reads; retry after earlier reads finish"), nil)
+				return
+			}
+			defer g.sqlReads.Add(-1)
+		}
 		if q.connection == "telegram" && q.tool == "get_updates" {
 			w.Header().Set(contract.GatewayAdmissionHeader, strconv.FormatInt(nowMs(), 10))
 		}

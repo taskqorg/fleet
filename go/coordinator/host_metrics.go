@@ -98,6 +98,11 @@ var (
 	ruleHostSwapPages = envFloat("FLEET_RULE_HOST_SWAP_PAGES", 1024)
 )
 
+func swapThrashing(in, out *int64) bool {
+	return in != nil && out != nil && *in > 0 && *out > 0 &&
+		float64(*in) >= ruleHostSwapPages && float64(*out) >= ruleHostSwapPages
+}
+
 type hostPressureBeat struct {
 	contract.HostMetricsPoint
 	HostID, TraceID, Top, Workers string
@@ -161,8 +166,7 @@ func hostPressureFindings(beats []hostPressureBeat, now time.Time) []contract.Fi
 		out = append(out, finding(hostCPUHogRule, "cpu-hog", hog.CpuPct, message))
 	}
 	if !slices.ContainsFunc(beats, func(b hostPressureBeat) bool {
-		return b.SwapInPages == nil || b.SwapOutPages == nil || *b.SwapInPages <= 0 || *b.SwapOutPages <= 0 ||
-			float64(*b.SwapInPages) < ruleHostSwapPages || float64(*b.SwapOutPages) < ruleHostSwapPages
+		return !swapThrashing(b.SwapInPages, b.SwapOutPages)
 	}) {
 		message := fmt.Sprintf("Host %s actively thrashed swap. At least %.0f pages moved in each direction in each of the last %d heartbeats. Latest paging was %d pages in and %d out.",
 			latest.HostID, ruleHostSwapPages, len(beats), *latest.SwapInPages, *latest.SwapOutPages)
