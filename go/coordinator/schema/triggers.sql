@@ -91,6 +91,7 @@ CREATE OR REPLACE TRIGGER execution_spend_exec_upd AFTER UPDATE ON execution REF
 CREATE OR REPLACE TRIGGER execution_tombstone BEFORE INSERT ON execution FOR EACH ROW EXECUTE FUNCTION fleet_inherit_tombstone('parent_execution_id');
 CREATE OR REPLACE TRIGGER execution_touch BEFORE UPDATE ON execution FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE OR REPLACE TRIGGER execution_wait BEFORE UPDATE OF state, wait_reason ON execution FOR EACH ROW WHEN (old.wait_reason IS NOT NULL OR new.wait_reason IS NOT NULL) EXECUTE FUNCTION fleet_execution_wait();
+CREATE OR REPLACE TRIGGER execution_workspace_write AFTER INSERT OR UPDATE OF data, kind ON execution FOR EACH ROW EXECUTE FUNCTION execution_workspace_write();
 CREATE OR REPLACE TRIGGER inventory_execution_transcript AFTER INSERT OR UPDATE OF data ON execution FOR EACH ROW EXECUTE FUNCTION inventory_transcript_ref_sync();
 CREATE OR REPLACE TRIGGER lab_trial_execution AFTER INSERT OR UPDATE OF data, kind, experiment_id, state, ended_at, observation, variant ON execution FOR EACH ROW WHEN (new.kind = 'pipeline_run'::execution_kind AND new.experiment_id IS NOT NULL) EXECUTE FUNCTION fleet_lab_trial_execution();
 CREATE OR REPLACE TRIGGER resource_align_totals_owner AFTER UPDATE OF project_id ON execution FOR EACH ROW EXECUTE FUNCTION resource_align_totals_owner();

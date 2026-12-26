@@ -311,6 +311,13 @@ CREATE POLICY live ON execution_totals AS RESTRICTIVE FOR SELECT TO public USING
 DROP POLICY IF EXISTS project_scope ON execution_totals;
 CREATE POLICY project_scope ON execution_totals FOR ALL TO public USING (fleet_visible(project_id));
 
+-- execution_workspace
+ALTER TABLE execution_workspace ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS execution_scope ON execution_workspace;
+CREATE POLICY execution_scope ON execution_workspace FOR SELECT TO public USING ((EXISTS ( SELECT 1
+   FROM execution
+  WHERE (execution.id = execution_workspace.execution_id))));
+
 -- experiment
 ALTER TABLE experiment ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON experiment;
