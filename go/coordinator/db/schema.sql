@@ -470,7 +470,8 @@ CREATE TABLE command (
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone,
-  "payload_refs" jsonb
+  "payload_refs" jsonb,
+  "quota_proof_binding_key" text
 );
 CREATE TABLE connection_key (
   "id" text NOT NULL,

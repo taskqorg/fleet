@@ -869,21 +869,22 @@ type CodeCounter struct {
 }
 
 type Command struct {
-	ID           string
-	ExecutionID  *string
-	SessionID    *string
-	HostID       *string
-	ProjectID    *string
-	Kind         string
-	Status       CommandStatus
-	StopDetail   *string
-	HandedOut    *bool
-	Traceparent  *string
-	Payload      []byte
-	Seq          int64
-	UpdatedAt    time.Time
-	TombstonedAt *time.Time
-	PayloadRefs  []byte
+	ID                   string
+	ExecutionID          *string
+	SessionID            *string
+	HostID               *string
+	ProjectID            *string
+	Kind                 string
+	Status               CommandStatus
+	StopDetail           *string
+	HandedOut            *bool
+	Traceparent          *string
+	Payload              []byte
+	Seq                  int64
+	UpdatedAt            time.Time
+	TombstonedAt         *time.Time
+	PayloadRefs          []byte
+	QuotaProofBindingKey *string
 }
 
 type ConnectionKey struct {

@@ -181,7 +181,7 @@ func (q *Queries) HostPollStartWait(ctx context.Context, arg HostPollStartWaitPa
 }
 
 const hostReceiptJobCommandLocked = `-- name: HostReceiptJobCommandLocked :one
-SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE id = $1 AND execution_id = $2 AND host_id = $3 FOR UPDATE
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs, quota_proof_binding_key FROM command WHERE id = $1 AND execution_id = $2 AND host_id = $3 FOR UPDATE
 `
 
 type HostReceiptJobCommandLockedParams struct {
@@ -210,6 +210,7 @@ func (q *Queries) HostReceiptJobCommandLocked(ctx context.Context, arg HostRecei
 		&i.UpdatedAt,
 		&i.TombstonedAt,
 		&i.PayloadRefs,
+		&i.QuotaProofBindingKey,
 	)
 	return i, err
 }

@@ -107,27 +107,45 @@ SELECT EXISTS(SELECT 1 FROM managed_account
 -- name: AccountBindingQuotaIdentity :one
 -- Use only a native limits response for this exact account, host and binding.
 -- Check the newest matching commands first so older proof history can be skipped.
-WITH binding_commands AS MATERIALIZED (
- SELECT x.id, x.kind='agent_run' AS is_run, x.started_at, x.data, c.seq
- FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
- AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
-       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits')
-  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
-      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
-), latest_command_proofs AS (
- SELECT c.is_run, c.started_at, c.data, e.payload, e.seq AS event_seq
- FROM (SELECT id, is_run, started_at, data, seq FROM binding_commands ORDER BY seq DESC) c
- CROSS JOIN LATERAL (
-  SELECT e.payload, e.seq
-  FROM event e
-  WHERE e.execution_id=c.id AND e.type='limit_reading' AND NOT e.delta
-  AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
-       AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'
-      ELSE e.payload #>> '{data,source}'='probe' END
+WITH RECURSIVE proof_search(next_seq, is_run, started_at, data, payload, event_seq) AS (
+ -- Seek one sequence before joining executions or reading events.
+ SELECT (
+  SELECT c.seq FROM command c
+  WHERE c.host_id=sqlc.arg(host_id)::text
+    AND c.quota_proof_binding_key=md5(sqlc.arg(binding)::text)
+  ORDER BY c.seq DESC LIMIT 1
+ ), NULL::boolean, NULL::timestamptz, NULL::jsonb, NULL::jsonb, NULL::bigint
+ UNION ALL
+ SELECT CASE WHEN proof.event_seq IS NULL THEN (
+  SELECT c.seq FROM command c
+  WHERE c.host_id=sqlc.arg(host_id)::text
+    AND c.quota_proof_binding_key=md5(sqlc.arg(binding)::text)
+    AND c.seq < previous.next_seq
+  ORDER BY c.seq DESC LIMIT 1
+ ) END, proof.is_run, proof.started_at, proof.data, proof.payload, proof.event_seq
+ FROM proof_search previous
+ LEFT JOIN LATERAL (
+  SELECT x.kind='agent_run' AS is_run, x.started_at, x.data, e.payload, e.seq AS event_seq
+  FROM command c JOIN execution x ON x.id=c.execution_id AND x.host_id=c.host_id
+  CROSS JOIN LATERAL (
+   SELECT e.payload, e.seq
+   FROM event e
+   WHERE e.execution_id=x.id AND e.type='limit_reading' AND NOT e.delta
+   AND CASE WHEN x.kind='agent_run' THEN e.payload #>> '{data,source}'='execution'
+        AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'
+       ELSE e.payload #>> '{data,source}'='probe' END
+   ORDER BY e.seq DESC LIMIT 1
+  ) e
+  WHERE c.host_id=sqlc.arg(host_id)::text AND x.account_id=sqlc.arg(account_id)::text
+    AND c.quota_proof_binding_key=md5(sqlc.arg(binding)::text) AND c.seq=previous.next_seq
+    AND ((c.kind='account-inspect' AND x.kind IN ('host_job','tool_run'))
+      OR (c.kind='start' AND x.kind='agent_run'))
+    AND CASE WHEN c.kind='start' THEN c.payload #>> '{payload,account}'
+        ELSE c.payload #>> '{payload,binding}' END=sqlc.arg(binding)::text
+  -- A tied command sequence takes the most recent qualifying event.
   ORDER BY e.seq DESC LIMIT 1
- ) e
- ORDER BY c.seq DESC FETCH FIRST 1 ROW WITH TIES
+ ) proof ON true
+ WHERE previous.next_seq IS NOT NULL
 )
 SELECT coalesce(CASE WHEN c.is_run THEN c.payload #>> '{data,quotaIdentityFingerprint}'
   WHEN jsonb_typeof(c.payload #> '{data,native,result,accountId}')='string'
@@ -137,8 +155,7 @@ SELECT coalesce(CASE WHEN c.is_run THEN c.payload #>> '{data,quotaIdentityFinger
     THEN (extract(epoch FROM c.started_at)*1000)::bigint
     WHEN jsonb_typeof(c.data->'createdAt') = 'number'
     THEN (c.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
- FROM latest_command_proofs c
- ORDER BY c.event_seq DESC LIMIT 1;
+ FROM proof_search c WHERE c.event_seq IS NOT NULL;
 
 -- name: AccountQuotaReadings :many
 -- Share only events with native proof for these verified group members. Keep caller visibility.
