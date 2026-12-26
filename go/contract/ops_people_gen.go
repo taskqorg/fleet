@@ -533,7 +533,6 @@ func (v *BalanceQueuedRun) Validate() error {
 type BalanceRoleRevision struct {
 	Head    int64  `json:"head"`
 	Message string `json:"message"`
-	Synced  bool   `json:"synced"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

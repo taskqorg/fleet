@@ -208,6 +208,7 @@ func reconcileDefinitions(q *Request, files []definitionFile, broken map[string]
 		// valid one. A head edited in Fleet (a save, a Lab promote) stays until its pull request ships, and the definition
 		// shows repository-changed while the two differ. Projects live in the store and move only by their own save.
 		var follow *definitionRow
+		var restore bool
 		if f.kind != "project" && st.RetiredAt == nil {
 			h, err := headOf(q, f.kind, f.id, false)
 			if err != nil {
@@ -215,6 +216,13 @@ func reconcileDefinitions(q *Request, files []definitionFile, broken map[string]
 			}
 			if h != nil && (h.state() == contract.DefinitionStateSynced || h.Source == "repo") && string(h.Content) != text && len(problems(f.kind, f.id, text)) == 0 {
 				follow = h
+				if h.Kind == "model-class" && h.Source == "editor" && h.Message == definitionRestorePending && h.Parent != nil {
+					rows, err := definitionsOf(q.ctx(), q.db(), definitionFilter{kind: f.kind, id: f.id, revision: int64(*h.Parent)})
+					if err != nil {
+						return err
+					}
+					restore = len(rows) == 1 && rows[0].ContentSha == csha
+				}
 			}
 		}
 		// The repository moved (or the file came back): record it; the head stays (state repository-changed or synced).
@@ -223,7 +231,20 @@ func reconcileDefinitions(q *Request, files []definitionFile, broken map[string]
 		if err := q.db().DefRecordRepo(q.ctx(), db.DefRecordRepoParams{Kind: f.kind, ID: f.id, RepoSha: &blob, RepoContent: &text, RepoContentSha: &csha}); err != nil {
 			return err
 		}
-		if follow != nil {
+		if restore {
+			// The older publication landed after Undo. Keep the authorized
+			// restoration active and send it against the now-observed blob.
+			if err := withSavepoint(q, func(sub *Request) error {
+				key := contract.DefinitionKey{Kind: contract.DefinitionKindModelClass, Id: f.id}
+				content := string(follow.Content)
+				if _, err := appendRevisionWithDraft(sub, f.kind, f.id, follow.Head, &content, &blob, "editor", "Publish the restored role order", true); err != nil {
+					return err
+				}
+				return publishAfterSave(sub, key)
+			}); err != nil {
+				log.Printf("definitions: publish restored model class %s: %v", f.id, err)
+			}
+		} else if follow != nil {
 			n := follow.Head + 1
 			if err := q.db().DefRevisionInsert(q.ctx(), db.DefRevisionInsertParams{Kind: f.kind, ID: f.id, Revision: int32(n), Parent: ptr(int32(follow.Head)), Content: text,
 				ContentSha: csha, RepoBase: &blob, Source: "repo", ActorKind: "system", Message: "Repository " + release}); err != nil {

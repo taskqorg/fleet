@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import { Button, Choice, ErrorBanner, Icon, InlineForm, Sparkline, count, duration, harnesses, utcDateRange } from '../../../../../src/index.ts';
 type Worker = { harness: string; model: string; effort?: string; days: number[]; runs: number; usualMs: number | null };
-type Revision = { head: number; message: string; synced: boolean };
+type Revision = { head: number; message: string };
 export type RoleActivity = { dates: string[]; workers: Record<string, Worker[]>; revisions: Record<string, Revision> };
 export const roleChangeMessage = 'Change the role order from Balancing';
 
@@ -94,7 +94,6 @@ function RolePanel(p: { role: Role; workers?: Worker[]; revision?: Revision; sav
         </Show>
         <Show when={!draft() && p.undo && p.revision?.message === roleChangeMessage}>
           <Button label="Undo" name={`Undo ${p.role.name} order change`} kind="quiet" busy={busy()}
-            disabledReason={!p.revision?.synced ? 'Undo is available when the saved order reaches the repository.' : undefined}
             onClick={e => {
               remember((e.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>('.who-change') ?? undefined);
               void run(async () => {

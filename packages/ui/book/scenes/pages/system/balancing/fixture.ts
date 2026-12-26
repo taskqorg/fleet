@@ -66,7 +66,7 @@ const worker = (harness: string, model: string, usualMinutes: number, days: numb
   harness, model, effort, days, usualMs: usualMinutes ? usualMinutes * 60_000 : null, runs: days.reduce((sum, n) => sum + n, 0),
 });
 export const initialRoles: RoleActivity = {
-  revisions: { coding: { head: 1, message: '', synced: true }, strong: { head: 1, message: '', synced: true } },
+  revisions: { coding: { head: 1, message: '' }, strong: { head: 1, message: '' } },
   dates: Array.from({ length: 14 }, (_, i) => `2026-12-${i + 13}`),
   workers: {
     coding: [

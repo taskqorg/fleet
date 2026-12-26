@@ -39,7 +39,7 @@ func balanceRoles(q *Request, r *contract.BalanceRolesRequest) (contract.Balance
 		}
 		if architect(q) && id != "coding-recovery" {
 			out.Revisions[id] = contract.BalanceRoleRevision{
-				Head: head.Head, Message: head.Message, Synced: head.state() == contract.DefinitionStateSynced,
+				Head: head.Head, Message: head.Message,
 			}
 		}
 		for _, c := range class.Candidates {

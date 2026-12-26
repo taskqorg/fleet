@@ -13,7 +13,7 @@ Panels read in pairs on wide panes and stack in order on narrow panes. The Revie
 
 ## Controls
 
-Coder and PM offer **Change** to architects and full-access people. The inline editor names who goes first, the effect on reviewer selection for Coder, and that shares apply first and changes govern new conversations. Save writes the existing model-class definition and Undo writes its previous content as another revision once the saved order reaches the repository. The editor keeps an existing separate definition draft. Cancel and Save return focus to Change and preserve the pane's scroll. Existing definition conflicts refuse a save or undo.
+Coder and PM offer **Change** to architects and full-access people. The inline editor names who goes first, the effect on reviewer selection for Coder, and that shares apply first and changes govern new conversations. Save writes the existing model-class definition and Undo restores its previous content immediately as another revision. If the undone edit later ships, Fleet keeps the restored order active and sends it to the repository. The editor keeps an existing separate definition draft. Cancel and Save return focus to Change and preserve the pane's scroll. Existing definition conflicts refuse a save or undo.
 
 The agent-kind [Choice](../controls/choice.md) offers One hour, Until this evening, and Until its reset where a current reset exists. Normal can clear an existing preference. Accounts and computers retain their existing return-time options. Show the resolved return time before applying a temporary change. Preview and Undo use the existing balance operations. OR-13, OR-14, OR-19, OR-49, OR-62, OR-66, OR-69.
 

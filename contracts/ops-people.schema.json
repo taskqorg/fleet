@@ -87,7 +87,7 @@
     "BalanceWindow": {"type": "string", "enum": ["now", "24h", "7d"]},
     "BalanceRolesRequest": {"type":"object","additionalProperties":false,"properties":{"project":{"type":"string"}}},
     "BalanceRolesReply": {"type":"object","additionalProperties":false,"required":["dates","workers","revisions"],"properties":{"dates":{"type":"array","items":{"type":"string"}},"workers":{"type":"object","additionalProperties":{"type":"array","items":{"$ref":"#/$defs/BalanceRoleWorker"}}},"revisions":{"type":"object","additionalProperties":{"$ref":"#/$defs/BalanceRoleRevision"}}}},
-    "BalanceRoleRevision": {"type":"object","additionalProperties":false,"required":["head","message","synced"],"properties":{"head":{"type":"integer"},"message":{"type":"string"},"synced":{"type":"boolean"}}},
+    "BalanceRoleRevision": {"type":"object","additionalProperties":false,"required":["head","message"],"properties":{"head":{"type":"integer"},"message":{"type":"string"}}},
     "BalanceRoleWorker": {"type":"object","additionalProperties":false,"required":["harness","model","days","runs","usualMs"],"properties":{"harness":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"days":{"type":"array","items":{"type":"integer"}},"runs":{"type":"integer"},"usualMs":{"type":["number","null"]}}},
     "BalanceSummaryRequest": {"type": "object", "additionalProperties": false, "properties": {}},
     "BalanceLineRun": {"type": "object", "additionalProperties": false, "required": ["kind", "account", "count"], "properties": {"kind": {"type": "string"}, "account": {"type": ["string", "null"]}, "count": {"type": "integer"}}},

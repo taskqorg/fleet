@@ -64,8 +64,8 @@ export function Balancing() {
     });
   };
   const definition = (id: string, revision?: number) => op('definition_get', { kind: 'model-class', id, revision });
-  const save = async (id: string, baseRevision: number, modelClass: ModelClassDefinition, message: string) => {
-    await op('definition_save', { kind: 'model-class', id, baseRevision, content: { modelClass }, message, preserveDraft: true });
+  const save = async (id: string, baseRevision: number, modelClass: ModelClassDefinition, message: string, restoreParent = false) => {
+    await op('definition_save', { kind: 'model-class', id, baseRevision, content: { modelClass }, message, preserveDraft: true, restoreParent });
     await roles.refresh().catch(() => {});
   };
   async function saveOrder(id: string, revision: number, harness: string) {
@@ -86,10 +86,9 @@ export function Balancing() {
       roles.reload();
       throw new Error('The order changed again. Open Change to select the order you want.');
     }
-    if (latest.state !== 'synced') throw new Error('Undo is available when the saved order reaches the repository.');
     const original = (await definition(id, latest.meta.parent)).content.modelClass;
     if (!original) throw new Error('The previous order is unavailable.');
-    await save(id, revision, original, 'Restore the previous role order from Balancing');
+    await save(id, revision, original, 'Restore the previous role order from Balancing', true);
   }
   return <>
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>

@@ -270,7 +270,7 @@ export default function Scene(props: { path: string }) {
       const workers = previous.workers[id];
       undoRole.set(id, workers);
       setRoles({ ...previous,
-        revisions: { ...previous.revisions, [id]: { head: 2, message: roleChangeMessage, synced: true } },
+        revisions: { ...previous.revisions, [id]: { head: 2, message: roleChangeMessage } },
         workers: { ...previous.workers, [id]: [...workers.filter(w => w.harness === harness), ...workers.filter(w => w.harness !== harness)] },
       });
     }} undo={async id => {

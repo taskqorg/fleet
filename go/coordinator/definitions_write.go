@@ -467,6 +467,8 @@ func appendRevisionWithDraft(q *Request, kind, id string, head int64, text, repo
 	return xs[0].revisionView(q), nil
 }
 
+const definitionRestorePending = "Restore the role order before the undone edit ships"
+
 func definitionSave(q *Request, r *contract.DefinitionSaveRequest) (contract.DefinitionSaveReply, error) {
 	var out contract.DefinitionSaveReply
 	if err := definitionKind(r.Kind); err != nil {
@@ -501,7 +503,31 @@ func definitionSave(q *Request, r *contract.DefinitionSaveRequest) (contract.Def
 	if strings.TrimSpace(r.Message) == "" {
 		return out, fail(400, "Expected message")
 	}
-	rev, err := appendRevisionWithDraft(q, string(r.Kind), r.Id, head.Head, &text, head.RepoSha, "editor", r.Message, r.PreserveDraft != nil && *r.PreserveDraft)
+	message := r.Message
+	if message == definitionRestorePending {
+		return out, fail(400, "Use restoreParent to restore a previous model class")
+	}
+	if r.RestoreParent != nil && *r.RestoreParent {
+		if q.agent != "" || q.person == nil {
+			return out, fail(403, "Only people can restore a previous model-class revision")
+		}
+		if r.Kind != contract.DefinitionKindModelClass || head.Parent == nil {
+			return out, fail(400, "Expected a model class with a previous revision")
+		}
+		parent, err := definitionsOf(q.ctx(), q.db(), definitionFilter{kind: head.Kind, id: head.ID, revision: int64(*head.Parent)})
+		if err != nil {
+			return out, err
+		}
+		if len(parent) != 1 || string(parent[0].Content) != text {
+			return out, fail(409, "The restoration must match the previous revision")
+		}
+		// The repository already has the restored content, but the undone edit
+		// may still be on its way. Keep the restoration if that edit ships.
+		if head.state() == contract.DefinitionStateAhead && deref(head.RepoContentSha) == parent[0].ContentSha {
+			message = definitionRestorePending
+		}
+	}
+	rev, err := appendRevisionWithDraft(q, string(r.Kind), r.Id, head.Head, &text, head.RepoSha, "editor", message, r.PreserveDraft != nil && *r.PreserveDraft)
 	if err != nil {
 		return out, err
 	}
