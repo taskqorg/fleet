@@ -733,8 +733,8 @@ export function Live(props: { wall: boolean }) {
   const figureNames: Record<string, string> = {working: 'Agents', runs: 'Runs · UTC', done: 'Done · local', tokens: 'Tokens · UTC', spend: 'Billed · UTC', failed: 'Failed · 6h'};
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
-      <For each={figures()}>{f => (
-        <FigureTile label={f.label} shortLabel={figureNames[f.key]} value={f.value} kind={f.kind ?? 'count'} of={f.of} focusValue={!props.wall && f.key === 'spend'} valueDescription={f.description} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || f.stale} />
+      <For each={figures()} keyed={f => f.key}>{f => (
+        <FigureTile label={f().label} shortLabel={figureNames[f().key]} value={f().value} kind={f().kind ?? 'count'} of={f().of} focusValue={!props.wall && f().key === 'spend'} valueDescription={f().description} sub={f().sub} trend={f().trend} trendLabel={f().trendLabel} alert={f().alert} stale={stale() || f().stale} />
       )}</For>
     </section>
   );
