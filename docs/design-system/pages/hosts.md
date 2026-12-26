@@ -1,6 +1,6 @@
 # Hosts, environments and stores (architect)
 
-**Preview sources:** [scene directory](../../../packages/ui/book/scenes/pages/hosts/list). Existing mockups are reference fixtures. [Host health and pressure evidence](../../../packages/ui/book/scenes/pages/system/host-health) covers the host, execution and CI job details.
+**Preview sources:** [scene directory](../../../packages/ui/book/scenes/pages/hosts/list). Existing mockups are reference fixtures. [Host health and pressure evidence](../../../packages/ui/book/scenes/pages/system/host-health) covers the host, execution and CI job details. [Host disk](../../../packages/ui/book/scenes/pages/system/host-disk) covers the Disk, Freed and Kept sections.
 
 **Target home.** [System](system.md) › Hosts (`/system/hosts/<name>`) and › Accounts & limits (`/system/accounts`); the live picture of hosts is [Live](live.md). `/hosts` and `/hosts/limits` redirect. The "updated 40s" page head is dropped there ([system](system.md#review-of-the-current-build)).
 
