@@ -1211,6 +1211,12 @@ type ExecutionObservation struct {
 	TelemetryWallMs   *int64
 }
 
+type ExecutionProblemPayload struct {
+	ExecutionID string
+	Report      []byte
+	RunWork     []byte
+}
+
 type ExecutionSpend struct {
 	ExecutionID   string
 	ProjectID     *string
