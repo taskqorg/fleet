@@ -167,7 +167,7 @@ An error inside either trigger is a PostgreSQL warning and loses the span; the t
 | Process readings | one `check` span `process.reading` per Fleet process per heartbeat, child of `host.heartbeat`, `attrs['fleet.process']` = `coordinator`, `gateway`, `executor`, `fleet-update`, `postgres`, `clickhouse`, `garage`, `cloudflared`: CPU seconds since the last beat, RSS, open files. See [Process readings](#process-readings) |
 | Execution resources | the execution end span carries `cpu_seconds` and `peak_rss_bytes` of the harness process tree |
 | Detached harness cleanup | When the worker observed stdout EOF and still reports cleanup unknown, the execution end span carries `fleet.worker.cleanup.stage` and `fleet.worker.cleanup.reason`. The worker keeps the first reason that made cleanup unknown, even if it was observed before EOF or a later check succeeded. The original start receipt joins on `fleet.command_id`, `execution_id` and `host_id`. |
-| Gateway | `server` span per request, `client` span per provider call, `internal` span `gateway.snapshot-refresh` per new snapshot |
+| Gateway | `server` span per request, `client` span per provider call, `internal` span `gateway.snapshot-refresh` per new snapshot. A call's spans, the caller's too, name `fleet.connection` and `fleet.tool` |
 | Harness | turns, model calls, tool calls and shell commands (stage 3, data foundation Phase 4 adapters) |
 | Lab | trials are executions; scores join by `execution_id` at read time |
 | Self-update and backup | one `update.<command>` span per fleet-update run with a child `update.<step>` per step; one `backup.<stage>` span per stage of the nightly backup |
@@ -283,7 +283,7 @@ Every Go program of Fleet enters through `obs.Main(service, version)` and names 
 | coordinator | its own store |
 | executor | the staged span file in its data folder, sent to `POST /api/hosts/spans` |
 | executor subcommands | the same file; a subcommand that cannot see the folder (a sandbox, another user) records nothing |
-| project publisher | memory (newest 5,000); the executor takes them over the publisher's socket every minute |
+| project publisher | memory (newest 5,000); the executor takes them over the publisher's socket every minute. Its spans and its callers' spans to it name `fleet.repo`, `fleet.operation` (`push`, `operation`, `readiness`) and, once known, `fleet.pull`; its git children are in the request's trace |
 | gateway and its Access guard | a span file in the gateway's state folder, which the coordinator drains every minute |
 | fleet-update as the executor's user | the executor's staged file |
 | fleet-update as root on PDS18 | a batch file in `/var/lib/fleet-update/spans`, which the coordinator reads; the updater keeps 24 h and at most 2,000 files |
@@ -302,7 +302,7 @@ Every Go program of Fleet enters through `obs.Main(service, version)` and names 
 
 A delivery pass has a `delivery.repo` span per repository and recovery a `delivery.pull` span per pull request. Spans under them carry `fleet.repo` and `fleet.pull`, database blocks included.
 
-The browser app reports the page load (until the load event ends, not reported for a tab loaded in the background) and the wait for an action: a write sent while the person's click or key press is fresh, until its reply. They travel through the [error tunnel](fleet-error-tracking.md#2-browser-tunnel) and become `browser.page.load` and `browser.action.wait` spans with `fleet.route` (screen name, `/:id` with an item open) and the outcome: no operation, person, id, code or text. The wait ends at the reply to the call: a file transfer after it and retries of a write are not timed (known gap).
+The browser app reports the page load (until the load event ends, not reported for a tab loaded in the background) and the wait for an action: a write sent while the person's click or key press is fresh, until its reply. They travel through the [error tunnel](fleet-error-tracking.md#2-browser-tunnel) and become `browser.page.load` and `browser.action.wait` spans with `fleet.route` (screen name, `/:id` with an item open) and the outcome, an action also with `fleet.operation`: no person, code or text. Each takes the trace and span id that its requests sent as `traceparent`, so their server spans are its children: an action its own call, a page load every request made before the load ended (they share one trace). The wait ends at the reply to the call: a file transfer after it and retries of a write are not timed (known gap).
 
 ### Statement meter
 

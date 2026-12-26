@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,6 +195,9 @@ func Authorize(ctx context.Context, op Operation) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
+	if op.Number > 0 {
+		ctx = obs.WithLabels(ctx, "fleet.pull", strconv.FormatInt(op.Number, 10))
+	}
 	return call(ctx, "/operation", "", bytes.NewReader(b))
 }
 
@@ -210,7 +214,36 @@ func call(ctx context.Context, endpoint, ticket string, body io.Reader) (Reply, 
 	return v, err
 }
 
+// operationKind names what a request to the publisher does; "" for the one that takes its spans.
+func operationKind(endpoint string) string {
+	switch path, _, _ := strings.Cut(endpoint, "?"); path {
+	case "/push":
+		return "push"
+	case "/readiness":
+		return "readiness"
+	case "/operation", "/ci/prepare", "/ci/dispatch":
+		return "operation"
+	}
+	return ""
+}
+
+// nameOnSpan sets the attribute on the span in ctx and on every span started under it.
+func nameOnSpan(ctx context.Context, key, value string) context.Context {
+	obs.From(ctx).Set(key, value)
+	return obs.WithLabels(ctx, key, value)
+}
+
+func namePull(ctx context.Context, number int64) context.Context {
+	if number <= 0 {
+		return ctx
+	}
+	return nameOnSpan(ctx, "fleet.pull", strconv.FormatInt(number, 10))
+}
+
 func localCall(ctx context.Context, method, endpoint, ticket string, body io.Reader, v any) error {
+	if kind := operationKind(endpoint); kind != "" {
+		ctx = obs.WithLabels(obs.WithLabels(ctx, "fleet.repo", Repo), "fleet.operation", kind)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://publisher"+endpoint, body)
 	if err != nil {
 		return err

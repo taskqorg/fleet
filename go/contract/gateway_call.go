@@ -196,7 +196,7 @@ func (x *exchange) close() {
 // and the write run under the stall wait.
 func send(ctx context.Context, t GatewayTarget, connection, tool string, open func() io.Reader, length int64, file bool, headers map[string]string, wait time.Duration) *exchange {
 	stall, _ := t.waits()
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(nameGatewayCall(ctx, connection, tool))
 	x := &exchange{line: CallLine{Tool: tool, Connection: connection, Outcome: CallOutcomeError}, stall: stall, cancel: cancel}
 	x.dog = newWatchdog(cancel, stall)
 	if t.URL == "" || t.Token == "" {
@@ -288,6 +288,23 @@ func send(ctx context.Context, t GatewayTarget, connection, tool string, open fu
 		x.fail(outcome, fmt.Sprintf("edge-%d", res.StatusCode))
 	}
 	return x
+}
+
+// gatewayName is the shape of a connection or tool name; anything else never reaches a span.
+var gatewayName = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+
+// nameGatewayCall names the connection and tool on the call's span: the one the transport starts, or the client span the
+// caller already measures it with.
+func nameGatewayCall(ctx context.Context, connection, tool string) context.Context {
+	for key, value := range map[string]string{"fleet.connection": connection, "fleet.tool": tool} {
+		if gatewayName.MatchString(value) {
+			if s := obs.From(ctx); s != nil && s.Kind == obs.KindClient {
+				s.Set(key, value)
+			}
+			ctx = obs.WithLabels(ctx, key, value)
+		}
+	}
+	return ctx
 }
 
 // readSome is the first 2000 bytes of an answer as {"text": ...}.

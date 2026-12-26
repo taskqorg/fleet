@@ -58,6 +58,17 @@ function succeeded(target: RequestTarget) {
   failing.delete(target);
 }
 
+/** The trace and parent span id a request's traceparent carries. */
+export type TraceLink = { traceId: string; spanId: string };
+function newLink(): TraceLink | undefined {
+  const random = crypto.getRandomValues(new Uint8Array(24));
+  if (!random.subarray(0, 16).some(Boolean) || !random.subarray(16).some(Boolean)) return undefined;
+  const hex = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+  return { traceId: hex.slice(0, 32), spanId: hex.slice(32) };
+}
+/** A link for an action wait: its requests become children of the wait's span. */
+export const waitLink = () => enabled ? newLink() : undefined;
+
 let ignored: (e: unknown) => boolean = () => false;
 const enabled = typeof window !== 'undefined' && !!bugsink.web;
 /** A URL without query and fragment. */
@@ -67,6 +78,9 @@ let release: () => string | null = () => null;
 /** What is not reported (an operation's own failure, an access change), the Fleet version and the route this tab shows. */
 export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null; route: () => string }) { ignored = o.ignore; release = o.release; routeName = o.route; }
 
+// Requests made until the page has loaded are children of the page load's span.
+let pageLink = enabled ? newLink() : undefined;
+
 if (enabled) {
   window.addEventListener('pagehide', event => { if (!event.persisted) departure.abort(departureReason); });
   window.addEventListener('beforeunload', () => { unloadAskedAt = performance.now(); });
@@ -74,7 +88,8 @@ if (enabled) {
   window.addEventListener('load', () => setTimeout(() => {
     const ms = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.loadEventEnd;
     const hidden = performance.getEntriesByType('visibility-state').some(e => e.name === 'hidden' && e.startTime < (ms ?? 0));
-    if (ms && !hidden) reportWait({ kind: 'page', ms });
+    if (ms && !hidden) reportWait({ kind: 'page', ms, link: pageLink });
+    pageLink = undefined;
   }), { once: true });
   const dedupe = dedupeIntegration();
   init({
@@ -110,7 +125,9 @@ if (enabled) {
           type: event.type, event_id: event.event_id, timestamp: event.timestamp, environment: 'production', platform: 'javascript',
           ...(v ? { release: v } : {}), level: 'info', message: event.message,
           tags: { source: 'wait', wait_kind: wait.kind, route: wait.route, duration_ms: String(Math.round(wait.ms)),
-            ...(wait.kind === 'action' ? { ok: String(wait.ok) } : {}) },
+            ...(wait.kind === 'action' ? { ok: String(wait.ok) } : {}),
+            ...(wait.operation ? { operation: wait.operation } : {}),
+            ...(wait.link ? { trace_id: wait.link.traceId, span_id: wait.link.spanId } : {}) },
         };
       }
       const edge: EdgeFailure | undefined = hint.data?.fleetRequestEdge;
@@ -158,9 +175,9 @@ function captureEdge(edge: EdgeFailure) {
 
 /**
  * A wait the person saw: the page's load, or an action until its reply. It goes through the tunnel, the coordinator
- * records it as a span and Bugsink never gets it. The route name and milliseconds only.
+ * records it as a span and Bugsink never gets it. Names, milliseconds and the trace link only.
  */
-export type Wait = { kind: 'page' | 'action'; ms: number; ok?: boolean };
+export type Wait = { kind: 'page' | 'action'; ms: number; ok?: boolean; operation?: keyof Ops; link?: TraceLink };
 const WAIT = 'Fleet wait';
 let routeName: () => string = () => 'other';
 export function reportWait(wait: Wait) {
@@ -211,16 +228,14 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   captureEdge({ target, kind: 'http', status: r.status, traceId });
 }
 
-export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit) {
+export async function fleetFetch(target: RequestTarget, url: string, init: RequestInit, link = pageLink) {
   let traceId: string | undefined;
   if (enabled && init.redirect === 'manual' && URL.parse(url, document.baseURI)?.origin === location.origin) {
-    const random = crypto.getRandomValues(new Uint8Array(24));
-    const hex = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
-    const parentId = hex.slice(32);
-    if (random.subarray(0, 16).some(Boolean) && random.subarray(16).some(Boolean)) {
-      traceId = hex.slice(0, 32);
+    const sent = link ?? newLink();
+    if (sent) {
+      traceId = sent.traceId;
       const headers = new Headers(init.headers);
-      headers.set('traceparent', `00-${traceId}-${parentId}-01`);
+      headers.set('traceparent', `00-${traceId}-${sent.spanId}-01`);
       init = { ...init, headers };
     }
   }

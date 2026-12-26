@@ -186,6 +186,9 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if kind := operationKind(r.URL.Path); kind != "" {
+		r = r.WithContext(nameOnSpan(nameOnSpan(r.Context(), "fleet.repo", Repo), "fleet.operation", kind))
+	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/spans" && uid == p.executor && p.spans != nil:
 		_ = json.NewEncoder(w).Encode(p.spans.Take())
@@ -216,6 +219,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-operation-invalid"))
 			return
 		}
+		r = r.WithContext(namePull(r.Context(), op.Number))
 		if op.Action == FenceTaskPushes {
 			writeReply(w, Reply{Result: json.RawMessage(`{"fenced":true}`)}, p.fenceTaskPushes(op.TaskID))
 			return
@@ -299,7 +303,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if op.TaskID != "" {
 			defer p.finishTaskPush(op.TaskID)
 		}
-		p.run(w, r, op, r.Body)
+		p.run(w, r.WithContext(namePull(r.Context(), op.Number)), op, r.Body)
 	default:
 		w.WriteHeader(http.StatusForbidden)
 	}
@@ -513,6 +517,9 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		writeReply(w, Reply{}, err)
 		return
 	}
+	if number, ok := result["number"].(int64); ok {
+		namePull(r.Context(), number) // a new pull request has its number only now
+	}
 	result["appId"], result["installationId"] = p.installation.app, p.installation.id
 	body, err := json.Marshal(result)
 	writeReply(w, Reply{Result: body}, err)
@@ -723,7 +730,7 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, KillLeftovers: true})
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, KillLeftovers: true, Context: ctx})
 	if err != nil {
 		return nil, err
 	}

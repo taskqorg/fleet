@@ -400,6 +400,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The tool is resolved before the body is read: an upload's body is the file, read only once the call is admitted.
 	q.fileClient = r.Header.Get("X-Fleet-File-Client") == "1"
 	g.resolve(q)
+	// Only a registered tool is named: the request's span and the provider calls under it.
+	if q.offered {
+		ctx := obs.WithLabels(obs.WithLabels(r.Context(), "fleet.connection", q.connection), "fleet.tool", q.tool)
+		obs.From(ctx).Set("fleet.connection", q.connection)
+		obs.From(ctx).Set("fleet.tool", q.tool)
+		r = r.WithContext(ctx)
+	}
 	if q.offered && q.t.File != nil && *q.t.File == contract.GatewayFileModeUpload {
 		if r.Header.Get(contract.UploadModeHeader) != "" {
 			g.serveResumableUpload(w, r, q)
