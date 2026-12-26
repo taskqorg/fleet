@@ -234,7 +234,7 @@ WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
  AND (NOT @waiting::bool OR w.since IS NOT NULL)
-ORDER BY seq DESC LIMIT @lim;
+ORDER BY seq DESC LIMIT NULLIF(@lim::int, 0);
 
 -- name: ProblemGet :one
 SELECT * FROM problem WHERE id = $1;

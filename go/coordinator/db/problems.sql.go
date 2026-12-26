@@ -2181,7 +2181,7 @@ WHERE ($2::text IS NULL OR state = $2::text)
  AND ($7::text IS NULL OR project_id = $7::text)
  AND ($8::bigint IS NULL OR seq < $8::bigint)
  AND (NOT $1::bool OR w.since IS NOT NULL)
-ORDER BY seq DESC LIMIT $9
+ORDER BY seq DESC LIMIT NULLIF($9::int, 0)
 `
 
 type ProblemsListParams struct {

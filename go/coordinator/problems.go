@@ -958,24 +958,55 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	if r.MinSeverity != nil {
 		minSeverity = ptr(string(*r.MinSeverity))
 	}
+	includeImpact := r.IncludeImpact != nil && *r.IncludeImpact
+	queryLimit := int32(lim + 1)
+	if includeImpact && r.Limit == nil {
+		queryLimit = 0
+	}
 	// Each phase has its own span, which counts its statements, so a slow call shows where the time went.
 	var rows []db.ProblemsListRow
 	err := requestPhase(q, "problems_list.query", func(q *Request) (err error) {
 		rows, err = q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
-			ProjectID: r.ProjectId, Before: before, Lim: int32(lim + 1), IncludeSnoozed: r.IncludeSnoozed,
+			ProjectID: r.ProjectId, Before: before, Lim: queryLimit, IncludeSnoozed: r.IncludeSnoozed,
 			MinSeverity: minSeverity, Waiting: waiting})
 		return err
 	})
 	if err != nil {
 		return out, err
 	}
-	if len(rows) > lim {
+	if queryLimit != 0 && len(rows) > lim {
 		rows, out.HasMore = rows[:lim], true
+	}
+	related := map[string]db.BalanceTaskCodesRow{}
+	if includeImpact && len(rows) != 0 {
+		var ids []string
+		for _, row := range rows {
+			if id := jsonPathString(row.Problem.Data, "taskId"); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) != 0 {
+			tasks, err := q.db().BalanceTaskCodes(q.ctx(), ids)
+			if err != nil {
+				return out, err
+			}
+			for _, task := range tasks {
+				related[task.ID] = task
+			}
+		}
 	}
 	owners := map[string]db.ProblemOwnerInfoRow{}
 	_ = requestPhase(q, "problems_list.rows", func(q *Request) error {
 		for _, listed := range rows {
-			out.Problems = append(out.Problems, problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false))
+			row := problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false)
+			if includeImpact {
+				row.Impact = problemImpact(row)
+				task, ok := related[jsonPathString(row.Data, "taskId")]
+				if ok && deref(task.ProjectID) == deref(row.ProjectId) {
+					row.RelatedTaskCode = task.Code
+				}
+			}
+			out.Problems = append(out.Problems, row)
 		}
 		return nil
 	})
