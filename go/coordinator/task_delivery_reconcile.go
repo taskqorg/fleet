@@ -77,7 +77,7 @@ func deliveryProofReconcile(q *Request, req *contract.DeliveryProofReconcileRequ
 		})
 		return out, err
 	}
-	if q.agent != "" || q.hubFleet != nil || !mayEditProject(q) {
+	if byAgent(q) || !mayEditProject(q) {
 		return out, fail(403, "A project operator acting directly must record the verdict")
 	}
 	if id == "" || fingerprint == "" || req.Verdict == nil || reason == "" || len([]rune(reason)) > 4000 {
@@ -144,6 +144,11 @@ func deliveryProofReconcile(q *Request, req *contract.DeliveryProofReconcileRequ
 		if publication.PublishedAt.After(live.at) {
 			return fail(409, "A new publication was recorded during the provider read")
 		}
+		if publication.PublishedAt.After(proof.StageSince) &&
+			(publication.Number != change.number || !strings.EqualFold(publication.Repo, change.ref.Slug) ||
+				!strings.EqualFold(publication.Host, change.ref.Host)) {
+			return fail(409, "The task has a newer publication for another change")
+		}
 		rows, err := sub.db().TaskStallSignals(sub.ctx(), taskStallSignalParams(time.Now(), &id))
 		if err != nil {
 			return err
@@ -153,7 +158,7 @@ func deliveryProofReconcile(q *Request, req *contract.DeliveryProofReconcileRequ
 			return fail(409, "The task no longer has a delivery-proof stall")
 		}
 		anomaly.Since = rows[i].Since.Time.UnixMilli()
-		if err := deliveryReconcileReady(sub, t); err != nil {
+		if err := deliveryReconcileReady(sub, t, string(*req.Verdict)); err != nil {
 			return err
 		}
 		if err := applyDeliveryProofVerdict(sub, t, pr, live, string(*req.Verdict), reason); err != nil {
@@ -219,24 +224,22 @@ func reconcileProofSubject(q *Request, t db.Task, proof db.TaskDeliveryResult, p
 	return proofForgeChange(proof, pr), nil
 }
 
-func deliveryReconcileReady(q *Request, t db.Task) error {
+func deliveryReconcileReady(q *Request, t db.Task, verdict string) error {
 	if taskRequiresHuman(t) || needsDesignSelection(t) || minorUITask(t) {
 		return fail(409, "The task requires the ordinary human or visual acceptance path")
 	}
 	if err := installedDispositionReady(q, t); err != nil {
 		return err
 	}
-	if reason, err := waitReason(q, t.ID); err != nil {
-		return err
-	} else if reason != "" {
-		return fail(409, reason)
-	}
-
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return recoveryControlReady(q, t, latest, "delivery", "complete_with_gap", false, false)
+	action := reconcileDeliveryProof
+	if verdict == "accepted_with_gap" {
+		action = "complete_with_gap"
+	}
+	return recoveryControlReady(q, t, latest, "delivery", action, false, false)
 }
 
 func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live forgeChangeRead, verdict, reason string) error {
@@ -256,7 +259,7 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 			return err
 		}
 		settled, err := taskLoad(q, t.ID)
-		if err == nil && settled.State != db.TaskStateCompleted {
+		if err == nil && (settled.State != db.TaskStateCompleted || settled.AcceptedAt == nil) {
 			return fail(409, "The ordinary acceptance policy cannot complete this task with a gap")
 		}
 		return err

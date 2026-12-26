@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const reconcileDeliveryProof = "reconcile_delivery_proof"
+
 const recoverySupersedeInputs = "Superseding a duplicate requires sourceTaskId and prUrl"
 
 func init() {
@@ -672,7 +674,9 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			}
 		}
 	}
-	if action != "offer" && kind != prCIRecovery {
+	// A fresh proof correction can replace the observation that made a
+	// change pending. This control does not accept a result or start work.
+	if action != "offer" && action != reconcileDeliveryProof && kind != prCIRecovery {
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
 		if err == nil && action == "retry" && stage == contract.DeliveryStagePrOpen {
 			var unfinished bool
