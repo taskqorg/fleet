@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -456,7 +457,9 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 	}
 	err := siteDatabase(q.ctx(), func() error { return q.app.store.Read(q.ctx(), q, read) })
 	if err == nil && check != nil {
+		from := time.Now()
 		reason := checkSite(q.ctx(), siteSignInClient, kind, check)
+		outsideWait(q, from)
 		out.ReasonCode = &reason
 	}
 	return out, err

@@ -276,11 +276,9 @@ func sitePass(q *Request, r *contract.BrowserAccessRequest) (contract.BrowserAcc
 	if err != nil {
 		return out, err
 	}
-	// The sign-in to the outside site, its own or another call's that this one waits for, is not Fleet's slowness: the
-	// latency rule subtracts it from this request's span (obs/schema.sql latency_ns).
 	from := time.Now()
 	pass, reason := q.app.sitePasses.issue(q.ctx(), siteSignInClient, key, grant, isTrue(r.Renew))
-	setHTTPSpanAttr(q.ctx(), "fleet.outside_wait_ns", strconv.FormatInt(time.Since(from).Nanoseconds(), 10))
+	outsideWait(q, from)
 	if reason != "" {
 		cause, next, passing := sitePassFailure(reason, grant.production.Origin)
 		if passing { // the site may be back in a moment: a host may go on with a pass that is still valid
@@ -295,6 +293,12 @@ func sitePass(q *Request, r *contract.BrowserAccessRequest) (contract.BrowserAcc
 				auditExtra{Until: &pass.ValidUntil, Holder: q.host.Holder, ProjectID: &r.ProjectId})
 		})
 	})
+}
+
+// outsideWait records on the request span that the time since from went to an outside site's sign-in, the request's own or
+// another one it waited for. That is not Fleet's slowness: the latency rule subtracts it (obs/schema.sql latency_ns).
+func outsideWait(q *Request, from time.Time) {
+	setHTTPSpanAttr(q.ctx(), "fleet.outside_wait_ns", strconv.FormatInt(time.Since(from).Nanoseconds(), 10))
 }
 
 // sitePassGrant: the target's approved credential, or the refusal in plain words.

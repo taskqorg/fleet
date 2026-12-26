@@ -168,12 +168,20 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 			t.Errorf("check of %s: %d %v %s", id, code, deref(reply.ReasonCode), message)
 		}
 	}
+	leftOut := func(call string) {
+		t.Helper()
+		if signIn <= 0 || outside < signIn {
+			t.Errorf("%s leaves %v out of the latency rule, its sign-in took %v", call, outside, signIn)
+		}
+	}
+	spans = nil
+	ask("dev", nil)
+	traced("the executor's check", "database", "sign_in")
+	leftOut("the executor's check")
 	signIns, spans = nil, nil
 	first := pass(nil)
 	traced("a new pass", "database", "sign_in", "database")
-	if signIn <= 0 || outside < signIn {
-		t.Errorf("a new pass leaves %v out of the latency rule, its sign-in took %v", outside, signIn)
-	}
+	leftOut("a new pass")
 	pass(nil)
 	traced("a kept pass", "database", "database")
 	if pass(nil) != first || pass(doc{"renew": true}) != first || len(signIns) != 1 {
