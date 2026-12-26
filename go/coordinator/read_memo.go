@@ -85,6 +85,10 @@ var memoStatements = []string{
 	"-- name: TaskDeliveryVerifiedAt ", "-- name: TaskLiveCheckAttestations ", "-- name: TaskLatestPublishedPR ",
 	"-- name: TaskLatestVisualPublication ",
 	"-- name: TaskOpenAcceptances ", "-- name: TaskDeliveryRejections ", "-- name: ArtTaskArtifactRules ",
+	// Offer and gap recovery check the same installed result, including its later turns and owed originals.
+	"-- name: TaskDeliveryPublisher ", "-- name: TaskDeliveryVerificationOwnsExecution ", "-- name: TaskDeliveryVerificationAttempts ",
+	"-- name: TaskTurnsAfter ", "-- name: TaskExecutionHasDeletedRequiredOriginal ", "-- name: TaskHasEarlierRequiredOriginal ",
+	"-- name: TaskAcceptanceArtifacts ", "-- name: ArtExecution ", "-- name: ArtOfExecution ",
 }
 
 // memoFacts: what project_readiness reads again and never writes, so a repeat is answered once also while it queues
@@ -123,7 +127,16 @@ func (t *memoTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comm
 		t.scope = string(scope)
 		t.mu.Unlock()
 	}
-	return t.Tx.Exec(ctx, sql, args...)
+	tag, err := t.Tx.Exec(ctx, sql, args...)
+	if err == nil && strings.HasPrefix(sql, "ROLLBACK TO SAVEPOINT ") {
+		// PostgreSQL restores the row scope saved at the savepoint. Discard the
+		// memo so no read can be replayed under the scope the rollback replaced.
+		t.mu.Lock()
+		clear(t.hit)
+		t.scope = ""
+		t.mu.Unlock()
+	}
+	return tag, err
 }
 
 func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
