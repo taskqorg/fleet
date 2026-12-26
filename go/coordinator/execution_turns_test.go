@@ -89,7 +89,7 @@ func TestSQLRules(t *testing.T) {
 				fmt.Fprintf(w, `{"id":54,"path_with_namespace":"invented/repository","remove_source_branch_after_merge":%t}`, enabled.Load())
 			case "/v1/call/" + connection + "/" + contract.HygieneEnable:
 				body, _ := io.ReadAll(r.Body)
-				if string(body) != `{"project":"invented/repository","remove_source_branch_after_merge":true}` {
+				if string(body) != `{"remove_source_branch_after_merge":true,"repository_id":54}` {
 					t.Errorf("unexpected settings request: %s", body)
 				}
 				writes.Add(1)

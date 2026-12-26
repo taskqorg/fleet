@@ -87,7 +87,7 @@ func projectForgeHygieneApply(q *Request, r *contract.ProjectForgeHygieneApplyRe
 	}
 	out.Repository = ref.Host + "/" + ref.Slug
 	if !r.Preview {
-		// ponytail: serialize writes in the coordinator process; the provider readback still fences changes made outside Fleet.
+		// ponytail: serialize writes in the coordinator process; each apply checks live settings and writes to the observed repository ID.
 		unlock, err := forgeHygieneLocks.lockCtx(ctx, strings.ToLower(out.Repository))
 		if err != nil {
 			return out, err
@@ -176,7 +176,8 @@ func applyHygieneSettings(q *Request, r *contract.ProjectForgeHygieneApplyReques
 	ctx := q.ctx()
 	target := "repository:" + out.Repository
 	extra := auditExtra{ProjectID: &r.ProjectId, Reason: strings.TrimSpace(r.Reason)}
-	wanted, args := maps.Clone(out.Before), maps.Clone(path)
+	wanted := maps.Clone(out.Before)
+	args := map[string]any{"repository_id": id}
 	for _, name := range out.Enable {
 		wanted[string(name)], args[string(name)] = true, true
 	}

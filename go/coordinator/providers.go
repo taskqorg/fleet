@@ -1113,10 +1113,10 @@ const providersJSON = `
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$"}
    },
    "settings_enable": {
-    "method": "PATCH", "path": "/repos/{owner}/{repo}",
+    "method": "PATCH", "path": "/repositories/{repository_id}",
     "unit": "requests", "charge": "free", "forbiddenIsCall": true, "idempotent": false,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$"}
+    "pathPatterns": {"repository_id": "^[1-9][0-9]*$"}
    }
   }
  },
@@ -1131,10 +1131,9 @@ const providersJSON = `
     "pathSegmentFields": ["project"]
    },
    "settings_enable": {
-    "method": "PUT", "path": "/api/v4/projects/{project}",
+    "method": "PUT", "path": "/api/v4/projects/{repository_id}",
     "unit": "requests", "charge": "free", "forbiddenIsCall": true, "idempotent": false,
-    "pathPatterns": {"project": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$"},
-    "pathSegmentFields": ["project"]
+    "pathPatterns": {"repository_id": "^[1-9][0-9]*$"}
    }
   }
  },

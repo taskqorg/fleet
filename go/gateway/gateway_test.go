@@ -524,28 +524,31 @@ func forgeHygieneCalls(t *testing.T) {
 	catalogue := testProviderCatalogue(t)
 	const key = "invented-forge-administrator-key"
 	for _, c := range []struct {
-		provider, method, path, selector, changes, identity string
+		provider, method, readPath, writePath, selector, changes, identity string
 	}{
-		{contract.GitHubHygiene, "PATCH", "/repos/invented/repository", `"owner":"invented","repo":"repository"`,
+		{contract.GitHubHygiene, "PATCH", "/repos/invented/repository", "/repositories/12", `"owner":"invented","repo":"repository"`,
 			`"delete_branch_on_merge":true`, `"full_name":"invented/repository"`},
-		{contract.GitLabHygiene, "PUT", "/api/v4/projects/invented%2Fgroup%2Frepository", `"project":"invented/group/repository"`,
+		{contract.GitLabHygiene, "PUT", "/api/v4/projects/invented%2Fgroup%2Frepository", "/api/v4/projects/12", `"project":"invented/group/repository"`,
 			`"only_allow_merge_if_pipeline_succeeds":true,"remove_source_branch_after_merge":true`, `"path_with_namespace":"invented/group/repository"`},
 	} {
 		t.Run(c.provider, func(t *testing.T) {
 			var gets, writes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.EscapedPath() != c.path || r.Header.Get("Authorization") != "Bearer "+key {
-					t.Errorf("wrong provider request: %s %s", r.Method, r.URL.EscapedPath())
+				if r.Header.Get("Authorization") != "Bearer "+key {
+					t.Error("missing dedicated provider credential")
 				}
 				if r.Method == "GET" {
+					if r.URL.EscapedPath() != c.readPath {
+						t.Errorf("unexpected read path: %s", r.URL.EscapedPath())
+					}
 					gets.Add(1)
 					io.WriteString(w, `{"id":12,`+c.identity+`,`+c.changes+`,"runners_token":"invented-secret"}`)
 					return
 				}
 				writes.Add(1)
 				body, _ := io.ReadAll(r.Body)
-				if r.Method != c.method || string(body) != "{"+c.changes+"}" {
-					t.Errorf("unexpected write: %s %s", r.Method, body)
+				if r.Method != c.method || r.URL.EscapedPath() != c.writePath || string(body) != "{"+c.changes+"}" {
+					t.Errorf("unexpected write: %s %s %s", r.Method, r.URL.EscapedPath(), body)
 				}
 				io.WriteString(w, `{"runners_token":"invented-secret"}`)
 			}))
@@ -583,13 +586,13 @@ func forgeHygieneCalls(t *testing.T) {
 				return reply
 			}
 			read := "{" + c.selector + "}"
-			write := "{" + c.selector + "," + c.changes + "}"
+			write := `{"repository_id":12,` + c.changes + "}"
 			const service = "invented-service-run"
 			call(contract.HygieneRead, testToken, read, 404)
 			call(contract.HygieneEnable, testToken, write, 404)
-			call(contract.HygieneEnable, service, "{"+c.selector+","+c.changes+`,"visibility":"public"}`, 400)
+			call(contract.HygieneEnable, service, `{"repository_id":12,`+c.changes+`,"visibility":"public"}`, 400)
 			call(contract.HygieneEnable, service, strings.Replace(write, "true", "false", 1), 400)
-			call(contract.HygieneEnable, service, read, 400)
+			call(contract.HygieneEnable, service, "{"+c.selector+","+c.changes+"}", 400)
 			reply := call(contract.HygieneRead, service, read, 200)
 			if reply["id"] != float64(12) || reply["runners_token"] != nil {
 				t.Fatal("forge readback omitted identity or exposed an unrelated field")
