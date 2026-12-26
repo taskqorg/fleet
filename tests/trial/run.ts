@@ -87,7 +87,20 @@ await step('S4 main chain: a queued task is started, run by the executor, return
       repos: [{id: 'main', remote: `https://github.com/${REPO}.git`, forge: 'github'}], environments: [{hostId: HOST, checkoutPath: w.at('checkout')}]},
     contextFiles: [{path: 'rules.md', text: MARK}]}});
   // Fleet starts a queued task by itself; a session_start beside it would be a second run of the task.
+  // Simulate low free space on the disposable executor's poll. Dispatch writes the real refusal and later starts the same run.
+  const lowDisk = (path: string, body: any) => {
+    if (path === '/api/hosts/poll' && body) {
+      body.load = {...body.load, diskFree: 1, diskTotal: 100e9, diskSampleAt: Date.now()};
+    }
+  };
+  w.hooks.add(lowDisk);
   const task = await op('task_create', {projectId: B, title: `Make a ${MARK} file, smoke:file`, expectedOutcome: 'One file.'});
+  try {
+    await until('the recorded disk refusal for the task run', 30_000, () => count(`route_decision r JOIN execution e ON e.id=r.execution_id
+      WHERE e.task_id=${lit(task.id)} AND r.candidates @> '[{"host":"${HOST}","cause":"host:${HOST}:disk_budget"}]'`) > 0);
+  } finally {
+    w.hooks.delete(lowDisk);
+  }
   const turn = await w.turn('smoke:file');
   const seriesArgs = {metric: 'tasks_completed', hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS};
   const taskHistory = await turn.tool('fleet', 'live_host_history', {hostId: HOST, hours: 24, toMs: seriesArgs.toMs});
@@ -256,6 +269,34 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     assert.equal((await ask('analytics_series_expand', expand)).status, 409);
     expand.revision = point.revision;
     assert.deepEqual((await op('analytics_series_expand', expand)).tasks, [{taskId: first.taskId}]);
+    const detail = await op('analytics_series_expand', {...expand, detail: {mode: 'same_object', taskId: first.taskId}});
+    const run = detail.detail.items.find((x: any) => x.kind === 'execution');
+    assert.deepEqual([run.projectId, run.taskId, run.executionId, run.hostId, run.harness], [B, first.taskId, first.executionId, HOST, 'codex']);
+    assert.ok(Date.parse(run.at) >= midnight + HOUR_MS, 'object links cross UTC hours');
+    const refusal = detail.detail.items.find((x: any) => x.kind === 'disk_refusal');
+    assert.deepEqual([refusal.projectId, refusal.taskId, refusal.executionId, refusal.hostId, refusal.status],
+      [B, first.taskId, first.executionId, HOST, 'disk_budget']);
+    const sameHour = await op('analytics_series_expand', {...expand, detail: {mode: 'same_hour'}});
+    assert.equal(sameHour.detail.mode, 'same_hour');
+    assert.ok(!sameHour.detail.items.some((x: any) => x.executionId === first.executionId));
+    // Replay the retained dispatch decision within this hour for the reverse host read.
+    const [decision, decisionAt] = sql(`SELECT id,at FROM route_decision WHERE execution_id=${lit(first.executionId)}
+      AND candidates @> '[{"host":"${HOST}","cause":"host:${HOST}:disk_budget"}]' ORDER BY id LIMIT 1`).split('|');
+    const reverse = {...expand, detail: {mode: 'same_hour', hostId: HOST}};
+    try {
+      c.sql(`UPDATE route_decision SET at=${lit(iso(midnight))} WHERE id=${lit(decision)}`);
+      const host = (await op('analytics_series_expand', reverse)).detail;
+      assert.equal(host.mode, 'same_object');
+      assert.ok(host.items.some((x: any) => x.taskId === first.taskId && x.executionId === first.executionId && x.hostId === HOST));
+    } finally {
+      c.sql(`UPDATE route_decision SET at=${lit(decisionAt)} WHERE id=${lit(decision)}`);
+    }
+    assert.equal((await ask('analytics_series_expand', {...reverse, detail: {...reverse.detail, hostId: 'missing-trial-host'}})).status, 404);
+    const memberRequest = {...request, projectIds: ['desiign']};
+    const memberPoint = (await op('analytics_series', memberRequest, MEMBER)).points.at(-1);
+    assert.equal((await ask('analytics_series_expand', {...reverse, projectIds: memberRequest.projectIds,
+      revision: memberPoint.revision}, MEMBER)).status, 404);
+
     const week = await op('analytics_series', {...request, hours: 168});
     assert.deepEqual(week.points.slice(-24), after.points);
     const observation = async (projectIds: string[], excludeProjectIds: string[] = [], person = OWNER) =>
@@ -319,6 +360,11 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
       }
       assert.equal((await observation([])).value, 0);
       assert.equal((await ask('analytics_series_expand', expand)).status, 409);
+      const outsideExpansion = {...expand, projectIds: ['desiign'], group: 'outside', revision: saved.points.at(-1).outsideRevision};
+      assert.deepEqual((await op('analytics_series_expand', outsideExpansion)).tasks, []);
+      assert.equal((await ask('analytics_series_expand', {...outsideExpansion, detail: {mode: 'same_object', taskId: first.taskId}})).status, 404);
+      assert.deepEqual((await op('analytics_series_expand', {...outsideExpansion, detail: {mode: 'same_hour'}})).detail.items, []);
+
     } finally {
       await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
       c.sql(`UPDATE task SET created_at=${lit(createdAt)} WHERE id=${lit(first.taskId)}`);
@@ -675,6 +721,37 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   const start = (text: string) => op('session_start', {requestId: randomUUID(), projectId: B, profileId: 'pm', text});
   const [held, short] = [await start('smoke:held'), await start('smoke:short')];
   const [turn, brief] = [await w.turn('smoke:held'), await w.turn('smoke:short')];
+  await op('session_update', {sessionId: held.sessionId, projectIds: ['desiign', B]});
+  const toMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS, fromMs = toMs - HOUR_MS;
+  const series = {projectIds: ['desiign'], metric: 'tasks_completed', hours: 24, toMs};
+  const accepted = sql(`SELECT accepted_at FROM task WHERE id=${lit(first.taskId)}`);
+  const prefs = await op('person_settings_get', {});
+  const setAcceptance = (at: string) => c.sql(`UPDATE task SET accepted_at=${lit(at)} WHERE id=${lit(first.taskId)}`);
+  try {
+    setAcceptance(new Date(fromMs).toISOString());
+    const readPoint = async () => (await turn.tool('fleet', 'analytics_series', series)).points.at(-1);
+    const before = await readPoint();
+    assert.equal(before.observation.outside, 1);
+    const expand = {projectIds: series.projectIds, metric: series.metric, fromMs, group: 'outside'};
+    const beforeDetail = await turn.tool('fleet', 'analytics_series_expand', {...expand, revision: before.outsideRevision,
+      detail: {mode: 'same_object', taskId: first.taskId}});
+    assert.ok(beforeDetail.detail.items.some((x: any) => x.executionId === first.executionId && x.harness === 'codex'));
+    await op('person_settings_set', {focus: ['desiign'], ignored: [B]});
+    const after = await readPoint();
+    assert.deepEqual(after, (await op('analytics_series', series)).points.at(-1));
+    assert.equal(after.observation.outside, 0);
+    await assert.rejects(turn.tool('fleet', 'analytics_series_expand', {...expand, revision: before.outsideRevision}), /revision changed/i);
+    const outside = await turn.tool('fleet', 'analytics_series_expand', {...expand, revision: after.outsideRevision});
+    assert.deepEqual(outside.tasks, []);
+    await assert.rejects(turn.tool('fleet', 'analytics_series_expand', {...expand, revision: after.outsideRevision,
+      detail: {mode: 'same_object', taskId: first.taskId}}), /not in this point and group/);
+    const hour = await turn.tool('fleet', 'analytics_series_expand', {...expand, revision: after.outsideRevision, detail: {mode: 'same_hour'}});
+    assert.deepEqual(hour.detail.items, []);
+  } finally {
+    await op('person_settings_set', {focus: prefs.focus, ignored: prefs.ignored});
+    await op('session_update', {sessionId: held.sessionId, projectIds: []});
+    setAcceptance(accepted);
+  }
   await until('both runs started', 20_000, () => [held, short].every(x => state(x.executionId) === 'running'));
   // The owner-directed agent may see both projects. Focus A alone leaves B in the complement until it is ignored.
   const focus = ['desiign'];

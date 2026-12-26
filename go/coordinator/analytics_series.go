@@ -30,7 +30,7 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	rows, err := readAnalyticsSeries(q, req.Metric, scope, from, to, asOf, nil)
+	rows, err := readAnalyticsSeries(q, req.Metric, scope, from, to, asOf, analyticsSeriesPage{})
 	if err != nil {
 		return out, err
 	}
@@ -49,7 +49,11 @@ func analyticsSeries(q *Request, req *contract.AnalyticsSeriesRequest) (contract
 			out.Points = append(out.Points, point)
 			revisions.WriteString(point.Revision)
 			revisions.WriteByte(':')
-			revisions.WriteString(strconv.FormatInt(row.Outside, 10))
+			if point.OutsideRevision == nil {
+				revisions.WriteString(strconv.FormatInt(row.Outside, 10))
+			} else {
+				revisions.WriteString(*point.OutsideRevision)
+			}
 			revisions.WriteByte('\n')
 		case "current":
 			out.Current = row.observation
@@ -96,21 +100,59 @@ func analyticsSeriesExpand(q *Request, req *contract.AnalyticsSeriesExpandReques
 	if (tasks && req.AfterExecutionId != nil) || (!tasks && req.AfterTaskId != nil) {
 		return out, fail(400, "Continuation does not match the metric")
 	}
+	outside := deref(req.Group) == "outside"
+	if (req.Group != nil && *req.Group != "inside" && !outside) ||
+		(outside && (len(scope.ProjectIds) == 0 || !analyticsSeriesSupportsOutside(req.Metric))) {
+		return out, fail(400, "Outside requires a focused work count")
+	}
 	after := deref(req.AfterExecutionId)
 	if tasks {
 		after = deref(req.AfterTaskId)
 	}
-	rows, err := readAnalyticsSeries(q, req.Metric, scope, from, to, asOf, &after)
+	page := analyticsSeriesPage{after: &after, outside: outside}
+	if req.Detail != nil {
+		if req.AfterTaskId != nil || req.AfterExecutionId != nil {
+			return out, fail(400, "Use detail.after for details")
+		}
+		switch req.Detail.Mode {
+		case "same_object":
+			if tasks && deref(req.Detail.TaskId) != "" && req.Detail.ExecutionId == nil {
+				page.anchor = req.Detail.TaskId
+			} else if !tasks && deref(req.Detail.ExecutionId) != "" && req.Detail.TaskId == nil {
+				page.anchor = req.Detail.ExecutionId
+			} else {
+				return out, fail(400, "The detail subject must match the metric")
+			}
+		case "same_hour":
+			if req.Detail.TaskId != nil || req.Detail.ExecutionId != nil {
+				return out, fail(400, "same_hour does not take a task or execution id")
+			}
+		default:
+			return out, fail(400, "Unknown detail mode")
+		}
+	}
+	rows, err := readAnalyticsSeries(q, req.Metric, scope, from, to, asOf, page)
 	if err != nil {
 		return out, err
 	}
 	row := rows[0] // Expansion queries exactly one closed-hour interval, including empty hours.
 	point := analyticsSeriesPoint(analyticsSeriesKey(scope, req.Metric), row)
-	if point.Revision != req.Revision {
+	revision := point.Revision
+	if outside {
+		revision = deref(point.OutsideRevision)
+	}
+	if revision != req.Revision {
 		return out, fail(409, "Point revision changed. Reread analytics_series.")
 	}
 	out = contract.AnalyticsSeriesExpandReply{
 		Point: point, AsOfMs: asOf.UnixMilli(), Tasks: []contract.AnalyticsSeriesTaskRef{},
+	}
+	if req.Detail != nil {
+		if page.anchor != nil && len(row.ids) == 0 {
+			return out, fail(404, "Subject is not in this point and group")
+		}
+		out.Detail, err = analyticsEvidence(q, req.Detail, scope, outside, from, to, revision)
+		return out, err
 	}
 	if !tasks {
 		out.Executions = []contract.AnalyticsSeriesExecutionRef{}
@@ -237,18 +279,35 @@ func analyticsSeriesMeasure(metric contract.AnalyticsSeriesMetric) (unit, source
 }
 
 type analyticsSeriesRow struct {
-	Kind, Revision string
-	Outside        int64
-	observation    contract.AnalyticsSeriesObservation
-	ids            []string
+	Kind, Revision  string
+	Outside         int64
+	outsideRevision *string
+	observation     contract.AnalyticsSeriesObservation
+	ids             []string
 }
 
-func readAnalyticsSeries(q *Request, metric contract.AnalyticsSeriesMetric, scope contract.AnalyticsSeriesScope, from, to, asOf time.Time, after *string) ([]analyticsSeriesRow, error) {
+type analyticsSeriesPage struct {
+	after, anchor *string
+	outside       bool
+}
+
+func analyticsSeriesSupportsOutside(metric contract.AnalyticsSeriesMetric) bool {
+	switch metric {
+	case contract.AnalyticsSeriesMetricTasksCompleted, contract.AnalyticsSeriesMetricExecutionsStarted,
+		contract.AnalyticsSeriesMetricExecutionsWorking, contract.AnalyticsSeriesMetricExecutionsFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func readAnalyticsSeries(q *Request, metric contract.AnalyticsSeriesMetric, scope contract.AnalyticsSeriesScope, from, to, asOf time.Time, page analyticsSeriesPage) ([]analyticsSeriesRow, error) {
+	focusedCount := len(scope.ProjectIds) > 0 && analyticsSeriesSupportsOutside(metric)
 	if metric == contract.AnalyticsSeriesMetricTasksCompleted {
 		rows, err := q.db().LiveCompletedTaskSeries(q.ctx(), db.LiveCompletedTaskSeriesParams{
 			Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
 			WinFrom: tstz(from), WinTo: tstz(to), AsOf: tstz(asOf),
-			AfterTaskID: after, PageSize: analyticsSeriesPageSize + 1,
+			AfterTaskID: page.after, AnchorTaskID: page.anchor, OutsideGroup: page.outside, PageSize: analyticsSeriesPageSize + 1,
 		})
 		if err != nil {
 			return nil, err
@@ -256,14 +315,18 @@ func readAnalyticsSeries(q *Request, metric contract.AnalyticsSeriesMetric, scop
 		out := make([]analyticsSeriesRow, 0, len(rows))
 		for _, row := range rows {
 			o := seriesCount(row.FromAt.Time, row.ToAt.Time, row.Samples, row.Outside)
-			out = append(out, analyticsSeriesRow{Kind: row.Kind, Revision: row.Revision, Outside: row.Outside, observation: o, ids: row.TaskIds})
+			r := analyticsSeriesRow{Kind: row.Kind, Revision: row.Revision, Outside: row.Outside, observation: o, ids: row.TaskIds}
+			if focusedCount {
+				r.outsideRevision = &row.OutsideRevision
+			}
+			out = append(out, r)
 		}
 		return out, nil
 	}
 	rows, err := q.db().LiveExecutionSeries(q.ctx(), db.LiveExecutionSeriesParams{
 		Metric: string(metric), Focus: scope.ProjectIds, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
 		WinFrom: tstz(from), WinTo: tstz(to), AsOf: tstz(asOf),
-		AfterExecutionID: after, PageSize: analyticsSeriesPageSize + 1,
+		AfterExecutionID: page.after, AnchorExecutionID: page.anchor, OutsideGroup: page.outside, PageSize: analyticsSeriesPageSize + 1,
 	})
 	if err != nil {
 		return nil, err
@@ -274,7 +337,11 @@ func readAnalyticsSeries(q *Request, metric contract.AnalyticsSeriesMetric, scop
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, analyticsSeriesRow{Kind: row.BKind, Revision: row.Revision, Outside: row.Outside, observation: o, ids: row.ExecutionIds})
+		r := analyticsSeriesRow{Kind: row.BKind, Revision: row.Revision, Outside: row.Outside, observation: o, ids: row.ExecutionIds}
+		if focusedCount {
+			r.outsideRevision = &row.OutsideRevision
+		}
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -352,7 +419,11 @@ func decodeSeriesEvidence(raw []byte, out any) error {
 
 func analyticsSeriesPoint(seriesKey string, row analyticsSeriesRow) contract.AnalyticsSeriesPoint {
 	key := seriesKey + ":" + strconv.FormatInt(row.observation.FromMs, 10)
-	return contract.AnalyticsSeriesPoint{
+	point := contract.AnalyticsSeriesPoint{
 		Observation: row.observation, EvidenceKey: key, Revision: payloadSHA([]byte(key + ":" + row.Revision)),
 	}
+	if row.outsideRevision != nil {
+		point.OutsideRevision = ptr(payloadSHA([]byte(key + ":outside:" + *row.outsideRevision)))
+	}
+	return point
 }

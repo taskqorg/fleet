@@ -189,7 +189,9 @@ WITH bounds AS (
    count(*) FILTER (WHERE in_focus AND incomplete) AS incomplete,
    count(*) FILTER (WHERE NOT in_focus) AS outside,
    CASE WHEN kind='hour' THEN encode(sha256(convert_to(
-    (jsonb_agg(jsonb_build_array(id, facts, incomplete) ORDER BY id COLLATE "C") FILTER (WHERE in_focus))::text,'UTF8')), 'hex') END AS revision
+    (jsonb_agg(jsonb_build_array(id, facts, incomplete) ORDER BY id COLLATE "C") FILTER (WHERE in_focus))::text,'UTF8')), 'hex') END AS revision,
+   CASE WHEN kind='hour' THEN encode(sha256(convert_to(
+    (jsonb_agg(jsonb_build_array(id, facts, incomplete) ORDER BY id COLLATE "C") FILTER (WHERE NOT in_focus))::text,'UTF8')), 'hex') END AS outside_revision
  FROM samples GROUP BY kind,from_at
 ), tokens AS (
  SELECT kind,from_at,
@@ -210,8 +212,11 @@ WITH bounds AS (
 SELECT b.kind::text,b.from_at::timestamptz,b.to_at::timestamptz,
    coalesce(r.known,0)::bigint AS known, coalesce(r.incomplete,0)::bigint AS incomplete,
    coalesce(r.outside,0)::bigint AS outside, coalesce(r.revision,'')::text AS revision,
+   coalesce(r.outside_revision,'')::text AS outside_revision,
    t.usage::jsonb AS usage,t.untimed::jsonb AS untimed,m.amounts::jsonb AS money, m.untimed::jsonb AS untimed_money,
-   ARRAY(SELECT s.id FROM samples s WHERE s.kind=b.kind AND s.from_at=b.from_at AND s.in_focus
+   ARRAY(SELECT s.id FROM samples s WHERE s.kind=b.kind AND s.from_at=b.from_at
+     AND s.in_focus <> sqlc.arg(outside_group)::boolean
+     AND (sqlc.narg(anchor_execution_id)::text IS NULL OR s.id=sqlc.narg(anchor_execution_id)::text)
      AND s.id COLLATE "C" > sqlc.narg(after_execution_id)::text
      ORDER BY s.id COLLATE "C" LIMIT sqlc.arg(page_size)::integer)::text[] AS execution_ids
 FROM bounds b LEFT JOIN rollup r USING (kind,from_at)

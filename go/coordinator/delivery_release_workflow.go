@@ -89,6 +89,8 @@ func releaseWorkflowRuns(read func(any, string, ...string) error, days map[strin
 	return slices.Concat(runs, before), err
 }
 
+const deliveryReleaseWorkflowFile = "release.yml"
+
 func releaseRunsOfDay(read func(any, string, ...string) error, days map[string][]dhRun, day time.Time) ([]dhRun, error) {
 	date := day.Format(time.DateOnly)
 	found, ok := days[date]
@@ -100,7 +102,7 @@ func releaseRunsOfDay(read func(any, string, ...string) error, days map[string][
 			var result struct {
 				Runs []dhRun `json:"workflow_runs"`
 			}
-			err := read(&result, "workflow_runs_day", "workflow", "release.yml", "event", event, "date", date, "page", strconv.Itoa(page))
+			err := read(&result, "workflow_runs_day", "workflow", deliveryReleaseWorkflowFile, "event", event, "date", date, "page", strconv.Itoa(page))
 			if err != nil {
 				return nil, err
 			}

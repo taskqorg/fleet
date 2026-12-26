@@ -730,7 +730,7 @@ func init() {
 				}
 			}
 			switch name {
-			case "analytics_series", "analytics_series_expand", liveIndicesOperation, "analytics_task_time", "live_host_history":
+			case "analytics_series", "analytics_series_expand", liveIndicesOperation, "analytics_task_time", "live_host_history", "live_delivery_history":
 				q.seriesProjects = focusBound()
 			case "spend_configurations":
 				if bound := focusBound(); bound != nil {

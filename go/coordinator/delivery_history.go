@@ -894,7 +894,10 @@ func deliveryRunOf(r dhRun, jobs []ciJob) contract.DeliveryRun {
 		}
 		runner, hosted := ciRunner(j)
 		reused := slices.ContainsFunc(j.Steps, func(s releaseWorkflowStep) bool { return s.Name == ciReuseStep && s.Conclusion == "success" })
-		dj := contract.DeliveryJob{Name: j.Name, Conclusion: c, Runner: runner, Hosted: hosted, Reused: &reused}
+		dj := contract.DeliveryJob{Name: j.Name, Conclusion: c, Runner: runner, Hosted: hosted, Reused: &reused, Url: optStr(j.URL)}
+		if j.ID > 0 {
+			dj.Id = &j.ID
+		}
 		if d := msBetween(&j.StartedAt, j.CompletedAt); d != nil {
 			dj.DurationMs = *d
 		}
