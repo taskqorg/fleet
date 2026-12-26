@@ -503,6 +503,14 @@ async function paused(sessionId,event) {
   if(!allowed.has(origin) || (ownerTab && origin!==ownerTab.origin) ||
       ((cfg.production?.managed || damOrigin) && production !== productionContext))
     return blocked();
+  if (ownerTab?.destination) {
+    if (sessionId!==ownerTab.session || event.resourceType!=='Document' ||
+        event.responseStatusCode || event.responseErrorReason) return blocked();
+    const url=new URL(request.url);
+    url.hash='';
+    if (url.href!==ownerTab.destination) return blocked();
+    ownerTab.destination=undefined;
+  }
   let kind;
   if (damOrigin && production) {
     kind = damRequestKind(sessionId,event);
@@ -554,8 +562,9 @@ async function attached(event, parentSession) {
     if (!primaryTarget) {
       primaryTarget=targetInfo.targetId;
       primarySession=sessionId;
-    } else if (tab?.opening && !tab.target && targetInfo.openerId === primaryTarget) {
+    } else if (tab?.opening && !tab.target && (!targetInfo.openerId || targetInfo.openerId===primaryTarget)) {
       tab.target=targetInfo.targetId;
+      tab.session=sessionId;
       tabSessions.set(sessionId,tab);
       if (emulation) {
         await targetSend(sessionId,'Emulation.setDeviceMetricsOverride',{
@@ -954,7 +963,9 @@ async function openTab(current, args) {
   if (!link || !permitted(link.url) || requestOrigin(link.url)!==requestOrigin(source))
     throw new BrowserProblem('tab', true);
   requireScopedPage(current);
-  tab={original:current,origin:requestOrigin(source),opening:true};
+  const destination=new URL(link.url);
+  destination.hash='';
+  tab={original:current,origin:requestOrigin(source),destination:destination.href,opening:true};
   const [opened]=await Promise.all([
     context.waitForEvent('page',{timeout}),
     current.locator('css='+selector).click({timeout,modifiers:link.blank?[]:['ControlOrMeta']})
@@ -968,7 +979,7 @@ async function openTab(current, args) {
     await cdp.detach();
   }
   await opened.waitForURL(url=>url.href===link.url,{timeout,waitUntil:'domcontentloaded'});
-  if (current.url()!==source) throw new BrowserProblem('tab');
+  if (tab.destination || current.url()!==source) throw new BrowserProblem('tab');
   observePage(opened);
   await applyEmulation(opened);
   await opened.bringToFront();

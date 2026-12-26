@@ -74,7 +74,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   effect separately. A navigation that destroys the observation before readback leaves the evidence unknown.
 - `open_tab` takes a unique CSS selector for a same-origin link in the main document. It follows the link
   with a Chromium click that opens a new tab. Only one extra tab from the original tab is admitted during
-  this action. The tab is intercepted before resuming and inherits the grant, viewport and color scheme.
+  this action. Chromium may omit the opener for a link that opens without one. The extra tab's first request
+  must be for the link's document before the adapter allows other same-origin requests. The tab is intercepted
+  before resuming and inherits the grant, viewport and color scheme.
   Other popups remain blocked. `return_tab` closes the extra tab and activates the same original document.
   Use `evaluate` before opening and after returning to compare the original route, document focus,
   focused control, page and pane scroll positions, and the card state. Record the destination and each

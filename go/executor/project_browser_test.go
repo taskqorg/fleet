@@ -218,7 +218,7 @@ func browserInteractionSmoke(t *testing.T) {
 		{"tap", M{"selector": "#tap"}, fmt.Sprintf(`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
 		evaluate(`document.querySelector('#tap').dataset.observed`, `"touch:true"`),
 		{"open_tab", M{"selector": "#outside"}, ""},
-		evaluate(`() => { document.querySelector('#next').focus(); window.scrollTo(0,321); document.querySelector('#pane').scrollTop=77; return `+focus+`; }`, `["next",321,77,true]`),
+		evaluate(`(() => { document.querySelector('#next').focus(); window.scrollTo(0,321); document.querySelector('#pane').scrollTop=77; return `+focus+`; })()`, `["next",321,77,true]`),
 		{"open_tab", M{"selector": "#next"}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/next")},
 		{"open_tab", M{"selector": "#next"}, ""},
 		{"return_tab", M{}, fmt.Sprintf(`{"url":%q,"focused":true}`, fixture.URL+"/")},
@@ -527,12 +527,13 @@ page.locator=selector=>({
     assert.equal(selector,'css=#card');
     if (options.trial) return;
     socket.deliver({method:'Target.attachedToTarget',params:{
-      sessionId:'extra',targetInfo:{type:'page',targetId:'extra',openerId:'page'},
+      sessionId:'extra',targetInfo:{type:'page',targetId:'extra'},
     }});
     socket.deliver({method:'Target.attachedToTarget',params:{
       sessionId:'unsolicited',targetInfo:{type:'page',targetId:'unsolicited',openerId:'page'},
     }});
-    sends(await paused(origin+'/card',{}, {},'GET','extra'),expected);
+    refuses(await paused(origin+'/other',{resourceType:'Document'}, {},'GET','extra'));
+    sends(await paused(origin+'/card',{resourceType:'Document'}, {},'GET','extra'),expected);
     refuses(await paused(cfg.previewOrigins[0],{},expected,'GET','extra'));
     assert.deepEqual([...closedTargets],['unsolicited']);
     socket.deliver({method:'Fetch.requestPaused',sessionId:'extra',params:{
