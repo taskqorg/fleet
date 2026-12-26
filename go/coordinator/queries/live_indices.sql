@@ -265,12 +265,18 @@ WITH bounds AS (
         CASE WHEN kind = 'hour' THEN encode(sha256(convert_to(
             (jsonb_agg(jsonb_build_array(id, extract(epoch FROM completed_at)) ORDER BY id COLLATE "C")
                 FILTER (WHERE in_focus))::text, 'UTF8')), 'hex') END AS revision
+        , CASE WHEN kind = 'hour' THEN encode(sha256(convert_to(
+            (jsonb_agg(jsonb_build_array(id, extract(epoch FROM completed_at)) ORDER BY id COLLATE "C")
+                FILTER (WHERE NOT in_focus))::text, 'UTF8')), 'hex') END AS outside_revision
     FROM samples GROUP BY kind, from_at
 )
 SELECT b.kind::text AS kind, b.from_at::timestamptz AS from_at, b.to_at::timestamptz AS to_at,
     coalesce(r.samples, 0)::bigint AS samples, coalesce(r.outside, 0)::bigint AS outside,
     coalesce(r.revision, '')::text AS revision,
-    ARRAY(SELECT id FROM samples WHERE in_focus AND id COLLATE "C" > sqlc.narg(after_task_id)::text
+    coalesce(r.outside_revision, '')::text AS outside_revision,
+    ARRAY(SELECT id FROM samples WHERE in_focus <> sqlc.arg(outside_group)::boolean
+        AND (sqlc.narg(anchor_task_id)::text IS NULL OR id = sqlc.narg(anchor_task_id)::text)
+        AND id COLLATE "C" > sqlc.narg(after_task_id)::text
         ORDER BY id COLLATE "C" LIMIT sqlc.arg(page_size)::integer)::text[] AS task_ids
 FROM bounds b LEFT JOIN rollup r USING (kind, from_at)
 ORDER BY b.kind, b.from_at;

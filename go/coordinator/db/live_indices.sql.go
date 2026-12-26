@@ -15,39 +15,47 @@ import (
 const liveCompletedTaskSeries = `-- name: LiveCompletedTaskSeries :many
 WITH bounds AS (
     SELECT 'hour'::text AS kind, hour AS from_at, hour + interval '1 hour' AS to_at
-    FROM generate_series($3::timestamptz,
-        $4::timestamptz - interval '1 hour', interval '1 hour') AS b(hour)
+    FROM generate_series($5::timestamptz,
+        $6::timestamptz - interval '1 hour', interval '1 hour') AS b(hour)
     UNION ALL
-    SELECT 'current', date_bin('1 hour', $5::timestamptz, 'epoch'::timestamptz), $5::timestamptz
-    WHERE $1::text IS NULL
+    SELECT 'current', date_bin('1 hour', $7::timestamptz, 'epoch'::timestamptz), $7::timestamptz
+    WHERE $3::text IS NULL
     UNION ALL
-    SELECT 'recent', $5::timestamptz - interval '15 minutes', $5::timestamptz
-    WHERE $1::text IS NULL
+    SELECT 'recent', $7::timestamptz - interval '15 minutes', $7::timestamptz
+    WHERE $3::text IS NULL
 ), samples AS MATERIALIZED (
     SELECT b.kind, b.from_at, t.id, coalesce(t.accepted_at, t.state_at) AS completed_at,
-        (cardinality($6::text[]) = 0 OR coalesce(t.project_id, '-') = ANY($6::text[])) AS in_focus
+        (cardinality($8::text[]) = 0 OR coalesce(t.project_id, '-') = ANY($8::text[])) AS in_focus
     FROM bounds b JOIN task t ON coalesce(t.accepted_at, t.state_at) >= b.from_at
         AND coalesce(t.accepted_at, t.state_at) < b.to_at
     WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
-      AND NOT coalesce(t.project_id, '-') = ANY($7::text[])
-      AND ($8::text[] IS NULL OR coalesce(t.project_id, '-') = ANY($8::text[]))
+      AND NOT coalesce(t.project_id, '-') = ANY($9::text[])
+      AND ($10::text[] IS NULL OR coalesce(t.project_id, '-') = ANY($10::text[]))
 ), rollup AS (
     SELECT kind, from_at, count(*) FILTER (WHERE in_focus) AS samples, count(*) FILTER (WHERE NOT in_focus) AS outside,
         CASE WHEN kind = 'hour' THEN encode(sha256(convert_to(
             (jsonb_agg(jsonb_build_array(id, extract(epoch FROM completed_at)) ORDER BY id COLLATE "C")
                 FILTER (WHERE in_focus))::text, 'UTF8')), 'hex') END AS revision
+        , CASE WHEN kind = 'hour' THEN encode(sha256(convert_to(
+            (jsonb_agg(jsonb_build_array(id, extract(epoch FROM completed_at)) ORDER BY id COLLATE "C")
+                FILTER (WHERE NOT in_focus))::text, 'UTF8')), 'hex') END AS outside_revision
     FROM samples GROUP BY kind, from_at
 )
 SELECT b.kind::text AS kind, b.from_at::timestamptz AS from_at, b.to_at::timestamptz AS to_at,
     coalesce(r.samples, 0)::bigint AS samples, coalesce(r.outside, 0)::bigint AS outside,
     coalesce(r.revision, '')::text AS revision,
-    ARRAY(SELECT id FROM samples WHERE in_focus AND id COLLATE "C" > $1::text
-        ORDER BY id COLLATE "C" LIMIT $2::integer)::text[] AS task_ids
+    coalesce(r.outside_revision, '')::text AS outside_revision,
+    ARRAY(SELECT id FROM samples WHERE in_focus <> $1::boolean
+        AND ($2::text IS NULL OR id = $2::text)
+        AND id COLLATE "C" > $3::text
+        ORDER BY id COLLATE "C" LIMIT $4::integer)::text[] AS task_ids
 FROM bounds b LEFT JOIN rollup r USING (kind, from_at)
 ORDER BY b.kind, b.from_at
 `
 
 type LiveCompletedTaskSeriesParams struct {
+	OutsideGroup  bool
+	AnchorTaskID  *string
 	AfterTaskID   *string
 	PageSize      int32
 	WinFrom       pgtype.Timestamptz
@@ -59,18 +67,21 @@ type LiveCompletedTaskSeriesParams struct {
 }
 
 type LiveCompletedTaskSeriesRow struct {
-	Kind     string
-	FromAt   pgtype.Timestamptz
-	ToAt     pgtype.Timestamptz
-	Samples  int64
-	Outside  int64
-	Revision string
-	TaskIds  []string
+	Kind            string
+	FromAt          pgtype.Timestamptz
+	ToAt            pgtype.Timestamptz
+	Samples         int64
+	Outside         int64
+	Revision        string
+	OutsideRevision string
+	TaskIds         []string
 }
 
 // The task branch of LiveIndexResults supplies the completion time and eligibility.
 func (q *Queries) LiveCompletedTaskSeries(ctx context.Context, arg LiveCompletedTaskSeriesParams) ([]LiveCompletedTaskSeriesRow, error) {
 	rows, err := q.db.Query(ctx, liveCompletedTaskSeries,
+		arg.OutsideGroup,
+		arg.AnchorTaskID,
 		arg.AfterTaskID,
 		arg.PageSize,
 		arg.WinFrom,
@@ -94,6 +105,7 @@ func (q *Queries) LiveCompletedTaskSeries(ctx context.Context, arg LiveCompleted
 			&i.Samples,
 			&i.Outside,
 			&i.Revision,
+			&i.OutsideRevision,
 			&i.TaskIds,
 		); err != nil {
 			return nil, err

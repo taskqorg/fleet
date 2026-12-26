@@ -32,14 +32,21 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	out := contract.LiveDeliveryHistoryReply{}
 	priorBaseline := req.SeriesVersion != nil
 	allProjects := req.ProjectIds == nil || !priorBaseline && len(req.ProjectIds) == 0
-	inScope := (allProjects || slices.Contains(req.ProjectIds, ciProject)) && !slices.Contains(req.ExcludeProjectIds, ciProject)
-	if !inScope && !priorBaseline {
-		return out, fail(404, "Unknown project")
-	}
+	inScope := (allProjects || slices.Contains(req.ProjectIds, ciProject)) && !slices.Contains(req.ExcludeProjectIds, ciProject) &&
+		(q.seriesProjects == nil || slices.Contains(q.seriesProjects, ciProject))
 	if inScope {
 		if err := deliveryMay(q); err != nil {
 			return out, err
 		}
+		// Fleet is the only source project for this history. The selection can include retired peers.
+		scope, err := analyticsFocusScope(q, []string{ciProject}, req.ExcludeProjectIds)
+		if err != nil {
+			return out, err
+		}
+		inScope = !slices.Contains(scope.ExcludeProjectIds, ciProject)
+	}
+	if !inScope && !priorBaseline {
+		return out, fail(404, "Unknown project")
 	}
 	if priorBaseline && (*req.SeriesVersion != 1 || req.Hours == nil || req.ToMs == nil) {
 		return out, fail(400, "seriesVersion must be 1 and requires hours and toMs")

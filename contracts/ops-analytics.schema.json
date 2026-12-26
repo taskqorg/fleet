@@ -4,8 +4,8 @@
   "operations": {
     "analytics_live_indices": {"read": true, "view": true, "errors": [400, 403, 404], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "problem", "trigger", "delivery", "setting-change"], "description": "Scoped hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index."},
     "analytics_query": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "description": "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows"},
-    "analytics_series": {"read": true, "errors": [400, 404], "auth": "person", "agent": "bound:focus", "changes": ["task", "execution", "setting-change"], "description": "Read hourly task and execution counts, started and observed tokens, or started spend in the authorized project selection. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Compare observed tokens with started-work totals and their untimed remainder separately. Money is a USD breakdown with distinct provider and subscription bases."},
-    "analytics_series_expand": {"read": true, "errors": [400, 404, 409], "auth": "person", "agent": "bound:focus", "description": "Read in-focus task or execution references behind a closed analytics_series point. Send the same projectIds, excludeProjectIds and metric, the point's observation.fromMs and revision. Continue with afterTaskId or afterExecutionId. On 409, reread the series."},
+    "analytics_series": {"read": true, "errors": [400, 403, 404], "auth": "person", "agent": "bound:focus", "changes": ["task", "execution", "setting-change"], "description": "Read hourly task and execution counts, started and observed tokens, or started spend in the authorized project selection. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Compare observed tokens with started-work totals and their untimed remainder separately. Money is a USD breakdown with distinct provider and subscription bases."},
+    "analytics_series_expand": {"read": true, "errors": [400, 403, 404, 409], "auth": "person", "agent": "bound:focus", "description": "Page task references or typed detail behind a closed analytics_series point. Use the same scope and metric, the point fromMs and group revision (revision for inside, outsideRevision for outside). On 409, reread the series."},
     "analytics_task_time": {"read": true, "errors": [400, 403, 404], "auth": "person", "agent": "tool", "changes": ["setting-change"], "description": "Recorded step and delay times of visible finished tasks for the current and immediately preceding equal window, using the Lead Time milestone."},
     "analytics_work_report": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "delivery"], "description": "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state; money is two figures never added: billedUsd paid through provider keys, subscriptionUsd the list-price value of subscription work, not a bill), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded."},
     "list_spend": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "session", "definition", "api-connection"], "description": "Cumulative visible spend for a batch of task, conversation or project list rows"},
@@ -54,7 +54,7 @@
     "AnalyticsSeriesPoint": {
       "type": "object", "additionalProperties": false, "required": ["observation", "evidenceKey", "revision"],
       "properties": {
-        "observation": {"$ref": "#/$defs/AnalyticsSeriesObservation"}, "evidenceKey": {"type": "string"}, "revision": {"type": "string"}
+        "observation": {"$ref": "#/$defs/AnalyticsSeriesObservation"}, "evidenceKey": {"type": "string"}, "revision": {"type": "string"}, "outsideRevision": {"type": "string"}
       }
     },
     "AnalyticsSeriesScope": {
@@ -81,7 +81,8 @@
         "projectIds": {"type": "array", "items": {"type": "string"}, "description": "Same Focus selection as the series read."},
         "excludeProjectIds": {"type": "array", "items": {"type": "string"}, "description": "Same additional exclusions as the series read."},
         "metric": {"$ref": "#/$defs/AnalyticsSeriesMetric"}, "fromMs": {"type": "integer"},
-        "revision": {"type": "string"}, "afterTaskId": {"type": "string"}, "afterExecutionId": {"type": "string"}
+        "revision": {"type": "string"}, "afterTaskId": {"type": "string"}, "afterExecutionId": {"type": "string"},
+        "group": {"type": "string", "enum": ["inside", "outside"]}, "detail": {"$ref": "#/$defs/AnalyticsEvidenceRequest"}
       }
     },
     "AnalyticsSeriesTaskRef": {
@@ -95,7 +96,64 @@
       "properties": {
         "point": {"$ref": "#/$defs/AnalyticsSeriesPoint"}, "asOfMs": {"type": "integer"},
         "tasks": {"type": "array", "items": {"$ref": "#/$defs/AnalyticsSeriesTaskRef"}}, "nextAfterTaskId": {"type": "string"},
-        "executions": {"type": "array", "items": {"$ref": "#/$defs/AnalyticsSeriesExecutionRef"}}, "nextAfterExecutionId": {"type": "string"}
+        "executions": {"type": "array", "items": {"$ref": "#/$defs/AnalyticsSeriesExecutionRef"}}, "nextAfterExecutionId": {"type": "string"},
+        "detail": {"$ref": "#/$defs/AnalyticsEvidencePage"}
+      }
+    },
+    "AnalyticsEvidenceChange": {
+      "type": "object", "required": ["host", "repo", "number"], "unevaluatedProperties": false,
+      "properties": {
+        "host": {"type": "string"},
+        "repo": {"type": "string"},
+        "number": {"type": "integer"}
+      }
+    },
+    "AnalyticsEvidenceRequest": {
+      "type": "object", "required": ["mode"], "unevaluatedProperties": false,
+      "properties": {
+        "mode": {"type": "string", "enum": ["same_object", "same_hour"]},
+        "taskId": {"type": "string"},
+        "executionId": {"type": "string"},
+        "hostId": {"type": "string"},
+        "change": {"$ref": "#/$defs/AnalyticsEvidenceChange"},
+        "after": {"type": "string"}
+      }
+    },
+    "AnalyticsEvidencePage": {
+      "type": "object", "required": ["mode", "items"], "additionalProperties": false,
+      "properties": {
+        "mode": {"type": "string", "enum": ["same_object", "same_hour"]},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/AnalyticsEvidenceItem"}},
+        "nextAfter": {"type": "string"}
+      }
+    },
+    "AnalyticsEvidenceItem": {
+      "type": "object", "required": ["kind", "source"], "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["execution", "disk_refusal", "pull_request", "workflow_run", "job", "release", "install", "gap"]},
+        "source": {"type": "string", "enum": ["execution", "route_decision", "publication", "task_delivery", "delivery_history"]},
+        "at": {"type": "string"},
+        "taskId": {"type": "string"},
+        "projectId": {"type": "string"},
+        "executionId": {"type": "string"},
+        "hostId": {"type": "string"},
+        "harness": {"type": "string"},
+        "change": {"$ref": "#/$defs/AnalyticsEvidenceChange"},
+        "url": {"type": "string"},
+        "headSha": {"type": "string"},
+        "runId": {"type": "integer"},
+        "attempt": {"type": "integer"},
+        "jobId": {"type": "integer"},
+        "identityStatus": {"type": "string", "enum": ["recorded", "unavailable"]},
+        "workflow": {"type": "string"},
+        "event": {"type": "string"},
+        "name": {"type": "string"},
+        "release": {"type": "string"},
+        "target": {"type": "string"},
+        "version": {"type": "string"},
+        "status": {"type": "string"},
+        "reportStatus": {"type": "string", "enum": ["verified", "unavailable"]},
+        "reportUrl": {"type": "string"}
       }
     },
     "AnalyticsTaskTimeRequest": {"type": "object", "additionalProperties": false, "required": ["window"], "properties": {"window": {"$ref": "#/$defs/AnalyticsWindow"}, "projectIds": {"type": "array", "items": {"type": "string"}}, "excludeProjectIds": {"type": "array", "items": {"type": "string"}}}},
