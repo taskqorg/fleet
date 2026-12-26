@@ -50,7 +50,8 @@ jobs:
             printf 'abi <abi/4.0>,\ninclude <tunables/global>\n'
             for browser in "$shell" "$full"; do
               printf 'profile "%s" flags=(unconfined) {\n' "$browser"
-              sed -n '/^  userns,$/p; /^  @{exec_path} mr,$/p' ../deploy/infrastructure/fleet-browser-chrome.apparmor
+              sed -n '/^  userns,$/p' ../deploy/infrastructure/fleet-browser-chrome.apparmor
+              printf '  "%s" mr,\n' "$browser"
               printf '}\n'
             done
           } > "$profile"
