@@ -47,7 +47,6 @@ const spanHostFile = "host-id"
 var (
 	spanDir            string
 	spanOutboxDropped  atomic.Uint64
-	spanStagingDropped atomic.Uint64
 	spanProcessStarted = strconv.FormatInt(time.Now().UnixMilli(), 10)
 )
 
@@ -69,6 +68,8 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	if os.MkdirAll(spanDir, 0o700) != nil {
 		return
 	}
+	// The count of lost lines is this process's, as fleet.process_started says.
+	_ = os.Remove(filepath.Join(spanDir, obs.SpoolLostFile))
 	obs.SetSink(appendSpan)
 	// The executor's child programs stamp their spans with this host.
 	if err := os.WriteFile(filepath.Join(spanDir, spanHostFile), []byte(host), 0o600); err != nil {
@@ -95,14 +96,7 @@ func appendSpan(s *obs.Span) {
 	if err != nil {
 		return
 	}
-	appendSpanLine(spanDir, b, spanStagingBytes)
-}
-
-// Sidecars share the same spool and never wait on its lock or append beyond its byte budget.
-func appendSpanLine(dir string, line []byte, maxBytes int64) {
-	if !obs.SpoolLine(dir, line, maxBytes) {
-		spanStagingDropped.Add(1)
-	}
+	obs.SpoolLine(spanDir, b, spanStagingBytes)
 }
 
 // drainPublisherSpans moves the publisher's spans into this host's staged file: the publisher runs as its own service
@@ -650,7 +644,7 @@ func recordToolPending(db *sql.DB, host, command, execution, route, operation, k
 	if dir == "" {
 		return
 	}
-	appendSpanLine(filepath.Join(dir, "spans"), line, spanStagingBytes)
+	obs.SpoolLine(filepath.Join(dir, "spans"), line, spanStagingBytes)
 }
 
 func withBrowserSpanFile(dir string, use func(string)) {
@@ -709,7 +703,7 @@ func (b *browserToolTelemetry) record(request mcpRequest, payload json.RawMessag
 	}
 	line, err := json.Marshal(s)
 	if err == nil {
-		appendSpanLine(filepath.Join(b.Root, "spans"), line, spanStagingBytes)
+		obs.SpoolLine(filepath.Join(b.Root, "spans"), line, spanStagingBytes)
 	}
 }
 
@@ -806,10 +800,14 @@ func spanUploadHistogram(hb *obs.Span) {
 func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, memoryOnset *hostMemoryOnset, cpu *hostCPUSampler) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	spanUploadHistogram(hb)
-	// The next two counts are this process's own: its start tells them from those of the process before.
+	// The next two counts are of this process's time: its start tells them from those of the process before.
 	hb.Set("fleet.process_started", spanProcessStarted)
 	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
-	hb.Set("fleet.span_staging_dropped", strconv.FormatUint(spanStagingDropped.Load(), 10))
+	var lost int64
+	if st, err := os.Stat(filepath.Join(spanDir, obs.SpoolLostFile)); err == nil {
+		lost = st.Size()
+	}
+	hb.Set("fleet.span_staging_dropped", strconv.FormatInt(lost, 10))
 	if lock := obs.LockSpool(spanDir); lock != nil {
 		if n, ok := obs.SpoolCapDrops(lock); ok {
 			hb.Set("fleet.span_staging_cap_dropped", strconv.FormatUint(n, 10))

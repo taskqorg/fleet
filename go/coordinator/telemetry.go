@@ -1277,7 +1277,7 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 }
 
 // telemetryUnknownKeys names in narrow the where keys that no span of the asked time has, whatever the other filters say:
-// without that a typing error reads as "nothing happened". A lookup over its limit says nothing.
+// without that a typing error reads as "nothing happened". A lookup over its limit says that the keys were not checked.
 func telemetryUnknownKeys(q *Request, r *contract.TelemetryQueryRequest, out *contract.TelemetryQueryReply, params map[string]string) error {
 	moment, err := telemetryMoment(r, &contract.TelemetryQueryReply{}, params)
 	if err != nil {
@@ -1291,7 +1291,11 @@ func telemetryUnknownKeys(q *Request, r *contract.TelemetryQueryRequest, out *co
 	var rows []struct{ K string }
 	err = spanStore.QueryWith(q.ctx(), `SELECT DISTINCT arrayJoin(arrayIntersect(mapKeys(attrs), {asked:Array(String)})) AS K FROM span WHERE `+
 		strings.Join(append(moment, "("+q.spanFilter(params)+")"), " AND "), params, telemetryQueryLimits, &rows)
-	if obs.LimitHit(err) != "" {
+	if hit := obs.LimitHit(err); hit != "" {
+		for i := range asked {
+			asked[i] = strconv.Quote(asked[i])
+		}
+		out.Narrow = ptr("Whether a span has the attribute key " + strings.Join(asked, ", ") + " that where names was not checked: the lookup reached its " + hit + " limit. A shorter time range lets it be checked.")
 		return nil
 	} else if err != nil {
 		return err

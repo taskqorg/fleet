@@ -29,9 +29,24 @@ func SpoolCapDrops(lock *os.File) (uint64, bool) {
 	return binary.LittleEndian.Uint64(raw[:]), err == nil
 }
 
-// SpoolLine appends one span line to <dir>/current.jsonl. A lock it cannot get or a failed write loses it and answers
-// false (help, never fail the work); a line over maxBytes of file is counted in the lock file instead.
-func SpoolLine(dir string, line []byte, maxBytes int64) bool {
+// SpoolLostFile holds one byte for each line a writer of the spool lost, but those that found the file full. Every
+// writer appends to it without the lock, so the reader learns of the losses of other processes too.
+const SpoolLostFile = "lost"
+
+// SpoolLine appends one span line to <dir>/current.jsonl. A lock it cannot get or a failed write loses it, counted in
+// SpoolLostFile (help, never fail the work); a line over maxBytes of file is counted in the lock file instead.
+func SpoolLine(dir string, line []byte, maxBytes int64) {
+	if dir == "" || spoolLine(dir, line, maxBytes) {
+		return
+	}
+	if f, err := os.OpenFile(filepath.Join(dir, SpoolLostFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		_, _ = f.Write([]byte{'\n'})
+		_ = f.Close()
+	}
+}
+
+// spoolLine: false when the line is neither kept nor counted.
+func spoolLine(dir string, line []byte, maxBytes int64) bool {
 	lock := LockSpool(dir)
 	if lock == nil {
 		return false
