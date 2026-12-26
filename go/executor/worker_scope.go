@@ -53,7 +53,7 @@ func (e *executor) initWorkerScope() {
 	if len(settings.Gaps) > 0 {
 		detail := strings.Join(settings.Gaps, ", ")
 		e.workerScopeReadiness = &contract.HostReadinessEntry{
-			Check: "worker-scope", State: contract.ReadinessProbeStateFailed, Detail: &detail, CheckedAt: new(nowMs()),
+			Check: contract.ReadinessCheckWorkerScope, State: contract.ReadinessProbeStateFailed, Detail: &detail, CheckedAt: new(nowMs()),
 		}
 		fmt.Fprintln(os.Stderr, "worker scope readiness:", detail)
 	}
