@@ -1,15 +1,18 @@
 -- name: ForgeRetirementGet :one
 SELECT * FROM forge_retirement WHERE id = $1 FOR UPDATE;
 
--- name: ForgeRetirementClosedAt :one
+-- name: ForgeRetirementClosureTimes :many
 SELECT coalesce((
-  SELECT closed_at FROM forge_retirement
-  WHERE project_id=sqlc.arg(project_id) AND forge_host=sqlc.arg(forge_host)
-    AND (repo=sqlc.arg(repo)::text OR (provider='github' AND lower(repo)=lower(sqlc.arg(repo)::text)))
-    AND request_number=sqlc.arg(request_number) AND source_ref=sqlc.arg(source_ref)
-    AND expected_head_sha=sqlc.arg(head_sha) AND closed_at IS NOT NULL AND deleted_at IS NULL
-  ORDER BY closed_at::timestamptz DESC LIMIT 1
-), '')::text;
+  SELECT r.closed_at FROM forge_retirement r
+  WHERE r.project_id=sqlc.arg(project_id) AND r.forge_host=c.host
+    AND (r.repo=c.repo OR (r.provider='github' AND lower(r.repo)=lower(c.repo)))
+    AND r.request_number=c.number AND r.source_ref=c.branch
+    AND r.expected_head_sha=c.head AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+  ORDER BY r.closed_at::timestamptz DESC LIMIT 1
+), '')::text AS closed_at
+FROM jsonb_array_elements(sqlc.arg(revisions)::jsonb) WITH ORDINALITY AS input(revision, position)
+CROSS JOIN LATERAL jsonb_to_record(input.revision) AS c(host text, repo text, number bigint, branch text, head text)
+ORDER BY input.position;
 
 -- name: ForgeRetirementBegin :one
 INSERT INTO forge_retirement (id, project_id, request_id, provider, forge_host, repo, repo_id,

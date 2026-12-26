@@ -62,14 +62,37 @@ func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCac
 	return proof, pr, err == nil && taskDeliveryInstalled(pr), err
 }
 
-func evaluateDeliveryGapAttempts(q *Request, t db.Task, key string, attempts []db.TaskDeliveryVerification) (runID string, gap contract.LiveCheckGap, detail string, ids []string, err error) {
+func deliveryGapExecutions(q *Request, attempts []db.TaskDeliveryVerification) (map[string]db.Execution, error) {
+	if len(attempts) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		ids = append(ids, attempt.ExecutionID)
+	}
+	rows, err := q.db().ExecutionsByID(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	runs := make(map[string]db.Execution, len(rows))
+	for _, run := range rows {
+		runs[run.ID] = run
+	}
+	return runs, nil
+}
+
+func evaluateDeliveryGapAttempts(q *Request, t db.Task, key string, attempts []db.TaskDeliveryVerification, runs map[string]db.Execution) (runID string, gap contract.LiveCheckGap, detail string, ids []string, err error) {
 	ids = make([]string, 0, len(attempts))
 	for _, attempt := range attempts {
-		run, err := executionMaybe(q, attempt.ExecutionID)
+		row, found := runs[attempt.ExecutionID]
+		if !found {
+			return "", "", "", nil, fail(409, "An admitted live-check outcome is unresolved")
+		}
+		run, err := executionAs[agentExecution](row)
 		if err != nil {
 			return "", "", "", nil, err
 		}
-		if run == nil || run.TaskID != t.ID || run.ProjectID != deref(t.ProjectID) || !run.terminal() {
+		if run.TaskID != t.ID || run.ProjectID != deref(t.ProjectID) || !run.terminal() {
 			return "", "", "", nil, fail(409, "An admitted live-check outcome is unresolved")
 		}
 		ids = append(ids, run.ID)
@@ -77,7 +100,7 @@ func evaluateDeliveryGapAttempts(q *Request, t db.Task, key string, attempts []d
 			// A deadline may accompany a reported gap, but does not establish one on its own.
 			continue
 		}
-		if err := checkDeliveryGapReport(q, t, run, key); err != nil {
+		if err := checkDeliveryGapReport(q, t, &run, key); err != nil {
 			return "", "", "", nil, err
 		}
 		runID, gap, detail = run.ID, *run.Report.LiveCheckGap, *run.Report.Summary
@@ -150,7 +173,11 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 		plan.check, plan.key = check, proof.VerificationKey
 		return plan, nil
 	}
-	runID, gap, detail, _, err := evaluateDeliveryGapAttempts(q, t, proof.VerificationKey, attempts)
+	runs, err := deliveryGapExecutions(q, attempts)
+	if err != nil {
+		return deliveredGap{}, err
+	}
+	runID, gap, detail, _, err := evaluateDeliveryGapAttempts(q, t, proof.VerificationKey, attempts, runs)
 	if err != nil {
 		return deliveredGap{}, err
 	}
@@ -176,23 +203,29 @@ func checkInstalledAdmittedVerificationAttempts(q *Request, t db.Task, pr delive
 	if err != nil || len(attempts) == 0 {
 		return err
 	}
+	runs, err := deliveryGapExecutions(q, attempts)
+	if err != nil {
+		return err
+	}
 	var nonAffirmative []db.TaskDeliveryVerification
 	for _, attempt := range attempts {
-		run, err := executionMaybe(q, attempt.ExecutionID)
-		if err != nil {
-			return err
-		}
-		if run != nil && run.TaskID == t.ID && run.ProjectID == deref(t.ProjectID) &&
-			run.terminal() && run.Observation == "confirmed" &&
-			run.Report != nil && run.Report.Outcome == "succeeded" && deref(run.Report.LiveCheck) == key {
-			continue
+		if row, found := runs[attempt.ExecutionID]; found {
+			run, err := executionAs[agentExecution](row)
+			if err != nil {
+				return err
+			}
+			if run.TaskID == t.ID && run.ProjectID == deref(t.ProjectID) &&
+				run.terminal() && run.Observation == "confirmed" &&
+				run.Report != nil && run.Report.Outcome == "succeeded" && deref(run.Report.LiveCheck) == key {
+				continue
+			}
 		}
 		nonAffirmative = append(nonAffirmative, attempt)
 	}
 	if len(nonAffirmative) == 0 {
 		return nil
 	}
-	_, _, _, _, err = evaluateDeliveryGapAttempts(q, t, key, nonAffirmative)
+	_, _, _, _, err = evaluateDeliveryGapAttempts(q, t, key, nonAffirmative, runs)
 	return err
 }
 
@@ -871,7 +904,11 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 			attempts = append(attempts, db.TaskDeliveryVerification{ExecutionID: id})
 		}
 	}
-	runID, gap, detail, ids, err := evaluateDeliveryGapAttempts(q, t, key, attempts)
+	runs, err := deliveryGapExecutions(q, attempts)
+	if err != nil {
+		return none, err
+	}
+	runID, gap, detail, ids, err := evaluateDeliveryGapAttempts(q, t, key, attempts, runs)
 	if err != nil {
 		return none, err
 	}

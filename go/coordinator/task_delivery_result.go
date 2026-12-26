@@ -363,9 +363,8 @@ func taskRecoveryDeliveryChangeFor(q *Request, t db.Task, proof db.TaskDeliveryR
 			} else {
 				scope.retainedStage = stage
 			}
-			scope.retainedClosedAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
-				ProjectID: scope.project, ForgeHost: ref.Hostname(), Repo: pr.Repo,
-				RequestNumber: pr.Number, SourceRef: pr.Branch, HeadSha: pr.HeadSHA,
+			scope.retainedClosedAt, err = recoveryRetirementClosedAt(q, scope.project, retirementRevision{
+				Host: ref.Hostname(), Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: pr.HeadSHA,
 			})
 			if err != nil {
 				return selectedDeliveryChange{}, err
@@ -376,10 +375,27 @@ func taskRecoveryDeliveryChangeFor(q *Request, t db.Task, proof db.TaskDeliveryR
 	return changes[t.ID], err
 }
 
-func recoveryRetirementClosedAt(q *Request, target db.ForgeRetirementClosedAtParams) (time.Time, error) {
-	closedAt, err := q.db().ForgeRetirementClosedAt(q.ctx(), target)
-	if err != nil || closedAt == "" {
+type retirementRevision struct {
+	Host   string `json:"host"`
+	Repo   string `json:"repo"`
+	Number int64  `json:"number"`
+	Branch string `json:"branch"`
+	Head   string `json:"head"`
+}
+
+func recoveryRetirementClosedAt(q *Request, project string, target retirementRevision) (time.Time, error) {
+	times, err := q.db().ForgeRetirementClosureTimes(q.ctx(), db.ForgeRetirementClosureTimesParams{
+		ProjectID: project, Revisions: jsonBytes([]retirementRevision{target}),
+	})
+	if err != nil {
 		return time.Time{}, err
+	}
+	return parseRetirementTime(times[0])
+}
+
+func parseRetirementTime(closedAt string) (time.Time, error) {
+	if closedAt == "" {
+		return time.Time{}, nil
 	}
 	return time.Parse(time.RFC3339Nano, closedAt)
 }

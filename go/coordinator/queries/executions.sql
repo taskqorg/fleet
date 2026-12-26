@@ -71,6 +71,9 @@ WHERE id=sqlc.arg(id);
 -- name: ExecutionByID :one
 SELECT * FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job');
 
+-- name: ExecutionsByID :many
+SELECT * FROM execution WHERE id=ANY(sqlc.arg(ids)::text[]) AND kind IN ('agent_run','host_job');
+
 -- name: Executions :many
 SELECT * FROM execution
 WHERE kind IN ('agent_run','host_job')

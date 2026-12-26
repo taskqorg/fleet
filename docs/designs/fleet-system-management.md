@@ -210,7 +210,7 @@ When failing a task whose retry depends on a Problem's open `authority` or `only
 
 Before calling `problem_recover`, the assigned duty bot or authorized task operator reads `problem_get`. Its read-only `recovery` guidance distinguishes a closed or stale Problem from a current one and shows each action's eligibility or specific blocker from retained evidence. The duty bot can check supersession by passing the candidate `sourceTaskId` and `prUrl`. Eligibility applies to the observed snapshot, and the mutation rechecks current state under its locks.
 
-The preview checks active work linked to the task directly or through a task session. It also checks delegated executions and pipeline jobs linked through that work.
+The preview checks active work linked to the task directly or through a task session. It also checks delegated executions and pipeline jobs linked through that work. Recovery reads linked change closures and admitted live-check executions in sets. Preview and locked apply share the same evidence rules.
 
 For a visual task, the retained publication lookup scopes source executions to the task before checking the managed publishing audit. An execution's explicit task takes precedence over its session's task.
 
