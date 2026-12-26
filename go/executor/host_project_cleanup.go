@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 
 	"os"
 	"path/filepath"
@@ -291,7 +294,8 @@ func (e *executor) cleanProjectWorkspace(dir string, workspace hostCleanupWorksp
 }
 
 func projectCleanupTreeIsClean(w string) error {
-	if _, err := ordinaryTrackedEntries(w); err != nil {
+	entries, err := ordinaryTrackedEntries(w)
+	if err != nil {
 		return err
 	}
 	status, err := hardenedGit("-C", w, "status", "--porcelain=v1", "--untracked-files=all", "-z", "--ignored=matching").Output()
@@ -306,7 +310,62 @@ func projectCleanupTreeIsClean(w string) error {
 			return errors.New("working tree has retained files")
 		}
 	}
+	root, err := os.OpenRoot(w)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, entry := range entries {
+		raw, err := matchesRawTrackedBlob(root, entry.path, entry.mode, entry.oid)
+		if err != nil {
+			return err
+		}
+		if !raw {
+			converted, err := matchesCheckoutConversion(w, root, entry)
+			if err != nil || !converted {
+				return errors.New("working tree has retained files")
+			}
+		}
+	}
 	return nil
+}
+
+// A clean conversion can discard edits (for example inside an ident
+// expansion). Compare with the checkout conversion, which produces the
+// expected working bytes. Arbitrary external filters cannot prove this.
+func matchesCheckoutConversion(w string, root *os.Root, entry trackedBlob) (bool, error) {
+	info, err := root.Lstat(entry.path)
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || entry.mode == "120000" ||
+		(info.Mode().Perm()&0100 != 0) != (entry.mode == "100755") {
+		return false, nil
+	}
+	attr, err := hardenedGit("-C", w, "check-attr", "-z", "filter", "--", entry.path).Output()
+	if err != nil {
+		return false, err
+	}
+	fields := bytes.Split(attr, []byte{0})
+	if len(fields) != 4 || string(fields[2]) != "unspecified" && string(fields[2]) != "unset" {
+		return false, nil
+	}
+	expected := sha256.New()
+	cmd := hardenedGit("-C", w, "cat-file", "--filters", "--path="+entry.path, entry.oid)
+	cmd.Stdout = expected
+	if err := cmd.Run(); err != nil {
+		return false, err
+	}
+	file, err := root.Open(entry.path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	actual := sha256.New()
+	if _, err := io.Copy(actual, file); err != nil {
+		return false, err
+	}
+	return bytes.Equal(actual.Sum(nil), expected.Sum(nil)), nil
 }
 
 func (e *executor) cleanReleasedPrivateGit(dir, w, branch string, workspace hostCleanupWorkspace) error {
