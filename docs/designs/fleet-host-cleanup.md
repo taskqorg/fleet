@@ -251,7 +251,7 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 * `freed`: the sum of `fleet.cleanup.bytes` of the host's `host.cleanup` spans of the last 24 hours, as `builds` (the bounded directories and `user-go-build`), `conversations` (`transcripts`) and `other`. Absent without one span.
 * `kept`: the `fleet.cleanup.worktrees_kept.<reason>` counts of the latest `sweep` span of the last two hours ([worktrees made outside Fleet](#worktrees-made-outside-fleet)).
 
-Every remover records its bytes: the executor's passes, the run-close log cleanup (`trigger: confirmed-run-logs`), a session teardown (`trigger: teardown`: what left the worktree even when the teardown stops, its caches, inputs and logs), a removed outside worktree, and the updater's pruning of old releases, managed CLIs and pre-deploy dumps (`trigger: update`). Sizes are file sizes, as in the inventory. Not counted: run config files under `runs/`, project environment databases, personal output and input removal, trial and review copies, and the updater's staged downloads and UI assets.
+Every remover records its bytes: the executor's passes, the run-close log cleanup (`trigger: confirmed-run-logs`), a session teardown (`trigger: teardown`: the worktree, its retained output even when the teardown then stops, its caches, inputs and logs), a removed outside worktree, and the updater's pruning of old releases, managed CLIs and pre-deploy dumps (`trigger: update`). Sizes are file sizes, as in the inventory. Not counted: run config files under `runs/`, project environment databases, personal output and input removal, trial and review copies, and the updater's staged downloads and UI assets.
 
 ### Disk capacity
 

@@ -76,6 +76,7 @@ func worktreeEvidence(w string) string {
 
 // removeRetainedOutput applies the artifact store's name, size and SHA-256
 // proof to every current file. Unmatched or unreadable output stays in place.
+// What it deletes is recorded here: the teardown that asked may still stop.
 func removeRetainedOutput(w string, proof []contract.TeardownOutput) error {
 	d := filepath.Join(w, "output")
 	if _, err := os.Lstat(d); os.IsNotExist(err) {
@@ -105,17 +106,23 @@ func removeRetainedOutput(w string, proof []contract.TeardownOutput) error {
 				return err
 			}
 		}
+		var freed cleanupLedger
+		defer func() { freed.record("teardown") }()
 		for _, path := range paths {
+			size := treeSize(filepath.Join(w, path))
 			if err := os.Remove(filepath.Join(w, path)); err != nil {
 				return err
 			}
+			freed.bytes += size
 		}
 		return nil
 	}
 	if err := verifyOutputFiles(w, proof); err != nil {
 		return err
 	}
-	return removeTree(d)
+	var freed cleanupLedger
+	defer func() { freed.record("teardown") }()
+	return freed.removeDir(d)
 }
 
 // verifyOutputFiles opens the output tree below its owned directory. It is
