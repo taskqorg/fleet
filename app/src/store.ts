@@ -494,7 +494,8 @@ function releaseDocFlight(name: string, f: DocFlight) {
   evictDocs();
 }
 let revalidationRevision = 0;
-const liveRestrictedRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure|live_delivery_history|delivery_history):/.test(key);
+const liveIndicesRead = (key: string) => key.startsWith('analytics_live_indices:');
+const liveRestrictedRead = (key: string) => liveIndicesRead(key) || /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure|live_delivery_history|delivery_history):/.test(key);
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
   if (!e) {
@@ -640,7 +641,9 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   else mount();
   return () => {
     flight.readers.delete(reader);
-    queueMicrotask(() => releaseDocFlight(name, flight));
+    // A Focus switch drops Live's previous flight before the same selection can be mounted again.
+    if (liveIndicesRead(name)) releaseDocFlight(name, flight);
+    else queueMicrotask(() => releaseDocFlight(name, flight));
   };
 }
 function discardDocReads() {
