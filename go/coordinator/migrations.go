@@ -307,15 +307,21 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 					return err
 				}
 			} else {
+				if m.id == inventoryTranscriptMigration {
+					// Production's execution JSON scan alone approached the default
+					// statement timeout. Give this backfill room for writes and index
+					// builds while keeping the standard lock and run timeouts.
+					if err := q.LiveStatementTimeout(ctx, "60s"); err != nil {
+						return err
+					}
+				}
 				// Simple protocol runs the whole migration in one query inside the transaction.
 				if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
 					return err
 				}
 			}
-			if m.id == taskSiteReleaseMigration {
-				if err := installTaskSiteReleaseSchema(ctx, tx); err != nil {
-					return err
-				}
+			if err := installMigrationSchema(ctx, tx, m.id); err != nil {
+				return err
 			}
 			if err := q.MigrationSaveFinish(ctx); err != nil {
 				return err
@@ -430,27 +436,43 @@ func migrationSaveFunctions() (string, error) {
 	return out.String(), nil
 }
 
-const taskSiteReleaseMigration = "20261202T1049Z_task_site_releases"
+const (
+	taskSiteReleaseMigration     = "20261202T1049Z_task_site_releases"
+	inventoryTranscriptMigration = "20261226T0611Z_inventory_transcript_refs"
+)
 
-// Install the canonical definitions before recording the migration, so an old
-// coordinator can resume proof writes even if the upgrade stops immediately.
-func installTaskSiteReleaseSchema(ctx context.Context, tx pgx.Tx) error {
-	for _, part := range []struct{ file, start, end string }{
-		{"functions.sql", "CREATE OR REPLACE FUNCTION public.task_site_release_retain()", "$function$;"},
-		{"triggers.sql", "CREATE OR REPLACE TRIGGER task_site_release_retain ", ";\n"},
-		{"policies.sql", "-- task_site_release\n", "\n\n"},
-	} {
+// Install write-through triggers and policies atomically with their tables.
+func installMigrationSchema(ctx context.Context, tx pgx.Tx, id string) error {
+	type schemaPart struct{ file, start, end string }
+	var parts []schemaPart
+	switch id {
+	case taskSiteReleaseMigration:
+		parts = []schemaPart{
+			{"functions.sql", "CREATE OR REPLACE FUNCTION public.task_site_release_retain()", "$function$;"},
+			{"triggers.sql", "CREATE OR REPLACE TRIGGER task_site_release_retain ", ";\n"},
+			{"policies.sql", "-- task_site_release\n", "\n\n"},
+		}
+	case inventoryTranscriptMigration:
+		parts = []schemaPart{
+			{"functions.sql", "CREATE OR REPLACE FUNCTION public.inventory_session_native_ids(", "$function$;"},
+			{"functions.sql", "CREATE OR REPLACE FUNCTION public.inventory_transcript_ref_sync()", "REVOKE ALL ON FUNCTION inventory_transcript_ref_sync() FROM PUBLIC;"},
+			{"triggers.sql", "CREATE OR REPLACE TRIGGER inventory_execution_transcript ", ";\n"},
+			{"triggers.sql", "CREATE OR REPLACE TRIGGER inventory_session_transcript ", ";\n"},
+			{"policies.sql", "-- inventory_transcript_ref\n", "\n\n"},
+		}
+	}
+	for _, part := range parts {
 		raw, err := schemaFS.ReadFile("schema/" + part.file)
 		if err != nil {
 			return err
 		}
 		_, rest, found := strings.Cut(string(raw), part.start)
 		if !found {
-			return errors.New("task site release definition missing from " + part.file)
+			return fmt.Errorf("%s definition %q missing from %s", id, part.start, part.file)
 		}
 		block, _, found := strings.Cut(rest, part.end)
 		if !found {
-			return errors.New("unterminated task site release definition in " + part.file)
+			return fmt.Errorf("%s definition %q is unterminated in %s", id, part.start, part.file)
 		}
 		if _, err := tx.Exec(ctx, part.start+block+part.end, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err

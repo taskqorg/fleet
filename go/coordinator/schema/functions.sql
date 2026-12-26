@@ -2233,6 +2233,57 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.inventory_session_native_ids(payload jsonb)
+ RETURNS SETOF text
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  SELECT native_id
+  FROM (
+    SELECT payload->>'nativeSessionId' AS native_id
+    UNION SELECT payload->>'forkNativeSessionId'
+    UNION SELECT n.value->>'nativeSessionId'
+      FROM jsonb_each(CASE WHEN jsonb_typeof(payload->'nativeSessions') = 'object'
+                           THEN payload->'nativeSessions' ELSE '{}'::jsonb END) n
+  ) ids
+  WHERE native_id IS NOT NULL
+$function$;
+
+CREATE OR REPLACE FUNCTION public.inventory_transcript_ref_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF TG_TABLE_NAME = 'execution' THEN
+    IF TG_OP = 'UPDATE' THEN
+      IF (NEW.data->>'nativeSessionId') IS NOT DISTINCT FROM (OLD.data->>'nativeSessionId') THEN
+        RETURN NULL;
+      END IF;
+      DELETE FROM inventory_transcript_ref WHERE execution_id = NEW.id;
+    END IF;
+    IF NEW.data->>'nativeSessionId' IS NOT NULL THEN
+      INSERT INTO inventory_transcript_ref (execution_id, native_id)
+      VALUES (NEW.id, NEW.data->>'nativeSessionId');
+    END IF;
+  ELSE
+    IF TG_OP = 'UPDATE' THEN
+      IF (NEW.payload->'nativeSessionId') IS NOT DISTINCT FROM (OLD.payload->'nativeSessionId')
+         AND (NEW.payload->'forkNativeSessionId') IS NOT DISTINCT FROM (OLD.payload->'forkNativeSessionId')
+         AND (NEW.payload->'nativeSessions') IS NOT DISTINCT FROM (OLD.payload->'nativeSessions') THEN
+        RETURN NULL;
+      END IF;
+      DELETE FROM inventory_transcript_ref WHERE session_id = NEW.id;
+    END IF;
+    INSERT INTO inventory_transcript_ref (session_id, native_id)
+    SELECT NEW.id, native_id FROM inventory_session_native_ids(NEW.payload) AS native_id;
+  END IF;
+  RETURN NULL;
+END
+$function$;
+REVOKE ALL ON FUNCTION inventory_transcript_ref_sync() FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.migration_save_changes(source regclass)
  RETURNS void
  LANGUAGE plpgsql

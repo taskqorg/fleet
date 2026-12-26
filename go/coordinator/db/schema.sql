@@ -1021,6 +1021,12 @@ CREATE TABLE identity_colour (
   "colour" text NOT NULL,
   "assigned_at" timestamp with time zone NOT NULL
 );
+CREATE TABLE inventory_transcript_ref (
+  "id" bigint NOT NULL,
+  "native_id" text NOT NULL,
+  "session_id" text,
+  "execution_id" text
+);
 CREATE TABLE lab_trial (
   "execution_id" text NOT NULL,
   "cell_example" text NOT NULL,
@@ -2377,6 +2383,7 @@ CREATE FUNCTION fleet_write_model(eid text) RETURNS void LANGUAGE sql AS $$ SELE
 CREATE FUNCTION fleet_write_native_observations(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_write_tokens(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION host_offline_facts(p_host text) RETURNS TABLE(last_seen timestamp with time zone, name text) LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION inventory_session_native_ids(payload jsonb) RETURNS SETOF text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_changes(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_finish() RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_key(source oid) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;

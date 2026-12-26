@@ -122,12 +122,28 @@ WHERE c.host_id = @host_id AND c.kind = 'teardown' AND c.status = 'failed'
 -- Of the ids a host asks about before it deletes old transcripts (executor/transcripts.go), those that stay: a
 -- conversation that is not archived, or a bot's, with its own id (it names the session folder), the native ids it holds
 -- now (a fork not yet run included) and those its runs recorded.
-SELECT DISTINCT v.native::text AS id
-FROM session s
-CROSS JOIN LATERAL (
-  SELECT unnest(ARRAY[s.id, s.payload->>'nativeSessionId', s.payload->>'forkNativeSessionId']) AS native
-  UNION ALL SELECT n.value->>'nativeSessionId'
-    FROM jsonb_each(CASE WHEN jsonb_typeof(s.payload->'nativeSessions') = 'object' THEN s.payload->'nativeSessions' ELSE '{}'::jsonb END) n
-  UNION ALL SELECT e.data->>'nativeSessionId' FROM execution e WHERE e.session_id = s.id
-) AS v(native)
-WHERE (s.archived_at IS NULL OR s.bot_id IS NOT NULL) AND v.native = ANY(@ids::text[]);
+SELECT r.id::text AS id
+FROM (SELECT DISTINCT unnest(@ids::text[]) AS id) r
+-- Keep these probes correlated to the request instead of joining all retained references.
+WHERE EXISTS (
+  SELECT 1 FROM session s
+  WHERE s.id = r.id AND (s.archived_at IS NULL OR s.bot_id IS NOT NULL)
+  OFFSET 0
+) OR EXISTS (
+  SELECT 1 FROM inventory_transcript_ref ref
+  WHERE ref.native_id = r.id AND (
+    EXISTS (
+      SELECT 1 FROM session s
+      WHERE s.id = ref.session_id AND (s.archived_at IS NULL OR s.bot_id IS NOT NULL)
+      OFFSET 0
+    ) OR EXISTS (
+      SELECT 1 FROM execution e WHERE e.id = ref.execution_id AND EXISTS (
+        SELECT 1 FROM session s
+        WHERE s.id = e.session_id AND (s.archived_at IS NULL OR s.bot_id IS NOT NULL)
+        OFFSET 0
+      )
+      OFFSET 0
+    )
+  )
+  OFFSET 0
+);

@@ -106,6 +106,12 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	if json.Unmarshal(b.PersonalOutputKeys, &outputKeys) != nil {
 		outputKeys = nil
 	}
+	keysBySession := make(map[string][]personalOutputKey)
+	for _, id := range ids {
+		if output[id] {
+			keysBySession[id] = inventoryPersonalOutputKeys(workspaces[id], outputKeys[id])
+		}
+	}
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
 		timing := beginHostInventoryHold(q, len(bytes))
 		scans = nil
@@ -229,21 +235,24 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 		}
 		personal := map[string]bool{}
-		for id := range projects {
-			if id != "" {
+		for _, r := range rows {
+			if !output[r.ID] || r.ProjectID == "" {
+				continue
+			}
+			isPersonal, checked := personal[r.ProjectID]
+			if !checked {
 				subStarted := time.Now()
-				personal[id] = projectPersonal(q, id)
+				isPersonal = projectPersonal(q, r.ProjectID)
+				personal[r.ProjectID] = isPersonal
 				timing.summaryPersonal.record(time.Since(subStarted))
 			}
-		}
-		for _, r := range rows {
-			if output[r.ID] && personal[r.ProjectID] {
+			if isPersonal {
 				if summary.Personal == nil {
 					summary.Personal = map[string]int64{}
 				}
 				summary.Personal[r.ProjectID]++
 				subStarted := time.Now()
-				rowScans := inventoryPersonalOutputScans(q, host, r, workspaces[r.ID], outputKeys[r.ID])
+				rowScans := inventoryPersonalOutputScans(q, host, r, keysBySession[r.ID])
 				timing.summaryScans.record(time.Since(subStarted))
 				for _, scan := range rowScans {
 					summary.PersonalOutputTraces[r.ProjectID] = append(summary.PersonalOutputTraces[r.ProjectID], scan.key)
@@ -284,6 +293,8 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		// Old executors blindly discard output on orphan cleanup.
 		out.Unknown = []string{}
 	}
+	// Transcript retention needs current committed references, independent of
+	// the inventory write and its GLOBAL queue.
 	if err == nil && len(b.Transcripts) > 0 {
 		err = q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
 			out.TranscriptsDrop, err = transcriptsToDrop(q, b.Transcripts)
@@ -299,30 +310,48 @@ func transcriptsToDrop(q *Request, ids []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(kept, id) }), nil
+	keep := make(map[string]bool, len(kept))
+	for _, id := range kept {
+		keep[id] = true
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return keep[id] }), nil
 }
 
 type personalOutputScan struct {
 	key, project, execution, state string
 }
 
-func inventoryPersonalOutputScans(q *Request, host string, row db.InventorySessionsRow, dirs []string, keys map[string]string) []personalOutputScan {
-	if len(dirs) == 0 || len(keys) == 0 {
+type personalOutputKey struct {
+	dir, key string
+}
+
+// The reported keys only depend on the request. Their run attribution uses
+// current state in the inventory write transaction.
+func inventoryPersonalOutputKeys(dirs []string, keys map[string]string) []personalOutputKey {
+	var result []personalOutputKey
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		key := keys[dir]
+		if len(key) == 32 && !seen[key] && strings.Trim(key, "0123456789abcdef") == "" && strings.Trim(key, "0") != "" {
+			seen[key] = true
+			result = append(result, personalOutputKey{dir: dir, key: key})
+		}
+	}
+	return result
+}
+
+func inventoryPersonalOutputScans(q *Request, host string, row db.InventorySessionsRow, keys []personalOutputKey) []personalOutputScan {
+	if len(keys) == 0 {
 		return nil
 	}
 	var runs []agentExecution
 	if row.Known {
 		runs, _ = agentExecutions(q, row.ID)
 	}
-	var scans []personalOutputScan
-	seen := map[string]bool{}
-	for _, dir := range dirs {
-		key := keys[dir]
-		if len(key) == 32 && !seen[key] && strings.Trim(key, "0123456789abcdef") == "" && strings.Trim(key, "0") != "" {
-			seen[key] = true
-			execution, state := inventoryOutputRun(host, row.ProjectID, dir, runs)
-			scans = append(scans, personalOutputScan{key: key, project: row.ProjectID, execution: execution, state: state})
-		}
+	scans := make([]personalOutputScan, 0, len(keys))
+	for _, key := range keys {
+		execution, state := inventoryOutputRun(host, row.ProjectID, key.dir, runs)
+		scans = append(scans, personalOutputScan{key: key.key, project: row.ProjectID, execution: execution, state: state})
 	}
 	return scans
 }
@@ -520,6 +549,6 @@ func inventoryLastRuns(q *Request, sid, host string, workspaceDirs []string) ([]
 
 // projectPersonal: the project's settings say data: personal (fleet-project-access.md#personal-data).
 func projectPersonal(q *Request, id string) bool {
-	set, err := projectSettingsByID(q, id)
-	return err == nil && set.text("data") == "personal"
+	head, found, err := headText(q, "project", id)
+	return err == nil && found && projectHeadSettings(id, head).text("data") == "personal"
 }

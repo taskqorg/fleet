@@ -1473,6 +1473,13 @@ type IdentityColour struct {
 	AssignedAt time.Time
 }
 
+type InventoryTranscriptRef struct {
+	ID          int64
+	NativeID    string
+	SessionID   *string
+	ExecutionID *string
+}
+
 type LabTrial struct {
 	ExecutionID      string
 	CellExample      string
