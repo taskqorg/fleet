@@ -183,7 +183,7 @@ r_os_user() {
 			if mountpoint -q "$dst" && [[ ! "$dst" -ef "$src" ]]; then umount "$dst"; fi
 			if ! mountpoint -q "$dst"; then mount --bind "$src" "$dst"; fi
 			if [[ "$mode" == ro ]]; then mount -o remount,bind,ro "$dst"; else mount -o remount,bind,rw "$dst"; fi
-			sed -i "\\#^[^ ]* $dst none bind#d" /etc/fstab
+			sed -i "\\#^[^ ]* ${dst//./[.]} none bind#d" /etc/fstab
 			echo "$src $dst none bind,$mode,x-fleet 0 0" >> /etc/fstab
 			# Read, and write for rw, for the user: the files' own modes, else an ACL when setfacl exists.
 			local need=(-r "$src" -a -x "$src")
@@ -201,7 +201,7 @@ r_os_user() {
 		for w in "${wanted[@]+"${wanted[@]}"}"; do [[ "$w" == "$dst" ]] && keep=1; done
 		if [[ $keep == 0 ]]; then
 			if mountpoint -q "$dst"; then umount "$dst"; fi
-			sed -i "\\#^[^ ]* $dst none bind#d" /etc/fstab
+			sed -i "\\#^[^ ]* ${dst//./[.]} none bind#d" /etc/fstab
 			rmdir "$dst" 2>/dev/null || echo "warning: $dst is not empty; left in place, not mounted" >&2
 		fi
 	done
@@ -233,7 +233,7 @@ r_revoke_os_user() {
 		for dst in "$root"/*; do
 			[[ -d "$dst" ]] || continue
 			mountpoint -q "$dst" && umount "$dst"
-			sed -i "\\#^[^ ]* $dst none bind#d" /etc/fstab
+			sed -i "\\#^[^ ]* ${dst//./[.]} none bind#d" /etc/fstab
 			rmdir "$dst"
 		done
 		rmdir "$root"
