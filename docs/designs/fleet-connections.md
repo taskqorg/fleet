@@ -121,7 +121,7 @@ An HTTP 403 from `org_runners` reports unknown runner inventory with the failure
     *   auth by per-run token hash from the snapshot, without caller-supplied attribution labels;
     *   keys read from the secret directory by fingerprint, so no restart on a key change;
     *   a re-enabled key comes back when the snapshot's `enabledAt` is later than the local disable;
-    *   every reply carries `x-fleet-call-id`; a gateway refusal also carries `x-fleet-error` (a passed-through provider reply is `http-<status>` to the client);
+    *   every reply carries `x-fleet-call-id`; a gateway refusal also carries `x-fleet-error` (a passed-through provider reply is `http-<status>` to the client). Forge observers defer on `gateway-busy`. Resumable uploads retry it during staging and commit within their existing retry window, because admission refused it before any upstream call;
     *   no fixed queue bound; a bound is added only when the owner asks for one;
     *   needs-you questions are grouped by cause (people-access §7), for example `key:<id>:disabled`;
     *   budget flags from the snapshot refuse calls with `budget-reached`;

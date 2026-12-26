@@ -408,7 +408,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-wait.Done():
 			if r.Context().Err() == nil {
 				w.Header().Set("Connection", "close")
-				g.finish(w, q, refusal(503, "error", "gateway-busy", "the gateway is busy; retry later"), nil)
+				g.finish(w, q, refusal(503, "error", contract.GatewayBusyCode, "the gateway is busy; retry later"), nil)
 			}
 			return
 		}
