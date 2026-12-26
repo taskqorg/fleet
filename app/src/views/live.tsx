@@ -7,18 +7,18 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
-import type { LiveDeliveryHistoryReply, WorkStallRow } from '../../../contracts/generated/ops.ts';
+import type { AnalyticsSeriesMetric, AnalyticsSeriesObservation, DeliveryItem, LiveDeliveryHistoryReply, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, HostCapacity, DeliveryPace, LiveChevron, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHistoryPlot, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
-  statesOf, zone,
-  timeOf, money, spendOf, type SpendPair,
+  zone,
+  timeOf, money, spendOf, utcClock, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
-import { prefs, prefsRead, scopeIds } from '../prefs.ts';
+import { prefs, prefsRead, savePrefs, scopeIds, setPanel, outsideFocus } from '../prefs.ts';
 import { inboxRequest } from '../nav-counts.ts';
 import { ShellStatus } from '../../../packages/ui/src/patterns.tsx';
 import { op } from '../api.ts';
@@ -46,7 +46,6 @@ const FEED = 5;
 const IDLE_TILES = 3;
 const PHASE: Record<string, string> = { preparing: 'Preparing', running: 'Running', finishing: 'Finishing' };
 const TONES: DataTone[] = ['d1', 'd2', 'd3', 'd4'];
-const ACTIVE = new Set<string>(statesOf('execution', ['working', 'waiting']));
 /** In work: working first, then waiting, then queued (attention order of the one vocabulary). */
 const WORK_ORDER: Record<string, number> = { in_progress: 0, waiting: 1, held: 1, queued: 2 };
 /** Two starts closer than this are one moment (WorkFacts shows such a fact once). */
@@ -91,19 +90,22 @@ const LIVE_FOCUS = [
 
 export function Live(props: { wall: boolean }) {
   const [, go] = useLocation();
+  const hasFocus = () => Boolean(scopeIds().projectIds?.length);
+  const restricted = () => hasFocus() || prefs.value.ignored.length > 0;
+
   const open = (to: string) => (props.wall ? undefined : () => go(to));
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
-  const hostHistory = useOp('live_host_history', {}, { every: 60_000 });
+  const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   const resourceCursor = createHistoryCursor();
   // Runs change many times a second (gateway calls): a timer only, as Runners reads them.
   const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true });
   const failuresOp = useOp('executions_list', { needsYou: true }, { quiet: 30_000, every: 30_000 });
-  const liveTasks = useView('live_tasks', () => ({...scopeIds(), timezone: zone()}), {quiet: 15_000, revalidate: true});
+  const liveTasks = useView('live_tasks', () => prefsRead.value ? {...scopeIds(), timezone: zone()} : null, {quiet: 15_000, revalidate: true});
   const projectsOp = useOp('project_list', {});
-  const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
+  const deliveryOp = useOp('delivery_status', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
-  const stalls = useView('work_stalls_view', () => scopeIds(), { afterCurrent: true });
+  const stalls = useView('work_stalls_view', () => prefsRead.value ? scopeIds() : null, { afterCurrent: true });
   // A task live_tasks reports completed is never a stall, even in a stall snapshot kept while a refresh fails.
   const stallByTask = createMemo(() => { const done = new Set((liveTasks.data?.completed ?? []).map(t => t.id)); return new Map((stalls.data?.stalls ?? []).filter(s => !done.has(s.taskId)).map(stall => [stall.taskId, stall])); });
   // Stalls grouped by their typed cause, the oldest cause first (pages/live.md, Task and host diagnostics): starts that
@@ -123,7 +125,17 @@ export function Live(props: { wall: boolean }) {
   const me = useOp('me', {});
   const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');
   const checks = useOp('problems_list', () => canShowChecks() && prefsRead.value
-    ? { state: 'open', includeImpact: true, ...scopeIds() } : null);
+    ? { state: 'open', includeSnoozed: true, includeImpact: true, ...scopeIds() } : null, { revalidate: true });
+  const outsideChecks = useOp('problems_list', () => canShowChecks() && prefsRead.value && hasFocus()
+    ? { state: 'open', includeSnoozed: true, includeImpact: true, ...scopeIds(false) } : null, { revalidate: true });
+  const decisions = useOp('questions_list', () => canShowChecks() && prefsRead.value
+    ? { ...inboxRequest(), includeFailureTriage: false, includeEligibility: true } : null, { revalidate: true });
+  const eligibleDecisions = createMemo(() => {
+    if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
+    return decisions.data && new Map(decisions.data.questions.flatMap(question =>
+      question.state === 'open' && question.answerEligibility === 'eligible' && question.code
+        ? [[question.id, question.code] as const] : []));
+  });
   const signalMedia = matchMedia('(max-width: 1000px)');
   const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
   const updateSignalPlacement = () => setCompactSignals(signalMedia.matches);
@@ -221,29 +233,17 @@ export function Live(props: { wall: boolean }) {
   const expanded = new Set(returning?.expanded);
   if (stallReturn && fromStalledRow) expanded.add('stalled-tasks');
   const [checksOpen, setChecksOpen] = createSignal(expanded.has('checks'));
-  const hostSelectionKey = () => {
-    const auth = access.value;
-    if (props.wall || auth.state !== 'open' || !auth.identity) return;
-    return 'fleet:live:host:' + encodeURIComponent(auth.identity.identityKey);
-  };
-  const [hostSelection, setHostSelection] = createSignal<{key: string; id: string}>();
-  const savedHost = createMemo(() => {
-    const key = hostSelectionKey();
-    if (!key) return;
-    const own = hostSelection();
-    if (own?.key === key) return own.id;
-    try { return localStorage.getItem(key) ?? undefined; } catch { return undefined; }
-  });
-  const selectedHost = () => {
-    const id = savedHost();
-    return hostsOp.data?.hosts.some(host => host.id === id) ? id : undefined;
-  };
+  const selectedHost = () => props.wall || !prefsRead.value ? undefined
+    : hostsOp.data?.hosts.find(host => host.id === prefs.value.liveHost)?.id;
   const selectHost = (id: string | undefined) => {
-    const key = hostSelectionKey();
-    if (!key) return;
-    const selected = id ?? '';
-    setHostSelection({key, id: selected});
-    try { localStorage.setItem(key, selected); } catch { /* Keep the current page choice. */ }
+    if (props.wall || !prefsRead.value || access.value.state !== 'open') return;
+    const liveHost = id ?? '';
+    savePrefs(() => ({ liveHost }), { liveHost }, true);
+  };
+  const deliveryPanel = (key: string) => prefs.value.panels[key] ?? true;
+  // Native details emits toggle on programmatic changes too, including the boot read.
+  const saveDeliveryPanel = (key: string, open: boolean) => {
+    if (prefsRead.value && access.value.state === 'open' && deliveryPanel(key) !== open) setPanel(key, open);
   };
   const rememberExpanded = (key: string, open: boolean) => {
     if (open) expanded.add(key);
@@ -252,10 +252,62 @@ export function Live(props: { wall: boolean }) {
   const returnKeyOf = (node: HTMLElement) => node.dataset.liveReturn ?? node.dataset.returnKey ?? node.getAttribute('href');
   const [chartSelection, setChartSelection] = createSignal<LiveIndicesSelection>(returning ?? {});
   const [chartPreview, previewChartHour] = createSignal<number>();
+  const [relatedTask, setRelatedTask] = createSignal<string>();
   const chartHours = () => props.wall ? 24 : chartSelection().window ?? 24;
   const chartEnd = () => Date.parse(indices.data?.to ?? '');
+  const recentHost = useOp('live_host_history', () => {
+    const hostId = selectedHost();
+    return hostId && Number.isFinite(chartEnd())
+      ? { hostId, ...scopeIds(), hours: chartHours(), toMs: chartEnd() } : null;
+  }, { every: 60_000, revalidate: true });
+  const hostRecent = () => {
+    const sample = recentHost.data?.hourly;
+    return !recentHost.error && !recentHost.stale && !recentHost.restored && sample?.hostId === selectedHost()
+      ? sample?.recent15m : undefined;
+  };
   const deliveryHistory = useOp('live_delivery_history', () => Number.isFinite(chartEnd())
-    ? {...scopeIds(), hours: chartHours(), toMs: chartEnd()} : null);
+    ? {...scopeIds(), seriesVersion: 1, hours: chartHours(), toMs: chartEnd()} : null, { revalidate: true });
+  const series = (metric: AnalyticsSeriesMetric) => useOp('analytics_series', () => Number.isFinite(chartEnd())
+    ? { ...scopeIds(), metric, hours: chartHours(), toMs: chartEnd() } : null,
+    { quiet: 60_000, revalidate: true });
+  const figureSeries = {
+    working: series('executions_working'),
+    runs: series('executions_started'),
+    done: series('tasks_completed'),
+    tokens: series('tokens_started'),
+    spend: series('spend_started'),
+    failed: series('executions_failed'),
+  };
+  const billedValue = (point: AnalyticsSeriesObservation) => {
+    const billed = point.money;
+    if (!billed || point.coverage === 'missing') return null;
+    return (billed.measuredProviderUsd ?? 0) + (billed.estimatedProviderUsd ?? 0);
+  };
+  const pointValue = (key: keyof typeof figureSeries, point: AnalyticsSeriesObservation) =>
+    key === 'spend' ? billedValue(point) : point.value;
+  const scopedFigure = (key: keyof typeof figureSeries): Measured => {
+    const result = figureSeries[key].data;
+    const unavailable = (reason: string) => m(null, { reason });
+    if (!result || result.toMs !== chartEnd()) return unavailable('Scoped figures are unavailable.');
+    if (key === 'working') {
+      return m(result.current.value, { reason: 'Distinct scoped runs that worked in the current UTC hour.' });
+    }
+    const day = new Date(result.asOfMs);
+    day.setUTCHours(0, 0, 0, 0);
+    const since = key === 'failed' ? result.toMs - 6 * HOUR : day.getTime();
+    const hours = result.points.map(point => point.observation).filter(point => point.fromMs >= since);
+    if (hours.length !== (result.toMs - since) / HOUR || result.current.fromMs !== result.toMs)
+      return unavailable('The recorded hours do not cover this summary.');
+    const points = key === 'failed' ? hours : [...hours, result.current];
+    const amounts = points.map(point => pointValue(key, point));
+    if (!amounts.some(value => value != null)) return unavailable('No scoped measurements are available.');
+    const partial = points.some((point, i) => amounts[i] == null ||
+      point.coverage !== 'complete' && point.reason !== 'open_hour');
+    return m(sum(amounts.map(value => value ?? 0)), {
+      ...(key === 'spend' ? { currency: 'USD' } : {}),
+      ...(partial ? { partial: 'at least', reason: 'Some recorded hours are incomplete.' } : {}),
+    });
+  };
   const history = () => {
     const data = deliveryHistory.data;
     return data?.buckets === chartHours() && data.bucketMs === HOUR &&
@@ -489,7 +541,6 @@ export function Live(props: { wall: boolean }) {
   const month = createMemo(() => (runnersOp.data?.spend ?? []).filter(s => s.period === 'month'));
   const kindRuns = (k: string) => sum(today().filter(s => s.kind === k).map(s => s.runs));
   const tokensOf = (rows: typeof today extends () => infer R ? R : never) => rows.some(s => s.tokens != null) ? sum(rows.map(s => s.tokens ?? 0)) : null;
-  const agentRuns = createMemo(() => runs().filter(r => r.kind === 'agent_run' || r.kind === 'child_agent'));
   const done = createMemo(() => {
     const from = startOfDay(now() - offset());
     return (liveTasks.data?.completed ?? []).filter(x => ms(x.stateAt) >= from);
@@ -510,16 +561,11 @@ export function Live(props: { wall: boolean }) {
   const kept = (r: { data: unknown; error: string | null; restored: boolean }) => !!r.data && (!!r.error || r.restored);
   // A cost figure's `usages` counts priced uses (a run's model usage, a tool call), not runs.
   const unpricedText = () => `${unpriced()} ${unpriced() === 1 ? 'use' : 'uses'}`;
-  const spendSample = (r: ReturnType<typeof runs>[number]) => {
-    const figures = r.cost ?? [];
-    const priced = figures.some(c => c.currency === 'USD' && c.basis !== 'unavailable' && c.value != null);
-    if (!priced) return r.kind === 'host_job' && !figures.length ? 0 : null;
-    // The trend follows the tile's value: what was billed.
-    const known = spendOf(figures)!.billedUsd;
-    return known === 0 && figures.some(c => c.basis === 'unavailable' || c.value == null) ? null : known;
-  };
-  const figures = createMemo(() => {
-    const t = now(), b = bands();
+  const figures = createMemo<Array<{
+    key: keyof typeof figureSeries; label: string; value: Measured; stale: boolean;
+    of?: number; description?: string; sub?: string; alert?: boolean; kind?: 'money';
+  }>>(() => {
+    const b = bands();
     const busy = sum(b.map(x => x.busy)), slots = sum(b.map(x => x.slots));
     const lead = median(done().flatMap(x => { const a = timeOf(x.createdAt), b = timeOf(x.stateAt); return a != null && b != null ? [b - a] : []; }));
     const hostJobs = kindRuns('host_job'), toolCalls = kindRuns('tool_run');
@@ -535,25 +581,15 @@ export function Live(props: { wall: boolean }) {
       ? `Billed unavailable · ${billedUnavailable} · UTC`
       : [billed(spentToday, unpriced() > 0), 'UTC', coverage, `Month: ${billed(spentMonth, !!spentMonth.partial)}`].filter(Boolean).join(' · ');
     const fs = failedStarts(), cause = problems().find(p => p.host);
-    // Concurrency per bucket: runs active at the bucket's end.
-    const rollingRuns = runnersOp.data ? runs() : null;
-    const rollingAgentRuns = runnersOp.data ? agentRuns() : null;
-    const counts = rollingAgentRuns && Array.from({length: 12}, (_, i) => {
-      const at = t - (11 - i) * 2 * HOUR;
-      const busy = rollingAgentRuns.filter(r => r.startedAt != null && r.startedAt <= at && (ACTIVE.has(r.state) || (r.endedAt ?? 0) >= at)).length;
-      return busy || !runsCapped() ? busy : null;
-    });
-    const historyNote = runsCapped() ? ', known runs only' : '';
-    const tokens = rollingRuns?.filter(r => r.kind === 'agent_run' || r.kind === 'child_agent' || r.tokens != null) ?? null;
     return [
-      { key: 'working', stale: kept(hostsOp), label: 'Agents working', value: hostsOp.data ? m(busy) : m(null, { reason: hostsOp.error ? 'Hosts could not be read. Retrying.' : 'Loading hosts…' }), of: hostsOp.data ? slots || undefined : undefined, sub: `of ${slots} slots`, trend: counts ?? Array<null>(12).fill(null), trendLabel: 'agents working, last 24 hours' + historyNote },
-      { key: 'runs', stale: kept(runnersOp), label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(rollingAgentRuns, t, 2 * HOUR, r => r.startedAt, undefined, runsCapped()), trendLabel: 'agent runs started, last 24 hours' + historyNote },
-      { key: 'done', stale: kept(liveTasks), label: 'Tasks done today', value: liveTasks.data ? m(done().length) : m(null, { reason: liveTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · '), trend: liveBuckets(liveTasks.data?.completed ?? null, t, 2 * HOUR, x => ms(x.stateAt)), trendLabel: 'tasks done, last 24 hours' },
-      { key: 'tokens', stale: kept(runnersOp), label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') + kindRuns('child_agent') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: liveBuckets(tokens, t, 2 * HOUR, r => r.startedAt, r => r.tokens, runsCapped()), trendLabel: 'known tokens, last 24 hours' + historyNote },
+      { key: 'working', stale: kept(hostsOp), label: 'Agents working', value: hostsOp.data ? m(busy) : m(null, { reason: hostsOp.error ? 'Hosts could not be read. Retrying.' : 'Loading hosts…' }), of: hostsOp.data ? slots || undefined : undefined, sub: `of ${slots} slots` },
+      { key: 'runs', stale: kept(runnersOp), label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · ') },
+      { key: 'done', stale: kept(liveTasks), label: 'Tasks done today', value: liveTasks.data ? m(done().length) : m(null, { reason: liveTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · ') },
+      { key: 'tokens', stale: kept(runnersOp), label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') + kindRuns('child_agent') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · ') },
       { key: 'spend', stale: kept(runnersOp), label: 'Billed today', description: billedDescription,
         value: billedUnavailable ? m(null, { reason: billedUnavailable }) : m(spentToday.billedUsd, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }),
-        kind: 'money' as const, trend: liveBuckets(rollingRuns, t, 2 * HOUR, r => r.startedAt, spendSample, runsCapped()), trendLabel: 'known billed spend, last 24 hours' + historyNote },
-      { key: 'failed', stale: kept(runnersOp), label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length, failedCapped() ? { partial: 'at least' } : {}), alert: !!cause, sub: cause?.text, trend: liveBuckets(rollingRuns ? fs : null, t, 30 * MIN, r => r.startedAt ?? r.endedAt, undefined, runsCapped()), trendLabel: 'failed starts, last 6 hours' + historyNote },
+        kind: 'money' as const },
+      { key: 'failed', stale: kept(runnersOp), label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length, failedCapped() ? { partial: 'at least' } : {}), alert: !!cause, sub: cause?.text },
     ];
   });
 
@@ -587,8 +623,72 @@ export function Live(props: { wall: boolean }) {
   });
   const [deliveryOpen, setDeliveryOpen] = createSignal([...expanded].find(key => key.startsWith('delivery:')));
   const delivery = createMemo(() => (deliveryOp.data?.items ?? [])
-    .filter(i => IN_FLIGHT.has(i.stage) || i.stage === 'pr_failed' || i.stage === 'mq_failed')
+    .filter(i => IN_FLIGHT.has(i.stage) || i.stage === 'pr_open' || i.stage === 'pr_failed' || i.stage === 'mq_failed')
     .toSorted((a, b) => Number(b.stage.endsWith('failed')) - Number(a.stage.endsWith('failed')) || ms(a.since) - ms(b.since)));
+  const outsideDelivery = useOp('delivery_status', () => !props.wall && prefsRead.value && hasFocus()
+    ? scopeIds(false) : null, { every: 60_000, revalidate: true });
+  const scopedChanges = () => new Set((deliveryOp.data?.items ?? []).map(item => `${item.repo}#${item.number}`));
+  const outsideChanges = () => outsideDelivery.state === 'current' && !outsideDelivery.awaitingReply &&
+    !outsideDelivery.error && !outsideDelivery.stale && !outsideDelivery.data?.error && hasFocus()
+    ? outsideDelivery.data?.items.filter(item => outsideFocus(item.projectId) &&
+      !scopedChanges().has(`${item.repo}#${item.number}`)) : undefined;
+  const deliveryKnown = () => !!deliveryOp.data && !deliveryOp.data.error && !deliveryOp.error && !kept(deliveryOp) && !deliveryOp.stale;
+  const oldFailure = (item: DeliveryItem) => {
+    const since = timeOf(item.since);
+    return since != null && (item.stage === 'pr_failed' || item.stage === 'mq_failed') && now() - since > 7 * DAY;
+  };
+  const activeDelivery = () => delivery().filter(item => item.stage !== 'pr_open' && !oldFailure(item));
+  const openDelivery = () => delivery().filter(item => item.stage === 'pr_open');
+  const staleDelivery = () => delivery().filter(oldFailure);
+  const outsideOpen = () => outsideChanges()?.filter(item => item.stage === 'pr_open').length;
+  const outsideStale = () => outsideChanges()?.filter(oldFailure).length;
+  const deliveryRows = (rows: () => readonly DeliveryItem[], quiet = false) => (
+    <ul class="live-list">
+    <For each={rows()} keyed={d => `${d.repo}#${d.number}`}>{d => {
+      const key = () => `delivery:${d().repo}#${d().number}`;
+      const opened = () => !props.wall && deliveryOpen() === key();
+      const path = () => `/delivery/${encodeURIComponent(`${d().repo.replace('/', '~')}~${d().number}`)}`;
+      const stopped = () => d().stage === 'pr_failed' && d().provider === 'gitlab';
+      const started = () => timeOf(d().since);
+      const age = () => started() === null ? '–' : duration(Math.max(0, now() - started()!) / 1000).text;
+      return <LiveRow kind="delivery" expanded={props.wall ? undefined : opened()} stageInFacts
+        returnKey={key()} tone={quiet ? 'neutral' : (states.delivery[d().stage]?.tone ?? 'neutral') as Tone}
+        code={`${d().repo.split('/').at(-1)} ${d().provider === 'gitlab' ? '!' : '#'}${d().number}`}
+        title={d().title} stage={STAGE[d().stage] ?? 'pr_open'} trouble={!quiet && d().stage.endsWith('failed')}
+        stale={stale() || kept(deliveryOp)}
+        onOpen={props.wall ? undefined : () => {
+          const previous = deliveryOpen();
+          if (previous) rememberExpanded(previous, false);
+          const next = previous === key() ? undefined : key();
+          if (next) rememberExpanded(next, true);
+          setDeliveryOpen(next);
+        }}
+        facts={<span class="dp-stage">
+          <span>{quiet ? 'Failed · >7d' : stopped() ? 'CI stopped' : states.delivery[d().stage]?.label ?? d().stage}</span>
+          <b class="mono">{age()}</b>
+        </span>}
+        details={<Show when={opened() && !stale() && !kept(deliveryOp)}>
+          <div class="dp-details">
+            <Show when={stopped()}><span>Pipeline failed or was canceled</span></Show>
+            <Show when={d().branch || d().baseBranch}>
+              <span class="mono">{d().branch && d().baseBranch ? `${d().branch} → ${d().baseBranch}`
+                : d().branch ? `From ${d().branch}` : `To ${d().baseBranch}`}</span>
+            </Show>
+            <Show when={started() !== null}>
+              <time datetime={d().since}>{new Date(started()!).toISOString().slice(0, 16).replace('T', ' ')} UTC</time>
+            </Show>
+            <div class="dp-links">
+              <Button kind="quiet" label="Open delivery" returnKey={`${key()}:open`} onClick={event =>
+                go(path(), { retainSource: true, opener: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined })} />
+              <Show when={/^https:\/\//.test(d().url)}>
+                <a href={d().url} target="_blank" rel="noopener noreferrer">Open {d().provider === 'gitlab' ? 'GitLab' : 'GitHub'}</a>
+              </Show>
+            </div>
+          </div>
+        </Show>} />;
+    }}</For>
+  </ul>
+  );
   const work = createMemo(() => {
     const delivering = new Set(delivery().filter(i => IN_FLIGHT.has(i.stage)).map(i => i.taskId));
     const ordinary = openList().filter(t => t.waitReason !== 'awaiting result' || isLiveTaskActive(t)
@@ -662,7 +762,7 @@ export function Live(props: { wall: boolean }) {
       color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
       pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
   };
-  const recent = useOp('history_view', () => { const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; });
+  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
   const events = createMemo(() => recent.data?.entries ?? []);
   const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
     e.outcome === 'ok' && !!e.title && e.detail?.executionKind !== 'host_job');
@@ -743,7 +843,7 @@ export function Live(props: { wall: boolean }) {
     const task = () => taskById().get(stall().taskId);
     // Read per row and reactively: the row's own typed cause says whether its start stalled.
     const start = () => isStartStall(stall());
-    return <LiveRow kind="task" state={start() ? 'waiting' : taskDot(task()).state} stateLabel={start() ? 'Start stalled' : taskDot(task()).stateLabel}
+    return <LiveRow kind="task" related={!!relatedTask() && stall().code === relatedTask()} state={start() ? 'waiting' : taskDot(task()).state} stateLabel={start() ? 'Start stalled' : taskDot(task()).stateLabel}
       code={stall().code ?? undefined} title={stall().title}
       workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))}
       stale={stale() || kept(liveTasks)} returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
@@ -777,12 +877,46 @@ export function Live(props: { wall: boolean }) {
     </div>;
   };
 
-  const figureNames: Record<string, string> = {working: 'Agents', runs: 'Runs · UTC', done: 'Done · local', tokens: 'Tokens · UTC', spend: 'Billed · UTC', failed: 'Failed · 6h'};
+  const figureNames: Record<keyof typeof figureSeries, string> = {working: 'Agents', runs: 'Runs', done: 'Done · local', tokens: 'Tokens', spend: 'Billed', failed: 'Failed · 6h'};
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
-      <For each={figures()} keyed={f => f.key}>{f => (
-        <FigureTile label={f().label} shortLabel={figureNames[f().key]} value={f().value} kind={f().kind ?? 'count'} of={f().of} focusValue={!props.wall && f().key === 'spend'} valueDescription={f().description} sub={f().sub} trend={f().trend} trendLabel={f().trendLabel} alert={f().alert} stale={stale() || f().stale} />
-      )}</For>
+      <For each={figures()} keyed={f => f.key}>{f => {
+        const key = () => f().key;
+        const read = () => figureSeries[key()];
+        const chart = () => read().data;
+        const trend = () => chart()?.toMs === chartEnd() && chart()?.points.length === chartHours()
+          ? chart()!.points.map(point => pointValue(key(), point.observation))
+          : Array<null>(chartHours()).fill(null);
+        const label = () => `${f().label}, ${chartHours() === 24 ? '24 hours' : '7 days'} UTC`;
+        const scoped = () => restricted() && key() !== 'done';
+        const figure = () => scoped() ? scopedFigure(key()) : f().value;
+        const name = () => scoped() && key() === 'working' ? 'Runs working this hour'
+          : scoped() && key() === 'failed' ? 'Agent failures in the last six complete hours' : f().label;
+        const description = () => !scoped() ? f().description : key() === 'spend'
+          ? figure().value == null ? figure().reason : `Billed ${money(figure().value!).text} · UTC`
+          : undefined;
+        const start = () => chartEnd() - chartHours() * HOUR;
+        const hourAt = (index?: number) => index == null ? undefined : start() + index * HOUR;
+        const selected = () => {
+          const hover = chartPreview() ?? chartSelection().hour;
+          const index = hover == null ? -1 : (hover - start()) / HOUR;
+          return Number.isInteger(index) && index >= 0 && index < chartHours() ? index : undefined;
+        };
+        const describe = (index?: number) => {
+          const hour = hourAt(index);
+          if (hour == null) return label();
+          const value = trend()[index!];
+          return `${utcClock(hour)} · ${value == null ? 'Unavailable' : key() === 'spend' ? money(value).text : count(value).text}`;
+        };
+        return <FigureTile label={name()} shortLabel={figureNames[key()]} value={figure()} kind={f().kind ?? 'count'}
+          of={scoped() ? undefined : f().of} focusValue={!props.wall && key() === 'spend'} valueDescription={description()}
+          sub={scoped() ? undefined : f().sub} trend={trend()} trendLabel={label()}
+          history={<Show when={chart()} fallback={<span class="live-history-unavailable muted" role="img" aria-label={label() + ': unavailable'}>–</span>}>
+            <LiveHistoryPlot label={label()} values={trend()} describe={describe} selected={selected()}
+            onPreview={props.wall ? undefined : index => previewChartHour(hourAt(index))}
+            onSelect={props.wall || !chart() ? undefined : index => setChartSelection({...chartSelection(), hour: hourAt(index)})} /></Show>}
+          alert={!scoped() && f().alert} stale={stale() || (!scoped() && f().stale) || kept(read())} />;
+      }}</For>
     </section>
   );
 
@@ -797,6 +931,10 @@ export function Live(props: { wall: boolean }) {
     return result;
   });
   const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
+    decisions={eligibleDecisions() ?? undefined}
+    outsideRows={outsideChecks.state === 'current' && !outsideChecks.awaitingReply && !outsideChecks.stale &&
+      !outsideChecks.error && !outsideChecks.data?.hasMore && hasFocus()
+      ? outsideChecks.data?.problems.filter(row => outsideFocus(row.projectId)) : undefined}
     loaded={!!checks.data} failed={!!checks.error || checks.state === 'offline' || checks.state === 'signed-out'}
     kept={!!checks.data && (kept(checks) || checks.stale || checks.state === 'offline' || checks.state === 'signed-out')}
     partial={!!checks.data?.hasMore}
@@ -821,7 +959,7 @@ export function Live(props: { wall: boolean }) {
         </ShellStatus>
       </Show>
       <Show when={canShowChecks() && prefsRead.value && compactSignals()}>{signals()}</Show>
-      <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
+      <LiveIndices timezone="UTC" data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
         wall={props.wall} selection={chartSelection()} onSelection={setChartSelection}
         cursor={{hour: chartPreview(), preview: previewChartHour}}
         composition={{
@@ -887,7 +1025,7 @@ export function Live(props: { wall: boolean }) {
                 <For each={work()} keyed={t => t.id}>{row => {
                   const task = () => row().task;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
-                  return <LiveRow kind="task" state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel} code={row().code ?? undefined}
+                  return <LiveRow kind="task" related={!!relatedTask() && row().code === relatedTask()} state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel} code={row().code ?? undefined}
                     title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
                     stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : () => go(path())}
@@ -909,7 +1047,7 @@ export function Live(props: { wall: boolean }) {
               <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
                 <HostCapacity heading={head('Hosts', bands().length)} hosts={bands().map(b => b.host)} band={id => bands().find(b => b.id === id)?.props}
                   history={hostHistory.data} fresh={fresh} now={now()} cursor={resourceCursor}
-                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall}
+                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall} recent={hostRecent()}
                   opened={selectedHost()} onOpened={selectHost}
                   names={hostNames} runs={runs()} partial={runsCapped() || !runnersOp.data || !!runnersOp.error}
                   interval={historyInterval} stateFor={liveIntake}
@@ -945,10 +1083,10 @@ export function Live(props: { wall: boolean }) {
               </ul>
             </section>
           </Show>
-          <Show when={delivery().length || ciOp.data || ciOp.error || routesOp.data || routesOp.error || history() || deliveryHistory.error}>
+          <Show when={!props.wall && (deliveryOp.data || deliveryOp.error) || delivery().length || ciOp.data || ciOp.error || routesOp.data || routesOp.error || history() || deliveryHistory.error}>
             <section aria-label="Delivery" class="live-delivery">
               <div class="live-delivery-head">
-                {head('Delivery', delivery().length, '/delivery')}
+                {head('Delivery', deliveryKnown() ? activeDelivery().length || undefined : undefined, '/delivery')}
                 <Show when={!props.wall}>
                   <Button cls={routeIssues() || ciIssues() ? 'live-delivery-checks alerted' : 'live-delivery-checks'} kind="quiet"
                     label={checksLabel()} expanded={checksOpen()}
@@ -993,59 +1131,33 @@ export function Live(props: { wall: boolean }) {
                   ))}
                 </div>
               </Show>
-              <ul class="live-list">
-                <For each={feed(delivery())} keyed={d => `${d.repo}#${d.number}`}>{d => {
-                  const key = () => `delivery:${d().repo}#${d().number}`;
-                  const opened = () => !props.wall && deliveryOpen() === key();
-                  const path = () => `/delivery/${encodeURIComponent(`${d().repo.replace('/', '~')}~${d().number}`)}`;
-                  const stopped = () => d().stage === 'pr_failed' && d().provider === 'gitlab';
-                  const started = () => timeOf(d().since);
-                  const age = () => started() === null ? '–' : duration(Math.max(0, now() - started()!) / 1000).text;
-                  return <LiveRow kind="delivery" expanded={props.wall ? undefined : opened()} stageInFacts
-                    returnKey={key()} tone={(states.delivery[d().stage]?.tone ?? 'neutral') as Tone}
-                    code={`${d().repo.split('/').at(-1)} ${d().provider === 'gitlab' ? '!' : '#'}${d().number}`}
-                    title={d().title} stage={STAGE[d().stage] ?? 'pr_open'} trouble={d().stage.endsWith('failed')}
-                    stale={stale() || kept(deliveryOp)}
-                    onOpen={props.wall ? undefined : () => {
-                      const previous = deliveryOpen();
-                      if (previous) rememberExpanded(previous, false);
-                      const next = previous === key() ? undefined : key();
-                      if (next) rememberExpanded(next, true);
-                      setDeliveryOpen(next);
-                    }}
-                    facts={<span class="dp-stage">
-                      <span>{stopped() ? 'CI stopped' : states.delivery[d().stage]?.label ?? d().stage}</span>
-                      <b class="mono">{age()}</b>
-                    </span>}
-                    details={<Show when={opened() && !stale() && !kept(deliveryOp)}>
-                      <div class="dp-details">
-                        <Show when={stopped()}><span>Pipeline failed or was canceled</span></Show>
-                        <Show when={d().branch || d().baseBranch}>
-                          <span class="mono">{d().branch && d().baseBranch ? `${d().branch} → ${d().baseBranch}`
-                            : d().branch ? `From ${d().branch}` : `To ${d().baseBranch}`}</span>
-                        </Show>
-                        <Show when={started() !== null}>
-                          <time datetime={d().since}>{new Date(started()!).toISOString().slice(0, 16).replace('T', ' ')} UTC</time>
-                        </Show>
-                        <div class="dp-links">
-                          <Button kind="quiet" label="Open delivery" returnKey={`${key()}:open`} onClick={event =>
-                            go(path(), { retainSource: true, opener: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined })} />
-                          <Show when={/^https:\/\//.test(d().url)}>
-                            <a href={d().url} target="_blank" rel="noopener noreferrer">Open {d().provider === 'gitlab' ? 'GitLab' : 'GitHub'}</a>
-                          </Show>
-                        </div>
-                      </div>
-                    </Show>} />;
-                }}</For>
-              </ul>
+              <Show when={props.wall} fallback={<>
+                {deliveryRows(activeDelivery)}
+                <div class="live-delivery-group">
+                  <Disclosure open={deliveryPanel('live-delivery-open')} onToggle={open => saveDeliveryPanel('live-delivery-open', open)}
+                    summary={<><LiveChevron /> Open PRs <span class="mono">{deliveryKnown() ? openDelivery().length : '–'}</span>
+                      <Show when={deliveryKnown() && outsideOpen()}><span class="muted">{outsideOpen()} outside</span></Show></>}>
+                    {deliveryRows(openDelivery)}
+                  </Disclosure>
+                </div>
+                <div class="live-delivery-group">
+                  <Disclosure open={deliveryPanel('live-delivery-stale')} onToggle={open => saveDeliveryPanel('live-delivery-stale', open)}
+                    summary={<><LiveChevron /> Stale <span class="mono">{deliveryKnown() ? staleDelivery().length : '–'}</span>
+                      <Show when={deliveryKnown() && outsideStale()}><span class="muted">{outsideStale()} outside</span></Show></>}>
+                    {deliveryRows(staleDelivery, true)}
+                  </Disclosure>
+                </div>
+              </>}>
+                {deliveryRows(() => feed(delivery()))}
+              </Show>
               <Show when={(deliveryHistory.error && deliveryHistory.status !== 404) || history()?.problem || (deliveryHistory.data && !history())}>
                 <ErrorBanner text="Delivery history could not be confirmed." onRetry={props.wall ? undefined : deliveryHistory.reload} />
               </Show>
-              <Show when={displayedHistory()?.data} fallback={<Show when={historyLoading()}>
+              <Show when={displayedHistory()?.data.coverage?.projectIds.length ? displayedHistory()?.data : undefined} fallback={<Show when={historyLoading()}>
                 <p class="dv-loading muted" role="status">Loading Delivery history…</p>
               </Show>}>{history => <>
                 <Show when={kept(deliveryHistory) || stale()}><p class="muted">Delivery history is stale</p></Show>
-                <DeliveryPace data={history()} passive={props.wall} updating={historyLoading()}
+                <DeliveryPace data={history()} passive={props.wall} updating={historyLoading()} onRelatedTask={setRelatedTask}
                   cursor={{previewHour: chartPreview(), keptHour: chartSelection().hour, preview: previewChartHour,
                     keep: hour => setChartSelection({...chartSelection(), hour})}}
                   details={(repo, cell) => <LiveDeliveryDetails cell={cell} repo={repo}
@@ -1056,7 +1168,7 @@ export function Live(props: { wall: boolean }) {
           <Show when={events().length}>
             <section aria-label="Just now">
               {head(finishedEvents() ? 'Just now · Finished' : 'Just now', events().length, '/history')}
-              <ul class="live-list"><HistoryRows entries={events()} still={props.wall} groupedFinished={finishedEvents()} trackReturns /></ul>
+              <ul class="live-list"><HistoryRows compactLive entries={events()} still={props.wall} groupedFinished={finishedEvents()} trackReturns /></ul>
             </section>
           </Show>
         </aside>

@@ -10,7 +10,6 @@ const phaseLabel = {
   working: 'Working', review: 'In review', watching: 'Watching', snoozed: 'Snoozed',
 } satisfies Record<ProblemRow['phase'], string>;
 const foreground = ['stuck', 'escalated', 'new'] as const;
-const followUp = ['working', 'watching', 'review', 'snoozed'] as const;
 const otherImpact = ['unknown', 'Other'] as const;
 const impacts = [
   ['regression', 'Regression'],
@@ -33,7 +32,7 @@ function SignalLink(p: { href: string; returnKey?: string; children: JSX.Element
   }}>{p.children}</a>;
 }
 
-function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: number }) {
+function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: number; decisions?: ReadonlyMap<string, string> }) {
   return <div class="live-signal-rows">
     <For each={p.rows} keyed={row => row.problem.id}>{row => {
       const problem = () => row().problem;
@@ -48,6 +47,9 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
       </span>}>
         <div class="live-signal-detail">
           <div class="live-signal-facts">
+            <Show when={problem().questionId && p.decisions?.get(problem().questionId!)} keyed>{code =>
+              <SignalLink href={'/questions/' + encodeURIComponent(code)} returnKey={key() + ':decision'}>Open decision</SignalLink>
+            }</Show>
             <span>{problem().ownerName ?? (problem().ownerBotId ? 'Owner unavailable' : 'No owner assigned')}</span>
             <Show when={row().task} keyed>{task =>
               <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key() + ':task'}>{task.title === task.code ? task.code : `${task.code} · ${task.title}`}</SignalLink>
@@ -68,6 +70,8 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
 
 export function Signals(p: DisclosureMemory & {
   rows: readonly ProblemRow[];
+  outsideRows?: readonly ProblemRow[];
+  decisions?: ReadonlyMap<string, string>;
   tasks: ReadonlyMap<string, { code: string; title: string }>;
   loaded: boolean;
   kept: boolean;
@@ -75,9 +79,12 @@ export function Signals(p: DisclosureMemory & {
   partial: boolean;
   offset: number;
 }) {
+  const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && row.questionId && p.decisions?.has(row.questionId)
+    ? 'needs' : row.phase === 'stuck' || row.phase === 'new' && row.impact?.kind === 'regression' ? 'failing' : 'tracking';
   const groups = createMemo(() => {
     const active: Signal[] = [];
     const background: Signal[] = [];
+    const needs: Signal[] = [];
     const seen = new Set<string>();
     for (const problem of p.rows) {
       if (seen.has(problem.id)) continue;
@@ -87,7 +94,8 @@ export function Signals(p: DisclosureMemory & {
       const taskId = resolved && typeof reportedId === 'string' && reportedId ? reportedId : undefined;
       const task = resolved ? (taskId ? p.tasks.get(taskId) : undefined) ?? { code: resolved, title: resolved } : undefined;
       const row = { problem, taskId, task, impact: problem.impact };
-      if (followUp.some(phase => phase === problem.phase)) {
+      if (bucket(problem) === 'needs') { needs.push(row); continue; }
+      if (bucket(problem) === 'tracking') {
         background.push(row);
         continue;
       }
@@ -108,22 +116,45 @@ export function Signals(p: DisclosureMemory & {
     const phaseIndex = (row: Signal) => foreground.findIndex(phase => phase === row.problem.phase);
     for (const group of impact.values()) group.rows.sort((a, b) => phaseIndex(a) - phaseIndex(b));
     const kindIndex = (group: ImpactGroup) => impacts.findIndex(([kind]) => kind === group.kind);
-    return { impact: [...impact.values()].sort((a, b) => kindIndex(a) - kindIndex(b)), background, count: seen.size };
+    return { impact: [...impact.values()].sort((a, b) => kindIndex(a) - kindIndex(b)), background, needs, count: seen.size };
   });
   const status = () => p.kept ? (p.partial ? 'Last known problems · stale · partial' : 'Last known problems · stale')
     : p.failed ? 'Problems unavailable' : !p.loaded ? 'Loading problems…'
     : p.partial ? 'Partial list' : undefined;
 
+  const confirmed = () => p.loaded && !p.kept && !p.partial && !p.failed;
+  const groupPanel = (id: 'needs' | 'failing' | 'tracking', label: string, count: () => number, children: () => JSX.Element) => {
+    const key = 'signal-group:' + id;
+    const known = () => confirmed() && (id !== 'needs' || !!p.decisions);
+    const outside = () => p.outsideRows?.filter(row => bucket(row) === id).length;
+    return <Disclosure open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
+      summary={<span class="live-signal-bucket">
+        <span>{label} <b class="mono" aria-label={known() ? undefined : 'Total unconfirmed'}>{known() ? count() : '–'}</b></span>
+        <Show when={id === 'failing' && groups().impact[0]?.rows[0]}>
+          {row => <span class="live-signal-preview">{row().impact?.symptom ?? row().problem.text.split('\n')[0]}</span>}
+        </Show>
+        <Show when={id === 'tracking' && confirmed()}>
+          <span class="live-signal-preview muted">Working {groups().background.filter(row => row.problem.phase === 'working').length}
+            {' · '}Watching {groups().background.filter(row => row.problem.phase === 'watching').length}</span>
+        </Show>
+        <Show when={known() && outside()}><span class="muted">{outside()} outside</span></Show>
+      </span>}>
+      <Show when={count()} fallback={<p class="muted">{known() ? 'No open Problems in this group.' : 'Total unconfirmed.'}</p>}>
+        {children()}
+      </Show>
+    </Disclosure>;
+  };
+
   return <section class="live-signals" aria-label="Problems">
     <div class="live-signals-head">
-      <h2><SignalLink href="/system/problems">Problems <Show when={p.loaded && !p.kept && !p.partial}>
-        <b class="mono">{groups().count}</b>
-      </Show> <Icon name="external-link" /></SignalLink></h2>
-      <span role="status">{status() ?? (groups().count ?
-        `${groups().count - groups().background.length} flagged · ${groups().background.length} in follow-up` : 'No open problems in scope')}</span>
+      <h2><SignalLink href="/system/problems">Problems <Icon name="external-link" /></SignalLink></h2>
+      <Show when={status()}><span role="status">{status()}</span></Show>
     </div>
-    <Show when={groups().count}>
-      <div class="live-signals-list">
+    <div class="live-signals-list">
+      {groupPanel('needs', 'Needs you', () => groups().needs.length, () =>
+        <SignalRows rows={groups().needs} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} decisions={p.decisions} />)}
+      {groupPanel('failing', 'Stuck / Failing', () => groups().count - groups().background.length - groups().needs.length, () =>
+        <div>
         <For each={groups().impact} keyed={group => group.key}>{group => {
           const rows = () => group().rows;
           const subjects = createMemo(() => new Map(rows().flatMap(row => row.task
@@ -150,18 +181,9 @@ export function Signals(p: DisclosureMemory & {
             <SignalRows rows={rows()} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />
           </Disclosure>;
         }}</For>
-        <Show when={groups().background.length}>
-          <Disclosure open={p.expanded.has('impact:background')} onToggle={open => p.onToggle('impact:background', open)}
-            summary={<span class="live-signal-followup">
-            <For each={followUp}>{item => {
-              const n = () => groups().background.filter(row => row.problem.phase === item).length;
-              return <Show when={n()}><span>{phaseLabel[item]} <b class="mono">{n()}</b></span></Show>;
-            }}</For>
-          </span>}>
-            <SignalRows rows={groups().background} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />
-          </Disclosure>
-        </Show>
-      </div>
-    </Show>
+        </div>)}
+      {groupPanel('tracking', 'Tracking', () => groups().background.length, () =>
+        <SignalRows rows={groups().background} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />)}
+    </div>
   </section>;
 }

@@ -1,6 +1,6 @@
 import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { HostRow, LiveHostHistoryReply, RunnerRun } from '../../../../contracts/generated/ops.ts';
+import type { HostRow, LiveHostHistoryReply, LiveHostInterval, RunnerRun } from '../../../../contracts/generated/ops.ts';
 import { LiveChevron } from './live-chevron.tsx';
 import { HostTimeline } from './host-timeline.tsx';
 import { DataTable } from './tables.tsx';
@@ -23,6 +23,7 @@ export function HostCapacity(p: {
   partial: boolean;
   hosts: readonly HostRow[];
   history: LiveHostHistoryReply | null;
+  recent?: LiveHostInterval;
   fresh: (host: HostRow) => boolean;
   now: number;
   stale: boolean;
@@ -39,6 +40,7 @@ export function HostCapacity(p: {
     const values = p.hosts.map(value);
     return values.every(x => x != null) ? values.reduce<number>((n, x) => n + x!, 0) : undefined;
   };
+  const startsCeiling = () => Math.max(1, ...p.history?.hosts.flatMap(item => item.buckets.map(bucket => bucket.starts)) ?? []);
   const launches = (id: string) => p.history?.hosts.find(item => item.hostId === id)?.buckets;
   const starts = (id: string, index = p.cursor.selected()) => {
     const buckets = launches(id);
@@ -49,7 +51,7 @@ export function HostCapacity(p: {
   return <DataTable label="Host capacity" cls="host-capacity" keepColumns head={<tr>
     <th scope="col">{p.heading ?? 'Host'}</th><th scope="col">Slots</th>
     <For each={harnessColumns}>{harness => <th scope="col"><HarnessMark h={harness} /></th>}</For>
-    <th scope="col">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk</span></th>
+    <th scope="col">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk free</span></th>
   </tr>}>
     <tr class="capacity-total">
       <th scope="row" aria-label="Total"><span aria-hidden="true">∑</span></th>
@@ -78,7 +80,7 @@ export function HostCapacity(p: {
           <td>{slots(online(host()) ? host().running : undefined, online(host()) ? host().slotLimit : undefined)}</td>
           <For each={harnessColumns}>{harness => <td>{value(online(host()) ? host().runningByHarness[harness] ?? 0 : undefined)}</td>}</For>
           <td><span class="starts"><b data-tip={describe(p.cursor.selected())}>{value(starts(id))}</b>
-            <LiveHistoryPlot label={name() + ' launches'} values={launches(id)?.map(bucket => bucket.starts) ?? noHistory}
+            <LiveHistoryPlot label={name() + ' launches'} ceiling={startsCeiling()} values={launches(id)?.map(bucket => bucket.starts) ?? noHistory}
               describe={describe} selected={p.cursor.selected()} onPreview={p.passive ? undefined : p.cursor.preview}
               onSelect={p.passive || !launches(id) ? undefined : p.cursor.keep} />
           </span></td>
@@ -94,6 +96,11 @@ export function HostCapacity(p: {
             </div>
             <Show when={band()?.problem}>{problem => <p class="t-attention">{problem()}</p>}</Show>
             <div class="slot-resources">
+              <Show when={expanded() && p.recent} keyed>{recent =>
+                <span><b class="mono">{recent.starts}</b> starts · 15 min
+                  <Show when={recent.outsideStarts}><span class="muted"> · {recent.outsideStarts} outside</span></Show>
+                </span>
+              }</Show>
               {p.resources(host, true)}
               <Show when={!p.passive && band()?.onOpen}>{open => <Button cls="slot-system" kind="quiet" label="System" returnKey={`host-system:${id}`} onClick={open()} />}</Show>
             </div>

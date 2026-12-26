@@ -18,13 +18,15 @@ export type LiveRowProps = (
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
   | { kind: 'route'; tone: Tone; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
-  | { kind: 'event'; at: number; state: Life; text: string }
+  | { kind: 'event'; layout?: 'sentence'; at: number; state: Life; text: string }
+  | { kind: 'event'; layout: 'work'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: string }
 ) & {
   /** The dot and the right-hand fact in the danger tone. */
   trouble?: boolean;
   /** Task, delivery and event rows: the shared work facts (WorkFacts) on the right, after the stage chip; the time is always the last fact (an event's age after its facts). */
   facts?: JSX.Element;
   stale?: boolean;
+  related?: boolean;
   /** Opens the item. Omit in wall mode. */
   onOpen?: (opener: HTMLButtonElement) => void;
   /** Stable return target in the same Live list. */
@@ -54,11 +56,12 @@ export function LiveRow(p: LiveRowProps) {
         <Sparkline values={r.trend} label={r.trendLabel} />
       </>
     );
-    if (r.kind === 'task') return (
+    if (r.kind === 'task' || r.kind === 'event' && r.layout === 'work') return (
       <>
         <StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />
         <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span>{" "}</Show><span class="lr-text">{r.title}</span></span>
         {r.facts}
+        <Show when={r.related}><span class="sr-only">Related to inspected Delivery evidence</span></Show>
         <Show when={r.workStatus}>{status => <span class="lr-work-status">{status()}</span>}</Show>
       </>
     );
@@ -73,7 +76,7 @@ export function LiveRow(p: LiveRowProps) {
     return <><StateDot state={r.trouble ? 'failed' : r.state} bare /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
   return (
-    <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
+    <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
         <button type="button" class="lr-in" aria-expanded={p.expanded === undefined ? undefined : p.expanded ? "true" : "false"} data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>

@@ -129,6 +129,7 @@ type personSettingPayload struct {
 	NavCounters        map[string]string                            `json:"navCounters"`
 	LastViews          map[string]string                            `json:"lastViews"`
 	ListGroups         map[string][]string                          `json:"listGroups"`
+	LiveHost           *string                                      `json:"liveHost,omitempty"`
 	Panels             map[string]bool                              `json:"panels"`
 	TelegramNotify     *contract.TelegramNotify                     `json:"telegramNotify,omitempty"`
 	Timezone           string                                       `json:"timezone,omitempty"`
@@ -138,7 +139,7 @@ type personSettingPayload struct {
 func putPersonSettings(q *Request, ps contract.PersonSettings) error {
 	payload := personSettingPayload{TranscriptDepth: ps.TranscriptDepth, Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
 		Ignored: ps.Ignored, Widths: ps.Widths, RowPins: ps.RowPins, NavCollapsed: ps.NavCollapsed, RailPinned: ps.RailPinned,
-		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, Timezone: ps.Timezone,
+		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, LiveHost: ps.LiveHost, Timezone: ps.Timezone,
 		TelegramNotify: ps.TelegramNotify, HarnessPreferences: ps.HarnessPreferences, ModelPreferences: ps.ModelPreferences}
 	return putPersonSettingPayload(q, ps.Email, jsonBytes(payload))
 }
@@ -354,6 +355,9 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 	if r.RailPinned != nil {
 		next.RailPinned = *r.RailPinned
 	}
+	if r.LiveHost != nil {
+		next.LiveHost = r.LiveHost
+	}
 	// Side panels (side-panel.md): open or closed by panel key, merged.
 	if r.Panels != nil {
 		next.Panels = maps.Clone(prev.Panels)
@@ -426,7 +430,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 			name            string
 			previous, value any
 		}{{"pins", prev.Pins, next.Pins}, {"views", prev.Views, next.Views}, {"focus", prev.Focus, next.Focus},
-			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"navCounters", prev.NavCounters, next.NavCounters}, {"transcriptDepth", prev.TranscriptDepth, next.TranscriptDepth}, {"timezone", prev.Timezone, next.Timezone}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
+			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"liveHost", valueOr(prev.LiveHost), valueOr(next.LiveHost)}, {"navCounters", prev.NavCounters, next.NavCounters}, {"transcriptDepth", prev.TranscriptDepth, next.TranscriptDepth}, {"timezone", prev.Timezone, next.Timezone}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
 			// lastViews is where the person was and listGroups which groups they folded, not settings: they change as the person
 			// moves around a list and are not audited.
 			a, _ := json.Marshal(f.previous)
@@ -539,6 +543,9 @@ func checkPrefs(q *Request, r *contract.PersonSettingsSetRequest) error {
 			return fail(400, "widths: "+k+" is negative")
 		}
 	}
+	if r.LiveHost != nil && *r.LiveHost != "" && !hostID.MatchString(*r.LiveHost) {
+		return fail(400, "liveHost: invalid host ID")
+	}
 	if len(r.Panels) > maxPanels {
 		return fail(400, "panels: at most 64 panels")
 	}
@@ -634,7 +641,7 @@ func candidateResetAt(c *candidate, readings map[string][]Reading, aliases map[s
 func timezoneOnlyPatch(r *contract.PersonSettingsSetRequest) bool {
 	return r.Order == nil && r.Pins == nil && r.Views == nil && r.Focus == nil && r.FocusPresets == nil &&
 		r.Ignored == nil && r.Widths == nil && r.RowPins == nil && r.NavCollapsed == nil && r.RailPinned == nil &&
-		r.LastViews == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil &&
+		r.LastViews == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil && r.LiveHost == nil &&
 		r.TelegramNotify == nil && r.ViewPut == nil && r.ViewDelete == nil && r.RowPin == nil &&
 		r.FocusPresetPut == nil && r.FocusPresetDelete == nil && r.Ignore == nil
 }

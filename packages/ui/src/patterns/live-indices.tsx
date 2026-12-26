@@ -80,6 +80,24 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
       return color;
     };
     const cell = w / hours.length;
+    const pitch = parseFloat(getComputedStyle(document.documentElement).fontSize) * .375 * Math.SQRT2;
+    const gaps = (missing: (at: number) => boolean) => {
+      ctx.save();
+      ctx.beginPath();
+      hours.forEach((at, i) => {
+        if (missing(at)) ctx.rect(i * cell, h - 8, cell, 8);
+      });
+      ctx.clip();
+      ctx.strokeStyle = token('--fg-faint');
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x < w + 8; x += pitch) {
+        ctx.moveTo(x, h - 8);
+        ctx.lineTo(x - 8, h);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
     const dayLines = () => {
       ctx.fillStyle = token('--line');
       days.forEach(i => { if (i) ctx.fillRect(Math.round(i * cell), 0, 1, h); });
@@ -87,6 +105,7 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
     if (mode === 'reasons') {
       // Absolute task counts on one scale for the whole window, so a growing backlog is a growing bar.
       dayLines();
+      gaps(at => flow?.get(at)?.eligible == null);
       hours.forEach((at, i) => {
         const point = flow?.get(at);
         if (!point?.eligible || !max) return;
@@ -131,6 +150,7 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
     const yAt = mode === 'lead' ? (v: number) => h * leadY(v)
       : (v: number) => bottom - (bottom - top) * Math.min(v, max) / max;
     dayLines();
+    gaps(at => stackPlot ? !stack?.has(at) : flow?.get(at)?.share == null);
     ctx.strokeStyle = token('--line');
     ctx.lineWidth = 1;
     const guides = mode === 'lead' ? leadTicks.map(tick => tick.value) : [max / 2, max];
@@ -152,6 +172,10 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
           ctx.fillStyle = token('--li-' + keys[k]);
           ctx.fillRect(x, yAt(total), width, bottom - yAt(total));
         });
+        if (total === 0 && point.values.some(value => value === 0)) {
+          ctx.fillStyle = token('--fg-muted');
+          ctx.fillRect(x, bottom - 1, width, 1);
+        }
         if (total > max || (point.tail ?? 0) > max) {
           ctx.fillStyle = token('--fg-muted');
           ctx.fillRect(center - 2, 0, 4, 2);
@@ -413,7 +437,9 @@ export function LiveIndices(p: {
           <Show when={!p.wall && (!p.composition || pickedIndex() >= 0)}>
             <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
           </Show>
-          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}>{formatHour()}</time></Show>
+          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}>{p.composition && p.timezone === 'UTC'
+            ? (pickedIndex() >= 0 || hover() != null ? formatHour() : day(at())) + ' · UTC'
+            : formatHour()}</time></Show>
         </div>
         <Show when={!p.wall} fallback={<span class="li-window-label">24 h</span>}>
           <div role="group" aria-label="Chart time window" class="li-window">
@@ -472,7 +498,7 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>{leadTitle()}<Show when={compact()}><span class="li-quantile"> · p50</span></Show></h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
+          <div><h2>{leadTitle()}<Show when={compact()}><span class="li-quantile"> · median</span></Show></h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span><span class="li-hour">{hourOnly()}</span>
             <span class="li-closed" title={closes()}>{closes()||'–'}</span>
             <span class="li-samples" title={leadSamples()}>{leadSamples()||'–'}</span>

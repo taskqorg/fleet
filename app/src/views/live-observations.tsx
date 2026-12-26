@@ -70,6 +70,10 @@ export function LiveHostResources(p: {
   const severity = (resource: Resource, point = row()) => resource === 'Disk' ?
     (point?.diskSeverity === 'danger' || point?.diskSeverity === 'attention' ? point.diskSeverity : undefined) :
     tone(percent(resource, point));
+  const diskFreeLabel = () => {
+    const free = row()?.diskFreeBytes;
+    return finite(free) ? bytes(free).text : '–';
+  };
   const diskText = () => {
     const point = row();
     return !finite(point?.diskFreeBytes) ? 'Disk space unavailable' :
@@ -103,9 +107,11 @@ export function LiveHostResources(p: {
             const point = buckets()?.[index];
             return point ? severity(name, point) : undefined;
           }}
-          ceiling={name === 'Disk' ? undefined : 100} selected={selected()} onPreview={p.passive ? undefined : p.cursor.preview}
+          ceiling={name === 'Disk'
+            ? Math.max(1, ...p.history?.hosts.flatMap(host => host.buckets.map(point => point.diskFreeBytes ?? 0)) ?? [])
+            : 100} selected={selected()} onPreview={p.passive ? undefined : p.cursor.preview}
           onSelect={p.passive || !buckets() ? undefined : p.cursor.keep} />
-        <strong class="mono" data-tip={[describe(selected()), name === "Disk" ? diskText() : name === "RAM" ? swap() : undefined].filter(Boolean).join(" · ")}>{percentText(percent(name))}</strong>
+        <strong class="mono" data-tip={[describe(selected()), name === "Disk" ? diskText() : name === "RAM" ? swap() : undefined].filter(Boolean).join(" · ")}>{name === 'Disk' ? diskFreeLabel() : percentText(percent(name))}</strong>
       </div>;
     }}</For>
   </div>;

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import type { JSX } from '@solidjs/web';
 import type { LiveDeliveryCell, LiveDeliveryHistoryReply } from '../../../../contracts/generated/ops.ts';
@@ -19,6 +19,7 @@ export function DeliveryPace(p: {
   updating?: boolean;
   cursor?: { previewHour?: number; keptHour?: number; preview: (hour?: number) => void; keep: (hour: number) => void };
   details: (repo: string, cell: LiveDeliveryCell) => JSX.Element;
+  onRelatedTask?: (code?: string) => void;
 }) {
   let chart!: HTMLDivElement;
   const [selection, select] = createSignal<{ row: number; at: number }>();
@@ -51,12 +52,17 @@ export function DeliveryPace(p: {
   };
   const indexOf = (at: number) => (at - p.data.fromMs) / p.data.bucketMs;
   const slots = createMemo(() => Array.from({ length: p.data.buckets }, (_, i) => i));
+  const upper = createMemo(() => Math.sqrt(Math.max(1, ...p.data.rows.flatMap(stage =>
+    stage.cells.map(cell => Math.max(cell.peakMs, cell.medianMs ?? 0))))));
+  const medianOf = (stage: { baselineMs?: number }, cell: LiveDeliveryCell) =>
+    p.data.baselineVersion === 'prior-12-v1' ? cell.medianMs : stage.baselineMs;
   const plots = createMemo(() => p.data.rows.map(stage => {
     const cells = new Map(stage.cells.map(cell => [cell.index, cell]));
-    const max = Math.sqrt(Math.max(1, ...stage.cells.map(cell => Math.max(cell.peakMs, cell.medianMs ?? 0))));
+    const max = upper();
     const stack = new Map(stage.cells.map(cell => {
       const peak = Math.sqrt(cell.peakMs);
-      const high = stage.baselineMs != null && stage.baselineMs > 0 && cell.peakMs >= 3 * stage.baselineMs;
+      const baseline = medianOf(stage, cell);
+      const high = cell.spike ?? (p.data.baselineVersion !== 'prior-12-v1' && baseline != null && baseline > 0 && cell.peakMs >= 3 * baseline);
       return [cell.index, { values: high ? [0, peak] : [peak], tail: cell.medianMs == null ? undefined : Math.sqrt(cell.medianMs) }];
     }));
     return { stage, cells, max, stack };
@@ -84,6 +90,12 @@ export function DeliveryPace(p: {
   const point = () => points().find(item => item.at === selected()?.at && item.row === selected()?.row);
   const visiblePin = () => pinned() && points().find(item => sameObject(item, pinned()!));
   const selectedPr = () => point()?.cell.pr;
+  createEffect(() => {
+    const pr = visiblePin()?.cell.pr ?? (hover() ? selectedPr() : undefined);
+    return pr == null ? undefined : p.data.subjects[String(pr)]?.taskCode;
+  }, code => p.onRelatedTask?.(code));
+  onCleanup(() => p.onRelatedTask?.());
+
   const x = (i: number) => (i + .5) * 100 / p.data.buckets;
   const onPlot = () => index() >= 0 && index() < p.data.buckets;
   const interval = (start: number) => `${day(start)} · ${hour(start)}–${hour(start + p.data.bucketMs)} UTC`;
@@ -97,12 +109,13 @@ export function DeliveryPace(p: {
     const cell = () => point()?.cell;
     const subject = () => cell()?.pr == null ? undefined : p.data.subjects[String(cell()!.pr)];
     const exact = (ms: number) => durationSeconds(ms / 1000);
+    const baseline = () => stage() && cell() ? medianOf(stage()!, cell()!) : undefined;
     return <>
       <div class="dv-focus">
         <strong>{stage()?.label}</strong>
         <b class="mono">{cell() ? exact(cell()!.peakMs) : 'No samples'}</b>
-        <Show when={cell()}>{sample => <span>N {sample().n}<Show when={stage()?.baselineMs}>
-          {' · '}{(sample().peakMs / stage()!.baselineMs!).toFixed(1)}× median
+        <Show when={cell()}>{sample => <span>N {sample().n}<Show when={baseline()}>
+          {' · '}{(sample().peakMs / baseline()!).toFixed(1)}× median
         </Show></span>}</Show>
       </div>
       <Show when={cell()}>{value => <>
