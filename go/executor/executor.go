@@ -69,6 +69,7 @@ type executor struct {
 	loadMemAt     time.Time
 	loadMemFree   float64
 	loadCPU       hostCPUSampler
+	loadActivity  hostMemoryActivity
 	loadPressure  contract.HostLoad // swap, compressor, tmpfs and top consumers, sampled with memory
 	loadMemTotal  float64
 	loadMemOK     bool
@@ -602,6 +603,7 @@ func (e *executor) refreshHostLoad() {
 	free, total, ok := memory()
 	var p contract.HostLoad
 	hostPressure(&p, &e.loadCPU)
+	e.loadActivity.placement(&p)
 	if e.root != "" {
 		p.DiskFree, p.DiskTotal = e.placementDisk(func() (*float64, *float64) { return readHostVolume(e.root) }, e.sweepOffPoll)
 	}
@@ -628,9 +630,9 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 	}
 	free, total, ok := e.loadMemFree, e.loadMemTotal, e.loadMemOK
 	memAt := e.loadMemAt.UnixMilli()
-	p := e.loadPressure
-	out.DiskFree, out.DiskTotal, out.TopCpu = p.DiskFree, p.DiskTotal, p.TopCpu
-	out.SwapUsed, out.SwapTotal, out.MemCompressed, out.TmpUsed, out.TmpTotal, out.Top = p.SwapUsed, p.SwapTotal, p.MemCompressed, p.TmpUsed, p.TmpTotal, p.Top
+	load1 := out.Load1
+	*out = e.loadPressure
+	out.Cpus, out.Load1 = &cpus, load1
 	e.loadMu.Unlock()
 	if ok && total > 0 && free >= 0 {
 		out.MemFree = &free

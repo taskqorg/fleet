@@ -1573,7 +1573,37 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 	if cause := failedDeliveryCause(q, t); cause != "" {
 		input += "\n\n" + cause + " Read the current forge status and the exact-head CI logs, fix the cause on the published branch and publish the next head through the managed route."
 	}
-	return admitBudgetedTaskContinuation(q, t, s, requestID, input, progress, r.Turns, reason != "")
+	var oomSource *agentExecution
+	if operatorRequestID == "" {
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		run, err := executionMaybe(q, latest.ID)
+		if err != nil {
+			return nil, err
+		}
+		if run != nil && run.Dispatch != nil && run.State == "failed" {
+			oom := run.Observation == "confirmed" && run.Error == contract.RunOutOfMemory
+			if (oom && run.OOMRetryStarted) || (run.Dispatch.OOMRetry != nil && (oom || latest.StartedAt == nil)) {
+				return nil, fail(409, "The automatic retry after running out of memory was already used")
+			}
+			if oom {
+				if run.OOMFree == nil || deref(run.HostID) == "" {
+					return nil, fail(409, "The run ran out of memory and its host's free memory at failure is unknown")
+				}
+				oomSource = run
+				q.oomRetry = &oomRetry{Host: *run.HostID, Free: *run.OOMFree}
+				defer func() { q.oomRetry = nil }()
+			}
+		}
+	}
+	continued, err := admitBudgetedTaskContinuation(q, t, s, requestID, input, progress, r.Turns, reason != "")
+	if err == nil && continued != nil && oomSource != nil {
+		oomSource.OOMRetryStarted = true
+		err = executionPutSettling(q, oomSource, false)
+	}
+	return continued, err
 }
 
 // failedChange is the task's change at a failed delivery stage: its stage, repository, branch, head, link and the

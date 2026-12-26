@@ -432,6 +432,14 @@ func spanHostLoad(s *obs.Span, fallbackNow int64) *hostLoadObservation {
 			*dst = &n
 		}
 	}
+	if n, err := strconv.ParseFloat(s.Attrs["fleet.psi.memory_some_avg10"], 64); err == nil && n >= 0 && n <= 100 {
+		l.MemorySomeAvg10 = &n
+	}
+	for key, dst := range map[string]**int64{"fleet.swap_in_pages": &l.SwapInPages, "fleet.swap_out_pages": &l.SwapOutPages} {
+		if n, err := strconv.ParseInt(s.Attrs[key], 10, 64); err == nil && n >= 0 {
+			*dst = &n
+		}
+	}
 	l.Top = parseHostTop(s.Attrs["fleet.top"])
 	l.TopCpu = parseHostTopCPU(s.Attrs)
 	if l.Load1 == nil && l.Cpus == nil && l.MemFree == nil && l.MemTotal == nil && l.DiskFree == nil && l.SwapTotal == nil && l.Top == nil && l.TopCpu == nil {

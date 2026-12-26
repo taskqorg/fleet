@@ -323,6 +323,7 @@ type agentDispatch struct {
 	Access           *string                `json:"access"`
 	Branch           *bool                  `json:"branch"`
 	Host             *string                `json:"host"`
+	OOMRetry         *oomRetry              `json:"oomRetry,omitempty"`
 	AvoidHost        *string                `json:"avoidHost,omitempty"`
 	Last             *string                `json:"last"`
 	LastAccount      *string                `json:"lastAccount,omitempty"`
@@ -406,6 +407,8 @@ type agentExecution struct {
 	AutomaticStop         string                 `json:"automaticStop,omitempty"`
 	StopDetail            string                 `json:"stopDetail,omitempty"`
 	WaitDetail            string                 `json:"waitDetail,omitempty"`
+	OOMFree               *float64               `json:"oomFree,omitempty"`
+	OOMRetryStarted       bool                   `json:"oomRetryStarted,omitempty"`
 	Error                 string                 `json:"error,omitempty"`
 	Problem               string                 `json:"problem,omitempty"`
 	BotContext            *botExecutionContext   `json:"botContext,omitempty"`
