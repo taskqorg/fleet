@@ -79,6 +79,8 @@ export function Signals(p: DisclosureMemory & {
   failed: boolean;
   partial: boolean;
   offset: number;
+  groupOpen: (key: string) => boolean;
+  onGroupToggle: (key: string, open: boolean) => void;
 }) {
   const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && row.questionId && p.decisions?.get(row.questionId)?.eligibility === 'eligible'
     ? 'needs' : row.phase === 'stuck' || row.phase === 'new' && row.impact?.kind === 'regression' ? 'failing' : 'tracking';
@@ -125,7 +127,7 @@ export function Signals(p: DisclosureMemory & {
 
   const confirmed = () => p.loaded && !p.kept && !p.partial && !p.failed;
   const groupPanel = (id: 'needs' | 'failing' | 'tracking', label: string, count: () => number, children: () => JSX.Element) => {
-    const key = 'signal-group:' + id;
+    const key = 'live-problems-' + id;
     const linkedQuestions = () => p.rows.flatMap(row => row.questionId && row.phase !== 'snoozed' ? [row.questionId] : []);
     const eligibilityKnown = () => linkedQuestions().length > 0 && linkedQuestions().every(id => {
       const state = p.decisions?.get(id)?.eligibility;
@@ -135,7 +137,7 @@ export function Signals(p: DisclosureMemory & {
     const outside = () => p.outsideRows?.filter(row => bucket(row) === id).length;
     const lead = () => p.rows.find(row => bucket(row) === id);
     const tone = () => known() && count() > 0 && id !== 'tracking' ? id === 'needs' ? 'attention' : 'danger' : undefined;
-    return <Disclosure open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
+    return <Disclosure open={p.groupOpen(key)} onToggle={open => p.onGroupToggle(key, open)}
       summary={<span class="live-signal-bucket" data-tone={tone()}>
         <span class="live-signal-label">
           <Show when={tone()}><span aria-hidden="true"><StateDot state={id === 'needs' ? 'waiting' : 'failed'} bare /></span></Show>

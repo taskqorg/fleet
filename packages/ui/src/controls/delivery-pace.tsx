@@ -11,6 +11,14 @@ const HOUR = 3_600_000;
 const fmt = (ms?: number) => ms == null ? '–' : duration(ms / 1000).text;
 type Position = { row: number; at: number };
 type Point = Position & { cell: LiveDeliveryCell };
+export type LinkedDeliveryMeasurement = {
+  stage: string;
+  pr: number;
+  fromMs: number;
+  toMs: number;
+  valueMs: number;
+};
+
 type LinkedPoint = { row: number; at: number; pr: number; valueMs: number };
 const sameObject = (a: Point, b: Point) => a.row === b.row && a.at === b.at &&
   a.cell.pr === b.cell.pr && a.cell.runId === b.cell.runId && a.cell.attempt === b.cell.attempt && (a.cell.pr != null || a.cell.runId != null || a.cell.atMs === b.cell.atMs);
@@ -20,7 +28,7 @@ export function DeliveryPace(p: {
   passive?: boolean;
   updating?: boolean;
   cursor?: { previewHour?: number; keptHour?: number; preview: (hour?: number) => void; keep: (hour?: number) => void };
-  details: (repo: string, cell: LiveDeliveryCell) => JSX.Element;
+  details: (repo: string, sample: LiveDeliveryCell | LinkedDeliveryMeasurement) => JSX.Element;
   onRelatedTask?: (code?: string) => void;
   relatedTask?: string;
   selectionMount?: HTMLElement;
@@ -41,13 +49,11 @@ export function DeliveryPace(p: {
     setHover(undefined);
   };
   const clearSelection = () => {
-    const clearsSharedHour = selection()?.at === p.cursor?.keptHour;
     dismissHover();
     select(undefined);
     pin(undefined);
     pinLinked(undefined);
     keepPr(undefined);
-    if (clearsSharedHour) p.cursor?.keep();
   };
   const clearFromPage = (mount: HTMLElement) => {
     const page = mount.parentElement;
@@ -316,12 +322,10 @@ export function DeliveryPace(p: {
       anchor={chart} close={() => pinLinked(undefined)}>
       <div class="dv-focus"><strong>PR #{sample().pr}</strong><b>{fmt(sample().valueMs)}</b></div>
       <div class="dv-subject">{p.data.subjects[String(sample().pr)]?.taskTitle ?? p.data.subjects[String(sample().pr)]?.title}</div>
-      <div class="cd-actions">
-        <Show when={p.data.subjects[String(sample().pr)]?.taskCode}>{code =>
-          <a href={`/tasks/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Task</a>}</Show>
-        <Show when={p.data.subjects[String(sample().pr)]?.url.startsWith('https://github.com/') && p.data.subjects[String(sample().pr)]?.url}>{url =>
-          <a href={url()} target="_blank" rel="noopener noreferrer">PR #{sample().pr}</a>}</Show>
-      </div>
+      {p.details(p.data.repo, {
+        stage: p.data.rows[sample().row].label, pr: sample().pr,
+        fromMs: sample().at, toMs: sample().at + p.data.bucketMs, valueMs: sample().valueMs,
+      })}
     </ChartDetails>}</Show>
     <Show when={pinned()}>{sample => <ChartDetails label={p.data.rows[sample().row].label + ' · ' + interval(sample().at)}
       anchor={chart} close={() => pin(undefined)} move={move} before={!!previous()} after={!!next()}>

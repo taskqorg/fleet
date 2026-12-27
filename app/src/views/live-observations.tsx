@@ -92,7 +92,7 @@ export function LiveHostResources(p: {
       return <div class="live-resource" data-tone={warning()}>
         <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
         <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk use' : name}`} cursor={p.cursor}
-          samples={samples()} scale={liveBarScales[name]} format={value => percent(value)} />
+          samples={samples()} scale={liveBarScales[name]} markResourcePeaks format={value => percent(value)} />
         <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>
       </div>;
     }}</For>

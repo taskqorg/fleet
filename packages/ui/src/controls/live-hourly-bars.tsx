@@ -43,6 +43,8 @@ export function LiveHourlyBars(p: {
   cursor: LiveHourCursor;
   samples?: readonly LiveBarSample[];
   scale?: Scale;
+  /** Resource readings in the logarithmic extension of the retained scale. */
+  markResourcePeaks?: boolean;
   format: (value: number) => string;
   onPin?: (hour: number, anchor: HTMLElement) => void;
 }) {
@@ -61,7 +63,8 @@ export function LiveHourlyBars(p: {
   const describe = (i: number) => {
     const s = samples()?.[i];
     const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : 'Unavailable';
-    const qualifier = s?.value != null && s.value > scale()[1] ? 'Above the chart scale' : undefined;
+    const qualifier = s?.value == null ? undefined : s.value > scale()[1] ? 'Above the chart scale'
+      : p.markResourcePeaks && scale()[0] < scale()[1] && s.value > scale()[0] ? 'Logarithmic extension' : undefined;
     return [utcClock(dateAt(i)), measured, s?.reason, qualifier, s?.related ? 'Related to the selected task' : undefined].filter(Boolean).join(' · ');
   };
   const missing = createMemo(() => {
@@ -75,7 +78,7 @@ export function LiveHourlyBars(p: {
     }
     return ranges;
   });
-  createEffect(() => [samples(), scale()] as const, ([points, domain]) => {
+  createEffect(() => [samples(), scale(), p.markResourcePeaks] as const, ([points, domain, markResourcePeaks]) => {
     if (!canvas || !points?.length) return;
     const paint = () => {
       const w = canvas.clientWidth, h = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
@@ -96,6 +99,7 @@ export function LiveHourlyBars(p: {
       const faint = color('--fg-faint');
       const linked = color('--running-fg');
       const surface = color('--surface');
+      const attention = color('--attention-fg');
       probe.remove();
       const cell = w / points.length;
       const gap = points.length === 24 && cell >= 2 ? Math.min(1, cell / 4) : 0;
@@ -109,8 +113,19 @@ export function LiveHourlyBars(p: {
         const x = (i + .5) * cell - width / 2;
         ctx.fillRect(x, h - size, width, size);
         if (!point.related && domain[0] < domain[1] && v > domain[0]) {
-          ctx.fillStyle = surface;
-          ctx.fillRect(x, .28 * h, width, 1 / dpr);
+          if (markResourcePeaks) {
+            ctx.fillStyle = attention;
+            ctx.fillRect(x, h - size, width, .30 * h - (h - size));
+            ctx.strokeStyle = surface;
+            ctx.lineWidth = 1 / dpr;
+            ctx.beginPath();
+            ctx.moveTo(x, .35 * h);
+            ctx.lineTo(x + .84 * width, .23 * h);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = surface;
+            ctx.fillRect(x, .28 * h, width, 1 / dpr);
+          }
         }
       });
     };

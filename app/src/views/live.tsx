@@ -241,10 +241,10 @@ export function Live(props: { wall: boolean }) {
     const liveHost = id ?? '';
     savePrefs(() => ({ liveHost }), { liveHost }, true);
   };
-  const deliveryPanel = (key: string) => prefs.value.panels[key] ?? true;
+  const panelOpen = (key: string, initial = false) => prefsRead.value ? prefs.value.panels[key] ?? initial : initial;
   // Native details emits toggle on programmatic changes too, including the boot read.
-  const saveDeliveryPanel = (key: string, open: boolean) => {
-    if (prefsRead.value && access.value.state === 'open' && deliveryPanel(key) !== open) setPanel(key, open);
+  const savePanel = (key: string, open: boolean, initial = false) => {
+    if (prefsRead.value && access.value.state === 'open' && panelOpen(key, initial) !== open) setPanel(key, open);
   };
   const rememberExpanded = (key: string, open: boolean) => {
     if (open) expanded.add(key);
@@ -399,7 +399,12 @@ export function Live(props: { wall: boolean }) {
   });
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
-  const scopedHostRuns = () => restricted() ? runs().filter(run => run.taskId && taskById().has(run.taskId)) : runs();
+  const scopedHostRuns = () => {
+    if (!prefsRead.value) return [];
+    if (!restricted()) return runs();
+    if (liveTasks.state !== 'current' || liveTasks.awaitingReply || liveTasks.stale || liveTasks.error) return [];
+    return runs().filter(run => run.taskId && taskById().has(run.taskId));
+  };
   const runsRecordedFrom = () => {
     const data = runnersOp.data;
     if (!data || runnersOp.error) return chartEnd();
@@ -578,8 +583,7 @@ export function Live(props: { wall: boolean }) {
       target?.focus({ preventScroll: true });
       return;
     }
-    rememberExpanded('stalled-tasks', true);
-    details.open = true;
+    savePanel('live-stalled-tasks', true);
     details.scrollIntoView({ block: 'start' });
     details.querySelector('summary')?.focus({ preventScroll: true });
   };
@@ -971,7 +975,7 @@ export function Live(props: { wall: boolean }) {
     loaded={!!checks.data} failed={!!checks.error || checks.state === 'offline' || checks.state === 'signed-out'}
     kept={!!checks.data && (kept(checks) || checks.stale || checks.state === 'offline' || checks.state === 'signed-out')}
     partial={!!checks.data?.hasMore}
-    expanded={expanded} onToggle={rememberExpanded} />;
+    expanded={expanded} onToggle={rememberExpanded} groupOpen={panelOpen} onGroupToggle={savePanel} />;
   const stallRows = () => <div class="stall-groups" aria-label="Stalled">
     <For each={stallGroups()} keyed={g => g.cause.key}>{group => stallGroup(group)}</For>
   </div>;
@@ -1049,7 +1053,7 @@ export function Live(props: { wall: boolean }) {
                 <Show when={!props.wall} fallback={stallRows()}>
                   <div class="live-stalls">
                     <Disclosure summary={stallsConfirmed() ? `Stalled tasks · ${stalledCount()}` : 'Stalled tasks not confirmed'}
-                      open={expanded.has('stalled-tasks')} onToggle={next => rememberExpanded('stalled-tasks', next)}>
+                      open={panelOpen('live-stalled-tasks')} onToggle={next => savePanel('live-stalled-tasks', next)}>
                       {stallRows()}
                     </Disclosure>
                   </div>
@@ -1175,14 +1179,14 @@ export function Live(props: { wall: boolean }) {
               <Show when={props.wall} fallback={<>
                 {deliveryRows(activeDelivery)}
                 <div class="live-delivery-group">
-                  <Disclosure open={deliveryPanel('live-delivery-open')} onToggle={open => saveDeliveryPanel('live-delivery-open', open)}
+                  <Disclosure open={panelOpen('live-delivery-open', true)} onToggle={open => savePanel('live-delivery-open', open, true)}
                     summary={<><LiveChevron /> Open PRs <span class="mono">{deliveryKnown() ? openDelivery().length : '–'}</span>
                       <Show when={deliveryKnown() && outsideOpen()}><span class="muted">{outsideOpen()} outside</span></Show></>}>
                     {deliveryRows(openDelivery)}
                   </Disclosure>
                 </div>
                 <div class="live-delivery-group">
-                  <Disclosure open={deliveryPanel('live-delivery-stale')} onToggle={open => saveDeliveryPanel('live-delivery-stale', open)}
+                  <Disclosure open={panelOpen('live-delivery-stale', true)} onToggle={open => savePanel('live-delivery-stale', open, true)}
                     summary={<><LiveChevron /> Stale <span class="mono">{deliveryKnown() ? staleDelivery().length : '–'}</span>
                       <Show when={deliveryKnown() && outsideStale()}><span class="muted">{outsideStale()} outside</span></Show></>}>
                     {deliveryRows(staleDelivery, true)}
@@ -1202,7 +1206,7 @@ export function Live(props: { wall: boolean }) {
                   selectionMount={deliverySelectionMount}
                   cursor={{previewHour: chartPreview(), keptHour: chartSelection().hour, preview: previewChartHour,
                     keep: hour => setChartSelection({...chartSelection(), hour})}}
-                  details={(repo, cell) => <LiveDeliveryDetails cell={cell} repo={repo}
+                  details={(repo, cell) => <LiveDeliveryDetails sample={cell} repo={repo}
                     subject={cell.pr == null ? undefined : history().subjects[String(cell.pr)]} />} />
               </>}</Show>
             </section>
