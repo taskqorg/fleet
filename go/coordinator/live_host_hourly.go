@@ -56,7 +56,10 @@ func liveHostHourly(q *Request, reply contract.LiveHostHistoryReply, args db.Liv
 			return reply, err
 		}
 	}
-	applyLiveHostResources(hourly, liveHostResources(q, &reply, args))
+	points := liveHostResources(q, &reply, args)
+	aggregateDone := startReadPhase(q.ctx(), "host-history.aggregate")
+	applyLiveHostResources(hourly, points)
+	aggregateDone(nil)
 	return reply, nil
 }
 

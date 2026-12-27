@@ -200,8 +200,11 @@ func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, 
 	defer checkout.cancel()
 	operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
 	// Keep checkout separate from statement timings on reads with a latency tail.
-	if inboxReadTiming(operation) || operation == "problems_list" || operation == "route_health_list" {
+	serverTiming := inboxReadTiming(operation) || operation == "problems_list" || operation == "route_health_list"
+	if serverTiming {
 		recordPhase(ctx, "pool.checkout."+t.name, time.Since(checkout.started))
+	}
+	if serverTiming || readLatencyTrace(operation) {
 		if obs.From(ctx) != nil {
 			_, span := obs.StartAt(ctx, "db.pool.checkout", obs.KindInternal, checkout.started)
 			span.Set("fleet.pool", t.name)

@@ -643,15 +643,15 @@ func errorAnswer(err error) (code int, msg string, he *HTTPError) {
 	return 500, err.Error(), nil
 }
 
+func httpErrorRefused(code int, he *HTTPError) bool {
+	return code == http.StatusForbidden || he != nil && he.Refused
+}
+
 func writeError(w http.ResponseWriter, err error) {
 	code, msg, he := errorAnswer(err)
-	if he != nil {
-		if code == 403 || he.Refused {
-			obs.MarkRefused(w) // a missing role or grant, a removed host: a decision, not an error (fleet-telemetry.md §1)
-		}
-	} else if code == 403 {
-		obs.MarkRefused(w)
-	} else {
+	if httpErrorRefused(code, he) {
+		obs.MarkRefused(w) // a missing role or grant, a removed host: a decision, not an error (fleet-telemetry.md §1)
+	} else if he == nil {
 		log.Printf("error: %v", err)
 	}
 	if code == 500 {

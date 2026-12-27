@@ -15,7 +15,7 @@ const (
 	liveHostBuckets = 12
 )
 
-func init() { op("live_host_history", liveHostHistory) }
+func init() { op(liveHostHistoryOperation, liveHostHistory) }
 
 func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract.LiveHostHistoryReply, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -113,6 +113,7 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 	}
 
 	points := liveHostResources(q, &reply, args)
+	aggregateDone := startReadPhase(q.ctx(), "host-history.aggregate")
 	swapFirst := map[string]float64{} // by host, the first reading of the hour
 	for _, p := range points {
 		buckets := byHost[p.Host]
@@ -122,6 +123,7 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 			recordLiveSwap(&buckets[index], p, swapFirst)
 		}
 	}
+	aggregateDone(nil)
 	return reply, nil
 }
 
