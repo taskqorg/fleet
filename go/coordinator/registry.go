@@ -378,6 +378,9 @@ func (a *App) registered() *http.ServeMux {
 		// Every operation, long or not, through the one dispatcher (runOp opens its transaction).
 		register("POST /api/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
+			if name == liveHostHistoryOperation {
+				hr = hr.WithContext(withDBPoolOperation(hr.Context(), name))
+			}
 			if inboxReadTiming(name) {
 				ctx, cancel := context.WithTimeoutCause(withDBPoolOperation(hr.Context(), name), 20*time.Second, errInboxReadDeadline)
 				defer cancel()
@@ -389,6 +392,9 @@ func (a *App) registered() *http.ServeMux {
 		// A project app's operations (fleet-project-apps.md): the same dispatcher behind the app key (authorizeApp).
 		register("POST /api/apps/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
+			if name == liveHostHistoryOperation {
+				hr = hr.WithContext(withDBPoolOperation(hr.Context(), name))
+			}
 			w, hr = withPhases(w, hr)
 			a.serve(w, hr, txNone, a.callerOp(name))
 		})
@@ -458,7 +464,9 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 	var out any
 	pt.enter(q.ctx(), "auth")
 	authDone := timeStoreReportStage(q, "auth")
+	credentialDone := startReadPhase(q.ctx(), "request.credentials")
 	err := a.authorize(q)
+	credentialDone(err)
 	authDone()
 	if err == nil && pt != nil {
 		pt.hostID = hostOf(q)
@@ -477,7 +485,10 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 	} else if err == nil {
 		run := func(q *Request) error {
 			if q.person != nil {
-				if err := refreshRequestAccess(q); err != nil {
+				accessDone := startReadPhase(q.ctx(), "request.scope-refresh")
+				err := refreshRequestAccess(q)
+				accessDone(err)
+				if err != nil {
 					return err
 				}
 			}
@@ -503,7 +514,9 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 		if r, ok := out.(raw); ok {
 			err = r(w)
 		} else {
+			replyDone := startReadPhase(q.ctx(), "request.json-reply")
 			err = writeJSONReply(w, hr, out)
+			replyDone(err)
 		}
 		if err == nil && pt != nil {
 			if ferr := http.NewResponseController(w).Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
@@ -530,5 +543,8 @@ func (a *App) guard(q *Request) error {
 	if strings.HasPrefix(q.r.URL.Path, "/api/ops/") || strings.HasPrefix(q.r.URL.Path, "/api/apps/ops/") {
 		return nil
 	}
-	return routeGate(q)
+	accessDone := startReadPhase(q.ctx(), "request.route-access")
+	err := routeGate(q)
+	accessDone(err)
+	return err
 }

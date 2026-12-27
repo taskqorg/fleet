@@ -75,7 +75,7 @@ type liveHostPoint struct {
 
 func readLiveHostPoints(ctx context.Context, ids []string, from, until, liveFrom, liveUntil int64) ([]liveHostPoint, error) {
 	var points []liveHostPoint
-	err := spanStore.Query(ctx, `SELECT host_id AS host, toUnixTimestamp64Milli(start) AS stamp,
+	err := spanStore.QueryObserved(ctx, `SELECT host_id AS host, toUnixTimestamp64Milli(start) AS stamp,
 		load1 AS load, toInt64OrNull(attrs['fleet.cpus']) AS cpus,
 		mem_free AS memFree, toFloat64OrNull(attrs['fleet.mem_total']) AS memTotal,
 		disk_free AS diskFree, toFloat64OrNull(attrs['fleet.disk_total']) AS diskTotal,

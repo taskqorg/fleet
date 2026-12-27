@@ -209,6 +209,24 @@ func observePhase(ctx context.Context, name string, f func(context.Context) erro
 	return err
 }
 
+const (
+	liveHostHistoryOperation = "live_host_history"
+	resultBytesRoute         = "GET /api/results/{id}"
+)
+
+func readLatencyTrace(operation string) bool {
+	return operation == liveHostHistoryOperation || operation == resultBytesRoute
+}
+
+func startReadPhase(ctx context.Context, name string) func(error) {
+	operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
+	var span *obs.Span
+	if readLatencyTrace(operation) && obs.From(ctx) != nil {
+		_, span = obs.Start(ctx, name, obs.KindInternal)
+	}
+	return span.End
+}
+
 // requestPhase is observePhase for a stage that runs inside a request's transaction: the statements that fn issues
 // through its request count on the stage's span.
 func requestPhase(q *Request, name string, fn func(*Request) error) error {

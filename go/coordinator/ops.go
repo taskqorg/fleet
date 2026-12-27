@@ -67,7 +67,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	var out any
 	run := func(sub *Request) error {
+		accessDone := startReadPhase(sub.ctx(), "request.operation-access")
 		err := authorizeOp(sub, name)
+		accessDone(err)
 		if err != nil {
 			return err
 		}

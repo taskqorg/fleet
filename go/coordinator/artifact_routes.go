@@ -64,7 +64,7 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return streamed(open, x.MediaType, nil), nil
+		return streamed(q.ctx(), open, x.MediaType, nil), nil
 	})
 	hostRoute(contract.RouteArtifactsReadObserved, func(q *Request, b *contract.HostArtifactReadObservedRequest) (contract.OkReply, error) {
 		x, err := hostMayRead(q, &b.Read)
@@ -109,7 +109,7 @@ func init() {
 		}
 		return contract.OkReply{Ok: true}, nil
 	})
-	route("GET /api/results/{id}", resultBytes)
+	route(resultBytesRoute, resultBytes)
 	route("GET /api/results/{id}/preview", resultPreview)
 
 	op("artifact_list", opArtifactList)
@@ -544,9 +544,11 @@ type readCloser = interface {
 }
 
 // streamed: the bytes of an open store object as a raw response (status 200 unless set by head).
-func streamed(open func() (readCloser, error), media string, head func(http.Header) int) raw {
+func streamed(ctx context.Context, open func() (readCloser, error), media string, head func(http.Header) int) raw {
 	return func(w http.ResponseWriter) error {
+		openDone := startReadPhase(ctx, "result.copy-open")
 		r, err := open()
+		openDone(err)
 		if err != nil {
 			return err
 		}
@@ -559,8 +561,11 @@ func streamed(open func() (readCloser, error), media string, head func(http.Head
 		if head != nil {
 			code = head(w.Header())
 		}
+		transferDone := startReadPhase(ctx, "result.transfer")
 		w.WriteHeader(code)
-		if _, err = io.Copy(w, r); err != nil {
+		_, err = io.Copy(w, r)
+		transferDone(err)
+		if err != nil {
 			panic(http.ErrAbortHandler) // headers are out; do not finish a broken response
 		}
 		return nil
@@ -595,7 +600,9 @@ var rangePattern = regexp.MustCompile(`^bytes=(\d*)-(\d*)$`)
 
 // resultBytes: agent output is untrusted; no scripts run, types without a view download, one Range part for paged text.
 func resultBytes(q *Request) (any, error) {
+	metadataDone := startReadPhase(q.ctx(), "result.metadata")
 	x, err := stored(q)
+	metadataDone(err)
 	if err != nil {
 		return nil, err
 	}
@@ -631,11 +638,13 @@ func resultBytes(q *Request) (any, error) {
 		}
 		rng = []int64{start, end}
 	}
+	selectDone := startReadPhase(ctx, "result.copy-selection")
 	_, open, err := artifactRead(ctx, a, x.ID, rng)
+	selectDone(err)
 	if err != nil {
 		return nil, err
 	}
-	return streamed(open, media, func(h http.Header) int {
+	return streamed(ctx, open, media, func(h http.Header) int {
 		head(h)
 		if rng == nil {
 			return 200
@@ -671,7 +680,7 @@ func resultPreview(q *Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return streamed(open, media, csp), nil
+		return streamed(ctx, open, media, csp), nil
 	}
 	page, err := artifactBytes(ctx, a, x.ID, x.Size)
 	if err != nil {

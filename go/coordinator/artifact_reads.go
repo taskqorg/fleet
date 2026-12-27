@@ -83,9 +83,12 @@ func storeObjectObserved(ctx context.Context, a *App, s *StoreRow) {
 func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeProbeTimeout)
 	defer cancel()
-	if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+	freshnessDone := startReadPhase(ctx, "result.freshness")
+	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 		return q.db().ArtStoreObjectObserved(q.ctx(), s.ID)
-	}); err != nil {
+	})
+	freshnessDone(err)
+	if err != nil {
 		slog.Warn("store object observation failed", "store", s.ID, "err", err)
 	}
 }
