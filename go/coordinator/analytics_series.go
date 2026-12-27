@@ -302,6 +302,9 @@ func analyticsSeriesSupportsOutside(metric contract.AnalyticsSeriesMetric) bool 
 }
 
 func readAnalyticsSeries(q *Request, metric contract.AnalyticsSeriesMetric, scope contract.AnalyticsSeriesScope, from, to, asOf time.Time, page analyticsSeriesPage) ([]analyticsSeriesRow, error) {
+	if metric == contract.AnalyticsSeriesMetricExecutionsStarted || metric == contract.AnalyticsSeriesMetricExecutionsFailed {
+		return readLiveExecutionClockSeries(q, metric, scope, from, to, asOf, page)
+	}
 	focusedCount := len(scope.ProjectIds) > 0 && analyticsSeriesSupportsOutside(metric)
 	if metric == contract.AnalyticsSeriesMetricTasksCompleted {
 		rows, err := q.db().LiveCompletedTaskSeries(q.ctx(), db.LiveCompletedTaskSeriesParams{

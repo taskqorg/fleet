@@ -1112,6 +1112,31 @@ CREATE TABLE limit_reading_latest (
   "updated_at" timestamp with time zone NOT NULL,
   "payload" jsonb NOT NULL
 );
+-- view
+CREATE TABLE live_execution_clock_fact (
+  "id" text,
+  "project_id" text,
+  "at" timestamp with time zone,
+  "metric" text
+);
+CREATE TABLE live_execution_hour (
+  "hour" timestamp with time zone NOT NULL,
+  "prepared_at" timestamp with time zone,
+  "version" integer NOT NULL
+);
+CREATE TABLE live_execution_hour_dirty (
+  "id" bigint NOT NULL,
+  "hour" timestamp with time zone NOT NULL,
+  "project_id" text NOT NULL,
+  "recorded_at" timestamp with time zone NOT NULL
+);
+CREATE TABLE live_execution_hour_scope (
+  "hour" timestamp with time zone NOT NULL,
+  "project_id" text NOT NULL,
+  "metric" text NOT NULL,
+  "samples" bigint NOT NULL,
+  "revision" text NOT NULL
+);
 CREATE TABLE managed_account (
   "id" text NOT NULL,
   "name" text,
@@ -2426,6 +2451,7 @@ CREATE FUNCTION fleet_exec_conn_meta(conn_name text, aid text) RETURNS TABLE(pro
 CREATE FUNCTION fleet_execution_watch_signal(state execution_state, observation observation, problem text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_free_call(kind text, data jsonb, cost jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_issue_code(p_type text, p_project text, p_entity text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_live_execution_window_start(p_at timestamp with time zone) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_long_context(p_model text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_long_sum(parts jsonb[]) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_long_tokens(p_model text, p_request boolean, tin bigint, tout bigint, cache_read bigint, cache_write bigint) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;

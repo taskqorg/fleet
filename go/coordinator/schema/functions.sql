@@ -850,6 +850,41 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_live_execution_hour_dirty()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF OLD.kind IS DISTINCT FROM 'agent_run' AND NEW.kind IS DISTINCT FROM 'agent_run' THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'UPDATE' AND
+    (OLD.id,OLD.project_id,OLD.kind,OLD.state,OLD.started_at,OLD.ended_at,OLD.tombstoned_at,OLD.system_actor)
+    IS NOT DISTINCT FROM
+    (NEW.id,NEW.project_id,NEW.kind,NEW.state,NEW.started_at,NEW.ended_at,NEW.tombstoned_at,NEW.system_actor)
+  THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO live_execution_hour_dirty (hour,project_id)
+  SELECT DISTINCT date_bin('1 hour', v.at, 'epoch'::timestamptz), v.project_id
+  FROM (
+    SELECT OLD.project_id, unnest(ARRAY[OLD.started_at,CASE WHEN OLD.state = 'failed' THEN OLD.ended_at END]) AS at
+    WHERE TG_OP <> 'INSERT' AND OLD.kind = 'agent_run' AND OLD.system_actor IS NULL AND OLD.tombstoned_at IS NULL
+    UNION ALL
+    SELECT NEW.project_id, unnest(ARRAY[NEW.started_at,CASE WHEN NEW.state = 'failed' THEN NEW.ended_at END])
+    WHERE TG_OP <> 'DELETE' AND NEW.kind = 'agent_run' AND NEW.system_actor IS NULL AND NEW.tombstoned_at IS NULL
+  ) v
+  WHERE v.project_id IS NOT NULL AND isfinite(v.at);
+  RETURN NULL;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_live_execution_window_start(p_at timestamp with time zone)
+ RETURNS timestamp with time zone
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE
+AS $function$ SELECT date_bin('1 hour', p_at, 'epoch'::timestamptz) - interval '168 hours' $function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_long_context(p_model text)
  RETURNS bigint
  LANGUAGE sql

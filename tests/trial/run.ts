@@ -753,10 +753,24 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   const toMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS, fromMs = toMs - HOUR_MS;
   const series = {projectIds: ['desiign'], metric: 'tasks_completed', hours: 24, toMs};
   const accepted = sql(`SELECT accepted_at FROM task WHERE id=${lit(first.taskId)}`);
+  const started = sql(`SELECT started_at FROM execution WHERE id=${lit(first.executionId)}`);
   const seriesPrefs = await op('person_settings_get', {});
   const setAcceptance = (at: string) => c.sql(`UPDATE task SET accepted_at=${lit(at)} WHERE id=${lit(first.taskId)}`);
+  const setStart = (at: string) => c.sql(`UPDATE execution SET started_at=${lit(at)} WHERE id=${lit(first.executionId)}`);
+  const clockFrom = fromMs - 2 * HOUR_MS;
   try {
     setAcceptance(new Date(fromMs).toISOString());
+    setStart(new Date(clockFrom).toISOString());
+    const clock = {...series, metric: 'executions_started', toMs: clockFrom + HOUR_MS};
+    const clockPoints = async () => (await Promise.all([
+      turn.tool('fleet', 'analytics_series', clock),
+      op('analytics_series', clock),
+      op('analytics_series', clock, MEMBER),
+    ])).map(reply => reply.points.at(-1));
+    const [agentClock, webClock, memberClock] = await clockPoints();
+    assert.deepEqual(agentClock, webClock);
+    assert.equal(agentClock.observation.outside, 1);
+    assert.equal(memberClock.observation.outside, undefined);
     const readPoint = async () => (await turn.tool('fleet', 'analytics_series', series)).points.at(-1);
     const before = await readPoint();
     assert.equal(before.observation.outside, 1);
@@ -768,6 +782,14 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
     const after = await readPoint();
     assert.deepEqual(after, (await op('analytics_series', series)).points.at(-1));
     assert.equal(after.observation.outside, undefined);
+    const [ignoredAgentClock, ignoredWebClock] = await clockPoints();
+    assert.deepEqual(ignoredAgentClock, ignoredWebClock);
+    assert.equal(ignoredAgentClock.observation.outside, undefined);
+    const clockExpand = {...expand, metric: clock.metric, fromMs: clockFrom, revision: agentClock.outsideRevision};
+    await assert.rejects(turn.tool('fleet', 'analytics_series_expand', clockExpand), /revision changed/i);
+    assert.deepEqual((await op('analytics_series_expand', {
+      ...clockExpand, revision: ignoredWebClock.outsideRevision,
+    })).executions ?? [], []);
     await assert.rejects(turn.tool('fleet', 'analytics_series_expand', {...expand, revision: before.outsideRevision}), /revision changed/i);
     const outside = await turn.tool('fleet', 'analytics_series_expand', {...expand, revision: after.outsideRevision});
     assert.deepEqual(outside.tasks, []);
@@ -779,6 +801,7 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
     await op('person_settings_set', {focus: seriesPrefs.focus, ignored: seriesPrefs.ignored});
     await op('session_update', {sessionId: held.sessionId, projectIds: []});
     setAcceptance(accepted);
+    setStart(started);
   }
   await until('both runs started', 20_000, () => [held, short].every(x => state(x.executionId) === 'running'));
   // The owner-directed agent may see both projects. Focus A alone leaves B in the complement until it is ignored.

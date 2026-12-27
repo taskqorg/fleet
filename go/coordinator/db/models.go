@@ -1574,6 +1574,34 @@ type LimitReadingLatest struct {
 	Payload   []byte
 }
 
+type LiveExecutionClockFact struct {
+	ID        *string
+	ProjectID *string
+	At        *time.Time
+	Metric    *string
+}
+
+type LiveExecutionHour struct {
+	Hour       time.Time
+	PreparedAt *time.Time
+	Version    int32
+}
+
+type LiveExecutionHourDirty struct {
+	ID         int64
+	Hour       time.Time
+	ProjectID  string
+	RecordedAt time.Time
+}
+
+type LiveExecutionHourScope struct {
+	Hour      time.Time
+	ProjectID string
+	Metric    string
+	Samples   int64
+	Revision  string
+}
+
 type ManagedAccount struct {
 	ID                       string
 	Name                     *string
