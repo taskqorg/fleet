@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +43,31 @@ func (f *siteBrowserFence) current() bool {
 	reply, status := requestBrowserAccess(context.Background(), f.Coordinator, f.Token, f.Request)
 	return status == http.StatusOK && siteManaged(reply.Managed) &&
 		reply.Generation != nil && *reply.Generation == str0(f.Request.Generation) && (!f.Capture || siteManaged(reply.Capture))
+}
+
+func (f *siteBrowserFence) recordCapture(capture contract.BrowserCaptureObservation) (bool, *contract.BrowserCaptureReceipt) {
+	if !f.Capture {
+		return false, nil
+	}
+	capture.ExecutorPlatform, capture.ExecutorVersion = captureExecutorPlatform(), version
+	request := f.Request
+	request.CaptureObservation = &capture
+	reply, status := requestBrowserAccess(context.Background(), f.Coordinator, f.Token, request)
+	return status == http.StatusOK && siteManaged(reply.ObservationRecorded), reply.CaptureReceipt
+}
+
+func captureExecutorPlatform() string {
+	if runtime.GOOS != "linux" {
+		return runtime.GOOS
+	}
+	release, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	if err != nil {
+		return ""
+	}
+	if _, err := claudePlacement("windows-wsl", runtime.GOOS, string(release)); err == nil {
+		return "win32"
+	}
+	return "linux"
 }
 
 func siteManaged(b *bool) bool { return b != nil && *b }

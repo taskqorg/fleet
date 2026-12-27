@@ -947,6 +947,19 @@ CREATE TABLE experiment_note (
   "seq" bigint NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE external_check_capture (
+  "execution_id" text NOT NULL,
+  "id" text NOT NULL,
+  "finished" boolean NOT NULL,
+  "project_id" text NOT NULL,
+  "task_id" text NOT NULL,
+  "target_id" text NOT NULL,
+  "grant_generation" text NOT NULL,
+  "host_id" text NOT NULL,
+  "observed_at" timestamp with time zone NOT NULL,
+  "content_hash" text,
+  "facts" jsonb NOT NULL
+);
 CREATE TABLE external_handoff (
   "task_id" text NOT NULL,
   "project_id" text NOT NULL,

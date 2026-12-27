@@ -23,6 +23,7 @@ import (
 
 	"modernc.org/sqlite"
 
+	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/executor/supervise"
 )
@@ -74,6 +75,8 @@ type ownerRequest struct {
 	Arguments         map[string]any    `json:"arguments"`
 	Dependencies      map[string]string `json:"dependencies"`
 	OwnedDependencies []string          `json:"ownedDependencies"`
+
+	Capture *contract.BrowserCaptureObservation `json:"capture"`
 }
 
 // ownerRequestOf: the owner request of v, an ownerRequest or its JSON.

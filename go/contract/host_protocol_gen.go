@@ -656,21 +656,29 @@ func (v *AttemptProbeTarget) Validate() error {
 }
 
 type BrowserAccessReply struct {
-	Capture      *bool                    `json:"capture,omitempty"`
-	ClientId     string                   `json:"clientId"`
-	ClientSecret string                   `json:"clientSecret"`
-	Generation   *string                  `json:"generation,omitempty"`
-	IssuedAt     *int64                   `json:"issuedAt,omitempty"`
-	Managed      *bool                    `json:"managed,omitempty"`
-	Pass         *SitePass                `json:"pass,omitempty"`
-	Production   *BrowserProductionAccess `json:"production,omitempty"`
-	ReasonCode   *string                  `json:"reasonCode,omitempty"`
-	TargetId     *string                  `json:"targetId,omitempty"`
-	Targets      []BrowserTargetRef       `json:"targets,omitempty"`
+	Capture             *bool                    `json:"capture,omitempty"`
+	CaptureObservations *bool                    `json:"captureObservations,omitempty"`
+	CaptureReceipt      *BrowserCaptureReceipt   `json:"captureReceipt,omitempty"`
+	ClientId            string                   `json:"clientId"`
+	ClientSecret        string                   `json:"clientSecret"`
+	Generation          *string                  `json:"generation,omitempty"`
+	IssuedAt            *int64                   `json:"issuedAt,omitempty"`
+	Managed             *bool                    `json:"managed,omitempty"`
+	ObservationRecorded *bool                    `json:"observationRecorded,omitempty"`
+	Pass                *SitePass                `json:"pass,omitempty"`
+	Production          *BrowserProductionAccess `json:"production,omitempty"`
+	ReasonCode          *string                  `json:"reasonCode,omitempty"`
+	TargetId            *string                  `json:"targetId,omitempty"`
+	Targets             []BrowserTargetRef       `json:"targets,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BrowserAccessReply) Validate() error {
+	if v.CaptureReceipt != nil {
+		if err := Check(v.CaptureReceipt, "captureReceipt"); err != nil {
+			return err
+		}
+	}
 	if v.Pass != nil {
 		if err := Check(v.Pass, "pass"); err != nil {
 			return err
@@ -690,23 +698,66 @@ func (v *BrowserAccessReply) Validate() error {
 }
 
 type BrowserAccessRequest struct {
-	ExecutionId *string `json:"executionId,omitempty"`
-	Generation  *string `json:"generation,omitempty"`
-	HostId      *string `json:"hostId,omitempty"`
-	Managed     *bool   `json:"managed,omitempty"`
-	Pass        *bool   `json:"pass,omitempty"`
-	ProjectId   string  `json:"projectId"`
-	Renew       *bool   `json:"renew,omitempty"`
-	TargetId    *string `json:"targetId,omitempty"`
+	CaptureObservation *BrowserCaptureObservation `json:"captureObservation,omitempty"`
+	ExecutionId        *string                    `json:"executionId,omitempty"`
+	Generation         *string                    `json:"generation,omitempty"`
+	HostId             *string                    `json:"hostId,omitempty"`
+	Managed            *bool                      `json:"managed,omitempty"`
+	Pass               *bool                      `json:"pass,omitempty"`
+	ProjectId          string                     `json:"projectId"`
+	Renew              *bool                      `json:"renew,omitempty"`
+	TargetId           *string                    `json:"targetId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BrowserAccessRequest) Validate() error {
+	if v.CaptureObservation != nil {
+		if err := Check(v.CaptureObservation, "captureObservation"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*BrowserAccessRequest) Closed() bool { return true }
+
+type BrowserCaptureObservation struct {
+	CapturedAt       *int64  `json:"capturedAt,omitempty"`
+	Chromium         *string `json:"chromium,omitempty"`
+	ChromiumPlatform *string `json:"chromiumPlatform,omitempty"`
+	DocumentRelease  *string `json:"documentRelease,omitempty"`
+	ExecutorPlatform string  `json:"executorPlatform"`
+	ExecutorVersion  string  `json:"executorVersion"`
+	Id               string  `json:"id"`
+	Sha256           *string `json:"sha256,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BrowserCaptureObservation) Validate() error {
+	return nil
+}
+
+type BrowserCaptureReceipt struct {
+	CapturedAt       *string `json:"capturedAt,omitempty"`
+	Chromium         *string `json:"chromium,omitempty"`
+	ChromiumPlatform *string `json:"chromiumPlatform,omitempty"`
+	ExecutorGap      *string `json:"executorGap,omitempty"`
+	ExecutorPlatform *string `json:"executorPlatform,omitempty"`
+	ExecutorVersion  *string `json:"executorVersion,omitempty"`
+	Id               string  `json:"id"`
+	InstallationGap  *string `json:"installationGap,omitempty"`
+	InstalledSha     *string `json:"installedSha,omitempty"`
+	InstalledVersion *string `json:"installedVersion,omitempty"`
+	MergeSha         *string `json:"mergeSha,omitempty"`
+	ObservedAt       string  `json:"observedAt"`
+	Sha256           string  `json:"sha256"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BrowserCaptureReceipt) Validate() error {
+	return nil
+}
 
 type BrowserProductionAccess struct {
 	Headers        []BrowserSecretHeader  `json:"headers"`

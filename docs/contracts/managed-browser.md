@@ -188,6 +188,12 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Ordinary result reads likewise require full Fleet access for these PNGs. Record the viewport,
   installed release, capture time and restricted artifact IDs on
   the task. Keep image bytes out of PRs and logs.
+- Task-linked managed production screenshots can return `observationRecorded` and the retained `observation` receipt.
+  The receipt includes the capture ID, content SHA-256, observation times, available installation facts and gap reasons.
+  The ID identifies the capture and its [observation records](task-lifecycle.md#observation-records).
+  A recorded capture can have an unknown installation or executor. Save the original through `artifact_save` as
+  usual. A receipt can only be resolved against that run's stored original. The adapter records the Chromium
+  product and platform from its private browser connection. The executor provides its own version and platform.
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
   target, `access: "read"`, `branch: false`, and a first-turn brief in `text`. Read-only sessions can select

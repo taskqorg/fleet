@@ -491,6 +491,9 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 			return nil, errors.New("browser-production-authority-unavailable")
 		}
 		production["capture"] = true
+		if siteManaged(access.CaptureObservations) {
+			config["captureObservations"] = true
+		}
 	}
 	node, err := managedBrowserRuntime(config)
 	if err != nil {

@@ -339,6 +339,13 @@ CREATE POLICY live ON experiment_note AS RESTRICTIVE FOR SELECT TO public USING 
 DROP POLICY IF EXISTS project_scope ON experiment_note;
 CREATE POLICY project_scope ON experiment_note FOR ALL TO public USING (fleet_visible(project_id));
 
+-- external_check_capture
+ALTER TABLE external_check_capture ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS capture_insert ON external_check_capture;
+CREATE POLICY capture_insert ON external_check_capture FOR INSERT TO public WITH CHECK (fleet_visible(project_id));
+DROP POLICY IF EXISTS capture_read ON external_check_capture;
+CREATE POLICY capture_read ON external_check_capture FOR SELECT TO public USING (fleet_visible(project_id));
+
 -- external_handoff
 ALTER TABLE external_handoff ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON external_handoff;

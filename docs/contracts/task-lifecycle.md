@@ -109,6 +109,18 @@ Tasks and Home derive the outcome of delivery work from retained evidence and th
 
 ### External live-check proof
 
+#### Observation records
+
+Managed production captures for a task retain the facts observed during the capture. The authenticated executor uses its existing run and site grant. The coordinator binds the observation to the task, project, execution, target and grant generation. It takes the check identity from the task and selects the merge from scoped delivery proof. It samples the installation before and after the capture and stores the two observations with coordinator timestamps. An unavailable or changed source records a reason. The browser records its actual Chromium product and platform separately from the Fleet host, executor platform and executor version. A Windows host running Linux Chromium does not supply native Linux executor evidence.
+
+The finished observation has a stable capture ID and a SHA-256 of the exact original bytes. The original is stored once through the ordinary artifact path. A reader first authorizes the artifact using current access rules, then resolves the observation by original artifact ID, hash, project, task and execution. Scope, media type, role and stored state must also agree. Aliases of the same bytes refer to the same capture ID. Captures can report unavailable recording and still return their original. A missing observation stays unknown. Both samples are write-once and an identical request can be retried without another sample. Older originals are not backfilled.
+
+For Fleet, the capture's document release must agree with the observed installation. For GitLab, Fleet uses the configured same-origin health endpoint and its scoped deployment observer's matching merge, pipeline and jobs. Both probes must read the installed SHA and the same qualifying deployment. The pipeline's timestamp identifies its success, while each probe's timestamp identifies the observed installation. Neither probe establishes a continuous interval. A later attach reads the retained observation, including its original installation, even after another deployment. Missing, mismatched or rolled-back observations retain a reason. An operator's attach parameters do not create observation records.
+
+This producer has no counting or acceptance effect. The subsequent eligibility change consumes the observation through the original lookup and checks it against the selected check and delivery. Until then, the existing attestation path below has its own behavior.
+
+#### Attestations
+
 `task_live_check_attach` lets an actor with current project write access (excluding viewers) attach a live check made outside Fleet to a task that has an installed delivery. It records an **attestation**: who attached it (`recordedBy`, from the authenticated actor), `checkedAt` (RFC 3339 instant of the check), `observed` (what was seen), `installedVersion`, `outcome` (`affirmative`, `partial`, or `failed`), and `complete`. Fleet stores the row as raw evidence and never edits it; an unparseable `checkedAt` is stored as `NULL` and never counted.
 
 **Eligibility predicate (the only definition).** One function (`liveCheckAttestationCounts`) computes at read time whether a stored attestation counts for the task's currently selected delivery. It counts when all hold:

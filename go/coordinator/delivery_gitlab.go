@@ -211,6 +211,7 @@ func gitLabHealthSHA(ctx context.Context, target string) (string, error) {
 	if err != nil {
 		return "", errors.New("invalid GitLab deployment health URL")
 	}
+	req.Header.Set("Cache-Control", "no-cache")
 	res, err := gitLabHealthClient.Do(req)
 	if err != nil {
 		return "", errors.New("GitLab deployment health endpoint unavailable")
