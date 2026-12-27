@@ -66,6 +66,8 @@ Placement skips a `down` route and nothing else; there are no shares. A run with
 
 Live shows "Where agents can work": one line per route that is `down`, `suspect` or proven only by a test, with the cause, the last and the next test and what happens now; then the count of routes a run proved, and of routes nothing has proven yet. A host with a route that is not healthy is not shown as good on its tile. `route_health_list` returns the same rows with the same words.
 
+The list reuses identical project reads within the caller's [read transaction](fleet-data-layer.md). Its `db.pool.checkout` span measures connection acquisition separately from the operation's statement timings.
+
 ## Storage
 
 One row per route in `route_health`: state, cause and detail, failures, what proved it (`proven_by`), the last test and pass, the next check, the test job, the hold after a quick fall and the Problem's cause. `route_health_seen` makes each run count once.

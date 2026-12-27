@@ -268,14 +268,16 @@ func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.R
 	if err != nil {
 		return out, err
 	}
-	for _, r := range rows {
-		row, err := sight.row(q, r)
-		if err != nil {
-			return out, err
+	return memoReads(q, func(q *Request) (contract.RouteHealthListReply, error) {
+		for _, r := range rows {
+			row, err := sight.row(q, r)
+			if err != nil {
+				return out, err
+			}
+			out.Routes = append(out.Routes, row)
 		}
-		out.Routes = append(out.Routes, row)
-	}
-	return out, nil
+		return out, nil
+	})
 }
 
 func init() { op("route_health_list", routeHealthList) }
