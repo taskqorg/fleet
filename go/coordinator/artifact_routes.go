@@ -1058,6 +1058,7 @@ func uiAssetSignature(html []byte) string {
 
 func appRoutes() {
 	dir, _ := filepath.Abs(envOr("FLEET_APP_DIR", "dist/app"))
+	backendCommit := ownReleaseCommit()
 	// An incompatible independently installed UI never survives a backend rollback.
 	appDir := func() string {
 		if cur, _, ok := selectedUIRelease(); ok {
@@ -1175,10 +1176,16 @@ func appRoutes() {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") || (strings.Count(r.URL.Path, "/") == 1 && strings.Contains(r.URL.Path, ".")) {
 			return false
 		}
-		b, err := os.ReadFile(filepath.Join(appDir(), "index.html"))
+		screenDir, manifest, separateUI := selectedUIRelease()
+		if !separateUI {
+			screenDir = dir
+			manifest = uiManifest{Version: version, Commit: backendCommit}
+		}
+		b, err := os.ReadFile(filepath.Join(screenDir, "index.html"))
 		if err != nil {
 			return false
 		}
+		w.Header().Set("X-Fleet-Document-Release", documentRelease(version, backendCommit, manifest.Version, manifest.Commit))
 		sum := sha256.Sum256(b)
 		etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 		w.Header().Set("Cache-Control", "no-cache")

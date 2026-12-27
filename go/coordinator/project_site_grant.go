@@ -428,6 +428,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		return sitePass(q, r)
 	}
 	var out contract.BrowserAccessReply
+	var observation *externalCapture
 	var check *contract.BrowserProductionAccess
 	var kind contract.AgentSiteAuthKind
 	read := func(q *Request) error {
@@ -517,6 +518,13 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		if capture || configured {
 			out.Capture = ptr(capture)
 		}
+		if capture && execution != nil && execution.TaskID != "" {
+			out.CaptureObservations = ptr(true)
+		}
+		if r.CaptureObservation != nil && isTrue(out.CaptureObservations) {
+			observation, err = prepareExternalCapture(q, *execution, *target, r)
+			return err
+		}
 		switch {
 		case r.Generation != nil:
 		case execution == nil && target.AuthKind != contract.AgentSiteAuthKindNone:
@@ -533,6 +541,11 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		return nil
 	}
 	err := siteDatabase(q.ctx(), func() error { return q.app.store.Read(q.ctx(), q, read) })
+	if err == nil && observation != nil {
+		err = observation.record(q)
+		out.ObservationRecorded = ptr(err == nil)
+		out.CaptureReceipt = observation.receipt()
+	}
 	if err == nil && check != nil {
 		from := time.Now()
 		reason := checkSite(q.ctx(), siteSignInClient, kind, check)

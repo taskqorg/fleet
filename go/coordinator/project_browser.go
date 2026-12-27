@@ -21,6 +21,10 @@ func init() {
 
 func productionBrowserAccess(q *Request, request *contract.BrowserAccessRequest) (contract.BrowserAccessReply, error) {
 	var empty contract.BrowserAccessReply
+	if request.CaptureObservation != nil && (!isTrue(request.Managed) || isTrue(request.Pass) ||
+		deref(request.Generation) == "" || deref(request.ExecutionId) == "" || deref(request.TargetId) == "") {
+		return empty, fail(400, "A capture observation requires its managed run and grant generation")
+	}
 	if isTrue(request.Managed) {
 		return managedSiteAccess(q, request)
 	}

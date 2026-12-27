@@ -1394,6 +1394,20 @@ type ExperimentNote struct {
 	TombstonedAt *time.Time
 }
 
+type ExternalCheckCapture struct {
+	ExecutionID     string
+	ID              string
+	Finished        bool
+	ProjectID       string
+	TaskID          string
+	TargetID        string
+	GrantGeneration string
+	HostID          string
+	ObservedAt      time.Time
+	ContentHash     *string
+	Facts           []byte
+}
+
 type ExternalHandoff struct {
 	TaskID           string
 	ProjectID        string

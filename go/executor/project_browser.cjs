@@ -4,6 +4,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const net = require('node:net');
 const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
+const { crc32 } = require('node:zlib');
 const runFile = require('node:util').promisify(require('node:child_process').execFile);
 const cfg = JSON.parse(process.argv[1]);
 const {chromium, errors} = require(cfg.module);
@@ -405,6 +406,21 @@ function ownerGeneration() {
   return runFile(cfg.ownedExecutor, ['mcp', 'project-browser', 'generation'], {timeout}).then(() => true, () => false);
 }
 const reportedPaths=new Map();
+function recordWithOwner(action, payload) {
+  return new Promise(resolve=>{
+    let socket;
+    try { socket=net.createConnection(process.env.FLEET_MCP_OWNER); } catch { return resolve({}); }
+    let response='';
+    socket.setTimeout(timeout,()=>socket.destroy());
+    socket.on('connect',()=>socket.write(JSON.stringify({action,generation:process.env.FLEET_MCP_GENERATION,...payload})+'\n'));
+    socket.on('data',chunk=>{ response+=chunk; });
+    socket.on('error',()=>resolve({}));
+    socket.on('close',()=>{
+      try { resolve(JSON.parse(response) ?? {}); }
+      catch { resolve({}); }
+    });
+  });
+}
 // reportCall: tell the owner the run's browser loaded url, a page of the managed target, with a successful
 // document response. Acceptance matches these paths against the pages the task requested; the launch probe is
 // never one. Awaited, so a page counts before the tool answers; a concurrent call for the same path waits for the
@@ -417,19 +433,7 @@ async function reportCall(url) {
   if(!path||path.length>512)return;
   if(!reportedPaths.has(path)) {
     if(reportedPaths.size>=64)return;
-    reportedPaths.set(path,new Promise(resolve=>{
-      let socket;
-      try { socket=net.createConnection(process.env.FLEET_MCP_OWNER); } catch { return resolve(false); }
-      let response='';
-      socket.setTimeout(timeout,()=>socket.destroy());
-      socket.on('connect',()=>socket.write(JSON.stringify({action:'browser-call',generation:process.env.FLEET_MCP_GENERATION,path})+'\n'));
-      socket.on('data',chunk=>{ response+=chunk; });
-      socket.on('error',()=>resolve(false));
-      socket.on('close',()=>{
-        try { resolve(JSON.parse(response).recorded===true); }
-        catch { resolve(false); }
-      });
-    }));
+    reportedPaths.set(path,recordWithOwner('browser-call',{path}).then(reply=>reply.recorded===true));
   }
   const report=reportedPaths.get(path);
   if(!await report && reportedPaths.get(path)===report)reportedPaths.delete(path);
@@ -445,6 +449,7 @@ async function requireGeneration() {
 }
 const pending = new Map();
 const tabSessions = new Map();
+const captureDocuments = new Map();
 const tabRetired = new BrowserProblem('closed');
 async function close() {
   if(closing)return closing;
@@ -461,6 +466,7 @@ async function close() {
     }
     browser=context=page=launched=profileDir=tab=undefined;
     tabSessions.clear();
+    captureDocuments.clear();
     for(const {reject} of pending.values())reject(new BrowserProblem('closed'));
     pending.clear();
     // The owned dependency wrapper can exit before its Chromium group has stopped.
@@ -583,13 +589,17 @@ async function attached(event, parentSession) {
   await targetSend(sessionId,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
   const observe = requestOutcomes && sessionId === primarySession &&
     (!cfg.production?.managed || (requestOutcomes.origin === cfg.production.origin) === productionContext);
-  if ((damOrigin && productionContext && sessionId === primarySession) || observe) {
+  const documentRelease = cfg.captureObservations && cfg.production?.fleetReadOnly && productionContext && targetInfo.type==='page';
+  const damPage = damOrigin && productionContext && sessionId === primarySession;
+  if (damPage || observe || documentRelease) {
     const {frameTree} = await targetSend(sessionId,'Page.getFrameTree');
-    if (observe) {
-      requestOutcomeFrame = frameTree.frame.id;
+    if (observe) requestOutcomeFrame = frameTree.frame.id;
+    if (damPage && !observe) damFrame = frameTree.frame.id;
+    if (documentRelease) captureDocuments.set(sessionId,{frame:frameTree.frame.id});
+    if (observe || documentRelease) {
       // Request metadata only. Do not enable preservation of network payloads.
       await targetSend(sessionId,'Network.enable',{maxTotalBufferSize:0,maxResourceBufferSize:0,maxPostDataSize:0});
-    } else damFrame = frameTree.frame.id;
+    }
   }
   if(cfg.production && ['page','iframe'].includes(targetInfo.type))await targetSend(sessionId,'Network.setCacheDisabled',{cacheDisabled:true});
   await targetSend(sessionId,'Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
@@ -611,8 +621,23 @@ async function targetMessage(event) {
     } else waiter.resolve(message.result);
   } else if(message.method==='Fetch.requestPaused') await paused(message.sessionId,message.params);
   else if(message.method==='Target.attachedToTarget') await attached(message.params,message.sessionId);
-  else if(message.method==='Target.detachedFromTarget') tabSessions.delete(message.params.sessionId);
-  else if(message.method?.startsWith('Network.')) observeNetwork(message);
+  else if(message.method==='Target.detachedFromTarget') {
+    tabSessions.delete(message.params.sessionId);
+    captureDocuments.delete(message.params.sessionId);
+  } else if(message.method?.startsWith('Network.')) {
+    if (message.method==='Network.responseReceived') recordDocumentRelease(message.sessionId,message.params);
+    observeNetwork(message);
+  }
+}
+function recordDocumentRelease(session, {frameId,loaderId,type,response}) {
+  const document = captureDocuments.get(session);
+  if (!document || document.frame !== frameId || type !== 'Document' || !loaderId ||
+      requestOrigin(response.url) !== cfg.production.origin || response.status < 200 || response.status >= 300 ||
+      response.fromServiceWorker || response.fromDiskCache) return;
+  const release = Object.entries(response.headers).find(([name])=>name.toLowerCase()==='x-fleet-document-release')?.[1];
+  if (typeof release === 'string' && release.length <= 128 && /^[0-9.]+:[0-9a-f]{40}:[0-9.]+:[0-9a-f]{40}$/.test(release)) {
+    Object.assign(document,{loader:loaderId,release});
+  }
 }
 function failClosed(reason = 'protocol') {
   if(closing)return;
@@ -883,6 +908,13 @@ function requireScopedPage(current) {
 function observePage(current) {
   current.on?.('crash', () => crashedPages.add(current));
 }
+async function capturedDocumentRelease(current) {
+  const session = tab && current !== tab.original ? tab.session : primarySession;
+  const document = captureDocuments.get(session);
+  if (!document?.release) return;
+  const {frameTree} = await targetSend(session,'Page.getFrameTree').catch(()=>({}));
+  if (frameTree?.frame?.loaderId === document.loader) return document.release;
+}
 async function press(current, {key, selector}) {
   if (typeof key !== 'string' || !key || (selector !== undefined && (typeof selector !== 'string' || !selector))) throw new BrowserProblem('invalid', true);
   if (selector !== undefined) await current.locator(selector).focus({timeout});
@@ -1054,7 +1086,16 @@ function requirePreview(current, beforeCapture = false, allowSite = false) {
 }
 // PNG tEXt chunk (keyword Fleet, value Possible personal data), including length and CRC.
 const personalDataChunk = Buffer.from('0000001c74455874466c65657400506f737369626c6520706572736f6e616c20646174616c8a9930','hex');
-function savePNG(png, checkpoint, possiblePersonalData) {
+function protectedPNG(png, captureId) {
+  if (!captureId) return Buffer.concat([png.subarray(0,33),personalDataChunk,png.subarray(33)]);
+  const data = Buffer.from('tEXtFleetCapture\0'+captureId,'ascii');
+  const chunk = Buffer.alloc(data.length+8);
+  chunk.writeUInt32BE(data.length-4);
+  data.copy(chunk,4);
+  chunk.writeUInt32BE(crc32(data),chunk.length-4);
+  return Buffer.concat([png.subarray(0,33),personalDataChunk,chunk,png.subarray(33)]);
+}
+function savePNG(png, checkpoint, possiblePersonalData, observation) {
   const root = cfg.captureDir;
   if(!root || !path.isAbsolute(root) || !fs.lstatSync(root).isDirectory()) throw Error('capture directory unavailable');
   if(png.length < 33 || png.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
@@ -1065,7 +1106,7 @@ function savePNG(png, checkpoint, possiblePersonalData) {
   const dir = fs.mkdtempSync(path.join(root,'browser-capture-'));
   const file = path.join(dir,possiblePersonalData ? 'screenshot-possible-personal-data.png' : 'screenshot.png');
   try {
-    if (possiblePersonalData) png = Buffer.concat([png.subarray(0,33),personalDataChunk,png.subarray(33)]);
+    if (possiblePersonalData && !observation?.id) png = protectedPNG(png);
     fs.writeFileSync(file,png,{flag:'wx',mode:0o600});
     if (checkpoint) fs.renameSync(file, checkpoint);
   } catch(error) {
@@ -1073,7 +1114,8 @@ function savePNG(png, checkpoint, possiblePersonalData) {
     throw error;
   }
   if (checkpoint) fs.rmdirSync(dir);
-  return textResult({path:checkpoint ?? file,width,height,...(possiblePersonalData ? {possiblePersonalData:true} : {})});
+  return textResult({path:checkpoint ?? file,width,height,...(possiblePersonalData ? {possiblePersonalData:true} : {}),
+    ...(observation ? {observationRecorded:observation.recorded,...(observation.receipt ? {observation:observation.receipt} : {})} : {})});
 }
 function validCapture(args) {
   return args && typeof args === 'object' && !Array.isArray(args) &&
@@ -1097,8 +1139,16 @@ async function screenshot(current, args, signal, checkpoint, assert) {
       if (!passed) return;
     }
     // Playwright waits for fonts in the captured frame and settles CSS/Web Animations for the PNG.
+    const observe = possiblePersonalData && cfg.captureObservations && cfg.checkGeneration;
+    const capture = observe && typeof crc32 === 'function' ? {id:randomUUID()} : undefined;
+    if (capture) {
+      await recordWithOwner('browser-capture',{capture});
+      signal.throwIfAborted();
+      requireScopedPage(current);
+    }
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
-    const png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
+    let png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
+    const capturedAt = Date.now();
     if (possiblePersonalData && cfg.production.fleetReadOnly) {
       const authorized = await checkGenericProduction(cfg.production).catch(() => false);
       if (!authorized) {
@@ -1106,13 +1156,24 @@ async function screenshot(current, args, signal, checkpoint, assert) {
         throw new BrowserProblem('authority');
       }
     }
+    let observation = observe ? {recorded:false} : undefined;
+    if (capture && !navigated) {
+      const {product,userAgent} = await targetSend(null,'Browser.getVersion').catch(()=>({}));
+      const chromiumPlatform = /\bAndroid\b/.test(userAgent) ? '' : /\bLinux\b/.test(userAgent) ? 'linux' :
+        /\bWindows\b/.test(userAgent) ? 'win32' : /\bMacintosh\b/.test(userAgent) ? 'darwin' : '';
+      const documentRelease = await capturedDocumentRelease(current);
+      png = protectedPNG(png,capture.id);
+      const {recorded,receipt} = await recordWithOwner('browser-capture',{capture:{...capture,capturedAt,chromium:product,chromiumPlatform,
+        documentRelease,sha256:createHash('sha256').update(png).digest('hex')}});
+      observation = {id:capture.id,recorded:recorded===true,receipt};
+    }
     if (possiblePersonalData) await requireGeneration();
     if (requirePreview(current, false, allowSite) !== possiblePersonalData || navigated) {
       throw Error('page navigated during capture');
     }
     // Publish bytes only after the final scope check. No asynchronous write can outlive a timed-out call.
     signal.throwIfAborted();
-    return savePNG(png, checkpoint, possiblePersonalData);
+    return savePNG(png, checkpoint, possiblePersonalData, observation);
   } finally {
     current.off('framenavigated',onNavigation);
   }

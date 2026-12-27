@@ -109,7 +109,8 @@
       "required": ["projectId"],
       "properties": {"projectId": {"type": "string"}, "hostId": {"type": "string"}, "managed": {"type": "boolean"}, "targetId": {"type": "string"}, "executionId": {"type": "string"}, "generation": {"type": "string"},
         "pass": {"$comment": "ask for a site pass for projectId and targetId (docs/designs/fleet-project-access.md#site-passes)", "type": "boolean"},
-        "renew": {"$comment": "with pass: the site refused the last pass, sign in again", "type": "boolean"}}
+        "renew": {"$comment": "with pass: the site refused the last pass, sign in again", "type": "boolean"},
+        "captureObservation": {"$ref": "#/$defs/BrowserCaptureObservation"}}
     },
     "BrowserAccessReply": {
       "type": "object",
@@ -125,7 +126,29 @@
         "targetId": {"type": "string"},
         "targets": {"type": "array", "items": {"$ref": "#/$defs/BrowserTargetRef"}},
         "reasonCode": {"$comment": "the coordinator's own check of an authenticated target; the credential stays with it", "type": "string"},
-        "pass": {"$ref": "#/$defs/SitePass"}
+        "pass": {"$ref": "#/$defs/SitePass"},
+        "captureObservations": {"type": "boolean"},
+        "observationRecorded": {"type": "boolean"},
+        "captureReceipt": {"$ref": "#/$defs/BrowserCaptureReceipt"}
+      }
+    },
+    "BrowserCaptureObservation": {
+      "type": "object", "additionalProperties": false, "required": ["id", "executorPlatform", "executorVersion"],
+      "properties": {
+        "id": {"type": "string"}, "sha256": {"type": "string"},
+        "executorPlatform": {"type": "string"}, "executorVersion": {"type": "string"},
+        "chromium": {"type": "string"}, "chromiumPlatform": {"type": "string"}, "documentRelease": {"type": "string"},
+        "capturedAt": {"type": "integer"}
+      }
+    },
+    "BrowserCaptureReceipt": {
+      "type": "object", "required": ["id", "sha256", "observedAt"],
+      "properties": {
+        "id": {"type": "string"}, "sha256": {"type": "string"}, "observedAt": {"type": "string"},
+        "capturedAt": {"type": "string"}, "mergeSha": {"type": "string"}, "installedSha": {"type": "string"},
+        "installedVersion": {"type": "string"}, "installationGap": {"type": "string"}, "executorGap": {"type": "string"},
+        "executorVersion": {"type": "string"}, "executorPlatform": {"type": "string"},
+        "chromium": {"type": "string"}, "chromiumPlatform": {"type": "string"}
       }
     },
     "SitePass": {

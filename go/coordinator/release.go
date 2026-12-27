@@ -56,12 +56,21 @@ var releaseDir = func() string {
 // releaseInfo: the parts of a release.json the coordinator reads. Executor is the host part's pacing marker
 // (docs/designs/fleet-host-updates.md section 7); empty in releases built before pacing.
 type releaseInfo struct {
-	Version, Previous string
-	Executor          struct{ ChangedIn, UrgentIn string }
+	Version, Previous, Commit string
+	Executor                  struct{ ChangedIn, UrgentIn string }
 }
 
 // ownRelease: release.json of the running binary's release, read once (it does not change under a running binary).
 var ownRelease = sync.OnceValue(func() releaseInfo { return releaseJSON(releaseDir()) })
+
+// The production binary is built from a git archive. Its installed manifest binds the version to the commit.
+func ownReleaseCommit() string {
+	release := ownRelease()
+	if release.Version == version && validCommitSHA(release.Commit) {
+		return release.Commit
+	}
+	return ""
+}
 
 func releaseJSON(dir string) (r releaseInfo) {
 	if b, err := os.ReadFile(filepath.Join(dir, "release.json")); err == nil {
