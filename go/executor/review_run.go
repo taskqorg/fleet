@@ -411,6 +411,21 @@ func postgresBin() string {
 	return filepath.Dir(found[len(found)-1])
 }
 
+func hasPostgreSQLFixtureTools() bool {
+	bin := postgresBin()
+	for _, tool := range []string{"initdb", "pg_ctl", "psql"} {
+		if bin != "" {
+			if _, err := exec.LookPath(filepath.Join(bin, tool)); err == nil {
+				continue
+			}
+		}
+		if _, err := exec.LookPath(tool); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // bounded runs one program of the copy, with the run marker so that the end of the run ends it too. It stops the program
 // when the host's free disk space falls to its floor.
 func (r *reviewCopy) bounded(c *exec.Cmd, wait time.Duration) (string, int, error) {

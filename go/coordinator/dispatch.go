@@ -1136,7 +1136,8 @@ type dispatchExecution struct {
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
 	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
-	avoidBotHost        string                          // preferOtherBotHost's second ranking
+	postgreSQLFixture   bool
+	avoidBotHost        string // preferOtherBotHost's second ranking
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1701,6 +1702,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
 				skip(code, reason, cause)
 				continue
+			}
+			if e.postgreSQLFixture {
+				if code, reason, cause := postgreSQLFixtureRefusal(id, hv.Platform, k.caps[id]); code != "" {
+					skip(code, reason, cause)
+					continue
+				}
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")

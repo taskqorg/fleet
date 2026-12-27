@@ -296,6 +296,8 @@ func HasCapability(caps []string, c string) bool {
 // ToolCapability: the capability of a coding tool on the host's PATH (tool:<name>).
 func ToolCapability(name string) string { return "tool:" + name }
 
+const PostgreSQLFixtureTool = "postgresql-fixture"
+
 // ForgeCapability: the capability of a forge connection to owner/repo (forge:<owner>/<repo>).
 func ForgeCapability(repo string) string { return "forge:" + repo }
 

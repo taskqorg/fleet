@@ -459,6 +459,13 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			return nil, err
 		}
 		e.environmentBlockers = blockers
+		if deref(e.Dispatch.ProjectID) == "fleet" {
+			t, err := taskLoad(q, *e.TaskID)
+			if err != nil {
+				return nil, err
+			}
+			e.postgreSQLFixture = taskNeedsPostgreSQLFixture(t, blockers)
+		}
 	}
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
 		out, err := a.rankCandidates(q, e, k)

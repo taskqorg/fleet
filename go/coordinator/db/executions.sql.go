@@ -1193,6 +1193,7 @@ func (q *Queries) TaskAgentRuns(ctx context.Context, taskID string) ([]TaskAgent
 const taskEnvironmentBlockers = `-- name: TaskEnvironmentBlockers :many
 SELECT DISTINCT coalesce(e.host_id,'')::text AS host_id,
  (e.data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
+ (e.data->'environmentBlockers' @> '{"postgresql_fixture":true}')::boolean AS postgresql_fixture,
  (e.data->'environmentBlockers' @> '{"avoid_current_host":true}' AND NOT EXISTS (
    SELECT 1 FROM execution s JOIN command sc ON sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=e.host_id
     AND sc.seq > coalesce((e.data->>'avoidHostSeq')::bigint,
@@ -1204,10 +1205,11 @@ FROM execution e WHERE e.task_id=$1 AND e.kind='agent_run' AND e.data ? 'environ
 `
 
 type TaskEnvironmentBlockersRow struct {
-	HostID      string
-	Linux       bool
-	AvoidHost   bool
-	AvoidReason string
+	HostID            string
+	Linux             bool
+	PostgresqlFixture bool
+	AvoidHost         bool
+	AvoidReason       string
 }
 
 // An avoided host stays avoided until another run of the same project, started there after the report, succeeds. A
@@ -1224,6 +1226,7 @@ func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) (
 		if err := rows.Scan(
 			&i.HostID,
 			&i.Linux,
+			&i.PostgresqlFixture,
 			&i.AvoidHost,
 			&i.AvoidReason,
 		); err != nil {

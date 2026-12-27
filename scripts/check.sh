@@ -10,9 +10,9 @@ set -eo pipefail
 cd "$(dirname "$0")/.."
 pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
-if [[ $(uname -s) == Linux && -n ${FLEET_EXECUTION_ID:-} && ${FLEET_CHECK_SCRATCH:-} != 1 ]]; then
+if [[ -n ${FLEET_EXECUTION_ID:-} && ${FLEET_CHECK_SCRATCH:-} != 1 ]]; then
   case ${1:-all} in
-    go-build) exec scripts/check-scratch.sh -- scripts/check.sh "$@" ;;
+    go-build) if [[ $(uname -s) == Linux ]]; then exec scripts/check-scratch.sh -- scripts/check.sh "$@"; fi ;;
     go|go-test|smoke|all) exec scripts/check-scratch.sh --pg -- scripts/check.sh "$@" ;;
   esac
 fi

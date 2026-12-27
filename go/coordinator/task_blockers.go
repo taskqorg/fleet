@@ -595,6 +595,9 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 
 // retainEnvironmentBlocker trusts the bound execution for task and host identity.
 func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker, reason string) error {
+	if blocker == string(contract.TaskResumePlacementPostgresqlFixture) && projectID != "fleet" {
+		return fail(400, "PostgreSQL fixture placement is available only for Fleet tasks")
+	}
 	if err := lockExecutionTask(q, eid); err != nil {
 		return err
 	}
@@ -626,6 +629,23 @@ func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker, reaso
 	return q.db().ExecutionRetainEnvironmentBlocker(q.ctx(), db.ExecutionRetainEnvironmentBlockerParams{
 		ExecutionID: eid, Blocker: blocker, Reason: reason,
 	})
+}
+
+func taskNeedsPostgreSQLFixture(t db.Task, blockers []db.TaskEnvironmentBlockersRow) bool {
+	var req taskCompletionReq
+	_ = json.Unmarshal(t.CompletionRequirements, &req)
+	return slices.Contains(req.RequiredCapabilities, contract.PostgreSQLFixtureTool) ||
+		slices.ContainsFunc(blockers, func(b db.TaskEnvironmentBlockersRow) bool { return b.PostgresqlFixture })
+}
+
+func postgreSQLFixtureRefusal(host, platform string, capabilities []string) (RefusalCode, string, string) {
+	if platform != string(contract.PlatformLinux) {
+		return RefusalHostRequiredPlatform, "The Fleet PostgreSQL fixture requires a Linux executor", "host:" + host + ":required-platform"
+	}
+	if !contract.HasCapability(capabilities, contract.ToolCapability(contract.PostgreSQLFixtureTool)) {
+		return RefusalHostTool, "No PostgreSQL fixture tools advertised on " + host, "host:" + host + ":tool:" + contract.PostgreSQLFixtureTool
+	}
+	return "", "", ""
 }
 
 func environmentHostRefusal(blockers []db.TaskEnvironmentBlockersRow, host, platform string) (RefusalCode, string, string) {
