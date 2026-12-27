@@ -109,21 +109,29 @@ func compareCITestSummary(current ciTestSummary, history []ciTestSummary) ([]con
 	for _, test := range current.Tests {
 		byTest[testKey{test.Pkg, test.Name}] = nil
 	}
+	seen := map[testKey]bool{}
 	for _, summary := range history {
 		for _, test := range summary.Tests {
 			key := testKey{test.Pkg, test.Name}
-			if past, ok := byTest[key]; ok && len(past) < 12 && test.Outcome == "pass" && test.Elapsed != nil {
-				byTest[key] = append(past, *test.Elapsed)
+			if past, ok := byTest[key]; ok {
+				seen[key] = true
+				if len(past) < 12 && test.Outcome == "pass" && test.Elapsed != nil {
+					byTest[key] = append(past, *test.Elapsed)
+				}
 			}
 		}
 	}
 	tests := make([]contract.DeliveryTestComparison, 0, len(current.Tests))
 	var growth []contract.DeliveryTestComparison
 	for _, test := range current.Tests {
-		past := byTest[testKey{test.Pkg, test.Name}]
+		key := testKey{test.Pkg, test.Name}
+		past := byTest[key]
 		row := contract.DeliveryTestComparison{
 			Package: test.Pkg, Test: test.Name, Repeat: int64(test.Repeat), Stream: test.Stream, Group: test.Group,
 			Outcome: test.Outcome, Now: test.Elapsed, Samples: int64(len(past)),
+		}
+		if len(history) != 0 && !seen[key] {
+			row.NewToHistory = ptr(true)
 		}
 		if len(past) >= 5 && test.Elapsed != nil && test.Outcome == "pass" {
 			median := ciTestMedian(past)

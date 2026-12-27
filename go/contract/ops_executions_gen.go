@@ -856,16 +856,17 @@ func (v *DeliveryStatusRequest) Validate() error {
 }
 
 type DeliveryTestComparison struct {
-	Delta   *float64 `json:"delta,omitempty"`
-	Group   string   `json:"group"`
-	Median  *float64 `json:"median,omitempty"`
-	Now     *float64 `json:"now,omitempty"`
-	Outcome string   `json:"outcome"`
-	Package string   `json:"package"`
-	Repeat  int64    `json:"repeat"`
-	Samples int64    `json:"samples"`
-	Stream  string   `json:"stream"`
-	Test    string   `json:"test"`
+	Delta        *float64 `json:"delta,omitempty"`
+	Group        string   `json:"group"`
+	Median       *float64 `json:"median,omitempty"`
+	NewToHistory *bool    `json:"newToHistory,omitempty"`
+	Now          *float64 `json:"now,omitempty"`
+	Outcome      string   `json:"outcome"`
+	Package      string   `json:"package"`
+	Repeat       int64    `json:"repeat"`
+	Samples      int64    `json:"samples"`
+	Stream       string   `json:"stream"`
+	Test         string   `json:"test"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

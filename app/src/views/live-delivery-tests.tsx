@@ -54,6 +54,13 @@ function SampleCount(p: { value: Measurement }) {
   </Show>;
 }
 
+function TestOutcome(p: { test: DeliveryTestComparison }) {
+  const label = () => p.test.outcome === 'pass' && p.test.newToHistory ? 'New to comparison' : outcome(p.test.outcome);
+  return <small class={p.test.outcome === 'fail' ? 'dt-failure' : undefined}>
+    {label()}<Show when={p.test.outcome !== 'pass' && p.test.newToHistory}> · New to comparison</Show>
+  </small>;
+}
+
 function SampleTree(p: { samples: DeliveryTestGroupSample[]; group: string }) {
   const tree = createMemo(() => {
     const ids = new Set(p.samples.map(sample => sample.id));
@@ -196,8 +203,10 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
                       <div>
                         <Button kind="quiet" icon="chevron-right" label={test.test} name={`${test.test}, open group ${test.group}, repeat ${test.repeat}`} onClick={event => open(test, event)} />
                         <small>{test.package}<Show when={test.repeat > 1}> · Repeat {test.repeat}</Show></small>
-                        <Show when={test.outcome !== 'pass' || test.samples === 0}>
-                          <small class={test.outcome === 'fail' ? 'dt-failure' : undefined}>{test.outcome === 'pass' ? 'No prior comparable sample' : outcome(test.outcome)}</small>
+                        <Show when={test.outcome !== 'pass' || test.newToHistory || test.samples === 0}>
+                          <Show when={test.outcome !== 'pass' || test.newToHistory} fallback={<small>No prior comparable sample</small>}>
+                            <TestOutcome test={test} />
+                          </Show>
                         </Show>
                       </div>
                       <Measures value={test} />
@@ -231,7 +240,8 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
                     <li class="dt-member">
                       <div>
                         <strong>{member.test}</strong>
-                        <small class={member.outcome === 'fail' ? 'dt-failure' : undefined}>{outcome(member.outcome)}<Show when={member.repeat > 1}> · Repeat {member.repeat}</Show></small>
+                        <TestOutcome test={member} />
+                        <Show when={member.repeat > 1}><small>Repeat {member.repeat}</small></Show>
                       </div>
                       <Measures value={member} />
                       <SampleCount value={member} />
