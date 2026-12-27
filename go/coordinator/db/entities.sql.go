@@ -153,10 +153,15 @@ func (q *Queries) EntCardExperiment(ctx context.Context, id string) (EntCardExpe
 
 const entCardProjectCounts = `-- name: EntCardProjectCounts :one
 SELECT coalesce((SELECT code FROM project_code WHERE project_id= $1::text AND current),'')::text AS code,
- (SELECT count(*) FROM task WHERE project_id= $1::text AND state IN ('queued','in_progress','waiting','paused'))::bigint AS open,
- (SELECT count(*) FROM execution WHERE project_id= $1::text AND state IN ('preparing','running'))::bigint AS running,
- (SELECT count(*) FROM question WHERE project_id= $1::text AND state='open' AND question_subject_live(id, task_id, data))::bigint AS questions
+ (CASE WHEN $2::boolean THEN (SELECT count(*) FROM task WHERE project_id= $1::text AND state IN ('queued','in_progress','waiting','paused')) ELSE 0 END)::bigint AS open,
+ (CASE WHEN $2::boolean THEN (SELECT count(*) FROM execution WHERE project_id= $1::text AND state IN ('preparing','running')) ELSE 0 END)::bigint AS running,
+ (CASE WHEN $2::boolean THEN (SELECT count(*) FROM question WHERE project_id= $1::text AND state='open' AND question_subject_live(id, task_id, data)) ELSE 0 END)::bigint AS questions
 `
+
+type EntCardProjectCountsParams struct {
+	ID            string
+	IncludeCounts bool
+}
 
 type EntCardProjectCountsRow struct {
 	Code      string
@@ -165,8 +170,9 @@ type EntCardProjectCountsRow struct {
 	Questions int64
 }
 
-func (q *Queries) EntCardProjectCounts(ctx context.Context, id string) (EntCardProjectCountsRow, error) {
-	row := q.db.QueryRow(ctx, entCardProjectCounts, id)
+// Project references need only the current code. Keep the aggregates inside CASE so even a generic plan skips them.
+func (q *Queries) EntCardProjectCounts(ctx context.Context, arg EntCardProjectCountsParams) (EntCardProjectCountsRow, error) {
+	row := q.db.QueryRow(ctx, entCardProjectCounts, arg.ID, arg.IncludeCounts)
 	var i EntCardProjectCountsRow
 	err := row.Scan(
 		&i.Code,
