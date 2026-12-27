@@ -27,8 +27,6 @@ const (
 	// sitePassRenewGap: a pass this young is the answer to a renewal too, so a site that refuses every pass is not
 	// signed in to on each try.
 	sitePassRenewGap = time.Minute
-	// fleetSiteTargetID names Fleet's own site, whose binding predates declared targets (site-agents.json).
-	fleetSiteTargetID = "web"
 )
 
 // siteSignInClient never follows a redirect: the credential goes to the declared origin only.
@@ -319,7 +317,7 @@ func sitePassGrant(q *Request, projectID, id string, refuse func(code int, cause
 		return none, refuse(403, "the project gives its sites to its own hosts only, and "+q.hostID()+" is not one (or the project does not use the browser tool)",
 			"add the host to the project's environments and browser to execution.tools")
 	}
-	if projectID == contract.ProductionBrowserProject && p.Config == nil && id == fleetSiteTargetID && !legacySiteRetired(secretDir(), projectID) {
+	if projectID == contract.ProductionBrowserProject && p.Config == nil && id == contract.ProductionBrowserTarget && !legacySiteRetired(secretDir(), projectID) {
 		grant := fleetSiteGrant()
 		if grant.reason != "" {
 			return none, refuse(409, "Fleet's own site credential is missing or damaged on the coordinator", "the owner installs project-browser/site-agents.json again")
@@ -391,7 +389,11 @@ func fleetSiteGrant() siteGrantStatus {
 	}
 	return siteGrantStatus{generation: sha256Text(access.ClientId + "\x00" + access.ClientSecret),
 		production: &contract.BrowserProductionAccess{Origin: contract.ProductionBrowserOrigin,
-			Headers: []contract.BrowserSecretHeader{{Name: "CF-Access-Client-Id", Value: access.ClientId}, {Name: "CF-Access-Client-Secret", Value: access.ClientSecret}},
-			ReadinessProbe: contract.BrowserProductionProbe{Path: "/api/ops/me", Method: http.MethodPost,
-				IdentityField: ptr("email"), ExpectedIdentity: ptr("site-agents")}}}
+			Headers:        []contract.BrowserSecretHeader{{Name: "CF-Access-Client-Id", Value: access.ClientId}, {Name: "CF-Access-Client-Secret", Value: access.ClientSecret}},
+			ReadinessProbe: fleetSiteProbe()}}
+}
+
+func fleetSiteProbe() contract.BrowserProductionProbe {
+	return contract.BrowserProductionProbe{Path: "/api/ops/me", Method: http.MethodPost, Status: ptr(int64(http.StatusOK)),
+		IdentityField: ptr("email"), ExpectedIdentity: ptr(contract.ProductionBrowserIdentity)}
 }

@@ -656,6 +656,7 @@ func (v *AttemptProbeTarget) Validate() error {
 }
 
 type BrowserAccessReply struct {
+	Capture      *bool                    `json:"capture,omitempty"`
 	ClientId     string                   `json:"clientId"`
 	ClientSecret string                   `json:"clientSecret"`
 	Generation   *string                  `json:"generation,omitempty"`
@@ -799,6 +800,7 @@ const (
 	CapabilityPublishingClosePrKeepBranchV1 Capability = "publishing-close-pr-keep-branch-v1"
 	CapabilityPublishingHygieneV1           Capability = "publishing-hygiene-v1"
 	CapabilityAgentSiteAccessV1             Capability = "agent-site-access-v1"
+	CapabilityFleetProductionCaptureV1      Capability = "fleet-production-capture-v1"
 	CapabilityRetentionTeardownV1           Capability = "retention-teardown-v1"
 	CapabilityWorkspaceReleaseV1            Capability = "workspace-release-v1"
 	CapabilityHostProjectCleanupV1          Capability = "host-project-cleanup-v1"
@@ -812,7 +814,7 @@ const (
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityPublishingHygieneV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityHostProjectCleanupV1, CapabilityWorktreeDehydrateV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityPublishingHygieneV1, CapabilityAgentSiteAccessV1, CapabilityFleetProductionCaptureV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityHostProjectCleanupV1, CapabilityWorktreeDehydrateV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {

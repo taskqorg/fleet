@@ -477,6 +477,11 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)
 		return
 	}
+	if deref(x.ProjectID) != f.project || f.project == contract.ProductionBrowserProject && x.MediaType == contract.SiteScreenshotMediaType &&
+		(!fullAccess(p) || isViewer(p)) {
+		gone()
+		return
+	}
 	body, err := open()
 	if err != nil {
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)

@@ -162,8 +162,8 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 	}
 	if origin != "" {
 		production := M{"origin": origin}
-		// Owner decision 1B (T-FLT-1110) applies to this exact site target and origin.
-		if contract.SiteCaptureTarget(projectID, targetID, origin) {
+		// Fleet production additionally needs the coordinator's run-level authorization.
+		if projectID == contract.CyprusBrowserProject && contract.SiteCaptureTarget(projectID, targetID, origin) {
 			production["capture"] = true
 		}
 		config["production"] = production
@@ -474,6 +474,15 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	}
 	if siteManaged(access.Managed) {
 		config["production"].(M)["managed"] = true
+	}
+	if siteManaged(access.Capture) {
+		if !siteManaged(access.Managed) || deref(access.Generation) == "" ||
+			!contract.FleetProductionCaptureTarget(browserProject(payload), deref(access.TargetId), origin) ||
+			deref(access.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity {
+			return nil, errors.New("browser-production-authority-unavailable")
+		}
+		production := config["production"].(M)
+		production["capture"], production["fleetReadOnly"] = true, true
 	}
 	node, err := managedBrowserRuntime(config)
 	if err != nil {

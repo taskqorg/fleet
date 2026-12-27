@@ -1091,6 +1091,7 @@ type dispatchExecution struct {
 	ID                    string               `json:"id"`
 	TaskID                *string              `json:"taskId,omitempty"`
 	SiteTargetID          string               `json:"siteTargetId,omitempty"` // frozen at queue time (runSiteTarget)
+	SiteBinding           *runSiteBinding      `json:"siteBinding,omitempty"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
 	HostID                *string              `json:"hostId,omitempty"`
@@ -1323,6 +1324,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		x.VerifyCheckoutOrigin, x.WorkingDirectory = false, nil
 	}
 	needsBrowser := false
+	needsProductionCapture := e.SiteBinding != nil && e.SiteBinding.Capture
 	diskExempt := e.BotContext != nil && e.BotContext.ProblemsDuty || e.NativeResumeOf != "" ||
 		e.AutomationSource == "builtin:wake" || x.OOMRetry != nil
 	if e.SessionID != "" {
@@ -1775,8 +1777,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// A capture session needs the browser whatever execution.tools or execution.profiles say.
 			// A missing browser outranks another missing tool, so the wait names the capability the task declared.
-			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID,
-				browserStartCapable(k.caps[id])) {
+			hostHasBrowser := browserStartCapable(k.caps[id]) &&
+				(!needsProductionCapture || contract.HasCapability(k.caps[id], string(contract.CapabilityFleetProductionCaptureV1)))
+			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID, hostHasBrowser) {
 				missingTool = "browser"
 			}
 			if missingTool != "" {

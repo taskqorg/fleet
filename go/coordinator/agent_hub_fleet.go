@@ -27,7 +27,10 @@ var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask",
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_answer", "problem_recover",
+	"session_start",
 }
+
+var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId", "role", "requestId", "text", "access", "branch"}
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
@@ -69,6 +72,23 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		}
 		schema := recOf(op.InputSchema)
 		props := recOf(schema["properties"])
+		if name == "session_start" {
+			if !fullAccess(person) || isViewer(person) || !slices.Contains(projects, contract.ProductionBrowserProject) {
+				continue
+			}
+			for field := range props {
+				if !slices.Contains(hubFleetVerificationFields, field) {
+					delete(props, field)
+				}
+			}
+			props["projectId"] = jsonBytes(hubProjectProp([]string{contract.ProductionBrowserProject}))
+			schema["required"] = jsonBytes(hubFleetVerificationFields)
+			schema["properties"] = jsonBytes(props)
+			schema["additionalProperties"] = json.RawMessage("false")
+			tools = append(tools, mcpserve.Tool{Name: name, InputSchema: jsonBytes(schema),
+				Description: "Start a task-linked Fleet web managed verification. Use projectId fleet, siteTargetId web, access read and branch false."})
+			continue
+		}
 		props["projectId"] = jsonBytes(hubProjectProp(projects))
 		// The hub binds collection reads to one project, including for owners.
 		delete(props, "projectIds")
@@ -134,6 +154,10 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Use the exact projectId from tools/list")
 	}
 	switch name {
+	case "session_start":
+		if !hubFleetVerificationAllowed(call.auth.person, body) {
+			return hubToolOutcome{}, fail(403, "Only task-linked read-only Fleet web verification is available")
+		}
 	case "questions_list":
 		body["projectIds"] = jsonBytes([]string{project})
 		delete(body, "excludeProjectIds")
@@ -206,6 +230,8 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		out.taskID = strPtr(v.Id)
 	case contract.TaskDetail:
 		out.taskID = strPtr(v.Id)
+	case contract.SessionStartReply:
+		out.taskID = optStr(jsonPathString(q.body, "taskId"))
 	case contract.QuestionAnswerReply:
 		out.taskID = optStr(firstString(jsonPathString(jsonBytes(v), "taskId"), jsonPathString(jsonBytes(v), "task_id")))
 	case contract.ProblemRecoverReply:
@@ -221,4 +247,17 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		})
 	}
 	return insertHubToolRun(q, c.auth, c.sessionID, name, out, c.started.UnixMilli(), time.Since(c.started).Milliseconds())
+}
+
+func hubFleetVerificationAllowed(person *Person, body rawObject) bool {
+	if !contract.FleetProductionCaptureTarget(body.text("projectId"), body.text("siteTargetId"), contract.ProductionBrowserOrigin) ||
+		string(body["branch"]) != "false" || !fleetCaptureSession(body.text("taskId"), body.text("access"), false, person) {
+		return false
+	}
+	for field := range body {
+		if !slices.Contains(hubFleetVerificationFields, field) {
+			return false
+		}
+	}
+	return body.text("role") != "" && body.text("role") != "reviewer" && body.text("requestId") != "" && body.text("text") != ""
 }

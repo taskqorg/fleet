@@ -996,8 +996,16 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, fai
 	if err != nil {
 		return nil, err
 	}
-	if b.MediaType == contract.SiteScreenshotMediaType && deref(e.ProjectID) != contract.CyprusBrowserProject {
-		return nil, fail(403, "Site screenshot must stay in its source project")
+	if b.MediaType == contract.SiteScreenshotMediaType {
+		switch deref(e.ProjectID) {
+		case contract.CyprusBrowserProject:
+		case contract.ProductionBrowserProject:
+			if deref(e.TaskID) == "" {
+				return nil, fail(403, "Fleet site screenshot needs a task-linked execution")
+			}
+		default:
+			return nil, fail(403, "Site screenshot must stay in its source project")
+		}
 	}
 	scope := "prod"
 	if e.Experiment != nil {

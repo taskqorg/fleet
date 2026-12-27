@@ -14,20 +14,27 @@ import (
 
 // Fleet's production browser binding uses the existing site-agents Access policy.
 const (
-	ProductionBrowserProject = "fleet"
-	ProductionBrowserOrigin  = "https://fleet.ufobe.com"
-	BrowserAccessBytes       = 4096
-	SiteAccessRefresh        = 10 * time.Minute
-	SiteAccessEvidenceAge    = SiteAccessRefresh + time.Minute
-	CyprusBrowserProject     = "cs"
-	CyprusCaptureOrigin      = "https://dev-next.cyprus.bz"
-	CyprusCaptureTargetID    = "dev-next"
-	SiteScreenshotMediaType  = "image/png; fleet-personal-data=possible"
+	ProductionBrowserProject  = "fleet"
+	ProductionBrowserOrigin   = "https://fleet.ufobe.com"
+	ProductionBrowserTarget   = "web"
+	ProductionBrowserIdentity = "site-agents"
+	BrowserAccessBytes        = 4096
+	SiteAccessRefresh         = 10 * time.Minute
+	SiteAccessEvidenceAge     = SiteAccessRefresh + time.Minute
+	CyprusBrowserProject      = "cs"
+	CyprusCaptureOrigin       = "https://dev-next.cyprus.bz"
+	CyprusCaptureTargetID     = "dev-next"
+	SiteScreenshotMediaType   = "image/png; fleet-personal-data=possible"
 )
 
-// SiteCaptureTarget reports the owner opt-in of decision 1B (T-FLT-1110): screenshots on exactly this site target.
+// SiteCaptureTarget identifies the exact targets with owner opt-in. Fleet also requires a run-level capture grant.
 func SiteCaptureTarget(projectID, targetID, origin string) bool {
-	return projectID == CyprusBrowserProject && targetID == CyprusCaptureTargetID && origin == CyprusCaptureOrigin
+	return projectID == CyprusBrowserProject && targetID == CyprusCaptureTargetID && origin == CyprusCaptureOrigin ||
+		FleetProductionCaptureTarget(projectID, targetID, origin)
+}
+
+func FleetProductionCaptureTarget(projectID, targetID, origin string) bool {
+	return projectID == ProductionBrowserProject && targetID == ProductionBrowserTarget && origin == ProductionBrowserOrigin
 }
 
 // BrowserBindingProduction is the file configuration. Header values are env

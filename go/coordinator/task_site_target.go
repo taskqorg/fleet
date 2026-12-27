@@ -95,6 +95,7 @@ func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
 type runSiteBinding struct {
 	Target     *contract.AgentSiteTarget `json:"target,omitempty"`
 	Generation string                    `json:"generation,omitempty"`
+	Capture    bool                      `json:"capture,omitempty"`
 }
 
 func freezeRunSiteBinding(q *Request, e *agentExecution, s agentSession) {
@@ -105,10 +106,13 @@ func freezeRunSiteBinding(q *Request, e *agentExecution, s agentSession) {
 		return
 	}
 	project := frozenSiteProject(q, e.ProjectSnapshot)
-	target, _ := selectSiteTarget(project.Config, project.Roles, s.ProjectID, s.Role, profile.ID, s.Access, e.SiteTargetID)
+	config := project.sessionSiteAccess(s.ProjectID, s.SiteTargetID, s.Role)
+	target, _ := selectSiteTarget(config, project.Roles, s.ProjectID, s.Role, profile.ID, s.Access, e.SiteTargetID)
 	e.SiteBinding = &runSiteBinding{Target: target}
 	if target != nil {
-		e.SiteBinding.Generation = siteAccessGrantOf(q, s.ProjectID, *target, project.Roles, nowMs()).generation
+		e.SiteBinding.Generation = project.runGrant(q, s.ProjectID, *target, nowMs()).generation
+		e.SiteBinding.Capture = s.SiteTargetID == target.Id && fleetCaptureSite(s.ProjectID, *target) &&
+			s.Branch != nil && fleetCaptureSession(s.TaskID, s.Access, *s.Branch, q.peopleSnapshot().person(s.DirectedBy))
 	}
 }
 
@@ -138,12 +142,12 @@ func runSiteAccessBlocked(q *Request, id string) string {
 	project := agentView[siteAccessProject](settings)
 	live := *e
 	live.State, live.StopRequested, live.TaskStopRequested = "running", nil, nil // judge the binding, not the ending
-	target, _, reason := siteTargetForRun(q, e.ProjectID, project, live)
+	target, _, reason, _ := siteTargetForRun(q, e.ProjectID, project, live)
 	if target == nil {
 		if !explicit && e.SiteBinding == nil {
 			return ""
 		}
 		return reason
 	}
-	return siteGrantForRun(live, siteAccessGrantOf(q, e.ProjectID, *target, project.Roles, nowMs())).reason
+	return siteGrantForRun(live, project.runGrant(q, e.ProjectID, *target, nowMs())).reason
 }

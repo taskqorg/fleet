@@ -349,16 +349,50 @@ func browserHidesPrivatePages(t *testing.T) {
 // The browser asks the run's owner before it opens a managed production site, and the owner asks the coordinator.
 func browserStopsAfterRevocation(t *testing.T) {
 	generation, status := "current", http.StatusOK
+	capture := true
 	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
-		noErr(t, json.NewEncoder(w).Encode(contract.BrowserAccessReply{Managed: new(true), Generation: &generation}))
+		noErr(t, json.NewEncoder(w).Encode(contract.BrowserAccessReply{Managed: new(true), Generation: &generation, Capture: &capture}))
 	}))
 	defer coordinator.Close()
-	dir := browserFixture(t, browserSiteFixture+`page.goto = async url => sends(await paused(url), expected);`, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
-	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	origin := contract.ProductionBrowserOrigin
+	dir := browserFixture(t, browserSiteFixture+`
+page.goto = async url => {
+  sends(await paused(url), expected);
+  sends(await paused(origin+'/api/ops/me', {}, {}, 'POST'), expected);
+  refuses(await paused(origin+'/api/ops/session_start', {}, {}, 'POST'));
+  refuses(await paused(origin+'/api/tools', {}, {}, 'POST'));
+  refuses(await paused(origin+'.invalid/live'));
+  refuses(await paused(cfg.previewOrigins[0]));
+};
+page.screenshot = async () => Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001080600000000000000','hex');
+`, enc(M{"fleet": M{"previewOrigins": []string{browserTestPreview}}}))
+	payload := M{"projectId": contract.ProductionBrowserProject}
+	cfg, err := browserConfig(payload, origin, contract.ProductionBrowserTarget)
 	noErr(t, err)
-	access := browserTestAccess(browserTestOrigin)
-	cfg["production"], access["production"].(M)["managed"] = M{"origin": browserTestOrigin, "managed": true}, true
+	if cfg["production"].(M)["capture"] != nil {
+		t.Fatal("target identity alone enabled Fleet production capture")
+	}
+	access := browserTestAccess(origin)
+	production := access["production"].(M)
+	production["readinessProbe"].(M)["identityField"] = "email"
+	production["readinessProbe"].(M)["expectedIdentity"] = contract.ProductionBrowserIdentity
+	t.Setenv("FLEET_BROWSER_EXECUTABLE", exe())
+	grant := typed[contract.BrowserAccessReply](json.RawMessage(enc(M{
+		"production": production, "managed": true, "capture": true, "generation": generation, "targetId": contract.ProductionBrowserTarget,
+	})))
+	authority, err := newBrowserAuthority(payload, grant)
+	noErr(t, err)
+	for _, other := range []contract.BrowserAccessReply{
+		{Capture: new(true), ClientId: "invented-id", ClientSecret: "invented-secret"},
+		{Capture: grant.Capture, Managed: grant.Managed, Generation: grant.Generation, Production: grant.Production, TargetId: new("other")},
+	} {
+		if _, err := newBrowserAuthority(payload, other); err == nil {
+			t.Error("received capture access without the exact managed grant")
+		}
+	}
+	cfg = authority.Config
+	cfg["captureDir"] = dir
 	cfg["timeoutMs"], cfg["checkGeneration"], cfg["generationCheckMs"], cfg["ownedExecutor"] = 3000, true, 60_000, exe()
 
 	// This process stands for the run, its guardian and its browser.
@@ -366,8 +400,8 @@ func browserStopsAfterRevocation(t *testing.T) {
 	id, err := identity(pid)
 	noErr(t, err)
 	owner := &mcpOwner{local: &workerMCPStore{root: pid, rootID: id}, onBrowserCall: func(string) bool { return true },
-		browser: &browserAuthority{Config: cfg, Node: exe(), Fence: &siteBrowserFence{Coordinator: coordinator.URL, Request: contract.BrowserAccessRequest{
-			Managed: new(true), ProjectId: "site", TargetId: new("dev-next"), Generation: new("current")}}},
+		browser: &browserAuthority{Config: cfg, Node: exe(), Fence: &siteBrowserFence{Coordinator: coordinator.URL, Capture: true, Request: contract.BrowserAccessRequest{
+			Managed: new(true), ProjectId: contract.ProductionBrowserProject, TargetId: new(contract.ProductionBrowserTarget), Generation: new("current")}}},
 		generations: map[string]*mcpGeneration{"g": {guardian: pid, guardianID: id,
 			targets: map[string]mcpTarget{"fleet-browser-chromium": {path: cfg["executable"].(string)}}}}}
 	root, err := os.MkdirTemp("/tmp", "fleet-browser-") // short: a socket path is limited to about 100 bytes
@@ -400,9 +434,36 @@ func browserStopsAfterRevocation(t *testing.T) {
 				t.Errorf("%s, %s: %v", name, action, err)
 			}
 		}
-		browserReplies(t, cfg, dir, access, []browserStep{{"navigate", M{"url": browserTestOrigin}, reply}})
+		browserReplies(t, cfg, dir, access, []browserStep{{"navigate", M{"url": origin}, reply}})
 	}
-	check("current grant", `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`)
+	loaded := `{"result":null,"url":"https://fleet.ufobe.com/","title":"[redacted]"}`
+	check("current grant", loaded)
+	cmd := browserCommand(cfg, dir, false)
+	pipe, err := browserPipe(access)
+	noErr(t, err)
+	defer pipe.Close()
+	cmd.ExtraFiles = []*os.File{pipe}
+	cmd.Stdin = strings.NewReader(
+		enc(M{"id": 1, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": origin + "/live"}}}) + "\n" +
+			enc(M{"id": 2, "method": "tools/call", "params": M{"name": "screenshot", "arguments": M{}}}))
+	out, err := cmd.CombinedOutput()
+	noErr(t, err)
+	if !strings.Contains(string(out), "possiblePersonalData") {
+		t.Fatalf("missing sensitive capture receipt: %s", out)
+	}
+	pictures, err := filepath.Glob(filepath.Join(dir, "browser-capture-*", "*.png"))
+	noErr(t, err)
+	if len(pictures) != 1 {
+		t.Fatalf("expected one capture, got %v", pictures)
+	}
+	marked, err := isSiteScreenshot(pictures[0])
+	noErr(t, err)
+	if !marked {
+		t.Error("PNG lost its sensitive classification")
+	}
+	capture = false
+	check("capture revoked without a generation change", "")
+	capture = true
 	generation = "next"
 	check("replaced grant", "")
 	generation, status = "current", http.StatusForbidden

@@ -186,17 +186,26 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 		caller = &contract.ProjectSiteAccessCaller{Availability: contract.ProjectSiteAccessAvailabilityUnknown, ReasonCode: "applicability_unknown"}
 		out.ForCaller = caller
 	}
-	if project.Config == nil {
+	config := project.Config
+	var run agentExecution
+	if caller != nil {
+		run, _ = getExecution(q, agent)
+		if config == nil && run.SiteBinding != nil && run.SiteBinding.Capture && run.SiteBinding.Target != nil &&
+			run.ProjectID == pid && !legacySiteRetired(secretDir(), pid) {
+			config = &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: []contract.AgentSiteTarget{*run.SiteBinding.Target}}
+		}
+	}
+	if config == nil {
 		return out
 	}
-	out.Mode = &project.Config.Mode
-	if project.Config.Mode == contract.AgentSiteAccessModeNotAWebApp {
+	out.Mode = &config.Mode
+	if config.Mode == contract.AgentSiteAccessModeNotAWebApp {
 		if caller != nil {
 			caller.Availability, caller.ReasonCode = contract.ProjectSiteAccessAvailabilityNotApplicable, "not_a_web_app"
 		}
 		return out
 	}
-	if len(project.Config.Targets) == 0 {
+	if len(config.Targets) == 0 {
 		if caller != nil {
 			caller.Availability, caller.ReasonCode, caller.NextAction = contract.ProjectSiteAccessAvailabilityUnavailable, "target_missing", ptr("configure")
 		}
@@ -210,21 +219,18 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 			eligible = append(eligible, h)
 		}
 	}
-	var run agentExecution
 	var runTarget *contract.AgentSiteTarget
 	if caller != nil {
-		var err error
 		caller.ReasonCode = "run_not_active"
-		run, err = getExecution(q, agent)
-		if err == nil {
+		if run.ID != "" {
 			var role string
-			runTarget, role, caller.ReasonCode = siteTargetForRun(q, pid, project, run)
+			runTarget, role, caller.ReasonCode, _ = siteTargetForRun(q, pid, project, run)
 			caller.Role = optStr(role)
 		}
 		caller.Availability = contract.ProjectSiteAccessAvailabilityUnavailable
 	}
-	for _, target := range project.Config.Targets {
-		grant := siteAccessGrantOf(q, pid, target, project.Roles, now)
+	for _, target := range config.Targets {
+		grant := project.runGrant(q, pid, target, now)
 		view := projectSiteTarget(pid, target, grant, eligible, now)
 		if grant.reason == "" && (project.Execution == nil || !slices.Contains(project.Execution.Tools, "browser") || len(project.Environments) == 0) {
 			view.State, view.ReasonCode, view.NextAction = contract.ProjectSetupCheckStateMissing, "browser_environment_missing", ptr("configure")

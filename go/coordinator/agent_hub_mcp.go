@@ -1471,6 +1471,10 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		if deref(x.ProjectID) != pid {
 			return fail(404, "Unknown artifact")
 		}
+		if pid == contract.ProductionBrowserProject && x.MediaType == contract.SiteScreenshotMediaType &&
+			(!fullAccess(auth.person) || isViewer(auth.person)) {
+			return fail(404, "Unknown artifact")
+		}
 		if err := checkCaptureTransportRead(txCtx, a, x); err != nil {
 			return err
 		}
