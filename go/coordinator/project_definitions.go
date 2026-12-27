@@ -338,6 +338,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		beforeSettings = recOf(recOf(json.RawMessage(head.Content))["settings"])
 	}
 	afterSettings := recOf(bundle["settings"])
+	if !create && fplanSummarySetting(beforeSettings) != fplanSummarySetting(afterSettings) {
+		if err := scheduleProjectFplanTrackers(q, id); err != nil {
+			return nil, err
+		}
+	}
 	var callerSession string
 	if q.agent != "" {
 		if callerExec, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:")); err == nil {

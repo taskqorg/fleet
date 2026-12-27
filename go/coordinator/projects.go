@@ -23,11 +23,13 @@ import (
 	"unicode/utf8"
 
 	"fleet/contract"
+
 	"fleet/coordinator/db"
 	"fleet/errtrack"
 	"fleet/harnessrelease"
 	"fleet/mcpserve"
 	"fleet/projectpublisher"
+	"github.com/jackc/pgx/v5"
 )
 
 func repoRoot() string {
@@ -122,7 +124,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	"worktree": {"envMode": "worktree", "baseRef": null, "startFromOrigin": true, "branchPrefix": "fleet", "linkPaths": [], "sharedDirectories": []},
 	"scripts": {"setup": null, "teardown": null, "check": null}, "setupStart": "wait",
 	"execution": {"tools": [], "forge": false, "profiles": [], "environment": null},
-	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
+	"integration": {"fplanSummary": "auto", "mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
 	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
 	"errors": {"bugsink": [], "ignore": []},
 	"presets": [], "data": "internal", "outsideAgents": null, "outsideConnections": [], "risks": {}, "approvals": {}, "taskRunBudget": 15}`), &d); err != nil {
@@ -461,6 +463,13 @@ func projectSettings(p any) (rawObject, []string, error) {
 					var days int64
 					if err := json.Unmarshal(y, &days); err != nil || days < 0 || days > 3650 {
 						return nil, nil, bad("integration.staleBaseDays")
+					}
+				}
+				if k == "integration" && x == "fplanSummary" {
+					switch rawText(y) {
+					case "always", "auto", "off":
+					default:
+						return nil, nil, bad("integration.fplanSummary")
 					}
 				}
 				if k == "integration" && x == "branchUpdateMethod" {
@@ -906,6 +915,10 @@ func init() {
 			return contract.QuestionAskReply{}, fail(400, "Resume placement requires a technical blocker")
 		}
 		taskLaunch := isTrue(r.TaskLaunch)
+		fplanRound := isTrue(r.FplanRound)
+		if fplanRound && (r.TaskId == nil || r.OwnerAction != nil || r.Blocker != nil || taskLaunch) {
+			return contract.QuestionAskReply{}, fail(400, "Use the fplan anchor taskId for an agreement round")
+		}
 		if taskLaunch && (r.Choice != nil || deref(r.Blocker) == "product") {
 			return contract.QuestionAskReply{}, fail(400, "A task launch question cannot also be a product decision")
 		}
@@ -989,13 +1002,41 @@ func init() {
 			}
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = firstString(s.TaskID, ex.TaskID), &s.ID, &ex.ID, &q.agent
 		}
+		// PM and Hub rounds may be created from a conversation outside the held anchor.
+		if fplanRound {
+			task, err := fplanTask(q, *taskID)
+			if err != nil {
+				return v, err
+			}
+			if deref(task.ProjectID) != r.ProjectId {
+				return v, errNotFound
+			}
+			if deref(task.HoldReason) != holdReasonFplan {
+				if _, err := q.db().FplanLatest(q.ctx(), task.ID); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return v, fail(409, "The explicit anchor has no agreement")
+					}
+					return v, err
+				}
+			}
+			if !mayDecideTask(q, task.ID) {
+				return v, fail(403, "A task controller must record the agreement round")
+			}
+			ask.TaskID = task.ID
+		}
 		var holder string
 		if r.OwnerAction != nil {
 			holder, err = configureOwnerQuestionAction(q, *r.OwnerAction, &ask)
 		} else if r.Blocker != nil {
 			holder, err = configureTaskBlocker(q, *r.Blocker, &ask)
 		} else {
-			holder, err = configureProductChoice(q, r, &ask)
+			choiceArgs := r
+			if fplanRound && r.Choice == nil {
+				args := *r
+				args.TaskId = nil // the agreement anchor was checked above
+				choiceArgs = &args
+			}
+			holder, err = configureProductChoice(q, choiceArgs, &ask)
 		}
 		if err != nil {
 			return v, err

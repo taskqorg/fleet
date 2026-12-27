@@ -158,6 +158,8 @@ const youtrackEarlySource = "youtrack-closed-early"
 type youtrackIssue struct {
 	ID         string              `json:"id"`
 	Key        string              `json:"idReadable"`
+	Summary    string              `json:"summary"`
+	Reporter   youtrackRef         `json:"reporter"`
 	Project    youtrackRef         `json:"project"`
 	Updated    int64               `json:"updated"`
 	Resolved   *int64              `json:"resolved"`
@@ -649,6 +651,24 @@ func youtrackApply(q *Request, b db.YoutrackBinding, issue youtrackIssue, events
 	hasLink := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if !hasLink && issue.Reporter.ID == b.BotUserID {
+		known, err := q.db().FplanSummaryIssueKnown(q.ctx(), db.FplanSummaryIssueKnownParams{BindingID: &b.ID, IssueID: &issue.ID})
+		if err != nil {
+			return err
+		}
+		if !known && strings.HasPrefix(issue.Summary, "Fleet fplan ") {
+			known, err = q.db().FplanSummaryIssueCreating(q.ctx(), db.FplanSummaryIssueCreatingParams{BindingID: &b.ID, TaskID: issue.Summary})
+			if err != nil {
+				return err
+			}
+		}
+		if known {
+			if hint != nil {
+				return youtrackReceipt(q, b, issue.ID, hint.key(), hint.Revision, false)
+			}
+			return nil
+		}
 	}
 	assignment, ambiguous := youtrackLatestAssignment(b, events)
 	active := issue.Resolved == nil && issue.assignee() == b.BotUserID

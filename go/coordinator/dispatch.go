@@ -3713,7 +3713,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			briefTask = firstString(run.DeliveryID, run.TaskID)
 		}
 	}
+	hasAgreement := false
 	if briefTask != "" {
+		anchors, err := q.db().FplanAnchorsForTask(q.ctx(), db.FplanAnchorsForTaskParams{ProjectID: briefProject, LinkedTask: briefTask})
+		if err != nil {
+			return none, err
+		}
+		hasAgreement = len(anchors) > 0
 		head, err := taskStartText(q, briefTask, briefProject)
 		if err != nil {
 			return none, err
@@ -3724,6 +3730,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			input = head + "\n" + input
 		}
+	}
+	if hasAgreement {
+		input = "This task has an accepted agreement. Call fplan_get with taskId " + briefTask +
+			" for the source outcomes, current revision and verification criteria.\n" + input
 	}
 	var earlier []contract.EarlierReview
 	if liveSession.ReviewHead != "" && briefTask != "" {
@@ -3869,8 +3879,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 				}
 			}
 			p.FleetOperations = rawList(opsList)
-		} else if toolPerson != nil && task != "" && deref(d.ProjectID) != "" {
-			names := taskWorkerOperationNames(q, task)
+		} else if toolPerson != nil && (task != "" || hasAgreement) && deref(d.ProjectID) != "" {
+			var names []string
+			if task != "" {
+				names = taskWorkerOperationNames(q, task)
+			}
+			if hasAgreement {
+				names = append(names, "fplan_get", "fplan_apply")
+			}
 			ops := make([]agentOperation, 0, len(names))
 			for _, name := range names {
 				op := contract.Operations[name]

@@ -70,6 +70,8 @@ Start the report with a `head_sha: <40-character head SHA>` line, then a `## Ver
 
 ## Contracts the reviewer checks
 
+For an enrolled fplan task, read `fplan_get` before checking reports. Use the accepted IDs and current criteria, including the separate goal. Record each observed verification with its applicable version and evidence link through `fplan_apply` when authorized.
+
 1. What the owner asked for: the quoted owner text, the task's acceptance items and any agreement round linked there.
 2. The repository instructions: `AGENTS.md`, `fleet.md`, the `README.md` contracts along the changed paths, and the specq pages they cite at the pinned commit (`$FLEET_INPUT_DIR/context-sources/` when present).
 3. The open blocking findings of the earlier reports.
