@@ -68,7 +68,7 @@ func main() {
 	if command != "selftest" {
 		done = spanDestination(command)
 		name := "unknown" // never the raw argument
-		if slices.Contains([]string{"install-local", "stage-candidate", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup"}, command) {
+		if slices.Contains([]string{"install-local", "stage-candidate", "replay-executor", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup"}, command) {
 			name = command
 		}
 		finish = obs.Root("update." + name)
@@ -93,7 +93,10 @@ func main() {
 }
 
 func run(args []string) error {
-	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	if len(args) > 0 && args[0] == "replay-executor" {
+		return replayExecutor(args[1:])
+	}
+	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>"
 	if len(args) > 1 && args[0] == "idle" {
 		home, _ := os.UserHomeDir()
 		release, err := updatedrain.Begin(home, "executor", false) // the lease an update restart holds
