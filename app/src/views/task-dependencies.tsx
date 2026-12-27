@@ -42,8 +42,8 @@ export function TaskDependencies(props: { task: Task }) {
     setBusy(true);
     setError('');
     try {
-      if (action === 'replace') await op('task_update', { taskId: props.task.id, waiveDependencyId: dependsOn, replaceDependencyId: replaceWith });
-      else await op('task_dependency_set', { taskId: props.task.id, dependsOn, action });
+      await op('task_dependency_set', { taskId: props.task.id, dependsOn, action,
+        ...(action === 'replace' ? { replaceDependencyId: replaceWith } : {}) });
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

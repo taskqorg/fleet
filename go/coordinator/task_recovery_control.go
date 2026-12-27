@@ -203,7 +203,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "fail":
 		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "", operatorRetry, closedProblem)
 	case "supersede":
-		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
+		reason, out.RewiredTaskIds, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
 	default:
 		return out, fail(400, "Expected retry, offer, complete_with_gap, fail or supersede")
 	}
@@ -400,24 +400,64 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	return t, latest, kind, nil
 }
 
-func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL, reason string) (string, error) {
+func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL, reason string) (string, []string, error) {
 	source, pr, err := recoverySupersession(q, t, latest, sourceID, prURL)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	visible, err := q.db().TaskDependencyDownstream(q.ctx(), t.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := rewireSupersededDependencies(q, t.ID, source.ID, reason); err != nil {
+		return "", nil, err
+	}
+	var rewired, sameProject []string
+	for _, dependent := range visible {
+		rewired = append(rewired, dependent.TaskID)
+		if deref(dependent.ProjectID) == deref(t.ProjectID) {
+			sameProject = append(sameProject, dependent.TaskID)
+		}
 	}
 	// Cancel through the normal transition. A superseded task has no accepted result of its own.
 	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	evidence := struct {
-		TaskID   string           `json:"taskId"`
-		Delivery deliveryMergedPR `json:"delivery"`
-	}{source.ID, pr}
+		TaskID         string           `json:"taskId"`
+		Delivery       deliveryMergedPR `json:"delivery"`
+		RewiredTaskIDs []string         `json:"rewiredTaskIds"`
+	}{source.ID, pr, sameProject}
 	if err := audit(q, "task:"+t.ID, "superseded_by", nil, evidence,
 		auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return fmt.Sprintf("Superseded by %s (%s). %s", firstString(deref(source.Code), source.ID), pr.URL, reason), nil
+	return fmt.Sprintf("Superseded by %s (%s). %s", firstString(deref(source.Code), source.ID), pr.URL, reason), rewired, nil
+}
+
+func rewireSupersededDependencies(q *Request, duplicate, source, reason string) error {
+	// An existing edge authorizes the coordinator to follow the predecessor's
+	// replacement in the same project, including for cross-project dependents.
+	return unscopedNoVal(q, func() error {
+		dependents, err := q.db().TaskDependencyDownstream(q.ctx(), duplicate)
+		if err != nil {
+			return err
+		}
+		for _, dependent := range dependents {
+			if err := q.db().TaskLifecycleLock(q.ctx(), dependent.TaskID); err != nil {
+				return err
+			}
+			if err := changeTaskDependency(q, dependent.TaskID, dependent.ProjectID, duplicate, source, reason); err != nil {
+				// A cycle path can identify tasks outside the caller's scope.
+				var conflict *HTTPError
+				if errors.As(err, &conflict) && conflict.Code == 409 {
+					return fail(409, "Cannot rewire the duplicate's dependencies. Check for a cycle or a changed link.")
+				}
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func recoverySupersession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, sourceID, prURL string) (source db.Task, pr deliveryMergedPR, err error) {
