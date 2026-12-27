@@ -2086,10 +2086,20 @@ func TestSQLRules(t *testing.T) {
 		}
 
 		var listed contract.SessionsListReply
-		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}}, headers, &listed)
+		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}, "group": "attention", "sort": "-activity"}, headers, &listed)
 		if len(listed.Sessions) != 3 {
 			t.Fatalf("bot filter returned %+v", listed.Sessions)
 		}
+		for _, row := range listed.Sessions {
+			want := contract.SessionOrigin("person")
+			if row.Id == home {
+				want = "bot"
+			}
+			if row.Origin == nil || *row.Origin != want || string(row.SortKey[0]) != `"3"` {
+				t.Fatalf("unexpected origin or attention group for %s: %v %s", row.Id, row.Origin, row.SortKey[0])
+			}
+		}
+		call("bot_stop", doc{"botId": bot, "expectedExecutionId": unrelated["executionId"]}, 409)
 		if changes := contract.Operations["sessions_list"].Changes; !slices.Equal(changes, []string{"session", "execution", "question", "bot"}) {
 			t.Fatalf("sessions_list invalidates on %v", changes)
 		}

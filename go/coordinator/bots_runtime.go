@@ -1022,7 +1022,7 @@ func botResumeText(q *Request, b *botFull) (string, error) {
 }
 
 // stopBotRuns uses the standard execution stop lifecycle for a snapshot of the bot’s active turns.
-func stopBotRuns(q *Request, botID string, limit *int32) ([]contract.BotStopAllOutcome, error) {
+func stopBotRuns(q *Request, botID string, limit *int32, expected *string) ([]contract.BotStopAllOutcome, error) {
 	b, err := readBot(q, botID)
 	if err != nil {
 		return nil, err
@@ -1036,6 +1036,9 @@ func stopBotRuns(q *Request, botID string, limit *int32) ([]contract.BotStopAllO
 	ids, err := q.db().BotRunsActive(q.ctx(), db.BotRunsActiveParams{BotID: &b.Id, Lim: limit})
 	if err != nil {
 		return nil, err
+	}
+	if expected != nil && len(ids) > 0 && ids[0] != *expected {
+		return nil, fail(409, "The active run changed. Review the bot’s runs and try again")
 	}
 	out := make([]contract.BotStopAllOutcome, 0, len(ids))
 	for _, id := range ids {
@@ -1053,7 +1056,7 @@ func stopBotRuns(q *Request, botID string, limit *int32) ([]contract.BotStopAllO
 
 func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, error) {
 	out := contract.BotStopReply{BotId: r.BotId}
-	stops, err := stopBotRuns(q, r.BotId, ptr(int32(1)))
+	stops, err := stopBotRuns(q, r.BotId, ptr(int32(1)), r.ExpectedExecutionId)
 	if err != nil || len(stops) == 0 {
 		return out, err
 	}
@@ -1067,7 +1070,7 @@ func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, e
 }
 
 func botStopAllOp(q *Request, r *contract.BotStopAllRequest) (contract.BotStopAllReply, error) {
-	stops, err := stopBotRuns(q, r.BotId, nil)
+	stops, err := stopBotRuns(q, r.BotId, nil, nil)
 	return contract.BotStopAllReply{BotId: r.BotId, Outcomes: stops}, err
 }
 

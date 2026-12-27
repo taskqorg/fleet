@@ -1135,12 +1135,15 @@ const sessionProjectIDs = `(CASE WHEN jsonb_typeof(d.payload->'focus'->'projectI
 
 // sessionOrigin: how a conversation began (contract SessionOrigin), first match: an agent step of a Lab trial (its
 // pipeline run has an experiment) or of a pipeline run; a fork (forkOf, session_fork); a bot's conversation, trigger
-// when it has a subject (a firing opens those, bots_runtime.go botConversation), bot without one; a start from a
+// when it has a subject (a firing opens those, bots_runtime.go botConversation), person for session_start, else bot; a start from a
 // Telegram message (its start request is the update tg:<id>, telegram.go telegramDeliver); a start for a task by task
 // autostart, by an agent (created_by_session_id) or a delegation child; else a person's start.
 const sessionOrigin = `(CASE WHEN d.pipeline_run_id IS NOT NULL THEN CASE WHEN EXISTS (SELECT 1 FROM execution r WHERE r.id=d.pipeline_run_id AND r.experiment_id IS NOT NULL) THEN 'lab' ELSE 'pipeline' END
  WHEN jsonb_typeof(d.payload->'forkOf')='object' THEN 'fork'
- WHEN d.bot_id IS NOT NULL THEN CASE WHEN d.subject IS NULL THEN 'bot' ELSE 'trigger' END
+ WHEN d.bot_id IS NOT NULL THEN CASE
+   WHEN d.subject IS NOT NULL THEN 'trigger'
+   WHEN nullif(d.start_request,'') IS NOT NULL THEN 'person'
+   ELSE 'bot' END
  WHEN d.payload->>'startRequest' LIKE '%:tg:%' THEN 'telegram'
  WHEN d.task_id IS NOT NULL AND (d.payload->>'startRequest' LIKE '%:autostart:%' OR d.created_by_session_id IS NOT NULL OR d.parent_execution_id IS NOT NULL) THEN 'task'
  ELSE 'person' END)`
@@ -1156,11 +1159,12 @@ const sessionAgent = "coalesce(x.harness,x.agent_harness)"
 // project grouping puts the sessions waiting for an answer first, as one group with the empty key and the label
 // "waiting" (pages/conversations.md, owner 2026-11-25: Waiting for you first, then by project).
 var sessionGroups = map[string]string{
-	"none":    `left(x.id,0)`,
-	"project": `(CASE WHEN x.state='waiting' THEN '' ELSE coalesce(x.project_id,'~') END COLLATE "C")`,
-	"agent":   `(` + sessionLine + ` COLLATE "C")`,
-	"room":    `(coalesce('r:' || (` + sessionRoom + `),'~') COLLATE "C")`,
-	"state":   `(CASE x.state WHEN 'waiting' THEN '1' WHEN 'failed' THEN '2' WHEN 'running' THEN '3' WHEN 'preparing' THEN '4' WHEN 'idle' THEN '5' WHEN 'succeeded' THEN '6' ELSE '7' END)`,
+	"attention": `(CASE WHEN x.open_questions>0 THEN '1' WHEN x.state='failed' THEN '2' WHEN x.state IN ('preparing','running','waiting') THEN '3' ELSE '4' END)`,
+	"none":      `left(x.id,0)`,
+	"project":   `(CASE WHEN x.state='waiting' THEN '' ELSE coalesce(x.project_id,'~') END COLLATE "C")`,
+	"agent":     `(` + sessionLine + ` COLLATE "C")`,
+	"room":      `(coalesce('r:' || (` + sessionRoom + `),'~') COLLATE "C")`,
+	"state":     `(CASE x.state WHEN 'waiting' THEN '1' WHEN 'failed' THEN '2' WHEN 'running' THEN '3' WHEN 'preparing' THEN '4' WHEN 'idle' THEN '5' WHEN 'succeeded' THEN '6' ELSE '7' END)`,
 }
 var sessionGroupLabels = map[string]string{"project": "CASE WHEN x.state='waiting' THEN 'waiting' ELSE x.project_id END", "agent": sessionLineLabel, "room": sessionRoomLabel, "state": "x.state"}
 
@@ -1201,7 +1205,7 @@ func sessionOrderOf(group, sort *string) (sessionOrder, error) {
 	}
 	G, found := sessionGroups[g]
 	if !found {
-		return sessionOrder{}, fail(400, "group must be project, state, agent, room or none")
+		return sessionOrder{}, fail(400, "group must be project, state, agent, room, attention or none")
 	}
 	s := defaultSessionSort
 	if sort != nil {

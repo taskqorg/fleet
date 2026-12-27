@@ -56,6 +56,7 @@ func bothWays(sorts map[string]string) []string {
 
 // view: one operator-app view state; Project holds nil for "no project".
 type view struct {
+	Bot      string            `json:"bot,omitempty"`
 	View     string            `json:"view"`
 	Focus    string            `json:"focus,omitempty"`
 	Group    string            `json:"group,omitempty"`
@@ -232,7 +233,7 @@ func viewProblem(v any) string {
 			if _, ok := strs(x); !ok {
 				return "sel must be a list of ids"
 			}
-		case k == "q" || k == "preset":
+		case k == "q" || k == "preset" || k == "bot":
 			if _, ok := jsonString(x); !ok {
 				return k + " must be a string"
 			}
@@ -331,6 +332,10 @@ func parseView(input, origin string) (view, bool) {
 			if x := viewDec(raw, true); x != "" {
 				v.Preset = x
 			}
+		case "bot":
+			if x := viewDec(raw, true); x != "" {
+				v.Bot = x
+			}
 		case "q":
 			if x := viewDec(raw, true); x != "" {
 				v.Q = x
@@ -427,6 +432,9 @@ func formatView(v view) string {
 	}
 	if has("preset") && v.Preset != "" {
 		ps["preset"] = viewEnc(v.Preset)
+	}
+	if has("bot") && v.Bot != "" {
+		ps["bot"] = viewEnc(v.Bot)
 	}
 	if has("q") && v.Q != "" {
 		ps["q"] = viewEnc(v.Q)

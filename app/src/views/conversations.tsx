@@ -15,9 +15,10 @@ import { useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
 import type { SessionRow as ContractSessionRow } from '../../../contracts/generated/ops.ts';
 import { DEFAULT_SESSION_GROUP, DEFAULT_SESSION_SORT, SESSION_ORIGINS, type SessionOrigin } from '../../../packages/view-url/view-url.ts';
-import { nextUrl } from '../url.ts';
+import { nextUrl, useUrlView } from '../url.ts';
 import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
 import { useListPage, ListPagePanel, type ListPage } from '../list-page.tsx';
+import { BotConversations } from './bot-conversations.tsx';
 import { SYSTEM_VIEWS } from '../system-views.ts';
 
 const GROUPS = [['project', 'Project'], ['state', 'State'], ['agent', 'Agent'], ['room', 'Room'], ['none', 'None']] as const;
@@ -28,11 +29,18 @@ const TERMINAL: readonly string[] = finishedStates.session;
 const WAITING = statesOf('session', ['waiting']) as string[];
 const titleOf = (s: SessionRow) => s.title ?? 'New conversation';
 /** How a conversation began, in words (Started by, owner "ok" F1, 2026-11-26). */
-const ORIGIN_LABEL: Record<SessionOrigin, string> = { person: 'Person', telegram: 'Telegram', trigger: 'Trigger', task: 'Task', bot: 'Bot', fork: 'Fork', pipeline: 'Pipeline', lab: 'Lab' };
+const ORIGIN_LABEL: Record<SessionOrigin, string> = { person: 'Person', telegram: 'Telegram', trigger: 'Automation', task: 'Task', bot: 'Direct chat', fork: 'Fork', pipeline: 'Pipeline', lab: 'Lab' };
 /** A subject's kind as the row shows it (host, task, pr, ...); the head names it in full. */
 const subjectKind = (s: string | null | undefined) => (s ? s.slice(0, Math.max(0, s.indexOf(':'))) || s : '');
 
 export function Conversations() {
+  const route = useUrlView('conversations');
+  return <Show when={route.view.bot} keyed fallback={<AllConversations />}>{code =>
+    <BotConversations code={code} view={route.view} />
+  }</Show>;
+}
+
+function AllConversations() {
   const [focused, focusRow] = useWorkSelection();
   // Pinned conversations stay whatever the filter, search or grouping (OR-12): read by id with no filter but the archived
   // list the view shows, so an archived pin never shows among active conversations or the other way round. Active and
