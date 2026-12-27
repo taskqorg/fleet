@@ -22,8 +22,13 @@ with_pg=false
 if [[ ${1:-} == --pg ]]; then with_pg=true; shift; fi
 [[ ${1:-} == -- && $# -gt 1 ]] || usage
 shift
-[[ $(uname -s) == Linux && ${TMPDIR:-} == /* ]] ||
-  refuse "requires Linux and an absolute, disk-backed TMPDIR"
+if [[ $(uname -s) != Linux ]]; then
+  if $with_pg && [[ -n ${FLEET_EXECUTION_ID:-} ]]; then
+    refuse 'PostgreSQL fixture requires Linux. Continue the Fleet task via a technical blocker with resumePlacement: postgresql_fixture.'
+  fi
+  refuse "requires Linux"
+fi
+[[ ${TMPDIR:-} == /* ]] || refuse "requires an absolute, disk-backed TMPDIR"
 base=$(realpath -e -- "$TMPDIR") || refuse "TMPDIR does not exist"
 require_disk "$base"
 if [[ -n ${FLEET_GO_TEST_OUT:-} ]]; then
@@ -56,8 +61,11 @@ trap 'exit 143' TERM
 export TMPDIR="$scratch" GOTMPDIR="$scratch" FLEET_CHECK_SCRATCH=1
 export TMP="$TMPDIR" TEMP="$TMPDIR"
 if $with_pg; then
+  for bin in /usr/lib/postgresql/*/bin; do
+    [[ ! -x $bin/initdb ]] || PATH="$bin:$PATH"
+  done
   for tool in initdb pg_ctl psql; do
-    command -v "$tool" >/dev/null || refuse "$tool is missing from PATH"
+    command -v "$tool" >/dev/null || refuse "PostgreSQL fixture tool $tool is missing from PATH"
   done
   pgdata="$scratch/pg"
   # Keep the descriptor path for sockets only. Sandboxes need real paths for

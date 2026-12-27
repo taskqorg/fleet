@@ -4,7 +4,7 @@ Every agent attempt: read [fleet.md](fleet.md) first, then every shared-core fil
 
 For feature and bugfix work, find the affected topic in the [specification guide](docs/README.md) and read and edit its owning specification. Change `fleet.md` for core invariants, architecture boundaries or the subsystem map. The domain contracts under `docs/contracts/` are binding subsystem specifications.
 
-On Linux Fleet, use the [heavy-check path](docs/designs/fleet-host-cleanup.md#linux-fleet-heavy-checks) for temporary PostgreSQL fixtures and full Go checks. Keep heavy checks in sequence and use the runner's `TMPDIR` for temporary files.
+For temporary PostgreSQL fixtures, follow [task placement](docs/contracts/execution-and-dispatch.md#readiness-and-placement) before bootstrap and use the [Linux Fleet heavy-check path](docs/designs/fleet-host-cleanup.md#linux-fleet-heavy-checks). Keep heavy checks in sequence and use the runner's `TMPDIR` for temporary files.
 
 Architecture standard: docs/designs/fleet-standard.md; rules checked by go/coordinator/design_rules_test.go. Its [engineering principles](docs/designs/fleet-standard.md#engineering-principles) bind every attempt.
 

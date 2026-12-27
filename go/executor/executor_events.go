@@ -294,6 +294,9 @@ func capabilities(browserReady bool, versions []contract.HarnessVersion) []strin
 			c = append(c, contract.ToolCapability(tool))
 		}
 	}
+	if platform() == string(contract.PlatformLinux) && hasPostgreSQLFixtureTools() {
+		c = append(c, contract.ToolCapability(contract.PostgreSQLFixtureTool))
+	}
 	fleetRepo := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
 	if forgeRepoGrantedRef(fleetRepo) {
 		if os.Getenv("FLEET_HOST_ID") == projectpublisher.Executor {

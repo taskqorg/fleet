@@ -47,6 +47,7 @@ RETURNING id;
 -- report stored without its place in the sequence counts from the start of the run that made it.
 SELECT DISTINCT coalesce(e.host_id,'')::text AS host_id,
  (e.data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
+ (e.data->'environmentBlockers' @> '{"postgresql_fixture":true}')::boolean AS postgresql_fixture,
  (e.data->'environmentBlockers' @> '{"avoid_current_host":true}' AND NOT EXISTS (
    SELECT 1 FROM execution s JOIN command sc ON sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=e.host_id
     AND sc.seq > coalesce((e.data->>'avoidHostSeq')::bigint,
