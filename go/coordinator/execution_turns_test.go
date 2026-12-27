@@ -1982,12 +1982,12 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		// A message's turn pins the bot's hosts as its settings revision stores them.
-		hosted, session, pinned := newID(), "", ""
+		hosted, pinned := newID(), ""
 		e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": hosted, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
+		var openedChat contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"botId": hosted, "requestId": newID()}, e.ownerHeaders(), &openedChat)
+		session := openedChat.SessionId
 		lifecycleSQL(t, e, `UPDATE bot_revision SET home_host='invented-home', spare_host='invented-spare' WHERE bot_id=$1`, hosted)
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM session WHERE bot_id=$1`, hosted).Scan(&session); err != nil {
-			t.Fatal(err)
-		}
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
 			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", fleetFor(q, fleetWake))
 			if err == nil && (sent.execution == nil || sent.execution.BotContext == nil) {
@@ -2075,6 +2075,33 @@ func TestSQLRules(t *testing.T) {
 		legacyID, _ := legacy["sessionId"].(string)
 		if legacyID == "" || legacyID == firstID || legacyID == secondID {
 			t.Fatalf("legacy Run now reused a direct conversation: %v", legacy)
+		}
+		// Persist both kinds of pin through the normal operation, then edit the bot while its legacy conversation exists.
+		var beforePrefs, afterPrefs contract.PersonSettings
+		e.opInto(t, "person_settings_get", doc{}, headers, &beforePrefs)
+		restore := make(map[string][]string)
+		for _, list := range []string{"library", "conversations", "nav"} {
+			restore[list] = beforePrefs.RowPins[list]
+		}
+		defer call("person_settings_set", doc{"rowPins": restore, "railPinned": beforePrefs.RailPinned}, 200)
+		botPin, historicalPin := "bot:"+bot, "session:"+legacyID
+		pins := map[string][]string{
+			"library": {botPin}, "conversations": {legacyID}, "nav": {botPin, historicalPin},
+		}
+		call("person_settings_set", doc{"rowPins": pins, "railPinned": true}, 200)
+		settings["soul"] = "Invented persona"
+		call("bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 2, "settings": settings}, 200)
+		e.opInto(t, "bot_get", doc{"botId": bot, "settingsRevision": 3, "standingInstructions": true}, headers, &detail)
+		if deref(detail.Bot.ConversationId) != legacyID || detail.Bot.Settings.Soul != "Invented persona" || detail.StandingInstructions == nil {
+			t.Fatalf("bot settings or the historical destination could not be read back: %+v", detail.Bot)
+		}
+		e.opInto(t, "session_view", doc{"sessionId": legacyID}, headers, &view)
+		e.opInto(t, "person_settings_get", doc{}, headers, &afterPrefs)
+		if view.Head.Id != legacyID || !afterPrefs.RailPinned ||
+			!slices.Equal(afterPrefs.RowPins["library"], pins["library"]) ||
+			!slices.Equal(afterPrefs.RowPins["conversations"], pins["conversations"]) ||
+			!slices.Equal(afterPrefs.RowPins["nav"], pins["nav"]) {
+			t.Fatalf("the bot edit changed a historical conversation or its pins: %+v", afterPrefs.RowPins)
 		}
 		for session, want := range map[any]string{firstID: "high", secondID: "high", legacyID: "medium"} {
 			context := call("session_context", doc{"sessionId": session}, 200)
