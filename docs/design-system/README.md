@@ -132,6 +132,22 @@ A full-design result must come from an execution admitted under the current sele
 4. The answered card, conversation marker and Previous answers show the stored option, quoted note or “no note”, and delivery time and recipient or the reason delivery is waiting. A waiting conversation run shows the reason on its run line.
 5. A new design card after Request changes shows new pictures or explains why the pictures were kept. Fleet flags identical pictures as “Same pictures as Q-… (changes requested)” and asks the agent for one line of explanation while keeping the card available.
 
+#### Repair a selected reference
+
+A writer that cannot replay the selected reference can open a technical blocker with
+`question_ask.designRepair.artifactIds` naming the retained package that needs a repair. Fleet
+resolves the existing designer from the current selection and sends one ordinary message with the
+blocker, decision and previous package. Both conversations must belong to the same task and project
+and pass the current conversation and project grants. Holds, dependencies and unrelated blocking
+questions apply. If the route is unavailable the ordinary blocker records why and goes to its usual handler.
+
+The designer retains a new supplemental package from that repair turn and returns it with
+`question_ask.designRepair`, using the blocker ID as `questionId` and the new stored originals
+as `artifactIds`. Fleet checks their producing execution, project, task and hashes against the
+previous package and the selection. The reply on the original blocker wakes the same writer with
+the new artifact references. The original selection remains in force and the writer still proves
+the comparison. A material difference follows the ordinary owner decision route.
+
 ### Minor UI fast-track
 
 Use `minor-ui` for local fixes to focus, spacing, copy or labels that leave the existing interaction, meaning, navigation and shared design contract intact. Review confirms that scope. Uncertain impact follows the full workflow. The fast-track skips design and design review.

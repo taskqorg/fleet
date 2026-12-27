@@ -1891,6 +1891,7 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
+	DesignRepair           *designRepair      `json:"designRepair,omitempty"`
 	HumanOnly              bool               `json:"humanOnly,omitempty"`
 	InstalledGap           string             `json:"installedGap,omitempty"`
 	TaskFailureTriage      *taskFailureTriage `json:"taskFailureTriage,omitempty"`
@@ -2215,6 +2216,12 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if err := questionAnswerAuthority(q, cur); err != nil {
 		return nil, err
+	}
+	if data.DesignRepair != nil && data.DesignRepair.Designer != "" {
+		answer, err = designRepairAnswer(q, cur, *data.DesignRepair, answer, artifactIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if cur.State == db.QuestionStateOpen {
 		reason, err := staleQuestionAnswerReason(q, cur)
