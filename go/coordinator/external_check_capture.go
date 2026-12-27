@@ -204,7 +204,7 @@ func (c *externalCapture) prepareGitLab(q *Request, pr deliveryMergedPR, origin 
 		return nil
 	}
 	f.GitLab = observed.GitLab
-	f.DeliveryAt, f.InstalledVersion, f.InstalledSHA = observed.DeliveredAt, observed.GitLab.SHA, observed.GitLab.SHA
+	f.DeliveryAt = observed.DeliveredAt
 	c.healthURL = settings.HealthURL
 	return nil
 }
@@ -222,7 +222,7 @@ func (c *externalCapture) record(q *Request) error {
 		switch {
 		case err != nil:
 			f.InstallationGap = "gitlab_health_unavailable"
-		case sha != f.InstalledSHA:
+		case sha != f.GitLab.SHA:
 			f.InstallationGap = "gitlab_installation_changed"
 		}
 	}
@@ -306,7 +306,7 @@ func (f *externalCaptureFacts) finish(c *externalCapture, at time.Time) {
 		before.DocumentRelease != f.DocumentRelease || !valueOr(before.CoordinatorStart).Equal(valueOr(f.CoordinatorStart)) ||
 		!bytes.Equal(jsonBytes(before.GitLab), jsonBytes(f.GitLab)):
 		f.InstallationGap = "installation_changed_during_capture"
-	case f.DocumentRelease != "" && f.DocumentRelease != deref(c.request.DocumentRelease):
+	case f.DocumentRelease == "" || f.DocumentRelease != deref(c.request.DocumentRelease):
 		f.InstallationGap = "document_release_unverified"
 	}
 	switch {
