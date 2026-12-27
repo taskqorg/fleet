@@ -89,6 +89,8 @@ var youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCa
 }
 
 var errYoutrackIdentity = fail(503, "Could not confirm the bound YouTrack connection identity")
+var errYoutrackIdentityMismatch = errors.New("YouTrack connection identity differs from the binding")
+var errYoutrackReadDenied = fail(403, "YouTrack denied read access")
 
 func youtrackBoundOpen(ctx context.Context, a *App, b db.YoutrackBinding) (youtrackCall, func(), error) {
 	call, release, err := youtrackOpen(ctx, a, b.ProjectID)
@@ -96,9 +98,17 @@ func youtrackBoundOpen(ctx context.Context, a *App, b db.YoutrackBinding) (youtr
 		return nil, nil, err
 	}
 	me, err := youtrackRead[youtrackRef](ctx, call, "handoff_identity", struct{}{})
-	if err != nil || me.ID != b.BotUserID {
+	if err != nil {
+		release()
+		return nil, nil, errors.Join(errYoutrackIdentity, err)
+	}
+	if !youtrackEntityID.MatchString(me.ID) {
 		release()
 		return nil, nil, errYoutrackIdentity
+	}
+	if me.ID != b.BotUserID {
+		release()
+		return nil, nil, errors.Join(errYoutrackIdentity, errYoutrackIdentityMismatch)
 	}
 	return call, release, nil
 }
@@ -109,6 +119,9 @@ func youtrackRead[T any](ctx context.Context, call youtrackCall, tool string, ar
 	if line.Outcome != contract.CallOutcomeOk {
 		if line.Status == 404 && deref(line.ErrorCode) == "http-404" {
 			return out, errNotFound
+		}
+		if line.Status == 401 || line.Status == 403 {
+			return out, errYoutrackReadDenied
 		}
 		return out, fail(503, "YouTrack "+tool+" could not be verified")
 	}

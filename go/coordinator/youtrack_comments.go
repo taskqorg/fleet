@@ -567,6 +567,11 @@ func youtrackCommentLookup(ctx context.Context, a *App, b db.YoutrackBinding, w 
 	if _, err := youtrackReadIssue(ctx, call, b, w.IssueID); err != nil {
 		return unknown
 	}
+	return youtrackCommentReceipt(ctx, call, b, w)
+}
+
+func youtrackCommentReceipt(ctx context.Context, call youtrackCall, b db.YoutrackBinding, w db.YoutrackCommentWork) youtrackCommentResult {
+	unknown := youtrackCommentResult{Err: errYoutrackCommentUnknown}
 	type written struct {
 		Author youtrackRef `json:"author"`
 		Target struct {
@@ -577,7 +582,7 @@ func youtrackCommentLookup(ctx context.Context, a *App, b db.YoutrackBinding, w 
 	}
 	posts := map[string]youtrackPosted{}
 	args := map[string]string{"issue": w.IssueID, "start": strconv.FormatInt(w.SentAt.Add(-youtrackOverlap).UnixMilli(), 10), "end": strconv.FormatInt(nowMs(), 10)}
-	err = youtrackActivities(ctx, call, "handoff_own_comments", args, func(e written) {
+	err := youtrackActivities(ctx, call, "handoff_own_comments", args, func(e written) {
 		if e.Author.ID == b.BotUserID && !e.Target.Deleted && e.Target.valid() &&
 			strings.HasSuffix(e.Target.Text, "\n\n"+youtrackCommentMarker(w)) {
 			posts[e.Target.ID] = e.Target.youtrackPosted
