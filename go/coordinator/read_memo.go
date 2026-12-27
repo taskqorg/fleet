@@ -89,6 +89,11 @@ var memoStatements = []string{
 	"-- name: TaskDeliveryPublisher ", "-- name: TaskDeliveryVerificationOwnsExecution ", "-- name: TaskDeliveryVerificationAttempts ",
 	"-- name: TaskTurnsAfter ", "-- name: TaskExecutionHasDeletedRequiredOriginal ", "-- name: TaskHasEarlierRequiredOriginal ",
 	"-- name: TaskAcceptanceArtifacts ", "-- name: ArtExecution ", "-- name: ArtOfExecution ",
+	// The paused-owner retry control rechecks the same readiness and replay facts.
+	"-- name: TaskRecoveryProblems ", "-- name: TaskHasActiveLinkedExecutions ", "-- name: TaskWakePendingReply ",
+	"-- name: TaskReplyRecoveryBlocked ", "-- name: TaskReviewChangeState ", "-- name: SessionByID ",
+	// Retry and fail can read the same retained change closure.
+	"-- name: ForgeRetirementClosureTimes ",
 }
 
 // memoFacts: what project_readiness reads again and never writes, so a repeat is answered once also while it queues

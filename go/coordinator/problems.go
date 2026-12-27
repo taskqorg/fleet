@@ -1111,19 +1111,21 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		return contract.ProblemGetReply{}, err
 	}
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
-	// Every action of a recovery check reads the same task, project, run and delivery again (memoStatements).
-	out.Recovery, err = memoReads(q, func(q *Request) (*contract.ProblemRecoveryEligibility, error) {
-		return problemRecovery(q, p, r)
+	// The paused-owner control uses its own operator check and shares identical
+	// reads with the recovery actions in this snapshot.
+	return memoReads(q, func(q *Request) (contract.ProblemGetReply, error) {
+		recovery, err := problemRecovery(q, p, r)
+		out.Recovery = recovery
+		if err == nil && p.State == "open" && valueOr(out.Problem.OwnerPaused) && p.OwnerBotID != nil {
+			if problemRecoveryRetryEligible(q, p) {
+				out.CanRetryPausedOwner = ptr(true)
+			}
+			if isBotResumableByCaller(q, *p.OwnerBotID) {
+				out.CanResumeOwner = ptr(true)
+			}
+		}
+		return out, err
 	})
-	if err == nil && p.State == "open" && out.Problem.OwnerPaused != nil && *out.Problem.OwnerPaused && p.OwnerBotID != nil {
-		if problemRecoveryRetryEligible(q, p) {
-			out.CanRetryPausedOwner = ptr(true)
-		}
-		if isBotResumableByCaller(q, *p.OwnerBotID) {
-			out.CanResumeOwner = ptr(true)
-		}
-	}
-	return out, err
 }
 
 // problemRecovery: the recovery actions of a Problem and what blocks each, nil for a source without any.
