@@ -427,6 +427,20 @@ END)));
 DROP POLICY IF EXISTS project_scope ON limit_reading_latest;
 CREATE POLICY project_scope ON limit_reading_latest FOR ALL TO public USING (fleet_visible(project_id));
 
+-- live_execution_hour_dirty
+ALTER TABLE live_execution_hour_dirty ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON live_execution_hour_dirty;
+CREATE POLICY project_scope ON live_execution_hour_dirty FOR ALL TO public USING (fleet_visible(project_id));
+DROP POLICY IF EXISTS source_append ON live_execution_hour_dirty;
+CREATE POLICY source_append ON live_execution_hour_dirty FOR INSERT TO public WITH CHECK ((pg_trigger_depth() > 0));
+
+-- live_execution_hour_scope
+ALTER TABLE live_execution_hour_scope ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON live_execution_hour_scope;
+CREATE POLICY live ON live_execution_hour_scope AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))));
+DROP POLICY IF EXISTS project_scope ON live_execution_hour_scope;
+CREATE POLICY project_scope ON live_execution_hour_scope FOR ALL TO public USING (fleet_visible(project_id));
+
 -- managed_account
 ALTER TABLE managed_account ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON managed_account;

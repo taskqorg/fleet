@@ -57,8 +57,6 @@ WITH bounds AS (
    AND NOT coalesce(e.project_id, '-') = ANY($10::text[])
    AND ($11::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($11::text[]))
    AND CASE $8::text
-    WHEN 'executions_started' THEN e.kind = 'agent_run' AND e.started_at >= w.lo AND e.started_at < w.hi
-    WHEN 'executions_failed' THEN e.kind = 'agent_run' AND e.state = 'failed' AND e.ended_at >= w.lo AND e.ended_at < w.hi
     WHEN 'executions_working' THEN e.kind = 'agent_run' AND e.started_at < w.hi AND (e.ended_at > w.lo OR e.ended_at IS NULL)
     WHEN 'spend_observed' THEN e.kind NOT IN ('pipeline_run','pipeline_step')
       AND e.started_at < w.hi AND (e.ended_at > w.lo OR e.ended_at IS NULL OR e.started_at >= w.lo)
@@ -70,8 +68,6 @@ WITH bounds AS (
 ), counts AS (
  SELECT b.kind, b.from_at, e.id, e.in_focus, e.started_at, e.ended_at, e.observed_end
  FROM bounds b JOIN eligible e ON CASE $8::text
-   WHEN 'executions_started' THEN e.started_at >= b.from_at AND e.started_at < b.to_at
-   WHEN 'executions_failed' THEN e.ended_at >= b.from_at AND e.ended_at < b.to_at
    WHEN 'executions_working' THEN e.started_at < b.to_at AND e.observed_end > greatest(e.started_at, b.from_at)
    ELSE false END
 ), usage_source AS MATERIALIZED (
@@ -187,11 +183,7 @@ WITH bounds AS (
  END
 ), samples AS MATERIALIZED (
  SELECT c.kind, c.from_at, c.id, c.in_focus, true AS known, false AS incomplete,
-   CASE $8::text
-    WHEN 'executions_started' THEN jsonb_build_array(extract(epoch FROM c.started_at))
-    WHEN 'executions_failed' THEN jsonb_build_array(extract(epoch FROM c.ended_at))
-    ELSE jsonb_build_array(extract(epoch FROM c.started_at),extract(epoch FROM c.observed_end))
-   END AS facts
+   jsonb_build_array(extract(epoch FROM c.started_at),extract(epoch FROM c.observed_end)) AS facts
  FROM counts c
  UNION ALL
  SELECT t.kind,t.from_at,t.id,true,num_nonnulls(t.tin,t.tout,t.cr,t.cw)>0,
