@@ -143,6 +143,7 @@ function SeparateBotChat(props: { id: string; project?: string; onClose: () => v
   });
   const reason = () => !online.value ? 'Offline'
     : read.error ? 'Bot unavailable' : !target() ? 'Checking the bot'
+    : read.data?.canEdit === false ? 'This account can only read this bot'
     : props.project && props.project !== target()?.projectId ? 'The bot is outside the selected project' : undefined;
   let panelRoot: HTMLElement | undefined;
   const close = () => {

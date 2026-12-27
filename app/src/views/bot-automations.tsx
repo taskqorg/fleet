@@ -221,7 +221,7 @@ export function BotAutomations(props: {
                   ]} />
                   <KvRow icon="clock" label="Last outcome" value={
                     <Show when={current()} fallback={<span class="muted">Current outcome unknown · observation is stale</span>}>
-                    <Show when={item().lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => {
+                    <Show when={item().lastRun} keyed fallback={<span class="muted">No outcome observed</span>}>{run => {
                       const state = run.state;
                       return (
                         <span class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>

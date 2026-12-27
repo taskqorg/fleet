@@ -176,7 +176,8 @@ export function BotDetail(props: {
     return t;
   }));
 
-  const chatDisabled = () => !online.value ? 'Offline' : props.botReadStale ? 'Checking the bot' : undefined;
+  const chatDisabled = () => !online.value ? 'Offline' : props.botReadStale || props.canEdit === undefined
+    ? 'Checking the bot' : !props.canEdit ? 'This account can only read this bot' : undefined;
   const runAction = async (kind: 'new' | 'pause' | 'stop', opener: HTMLElement) => {
     if (actionBusy() || (kind === 'new' && chatDisabled())) return;
     setActionBusy(true); setActionError(''); setActionNote('');
@@ -669,7 +670,7 @@ function BotConfiguration(props: {
             <Button label={sourceLabel()} icon="file-text" returnKey={memory() ? 'memory-source' : 'settings-source'}
               onClick={e => go(sectionPath() + '&source=' + (memory() ? 'memory' : 'settings'), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
             <Show when={!memory()} fallback={
-              <Button label="Back to Configuration" icon="arrow-left" iconOnly onClick={() => closeWork(settingsPath())} />
+              <Button label="Return to Configuration" icon="arrow-left" iconOnly onClick={() => closeWork(settingsPath())} />
             }>
               <Button label="Open memory" icon="chevron-right"
                 returnKey="bot-memory" onClick={e => go(memoryPath(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
