@@ -1,29 +1,32 @@
 import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { HostRow, LiveHostHistoryReply, LiveHostInterval, RunnerRun } from '../../../../contracts/generated/ops.ts';
+import type { HostRow, LiveHostHistoryReply, LiveHostHourly, RunnerRun } from '../../../../contracts/generated/ops.ts';
 import { LiveChevron } from './live-chevron.tsx';
+import { hostActivityBucket } from './host-activity.ts';
 import { HostTimeline } from './host-timeline.tsx';
 import { DataTable } from './tables.tsx';
 import { Button, HarnessMark } from './primitives.tsx';
-import { LiveHistoryPlot } from './figure-tile.tsx';
+import { LiveHourlyBars, liveBarScales, type LiveHourCursor } from './live-hourly-bars.tsx';
 import type { HostBandProps } from './host-band.tsx';
 
-const noHistory = Array<null>(12).fill(null);
 const harnessColumns = ['codex', 'claude', 'antigravity'] as const;
 
 export function HostCapacity(p: {
   heading?: JSX.Element;
-  cursor: { selected: () => number | undefined; preview: (i?: number) => void; keep: (i?: number) => void };
-  resources: (host: () => HostRow, info: boolean) => JSX.Element;
+  cursor: LiveHourCursor;
+  hourly: (hostId: string) => () => LiveHostHourly | undefined;
+  resources: (host: () => HostRow, hourly: () => LiveHostHourly | undefined, info: boolean) => JSX.Element;
   band: (id: string) => HostBandProps | undefined;
   names: ReadonlyMap<string, string>;
   stateFor: (host: HostRow, online: boolean, now: number) => { text: string; tone: string };
-  interval: (history: LiveHostHistoryReply | null, index?: number) => string;
   runs: readonly RunnerRun[];
   partial: boolean;
   hosts: readonly HostRow[];
   history: LiveHostHistoryReply | null;
-  recent?: LiveHostInterval;
+  recordedFrom: number;
+  relatedTask?: string;
+  onRelatedTask?: (code?: string) => void;
+  focused?: boolean;
   fresh: (host: HostRow) => boolean;
   now: number;
   stale: boolean;
@@ -40,12 +43,13 @@ export function HostCapacity(p: {
     const values = p.hosts.map(value);
     return values.every(x => x != null) ? values.reduce<number>((n, x) => n + x!, 0) : undefined;
   };
-  const startsCeiling = () => Math.max(1, ...p.history?.hosts.flatMap(item => item.buckets.map(bucket => bucket.starts)) ?? []);
-  const launches = (id: string) => p.history?.hosts.find(item => item.hostId === id)?.buckets;
-  const starts = (id: string, index = p.cursor.selected()) => {
-    const buckets = launches(id);
-    return index == null ? buckets?.reduce((count, bucket) => count + bucket.starts, 0) : buckets?.[index]?.starts;
+  const jobsCeiling = () => {
+    const byHour = Map.groupBy(p.runs.filter(run => run.kind === 'host_job' && run.startedAt != null),
+      run => JSON.stringify([run.hostId, Math.floor(run.startedAt! / hostActivityBucket)]));
+    return 10 * Math.ceil(Math.max(1, ...Array.from(byHour.values(), entries => entries.length)) / 10);
   };
+  const startsLastHour = (id: string) =>
+    p.history?.hosts.find(item => item.hostId === id)?.buckets.reduce((count, bucket) => count + bucket.starts, 0);
   const value = (n?: number | null) => <span class="mono" data-zero={n === 0 ? '' : undefined}>{n ?? '–'}</span>;
   const slots = (used?: number, limit?: number | null) => <>{value(used)}<span class="slot-divider">/</span>{value(limit)}</>;
   return <DataTable label="Host capacity" cls="host-capacity" keepColumns head={<tr>
@@ -57,7 +61,7 @@ export function HostCapacity(p: {
       <th scope="row" aria-label="Total"><span aria-hidden="true">∑</span></th>
       <td>{slots(sum(host => online(host) ? host.running : undefined), sum(host => online(host) ? host.slotLimit : undefined))}</td>
       <For each={harnessColumns}>{harness => <td>{value(sum(host => online(host) ? host.runningByHarness[harness] ?? 0 : undefined))}</td>}</For>
-      <td>{value(sum(host => starts(host.id)))}</td><td />
+      <td>{value(!p.historyStale && p.cursor.selected == null ? sum(host => startsLastHour(host.id)) : undefined)}</td><td />
     </tr>
     <For each={hosts()} keyed={host => host.id}>{host => {
       const id = host().id;
@@ -65,26 +69,33 @@ export function HostCapacity(p: {
       const state = () => p.stale ? { text: 'Status unconfirmed', tone: 'neutral' } : p.stateFor(host(), online(host()), p.now);
       const band = () => p.band(id);
       const expanded = () => !p.passive && p.opened === id;
-      const describe = (index?: number) => {
-        const n = starts(id, index);
-        return `${index == null ? 'Last hour' : p.interval(p.history, index)} · ${n == null ? 'Launches unavailable' : n + ' launches'}${p.historyStale ? ' · stale' : ''}`;
-      };
+      const hourly = p.hourly(id);
+      const ownRuns = () => p.runs.filter(run => run.hostId === id && run.kind !== 'tool_run');
+      const allowedRuns = () => new Set(ownRuns().map(run => run.id));
+      const selected = () => hourly()?.points.find(point => point.fromMs === p.cursor.selected);
+      const starts = () => p.cursor.selected == null ? p.historyStale ? undefined : startsLastHour(id) : selected()?.starts;
+      const related = () => p.relatedTask && ownRuns().some(run => run.taskCode === p.relatedTask);
+      const samples = () => hourly()?.points.map(point => ({
+        value: point.starts,
+        related: !!p.relatedTask && ownRuns().some(run => run.taskCode === p.relatedTask && run.startedAt != null &&
+          run.startedAt >= point.fromMs && run.startedAt < point.toMs),
+        reason: point.outsideStarts ? point.outsideStarts + ' outside Focus' : undefined,
+      }));
       const toggle = () => p.onOpened(expanded() ? undefined : id);
       const heading = () => <><LiveChevron /><span class="host-dot" aria-hidden="true" /><span class="host-label">{name()}</span></>;
       return <>
-        <tr class="host-line" data-tone={band()?.problem && state().tone !== 'danger' ? 'attention' : state().tone}>
+        <tr class="host-line" data-related={related() ? '' : undefined} data-tone={band()?.problem && state().tone !== 'danger' ? 'attention' : state().tone}>
           <th scope="row"><Show when={!p.passive} fallback={<span class="host-static" aria-label={name() + ' · ' + state().text}>{heading()}</span>}>
             <button type="button" aria-expanded={expanded() ? "true" : "false"} data-live-return={`host:${id}`}
               aria-label={name() + ' · ' + state().text} data-tip={name() + ' · ' + state().text} onClick={toggle}>{heading()}</button>
           </Show></th>
           <td>{slots(online(host()) ? host().running : undefined, online(host()) ? host().slotLimit : undefined)}</td>
           <For each={harnessColumns}>{harness => <td>{value(online(host()) ? host().runningByHarness[harness] ?? 0 : undefined)}</td>}</For>
-          <td><span class="starts"><b data-tip={describe(p.cursor.selected())}>{value(starts(id))}</b>
-            <LiveHistoryPlot label={name() + ' launches'} ceiling={startsCeiling()} values={launches(id)?.map(bucket => bucket.starts) ?? noHistory}
-              describe={describe} selected={p.cursor.selected()} onPreview={p.passive ? undefined : p.cursor.preview}
-              onSelect={p.passive || !launches(id) ? undefined : p.cursor.keep} />
+          <td><span class="starts"><b data-tip={p.cursor.selected == null ? 'Starts in the last hour' : 'Starts in the inspected UTC hour'}>{value(starts())}</b>
+            <LiveHourlyBars label={name() + ' starts'} samples={samples()} scale={liveBarScales.Starts}
+              cursor={p.cursor} format={String} />
           </span></td>
-          <td class="metrics">{p.resources(host, false)}</td>
+          <td class="metrics">{p.resources(host, hourly, false)}</td>
         </tr>
         <Show when={expanded() || p.passive && band()?.problem}><tr><td class="runlist" colspan={7}>
           <div class="slot-panel">
@@ -96,18 +107,15 @@ export function HostCapacity(p: {
             </div>
             <Show when={band()?.problem}>{problem => <p class="t-attention">{problem()}</p>}</Show>
             <div class="slot-resources">
-              <Show when={expanded() && p.recent} keyed>{recent =>
-                <span><b class="mono">{recent.starts}</b> starts · 15 min
-                  <Show when={recent.outsideStarts}><span class="muted"> · {recent.outsideStarts} outside</span></Show>
-                </span>
-              }</Show>
-              {p.resources(host, true)}
               <Show when={!p.passive && band()?.onOpen}>{open => <Button cls="slot-system" kind="quiet" label="System" returnKey={`host-system:${id}`} onClick={open()} />}</Show>
+              {p.resources(host, hourly, true)}
             </div>
             <Show when={!p.passive}>
               <HostTimeline host={online(host()) ? host() : undefined}
-                slots={band()?.slots?.filter(slot => slot.state !== 'idle') ?? []}
-                runs={p.runs.filter(run => run.hostId === id && run.kind !== 'tool_run')} partial={p.partial} now={p.now} />
+                slots={band()?.slots?.filter(slot => slot.state !== 'idle' &&
+                  (!p.focused || slot.state !== 'busy' || !!slot.returnKey && allowedRuns().has(slot.returnKey.slice(`slot:${id}:`.length)))) ?? []}
+                runs={ownRuns()} jobsCeiling={jobsCeiling()} partial={p.partial} recordedFrom={p.recordedFrom} now={p.now}
+                cursor={p.cursor} relatedTask={p.relatedTask} onRelatedTask={p.onRelatedTask} />
             </Show>
           </div>
         </td></tr></Show>

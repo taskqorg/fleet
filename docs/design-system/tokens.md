@@ -21,6 +21,7 @@ Colour carries meaning only ([principles §1](principles.md#1-density-and-calm))
 | `attention-*` | Waiting for a person, warnings, problems. `-fg` text, `-bg` badge fill, `-soft` block fill, `-line` block border. |
 | `danger-*` | Failed, apply error, destructive confirm. |
 | `running-*` | In progress, running, preparing when active. |
+| `related-fg` | Highlighted task paths, their identifiers and their legend key in Live. |
 | `success-*` | Completed, succeeded, applied, online. |
 | `neutral-*` | Queued, paused, cancelled, unknown. |
 | `estimated-fg` | Estimated numbers ([number](controls/number.md)). |

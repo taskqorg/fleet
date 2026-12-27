@@ -62,7 +62,7 @@ export function LiveRow(p: LiveRowProps) {
         <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span>{" "}</Show><span class="lr-text">{r.title}</span></span>
         {r.facts}
         <Show when={r.related}><span class="sr-only">Related to inspected Delivery evidence</span></Show>
-        <Show when={r.workStatus}>{status => <span class="lr-work-status">{status()}</span>}</Show>
+        <Show when={r.workStatus}>{status => <span class="lr-work-status" data-attention={r.kind === 'event' && r.state === 'waiting' ? '' : undefined}>{status()}</span>}</Show>
       </>
     );
     if (r.kind === 'delivery') return <><Show when={r.expanded !== undefined}><LiveChevron /></Show><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><Show when={!r.stageInFacts}><StageChip stage={r.stage} /></Show>{r.facts}</>;
@@ -110,10 +110,10 @@ type ProjectColumn = typeof projectColumns[number];
 
 const projectIcons = ['activity','list','hourglass','circle-check'] as const;
 const projectTips = ['Running or preparing','Other open tasks','Queued or held','Done today · local time','Completed in the last 24 hours'];
-export function LiveProjectHeader(p:{heading?:JSX.Element;icons?:boolean}={}) {
+export function LiveProjectHeader(p:{heading?:JSX.Element;icons?:boolean;hours?:24|168}={}) {
   return <div class="live-project-grid live-project-head">{p.heading}
     <For each={projectColumns}>{(name,i) => <span data-tip={projectTips[i()]} aria-label={projectTips[i()]}>
-      <Show when={p.icons && i() < 4} fallback={name}><Icon name={projectIcons[i()]} label={name}/></Show>
+      <Show when={p.icons && i() < 4} fallback={name === '24h' && p.hours === 168 ? '7d' : name}><Icon name={projectIcons[i()]} label={name}/></Show>
     </span>}</For>
   </div>;
 }
@@ -121,17 +121,22 @@ export function LiveProjectHeader(p:{heading?:JSX.Element;icons?:boolean}={}) {
 export function LiveProjectRow(p: {
   tile?:JSX.Element; icons?:boolean; queueTip?:string;
   name: string; running?: number; open?: number; queued?: number; done?: number; partial?: boolean;
-  history: readonly (number | null)[]; stale?: boolean;
+  history: readonly (number | null)[]; plot?: JSX.Element; hours?: 24 | 168; stale?: boolean; related?: boolean;
   completed: JSX.Element; onOpen?: () => void; passive?: boolean; returnKey?: string;
   expanded?: boolean; onExpanded?: (expanded: boolean) => void;
 }) {
   const values = (): readonly [number | undefined, number | undefined, number | undefined, number | undefined] =>
     [p.running, p.open, p.queued, p.done];
   const label = (name: ProjectColumn) => <span class="live-project-label" aria-hidden="true" data-tip={name}>
-    <Show when={p.icons&&name!=='24h'} fallback={name}><Icon name={projectIcons[projectColumns.indexOf(name)]} label={name}/></Show>
+    <Show when={p.icons&&name!=='24h'} fallback={name === '24h' && p.hours === 168 ? '7d' : name}><Icon name={projectIcons[projectColumns.indexOf(name)]} label={name}/></Show>
   </span>;
   const row = () => <>
-    <span class="live-project-name">{p.tile}<span data-tip={p.name}>{p.name}</span></span>
+    <span class="live-project-name">{p.tile}
+      <Show when={p.plot != null && p.onOpen && !p.stale} fallback={<span data-tip={p.name}>{p.name}</span>}>
+        <button type="button" class="live-project-open" data-tip={p.name}
+          data-live-return={p.returnKey} onClick={() => p.onOpen?.()}>{p.name}</button>
+      </Show>
+    </span>
     <For each={projectColumns.slice(0, 4)}>{(name, index) => {
       const value = () => values()[index()];
       const shown = () => value() == null ? '–' : `${name === 'Done today' && p.partial ? '≥' : ''}${value()}`;
@@ -141,10 +146,10 @@ export function LiveProjectRow(p: {
         <Show when={index() === 2 && p.queueTip}><span class="sr-only"> · {p.queueTip}</span></Show>
       </span>;
     }}</For>
-    <span class="live-project-value">{label('24h')}<Sparkline values={p.history} label={`${p.name} tasks done, last 24 hours`} /></span>
+    <span class="live-project-value">{label('24h')}{p.plot ?? <Sparkline values={p.history} label={`${p.name} tasks done, last 24 hours`} />}</span>
   </>;
-  return <li class="live-project-row" data-stale={p.stale ? '' : undefined}>
-    <Show when={p.onOpen && !p.stale} fallback={<span class="live-project-grid">{row()}</span>}>
+  return <li class="live-project-row" data-stale={p.stale ? '' : undefined} data-related={p.related ? '' : undefined}>
+    <Show when={p.plot == null && p.onOpen && !p.stale} fallback={<span class="live-project-grid">{row()}</span>}>
       <button type="button" class="live-project-grid" data-live-return={p.returnKey} onClick={() => p.onOpen?.()}>{row()}</button>
     </Show>
     <Show when={!p.passive}>

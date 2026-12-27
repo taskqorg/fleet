@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { ProblemRow } from '../../../contracts/generated/ops.ts';
-import { AgeChip, Disclosure, Icon } from '../../../packages/ui/src/index.ts';
+import { AgeChip, Disclosure, Icon, StateDot } from '../../../packages/ui/src/index.ts';
 import { useLocation } from '../router.ts';
 import { problemPath } from './problem-signals.ts';
 
@@ -21,6 +21,7 @@ const impacts = [
 type Impact = typeof impacts[number][0];
 type Signal = { problem: ProblemRow; taskId?: string; task?: { code: string; title: string }; impact?: ProblemRow['impact'] };
 type ImpactGroup = { key: string; kind: Impact; label: string; rows: Signal[] };
+type Decision = { eligibility: string; code?: string };
 type DisclosureMemory = { expanded: ReadonlySet<string>; onToggle: (key: string, open: boolean) => void };
 
 function SignalLink(p: { href: string; returnKey?: string; children: JSX.Element }) {
@@ -32,7 +33,7 @@ function SignalLink(p: { href: string; returnKey?: string; children: JSX.Element
   }}>{p.children}</a>;
 }
 
-function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: number; decisions?: ReadonlyMap<string, string> }) {
+function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: number; decisions?: ReadonlyMap<string, Decision> }) {
   return <div class="live-signal-rows">
     <For each={p.rows} keyed={row => row.problem.id}>{row => {
       const problem = () => row().problem;
@@ -47,7 +48,7 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
       </span>}>
         <div class="live-signal-detail">
           <div class="live-signal-facts">
-            <Show when={problem().questionId && p.decisions?.get(problem().questionId!)} keyed>{code =>
+            <Show when={problem().questionId && p.decisions?.get(problem().questionId!)?.code} keyed>{code =>
               <SignalLink href={'/questions/' + encodeURIComponent(code)} returnKey={key() + ':decision'}>Open decision</SignalLink>
             }</Show>
             <span>{problem().ownerName ?? (problem().ownerBotId ? 'Owner unavailable' : 'No owner assigned')}</span>
@@ -71,7 +72,7 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
 export function Signals(p: DisclosureMemory & {
   rows: readonly ProblemRow[];
   outsideRows?: readonly ProblemRow[];
-  decisions?: ReadonlyMap<string, string>;
+  decisions?: ReadonlyMap<string, Decision>;
   tasks: ReadonlyMap<string, { code: string; title: string }>;
   loaded: boolean;
   kept: boolean;
@@ -79,7 +80,7 @@ export function Signals(p: DisclosureMemory & {
   partial: boolean;
   offset: number;
 }) {
-  const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && row.questionId && p.decisions?.has(row.questionId)
+  const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && row.questionId && p.decisions?.get(row.questionId)?.eligibility === 'eligible'
     ? 'needs' : row.phase === 'stuck' || row.phase === 'new' && row.impact?.kind === 'regression' ? 'failing' : 'tracking';
   const groups = createMemo(() => {
     const active: Signal[] = [];
@@ -125,13 +126,25 @@ export function Signals(p: DisclosureMemory & {
   const confirmed = () => p.loaded && !p.kept && !p.partial && !p.failed;
   const groupPanel = (id: 'needs' | 'failing' | 'tracking', label: string, count: () => number, children: () => JSX.Element) => {
     const key = 'signal-group:' + id;
-    const known = () => confirmed() && (id !== 'needs' || !!p.decisions);
+    const linkedQuestions = () => p.rows.flatMap(row => row.questionId && row.phase !== 'snoozed' ? [row.questionId] : []);
+    const eligibilityKnown = () => linkedQuestions().length > 0 && linkedQuestions().every(id => {
+      const state = p.decisions?.get(id)?.eligibility;
+      return state && !['unknown', 'unavailable'].includes(state);
+    });
+    const known = () => confirmed() && (id !== 'needs' || eligibilityKnown());
     const outside = () => p.outsideRows?.filter(row => bucket(row) === id).length;
+    const lead = () => p.rows.find(row => bucket(row) === id);
+    const tone = () => known() && count() > 0 && id !== 'tracking' ? id === 'needs' ? 'attention' : 'danger' : undefined;
     return <Disclosure open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
-      summary={<span class="live-signal-bucket">
-        <span>{label} <b class="mono" aria-label={known() ? undefined : 'Total unconfirmed'}>{known() ? count() : '–'}</b></span>
-        <Show when={id === 'failing' && groups().impact[0]?.rows[0]}>
-          {row => <span class="live-signal-preview">{row().impact?.symptom ?? row().problem.text.split('\n')[0]}</span>}
+      summary={<span class="live-signal-bucket" data-tone={tone()}>
+        <span class="live-signal-label">
+          <Show when={tone()}><span aria-hidden="true"><StateDot state={id === 'needs' ? 'waiting' : 'failed'} bare /></span></Show>
+          <span>{label}</span><b class="mono" aria-label={known() ? undefined : 'Total unconfirmed'}>{known() ? count() : '–'}</b>
+        </span>
+        <Show when={id !== 'tracking' && lead()} keyed>{row =>
+          <span class="live-signal-example"><span class="live-signal-preview">{row.impact?.symptom ?? row.text.split('\n')[0]}</span>
+            <Show when={row.count > 1}><small class="muted mono">×{row.count}</small></Show>
+          </span>}
         </Show>
         <Show when={id === 'tracking' && confirmed()}>
           <span class="live-signal-preview muted">Working {groups().background.filter(row => row.problem.phase === 'working').length}

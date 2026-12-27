@@ -7,16 +7,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
-import type { AnalyticsSeriesMetric, AnalyticsSeriesObservation, DeliveryItem, LiveDeliveryHistoryReply, WorkStallRow } from '../../../contracts/generated/ops.ts';
+import type { AnalyticsSeriesExpandRequest, AnalyticsSeriesMetric, AnalyticsSeriesObservation, AnalyticsSeriesReply, DeliveryItem, LiveDeliveryHistoryReply, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHistoryPlot, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, InfiniteList, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHourlyBars, liveBarScales, type LiveHourCursor, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   zone,
   timeOf, money, spendOf, utcClock, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
+import { useOpPages } from '../op-pages.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, savePrefs, scopeIds, setPanel, outsideFocus } from '../prefs.ts';
 import { inboxRequest } from '../nav-counts.ts';
@@ -27,13 +28,14 @@ import { previousVisit } from '../dashboard-visit.ts';
 import { problemPath } from './problem-signals.ts';
 import { Signals } from './signals.tsx';
 import { BalanceSummary } from './balancing-summary.tsx';
+import { ChartDetails } from '../../../packages/ui/src/controls/chart-details.tsx';
 import { LiveDeliveryDetails } from './live-delivery-details.tsx';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import { createHistoryCursor, historyInterval, hostNames, LiveHostResources } from './live-observations.tsx';
-import { failedWork, liveBuckets, liveIntake } from '../live-history.ts';
+import { hostNames, LiveHostResources } from './live-observations.tsx';
+import { failedWork, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, TaskRow } from '../../../contracts/generated/ops.ts';
 
@@ -97,7 +99,6 @@ export function Live(props: { wall: boolean }) {
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
-  const resourceCursor = createHistoryCursor();
   // Runs change many times a second (gateway calls): a timer only, as Runners reads them.
   const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true });
   const failuresOp = useOp('executions_list', { needsYou: true }, { quiet: 30_000, every: 30_000 });
@@ -132,9 +133,8 @@ export function Live(props: { wall: boolean }) {
     ? { ...inboxRequest(), includeFailureTriage: false, includeEligibility: true } : null, { revalidate: true });
   const eligibleDecisions = createMemo(() => {
     if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
-    return decisions.data && new Map(decisions.data.questions.flatMap(question =>
-      question.state === 'open' && question.answerEligibility === 'eligible' && question.code
-        ? [[question.id, question.code] as const] : []));
+    return decisions.data && new Map(decisions.data.questions.filter(question => question.state === 'open' && question.answerEligibility)
+      .map(question => [question.id, { eligibility: question.answerEligibility!, code: question.code ?? undefined }] as const));
   });
   const signalMedia = matchMedia('(max-width: 1000px)');
   const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
@@ -223,6 +223,7 @@ export function Live(props: { wall: boolean }) {
   });
 
   let view!: HTMLDivElement;
+  let deliverySelectionMount!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
   const fromStalledRow = (window.history.state?.stallReturn?.key as string | undefined)?.startsWith('row:');
   const stallReturn = useStallReturn(() => view, () => (!!stalls.data && !stalls.restored || !!stalls.error) && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);
@@ -252,23 +253,61 @@ export function Live(props: { wall: boolean }) {
   const returnKeyOf = (node: HTMLElement) => node.dataset.liveReturn ?? node.dataset.returnKey ?? node.getAttribute('href');
   const [chartSelection, setChartSelection] = createSignal<LiveIndicesSelection>(returning ?? {});
   const [chartPreview, previewChartHour] = createSignal<number>();
-  const [relatedTask, setRelatedTask] = createSignal<string>();
+  const [deliveryTask, setDeliveryTask] = createSignal<string>();
+  const [activityTask, setActivityTask] = createSignal<string>();
+  const relatedTask = () => activityTask() ?? deliveryTask();
   const chartHours = () => props.wall ? 24 : chartSelection().window ?? 24;
   const chartEnd = () => Date.parse(indices.data?.to ?? '');
-  const recentHost = useOp('live_host_history', () => {
-    const hostId = selectedHost();
-    return hostId && Number.isFinite(chartEnd())
-      ? { hostId, ...scopeIds(), hours: chartHours(), toMs: chartEnd() } : null;
-  }, { every: 60_000, revalidate: true });
-  const hostRecent = () => {
-    const sample = recentHost.data?.hourly;
-    return !recentHost.error && !recentHost.stale && !recentHost.restored && sample?.hostId === selectedHost()
-      ? sample?.recent15m : undefined;
+  const [hourReadout, setHourReadout] = createSignal<{ label: string; text: string }>();
+  const [seriesPin, setSeriesPin] = createSignal<{ request: AnalyticsSeriesExpandRequest; label: string; anchor: HTMLElement; scope: string }>();
+  const scopesKey = () => JSON.stringify([access.value.generation, scopeIds(), scopeIds(false)]);
+  const currentSeriesPin = () => {
+    const pin = seriesPin();
+    return pin && access.value.state === 'open' && pin.scope === scopesKey() ? pin : undefined;
+  };
+  const pinSeries = (reply: AnalyticsSeriesReply | null, label: string, hour: number, anchor: HTMLElement) => {
+    if (!reply || props.wall || access.value.state !== 'open') return;
+    const point = reply.points.find(item => item.observation.fromMs === hour);
+    if (!point || point.observation.coverage === 'missing') return;
+    const { projectIds, excludeProjectIds } = reply.scope;
+    setSeriesPin({ request: { metric: reply.metric, fromMs: hour, revision: point.revision, projectIds, excludeProjectIds },
+      label, anchor, scope: scopesKey() });
+  };
+  const seriesEvidence = useOpPages('analytics_series_expand', () => currentSeriesPin()?.request ?? null, {
+    page: data => ({
+      rows: [...data.tasks.map(task => ({ kind: 'task', id: task.taskId } as const)),
+        ...(data.executions ?? []).map(run => ({ kind: 'run', id: run.executionId } as const))],
+      next: data.nextAfterTaskId ? { afterTaskId: data.nextAfterTaskId }
+        : data.nextAfterExecutionId ? { afterExecutionId: data.nextAfterExecutionId } : null,
+    }),
+    after: cursor => cursor,
+    key: row => row.kind + ':' + row.id,
+    opts: { revalidate: true },
+  });
+  const replaceChartHour = (hour?: number) => setChartSelection({ ...chartSelection(), hour });
+  const hourCursor: LiveHourCursor = {
+    get hours() { return chartHours(); },
+    get toMs() { return chartEnd(); },
+    get selected() { return chartPreview() ?? chartSelection().hour; },
+    get preview() { return props.wall ? undefined : previewChartHour; },
+    get keep() { return props.wall ? undefined : replaceChartHour; },
+    get readout() { return props.wall ? undefined : setHourReadout; },
+  };
+  const hostHourly = (hostId: string) => {
+    const read = useOp('live_host_history', () => prefsRead.value && Number.isFinite(chartEnd())
+      ? { hostId, ...scopeIds(), hours: chartHours(), toMs: chartEnd() } : null,
+    { every: 60_000, revalidate: true });
+    return () => {
+      const reply = read.data, hourly = reply?.hourly;
+      if (hourly?.hostId !== hostId || hourly.points.length !== chartHours() ||
+          hourly.points.at(-1)?.toMs !== chartEnd() || read.error || read.stale || read.restored) return;
+      return hourly;
+    };
   };
   const deliveryHistory = useOp('live_delivery_history', () => Number.isFinite(chartEnd())
     ? {...scopeIds(), seriesVersion: 1, hours: chartHours(), toMs: chartEnd()} : null, { revalidate: true });
-  const series = (metric: AnalyticsSeriesMetric) => useOp('analytics_series', () => Number.isFinite(chartEnd())
-    ? { ...scopeIds(), metric, hours: chartHours(), toMs: chartEnd() } : null,
+  const series = (metric: AnalyticsSeriesMetric, project?: string) => useOp('analytics_series', () => Number.isFinite(chartEnd())
+    ? { ...scopeIds(), ...(project !== undefined ? { projectIds: [project] } : {}), metric, hours: chartHours(), toMs: chartEnd() } : null,
     { quiet: 60_000, revalidate: true });
   const figureSeries = {
     working: series('executions_working'),
@@ -280,7 +319,7 @@ export function Live(props: { wall: boolean }) {
   };
   const billedValue = (point: AnalyticsSeriesObservation) => {
     const billed = point.money;
-    if (!billed || point.coverage === 'missing') return null;
+    if (!billed || point.coverage === 'missing' || billed.measuredProviderUsd == null && billed.estimatedProviderUsd == null) return null;
     return (billed.measuredProviderUsd ?? 0) + (billed.estimatedProviderUsd ?? 0);
   };
   const pointValue = (key: keyof typeof figureSeries, point: AnalyticsSeriesObservation) =>
@@ -360,6 +399,15 @@ export function Live(props: { wall: boolean }) {
   });
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
+  const scopedHostRuns = () => restricted() ? runs().filter(run => run.taskId && taskById().has(run.taskId)) : runs();
+  const runsRecordedFrom = () => {
+    const data = runnersOp.data;
+    if (!data || runnersOp.error) return chartEnd();
+    if (!runsCapped() && !restricted()) return Math.ceil((data.serverNow - DAY) / HOUR) * HOUR;
+    const retained = scopedHostRuns().filter(run => run.kind !== 'tool_run' && run.endedAt != null);
+    const first = Math.min(chartEnd(), ...retained.map(run => run.endedAt!));
+    return Math.max(Math.ceil((data.serverNow - DAY) / HOUR) * HOUR, Math.ceil(first / HOUR) * HOUR);
+  };
   const failures = createMemo(() => new Map((failuresOp.data?.executions ?? []).filter(e => e.failure).map(e => [e.id, e])));
   const taskById = createMemo(() => new Map([...(liveTasks.data?.open ?? []), ...(liveTasks.data?.completed ?? [])].map(t => [t.id, t])));
   // Peers for outliers (work-facts.md): the open tasks' attempts and times in work, so a task far past the rest stands out.
@@ -594,30 +642,22 @@ export function Live(props: { wall: boolean }) {
   });
 
   // Side column.
+  const relatedCurrentTask = () => relatedTask() ? [...taskById().values()].find(item => item.code === relatedTask()) : undefined;
   const openCountsByProject = createMemo(() => countLiveProjectTasks(openList()));
   const projectRows = createMemo(() => {
-    const t = now(), d = done(), counts = openCountsByProject();
+    const d = done(), counts = openCountsByProject();
     const groups = liveTasks.data?.groups ?? [];
-    const closed = liveTasks.data?.completed ?? [];
-    const closedByProject = new Map<string | null, typeof closed>();
-    for (const task of closed) {
-      const id = task.projectId ?? null;
-      const list = closedByProject.get(id) ?? [];
-      list.push(task);
-      closedByProject.set(id, list);
-    }
     const rows = groups.map(g => {
       const id = g.key === '~' ? null : g.key;
       const doneHere = d.filter(x => (x.projectId ?? null) === id);
       const openCounts = counts.get(id) ?? { running: 0, open: 0, queued: 0, held: 0 };
-      return { id, name: id ? projectName().get(id) ?? g.label ?? id : 'Outside projects', ...openCounts, done: doneHere.length, doneHere,
-        trend: liveBuckets(liveTasks.data ? closedByProject.get(id) ?? [] : null, t, 2 * HOUR, x => ms(x.stateAt)) };
+      return { id, name: id ? projectName().get(id) ?? g.label ?? id : 'Outside projects', ...openCounts, done: doneHere.length, doneHere };
     });
     // Projects with only work done today have no open-task group.
     for (const id of new Set(d.map(x => x.projectId ?? null))) {
       if (rows.some(r => r.id === id)) continue;
       const doneHere = d.filter(x => (x.projectId ?? null) === id);
-      rows.push({ id, name: id ? projectName().get(id) ?? id : 'Outside projects', running: 0, open: 0, queued: 0, held: 0, done: doneHere.length, doneHere, trend: liveBuckets(liveTasks.data ? closedByProject.get(id) ?? [] : null, t, 2 * HOUR, x => ms(x.stateAt)) });
+      rows.push({ id, name: id ? projectName().get(id) ?? id : 'Outside projects', running: 0, open: 0, queued: 0, held: 0, done: doneHere.length, doneHere });
     }
     return rows.filter(r => r.running + r.open + r.queued + r.done > 0).toSorted((a, b) => b.running - a.running || b.open - a.open || b.queued - a.queued || a.name.localeCompare(b.name));
   });
@@ -880,13 +920,19 @@ export function Live(props: { wall: boolean }) {
   const figureNames: Record<keyof typeof figureSeries, string> = {working: 'Agents', runs: 'Runs', done: 'Done · local', tokens: 'Tokens', spend: 'Billed', failed: 'Failed · 6h'};
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
+      <div class="live-figure-readout" data-active={hourReadout() ? '' : undefined}>
+        <Show when={hourReadout()} keyed>{reading => <><strong>{reading.label}</strong><span>{reading.text}</span></>}</Show>
+      </div>
       <For each={figures()} keyed={f => f.key}>{f => {
         const key = () => f().key;
         const read = () => figureSeries[key()];
         const chart = () => read().data;
-        const trend = () => chart()?.toMs === chartEnd() && chart()?.points.length === chartHours()
-          ? chart()!.points.map(point => pointValue(key(), point.observation))
-          : Array<null>(chartHours()).fill(null);
+        const samples = () => chart()?.toMs === chartEnd() && chart()?.points.length === chartHours()
+          ? chart()!.points.map(({ observation }) => ({
+              value: pointValue(key(), observation), partial: observation.coverage === 'partial',
+              reason: [observation.reason, observation.outside ? `${observation.outside} outside Focus` : undefined].filter(Boolean).join(' · '),
+            }))
+          : undefined;
         const label = () => `${f().label}, ${chartHours() === 24 ? '24 hours' : '7 days'} UTC`;
         const scoped = () => restricted() && key() !== 'done';
         const figure = () => scoped() ? scopedFigure(key()) : f().value;
@@ -895,26 +941,13 @@ export function Live(props: { wall: boolean }) {
         const description = () => !scoped() ? f().description : key() === 'spend'
           ? figure().value == null ? figure().reason : `Billed ${money(figure().value!).text} · UTC`
           : undefined;
-        const start = () => chartEnd() - chartHours() * HOUR;
-        const hourAt = (index?: number) => index == null ? undefined : start() + index * HOUR;
-        const selected = () => {
-          const hover = chartPreview() ?? chartSelection().hour;
-          const index = hover == null ? -1 : (hover - start()) / HOUR;
-          return Number.isInteger(index) && index >= 0 && index < chartHours() ? index : undefined;
-        };
-        const describe = (index?: number) => {
-          const hour = hourAt(index);
-          if (hour == null) return label();
-          const value = trend()[index!];
-          return `${utcClock(hour)} · ${value == null ? 'Unavailable' : key() === 'spend' ? money(value).text : count(value).text}`;
-        };
         return <FigureTile label={name()} shortLabel={figureNames[key()]} value={figure()} kind={f().kind ?? 'count'}
           of={scoped() ? undefined : f().of} focusValue={!props.wall && key() === 'spend'} valueDescription={description()}
-          sub={scoped() ? undefined : f().sub} trend={trend()} trendLabel={label()}
-          history={<Show when={chart()} fallback={<span class="live-history-unavailable muted" role="img" aria-label={label() + ': unavailable'}>–</span>}>
-            <LiveHistoryPlot label={label()} values={trend()} describe={describe} selected={selected()}
-            onPreview={props.wall ? undefined : index => previewChartHour(hourAt(index))}
-            onSelect={props.wall || !chart() ? undefined : index => setChartSelection({...chartSelection(), hour: hourAt(index)})} /></Show>}
+          sub={scoped() ? undefined : f().sub} trend={[]} trendLabel={label()}
+          history={<LiveHourlyBars label={label()} cursor={hourCursor} samples={samples()}
+            scale={key() === 'tokens' || key() === 'spend' ? undefined : liveBarScales[key() as 'working' | 'runs' | 'done' | 'failed']}
+            format={value => key() === 'spend' ? money(value).text : count(value).text}
+            onPin={(hour, anchor) => pinSeries(chart(), name(), hour, anchor)} />}
           alert={!scoped() && f().alert} stale={stale() || (!scoped() && f().stale) || kept(read())} />;
       }}</For>
     </section>
@@ -944,8 +977,9 @@ export function Live(props: { wall: boolean }) {
   </div>;
 
   return (
-    <div ref={view} class="live" data-charts="B" data-density="1" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
+    <div ref={view} class="live" tabindex={-1} data-charts="B" data-density="1" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
+      <div ref={deliverySelectionMount} class="live-selection-slot" />
       <Show when={canShowChecks()}>
         <ShellStatus>
           <span class={liveCheck() ? undefined : 'live-quiet-check'}>
@@ -1046,14 +1080,14 @@ export function Live(props: { wall: boolean }) {
             <Show when={hostsOp.data} fallback={<HostBand name="Loading" state="loading" />}>
               <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
                 <HostCapacity heading={head('Hosts', bands().length)} hosts={bands().map(b => b.host)} band={id => bands().find(b => b.id === id)?.props}
-                  history={hostHistory.data} fresh={fresh} now={now()} cursor={resourceCursor}
-                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall} recent={hostRecent()}
+                  history={hostHistory.data} hourly={hostHourly} fresh={fresh} now={now()} cursor={hourCursor}
+                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall}
                   opened={selectedHost()} onOpened={selectHost}
-                  names={hostNames} runs={runs()} partial={runsCapped() || !runnersOp.data || !!runnersOp.error}
-                  interval={historyInterval} stateFor={liveIntake}
-                  resources={(host, info) => <LiveHostResources host={host()} now={now()} history={hostHistory.data}
-                    historyStale={stale() || kept(hostHistory)} info={info}
-                    cursor={resourceCursor} online={fresh(host()) && !stale() && !kept(hostsOp)} passive={props.wall} />} />
+                  names={hostNames} runs={scopedHostRuns()} partial={restricted() || runsCapped() || !runnersOp.data || !!runnersOp.error}
+                  recordedFrom={runsRecordedFrom()} stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
+                  resources={(host, hourly, info) => <LiveHostResources host={host()} now={now()} hourly={hourly()}
+                    legacy={hostHistory.data?.hosts.find(point => point.hostId === host().id)?.buckets.at(-1)}
+                    info={info} cursor={hourCursor} online={fresh(host()) && !stale() && !kept(hostsOp)} />} />
               </Show>
             </Show>
           </section>
@@ -1062,13 +1096,20 @@ export function Live(props: { wall: boolean }) {
               <Show when={liveTasks.error}>
                 <ErrorBanner text="Completed tasks could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
               </Show>
-              <LiveProjectHeader icons heading={head('Projects', projectRows().length, '/projects')} />
+              <LiveProjectHeader icons hours={chartHours()} heading={head('Projects', projectRows().length, '/projects')} />
               <ul class="live-list">
-                <For each={projectRows()} keyed={p => p.id ?? ''}>{project =>
-                  <LiveProjectRow icons tile={projectTile(project().id)} queueTip={`${project().queued - project().held} queued · ${project().held} held`} name={project().name} running={project().running}
+                <For each={projectRows()} keyed={p => p.id ?? ''}>{project => {
+                  const history = series('tasks_completed', project().id ?? '-');
+                  const points = () => history.data?.toMs === chartEnd() && history.data?.points.length === chartHours()
+                    ? history.data.points.map(({ observation }) => ({ value: observation.value, reason: observation.reason }))
+                    : undefined;
+                  return <LiveProjectRow icons tile={projectTile(project().id)} queueTip={`${project().queued - project().held} queued · ${project().held} held`} name={project().name} running={project().running}
                     open={project().open} queued={project().queued}
                     done={project().done}
-                    history={project().trend}
+                    history={[]} hours={chartHours()} related={!!relatedCurrentTask() && relatedCurrentTask()?.projectId === project().id}
+                    plot={<LiveHourlyBars label={`${project().name} completed tasks`} cursor={hourCursor}
+                      samples={points()} scale={liveBarScales.done} format={value => count(value).text}
+                      onPin={(hour, anchor) => pinSeries(history.data, project().name + ' completed tasks', hour, anchor)} />}
                     stale={stale() || kept(liveTasks)} passive={props.wall}
                     returnKey={`project:${project().id ?? ''}`} expanded={expanded.has(`project:${project().id ?? ''}`)}
                     onExpanded={next => rememberExpanded(`project:${project().id ?? ''}`, next)}
@@ -1078,8 +1119,8 @@ export function Live(props: { wall: boolean }) {
                         <For each={project().doneHere} keyed={t => t.id}>{task => <LiveRow kind="task" state="done"
                           code={task().code ?? undefined} title={task().title} returnKey={`completed:${task().id}`} onOpen={open(`/tasks/${encodeURIComponent(task().code ?? task().id)}`)} />}</For>
                       </ul>
-                    </Show>} />}
-                </For>
+                    </Show>} />;
+                }}</For>
               </ul>
             </section>
           </Show>
@@ -1157,7 +1198,8 @@ export function Live(props: { wall: boolean }) {
                 <p class="dv-loading muted" role="status">Loading Delivery history…</p>
               </Show>}>{history => <>
                 <Show when={kept(deliveryHistory) || stale()}><p class="muted">Delivery history is stale</p></Show>
-                <DeliveryPace data={history()} passive={props.wall} updating={historyLoading()} onRelatedTask={setRelatedTask}
+                <DeliveryPace data={history()} passive={props.wall} updating={historyLoading()} onRelatedTask={setDeliveryTask} relatedTask={activityTask()}
+                  selectionMount={deliverySelectionMount}
                   cursor={{previewHour: chartPreview(), keptHour: chartSelection().hour, preview: previewChartHour,
                     keep: hour => setChartSelection({...chartSelection(), hour})}}
                   details={(repo, cell) => <LiveDeliveryDetails cell={cell} repo={repo}
@@ -1168,11 +1210,32 @@ export function Live(props: { wall: boolean }) {
           <Show when={events().length}>
             <section aria-label="Just now">
               {head(finishedEvents() ? 'Just now · Finished' : 'Just now', events().length, '/history')}
-              <ul class="live-list"><HistoryRows compactLive entries={events()} still={props.wall} groupedFinished={finishedEvents()} trackReturns /></ul>
+              <ul class="live-list"><HistoryRows compactLive relatedTaskId={relatedCurrentTask()?.id} entries={events()} still={props.wall} groupedFinished={finishedEvents()} trackReturns /></ul>
             </section>
           </Show>
         </aside>
       </div>
+      <Show when={currentSeriesPin()} keyed>{pin =>
+        <ChartDetails anchor={pin.anchor} label={pin.label + ' · ' + utcClock(pin.request.fromMs)}
+          close={() => setSeriesPin(undefined)}>
+          <Show when={!seriesEvidence.first.error} fallback={<p>{seriesEvidence.first.status === 409 ? 'The hour changed. Reopen it for current evidence.' : 'Evidence unavailable.'}</p>}>
+            <Show when={seriesEvidence.first.data} fallback={<p role="status">Loading evidence…</p>}>
+              <Show when={seriesEvidence.pages.rows.length} fallback={<p>No related records in this hour.</p>}>
+                <InfiniteList pages={seriesEvidence.pages} label="Hour evidence">
+                  <ul class="ht-run-links">
+                    <For each={seriesEvidence.pages.rows} keyed={row => row.kind + ':' + row.id}>{row => {
+                      const label = () => row().kind === 'task' ? taskById().get(row().id)?.title ?? 'Task'
+                        : runById().get(row().id)?.taskTitle ?? runById().get(row().id)?.sessionTitle ?? 'Run';
+                      return <li><a href={`/${row().kind === 'task' ? 'tasks' : 'executions'}/${encodeURIComponent(row().id)}`}
+                        target="_blank" rel="noopener noreferrer">{label()}</a></li>;
+                    }}</For>
+                  </ul>
+                </InfiniteList>
+              </Show>
+            </Show>
+          </Show>
+        </ChartDetails>}
+      </Show>
     </div>
   );
 }

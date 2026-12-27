@@ -36,13 +36,13 @@ const spendNames = ['Delivered in releases', 'In progress', 'Failed / retries', 
 const ms = (value?: number | null) => value == null ? '–' : duration(value / 1000).text;
 const leadCap = 24 * HOUR;
 const leadScaleOffset = 5 * 60_000;
-const leadTicks = [
+const diagnosticLeadTicks = [
   { value: 15 * 60_000, label: '15m' }, { value: HOUR, label: '1h' },
   { value: 4 * HOUR, label: '4h' }, { value: leadCap, label: '1d' },
 ];
 const stackTop = .10, stackBottom = .92;
-const leadY = (value: number) => stackBottom - (stackBottom - stackTop) *
-  Math.log1p(Math.min(value, leadCap) / leadScaleOffset) / Math.log1p(leadCap / leadScaleOffset);
+const leadY = (value: number, cap: number) => stackBottom - (stackBottom - stackTop) *
+  Math.log1p(Math.min(value, cap) / leadScaleOffset) / Math.log1p(cap / leadScaleOffset);
 
 type StackPoint = { values: (number | null)[]; tail?: number; burn?: boolean };
 type Mode = 'delivery' | 'flow' | 'reasons' | 'lead' | 'cost';
@@ -80,6 +80,7 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
       return color;
     };
     const cell = w / hours.length;
+    const barWidth = cell - Math.min(2, Math.floor(cell / 3));
     const pitch = parseFloat(getComputedStyle(document.documentElement).fontSize) * .375 * Math.SQRT2;
     const gaps = (missing: (at: number) => boolean) => {
       ctx.save();
@@ -109,10 +110,10 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
       hours.forEach((at, i) => {
         const point = flow?.get(at);
         if (!point?.eligible || !max) return;
-        const x = Math.round(i * cell), width = Math.max(1, Math.round((i + 1) * cell) - x);
+        const x = (i + .5) * cell - barWidth / 2, width = barWidth;
         let y = h;
         const bar = (tasks: number, key: string) => {
-          const size = h * tasks / max;
+          const size = Math.min(y, h * tasks / max);
           const top = Math.round(y - size), height = Math.round(y) - top;
           ctx.fillStyle = token('--li-' + key);
           // No run and no wake is the stall itself: the danger tone, hatched to tell it from a named blocker.
@@ -147,20 +148,20 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
     const stackPlot = mode === 'delivery' || mode === 'lead' || mode === 'cost';
     const top = stackPlot ? h * stackTop : 2;
     const bottom = stackPlot ? h * stackBottom : h - 2;
-    const yAt = mode === 'lead' ? (v: number) => h * leadY(v)
+    const yAt = mode === 'lead' ? (v: number) => h * leadY(v, max)
       : (v: number) => bottom - (bottom - top) * Math.min(v, max) / max;
     dayLines();
-    gaps(at => stackPlot ? !stack?.has(at) : flow?.get(at)?.share == null);
+    if (mode !== 'delivery') gaps(at => stackPlot ? !stack?.has(at) : flow?.get(at)?.share == null);
     ctx.strokeStyle = token('--line');
     ctx.lineWidth = 1;
-    const guides = mode === 'lead' ? leadTicks.map(tick => tick.value) : [max / 2, max];
+    const guides = mode === 'lead' ? [...diagnosticLeadTicks.map(tick => tick.value), max] : [max / 2, max];
     if (mode !== 'delivery') [0, ...guides].forEach(v => {
       const y = yAt(v);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     });
     if (stackPlot) {
       const keys = mode === 'delivery' ? ['peak','spike'] : mode === 'lead' ? stageKeys : spendKeys;
-      const width = Math.max(1, cell * .76);
+      const width = barWidth;
       hours.forEach((at, i) => {
         const point = stack?.get(at);
         if (!point) return;
@@ -170,7 +171,11 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
           const bottom = yAt(total);
           total += value ?? 0;
           ctx.fillStyle = token('--li-' + keys[k]);
-          ctx.fillRect(x, yAt(total), width, bottom - yAt(total));
+          if (value != null && value > 0) {
+            const size = bottom - yAt(total);
+            const painted = mode === 'delivery' ? Math.max(1, size) : size;
+            ctx.fillRect(x, bottom - painted, width, painted);
+          }
         });
         if (total === 0 && point.values.some(value => value === 0)) {
           ctx.fillStyle = token('--fg-muted');
@@ -298,8 +303,11 @@ export function LiveIndices(p: {
     return point ? [point] : [];
   }));
   const reasons = createMemo(() => reasonKeys.filter(key => visibleFlow().some(pt => sumReasons(pt, key))));
-  const flowMax = createMemo(() => Math.min(1, Math.max(.2, Math.ceil(Math.max(0, ...visibleFlow().map(x => x.share ?? 0)) * 10) / 10)));
-  const openMax = createMemo(() => Math.max(0, ...visibleFlow().map(x => x.eligible)));
+  const compact = () => !!p.composition && !p.wall && !details();
+  const flowMax = createMemo(() => compact() ? 1 : Math.min(1, Math.max(.2, Math.ceil(Math.max(0, ...visibleFlow().map(x => x.share ?? 0)) * 10) / 10)));
+  const openMax = createMemo(() => compact() ? 50 : Math.max(0, ...visibleFlow().map(x => x.eligible)));
+  const leadAxisMax = () => compact() ? 14 * leadCap : leadCap;
+  const leadTicks = () => compact() ? [...diagnosticLeadTicks, { value: leadAxisMax(), label: '14d' }] : diagnosticLeadTicks;
   const leadStack = createMemo(() => new Map(hours().flatMap(h => {
     const value = leadStats(lead().get(h));
     return value ? [[h, {values: stageKeys.map(key => value[key]), tail: value.p90Ms}]] as const : [];
@@ -308,7 +316,7 @@ export function LiveIndices(p: {
     const value = waste().get(h);
     return value ? [[h, {values: spendKeys.map(key => value[key]), burn: burn(value)}]] as const : [];
   })));
-  const costMax = createMemo(() => capOf([...costStack().values()].map(x => sum(x.values)), {fence: Infinity}));
+  const costMax = createMemo(() => compact() ? 60 : capOf([...costStack().values()].map(x => sum(x.values)), {fence: Infinity}));
   const stallHours = () => {
     let n = 0;
     for (let i = index(); i >= 0 && stalled(flow().get(hours()[i])); i--) n++;
@@ -401,7 +409,6 @@ export function LiveIndices(p: {
     w()?.incompleteRuns ? 'Spend or attribution incomplete' : '',
     w()?.releaseCoverageReason || (!w() ? 'Release data unavailable' : ''),
   ].filter(Boolean).join(' · ');
-  const compact = () => !!p.composition && !p.wall && !details();
   const axis = () => <div class="li-axis li-body" aria-hidden="true">
     <div class="li-dates">
       <For each={compact() ? [...new Set([0, Math.floor(hours().length / 2), hours().length])] : ticks()}>{i =>
@@ -507,9 +514,9 @@ export function LiveIndices(p: {
         <div class="li-body">
           <div class="li-chart">{plotArea('lead',
             <div class="li-stack">
-              <Plot mode="lead" hours={hours()} stack={leadStack()} max={leadCap} days={days()} />
-              <div class="li-y-axis" aria-hidden="true"><For each={leadTicks}>{tick =>
-                <span style={{top: leadY(tick.value) * 100 + '%'}}>{tick.label}</span>
+              <Plot mode="lead" hours={hours()} stack={leadStack()} max={leadAxisMax()} days={days()} />
+              <div class="li-y-axis" aria-hidden="true"><For each={leadTicks()}>{tick =>
+                <span style={{top: leadY(tick.value, leadAxisMax()) * 100 + '%'}}>{tick.label}</span>
               }</For></div>
             </div>)}</div>
           <Show when={compact()}>

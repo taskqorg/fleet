@@ -1,14 +1,10 @@
-import { createSignal, For, Show } from 'solid-js';
+import { For, Show } from 'solid-js';
 import { currentLiveDisk } from '../live-history.ts';
-import type { HostRow, LiveHostBucket, LiveHostHistoryReply } from '../../../contracts/generated/ops.ts';
-import {
-  LiveHistoryPlot, bytes, clock,
-} from '../../../packages/ui/src/index.ts';
+import type { HostRow, LiveHostBucket, LiveHostHourly, LiveHostInterval } from '../../../contracts/generated/ops.ts';
+import { Button, LiveHourlyBars, bytes, liveBarScales, utcClock, type LiveHourCursor } from '../../../packages/ui/src/index.ts';
 
-const noHistory = Array<null>(12).fill(null);
 const resources = ['CPU', 'RAM', 'Disk'] as const;
 type Resource = typeof resources[number];
-type Cursor = ReturnType<typeof createHistoryCursor>;
 
 export const hostNames = new Map([
   ['owner-mac', 'Mac'],
@@ -16,102 +12,88 @@ export const hostNames = new Map([
   ['pds18-native', 'PDS-18'],
 ]);
 
-export function createHistoryCursor() {
-  const [kept, keep] = createSignal<number>();
-  const [hover, preview] = createSignal<number>();
-  return { selected: () => hover() ?? kept(), keep, preview };
-}
-
-export function historyInterval(history: LiveHostHistoryReply | null, index?: number) {
-  if (index === undefined || !history) return 'Now';
-  const from = history.fromMs + index * history.bucketMs;
-  return `${clock(from).slice(0, 5)}–${clock(from + history.bucketMs).slice(0, 5)}`;
-}
-
-
-const percentText = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
 const finite = (value: number | undefined | null): value is number => value != null && Number.isFinite(value);
 function utilization(free: number | undefined | null, total: number | undefined | null) {
   return finite(free) && finite(total) && total > 0 && free >= 0 && free <= total ? 100 * (1 - free / total) : undefined;
 }
-const tone = (value?: number) => value == null ? undefined : value >= 95 ? 'danger' as const : value >= 80 ? 'attention' as const : undefined;
+const percent = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
+const selectedValue = (column: Resource, point: LiveHostInterval) => column === 'CPU' ? point.cpuLoadPct : column === 'RAM' ? point.ramUsedPct : point.diskFreeBytes;
+const diskUsed = (point: LiveHostInterval) => utilization(point.diskFreeBytes?.value, point.diskTotalBytes);
 
 export function LiveHostResources(p: {
-  info?: boolean;
+  info: boolean;
   host: HostRow;
-  history: LiveHostHistoryReply | null;
-  cursor: Cursor;
-  historyStale: boolean;
+  hourly?: LiveHostHourly;
+  legacy?: LiveHostBucket;
+  cursor: LiveHourCursor;
   now: number;
   online: boolean;
-  passive: boolean;
 }) {
-  const buckets = () => p.history?.hosts.find(h => h.hostId === p.host.id)?.buckets;
-  const selected = () => p.cursor.selected();
-  const sample = () => selected() == null ? undefined : buckets()?.[selected()!];
-  const current = (): Omit<LiveHostBucket, 'starts'> => {
+  const selected = () => p.hourly?.points.find(point => point.fromMs === p.cursor.selected);
+  const historySelected = () => p.cursor.selected != null;
+  const currentDisk = () => {
     if (!p.online) return {};
     const load = p.host.load, inventory = p.host.disk;
-    const disk = currentLiveDisk(p.now,
+    return currentLiveDisk(p.now,
       load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal},
       inventory && {at: inventory.at, free: inventory.disk.free, total: inventory.disk.total});
-    return {
-      cpuLoadPct: finite(load?.load1) && load?.cpus ? 100 * load.load1 / load.cpus : undefined,
-      ramUsedPct: utilization(load?.memFree, load?.memTotal),
-      diskFreeBytes: disk.free,
-      diskTotalBytes: disk.total,
-      diskSeverity: p.host.diskCapacity?.stale ? undefined :
-        p.host.diskCapacity?.warning === 'failure' ? 'danger' : p.host.diskCapacity?.warning === 'warning' ? 'attention' : undefined,
-    };
   };
-  const row = () => selected() == null ? current() : sample();
-  const percent = (resource: Resource, point = row()) => resource === 'CPU' ? point?.cpuLoadPct :
-    resource === 'RAM' ? point?.ramUsedPct : utilization(point?.diskFreeBytes, point?.diskTotalBytes);
-  const severity = (resource: Resource, point = row()) => resource === 'Disk' ?
-    (point?.diskSeverity === 'danger' || point?.diskSeverity === 'attention' ? point.diskSeverity : undefined) :
-    tone(percent(resource, point));
-  const diskFreeLabel = () => {
-    const free = row()?.diskFreeBytes;
-    return finite(free) ? bytes(free).text : '–';
+  const currentValue = (name: Resource) => {
+    if (!p.online) return undefined;
+    const load = p.host.load;
+    if (name === 'CPU') return finite(load?.load1) && load?.cpus ? 100 * load.load1 / load.cpus : undefined;
+    if (name === 'RAM') return utilization(load?.memFree, load?.memTotal);
+    return currentDisk().free;
   };
   const diskText = () => {
-    const point = row();
-    return !finite(point?.diskFreeBytes) ? 'Disk space unavailable' :
-      `${bytes(point.diskFreeBytes).text} free${finite(point.diskTotalBytes) ? ` / ${bytes(point.diskTotalBytes).text}` : ''}`;
+    const { free, total } = currentDisk();
+    return !finite(free) ? 'Disk space unavailable' :
+      `${bytes(free).text} free${finite(total) ? ` / ${bytes(total).text}` : ''}`;
   };
-  // Swap only while it is trouble (pages/live.md, Projects and Hosts): in the open five minutes, else the newest complete ones.
-  const swap = () => {
-    const point = selected() == null ? (p.online ? buckets()?.at(-1) : undefined) : sample();
-    return point?.swapPressure && finite(point.swapUsedBytes) && finite(point.swapTotalBytes) ?
-      `Swap ${bytes(point.swapUsedBytes).text} / ${bytes(point.swapTotalBytes).text}${point.swapPressure === 'growing' ? ', growing' : ''}` : undefined;
+  const diskTrend = () => p.host.diskCapacity?.stale ? undefined : p.host.diskCapacity?.burnBytesPerHour ?? undefined;
+  const recentText = () => {
+    const point = p.hourly?.recent15m;
+    if (!point) return 'Recent host measurements unavailable';
+    return [`15 min to ${utcClock(point.toMs)}`, `${point.starts} starts`,
+      point.outsideStarts ? `${point.outsideStarts} outside Focus` : '',
+      point.cpuLoadPct ? `CPU ${percent(point.cpuLoadPct.value)}` : '',
+      point.ramUsedPct ? `RAM ${percent(point.ramUsedPct.value)}` : '',
+      point.diskFreeBytes ? `${bytes(point.diskFreeBytes.value).text} free` : '',
+    ].filter(Boolean).join(' · ');
   };
-  if (p.info) return <div class="slot-storage">
-    <Show when={swap()}>{text => <span class="t-attention">{text()}</span>}</Show><span>{diskText()}</span>
-  </div>;
-  return <div class="live-resources" data-swap={swap() ? '' : undefined} data-stale={p.historyStale ? '' : undefined}>
+  const trendText = () => {
+    const burn = diskTrend();
+    return burn == null ? '–' : (burn > 0 ? '+' : '') + (burn / 1e9).toFixed(2) + ' GB/h';
+  };
+  if (p.info) return <>
+    <span class="live-disk-free">
+      <Show when={p.online && p.legacy?.swapPressure && finite(p.legacy.swapUsedBytes) && finite(p.legacy.swapTotalBytes)}>
+        <span class="t-attention">Swap {bytes(p.legacy!.swapUsedBytes!).text} / {bytes(p.legacy!.swapTotalBytes!).text}
+          {p.legacy?.swapPressure === 'growing' ? ', growing' : ''} · </span>
+      </Show>{diskText()}
+    </span>
+    <div class="live-disk-trend"><strong>Disk usage trend</strong>
+      <Button type="button" kind="quiet" cls="live-disk-recent mono" label={trendText()} tip={recentText()} activateTip
+        name={`${diskTrend() == null ? 'Disk trend unavailable' : trendText()}. ${recentText()}`} />
+    </div>
+  </>;
+  return <div class="live-resources">
     <For each={resources}>{name => {
-      // Disk keeps one unit across all five-minute buckets. Unpaired historical free bytes are still useful.
-      const values = () => buckets()?.map(point => name === 'Disk' ? point.diskFreeBytes ?? null : percent(name, point) ?? null) ?? noHistory;
-      const describe = (index?: number) => {
-        const point = index === undefined ? current() : buckets()?.[index];
-        const reading = name === 'Disk' ? (finite(point?.diskFreeBytes) ? `${bytes(point.diskFreeBytes).text} free` : 'Unavailable') :
-          (percent(name, point) == null ? 'Unavailable' : percentText(percent(name, point)));
-        const warning = point ? severity(name, point) : undefined;
-        const stale = index != null && p.historyStale ? ', stale' : '';
-        return `${name}, ${historyInterval(p.history, index)}: ${reading}${warning ? `, ${warning === 'danger' ? 'critical' : 'warning'}` : ''}${stale}`;
-      };
-      return <div class="live-resource" data-tone={severity(name)}>
-        <span class="live-resource-label">{name}</span>
-        <LiveHistoryPlot label={`${p.host.id} ${name}, five-minute buckets`} values={values()}
-          describe={describe} toneFor={index => {
-            const point = buckets()?.[index];
-            return point ? severity(name, point) : undefined;
-          }}
-          ceiling={name === 'Disk'
-            ? Math.max(1, ...p.history?.hosts.flatMap(host => host.buckets.map(point => point.diskFreeBytes ?? 0)) ?? [])
-            : 100} selected={selected()} onPreview={p.passive ? undefined : p.cursor.preview}
-          onSelect={p.passive || !buckets() ? undefined : p.cursor.keep} />
-        <strong class="mono" data-tip={[describe(selected()), name === "Disk" ? diskText() : name === "RAM" ? swap() : undefined].filter(Boolean).join(" · ")}>{name === 'Disk' ? diskFreeLabel() : percentText(percent(name))}</strong>
+      const shown = () => historySelected() ? selected() && selectedValue(name, selected()!)?.value : currentValue(name);
+      const formatted = () => name === 'Disk' && shown() != null ? bytes(shown()!).text : percent(shown());
+      const samples = () => p.hourly?.points.map(point => {
+        const sample = selectedValue(name, point);
+        const reading = name === 'Disk' ? diskUsed(point) : sample?.value;
+        return { value: reading ?? null, reason: sample ? `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes` : undefined };
+      });
+      const warning = () => name === 'Disk' ? p.host.diskCapacity?.stale ? undefined :
+        p.host.diskCapacity?.warning === 'failure' ? 'danger' : p.host.diskCapacity?.warning === 'warning' ? 'attention' : undefined
+        : (shown() ?? 0) >= 95 ? 'danger' : (shown() ?? 0) >= 80 ? 'attention' : undefined;
+      return <div class="live-resource" data-tone={warning()}>
+        <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
+        <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk use' : name}`} cursor={p.cursor}
+          samples={samples()} scale={liveBarScales[name]} format={value => percent(value)} />
+        <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>
       </div>;
     }}</For>
   </div>;

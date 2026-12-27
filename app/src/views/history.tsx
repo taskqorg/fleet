@@ -87,7 +87,7 @@ const dayLabel = (t: number, now: number) => t >= dayStart(now) ? 'Today' : t >=
 
 /** The rows of a history list: state icon, sentence, actor and ×N, age rightmost; with days, a heading where the day
  *  changes; still (Live's wall) opens nothing. */
-export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; compactLive?: boolean; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
+export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; compactLive?: boolean; relatedTaskId?: string; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
   const [, go] = useLocation();
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
@@ -102,12 +102,15 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
       const actor = e.actor && !(e.actor in harnesses) ? shortActor(e.actor) : undefined;
-      const title = e.title || untitled(e);
-      const sentence = historyText(e);
-      const detail = sentence.startsWith(title) ? sentence.slice(title.length).replace(/^[: ·]+/, '') : sentence;
-      return <LiveRow kind="event" layout="work" state={LIFE[e.outcome]}
-        title={title} stateLabel={e.verb}
-        workStatus={[p.groupedFinished ? undefined : detail, actor].filter(Boolean).join(' · ')}
+      const sentence = p.groupedFinished ? e.title : historyText(e);
+      const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
+      const simple = e.title && sentence === e.title + ' ' + verb;
+      const subject = simple ? e.title : sentence;
+      const code = subject.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
+      const action = simple ? verb.replaceAll('_', ' ') : undefined;
+      return <LiveRow kind="event" layout="work" related={!!p.relatedTaskId && e.taskId === p.relatedTaskId} state={LIFE[e.outcome]}
+        code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
+        workStatus={[action && action[0].toUpperCase() + action.slice(1), actor].filter(Boolean).join(' · ')}
         returnKey={returnKey} onOpen={open}
         facts={<WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} time={<AgeChip t={e.at} />} />} />;
     }
