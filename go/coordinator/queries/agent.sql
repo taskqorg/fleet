@@ -18,18 +18,24 @@ SELECT (payload->'data')::jsonb AS data FROM event WHERE NOT delta AND execution
 -- name: ProjectForgeReadiness :many
 -- Unreadable checks cannot replace an observed permission decision for another
 -- branch or an earlier definitive decision on the same publishing route.
-SELECT DISTINCT ON (c.host_id, item->>'target') c.host_id, item::jsonb AS data,
- (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}$' THEN (e.data->>'createdAt')::bigint ELSE 0 END)::bigint AS requested_at_ms
-FROM command c
-JOIN execution e ON e.id = c.execution_id
-JOIN event v ON v.execution_id = e.id AND NOT v.delta AND v.type = 'readiness'
+-- Fence the project filter before probing the much larger event history.
+WITH eligible AS MATERIALIZED (
+ SELECT c.execution_id, c.host_id, c.seq,
+  (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}$' THEN (e.data->>'createdAt')::bigint ELSE 0 END)::bigint AS requested_at_ms
+ FROM command c
+ JOIN execution e ON e.id = c.execution_id
+ WHERE e.project_id = @project_id::text AND c.host_id IS NOT NULL AND
+  ((c.kind = 'readiness' AND c.status IN ('completed', 'failed') AND c.payload->'payload'->>'routeTest' IS NULL) OR
+   (c.kind = 'start' AND c.status = 'failed'))
+  AND ((c.kind = 'readiness' AND e.kind = 'host_job') OR (c.kind = 'start' AND e.kind = 'agent_run'))
+)
+SELECT DISTINCT ON (c.host_id, item->>'target') c.host_id, item::jsonb AS data, c.requested_at_ms
+FROM eligible c
+JOIN event v ON v.execution_id = c.execution_id AND NOT v.delta AND v.type = 'readiness'
  AND v.payload->'data'->>'hostId' = c.host_id
 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.payload->'data'->'checks') = 'array'
  THEN v.payload->'data'->'checks' ELSE '[]'::jsonb END) item
-WHERE e.project_id = @project_id::text AND c.host_id IS NOT NULL AND
- ((e.kind = 'host_job' AND c.kind = 'readiness' AND c.status IN ('completed', 'failed') AND c.payload->'payload'->>'routeTest' IS NULL) OR
-  (e.kind = 'agent_run' AND c.kind = 'start' AND c.status = 'failed'))
- AND item->>'check' = 'forge-merge' AND item->>'status' IN ('ok', 'failed', 'unknown')
+WHERE item->>'check' = 'forge-merge' AND item->>'status' IN ('ok', 'failed', 'unknown')
 ORDER BY c.host_id, item->>'target', (item->>'status' <> 'unknown') DESC, c.seq DESC, v.seq DESC;
 
 -- name: ProjectMergeProbe :one
