@@ -223,6 +223,15 @@ func startReadPhase(ctx context.Context, name string) func(error) {
 	var span *obs.Span
 	if readLatencyTrace(operation) && obs.From(ctx) != nil {
 		_, span = obs.Start(ctx, name, obs.KindInternal)
+		return func(err error) {
+			if err != nil {
+				code, _, he := errorAnswer(err)
+				if outcome, _ := obs.HTTPOutcome(code, httpErrorRefused(code, he)); outcome == obs.Refused {
+					span.Outcome = obs.Refused
+				}
+			}
+			span.End(err)
+		}
 	}
 	return span.End
 }
