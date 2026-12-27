@@ -475,15 +475,21 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	if siteManaged(access.Managed) {
 		config["production"].(M)["managed"] = true
 	}
+	if access.Capture != nil && !*access.Capture {
+		delete(config["production"].(M), "capture")
+	}
 	if siteManaged(access.Capture) {
-		if !siteManaged(access.Managed) || deref(access.Generation) == "" ||
-			contract.SiteCaptureMode(browserProject(payload), deref(access.TargetId), origin) != "managed-task" ||
-			!contract.FleetProductionCaptureTarget(browserProject(payload), deref(access.TargetId), origin) ||
-			deref(access.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity {
+		fleet := origin == contract.ProductionBrowserOrigin
+		if !siteManaged(access.Managed) || deref(access.Generation) == "" || deref(access.TargetId) == "" ||
+			fleet && (!contract.FleetProductionCaptureTarget(browserProject(payload), deref(access.TargetId), origin) ||
+				deref(access.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity) {
 			return nil, errors.New("browser-production-authority-unavailable")
 		}
 		production := config["production"].(M)
-		production["capture"], production["fleetReadOnly"] = true, true
+		production["capture"] = true
+		if fleet {
+			production["fleetReadOnly"] = true
+		}
 	}
 	node, err := managedBrowserRuntime(config)
 	if err != nil {

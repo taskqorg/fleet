@@ -183,6 +183,26 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		return nil, fail(404, "Unknown project")
 	}
+	var previousSite json.RawMessage
+	if head != nil {
+		previousSite = recOf(head.Content)["settings"]
+	}
+	screenshotSetting := func(settings json.RawMessage) json.RawMessage {
+		p := agentView[siteAccessProject](settings)
+		if p.Config == nil || p.Config.Screenshots == nil {
+			return nil
+		}
+		return jsonBytes([]any{p.Config.Screenshots, p.target(p.Config.Screenshots.TargetId)})
+	}
+	if !sameJSON(screenshotSetting(previousSite), screenshotSetting(bundle["settings"])) &&
+		(!fullAccess(q.person) || byAgent(q)) {
+		return nil, fail(403, "Changing screenshot policy requires a Fleet administrator acting in person")
+	}
+	site := agentView[siteAccessProject](bundle["settings"])
+	if site.Config != nil && site.Config.Screenshots != nil &&
+		screenshotPolicy(id, site.Config).Read != site.Config.Screenshots.Read {
+		return nil, fail(400, "Screenshot reading cannot be widened for this project's protected originals")
+	}
 	if !fullAccess(q.person) {
 		var previous json.RawMessage
 		if head != nil {

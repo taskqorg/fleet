@@ -122,7 +122,7 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		t.Fatal("altered origin received the site-agents credential")
 	}
 	// The link alone cannot take the caller as far as the store, even for a large artifact.
-	link := e.app.hubFileLink(&hubAuthContext{person: &Person{Email: testOwnerEmail, Owner: true}, connID: "invented-connection"},
+	link := e.app.hubFileLink(e.ctx, &hubAuthContext{person: &Person{Email: testOwnerEmail, Owner: true}, connID: "invented-connection"},
 		project, &Artifact{ID: "invented-image", ProjectID: ptr(project), MediaType: contract.SiteScreenshotMediaType})
 	req := httptest.NewRequest(http.MethodGet, link.URL, nil)
 	response := httptest.NewRecorder()
@@ -160,14 +160,19 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	}
 
 	config.DefaultTargetId = ptr(declared.Id)
+	config.Targets[0].ExplicitSessionOnly = new(true)
 	config.Targets = append(config.Targets, contract.AgentSiteTarget{
 		Id: "session-only", Origin: unrelated.Origin, ExplicitSessionOnly: new(true),
 		Scope: contract.AgentSiteAccessScopeVerifyReadOnly, AuthKind: contract.AgentSiteAuthKindNone,
 		Roles: declared.Roles, Probe: contract.AgentSiteProbe{Path: "/", Method: contract.AgentSiteProbeMethodGET, ExpectedStatus: 200},
 	})
 	settings["agentSiteAccess"] = config
-	e.opInto(t, "project_update", doc{"projectId": project, "requestId": "fleet-browser-declared",
-		"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &doc{})
+	saveSettings := func(requestID string) {
+		t.Helper()
+		e.opInto(t, "project_update", doc{"projectId": project, "requestId": requestID,
+			"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &created)
+	}
+	saveSettings("fleet-browser-declared")
 	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
 		VALUES ('fleet-browser-web','problem:invented:fleet-browser-web','direct','fleet','Invented','{}')`)
 	var approval struct{ QuestionId string }
@@ -196,6 +201,47 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if !isTrue(grant.Capture) || grant.Production == nil || grant.Generation == nil {
 		t.Fatal("approved declared target did not issue the managed capture grant")
 	}
+	config.Screenshots = &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
+	saveSettings("fleet-browser-managed-screenshot-policy")
+	oldStatus, oldRun := start("configured-policy-old-host", "web", task.ID)
+	if reply := ask(oldRun, "web", nil); oldStatus != 200 || reply.Production != nil || isTrue(reply.Capture) {
+		t.Fatal("an older host enforced the settings without advertising the policy capability")
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', payload->'capabilities'||jsonb_build_array($2::text)) WHERE id=$1`,
+		host, string(contract.CapabilityProjectScreenshotPolicyV1))
+	config.Screenshots = &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "off"}
+	saveSettings("fleet-browser-disable-capture-and-retention")
+	if reply := ask(run, "web", grant.Generation); isTrue(reply.Capture) || reply.Generation != nil {
+		t.Fatal("changing the project policy did not revoke the previous capture binding")
+	}
+	if code, reply := reserve(run); code != http.StatusForbidden {
+		t.Fatalf("disabled retention admitted a new reservation: %d %v", code, reply)
+	}
+	trustedRead := fleetScreenshotReadContext(e.ctx, true)
+	if _, _, err := artifactRead(trustedRead, e.app, pngID, nil); !errors.Is(err, errNotFound) {
+		t.Fatalf("the retained original remained readable while reading was disabled: %v", err)
+	}
+	status, run = start("runtime-capture-disabled", "web", task.ID)
+	if reply := ask(run, "web", nil); status != 200 || reply.Production == nil || reply.Capture == nil || *reply.Capture {
+		t.Fatal("disabling capture should retain the ordinary delegated site verification")
+	}
+	config.Screenshots.Capture, config.Screenshots.Storage, config.Screenshots.Read = true, "task", "full-access"
+	saveSettings("fleet-browser-restore-capture-and-retention")
+	if _, _, err := artifactRead(trustedRead, e.app, pngID, nil); errors.Is(err, errNotFound) {
+		t.Fatal("restoring read access did not restore access to the same original")
+	}
+	status, run = start("runtime-capture-enabled", "web", task.ID)
+	if reply := ask(run, "web", nil); status != 200 || !isTrue(reply.Capture) || reply.Production == nil {
+		t.Fatal("the existing exact site grant did not pick up the owner's settings change")
+	}
+	config.Targets[0].Origin = unrelated.Origin
+	saveSettings("fleet-browser-new-origin")
+	status, run = start("runtime-unapproved-origin", "web", task.ID)
+	if reply := ask(run, "web", nil); status != 200 || isTrue(reply.Capture) || reply.Production != nil {
+		t.Fatal("changing the origin carried over the original capture grant")
+	}
+	config.Targets[0].Origin = declared.Origin
+	saveSettings("fleet-browser-restore-origin")
 	status, run = start("declared-implicit", "", task.ID)
 	if status != 200 {
 		t.Fatalf("ordinary Fleet session start returned %d", status)

@@ -147,16 +147,22 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   in project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
   The owner's opt-in of 2026-12-27 (T-FLT-1586) also covers exactly project `fleet`, target
   `web` and origin `https://fleet.ufobe.com` as `site-agents`.
-  The installed project settings in [site-screenshots.json](../../go/contract/site-screenshots.json)
-  carry these opt-ins. Each names the exact target and origin and specifies capture, storage and
-  read separately. Changing the declaration does not grant a site credential or transfer its
-  approval to another target. An active site grant is still required.
+  A Fleet administrator acting in person can change `agentSiteAccess.screenshots` with
+  `project_update`. Set `targetId` to a declared target, `capture` to true or false,
+  `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
+  An enabled managed capture uses an explicit read-only verification target. The declared
+  target supplies the exact origin. Changing the setting invalidates existing screenshot
+  bindings. Enabling capture does not approve a site credential or transfer an existing approval
+  to another target. An active site grant is still required. Hosts using the changed capture
+  rules advertise `project-screenshot-policy-v1`. Projects without the setting keep the existing
+  opt-ins in [site-screenshots.json](../../go/contract/site-screenshots.json).
   The active page must be on the opted-in origin throughout capture. Earlier HTTPS activity does
   not affect that opt-in. `https://cyprus.bz` has no opt-in.
   Stored screenshots from the opted-in origin are marked as possibly containing personal data
-  and are confined to the source project. Task-scoped storage also checks the execution's frozen
-  capture binding against the configured target and origin. For retained originals, including older
+  and are confined to the source project. Configured storage checks the execution's frozen
+  capture binding against the target and origin. For retained originals, including older
   records without target metadata, read policy follows the artifact's stored source project.
+  Fleet's protected originals retain the existing full-access requirement.
   Loopback preview and matrix capture retain their existing rules.
 - Fleet production capture uses a task-linked, branchless, read-only `session_start` on project
   `fleet` with explicit `siteTargetId: "web"`, a mapped role eligible for project-browser, and a

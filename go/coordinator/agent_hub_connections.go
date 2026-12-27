@@ -419,13 +419,13 @@ func (a *App) hubConnectionStored(ctx context.Context, auth *hubAuthContext, out
 		return out, fail(502, "The call succeeded, but Fleet could not store its reply: "+reason+". Do not repeat a call that creates something; check with the provider's read tools.")
 	}
 	out.detail = new(deref(out.detail) + "; artifact: " + id)
-	out.result = a.hubFileLink(auth, *out.projectID, x)
+	out.result = a.hubFileLink(ctx, auth, *out.projectID, x)
 	return out, nil
 }
 
 // hubFileLink opens a download link for artifact x of project. The link is the credential, so it ends soon; Fleet keeps
 // only the hash of its token, in memory: a restart ends it, and artifact_get gives a new one.
-func (a *App) hubFileLink(auth *hubAuthContext, project string, x *Artifact) hubFileReply {
+func (a *App) hubFileLink(ctx context.Context, auth *hubAuthContext, project string, x *Artifact) hubFileReply {
 	token, until := randomToken(), time.Now().Add(hubFileLinkTTL)
 	h := a.hub()
 	h.mu.Lock()
@@ -435,7 +435,7 @@ func (a *App) hubFileLink(auth *hubAuthContext, project string, x *Artifact) hub
 		}
 	}
 	h.files[sha256hex([]byte(token))] = hubFile{artifact: x.ID, project: project, person: auth.person.Email, conn: auth.connID, until: until,
-		fleetScreenshot: fleetScreenshot(x)}
+		fleetScreenshot: fleetScreenshot(ctx, a, x)}
 	h.mu.Unlock()
 	return hubFileReply{ArtifactID: x.ID, Name: x.Name, MediaType: x.MediaType, Size: x.Size, Sha256: x.ContentHash,
 		URL: a.hubOrigin() + "/mcp?file=" + token, ValidUntil: until.UTC().Format(time.RFC3339)}
@@ -488,7 +488,7 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)
 		return
 	}
-	if deref(x.ProjectID) != f.project || fleetScreenshot(x) != f.fleetScreenshot {
+	if deref(x.ProjectID) != f.project || fleetScreenshot(r.Context(), a, x) != f.fleetScreenshot {
 		gone()
 		return
 	}

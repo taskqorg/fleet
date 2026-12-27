@@ -36,11 +36,12 @@ const (
 var siteScreenshotSettings []byte
 
 type SiteScreenshotPolicy struct {
-	Target  string `json:"target"`
-	Origin  string `json:"origin"`
-	Capture string `json:"capture"`
-	Storage string `json:"storage"`
-	Read    string `json:"read"`
+	Configured bool   `json:"-"`
+	Target     string `json:"target"`
+	Origin     string `json:"origin"`
+	Capture    string `json:"capture"`
+	Storage    string `json:"storage"`
+	Read       string `json:"read"`
 }
 
 var siteScreenshotPolicies = func() map[string]SiteScreenshotPolicy {

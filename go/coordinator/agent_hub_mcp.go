@@ -1471,7 +1471,8 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		if deref(x.ProjectID) != pid {
 			return fail(404, "Unknown artifact")
 		}
-		if fleetScreenshot(x) && !fleetScreenshotReader(auth.person) {
+		protected := fleetScreenshot(txCtx, a, x)
+		if protected && !fleetScreenshotReader(auth.person) {
 			return fail(404, "Unknown artifact")
 		}
 		if err := checkCaptureTransportRead(txCtx, a, x); err != nil {
@@ -1484,7 +1485,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			art = x // answered as a download link
 			return nil
 		}
-		_, fn, err := artifactRead(fleetScreenshotReadContext(txCtx, fleetScreenshot(x)), a, x.ID, nil)
+		_, fn, err := artifactRead(fleetScreenshotReadContext(txCtx, protected), a, x.ID, nil)
 		if err != nil {
 			return err
 		}
@@ -1504,7 +1505,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return hubToolOutcome{projectID: &pid}, err
 	}
 	if open == nil {
-		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(auth, pid, art)}, nil
+		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(ctx, auth, pid, art)}, nil
 	}
 	body, err := open()
 	if err != nil {

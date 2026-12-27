@@ -305,7 +305,11 @@ func (p siteAccessProject) runGrant(q *Request, projectID string, target contrac
 		!legacySiteRetired(secretDir(), projectID) {
 		return fleetSiteGrant()
 	}
-	return siteAccessGrantOf(q, projectID, target, p.Roles, now)
+	grant := siteAccessGrantOf(q, projectID, target, p.Roles, now)
+	if grant.reason == "" && p.Config != nil && p.Config.Screenshots != nil {
+		grant.generation = sha256Text(grant.generation + "\x00" + canonical(p.Config.Screenshots))
+	}
+	return grant
 }
 
 func managedSiteHolder(q *Request, email string) bool {
@@ -373,12 +377,14 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if target == nil {
 		return nil, s.Role, reason, false
 	}
-	if explicitSessionSiteTarget(label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
+	if explicitSessionSiteTarget(project.Config, label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
 		return nil, s.Role, "scope_not_eligible", false
 	}
-	capture := fleetCaptureRun(q, e, s, *target, dir, requester)
+	policy := screenshotPolicy(label, project.Config)
+	mayCapture := policy.Capture == "managed-task" && policy.Target == target.Id && policy.Origin == target.Origin
+	eligible := (mayCapture || fleetCaptureSite(label, *target)) && managedScreenshotRun(q, e, s, *target, dir, requester)
 	// The site-agents credential of this target is for the verification run only.
-	if (fleetCaptureSite(label, *target) || e.SiteBinding != nil && e.SiteBinding.Capture) && !capture {
+	if fleetCaptureSite(label, *target) && !eligible {
 		return nil, s.Role, "scope_not_eligible", false
 	}
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
@@ -388,12 +394,11 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if !project.hostEligible(deref(e.HostID)) || !frozen.hostEligible(deref(e.HostID)) {
 		return nil, s.Role, "host_not_eligible", false
 	}
-	return target, s.Role, "", capture
+	return target, s.Role, "", mayCapture && eligible
 }
 
-func fleetCaptureRun(q *Request, e agentExecution, s agentSession, target contract.AgentSiteTarget, dir, requester *Person) bool {
-	if contract.SiteCaptureMode(e.ProjectID, target.Id, target.Origin) != "managed-task" ||
-		!fleetCaptureSite(e.ProjectID, target) || s.SiteTargetID != target.Id || e.SiteTargetFromTask ||
+func managedScreenshotRun(q *Request, e agentExecution, s agentSession, target contract.AgentSiteTarget, dir, requester *Person) bool {
+	if s.SiteTargetID != target.Id || e.SiteTargetFromTask ||
 		e.SiteBinding == nil || !e.SiteBinding.Capture ||
 		s.Role == "reviewer" || s.ReviewChoice != "" || e.TaskID != s.TaskID ||
 		e.Dispatch == nil || deref(e.Dispatch.Access) != "read" || s.Branch == nil || *s.Branch ||
@@ -480,7 +485,15 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		if target == nil {
 			return nil
 		}
-		if capture {
+		configured := p.Config != nil && p.Config.Screenshots != nil
+		if configured && (capture || captureTarget(r.ProjectId, *target)) {
+			supported, err := q.db().ObservationHasCapability(q.ctx(), db.ObservationHasCapabilityParams{
+				HostID: q.hostID(), Capability: string(contract.CapabilityProjectScreenshotPolicyV1)})
+			if err != nil || !supported {
+				return err
+			}
+		}
+		if capture && fleetCaptureSite(r.ProjectId, *target) {
 			supported, err := q.db().ObservationHasCapability(q.ctx(), db.ObservationHasCapabilityParams{
 				HostID: q.hostID(), Capability: string(contract.CapabilityFleetProductionCaptureV1)})
 			if err != nil || !supported {
@@ -499,8 +512,8 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return nil
 		}
 		out.Generation, out.TargetId, out.IssuedAt = &grant.generation, &target.Id, &at
-		if capture {
-			out.Capture = ptr(true)
+		if capture || configured {
+			out.Capture = ptr(capture)
 		}
 		switch {
 		case r.Generation != nil:
@@ -508,7 +521,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			check, kind = grant.production, target.AuthKind
 		default:
 			out.Production = grant.production
-			if capture {
+			if capture && fleetCaptureSite(r.ProjectId, *target) {
 				out.Production.ReadinessProbe = fleetSiteProbe()
 			}
 		}
