@@ -837,6 +837,9 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	var signals []db.TaskStallSignalsRow
 	var open []db.OpenWorkStallsRow
 	var system bool
+	systemStalled := func(q *Request) (bool, error) {
+		return q.db().SystemWorkStall(q.ctx(), tsOf(new(now.Add(-time.Hour))))
+	}
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, nil))
 		if err != nil {
@@ -846,7 +849,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		system, err = q.db().SystemWorkStall(q.ctx(), tsOf(new(now.Add(-time.Hour))))
+		system, err = systemStalled(q)
 		return err
 	}); err != nil {
 		return err
@@ -870,6 +873,9 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	}
 	if system {
 		failed = errors.Join(failed, a.store.Write(withWorkStallBranch(ctx, workStallSystemBranch), nil, lock, func(q *Request) error {
+			if stalled, err := systemStalled(q); err != nil || !stalled {
+				return err
+			}
 			return recordSystemWorkStall(q, now, open)
 		}))
 	}
@@ -878,6 +884,14 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 		failed = errors.Join(failed, a.store.Write(advanceCtx, nil, lock, func(q *Request) error {
 			q.limitBudget = &budget
 			kind := active[p.TaskID]
+			var system bool
+			if p.StallKind == "system" {
+				var err error
+				system, err = systemStalled(q)
+				if err != nil {
+					return err
+				}
+			}
 			return advanceWorkStall(q, now, p, kind != "" && kind == p.StallKind, system)
 		}))
 	}
