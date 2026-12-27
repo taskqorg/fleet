@@ -24,10 +24,9 @@ func init() {
 
 type fplanEvidence struct {
 	contract.FplanCheck
-	Actor            string    `json:"actor"`
-	Role             string    `json:"role"`
-	CheckedAt        time.Time `json:"checkedAt"`
-	AgreementVersion int32     `json:"agreementVersion"`
+	Actor     string    `json:"actor"`
+	Role      string    `json:"role"`
+	CheckedAt time.Time `json:"checkedAt"`
 }
 
 type fplanItem struct {
@@ -248,6 +247,10 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 		round.Kind != db.QuestionKindOperatorDecision || round.State != db.QuestionStateAnswered || !nonemptyFplanFields(deref(round.Answer), deref(round.AnsweredBy)) {
 		return fail(409, "Use an answered agreement question on this task")
 	}
+	proposal, ok := jsonAs[contract.FplanAgreement](recOf(round.Data)["fplanAgreement"])
+	if !ok || !fplanImplementAnswer(deref(round.Answer)) || !sameFplanDecisions(proposal, *a) {
+		return fail(409, "Use the complete proposal from an agreement round answered implement")
+	}
 	if a.SummaryIssue != nil && !youtrackIssueKey.MatchString(*a.SummaryIssue) {
 		return fail(400, "Expected a YouTrack issue key")
 	}
@@ -327,6 +330,35 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	return nil
 }
 
+func fplanImplementAnswer(answer string) bool {
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(answer), ".!")) {
+	case "implement", "реализуй", "ок реализуй", "ok implement":
+		return true
+	}
+	return false
+}
+
+func sameFplanDecisions(proposed, submitted contract.FplanAgreement) bool {
+	if proposed.Goal != submitted.Goal || proposed.GoalCheck != submitted.GoalCheck || len(proposed.Items) != len(submitted.Items) {
+		return false
+	}
+	items := make(map[string]contract.FplanItem, len(proposed.Items))
+	for _, item := range proposed.Items {
+		items[item.Id] = item
+	}
+	if len(items) != len(proposed.Items) {
+		return false
+	}
+	for _, item := range submitted.Items {
+		source, ok := items[item.Id]
+		if !ok || item.Outcome != source.Outcome || item.Check != source.Check ||
+			item.AcceptedOption != source.AcceptedOption || deref(item.ReplacedBy) != deref(source.ReplacedBy) {
+			return false
+		}
+	}
+	return true
+}
+
 func nonemptyFplanFields(values ...string) bool {
 	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
@@ -389,7 +421,11 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 		role = firstString(session.Role, "reviewer")
 		independent = target == task.ID || item != nil && slices.Contains(item.TaskIds, target)
 	}
-	if !independent || item != nil && item.ReportedBy == who {
+	reportedByVerifier := item != nil && item.ReportedBy == who
+	if item == nil {
+		reportedByVerifier = slices.ContainsFunc(plan.Items, func(i fplanItem) bool { return i.ReportedBy == who })
+	}
+	if !independent || reportedByVerifier {
 		return fail(403, "Verification requires an independent reviewer")
 	}
 	check := r.Evidence
@@ -401,11 +437,25 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 	if item != nil && item.ReportedVersion != "" && item.ReportedVersion != check.Version {
 		return fail(409, "Evidence version differs from the current work report")
 	}
-	evidence := &fplanEvidence{FplanCheck: *check, Actor: who, Role: role, CheckedAt: time.Now().UTC(), AgreementVersion: plan.GoalVersion}
+	version := plan.GoalVersion
+	if item != nil {
+		version = item.Version
+	}
+	observed, err := time.Parse(time.RFC3339, check.ObservedAt)
+	if err != nil || observed.After(time.Now()) || check.AgreementVersion != int64(version) {
+		return fail(409, "Use the observed time and current agreement version for this check")
+	}
+	since, err := q.db().FplanRevisionRecordedAt(q.ctx(), db.FplanRevisionRecordedAtParams{TaskID: task.ID, Revision: version})
+	if err != nil {
+		return err
+	}
+	if observed.Before(since) {
+		return fail(409, "The observation predates the applicable agreement version")
+	}
+	evidence := &fplanEvidence{FplanCheck: *check, Actor: who, Role: role, CheckedAt: observed}
 	if item == nil {
 		plan.GoalEvidence = evidence
 	} else {
-		evidence.AgreementVersion = item.Version
 		item.Evidence = evidence
 	}
 	return nil
@@ -413,7 +463,7 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 
 func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 	plan.Confirmed = plan.GoalEvidence != nil && plan.GoalEvidence.Outcome == "passed" &&
-		plan.GoalEvidence.AgreementVersion == plan.GoalVersion
+		plan.GoalEvidence.AgreementVersion == int64(plan.GoalVersion)
 	type workState struct {
 		unavailable bool
 		startedAt   *time.Time
@@ -429,7 +479,7 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 		if item.ReportedBy != "" {
 			item.Status = "unverified"
 		}
-		valid := item.Evidence != nil && item.Evidence.AgreementVersion == item.Version
+		valid := item.Evidence != nil && item.Evidence.AgreementVersion == int64(item.Version)
 		for _, id := range item.TaskIds {
 			state, read := work[id]
 			if !read {

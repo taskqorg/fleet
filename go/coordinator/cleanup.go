@@ -53,6 +53,11 @@ type objectRef struct {
 // referenceMap: every column of schema.sql that names an object, and every *_id column (TestReferenceMapCoversSchema),
 // except the foreign keys whose reference referenceKeys derives; an entry for a key column overrides its derivation.
 var referenceMap = []objectRef{
+	{table: "fplan_revision", column: "project_id", kind: "project", mode: refOwn},
+	{table: "fplan_revision", column: "request_id", mode: refNone},
+	{table: "fplan_tracker", column: "project_id", kind: "project", mode: refOwn},
+	{table: "fplan_tracker", column: "binding_id", mode: refNone},
+	{table: "fplan_tracker", column: "issue_id", mode: refNone},
 	{table: "execution", column: "id", kind: "execution", mode: refOwn},
 	{table: "execution", column: "project_id", kind: "project", mode: refOwn},
 	{table: "execution", column: "task_id", kind: "task", mode: refOwn},
@@ -416,7 +421,7 @@ var purgeOrder = append([]string{"bot_task", "trigger_log", "trigger", "bot", "b
 	"transport_conflict", "upload", "project_recommendation", "project_recommendation_by_capability", "watch", "run_token", "account_inspection", "account_check", "account_catalogue",
 	"connection_key", "api_connection", "managed_account", "host_observation", "host", "person_setting", "message", "event",
 	"queued_message", "command", "handoff", "session_fork", "session_transition", "worker_done", "telegram_turn", "telegram_work", "session", "required_reservation_intent", "execution",
-	"resource_work", "resource_work_scope", "task_dependency", "task_derived", "task", "entity_code", "experiment", "budget",
+	"resource_work", "resource_work_scope", "task_dependency", "task_derived", "fplan_revision", "fplan_tracker", "task", "entity_code", "experiment", "budget",
 	"project_write_request", "purged_hash", "artifact_rule_confirmation", "resource_project_summary", "resource_metric",
 	"resource_extreme", "resource_tool", "resource_cost", "resource_price_ref", "resource_build", "resource_repair_scope"}, deliveryTables...)
 

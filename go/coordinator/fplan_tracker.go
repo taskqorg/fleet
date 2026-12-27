@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 
@@ -38,6 +39,10 @@ func fplanSummarySetting(settings rawObject) string {
 	return firstString(rawText(recOf(settings["integration"])["fplanSummary"]), "auto")
 }
 
+var fplanSummaryPlainText = strings.NewReplacer(
+	"\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "@", "&#64;",
+)
+
 func fplanSummaryText(task db.Task, plan fplanSnapshot) string {
 	var text strings.Builder
 	code := firstString(deref(task.Code), task.ID)
@@ -52,15 +57,9 @@ func fplanSummaryText(task db.Task, plan fplanSnapshot) string {
 		for _, taskID := range item.TaskIds {
 			fmt.Fprintf(&text, " · [work task](https://fleet.ufobe.com/tasks/%s)", url.PathEscape(taskID))
 		}
-		switch item.Status {
-		case "awaiting_work":
-			text.WriteString(" · finish the assigned work")
-		case "unverified":
-			text.WriteString(" · run the accepted check")
-		case "failed":
-			text.WriteString(" · resolve the failed check and verify again")
-		case "replaced":
-			fmt.Fprintf(&text, " · follow `%s`", deref(item.ReplacedBy))
+		if item.Status != "confirmed" {
+			next := strings.Join(strings.Fields(item.NextStep), " ")
+			fmt.Fprintf(&text, " · %s", fplanSummaryPlainText.Replace(html.EscapeString(next)))
 		}
 		text.WriteByte('\n')
 	}

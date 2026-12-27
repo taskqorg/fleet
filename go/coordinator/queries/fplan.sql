@@ -67,3 +67,6 @@ SELECT DISTINCT task_id FROM fplan_revision WHERE project_id = $1 ORDER BY task_
 
 -- name: FplanImplementRequest :one
 SELECT request FROM fplan_revision WHERE task_id = $1 AND revision = 1;
+
+-- name: FplanRevisionRecordedAt :one
+SELECT recorded_at FROM fplan_revision WHERE task_id = $1 AND revision = $2;

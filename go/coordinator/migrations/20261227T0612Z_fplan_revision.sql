@@ -1,5 +1,5 @@
 CREATE TABLE fplan_revision (
-    task_id text NOT NULL REFERENCES task(id),
+    task_id text NOT NULL REFERENCES task(id) ON DELETE CASCADE,
     project_id text NOT NULL,
     revision integer NOT NULL,
     request_id text NOT NULL,
@@ -12,7 +12,7 @@ CREATE TABLE fplan_revision (
 );
 
 CREATE TABLE fplan_tracker (
-    task_id text PRIMARY KEY REFERENCES task(id),
+    task_id text PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
     project_id text NOT NULL,
     binding_id text,
     issue_id text,

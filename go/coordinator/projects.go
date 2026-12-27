@@ -916,6 +916,12 @@ func init() {
 		}
 		taskLaunch := isTrue(r.TaskLaunch)
 		fplanRound := isTrue(r.FplanRound)
+		if (r.FplanAgreement != nil) != fplanRound {
+			return contract.QuestionAskReply{}, fail(400, "An agreement round requires its complete proposed agreement")
+		}
+		if fplanRound && r.FplanAgreement.RoundId != "" {
+			return contract.QuestionAskReply{}, fail(400, "Leave roundId empty when proposing the agreement")
+		}
 		if fplanRound && (r.TaskId == nil || r.OwnerAction != nil || r.Blocker != nil || taskLaunch) {
 			return contract.QuestionAskReply{}, fail(400, "Use the fplan anchor taskId for an agreement round")
 		}
@@ -964,7 +970,7 @@ func init() {
 			if d.OwnerAction != nil {
 				originalText = data.OwnerActionReason
 			}
-			if originalText != r.Text || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
+			if originalText != r.Text || !reflect.DeepEqual(d.FplanAgreement, r.FplanAgreement) || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch || data.ResumePlacement != valueOr(r.ResumePlacement) ||
 				r.Choice == nil && r.OwnerAction == nil && !slices.Equal(d.Options, r.Options) ||
 				r.AddressedTo != nil && strings.HasPrefix(row.Class, "owner_") && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
@@ -1046,6 +1052,11 @@ func init() {
 			data["resumePlacement"] = jsonBytes(*r.ResumePlacement)
 			ask.Data = jsonBytes(data)
 		}
+		if fplanRound {
+			data := recOf(ask.Data)
+			data["fplanAgreement"] = jsonBytes(r.FplanAgreement)
+			ask.Data = jsonBytes(data)
+		}
 		v.Hint = samePicturesHint(jsonPathString(ask.Data, "samePicturesAs"), v.Hint)
 		existing, err := reusableTaskDecision(q, ask, false)
 		if err != nil {
@@ -1077,7 +1088,7 @@ func init() {
 		if err != nil {
 			return v, err
 		}
-		v.Code, v.Choice, v.AddressedTo, v.Class = row.Code, r.Choice, row.AddressedTo, strPtr(row.Class)
+		v.Code, v.Choice, v.AddressedTo, v.Class, v.FplanAgreement = row.Code, r.Choice, row.AddressedTo, strPtr(row.Class), r.FplanAgreement
 		return v, nil
 	})
 	op("question_answer", func(q *Request, r *contract.QuestionAnswerRequest) (contract.QuestionAnswerReply, error) {
@@ -1396,6 +1407,9 @@ func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	var data productChoiceData
 	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {
 		v.Code, v.Choice = x.Code, data.Choice
+	}
+	if agreement, ok := jsonAs[contract.FplanAgreement](recOf(x.Data)["fplanAgreement"]); ok {
+		v.FplanAgreement, v.Code = &agreement, x.Code
 	}
 	if x.AddressedTo != nil || jsonPathString(x.Data, "blocker") != "" {
 		v.Code = x.Code

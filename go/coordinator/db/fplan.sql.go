@@ -187,6 +187,22 @@ func (q *Queries) FplanRequest(ctx context.Context, arg FplanRequestParams) (Fpl
 	return i, err
 }
 
+const fplanRevisionRecordedAt = `-- name: FplanRevisionRecordedAt :one
+SELECT recorded_at FROM fplan_revision WHERE task_id = $1 AND revision = $2
+`
+
+type FplanRevisionRecordedAtParams struct {
+	TaskID   string
+	Revision int32
+}
+
+func (q *Queries) FplanRevisionRecordedAt(ctx context.Context, arg FplanRevisionRecordedAtParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, fplanRevisionRecordedAt, arg.TaskID, arg.Revision)
+	var recorded_at time.Time
+	err := row.Scan(&recorded_at)
+	return recorded_at, err
+}
+
 const fplanSummaryIssueCreating = `-- name: FplanSummaryIssueCreating :one
 SELECT EXISTS (
     SELECT 1 FROM fplan_tracker

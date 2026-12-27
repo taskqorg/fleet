@@ -579,20 +579,21 @@ func (q *Queries) ExecutionSiteProofRetain(ctx context.Context, arg ExecutionSit
 }
 
 const executionStateOf = `-- name: ExecutionStateOf :one
-SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation
+SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation, e.started_at
 FROM (VALUES (1)) AS single(n) LEFT JOIN execution e ON e.id=$1
 `
 
 type ExecutionStateOfRow struct {
 	State       string
 	Observation string
+	StartedAt   *time.Time
 }
 
 // An execution's state and observation, both empty when there is none.
 func (q *Queries) ExecutionStateOf(ctx context.Context, id string) (ExecutionStateOfRow, error) {
 	row := q.db.QueryRow(ctx, executionStateOf, id)
 	var i ExecutionStateOfRow
-	err := row.Scan(&i.State, &i.Observation)
+	err := row.Scan(&i.State, &i.Observation, &i.StartedAt)
 	return i, err
 }
 
