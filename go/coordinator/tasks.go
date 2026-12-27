@@ -4810,11 +4810,16 @@ func deliveryRejectedEarlier(q *Request, taskID, executionID string, pr delivery
 			}
 			continue
 		}
-		if data.Delivery.Repo == pr.Repo && data.Delivery.Number == pr.Number && data.Delivery.HeadSHA == pr.HeadSHA {
+		if sameRejectedDelivery(*data.Delivery, pr) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func sameRejectedDelivery(a, b deliveryMergedPR) bool {
+	return a.Repo == b.Repo && a.Number == b.Number && a.HeadSHA == b.HeadSHA &&
+		(a.URL == "" || b.URL == "" || strings.EqualFold(urlHost(a.URL), urlHost(b.URL)))
 }
 
 // holdOp: a hold, release or cancel operation; only the hold takes a reason.

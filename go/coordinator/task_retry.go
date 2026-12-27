@@ -70,12 +70,9 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if !profileForRole(projectSettingsOf(q, deref(t.ProjectID)), "worker") {
 		return none, fail(409, "The project maps no profile to the worker role")
 	}
-	director, err := resolvePersonLive(q, firstString(deref(t.DirectedBy), ownerEmailOf(q.app)))
+	director, err := taskRetryDirector(q, t)
 	if err != nil {
 		return none, err
-	}
-	if !mayWriteProject(director) || !mayAccessProjectID(director, deref(t.ProjectID)) {
-		return none, fail(409, "The task's director has no current write access to the project")
 	}
 	rid := firstString(deref(r.RequestId), newID())
 	key := "task-retry:" + id + ":" + rid
@@ -129,6 +126,19 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		fallback = jsonBytes(retryReceipt{RequestID: rid, Reply: reply})
 	}
 	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
+}
+
+// taskRetryDirector keeps the task's director and checks their current grant
+// before an authorized caller starts a fresh worker on their behalf.
+func taskRetryDirector(q *Request, t db.Task) (*Person, error) {
+	person, err := resolvePersonLive(q, firstString(deref(t.DirectedBy), ownerEmailOf(q.app)))
+	if err != nil {
+		return nil, err
+	}
+	if !mayWriteProject(person) || !mayAccessProjectID(person, deref(t.ProjectID)) {
+		return nil, fail(409, "The task's director has no current write access to the project")
+	}
+	return person, nil
 }
 
 // taskRetryAuthority: the owner, the project's PM bot, a duty bot of the project, or an operator (site-agents and its

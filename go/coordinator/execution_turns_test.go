@@ -4795,7 +4795,7 @@ func TestSQLRules(t *testing.T) {
 			files                     []installedChangedFile
 			reported, contradicted    bool
 		}{
-			{"unconfirmed nonvisual work restarts on fresh branch", "nonvisual", "PR and a separate implementation report", nil, false, false},
+			{"machine-directed unconfirmed work restarts on fresh branch", "nonvisual", "PR and a separate implementation report", nil, false, false},
 			{"unconfirmed nonvisual work with replacement PR", "nonvisual", "PR and a separate implementation report", nil, false, false},
 			{"previously supported later report", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
@@ -4809,6 +4809,12 @@ func TestSQLRules(t *testing.T) {
 				head, number := strings.Repeat(fmt.Sprint(i+1), 40), 2726+i
 				link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 				check := ""
+				director := testOwnerEmail
+				if strings.HasPrefix(c.name, "machine-directed") {
+					director = "invented-reopen-director"
+					lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, director)
+					lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, project)
+				}
 				waiver := strings.HasPrefix(c.name, "owner waiver")
 				if c.contradicted || waiver {
 					check = "Read back the installed change"
@@ -4829,9 +4835,9 @@ func TestSQLRules(t *testing.T) {
 					call(t, "project_update", doc{"projectId": project, "requestId": "disable-install-auto-accept", "baseRevision": revision, "content": content}, 200)
 				}
 				lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,result_destination,completion_requirements)
-					VALUES($1,$2,$1,'waiting',$3,$4,$5,$6::text::jsonb)`, task, project, awaitingResult, testOwnerEmail, c.destination,
+					VALUES($1,$2,$1,'waiting',$3,$4,$5,$6::text::jsonb)`, task, project, awaitingResult, director, c.destination,
 					string(jsonBytes(doc{"visualImpact": c.impact, "liveCheck": check})))
-				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, director)
 				pr := deliveryMergedPR{Number: int64(number), Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head,
 					MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40), Release: "v1.2.3",
 					MergedAt: now.Add(-24 * time.Minute).Format(time.RFC3339), DeliveredAt: now.Add(-22 * time.Minute).Format(time.RFC3339),
@@ -4858,7 +4864,7 @@ func TestSQLRules(t *testing.T) {
 					t.Helper()
 					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
 						VALUES($1,'agent_run',$2,'confirmed',$3,$4,$5,$6,$7,$8,$9::text::jsonb)`,
-						run, outcome, task, sid, project, testOwnerEmail, now.Add(-time.Duration(minutes)*time.Minute),
+						run, outcome, task, sid, project, director, now.Add(-time.Duration(minutes)*time.Minute),
 						now.Add(-time.Duration(minutes-1)*time.Minute), string(jsonBytes(report)))
 				}
 				addTurn(publisher, "succeeded", doc{}, 30)
@@ -5050,10 +5056,14 @@ func TestSQLRules(t *testing.T) {
 						}
 						t.Cleanup(func() { e.app.fenceTaskPublishing = before })
 						retry := call(t, "problem_recover", doc{"id": reopenedProblem.Problem.Id, "action": "retry", "reason": "Continue the reopened work."}, 200)
-						var base string
-						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT s.payload->>'startBaseBranch'
-							FROM session s JOIN execution x ON x.session_id=s.id WHERE x.id=$1`, retry["executionId"]).Scan(&base); err != nil || base != "main" || !fenced {
-							t.Fatalf("fresh writer branch or publishing fence missing: %q, %t, %v", base, fenced, err)
+						var base, sessionDirector, taskDirector, auditActor string
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT s.payload->>'startBaseBranch', s.directed_by, t.directed_by,
+							(SELECT actor FROM audit_log WHERE target='task:'||t.id AND field='reopen_work' ORDER BY seq DESC LIMIT 1)
+							FROM session s JOIN execution x ON x.session_id=s.id JOIN task t ON t.id=x.task_id WHERE x.id=$1`,
+							retry["executionId"]).Scan(&base, &sessionDirector, &taskDirector, &auditActor); err != nil ||
+							base != "main" || !fenced || sessionDirector != director || taskDirector != director || auditActor != testOwnerEmail {
+							t.Fatalf("fresh worker branch, publishing fence or authority: %q, %t, director %q/%q actor %q, %v",
+								base, fenced, sessionDirector, taskDirector, auditActor, err)
 						}
 						return
 					}

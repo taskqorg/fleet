@@ -307,7 +307,7 @@ func mayAcceptInstalledGap(q *Request, t db.Task, pr deliveryMergedPR) bool {
 // be continued, use the managed fresh-writer admission and its publishing fence.
 func planReopenedInstalledWork(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operatorRetry bool) (*deliveryMergedPR, error) {
 	if !operatorRetry || !taskAwaitingRecovery(t) || !answersInPerson(q) ||
-		latest.Observation == db.ObservationConfirmed || deref(t.DirectedBy) != q.person.Email {
+		latest.Observation == db.ObservationConfirmed {
 		return nil, nil
 	}
 	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
@@ -320,13 +320,16 @@ func planReopenedInstalledWork(q *Request, t db.Task, latest db.TaskAcceptanceEx
 	}
 	for _, r := range rejections {
 		var data questionData
-		if json.Unmarshal(r.Data, &data) == nil && data.HumanOnly && data.Delivery != nil && sameDeliveryRef(data.Delivery, &d.delivery) {
+		if json.Unmarshal(r.Data, &data) == nil && data.HumanOnly && data.Delivery != nil && sameRejectedDelivery(*data.Delivery, d.delivery) {
 			if err := d.ready(); err != nil {
 				return nil, err
 			}
 			worker := presetSettingsOf(projectSettingsOf(q, deref(t.ProjectID))).Roles["worker"]
 			if worker == "" || roleProfile(q, worker) == nil {
 				return nil, fail(409, "Configure the project's worker role before retrying the reopened task.")
+			}
+			if _, err := taskRetryDirector(q, t); err != nil {
+				return nil, err
 			}
 			return &d.delivery, nil
 		}
@@ -335,6 +338,10 @@ func planReopenedInstalledWork(q *Request, t db.Task, latest db.TaskAcceptanceEx
 }
 
 func startReopenedInstalledWork(q *Request, t db.Task, p db.Problem, pr deliveryMergedPR, reason string) (*string, error) {
+	director, err := taskRetryDirector(q, t)
+	if err != nil {
+		return nil, err
+	}
 	req := contract.SessionStartRequest{
 		ProjectId: t.ProjectID, TaskId: &t.ID, Role: ptr("worker"), Access: ptr(contract.SessionAccess("write")),
 		Branch: ptr(true), StartFresh: ptr(true),
@@ -342,9 +349,11 @@ func startReopenedInstalledWork(q *Request, t db.Task, p db.Problem, pr delivery
 		Text: ptr(installedChangeLabel(pr) + " A person reopened this result: " + reason +
 			" Work from the current base on the new managed branch. Preserve the earlier installation and its records."),
 	}
-	sub := *q
-	sub.body = jsonBytes(req)
-	start, err := sessionStart(&sub, &req)
+	person, body := q.person, q.body
+	defer borrowsPerson(q)()
+	q.person, q.body = director, jsonBytes(req)
+	start, err := sessionStart(q, &req)
+	q.person, q.body = person, body
 	if err != nil {
 		return nil, err
 	}
