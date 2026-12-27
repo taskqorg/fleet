@@ -1088,7 +1088,23 @@
 .live-signal-direct li + li { border-block-start: 1px solid var(--line-soft); }
 .live-signal-direct-title, .live-signal-direct-facts { display: flex; align-items: baseline; gap: var(--space-1) var(--space-2); min-inline-size: 0; }
 .live-signal-direct-title code { flex: none; white-space: nowrap; }
-.live-signal-direct-title a { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; }
+.live-signal-direct-title a {
+  flex: 1;
+  display: block;
+  align-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: underline;
+}
+@media (any-pointer: coarse), (max-width: 40rem) {
+  .live-signal-direct-title a {
+    min-inline-size: var(--size-hit-phone);
+    min-block-size: var(--size-hit-phone);
+  }
+}
 .live-signal-direct-title code, .live-signal-direct-facts { color: var(--fg-muted); font-size: var(--font-size-xs); }
 .live-signal-direct-facts { flex-wrap: wrap; }
 
