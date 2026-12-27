@@ -16,6 +16,22 @@ import (
 	"fleet/contract"
 )
 
+type acpProtocolError struct {
+	message string
+	class   string
+}
+
+func (e acpProtocolError) Error() string { return e.message }
+
+var (
+	acpInvalidResult     = acpProtocolError{"ACP response missing successful result", "invalid-result"}
+	acpProtocolVersion   = acpProtocolError{"unqualified ACP protocol version", "protocol-version"}
+	acpMissingSessionID  = acpProtocolError{"ACP session ID missing", "missing-session-id"}
+	acpModeUnavailable   = acpProtocolError{"requested ACP mode unavailable", "mode-unavailable"}
+	acpModeUnconfirmed   = acpProtocolError{"ACP did not confirm the requested mode", "mode-unconfirmed"}
+	acpMissingStopReason = acpProtocolError{"ACP stop reason missing", "missing-stop-reason"}
+)
+
 type acpSession struct {
 	stage                   int
 	session, resume, root   string
@@ -264,7 +280,7 @@ func (s *acpSession) applyMode(result acpResult) (M, error) {
 		return s.setOption(4, s.modeSelect, s.mode), nil
 	}
 	if !s.legacyModeAvailable {
-		return nil, errors.New("requested ACP mode unavailable")
+		return nil, acpModeUnavailable
 	}
 	s.stage = 3
 	return acpRequest(4, "session/set_mode", M{"sessionId": s.session, "modeId": s.mode}), nil
@@ -299,7 +315,7 @@ func (s *acpSession) selectModel(result acpResult, model string) (M, error) {
 	}
 	s.legacyModelMode = s.selectMode(result)
 	if s.mode != "" && s.legacyModelMode == nil && !s.legacyModeAvailable {
-		return nil, errors.New("requested ACP mode unavailable")
+		return nil, acpModeUnavailable
 	}
 	s.stage = 2
 	return acpRequest(3, "session/set_model", M{"sessionId": s.session, "modelId": model}), nil
@@ -479,7 +495,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		return nil, ev, false, fmt.Errorf("ACP request failed (code %s); no replay", f.errorCode())
 	}
 	if f.ID.Set && !f.resultObject() {
-		return nil, nil, false, errors.New("ACP response missing successful result")
+		return nil, nil, false, acpInvalidResult
 	}
 	r := typed[acpResult](f.Result)
 	switch {
@@ -488,7 +504,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		// vendor patch release (1.5.4) although the protocol was unchanged. The runtime version is retained in the
 		// capabilities event below; capability gaps (resume, model, mode) are refused where they are used.
 		if pv, _ := num(r.ProtocolVersion); pv != 1 {
-			return nil, nil, false, errors.New("unqualified ACP protocol version")
+			return nil, nil, false, acpProtocolVersion
 		}
 		method := "session/new"
 		if s.resume != "" {
@@ -520,7 +536,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 			id = *r.SessionID
 		}
 		if id == "" {
-			return nil, nil, false, errors.New("ACP session ID missing")
+			return nil, nil, false, acpMissingSessionID
 		}
 		if s.resume != "" && s.resume != id {
 			return nil, nil, false, errors.New("ACP resumed identity mismatch")
@@ -556,7 +572,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		return []M{next}, M{"type": "session.started", "conversation_id": id, "native": v}, false, nil
 	case f.isID(6) && s.stage == 7:
 		if !acpSelected(r, s.modeSelect, s.mode) {
-			return nil, nil, false, errors.New("ACP did not confirm the requested mode")
+			return nil, nil, false, acpModeUnconfirmed
 		}
 		next, err := s.selectModel(r, launchOf(s.profile).Model)
 		if err != nil {
@@ -577,7 +593,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		return []M{next}, M{"type": "configuration.applied", "model": s.profile["model"], "native": v}, false, nil
 	case f.isID(4) && s.stage == 3:
 		if s.modeSelect != "" && !acpSelected(r, s.modeSelect, s.mode) {
-			return nil, nil, false, errors.New("ACP did not confirm the requested mode")
+			return nil, nil, false, acpModeUnconfirmed
 		}
 		// A legacy setter may acknowledge with an empty result. Check any
 		// returned state, using the earlier exact selection for omitted fields.
@@ -610,7 +626,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		}
 		s.stage = 6
 		if r.StopReason == nil {
-			return nil, nil, false, errors.New("ACP stop reason missing")
+			return nil, nil, false, acpMissingStopReason
 		}
 		stop := *r.StopReason
 		t := "turn.failed"

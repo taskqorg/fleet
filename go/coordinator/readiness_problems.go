@@ -202,6 +202,9 @@ func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.Sandbo
 	switch p.ProbeState() {
 	case contract.ReadinessProbeStateNotMeasured, contract.ReadinessProbeStateUnknown:
 		out := &contract.SandboxWriteProof{State: string(p.ProbeState()), Detail: p.Detail}
+		if attempt := p.CheckedAtMs(); attempt > 0 {
+			out.MeasuredAt = &attempt
+		}
 		if p.SinceMs() > 0 {
 			since := p.SinceMs()
 			out.Since = &since
