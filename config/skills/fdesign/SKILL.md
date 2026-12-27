@@ -28,3 +28,7 @@ Record the measured browser zoom, trusted touch result, new-tab return state and
 where the scenario calls for them. Mark each unavailable operation or target in the handoff.
 
 Use one question_ask decision card with retained draft pictures following design-first-ui. Link the interactive preview when accessible to the owner. An interim preference guides revisions. Request final selection on the exact revision and verify it with design_unsealed_get. Treat silence as pending. Never manufacture approval or start implementation from a chat preference.
+
+## Writer
+
+After republishing a corrected Fleet design draft, follow [Fleet draft design evidence](../../../docs/contracts/project-publishing.md#fleet-draft-design-evidence). Use the published head from the receipt, including after a managed rebase. Give the reviewer the exact-head comparison evidence and link any retained discrepancy diff for the authorized PR editor.

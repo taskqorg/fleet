@@ -61,12 +61,13 @@ func (g github) graph(ctx context.Context, query string, vars map[string]any, ou
 }
 
 type pull struct {
-	ID     string `json:"node_id"`
-	Number int64  `json:"number"`
-	URL    string `json:"html_url"`
-	Title  string `json:"title"`
-	Draft  bool   `json:"draft"`
-	State  string `json:"state"`
+	ID     string  `json:"node_id"`
+	Number int64   `json:"number"`
+	URL    string  `json:"html_url"`
+	Title  string  `json:"title"`
+	Body   *string `json:"body"`
+	Draft  bool    `json:"draft"`
+	State  string  `json:"state"`
 	User   struct {
 		Login string `json:"login"`
 	} `json:"user"`
@@ -459,6 +460,10 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		}
 		if op.Head != "" {
 			out["expectedHeadSha"], out["headMatchesExpected"] = op.Head, pr.Head.SHA == op.Head
+		}
+		if op.Head == pr.Head.SHA && pr.User.Login == Actor && pr.State == "open" && pr.Draft &&
+			s.State == "OPEN" && s.IsDraft && !s.autoMerge() && s.MergeQueueEntry == nil && pr.Body != nil {
+			out["draftBody"] = *pr.Body
 		}
 		return out, nil
 	}

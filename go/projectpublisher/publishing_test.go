@@ -116,18 +116,29 @@ func leaseAndMergeHead(t *testing.T) {
 	before, after := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	head := before
 	repository := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
+	const bodyMarkdown = "Owner selection (invented)\r\n\r\nPrior comparison and a human edit.\n"
+	author, headRepo, draft, queueEntry := Actor, repository, true, "null"
 	now := time.Now()
 	g := github{token: token{value: "invented", verified: now, expires: now.Add(time.Hour)}}
 	g.installation = &installation{cached: g.token, do: func(r *http.Request) (*http.Response, error) {
 		body := "[]"
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + repoPath + "/pulls/42":
-			body = fmt.Sprintf(`{"node_id":"PR_fixture","number":42,"html_url":"https://github.com/%s/pull/42","draft":true,"state":"open","user":{"login":%q},"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"ref":"main","repo":%s}}`,
-				Repo, Actor, head, branch, repository, repository)
+		case "GET " + repoPath + "/pulls/42", "GET " + repoPath + "/pulls":
+			body = fmt.Sprintf(`{"node_id":"PR_fixture","number":42,"html_url":"https://github.com/%s/pull/42","body":%q,"draft":%t,"state":"open","user":{"login":%q},"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"ref":"main","repo":%s}}`,
+				Repo, bodyMarkdown, draft, author, head, branch, headRepo, repository)
+			if r.URL.Path == repoPath+"/pulls" {
+				body = "[" + body + "]"
+			}
 		case "GET " + repoPath + "/git/ref/heads/" + branch:
 			body = fmt.Sprintf(`{"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"}}`, branch, head)
 		case "POST /graphql":
-			body = fmt.Sprintf(`{"data":{"repository":{"pullRequest":{"id":"PR_fixture","headRefOid":%q,"state":"OPEN","isDraft":true,"isMergeQueueEnabled":true,"mergeStateStatus":"CLEAN"}}}}`, head)
+			query, _ := io.ReadAll(r.Body)
+			if !strings.HasPrefix(string(query), `{"query":"query(`) {
+				t.Fatalf("unexpected GraphQL write: %s", query)
+			}
+			body = fmt.Sprintf(`{"data":{"repository":{"pullRequest":{"id":"PR_fixture","headRefOid":%q,"state":"OPEN","isDraft":%t,"isMergeQueueEnabled":true,"mergeStateStatus":"CLEAN","mergeQueueEntry":%s}}}}`, head, draft, queueEntry)
+		default:
+			t.Fatalf("unexpected GitHub operation: %s %s", r.Method, r.URL.Path)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
@@ -144,6 +155,34 @@ func leaseAndMergeHead(t *testing.T) {
 	op.RecoverDraftReceipt = true
 	if _, err := g.republish(t.Context(), op, push); err != nil || pushes != 1 {
 		t.Fatalf("a completed rebase was pushed again: %v, pushes %d", err, pushes)
+	}
+	// Reuse exposes the existing Markdown only on an explicit read of its exact draft head.
+	reuse := Operation{Action: "publish_draft", Branch: branch, Base: "main", Head: after, Body: "invented replacement"}
+	if out, err := g.publication(t.Context(), reuse); err != nil || out["existing"] != true || out["draftBody"] != nil {
+		t.Fatalf("unexpected reuse result: %v, %v", out, err)
+	}
+	read := Operation{Action: "status", Branch: branch, Base: "main", Head: after}
+	if out, err := g.publication(t.Context(), read); err != nil || out["draftBody"] != bodyMarkdown {
+		t.Fatalf("draft body readback lost the existing content: %v, %v", out, err)
+	}
+	for _, c := range []struct {
+		head, author, entry string
+		draft               bool
+	}{
+		{"", Actor, "null", true},
+		{before, Actor, "null", true},
+		{after, "invented-person", "null", true},
+		{after, Actor, "null", false},
+		{after, Actor, `{"id":"invented-queue","state":"QUEUED"}`, true},
+	} {
+		read.Head, author, queueEntry, draft = c.head, c.author, c.entry, c.draft
+		if out, err := g.publication(t.Context(), read); err != nil || out["draftBody"] != nil {
+			t.Errorf("unexpected body for %#v: %v, %v", c, out, err)
+		}
+	}
+	read.Head, author, queueEntry, draft, headRepo = after, Actor, "null", true, `{"id":42,"full_name":"invented/fleet"}`
+	if _, err := g.publication(t.Context(), read); err == nil {
+		t.Error("status accepted a PR from a fork")
 	}
 	for _, state := range []string{"CLEAN", "BLOCKED"} {
 		for _, queue := range []bool{true, false} {
