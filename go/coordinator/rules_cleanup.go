@@ -390,10 +390,6 @@ func readDiskProjectTrends(q *Request, where string, params map[string]string, o
 		contract.DiskProjectTrend
 		ReportAt int64
 	}
-	if !fullHostDiskAccess(q) {
-		// Historical reports attributed shared bytes to the first project.
-		where = "(" + where + ") AND attrs['fleet.disk.project_scope'] = 'exclusive'"
-	}
 	params["projectDiskHosts"] = clickhouseStrings(slices.Sorted(maps.Keys(current)))
 	if err := spanStore.Query(q.ctx(), `WITH readings AS (
 		SELECT host_id, assumeNotNull(project_id) AS project, toStartOfHour(start) AS hour,

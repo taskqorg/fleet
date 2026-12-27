@@ -683,7 +683,7 @@ func recordDiskAllocation(host string, at int64, summary inventorySummary, proje
 		span.HostID = host
 		span.Set("fleet.disk.scope", "project")
 		if summary.Footprint != nil && !summary.Footprint.AttributionPartial {
-			span.Set("fleet.disk.project_scope", "exclusive")
+			span.Set(exclusiveDiskProjectAttribute, "exclusive")
 		}
 		if summary.AllocatedBytes == nil {
 			span.Set("fleet.disk.coverage", "partial")
