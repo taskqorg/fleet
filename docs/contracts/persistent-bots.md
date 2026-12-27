@@ -204,6 +204,8 @@ cause an automatic wake, including wakes already queued. A successful native lau
 Problem resets the sequence. Scheduled, explicit and independent change wakes remain eligible.
 A bot's inactivity or launch Problem does not automatically wake the affected bot through Problems duty.
 
+The managed-task page query resolves the visible bot and its current revision once. It orders visible links by descending link sequence and task ID, checks task visibility and the state filter in that order until the page is full, and reads question and run counts for the page under the caller’s access.
+
 Web shows active, waiting and historical managed tasks, bot runs, triggers, questions and errors. Fleet analytics provides lifetime and period wall time, active time, tokens and cost by bot and recorded execution project, with execution links.
 
 Bots → Automations manages independently named, versioned manual, daily and Needs you triggers. Each automation supplies its own instructions, runs in the bot's granted project, and inherits its Fleet profile and tools under current grants.

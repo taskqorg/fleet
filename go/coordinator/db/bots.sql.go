@@ -1325,26 +1325,40 @@ func (q *Queries) BotTasksByRunIDs(ctx context.Context, runIds []string) ([]BotT
 }
 
 const botTasksList = `-- name: BotTasksList :many
-WITH page AS MATERIALIZED (
-  SELECT bt.bot_id, br.name AS bot_name, bt.task_id, bt.project_id, bt.session_id, bt.execution_id,
+WITH current_bot AS MATERIALIZED (
+  SELECT b.id, br.name
+  FROM bot b
+  JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+  WHERE b.id = $1::text AND b.tombstoned_at IS NULL
+), ordered_links AS (
+  SELECT bt.bot_id, bt.task_id, bt.project_id, bt.session_id, bt.execution_id,
+         bt.link_kind, bt.created_by, bt.created_at, bt.seq
+  FROM bot_task bt
+  WHERE bt.bot_id = $1::text
+    AND bt.tombstoned_at IS NULL
+    AND ($2::bigint IS NULL OR (bt.seq, bt.task_id) < ($2::bigint, $3::text))
+  ORDER BY bt.seq DESC, bt.task_id DESC
+), page AS MATERIALIZED (
+  SELECT bt.bot_id, bt.task_id, bt.project_id, bt.session_id, bt.execution_id,
          bt.link_kind, bt.created_by, bt.created_at, bt.seq,
          t.code AS task_code, t.title, t.state::text AS state,
          t.wait_reason, t.pause_reason, t.priority, t.accepted_at, t.accepted_by, t.updated_at
-  FROM bot_task bt
-  JOIN bot b ON b.id = bt.bot_id AND b.tombstoned_at IS NULL
-  JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-  JOIN task t ON t.id = bt.task_id AND t.tombstoned_at IS NULL
-  WHERE bt.bot_id = $1::text
-    AND bt.tombstoned_at IS NULL
-    AND ($2::text IS NULL OR (CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END) = $2)
-    AND ($3::bigint IS NULL OR (bt.seq, bt.task_id) < ($3::bigint, $4::text))
+  FROM ordered_links bt
+  JOIN LATERAL (
+    SELECT t.code, t.title, t.state, t.wait_reason, t.pause_reason, t.priority, t.accepted_at, t.accepted_by, t.updated_at
+    FROM task t
+    WHERE t.id = bt.task_id AND t.tombstoned_at IS NULL
+      AND ($4::text IS NULL OR (CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END) = $4)
+    OFFSET 0 -- Keep this lookup on the ordered link path so LIMIT can stop it.
+  ) t ON true
   ORDER BY bt.seq DESC, bt.task_id DESC
   LIMIT $5::int
 )
-SELECT p.bot_id, p.bot_name, p.task_id, p.project_id, p.session_id, p.execution_id, p.link_kind, p.created_by, p.created_at, p.seq, p.task_code, p.title, p.state, p.wait_reason, p.pause_reason, p.priority, p.accepted_at, p.accepted_by, p.updated_at,
+SELECT p.bot_id, p.task_id, p.project_id, p.session_id, p.execution_id, p.link_kind, p.created_by, p.created_at, p.seq, p.task_code, p.title, p.state, p.wait_reason, p.pause_reason, p.priority, p.accepted_at, p.accepted_by, p.updated_at, b.name AS bot_name,
        (SELECT count(*) FROM question q WHERE q.task_id = p.task_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
        x.execution_count, x.executions_by_state
-FROM page p
+FROM current_bot b
+JOIN page p ON p.bot_id = b.id
 CROSS JOIN LATERAL (
   SELECT coalesce(sum(s.n), 0)::bigint AS execution_count,
          coalesce(jsonb_object_agg(s.state, s.n), '{}')::jsonb AS executions_by_state
@@ -1359,15 +1373,14 @@ ORDER BY p.seq DESC, p.task_id DESC
 
 type BotTasksListParams struct {
 	BotID       string
-	State       *string
 	AfterSeq    *int64
 	AfterTaskID *string
+	State       *string
 	Lim         int32
 }
 
 type BotTasksListRow struct {
 	BotID             string
-	BotName           string
 	TaskID            string
 	ProjectID         string
 	SessionID         *string
@@ -1385,6 +1398,7 @@ type BotTasksListRow struct {
 	AcceptedAt        *time.Time
 	AcceptedBy        *string
 	UpdatedAt         time.Time
+	BotName           string
 	OpenQuestions     int64
 	ExecutionCount    int64
 	ExecutionsByState []byte
@@ -1394,9 +1408,9 @@ type BotTasksListRow struct {
 func (q *Queries) BotTasksList(ctx context.Context, arg BotTasksListParams) ([]BotTasksListRow, error) {
 	rows, err := q.db.Query(ctx, botTasksList,
 		arg.BotID,
-		arg.State,
 		arg.AfterSeq,
 		arg.AfterTaskID,
+		arg.State,
 		arg.Lim,
 	)
 	if err != nil {
@@ -1408,7 +1422,6 @@ func (q *Queries) BotTasksList(ctx context.Context, arg BotTasksListParams) ([]B
 		var i BotTasksListRow
 		if err := rows.Scan(
 			&i.BotID,
-			&i.BotName,
 			&i.TaskID,
 			&i.ProjectID,
 			&i.SessionID,
@@ -1426,6 +1439,7 @@ func (q *Queries) BotTasksList(ctx context.Context, arg BotTasksListParams) ([]B
 			&i.AcceptedAt,
 			&i.AcceptedBy,
 			&i.UpdatedAt,
+			&i.BotName,
 			&i.OpenQuestions,
 			&i.ExecutionCount,
 			&i.ExecutionsByState,
