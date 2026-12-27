@@ -40,6 +40,7 @@ import { HostDiagnosis } from './host-diagnosis.tsx';
 import { HostDiagnostics } from './host-diagnostics.tsx';
 import { HostDisk } from './host-disk.tsx';
 import { HostDiskCapacity } from './host-disk-capacity.tsx';
+import { HostStorage } from './host-footprint.tsx';
 import { profileGaps, type CompatAccount } from '../compat.ts';
 
 export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'people' | 'access' | 'agents' | 'problems' | 'triggers';
@@ -674,6 +675,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' })) } : undefined} />
     <Show when={props.fullAccess}><HostHealth host={h().id} now={props.now} /></Show>
     <HostDiskCapacity reading={h().diskCapacity} now={props.now} clockOffsetMs={props.clockOffsetMs} />
+    <Show when={h().id} keyed>{_id => <HostStorage host={h()} online={props.live} clockOffsetMs={props.clockOffsetMs} />}</Show>
     {/* Frame 2A: one line per kind, name and version; a version off its pin in attention with the pin beside it. */}
     <Show when={h().harnessVersions?.length}>
       <DetailSection title="Agent CLIs" count={h().harnessVersions!.length}>
@@ -752,9 +754,6 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       <Show when={h().capabilities.length} fallback={<span class="muted">none reported</span>}>
         <p class="sys-caps">{[...new Set(h().capabilities)].join(' · ')}</p>
       </Show>
-    </DetailSection>
-    <DetailSection title="Store">
-      <KvRow icon="save" label="Store checks" value={props.live && h().stores !== 'unknown' ? h().stores : <span class="muted" data-tip={props.live ? h().storesReason : 'Host observation stale'}>—</span>} meta={props.live ? h().storesReason : 'Host observation stale'} />
     </DetailSection>
     <Show when={err()}>{e => <ProblemRow title="Not removed" facts={e()} severity="failure" actions={[]} />}</Show>
     {/* Risky action (OR-61): the confirmation card names the scope and the way back. */}
