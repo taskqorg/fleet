@@ -679,6 +679,7 @@ CREATE TABLE delivery_test_work (
   "run" jsonb NOT NULL,
   "attempt" bigint NOT NULL,
   "pr_number" bigint,
+  "settled" boolean NOT NULL,
   "next_attempt_at" timestamp with time zone,
   "attempts" integer NOT NULL,
   "last_error" text

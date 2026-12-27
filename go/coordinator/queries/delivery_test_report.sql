@@ -21,8 +21,8 @@ WHERE day = sqlc.arg(scan_day) AND event = sqlc.arg(scan_event) AND page = sqlc.
 DELETE FROM delivery_test_scan WHERE day < $1 AND page = 1;
 
 -- name: DeliveryTestWorkAdd :exec
-INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number, next_attempt_at)
-SELECT $1, $2, $3, $4, $5, $6, $3
+INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number)
+SELECT $1, $2, $3, $4, $5, $6
 WHERE NOT EXISTS (
  SELECT 1 FROM delivery_test_report
  WHERE run_id = sqlc.arg(run_id) AND attempt = $5 AND state NOT IN ('missing', 'partial')
@@ -31,16 +31,16 @@ ON CONFLICT DO NOTHING;
 
 -- name: DeliveryTestWorkDue :many
 SELECT key, attempts FROM delivery_test_work
-WHERE next_attempt_at <= sqlc.arg(due_at)
+WHERE NOT settled AND coalesce(next_attempt_at, observed_at) <= sqlc.arg(due_at)
  AND (day >= sqlc.arg(recent_day)) = sqlc.arg(recent)::boolean
-ORDER BY next_attempt_at, key LIMIT sqlc.arg(batch_size);
+ORDER BY coalesce(next_attempt_at, observed_at), key LIMIT sqlc.arg(batch_size);
 
 -- name: DeliveryTestWorkGet :one
 SELECT run, attempt, pr_number, attempts FROM delivery_test_work
-WHERE key = $1 AND next_attempt_at <= sqlc.arg(due_at) FOR UPDATE;
+WHERE key = $1 AND NOT settled AND coalesce(next_attempt_at, observed_at) <= sqlc.arg(due_at) FOR UPDATE;
 
 -- name: DeliveryTestWorkSettle :exec
-UPDATE delivery_test_work SET next_attempt_at = NULL, last_error = NULL, attempts = 0 WHERE key = $1;
+UPDATE delivery_test_work SET settled = true WHERE key = $1;
 
 -- name: DeliveryTestWorkExpire :exec
 DELETE FROM delivery_test_work

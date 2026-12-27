@@ -33,7 +33,7 @@ func init() {
 		Name: ciTestWorkQueue, Period: ciTestPeriod, Limit: 2 * ciTestAttemptsPerAge, Workers: 4,
 		Due: ciTestWorkDue, Step: ciTestWorkStep,
 		Retry: kitRetry{Table: "delivery_test_work", Key: "key",
-			Guard: "delivery_test_work.next_attempt_at IS NOT NULL AND delivery_test_work.attempts=$5::int",
+			Guard: "NOT delivery_test_work.settled AND delivery_test_work.attempts=$5::int",
 			Class: func(err error) string { return err.Error() }},
 	})
 	onStart(func(ctx context.Context, a *App) {

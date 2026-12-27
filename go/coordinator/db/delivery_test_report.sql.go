@@ -271,8 +271,8 @@ func (q *Queries) DeliveryTestScanSeed(ctx context.Context, arg DeliveryTestScan
 }
 
 const deliveryTestWorkAdd = `-- name: DeliveryTestWorkAdd :exec
-INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number, next_attempt_at)
-SELECT $1, $2, $3, $4, $5, $6, $3
+INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number)
+SELECT $1, $2, $3, $4, $5, $6
 WHERE NOT EXISTS (
  SELECT 1 FROM delivery_test_report
  WHERE run_id = $7 AND attempt = $5 AND state NOT IN ('missing', 'partial')
@@ -305,9 +305,9 @@ func (q *Queries) DeliveryTestWorkAdd(ctx context.Context, arg DeliveryTestWorkA
 
 const deliveryTestWorkDue = `-- name: DeliveryTestWorkDue :many
 SELECT key, attempts FROM delivery_test_work
-WHERE next_attempt_at <= $1
+WHERE NOT settled AND coalesce(next_attempt_at, observed_at) <= $1
  AND (day >= $2) = $3::boolean
-ORDER BY next_attempt_at, key LIMIT $4
+ORDER BY coalesce(next_attempt_at, observed_at), key LIMIT $4
 `
 
 type DeliveryTestWorkDueParams struct {
@@ -364,7 +364,7 @@ func (q *Queries) DeliveryTestWorkExpire(ctx context.Context, arg DeliveryTestWo
 
 const deliveryTestWorkGet = `-- name: DeliveryTestWorkGet :one
 SELECT run, attempt, pr_number, attempts FROM delivery_test_work
-WHERE key = $1 AND next_attempt_at <= $2 FOR UPDATE
+WHERE key = $1 AND NOT settled AND coalesce(next_attempt_at, observed_at) <= $2 FOR UPDATE
 `
 
 type DeliveryTestWorkGetParams struct {
@@ -392,7 +392,7 @@ func (q *Queries) DeliveryTestWorkGet(ctx context.Context, arg DeliveryTestWorkG
 }
 
 const deliveryTestWorkSettle = `-- name: DeliveryTestWorkSettle :exec
-UPDATE delivery_test_work SET next_attempt_at = NULL, last_error = NULL, attempts = 0 WHERE key = $1
+UPDATE delivery_test_work SET settled = true WHERE key = $1
 `
 
 func (q *Queries) DeliveryTestWorkSettle(ctx context.Context, key string) error {

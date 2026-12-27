@@ -13,9 +13,10 @@ CREATE TABLE delivery_test_work (
   run jsonb NOT NULL,
   attempt bigint NOT NULL,
   pr_number bigint,
+  settled boolean NOT NULL DEFAULT false,
   next_attempt_at timestamptz,
   attempts integer NOT NULL DEFAULT 0,
   last_error text
 );
-CREATE INDEX delivery_test_work_due_idx ON delivery_test_work (next_attempt_at)
-WHERE next_attempt_at IS NOT NULL;
+CREATE INDEX delivery_test_work_due_idx ON delivery_test_work ((coalesce(next_attempt_at, observed_at)))
+WHERE NOT settled;

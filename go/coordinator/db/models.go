@@ -1113,6 +1113,7 @@ type DeliveryTestWork struct {
 	Run           []byte
 	Attempt       int64
 	PrNumber      *int64
+	Settled       bool
 	NextAttemptAt *time.Time
 	Attempts      int32
 	LastError     *string
