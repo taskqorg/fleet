@@ -77,7 +77,7 @@ type member struct {
 	observation            db.Observation
 	startedAt, endedAt     *time.Time
 	waitReason, waitDetail *string // why a queued or waiting run has not started (dispatch's waitDetail)
-	reviewNote             *string
+	reviewNote, failure    *string
 	reviewPending          bool
 	seq                    int64
 	known                  bool
@@ -127,7 +127,7 @@ type memberRow = db.ThreadMemberOfRow
 
 func memberOf(r memberRow) member {
 	m := member{id: r.ID, sessionID: r.SessionID, projectID: r.ProjectID, harness: r.Harness, model: r.Model, state: r.State, observation: r.Observation, startedAt: r.StartedAt, endedAt: r.EndedAt, seq: r.Seq, known: true,
-		waitReason: r.WaitReason, waitDetail: nonEmpty(&r.WaitDetail), reviewNote: nonEmpty(&r.ReviewNote), reviewPending: r.ReviewPending}
+		waitReason: r.WaitReason, waitDetail: nonEmpty(&r.WaitDetail), reviewNote: nonEmpty(&r.ReviewNote), reviewPending: r.ReviewPending, failure: nonEmpty(&r.Failure)}
 	json.Unmarshal(r.Effort, &m.effort)
 	return m
 }
@@ -250,7 +250,7 @@ func boundary(e member) threadBlock {
 	b := contract.BoundaryBlock{Kind: "boundary", Key: bkey{e.seq, 0}.String(), SessionId: nonEmpty(e.sessionID), ExecutionId: e.id,
 		State: contract.ExecutionState(e.state), StartedAt: msOfTime(e.startedAt), EndedAt: msOfTime(e.endedAt)}
 	b.Harness, b.Model, b.Effort = markOf(e)
-	b.ReviewNote = e.reviewNote
+	b.ReviewNote, b.Failure = e.reviewNote, e.failure
 	if !terminalState[e.state] {
 		b.WaitReason, b.WaitDetail = e.waitReason, e.waitDetail
 		if e.reviewPending {

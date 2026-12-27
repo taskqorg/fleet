@@ -13,6 +13,8 @@ import { useOp } from '../store.ts';
 import { workFault } from '../work-return.tsx';
 import { prefs } from '../prefs.ts';
 import { pmQuery, talkDraftTarget } from './quick-talk.tsx';
+import { access as identityAccess } from '../access.ts';
+import { EffortChoice, effortName } from './session.tsx';
 import { useAttachments } from '../uploads.ts';
 
 type Preset = Ops['session_presets']['reply']['presets'][number];
@@ -92,6 +94,16 @@ export function NewConversation(props: { initialProject: string | null; initialR
     return p && talkPM() ? pmQuery(p) : null;
   });
   const destination = () => pm.data?.sessions[0];
+  const [effortOpen, setEffortOpen] = createSignal(false);
+  const profiles = useOp('profiles_list', () => effortOpen() ? {} : null);
+  const [effort, setEffort] = createSignal<{ key: string; value?: string }>();
+  const effortKey = () => JSON.stringify([identityAccess.value.generation, key(), chosen()?.id, chosen()?.profileId]);
+  const selectedEffort = () => !destination() && effort()?.key === effortKey() ? effort()?.value : undefined;
+  let composerRoot: HTMLElement | undefined;
+  const closeEffort = () => {
+    setEffortOpen(false);
+    queueMicrotask(() => composerRoot?.querySelector<HTMLElement>('[data-fact="agent"]')?.focus({ preventScroll: true }));
+  };
   const checkingPM = () => !!project() && talkPM() && (!pm.data || !!pm.error);
   const presetFault = () => workFault('Presets', presets.status);
   const projectFault = () => workFault('Projects', projects.status);
@@ -115,7 +127,8 @@ export function NewConversation(props: { initialProject: string | null; initialR
     const p = project(), acc = access(), br = branch(), prData = presets.data, rv = reviewer();
     return [
       { key: 'project', icon: 'folder-open', text: name(), tip: p ? 'Project' : 'Outside projects' },
-      rv ? { key: 'agent', icon: 'bot', text: rv.name, tip: rv.description } : { key: 'agent', harness: isHarness(ch.harness) ? ch.harness : undefined, icon: 'bot', text: agentLabel(ch.model, ch.effort) || ch.profileId || '', tip: `Profile ${ch.profileId}${ch.role ? `, the project's ${ch.role} role` : ', a system profile'}` },
+      rv ? { key: 'agent', icon: 'bot', text: rv.name, tip: rv.description } : { key: 'agent', harness: isHarness(ch.harness) ? ch.harness : undefined, icon: 'bot', text: selectedEffort() ? `${effortName(selectedEffort()!)} effort override` : agentLabel(ch.model, ch.effort) || ch.profileId || '',
+        tip: 'Switch profile, model or effort', onClick: destination() ? undefined : () => setEffortOpen(v => !v) },
       rv ? { key: 'access', icon: 'shield', text: 'Code read only', tip: 'This review uses read-only tools.' } : { key: 'access', icon: 'shield', text: acc === 'read' ? 'Code read only' : 'Can edit', tip: acc === 'read' ? 'The agent reads the code and runs read-only tools; Fleet operations such as tasks and pipelines stay allowed. Click to let it edit' : 'The agent may edit files; click for code read only', onClick: () => setOverride(o => ({ ...o, access: acc === 'read' ? 'write' : 'read' })) },
       ...(p ? [{
         key: 'branch',
@@ -139,7 +152,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
     if (!chosen()) return presets.data ? 'Choose an available preset' : 'Loading presets';
   };
   // The settings a start would use now (read after an await, so a change during the upload wait is seen).
-  const settings = () => untrack(() => JSON.stringify({ project: project(), chosen: chosen()?.id, reviewer: reviewer()?.id, access: access(), branch: branch(), destination: destination()?.id }));
+  const settings = () => untrack(() => JSON.stringify({ project: project(), chosen: chosen()?.id, reviewer: reviewer()?.id, access: access(), branch: branch(), destination: destination()?.id, effort: selectedEffort() }));
   const send = async (text: string) => {
     if (untrack(reason)) throw Error(untrack(reason));
     const target = untrack(destination);
@@ -163,13 +176,14 @@ export function NewConversation(props: { initialProject: string | null; initialR
       props.onStarted(target.code ?? target.id);
       return;
     }
-    const body = { ...(p ? { projectId: p, branch: br } : {}), preset: ch!.id, access: acc, text, ...(rv ? { reviewer: rv } : {}), ...(attachments.length ? { attachments } : {}) };
+    const effortForTurn = untrack(selectedEffort);
+    const body = { ...(effortForTurn ? { effort: effortForTurn, firstTurnEffortOnly: true } : {}), ...(p ? { projectId: p, branch: br } : {}), preset: ch!.id, access: acc, text, ...(rv ? { reviewer: rv } : {}), ...(attachments.length ? { attachments } : {}) };
     const sendKey = submissionKey(body);
     try {
       setError('');
       const request = await prepareSending(scope, 'session_start', body);
       // A retry of an unknown send keeps its original body (api.ts); never start it with other settings than shown.
-      if (request.access !== acc || (p && request.branch !== br) || request.reviewer !== rv) {
+      if (request.access !== acc || (p && request.branch !== br) || request.reviewer !== rv || request.effort !== effortForTurn) {
         throw Object.assign(Error('This text was sent with other settings and its outcome is unknown; change the text to start anew.'), { keep: true });
       }
       const r = await writeOnce('session_start', request, () => setError('unknown, retrying'), { signal: alive });
@@ -217,6 +231,18 @@ export function NewConversation(props: { initialProject: string | null; initialR
         <Show when={checkingPM() && pm.error}><ErrorBanner text="Project manager unavailable." onRetry={pm.reload} /></Show>
         <Show when={destination()}><p class="muted">Continue the project manager conversation</p></Show>
         <Show when={error()}>{err => <ErrorBanner text={err()} />}</Show>
+        <div class="sv-composer" ref={el => { composerRoot = el; }} onKeyDown={event => {
+          if (event.key === 'Escape' && effortOpen()) { event.stopPropagation(); closeEffort(); }
+        }}>
+        <Show when={effortOpen() && !reviewer() && !destination() && chosen()}>{preset =>
+          <DetailSection title="Switch profile, model or effort">
+            <Show when={profiles.data} fallback={<Show when={profiles.error} fallback={<Skeleton rows={1} />}>{text => <ErrorBanner text={text()} />}</Show>}>
+              <EffortChoice options={profiles.data?.profileEfforts?.[preset().profileId ?? '']} value={selectedEffort()}
+                onChange={value => setEffort({ key: effortKey(), value })} />
+            </Show>
+            <Button label="Apply" kind="primary" onClick={closeEffort} />
+          </DetailSection>}
+        </Show>
         <Composer
           draftPersistence={draftPersistence()}
           placeholder={project() ? `Describe the work in ${name()}` : 'Describe the work'}
@@ -228,6 +254,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
           chips={facts().map(chipOf)}
           chipsLabel="Start settings"
         />
+        </div>
       </DropZone>
     </article>
   );

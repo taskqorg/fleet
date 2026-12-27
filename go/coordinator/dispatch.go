@@ -2537,6 +2537,7 @@ func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, r
 			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
 			StartedBy: goesOnWith(e.ID, fleetWake),
 			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
+			TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID,
 			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, Error: reason}); err != nil {
 			return err
 		}

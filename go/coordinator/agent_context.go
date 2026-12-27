@@ -663,10 +663,10 @@ func sideOf(key string, cfg json.RawMessage) [4]string {
 	return [4]string{key, firstString(p.Model, contract.HarnessDefaultModel(harnessOfProfile(cfg))), effort, canonical(jsonValue(jsonBytes(rest)))}
 }
 
+var reasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+
 func validateSessionEffort(q *Request, profile agentProfile, effort string) error {
-	switch effort {
-	case "none", "minimal", "low", "medium", "high", "xhigh":
-	default:
+	if !slices.Contains(reasoningEfforts, effort) {
 		return fail(400, "Expected Codex effort none|minimal|low|medium|high|xhigh")
 	}
 	if profile.ModelClass != "" {
@@ -683,6 +683,24 @@ func validateSessionEffort(q *Request, profile agentProfile, effort string) erro
 		return nil
 	}
 	return fail(400, "Effort requires a profile with a Codex model")
+}
+
+func sessionTransitionKind(s, next agentSession) string {
+	if s.NativeSessionID == "" {
+		return "create_with_handoff"
+	}
+	from, to := sideOf(s.continuationKey(), s.AgentConfig), sideOf(next.continuationKey(), next.AgentConfig)
+	from[2], to[2] = firstString(s.Effort, from[2]), firstString(next.Effort, to[2])
+	switch {
+	case from[0] != to[0]:
+		return "create_with_handoff"
+	case from[3] != to[3]:
+		return "restart_and_resume"
+	case from[1] != to[1] || from[2] != to[2]:
+		return "switch_model_in_session"
+	default:
+		return "reuse"
+	}
 }
 
 func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransitionReply, error) {
@@ -715,6 +733,9 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		return none, fail(409, "Start a separate Fleet conversation to change between design and implementation")
 	}
 	selecting, project := len(b.ProjectID) > 0, ""
+	if b.Preview && selecting {
+		return none, fail(400, "Preview supports profile and account changes")
+	}
 	if selecting {
 		focus := s.Focus
 		if focus == nil {
@@ -785,7 +806,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 			return none, err
 		}
 	}
-	if a, err := agentActive(q, sid); err != nil || a != nil {
+	if a, err := agentActive(q, sid); err != nil || (a != nil && !b.Preview) {
 		if err != nil {
 			return none, err
 		}
@@ -875,19 +896,9 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		next.WorkingDirectory = *b.WorkingDirectory
 	}
 	toKey := next.continuationKey()
-	typ := "create_with_handoff"
-	if s.NativeSessionID != "" {
-		from, to := sideOf(fromKey, s.AgentConfig), sideOf(toKey, next.AgentConfig)
-		from[2], to[2] = firstString(s.Effort, from[2]), firstString(next.Effort, to[2])
-		switch {
-		case from[0] != to[0]:
-		case from[3] != to[3]:
-			typ = "restart_and_resume"
-		case from[1] != to[1] || from[2] != to[2]:
-			typ = "switch_model_in_session"
-		default:
-			typ = "reuse"
-		}
+	typ := sessionTransitionKind(s, next)
+	if b.Preview {
+		return contract.SessionTransitionReply{SessionId: sid, ProfileId: pid, Transition: typ}, nil
 	}
 	var h *agentHandoff
 	if typ == "create_with_handoff" {
@@ -1624,7 +1635,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, err
 	} else if len(old) > 0 {
 		o := old[0]
-		if bot.Id != o.BotID || deref(r.Effort) != o.StartEffort {
+		if bot.Id != o.BotID || deref(r.Effort) != o.StartEffort || isTrue(r.FirstTurnEffortOnly) != o.StartEffortOnce {
 			return none, fail(409, "requestId already started a session with another bot or effort")
 		}
 		if machineReview && o.TaskID != "" {
@@ -1998,13 +2009,26 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 	}
+	ids, err := attachmentIDs(r.Attachments)
+	if err != nil {
+		return none, err
+	}
+	text := deref(r.Text)
+	hasFirstTurn := strings.TrimSpace(text) != "" || len(ids) > 0
 	effort := deref(r.Effort)
+	firstTurnEffort := ""
+	if isTrue(r.FirstTurnEffortOnly) && (!hasFirstTurn || effort == "") {
+		return none, fail(400, "First-turn effort requires effort and an initial message")
+	}
 	if given["effort"] {
 		if err := validateSessionEffort(q, agentView[agentProfile](profile), effort); err != nil {
 			return none, err
 		}
 	}
-	s := agentSession{ID: newID(), CreatedAt: nowMs(), BotID: bot.Id, AgentConfig: jsonBytes(profile), StartRequest: key, Effort: effort, StartEffort: effort, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
+	if isTrue(r.FirstTurnEffortOnly) {
+		firstTurnEffort, effort = effort, ""
+	}
+	s := agentSession{ID: newID(), CreatedAt: nowMs(), BotID: bot.Id, AgentConfig: jsonBytes(profile), StartRequest: key, Effort: effort, StartEffort: deref(r.Effort), StartEffortOnce: isTrue(r.FirstTurnEffortOnly), Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: siteTargetID,
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
@@ -2022,12 +2046,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if reviewSession || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
-	ids, err := attachmentIDs(r.Attachments)
-	if err != nil {
-		return none, err
-	}
-	text := deref(r.Text)
-	hasFirstTurn := strings.TrimSpace(text) != "" || len(ids) > 0
 	if reviewer != "" {
 		var callerID string
 		if hasFirstTurn {
@@ -2085,7 +2103,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if s.CreatedByExecutionID != "" { // also when Fleet repeats that run's request later
 			from = goesOnWith(s.CreatedByExecutionID, fleetTask)
 		}
-		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, "", from)
+		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments, Effort: strPtr(firstTurnEffort)}, "", from)
 		if err != nil {
 			return none, err
 		}

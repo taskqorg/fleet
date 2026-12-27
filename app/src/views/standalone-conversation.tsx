@@ -1,13 +1,15 @@
 import { Match, Show, Switch, createMemo, createSignal, onSettled, useContext } from 'solid-js';
-import { Composer, DetailHead, ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
-import { authorizedDraftScope, createDraftPersistence, online, useAlive } from '../api.ts';
+import { Button, Composer, DetailHead, DetailSection, DropZone, ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
+import { AccessChanged, authorizedDraftScope, createDraftPersistence, online, prepareSending, sendingId, submissionKey, unknownOutcome, useAlive, writeOnce } from '../api.ts';
 import { isCode } from '../codes.ts';
 import { RouteFrameContext, closeWork, useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
+import { useAttachments } from '../uploads.ts';
+import { access } from '../access.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
 import { QuickTalk, sendToBot } from './quick-talk.tsx';
 import { NewConversation } from './conversation-new.tsx';
-import { SessionView } from './session.tsx';
+import { EffortChoice, effortName, SessionView } from './session.tsx';
 
 export function StandaloneConversation(props: { id: string }) {
   const search = useSearch();
@@ -68,7 +70,9 @@ export function StartConversation() {
           next.set('talkDraft', '1');
           go('/conversations/new' + (next.size ? '?' + next : ''), { replace: true });
         }} /></Match>
-      <Match when={bot()} keyed>{id => <BotTalk id={id} project={chosen()} onClose={close} onStarted={started} />}</Match>
+      <Match when={bot()} keyed>{id => <Show when={args().has('separate')} fallback={<BotTalk id={id} project={chosen()} onClose={close} onStarted={started} />}>
+        <SeparateBotChat id={id} project={chosen()} onClose={close} onStarted={started} />
+      </Show>}</Match>
     </Switch>
   </>;
 }
@@ -109,5 +113,78 @@ function BotTalk(props: { id: string; project?: string; onClose: () => void; onS
           disabledReason={!online.value ? 'offline' : undefined} onSend={send} />
       </>}</Match>
     </Switch>
+  </article>;
+}
+
+
+function SeparateBotChat(props: { id: string; project?: string; onClose: () => void; onStarted: (id: string) => void }) {
+  const read = useOp('bot_get', { botId: props.id }, { revalidate: true });
+  const target = () => read.state === 'current' && !read.error && !read.stale ? read.data?.bot : undefined;
+  const profiles = useOp('profiles_list', () => target() ? {} : null);
+  const files = useAttachments(() => ({ projectId: target()?.projectId }));
+  const alive = useAlive();
+  const [error, setError] = createSignal('');
+  const [open, setOpen] = createSignal(false);
+  const [effort, setEffort] = createSignal<{ generation: number; profile: string; value?: string }>();
+  const chosen = () => effort()?.generation === access.value.generation && effort()?.profile === target()?.settings.profileId ? effort()?.value : undefined;
+  const scope = () => authorizedDraftScope({ kind: 'project', id: props.id, roleId: 'new-chat-with-bot' });
+  const draft = createMemo(() => access.value.identity ? createDraftPersistence(scope()) : undefined);
+  const reason = () => !online.value ? 'Offline'
+    : read.error ? 'Bot unavailable' : !target() ? 'Checking the bot'
+    : props.project && props.project !== target()?.projectId ? 'The bot is outside the selected project' : undefined;
+  let panelRoot: HTMLElement | undefined;
+  const close = () => {
+    setOpen(false);
+    queueMicrotask(() => panelRoot?.querySelector<HTMLElement>('[data-fact="model"]')?.focus({ preventScroll: true }));
+  };
+  const send = async (text: string) => {
+    const bot = target(), selected = chosen(), draftScope = scope();
+    if (!bot || reason()) throw Error(reason() ?? 'Bot unavailable');
+    setError('');
+    let key: string | undefined;
+    try {
+      const attachments = await files.ready();
+      if (bot.id !== target()?.id || bot.settings.profileId !== target()?.settings.profileId || selected !== chosen() || reason()) {
+        throw Error('The bot or effort changed. Review the settings and send again.');
+      }
+      const body = { botId: bot.id, projectId: bot.projectId, text, attachments,
+        ...(selected ? { effort: selected, firstTurnEffortOnly: true } : {}),
+      };
+      key = submissionKey(body);
+      const request = await prepareSending(draftScope, 'session_start', body);
+      if (request.effort !== body.effort || request.firstTurnEffortOnly !== body.firstTurnEffortOnly || request.projectId !== body.projectId) {
+        key = undefined;
+        throw Error('This draft has an unresolved send with different settings. Restore those settings to retry.');
+      }
+      const reply = await writeOnce('session_start', request, () => setError('Confirming send…'), { signal: alive });
+      sendingId(draftScope, null, key);
+      files.clear(attachments);
+      props.onStarted(reply.sessionId);
+    } catch (e) {
+      if (key && !(e instanceof AccessChanged) && !alive.aborted && !unknownOutcome(e)) sendingId(draftScope, null, key);
+      setError(e instanceof Error ? e.message : 'The bot could not start.');
+      throw e;
+    }
+  };
+  return <article class="detail new-conversation" data-ui="detail" aria-label="New conversation">
+    <DetailHead title={target() ? `New chat with ${target()!.settings.name}` : 'New conversation'} onClose={props.onClose} />
+    <Show when={error() || read.error}>{text => <ErrorBanner text={text()} />}</Show>
+    <DropZone onFiles={files.add} disabledReason={reason()}>
+      <div class="sv-composer" ref={el => { panelRoot = el; }} onKeyDown={event => {
+        if (event.key === 'Escape' && open()) { event.stopPropagation(); close(); }
+      }}>
+        <Show when={open() && target()}>
+          {bot => <DetailSection title="Switch profile, model or effort">
+            <EffortChoice options={profiles.data?.profileEfforts?.[bot().settings.profileId]} value={chosen()}
+              onChange={value => setEffort({ generation: access.value.generation, profile: bot().settings.profileId, value })} />
+            <Button label="Apply" kind="primary" onClick={close} />
+          </DetailSection>}
+        </Show>
+        <Composer placeholder="Message" disabledReason={reason()} draftPersistence={draft()} onSend={send}
+          onAttach={files.add} attachments={files.items} onRemoveAttachment={files.remove}
+          chips={target() ? [{ key: 'model', icon: 'bot', label: chosen() ? `${effortName(chosen()!)} effort override` : target()!.settings.profileId,
+            tip: 'Switch profile, model or effort', onClick: () => setOpen(v => !v) }] : []} />
+      </div>
+    </DropZone>
   </article>;
 }

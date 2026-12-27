@@ -17,6 +17,8 @@ export type VirtualListProps<T> = ({
   /** Fill the owning column; the list is its only scroller. */
   fill?: boolean;
   getKey: (item: T) => string;
+  /** Resolve a removed anchor to its replacement when rows are grouped. */
+  anchorKey?: (key: string) => string | null | undefined;
   /** Fixed row height in px; with `dynamic`, the first estimate before measuring. */
   rowHeight: number;
   /** Variable-height rows (transcripts): measured once, cached by key. */
@@ -237,7 +239,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
           if (props.follow === 'bottom' && items.length) v.scrollToIndex(items.length - 1, { align: 'end' });
         } else if (!requested) {
           if (anchor) {
-            const i = items.findIndex(it => props.getKey(it) === anchor!.key);
+            const key = props.anchorKey?.(anchor.key) ?? anchor.key;
+            const i = items.findIndex(it => props.getKey(it) === key);
             if (i >= 0) v.scrollToOffset(v.getOffsetForIndex(i, 'start')![0] - anchor.delta);
             else if (replaced && props.follow === 'bottom' && items.length) {
               v.scrollToIndex(items.length - 1, { align: 'end' });

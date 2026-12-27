@@ -358,6 +358,7 @@ type sessionPayload struct {
 	AgentConfig          json.RawMessage        `json:"agentConfig,omitempty"`
 	Effort               string                 `json:"effort,omitempty"`
 	StartEffort          string                 `json:"startEffort,omitempty"`
+	StartEffortOnce      bool                   `json:"startEffortOnce,omitempty"`
 	StartRequest         string                 `json:"startRequest,omitempty"`
 	Role                 string                 `json:"role,omitempty"`
 	SiteTargetID         string                 `json:"siteTargetId,omitempty"`
@@ -568,6 +569,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		StartRequest:         s.StartRequest,
 		Effort:               s.Effort,
 		StartEffort:          s.StartEffort,
+		StartEffortOnce:      s.StartEffortOnce,
 		Role:                 s.Role,
 		SiteTargetID:         s.SiteTargetID,
 		Preset:               s.Preset,
@@ -618,6 +620,8 @@ func sessionPut(q *Request, s *agentSession) error {
 }
 
 type messagePayload struct {
+	TurnEffort        string          `json:"turnEffort,omitempty"`
+	TurnProfileID     string          `json:"turnProfileId,omitempty"`
 	TriggerID         string          `json:"triggerId,omitempty"`
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
@@ -694,6 +698,7 @@ func messagePut(q *Request, m *agentMessage) error {
 		return fmt.Errorf("message record without an id")
 	}
 	payload, err := restEncode(messagePayload{
+		TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID,
 		TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
 		Automatic: m.Automatic,
 	}, m.rest)

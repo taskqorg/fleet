@@ -15,10 +15,10 @@ import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, Ha
 import { EntityCode, linkCodes, openResultImage, QuestionImages, useReferencedCode } from './overlays.tsx';
 import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
-import { ToolLine, type ToolCallIO } from './tool-line.tsx';
+import { ToolLine, ViewportToolIO, type LoadToolCall } from './tool-line.tsx';
 import { QuestionAnswerField, QuestionCard } from './question-card.tsx';
 import { answerReceiptText, keyConnection, type AnswerReceipt } from '../answer.ts';
-import { foldBlocks, type FoldedRow } from './tool-fold.ts';
+import { displayToolText, isNotice, toolName, foldBlocks, type FoldedRow } from './tool-fold.ts';
 import { jsonRecords, parseDiff, type KvNode, type DiffFile } from '../result-formats.ts';
 
 const ROW = parseInt(tokens.size.row);
@@ -707,7 +707,7 @@ function Fold(p: {
   );
 }
 export function ToolRow(p: {
-  name: string; input: unknown; output: unknown; state: string; startedAt?: number | null; endedAt?: number | null; open: boolean; onToggle: () => void; onCopyFail?: (e: unknown) => void;
+  name: string; target?: string | null; errorLine?: string | null; callId?: string; loadCall?: LoadToolCall; input: unknown; output: unknown; state: string; startedAt?: number | null; endedAt?: number | null; open: boolean; onToggle: () => void; onCopyFail?: (e: unknown) => void;
 }) {
   const secs = createMemo(() => p.startedAt != null && p.endedAt != null ? duration((p.endedAt - p.startedAt) / 1000) : null);
   const copy = createMemo(() => [`Tool ${p.name} (${p.state})`, p.input != null ? fenced(p.input) : '', p.output != null ? fenced(p.output) : ''].filter(Boolean).join('\n\n'));
@@ -720,9 +720,10 @@ export function ToolRow(p: {
       onToggle={p.onToggle}
       copy={copy()}
       onCopyFail={p.onCopyFail}
-      head={<span class="th-line"><span class="mono ell" data-tip={p.name}>{p.name}</span><span class={['svc', { 't-danger': ['failed', 'unfinished'].includes(p.state) }]}>{p.state}</span></span>}
+      head={<span class="th-line"><span class="mono ell" data-tip={p.name}>{p.name}</span><Show when={p.target}>{target => <span class="svc ell">{displayToolText(target())}</span>}</Show><span class={['svc', { 't-danger': !!p.errorLine || ['failed', 'error', 'unfinished'].includes(p.state) }]}>{p.state}</span><Show when={p.errorLine}>{error => <span class="svc t-danger">{displayToolText(error())}</span>}</Show></span>}
       body={
         <>
+          <Show when={p.open && p.loadCall && p.callId} keyed>{id => <ViewportToolIO callId={id} load={p.loadCall!} />}</Show>
           <Show when={p.input != null}><CodeBlock text={raw(p.input)} onCopyFail={p.onCopyFail} /></Show>
           <Show when={p.output != null}><CodeBlock text={raw(p.output)} onCopyFail={p.onCopyFail} /></Show>
         </>
@@ -909,7 +910,7 @@ export function Thread(p: {
   onTextRange?: (anchor: ThreadTextPoint, focus: ThreadTextPoint) => void;
   onRowClick?: (key: string, shift: boolean) => void; showSession?: boolean; canonicalResults?: boolean; onOpenResult?: (id: string, opener: HTMLElement) => void;
   /** The bytes URL of a result, for message image thumbnails. */ resultSrc?: (id: string) => string;
-  /** Loads a tool call's input and output (tool_output) for a folded tool line that carries summaries. */ loadToolCall?: (callId: string) => Promise<ToolCallIO>;
+  /** Loads a tool call's input and output (tool_output) for a folded tool line that carries summaries. */ loadToolCall?: LoadToolCall;
   handle?: { current: VirtualListHandle | null }; pending?: { count: number; onJump: () => void };
   onStart?: () => void; onEnd?: () => void; startKey?: string; endKey?: string; onStop?: (executionId: string) => void; stopReason?: string;
   onAnswer?: (questionId: string, answer: string) => void; onCopyFail?: (e: unknown) => void;
@@ -918,6 +919,7 @@ export function Thread(p: {
   /** The one session view (OR-51, OR-52, OR-54): messages as prose, tool and system blocks folded into one line per run
    *  (tool-fold.ts), answered questions as one line, no boundary rows. Open questions belong to the card above. */
   quiet?: boolean;
+  depth?: 'quiet' | 'steps' | 'full';
   /** With `quiet`: each execution's state, so the last line of a failed run is failed and a working run's newest line runs. */
   executions?: ReadonlyMap<string, string>;
 }) {
@@ -984,7 +986,12 @@ export function Thread(p: {
   });
 
   type Item = ThreadBlock | FoldedRow;
-  const items = createMemo<Item[]>(() => (p.quiet ? foldBlocks(p.blocks, p.executions) : p.blocks));
+  const items = createMemo<Item[]>(() => {
+    if (!p.quiet) return p.blocks;
+    if (!p.depth || p.depth === 'quiet') return foldBlocks(p.blocks, p.executions);
+    return p.blocks.filter(b => !isNotice(b) && (b.kind !== 'question' || b.state === 'answered') &&
+      (b.kind !== 'boundary' || b.state === 'failed' || b.reviewNote || b.waitDetail || b.waitReason || b.state === 'preparing'));
+  });
   // A key inside a folded line (a search hit, a jump) stands for the line that holds it.
   const rowOf = (k: string | null | undefined) => {
     if (!k || !p.quiet) return k;
@@ -1021,7 +1028,7 @@ export function Thread(p: {
     const bounds = p.textBounds?.(b.key);
     switch (b.kind) {
       case 'text': return <TextRow who={b.role === 'operator' ? 'operator' : 'agent'} markdown={b.markdown ?? ''} selectable={selectable} bounds={bounds} mark={markOf(b)} by={b.by} at={b.at} now={p.now} onCopyFail={p.onCopyFail} attachments={b.attachments} canonicalResults={p.canonicalResults} onOpen={p.onOpenResult} src={p.resultSrc} />;
-      case 'tool': return <ToolRow name={b.name} input={b.input} output={b.output} state={b.state} startedAt={b.startedAt} endedAt={b.endedAt} open={open().has(b.key)} onToggle={() => toggle(b.key)} onCopyFail={p.onCopyFail} />;
+      case 'tool': return <ToolRow name={p.quiet ? toolName(b.name) : b.name} target={b.target} errorLine={b.errorLine} callId={b.callId} loadCall={p.loadToolCall} input={b.input} output={b.output} state={b.state} startedAt={b.startedAt} endedAt={b.endedAt} open={(p.depth === 'full') !== open().has(b.key)} onToggle={() => toggle(b.key)} onCopyFail={p.onCopyFail} />;
       case 'reasoning': return <ReasoningRow markdown={b.markdown ?? ''} selectable={selectable} bounds={bounds} at={b.at} open={open().has(b.key)} onToggle={() => toggle(b.key)} onCopyFail={p.onCopyFail} />;
       case 'question': {
         const conn = keyConnection(b.options);
@@ -1045,6 +1052,10 @@ export function Thread(p: {
       }
       case 'result': return <ResultRow artifacts={b.artifacts} deliveryStage={b.deliveryStage} canonicalResults={p.canonicalResults} onOpen={p.onOpenResult} src={p.resultSrc} />;
       case 'boundary': {
+        if (p.quiet && b.state === 'failed') {
+          const cause = b.failure;
+          return <ProblemRow severity="failure" title="Run failed" facts={cause ? displayToolText(cause) : 'Failure details unavailable'} actions={[]} />;
+        }
         if (b.reviewPending && b.waitDetail) {
           const [title, ...facts] = b.waitDetail.split('. ');
           return <div role="status" data-ui="boundary-wait"><ProblemRow severity="warning" title={title} facts={facts.join('. ')} actions={[]} /></div>;
@@ -1106,6 +1117,7 @@ export function Thread(p: {
         class="tr-body"
         items={items()}
         getKey={b => b.key}
+        anchorKey={p.quiet ? rowOf : undefined}
         rowHeight={ROW}
         dynamic
         follow="bottom"
@@ -1129,7 +1141,7 @@ export function Thread(p: {
               p.onRowClick(b.key, e.shiftKey);
             }}
           >
-            {p.quiet ? quietRow(b as FoldedRow) : row(b as ThreadBlock)}
+            {p.quiet && b.kind !== 'tool' && b.kind !== 'reasoning' ? quietRow(b) : row(b as ThreadBlock)}
           </div>
         )}
       />
