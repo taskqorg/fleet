@@ -10,15 +10,34 @@ import (
 	"time"
 
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const ciTestDownload = "delivery_ci_artifact"
+const (
+	ciTestDownload  = "delivery_ci_artifact"
+	ciTestWorkQueue = "delivery-test-attempt"
+	ciTestPeriod    = 10 * time.Minute
+	// Bound the two sources of forge traffic observed in P-5387 independently.
+	ciTestHistoryPages   = 8
+	ciTestAttemptsPerAge = 16
+)
+
+var ciTestEvents = []string{"pull_request", "merge_group", "push", "workflow_dispatch"}
 
 var ciTestReuseSource = regexp.MustCompile(`^Reuse source https://github\.com/taskqorg/fleet/actions/runs/([1-9][0-9]*)/attempts/([1-9][0-9]*) \(tree [a-f0-9]{40}\)$`)
 
 func init() {
+	kitRegister(&kitQueue{
+		Name: ciTestWorkQueue, Period: ciTestPeriod, Limit: 2 * ciTestAttemptsPerAge, Workers: 4,
+		Due: ciTestWorkDue, Step: ciTestWorkStep,
+		Retry: kitRetry{Table: "delivery_test_work", Key: "key",
+			Guard: "NOT delivery_test_work.settled AND delivery_test_work.attempts=$5::int",
+			Class: func(err error) string { return err.Error() }},
+	})
 	onStart(func(ctx context.Context, a *App) {
-		every(ctx, "delivery-test-reports", 10*time.Minute, func(ctx context.Context) error {
+		every(ctx, "delivery-test-reports", ciTestPeriod, func(ctx context.Context) error {
 			return collectCITestReports(ctx, a, time.Now().UTC())
 		})
 	})
@@ -41,105 +60,201 @@ func readCITestForge(ctx context.Context, a *App, dst any, tool string, args map
 	return json.Unmarshal(raw, dst)
 }
 
+func ciTestRecentDay(now time.Time) time.Time {
+	return now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+}
+
 func collectCITestReports(ctx context.Context, a *App, now time.Time) error {
-	var have []db.DeliveryTestAttemptsRow
-	since := now.AddDate(0, 0, -1)
+	today := now.UTC().Truncate(24 * time.Hour)
+	recent := ciTestRecentDay(now)
 	// GitHub allows reruns for 30 days and lists them under the original creation date.
-	firstDay := now.AddDate(0, 0, -31).Truncate(24 * time.Hour)
-	if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
-		if err := q.db().DeliveryTestExpireSummaries(q.ctx(), now.AddDate(0, 0, -90)); err != nil {
+	firstDay := today.AddDate(0, 0, -31)
+	var scans []db.DeliveryTestScanBatchRow
+	if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		d, c := q.db(), q.ctx()
+		if err := d.DeliveryTestExpireSummaries(c, now.AddDate(0, 0, -90)); err != nil {
 			return err
 		}
-		if err := q.db().DeliveryTestExpireDetails(q.ctx(), now.AddDate(0, 0, -30)); err != nil {
+		if err := d.DeliveryTestExpireDetails(c, now.AddDate(0, 0, -30)); err != nil {
 			return err
 		}
-		have, err = q.db().DeliveryTestAttempts(q.ctx(), firstDay)
+		if err := d.DeliveryTestWorkExpire(c, db.DeliveryTestWorkExpireParams{
+			FirstDay: firstDay, ObservedBefore: now.AddDate(0, 0, -30),
+		}); err != nil {
+			return err
+		}
+		if err := d.DeliveryTestScanExpire(c, firstDay); err != nil {
+			return err
+		}
+		if err := d.DeliveryTestScanSeed(c, db.DeliveryTestScanSeedParams{
+			FirstDay: pgtype.Timestamptz{Time: firstDay, Valid: true},
+			Today:    pgtype.Timestamptz{Time: today, Valid: true}, Events: ciTestEvents,
+		}); err != nil {
+			return err
+		}
+		var err error
+		scans, err = d.DeliveryTestScanBatch(c, db.DeliveryTestScanBatchParams{
+			FirstDay: recent, LastDay: today, BatchSize: int32(2 * len(ciTestEvents)),
+		})
+		if err != nil {
+			return err
+		}
+		history, err := d.DeliveryTestScanBatch(c, db.DeliveryTestScanBatchParams{
+			FirstDay: firstDay, LastDay: recent.AddDate(0, 0, -1), BatchSize: ciTestHistoryPages, ResumeOlderPages: true,
+		})
+		scans = append(scans, history...)
 		return err
 	}); err != nil {
 		return err
 	}
-	seen := make(map[ciRunKey]string, len(have))
-	for _, key := range have {
-		seen[ciRunKey{key.RunID, key.Attempt}] = key.State
-	}
 	var failed error
-	for day := now.Truncate(24 * time.Hour); !day.Before(firstDay); day = day.AddDate(0, 0, -1) {
-		for _, event := range []string{"pull_request", "merge_group", "push", "workflow_dispatch"} {
-			for page := 1; ; page++ {
-				var response struct {
-					Runs []struct {
-						dhRun
-						Pulls []struct {
-							Number int64
-						} `json:"pull_requests"`
-					} `json:"workflow_runs"`
-				}
-				if err := readCITestForge(ctx, a, &response, "workflow_runs_day", map[string]string{
-					"workflow": deliveryWorkflow, "event": event, "date": day.Format(time.DateOnly), "page": strconv.Itoa(page),
-				}); err != nil {
-					return errors.Join(failed, err)
-				}
-				for _, item := range response.Runs {
-					run := item.dhRun
-					if run.Status != "completed" || run.ID <= 0 {
-						continue
-					}
-					updated, err := time.Parse(time.RFC3339, run.UpdatedAt)
-					recent := !day.Before(since.Truncate(24*time.Hour)) || err != nil || !updated.Before(since)
-					var pr *int64
-					if len(item.Pulls) == 1 && item.Pulls[0].Number > 0 {
-						pr = &item.Pulls[0].Number
-					} else if run.Event == "merge_group" {
-						pr = deliveryRunOf(run, nil).Pr
-					}
-					for attempt := run.Attempt; attempt > 0; attempt-- {
-						key := ciRunKey{run.ID, attempt}
-						switch seen[key] {
-						case "":
-							if !recent {
-								continue
-							}
-						case "missing", "partial":
-							// A later archive can replace an incomplete observation.
-						default:
-							continue
-						}
-						seen[key] = "visited"
-						if err := collectCITestAttempt(ctx, a, run, attempt, pr); err != nil {
-							if errors.Is(err, errNotGranted) || !providerPollRetryAt(err).IsZero() {
-								return errors.Join(failed, err)
-							}
-							// Keep collecting other jobs after a bad archive or one unavailable read.
-							if failed == nil {
-								failed = err
-							}
-						}
-					}
-				}
-				if len(response.Runs) < 100 {
-					break
-				}
+	for _, scan := range scans {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failed, err)
+		}
+		if err := collectCITestPage(ctx, a, now, scan); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("CI reports %s %s page %d: %w", scan.Day.UTC().Format(time.DateOnly), scan.Event, scan.Page, err))
+			if errors.Is(err, errNotGranted) || !providerPollRetryAt(err).IsZero() {
+				break
 			}
 		}
 	}
 	return failed
 }
 
-func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64, pr *int64) error {
+func collectCITestPage(ctx context.Context, a *App, now time.Time, scan db.DeliveryTestScanBatchRow) error {
 	var response struct {
-		Jobs []ciJob
+		Runs []struct {
+			dhRun
+			Pulls []struct {
+				Number int64
+			} `json:"pull_requests"`
+		} `json:"workflow_runs"`
+	}
+	readErr := readCITestForge(ctx, a, &response, "workflow_runs_day", map[string]string{
+		"workflow": deliveryWorkflow, "event": scan.Event, "date": scan.Day.UTC().Format(time.DateOnly), "page": strconv.Itoa(int(scan.Page)),
+	})
+	if readErr == nil && response.Runs == nil {
+		readErr = fmt.Errorf("CI workflow runs response has no runs list")
+	}
+	if ctx.Err() != nil || errors.Is(readErr, errNotGranted) || !providerPollRetryAt(readErr).IsZero() {
+		return errors.Join(readErr, ctx.Err())
+	}
+	next := scan.Page
+	if readErr == nil {
+		next = 1
+		if len(response.Runs) == 100 {
+			next = scan.Page + 1
+		}
+	}
+	storeErr := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		if readErr == nil {
+			for _, item := range response.Runs {
+				run := item.dhRun
+				if run.Status != "completed" || run.ID <= 0 {
+					continue
+				}
+				var pr *int64
+				if len(item.Pulls) == 1 && item.Pulls[0].Number > 0 {
+					pr = &item.Pulls[0].Number
+				} else if run.Event == "merge_group" {
+					pr = deliveryRunOf(run, nil).Pr
+				}
+				for attempt := run.Attempt; attempt > 0; attempt-- {
+					key := fmt.Sprintf("%d/%d", run.ID, attempt)
+					if err := q.db().DeliveryTestWorkAdd(q.ctx(), db.DeliveryTestWorkAddParams{
+						Key: key, Day: scan.Day, ObservedAt: now, Run: jsonBytes(run), Attempt: attempt, PrNumber: pr, RunID: run.ID,
+					}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		// A failed page keeps its position but yields to other dates in the rotation.
+		return q.db().DeliveryTestScanAdvance(q.ctx(), db.DeliveryTestScanAdvanceParams{
+			ScanDay: scan.Day, ScanEvent: scan.Event, PreviousPage: scan.Page, NextPage: next, ObservedAt: &now,
+		})
+	})
+	return errors.Join(readErr, storeErr)
+}
+
+func ciTestWorkDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
+	var claims []*kitClaim
+	for _, recent := range []bool{true, false} {
+		rows, err := q.db().DeliveryTestWorkDue(q.ctx(), db.DeliveryTestWorkDueParams{
+			DueAt: &now, RecentDay: ciTestRecentDay(now), Recent: recent, BatchSize: int32(limit / 2),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			claims = append(claims, &kitClaim{Key: row.Key, Attempts: int(row.Attempts), Guard: []any{row.Attempts}})
+		}
+	}
+	return claims, nil
+}
+
+type ciTestAttemptResult struct {
+	row *db.DeliveryTestPutParams
+	err error
+}
+
+func ciTestWorkStep(q *Request, now time.Time, claim *kitClaim) error {
+	work, err := q.db().DeliveryTestWorkGet(q.ctx(), db.DeliveryTestWorkGetParams{Key: claim.Key, DueAt: &now})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || work.Attempts != int32(claim.Attempts) {
+		return err
+	}
+	if result, ok := claim.Result.(ciTestAttemptResult); ok {
+		if result.err != nil {
+			return result.err
+		}
+		if result.row != nil {
+			if err := q.db().DeliveryTestPut(q.ctx(), *result.row); err != nil {
+				return err
+			}
+			if result.row.State == "missing" || result.row.State == "partial" {
+				return kitSchedule(q, ciTestWorkQueue, claim.Key, now.Add(ciTestPeriod))
+			}
+		}
+		return q.db().DeliveryTestWorkSettle(q.ctx(), claim.Key)
+	}
+	var run dhRun
+	if err := json.Unmarshal(work.Run, &run); err != nil {
+		return err
+	}
+	a := q.app
+	claim.Call = func(ctx context.Context) any {
+		row, err := collectCITestAttempt(ctx, a, run, work.Attempt, work.PrNumber)
+		return ciTestAttemptResult{row, err}
+	}
+	return nil
+}
+
+func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64, pr *int64) (*db.DeliveryTestPutParams, error) {
+	var response struct {
+		Jobs       []ciJob
+		TotalCount int `json:"total_count"`
 	}
 	keys := map[string]string{"run_id": strconv.FormatInt(run.ID, 10), "attempt": strconv.FormatInt(attempt, 10)}
 	if err := readCITestForge(ctx, a, &response, "run_attempt_jobs", keys); err != nil {
-		return err
+		return nil, err
+	}
+	if response.Jobs == nil {
+		return nil, fmt.Errorf("CI report attempt jobs response has no jobs list")
 	}
 	for _, job := range response.Jobs {
-		if job.Name != "go-test" || job.RunID != run.ID || job.ID <= 0 || job.Status != "completed" {
+		if job.Name != "go-test" {
 			continue
+		}
+		if job.RunID != run.ID || job.ID <= 0 || job.Status != "completed" {
+			return nil, fmt.Errorf("CI report go-test job is not confirmed complete for this run")
 		}
 		completed, err := time.Parse(time.RFC3339, deref(job.CompletedAt))
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("CI report go-test completion: %w", err)
 		}
 		runner, _ := ciRunner(job)
 		row := db.DeliveryTestPutParams{
@@ -168,17 +283,17 @@ func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64,
 			keys["job_id"], keys["kind"] = strconv.FormatInt(job.ID, 10), "go-test"
 			var artifact ciTestArtifact
 			if err := readCITestForge(ctx, a, &artifact, ciTestDownload, keys); err != nil {
-				return err
+				return nil, err
 			}
 			if artifact.State != "missing" {
 				if artifact.Run != run.ID || artifact.Attempt != attempt || artifact.Job != job.ID ||
 					artifact.Head != run.HeadSHA || artifact.Event != run.Event || artifact.Artifact <= 0 ||
 					artifact.Name != "fleet-go-tests-"+keys["attempt"] {
-					return fmt.Errorf("CI report identity does not match the observed run, attempt and job")
+					return nil, fmt.Errorf("CI report identity does not match the observed run, attempt and job")
 				}
 				report, compressed, err := decodeCITestReport(artifact)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if row.State != "cancelled" {
 					row.State = report.State
@@ -188,14 +303,18 @@ func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64,
 				row.Summary = jsonBytes(report.summary())
 			}
 		} else if row.State == "missing" {
+			if job.Steps == nil && row.Conclusion != "skipped" {
+				return nil, fmt.Errorf("CI report go-test steps are unavailable")
+			}
 			// Legacy attempts have no upload step and cannot acquire telemetry later.
 			continue
 		}
-		return a.store.Write(ctx, nil, nil, func(q *Request) error {
-			return q.db().DeliveryTestPut(q.ctx(), row)
-		})
+		return &row, nil
 	}
-	return nil
+	if response.TotalCount > len(response.Jobs) {
+		return nil, fmt.Errorf("CI report go-test job is unknown in a truncated jobs list")
+	}
+	return nil, nil
 }
 
 type ciTestTiming struct {

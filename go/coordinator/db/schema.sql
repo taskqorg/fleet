@@ -666,6 +666,24 @@ CREATE TABLE delivery_test_report (
   "source_run_id" bigint,
   "source_attempt" bigint
 );
+CREATE TABLE delivery_test_scan (
+  "day" timestamp with time zone NOT NULL,
+  "event" text NOT NULL,
+  "page" integer NOT NULL,
+  "checked_at" timestamp with time zone
+);
+CREATE TABLE delivery_test_work (
+  "key" text NOT NULL,
+  "day" timestamp with time zone NOT NULL,
+  "observed_at" timestamp with time zone NOT NULL,
+  "run" jsonb NOT NULL,
+  "attempt" bigint NOT NULL,
+  "pr_number" bigint,
+  "settled" boolean NOT NULL,
+  "next_attempt_at" timestamp with time zone,
+  "attempts" integer NOT NULL,
+  "last_error" text
+);
 CREATE TABLE delivery_ui_seen (
   "version" text NOT NULL,
   "seen_at" text NOT NULL,

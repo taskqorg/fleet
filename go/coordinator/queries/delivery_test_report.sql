@@ -1,5 +1,50 @@
--- name: DeliveryTestAttempts :many
-SELECT run_id, attempt, state FROM delivery_test_report WHERE completed_at >= $1;
+-- name: DeliveryTestScanSeed :exec
+INSERT INTO delivery_test_scan (day, event)
+SELECT day, unnest(sqlc.arg(events)::text[])
+FROM generate_series(sqlc.arg(first_day)::timestamptz, sqlc.arg(today)::timestamptz, interval '24 hours') AS day
+ON CONFLICT DO NOTHING;
+
+-- name: DeliveryTestScanBatch :many
+SELECT day, event, page FROM delivery_test_scan
+WHERE day <= sqlc.arg(last_day)
+ AND (day >= sqlc.arg(first_day) OR (sqlc.arg(resume_older_pages)::boolean AND page > 1))
+ORDER BY coalesce(checked_at, day), day, event
+LIMIT sqlc.arg(batch_size);
+
+-- name: DeliveryTestScanAdvance :exec
+UPDATE delivery_test_scan
+SET page = sqlc.arg(next_page),
+ checked_at = CASE WHEN sqlc.arg(next_page) > sqlc.arg(previous_page) THEN checked_at ELSE sqlc.arg(observed_at) END
+WHERE day = sqlc.arg(scan_day) AND event = sqlc.arg(scan_event) AND page = sqlc.arg(previous_page);
+
+-- name: DeliveryTestScanExpire :exec
+DELETE FROM delivery_test_scan WHERE day < $1 AND page = 1;
+
+-- name: DeliveryTestWorkAdd :exec
+INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number)
+SELECT $1, $2, $3, $4, $5, $6
+WHERE NOT EXISTS (
+ SELECT 1 FROM delivery_test_report
+ WHERE run_id = sqlc.arg(run_id) AND attempt = $5 AND state NOT IN ('missing', 'partial')
+)
+ON CONFLICT DO NOTHING;
+
+-- name: DeliveryTestWorkDue :many
+SELECT key, attempts FROM delivery_test_work
+WHERE NOT settled AND coalesce(next_attempt_at, observed_at) <= sqlc.arg(due_at)
+ AND (day >= sqlc.arg(recent_day)) = sqlc.arg(recent)::boolean
+ORDER BY coalesce(next_attempt_at, observed_at), key LIMIT sqlc.arg(batch_size);
+
+-- name: DeliveryTestWorkGet :one
+SELECT run, attempt, pr_number, attempts FROM delivery_test_work
+WHERE key = $1 AND NOT settled AND coalesce(next_attempt_at, observed_at) <= sqlc.arg(due_at) FOR UPDATE;
+
+-- name: DeliveryTestWorkSettle :exec
+UPDATE delivery_test_work SET settled = true WHERE key = $1;
+
+-- name: DeliveryTestWorkExpire :exec
+DELETE FROM delivery_test_work
+WHERE day < sqlc.arg(first_day) AND observed_at < sqlc.arg(observed_before);
 
 -- name: DeliveryTestPut :exec
 INSERT INTO delivery_test_report (

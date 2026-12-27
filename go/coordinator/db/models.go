@@ -1099,6 +1099,26 @@ type DeliveryTestReport struct {
 	SourceAttempt    *int64
 }
 
+type DeliveryTestScan struct {
+	Day       time.Time
+	Event     string
+	Page      int32
+	CheckedAt *time.Time
+}
+
+type DeliveryTestWork struct {
+	Key           string
+	Day           time.Time
+	ObservedAt    time.Time
+	Run           []byte
+	Attempt       int64
+	PrNumber      *int64
+	Settled       bool
+	NextAttemptAt *time.Time
+	Attempts      int32
+	LastError     *string
+}
+
 type DeliveryUiSeen struct {
 	Version      string
 	SeenAt       string
