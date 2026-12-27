@@ -131,13 +131,13 @@ export async function writeOnce<K extends OpName>(name: K, body: Ops[K]['request
   }
 }
 
-export type DraftScope = { identityKey: string; target: { kind: 'session'; id: string } | { kind: 'project'; id: string; roleId: string } | { kind: 'project-editor' | 'project-retention'; id: string } | { kind: 'project-create'; id: '' }; grantsVersion: string; generation: number };
+export type DraftScope = { identityKey: string; slot?: string; target: { kind: 'session'; id: string } | { kind: 'project'; id: string; roleId: string } | { kind: 'project-editor' | 'project-retention'; id: string } | { kind: 'project-create'; id: '' }; grantsVersion: string; generation: number };
 export type DraftPersistence = { key: string; read(): string; write(text: string): void; clearIfUnchanged(text: string): void };
-const draftKey = (s: DraftScope) => 'fleet-input:' + JSON.stringify([1, s.identityKey, s.target.kind, s.target.id, s.target.kind === 'project' ? s.target.roleId : null]);
+const draftKey = (s: DraftScope) => 'fleet-input:' + JSON.stringify([1, s.identityKey, s.target.kind, s.target.id, s.target.kind === 'project' ? s.target.roleId : null, ...(s.slot ? [s.slot] : [])]);
 const checkScope = (s: DraftScope) => { assertAccessGeneration(s.generation); if (access.value.identity?.identityKey !== s.identityKey) throw new AccessChanged(); };
-export function authorizedDraftScope(target: DraftScope['target']): DraftScope {
+export function authorizedDraftScope(target: DraftScope['target'], slot?: string): DraftScope {
   const s = access.value; assertAccessGeneration(s.generation);
-  return { ...s.identity!, target, generation: s.generation };
+  return { ...s.identity!, target, slot, generation: s.generation };
 }
 type TalkDestination = { sessionId: string; code?: string | null } | { preset: string };
 type Submission = { talkDestination?: TalkDestination; text: string; requestId: string; operation?: 'message_send' | 'session_start'; body?: unknown; bodySha?: string };

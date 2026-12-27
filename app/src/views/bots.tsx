@@ -2,13 +2,13 @@
 // settings. Its open questions show on Home; its cost is a purpose on System > Spend (OR-54).
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, useContext, untrack } from 'solid-js';
 import { closeWork, RouteFrameContext, useLocation, useWorkSelection } from '../router.ts';
-import { botReturnView, openBotConversation } from '../bot-conversation-route.ts';
+import { botReturnView } from '../bot-conversation-route.ts';
 import {
-  Ago, Avatar, Button, Choice, ConfigurationFacts, ConfigurationSource, DataTable, FactCount, Fact, Icon, FilterBar, ListFrame, matchSearch, DetailSection, Empty, EntityCards, EntityCode, EntityPicker, ErrorBanner,
+  Ago, Avatar, Button, Choice, ConfigurationFacts, ConfigurationSource, DataTable, DiffRow, FactCount, Fact, Icon, InheritedRows, FilterBar, ListFrame, matchSearch, DetailSection, Empty, EntityCode, EntityPicker, ErrorBanner,
   KvRow, ListEnd, PolicyObservation, ProblemRow, RunHistoryRow, SearchField, Skeleton, StateBadge, TabBar, TextField, states as uiStates, causeOf, type Pager,
   type StateOf,
 } from '../../../packages/ui/src/index.ts';
-import { OpError, writeOnce, useAlive, type Ops } from '../api.ts';
+import { online, OpError, writeOnce, useAlive, type Ops } from '../api.ts';
 import {
   BOT_TABS, botAvatarState, botPicture, botColor, botStatusBadge, classifyBotTaskBucket, filterBotRuns, filterBotTasks, reasonLabel, sourceLabel, wakeLabel,
   type BotRunFilter, type BotTab, type BotTaskBucket,
@@ -27,10 +27,12 @@ import { usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
 import { useSearchBox } from '../url.ts';
 import { targetUrl } from '../routes.ts';
+import { formatView } from '../../../packages/view-url/view-url.ts';
 import { useOpPages } from '../op-pages.ts';
 import { parseMs as ms } from '../task-facts.ts';
 import { projectFacetPath } from './project-overview.tsx';
 import { BotAutomations } from './bot-automations.tsx';
+import { botChangeComposer } from '../bot-conversation-route.ts';
 import { BotAvatarField, BotIdentityField } from './bot-avatar.tsx';
 
 type Bot = Ops['bot_get']['reply']['bot'];
@@ -75,31 +77,20 @@ export function BotDetail(props: {
   onReload: () => void;
   suspended?: boolean;
   search?: string;
-  libraryQuery: string;
 }) {
   const [, go] = useLocation();
   // The bot's pin (nav-rail.md, Pinned): its Library pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.bots);
   const params = createMemo(() => new URLSearchParams(props.search));
-  const entities = useContext(EntityCards);
-  const conversationRef = createMemo(() => {
-    const id = props.bot.conversationId;
-    return id ? untrack(() => entities?.live?.({ kind: 'conversation', id })) : undefined;
-  });
-  createEffect(conversationRef, ref => () => ref?.release());
   let pane: HTMLElement | undefined;
   const tree = () => pane?.closest('[data-ui=list-detail]')?.querySelector<HTMLElement>('[data-ui=catalogue-tree] .vl');
   const work = () => pane?.closest('main');
-  const openConversation = (session: string, standalone = false) => {
-    openBotConversation(conversationRef()?.read()?.code ?? session, {
-      detail: pane?.scrollTop ?? 0, tree: tree()?.scrollTop ?? 0, work: work()?.scrollTop ?? 0,
-      standalone, query: props.libraryQuery,
-    }, standalone ? undefined : props.bot.code || props.bot.id);
-  };
+  const botRef = () => props.bot.code || props.bot.id;
+  const conversations = () => formatView({ view: 'conversations', bot: botRef() });
   const restoreOpener = () => {
     if (props.suspended || !pane?.isConnected) return;
     const originView = botReturnView();
-    pane.querySelector<HTMLElement>(originView?.standalone ? '.bot-standalone' : '.bot-talk')?.focus({ preventScroll: true });
+    pane.querySelector<HTMLElement>('[data-return-key="bot-conversations"]')?.focus({ preventScroll: true });
     if (!originView) return;
     pane.scrollTop = originView.detail;
     const list = tree();
@@ -185,13 +176,19 @@ export function BotDetail(props: {
     return t;
   }));
 
-  const runAction = async (kind: 'run' | 'pause' | 'stop') => {
-    if (actionBusy()) return;
+  const chatDisabled = () => !online.value ? 'Offline' : props.botReadStale ? 'Checking the bot' : undefined;
+  const runAction = async (kind: 'new' | 'pause' | 'stop', opener: HTMLElement) => {
+    if (actionBusy() || (kind === 'new' && chatDisabled())) return;
     setActionBusy(true); setActionError(''); setActionNote('');
     try {
-      if (kind === 'run') {
-        const rep = await writeOnce('bot_run', { botId: props.bot.id, requestId: crypto.randomUUID() }, () => setActionNote('Queuing run…'), { signal });
-        setActionNote(!rep.admitted ? 'Already run.' : rep.run ? 'Run queued.' : 'Message queued for the next turn.');
+      if (kind === 'new') {
+        const reply = await writeOnce('session_start', { botId: props.bot.id, requestId: crypto.randomUUID() },
+          () => setActionNote('Confirming new chat…'), { signal });
+        if (!signal.aborted) {
+          setActionNote('');
+          openFrom('/conversations/' + encodeURIComponent(reply.sessionId), opener);
+        }
+        return;
       } else if (kind === 'pause') {
         const nextPaused = !props.bot.paused;
         await writeOnce('bot_pause', { botId: props.bot.id, paused: nextPaused }, () => setActionNote(nextPaused ? 'Pausing…' : 'Resuming…'), { signal });
@@ -214,8 +211,8 @@ export function BotDetail(props: {
       <div style={{ 'padding-inline': 'clamp(var(--space-3), calc(8% - var(--space-7)), var(--space-6))', 'padding-top': 'var(--space-3)' }}>
         <TabBar cls="detail-tabs" label="Bot sections" tabs={tabsWithCounts()} value={tab()} onChange={setTab} />
       </div>
-      <article ref={el => { pane = el; }} class={configurationTab() ? 'detail configuration-pane' : 'detail'} data-ui="detail" tabindex={-1} aria-label={`${props.bot.settings.name} ${tab()}`}>
-        <header class="detail-h">
+      <article ref={el => { pane = el; }} class={configurationTab() ? 'detail bot-library-detail configuration-pane' : 'detail bot-library-detail'} data-ui="detail" tabindex={-1} aria-label={`${props.bot.settings.name} ${tab()}`}>
+        <header class="detail-h bot-library-head">
           <Avatar letter={props.bot.settings.name} tone="success" size="lg" picture={botPicture(props.bot)} color={botColor(props.bot)} state={botAvatarState(props.bot)} />
           <div class="stack" style={{ gap: 'var(--space-1)', 'min-width': 0, flex: '1 1 auto' }}>
             <div class="row" style={{ gap: 'var(--space-2)', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
@@ -229,21 +226,26 @@ export function BotDetail(props: {
               </Show>
               <Show when={props.bot.paused}><span class="badge t-attention">Paused</span></Show>
             </div>
-            <p class="muted" style={{ margin: 0 }}>
-              {props.projectNames.get(props.bot.projectId) ?? 'Project unavailable'}
-            </p>
+            <div class="row bot-library-meta muted">
+              <span>{projectName()}</span>
+              <Show when={!statusBadge() && !props.bot.paused}><StateBadge family="session" state="idle" compact /></Show>
+            </div>
             <Show when={props.bot.paused}>
               <p class="muted" style={{ margin: 0 }}>{pausedLine(props.bot)}</p>
             </Show>
           </div>
-          <div class="row" style={{ gap: 'var(--space-2)', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
-            <Show when={props.bot.conversationId}>
-              {sid => <Button label="Talk to it" icon="messages-square" cls="bot-talk" onClick={() => openConversation(sid())} />}
-            </Show>
-            <Button label={tab() === 'automations' ? 'Run bot' : 'Run'} icon="play" iconOnly={configurationTab()} kind="primary" busy={actionBusy()} onClick={() => void runAction('run')} />
-            <Button label={(props.bot.paused ? 'Resume' : 'Pause') + (tab() === 'automations' ? ' bot' : '')} icon={props.bot.paused ? 'play' : 'pause'} iconOnly={configurationTab()} busy={actionBusy()} onClick={() => void runAction('pause')} />
+          <div class="row bot-library-actions">
+            <a class="btn default" data-return-key="bot-conversations" href={conversations()} onClick={event => {
+              if (event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+              event.preventDefault();
+              openFrom(conversations(), event.currentTarget);
+            }}>Open conversations <Icon name="arrow-right" /></a>
+            <Button label="New chat" icon="plus" kind="primary" returnKey="bot-new-chat" busy={actionBusy()}
+              disabledReason={chatDisabled()} onClick={e => void runAction('new', e.currentTarget as HTMLElement)} />
+            <Button label={props.bot.paused ? 'Resume bot' : 'Pause bot'} icon={props.bot.paused ? 'play' : 'pause'}
+              iconOnly busy={actionBusy()} onClick={e => void runAction('pause', e.currentTarget as HTMLElement)} />
             <Show when={props.bot.activeRunId}>
-              <Button label="Stop" icon="circle-slash" iconOnly={configurationTab()} kind="danger" busy={actionBusy()} onClick={() => void runAction('stop')} />
+              <Button label="Stop" icon="circle-slash" iconOnly={configurationTab()} kind="danger" busy={actionBusy()} onClick={e => void runAction('stop', e.currentTarget as HTMLElement)} />
             </Show>
             <Button label={pins.has('bot:' + props.bot.id) ? 'Unpin' : 'Pin to navigation'} icon="pin" iconOnly pressed={pins.has('bot:' + props.bot.id)} onClick={() => pins.toggle('bot:' + props.bot.id)} />
             <Button label="Close" icon="x" iconOnly onClick={closeDetail} />
@@ -262,7 +264,6 @@ export function BotDetail(props: {
                 tasks={tasks()}
                 runs={runsOp.data?.runs ?? []}
                 runsRead={runsOp}
-                onOpenConversation={id => openConversation(id, true)}
                 onSelectTab={setTab}
                 tabHref={t => path(props.bot) + '?' + new URLSearchParams({ tab: t })}
               />
@@ -319,7 +320,7 @@ export function BotDetail(props: {
             </Match>
             <Match when={tab() === 'settings'}>
               <BotConfiguration bot={props.bot} projects={props.projects} projectName={projectName()}
-                canEdit={props.canEdit} stale={props.botReadStale} params={params()} onIdentitySaved={props.onReload} />
+                canEdit={props.canEdit} stale={props.botReadStale} chatDisabled={chatDisabled()} params={params()} onIdentitySaved={props.onReload} />
             </Match>
           </Switch>
         </div>
@@ -336,7 +337,6 @@ function BotOverviewTab(props: {
   tasks: BotTask[];
   runs: BotRun[];
   runsRead: ReturnType<typeof useOp<'bot_runs'>>;
-  onOpenConversation: (id: string) => void;
   onSelectTab: (tab: BotTab) => void;
   tabHref: (tab: BotTab) => string;
 }) {
@@ -363,22 +363,12 @@ function BotOverviewTab(props: {
         </DetailSection>
       }</Show>
       <DetailSection title="Status">
-        <KvRow icon="bot" label="Purpose" value={<span>{props.bot.settings.purpose || 'No purpose set'}</span>} />
         <Show when={props.model} keyed>{m => <>
           <KvRow icon="layers-2" label="Model" meta={m.unchecked ? <span>new model, not checked</span> : undefined}
             value={<span>{m.line}, now {m.model}</span>} />
           <Show when={m.previousModel} keyed>{previous => <KvRow icon="history" label="Previous model" value={<span>{previous}</span>} />}</Show>
           <Show when={m.mismatch} keyed>{text => <KvRow icon="triangle-alert" label="Model mismatch" value={<span>{text}</span>} />}</Show>
         </>}</Show>
-        <KvRow
-          icon="messages-square"
-          label="Conversation"
-          value={
-            props.bot.conversationId
-              ? <span class="row" style={{ gap: 'var(--space-2)' }}><EntityCode kind="conversation" id={props.bot.conversationId} /><Button label="Open" kind="quiet" cls="bot-standalone" onClick={() => props.onOpenConversation(props.bot.conversationId!)} /></span>
-              : <span class="muted">Not created</span>
-          }
-        />
         <Show when={props.bot.lastRunAt} keyed>
           {at => (
             <KvRow
@@ -620,7 +610,7 @@ function BotRunsTable(props: { runs: BotRun[]; projectNames: Map<string, string>
 
 function BotConfiguration(props: {
   bot: Bot; projects: { id: string; label: string; icon: 'folder-open' }[]; projectName: string;
-  canEdit?: boolean; stale: boolean; params: URLSearchParams; onIdentitySaved: () => void;
+  canEdit?: boolean; stale: boolean; chatDisabled?: string; params: URLSearchParams; onIdentitySaved: () => void;
 }) {
   const [, go] = useLocation();
   const memory = () => props.params.get('section') === 'memory';
@@ -655,32 +645,38 @@ function BotConfiguration(props: {
     <div class="stack">
       <Show when={source()} fallback={
         <>
-          <DetailSection title={memory() ? 'Project memory' : 'Bot settings'}
-              action={<Show when={props.canEdit}>
-                <Button label={memory() ? 'Edit memory' : 'Edit bot settings'} icon="pencil" iconOnly
-                  returnKey={memory() ? 'memory-edit' : 'settings-edit'} disabledReason={editing() ? 'Already editing' : props.stale ? 'Access observation is stale' : undefined}
-                  onClick={e => {
-                    opener = e.currentTarget as HTMLElement;
-                    setConfirmedRevision(undefined);
-                    setEditing(true);
-                    requestAnimationFrame(() => editorRegion?.querySelector<HTMLElement>('input,textarea')?.focus({ preventScroll: true }));
-                  }} />
-              </Show>}>
-              <ConfigurationFacts rows={memory() ? [
+          <Show when={!memory()} fallback={
+            <DetailSection title="Memory (bot notes)">
+              <ConfigurationFacts rows={[
                 { label: 'Memory', value: props.bot.memory || 'No memory saved' },
-                { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
                 { label: 'Revision', value: String(props.bot.memoryRevision) },
-              ] : [
-                { label: 'Purpose', value: props.bot.settings.purpose || 'No purpose saved' },
-                { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
-                { label: 'Revision', value: String(props.bot.revision) },
-                { label: 'Profile', value: profileLink() },
-                { label: 'Instructions', value: props.bot.settings.instructions || 'No instructions saved' },
-                { label: 'Avatar', value: <Avatar letter={props.bot.settings.name} size="sm" picture={botPicture(props.bot)} color={botColor(props.bot)} /> },
               ]} />
-              <Button label={sourceLabel()} icon="file-text" returnKey={memory() ? 'memory-source' : 'settings-source'}
-                onClick={e => go(sectionPath() + '&source=' + (memory() ? 'memory' : 'settings'), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
-          </DetailSection>
+            </DetailSection>
+          }>
+            <BotConfigurationRead bot={props.bot} stale={props.stale} canEdit={props.canEdit} chatDisabled={props.chatDisabled} />
+          </Show>
+          <div class="row bot-configuration-actions">
+            <Show when={props.canEdit}>
+              <Button label={memory() ? 'Edit memory' : 'Edit bot settings'} icon="pencil"
+                returnKey={memory() ? 'memory-edit' : 'settings-edit'} disabledReason={editing() ? 'Already editing' : props.stale ? 'Access observation is stale' : undefined}
+                onClick={e => {
+                  opener = e.currentTarget as HTMLElement;
+                  setConfirmedRevision(undefined);
+                  setEditing(true);
+                  requestAnimationFrame(() => editorRegion?.querySelector<HTMLElement>('input,textarea')?.focus({ preventScroll: true }));
+                }} />
+            </Show>
+            <Button label={sourceLabel()} icon="file-text" returnKey={memory() ? 'memory-source' : 'settings-source'}
+              onClick={e => go(sectionPath() + '&source=' + (memory() ? 'memory' : 'settings'), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+            <Show when={!memory()} fallback={
+              <Button label="Back to Configuration" icon="arrow-left" iconOnly onClick={() => closeWork(settingsPath())} />
+            }>
+              <Button label="Open memory" icon="chevron-right"
+                returnKey="bot-memory" onClick={e => go(memoryPath(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+            </Show>
+            <Button label="Open project Setup" icon="folder-open" returnKey="bot-setup"
+              onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+          </div>
           <Show when={!props.stale && confirmedRevision() === revision()}>
             <p role="status" class="t-success">Confirmed readback for revision {revision()}.</p>
           </Show>
@@ -694,21 +690,6 @@ function BotConfiguration(props: {
             </div>
           </Show>
           <PolicyObservation><p>{authority()}</p></PolicyObservation>
-          <Show when={!memory()} fallback={
-            <Button label="Bot Settings" icon="arrow-left" iconOnly onClick={() => closeWork(settingsPath())} />
-          }>
-            <DetailSection title="Project memory" action={<Button label="Open project memory" icon="chevron-right" iconOnly
-              returnKey="bot-memory" onClick={e => go(memoryPath(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />}>
-              <ConfigurationFacts rows={[
-                { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
-                { label: 'Revision', value: String(props.bot.memoryRevision) },
-              ]} />
-            </DetailSection>
-          </Show>
-          <div class="row">
-            <Button label="Open project Setup" icon="folder-open" returnKey="bot-setup"
-              onClick={e => go(projectSetup(), { retainSource: true, opener: e.currentTarget as HTMLElement })} />
-          </div>
         </>
       }>
         <ConfigurationSource onClose={() => closeWork(sectionPath())} rows={[
@@ -719,6 +700,120 @@ function BotConfiguration(props: {
       </Show>
     </div>
   );
+}
+
+type BotRevisionAuthor = NonNullable<NonNullable<Ops['bot_get']['reply']['settingsRevision']>['provenance']>;
+type ConfigurationValue = {
+  key: string; title: string; value: string; source: string; author?: string; revision?: number; stale?: boolean; base?: string;
+};
+
+function botRevisionAuthor(author: BotRevisionAuthor | undefined, bot: Bot) {
+  if (author?.actor === 'human') return author.authorName || 'Human operator';
+  if (author?.actor === 'agent') return 'Fleet agent';
+  if (author?.actor === 'fleet') return 'Fleet';
+  if (author?.actor === 'bot:' + bot.id) return bot.settings.name;
+  if (author?.actor.startsWith('bot:')) return 'Fleet bot';
+  return 'Author unavailable';
+}
+
+function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boolean; chatDisabled?: string }) {
+  const [, go] = useLocation();
+  const revisions = useOp('bot_get', () => ({
+    botId: props.bot.id, standingInstructions: true,
+    ...(props.canEdit ? {
+      settingsRevision: props.bot.revision,
+      ...(props.bot.memoryRevision > 0 ? { memoryRevision: props.bot.memoryRevision } : {}),
+    } : {}),
+  }));
+  const triggers = useOp('trigger_list', () => ({ botId: props.bot.id }));
+  const current = (read: { stale: boolean; error: unknown; state: string }) => !read.stale && !read.error && read.state === 'current';
+  const presets = useOp('session_presets', () => ({ projectId: props.bot.projectId }));
+  const profileSource = () => presets.data?.presets.find(p => p.profileId === props.bot.settings.profileId && !p.unavailable)?.name ?? 'Fleet profile';
+  const profile = () => revisions.data?.standingInstructions;
+  const settingsRow = (key: 'purpose' | 'soul' | 'instructions', title: string): ConfigurationValue => ({
+    key, title, value: props.bot.settings[key], source: 'Bot settings', revision: props.bot.revision, stale: props.stale, base: blank[key],
+    author: botRevisionAuthor(current(revisions) && revisions.data?.settingsRevision?.revision === props.bot.revision
+      ? revisions.data.settingsRevision.provenance : undefined, props.bot),
+  });
+  const action = (opener: HTMLElement, value?: ConfigurationValue) => {
+    const source = value && [value.source, value.revision === undefined ? undefined : 'revision ' + value.revision].filter(Boolean).join(', ');
+    const text = value ? `Please propose a change to ${value.title} for ${props.bot.settings.name} (${source}).
+
+Requested change: `
+      : `Please propose a configuration change for ${props.bot.settings.name} (bot settings, revision ${props.bot.revision}).
+
+Requested change: `;
+    go('/conversations/new?' + new URLSearchParams({ bot: props.bot.id, separate: '1' }), {
+      retainSource: true, opener, state: botChangeComposer(props.bot.id, (value?.key ?? 'configuration') + ':' + (value?.revision ?? props.bot.revision), text),
+    });
+  };
+  const reason = () => props.chatDisabled;
+  const row = (value: ConfigurationValue) => <ConfigurationReadRow value={value} disabled={reason()} onChange={action} />;
+  const standing = () => row({
+    key: 'profile', title: 'Standing instructions',
+    value: profile()?.text || (profile() ? 'No standing instructions saved' : 'Standing instructions unavailable'),
+    source: profileSource(), revision: profile()?.revision, author: profile()?.author || 'Author unavailable',
+    stale: !profile() || !current(revisions),
+  });
+  const inherited = () => [settingsRow('purpose', 'Purpose'), settingsRow('soul', 'Persona'), settingsRow('instructions', 'Operator directives')]
+    .filter(v => v.value === v.base);
+  const runtimeDefaults = () => [
+    { label: 'Model', value: 'Profile default' },
+    ...(!props.bot.settings.homeHost ? [{ label: 'Home host', value: 'Fleet server default' }] : []),
+  ];
+  return <DetailSection title="Configuration" action={
+    <Button label="Instruct bot to change…" kind="quiet" returnKey="bot-change-configuration" disabledReason={reason()}
+      onClick={e => action(e.currentTarget as HTMLElement)} />
+  }>
+    <Show when={props.stale}><p class="muted" role="status">Showing the last saved values. Current configuration is unavailable.</p></Show>
+    <Show when={props.bot.settings.purpose}>{row(settingsRow('purpose', 'Purpose'))}</Show>
+    <Show when={revisions.data || revisions.error} fallback={<Skeleton rows={1} />}>{standing()}</Show>
+    <Show when={props.bot.settings.soul}>{row(settingsRow('soul', 'Persona'))}</Show>
+    <Show when={triggers.data || triggers.error} fallback={<Skeleton rows={1} />}>
+      <Show when={triggers.error}><ErrorBanner text="Automation prompts unavailable." onRetry={triggers.reload} /></Show>
+      <For each={triggers.data?.triggers} keyed={trigger => trigger.id}>{trigger => {
+        const revision = useOp('trigger_revision_get', () => triggers.data?.canManage
+          ? { id: trigger().id, revision: trigger().revision } : null);
+        return <Show when={trigger().settings.text}>{row({
+          key: 'automation:' + trigger().id, title: 'Automation prompt', value: trigger().settings.text,
+          source: trigger().settings.name, revision: trigger().revision, stale: !current(triggers),
+          author: botRevisionAuthor(current(revision) && revision.data?.revision === trigger().revision
+            ? revision.data?.provenance : undefined, props.bot),
+        })}</Show>;
+      }}</For>
+    </Show>
+    <Show when={props.bot.settings.instructions}>{row(settingsRow('instructions', 'Operator directives'))}</Show>
+    <Show when={props.bot.memory}>{row({
+      key: 'memory', title: 'Memory (bot notes)', value: props.bot.memory,
+      source: 'Bot project memory', revision: props.bot.memoryRevision || undefined, stale: props.stale,
+      author: botRevisionAuthor(current(revisions) && revisions.data?.memoryRevision?.revision === props.bot.memoryRevision
+        ? revisions.data.memoryRevision.provenance : undefined, props.bot),
+    })}</Show>
+    <InheritedRows count={inherited().length + runtimeDefaults().length}>
+      <ConfigurationFacts rows={runtimeDefaults()} />
+      <For each={inherited()}>{value => row({ ...value, value: 'Empty default', base: undefined })}</For>
+    </InheritedRows>
+  </DetailSection>;
+}
+
+function ConfigurationReadRow(props: {
+  value: ConfigurationValue; disabled?: string; onChange: (opener: HTMLElement, value: ConfigurationValue) => void;
+}) {
+  const v = () => props.value;
+  return <div class="bot-source-row">
+    <Show when={v().base !== undefined} fallback={
+      <ConfigurationFacts rows={[{ label: v().title, value: v().value }]} />
+    }>
+      <DiffRow field={v().title} value={v().value} base={v().base || 'Empty'} />
+    </Show>
+    <div class="bot-source-meta">
+      <span class="muted">{v().source} · {v().author}{v().revision === undefined ? '' : ` · ${v().stale ? 'Last observed revision' : 'Revision'} ${v().revision}`}</span>
+      <Button label={`Instruct bot to change ${v().title}`} name={`Instruct bot to change ${v().title} (${v().source})`}
+        icon="messages-square" iconOnly kind="quiet" returnKey={'bot-change-' + v().key}
+        disabledReason={props.disabled || (v().stale ? 'Read the current source before requesting a change' : undefined)}
+        onClick={e => props.onChange(e.currentTarget as HTMLElement, v())} />
+    </div>
+  </div>;
 }
 
 function BotSettingsForm(props: {

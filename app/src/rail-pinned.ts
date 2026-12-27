@@ -32,15 +32,14 @@ export function useRailPinned(open: () => boolean, go: (to: string) => void) {
   const sessionIds = createMemo(() => list(PIN_LISTS.conversations));
   const botIds = createMemo(() => list(PIN_LISTS.bots).filter(id => id.startsWith(BOT)).map(id => id.slice(BOT.length)));
   const live = () => open() && on() && prefsRead.value;
-  // Bots: their names, pictures and states; a bot's Home conversation pinned shows as the bot.
-  const bots = useOp('bot_list', () => (live() && (botIds().length || sessionIds().length) ? scopeIds(false) : null), { quiet: 2000 });
+  // Bots: their names, pictures and states.
+  const bots = useOp('bot_list', () => (live() && botIds().length ? scopeIds(false) : null), { quiet: 2000 });
   // Conversations: read by id, as the Conversations list reads its pinned rows (list_membership). An archived conversation
   // keeps its pin but leaves the zone until it is unarchived.
   const sessions = useOp('list_membership', () => (live() && sessionIds().length
     ? { ids: sessionIds().slice(0, 1000), lists: [{ name: 'sessions', filter: {}, group: 'none', sort: DEFAULT_SESSION_SORT }] }
     : null), { quiet: 2000 });
   const botById = createMemo(() => new Map((bots.data?.bots ?? []).map(b => [b.id, b])));
-  const botByHome = createMemo(() => new Map((bots.data?.bots ?? []).filter(b => b.conversationId).map(b => [b.conversationId!, b])));
   const sessionById = createMemo(() => new Map(((sessions.data?.lists[0]?.rows ?? []) as SessionRow[]).map(s => [s.id, s])));
 
   const botPin = (key: string, b: BotListItem): RailPin => {
@@ -60,9 +59,6 @@ export function useRailPinned(open: () => boolean, go: (to: string) => void) {
       }
       const id = key.slice(SESSION.length), s = sessionById().get(id);
       if (!s) return [];
-      const home = botByHome().get(id);
-      // A bot's conversation without a subject shows as the bot; once, when the bot is pinned too.
-      if (home) return botIds().includes(home.id) ? [] : [{ ...botPin(key, home), href: '/conversations/' + encodeURIComponent(id) }];
       const st = sessionState(s);
       const h = s.harness && s.harness in harnesses ? (s.harness as Harness) : undefined;
       return [{

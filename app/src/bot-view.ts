@@ -9,10 +9,10 @@ export type BotRunFilter = 'all' | 'active' | 'quiet' | 'skipped' | 'queued' | '
 
 export const BOT_TABS: readonly { id: BotTab; label: string }[] = [
   { id: 'activity', label: 'Overview' },
+  { id: 'settings', label: 'Configuration' },
   { id: 'automations', label: 'Automations' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'runs', label: 'Runs' },
-  { id: 'settings', label: 'Settings & Memory' },
 ];
 
 /** Group managed bot tasks into active, waiting, and historical buckets. */

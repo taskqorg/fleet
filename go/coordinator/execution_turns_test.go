@@ -2007,12 +2007,11 @@ func TestSQLRules(t *testing.T) {
 		headers := e.ownerHeaders()
 		bot, other := newID(), newID()
 		settings := doc{"name": "Invented bot", "purpose": "", "profileId": "bot-codex", "instructions": "", "soul": ""}
-		var home string
 		for _, id := range []string{bot, other} {
 			var reply contract.BotSettingsSaveReply
 			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": id, "baseRevision": 0, "settings": settings}, headers, &reply)
-			if id == bot {
-				home = deref(reply.Bot.ConversationId)
+			if reply.Bot.ConversationId != nil {
+				t.Fatalf("saving a new bot created a legacy conversation: %s", *reply.Bot.ConversationId)
 			}
 		}
 		call := func(op string, input doc, want int) map[string]any {
@@ -2051,12 +2050,15 @@ func TestSQLRules(t *testing.T) {
 		}
 		var detail contract.BotGetReply
 		e.opInto(t, "bot_get", doc{"botId": bot}, headers, &detail)
-		if home == "" || deref(detail.Bot.ConversationId) != home || len(detail.Bot.ActiveRuns) != 1 || detail.Bot.ActiveRuns[0].SessionId != firstID {
+		if detail.Bot.ConversationId != nil || len(detail.Bot.ActiveRuns) != 1 || detail.Bot.ActiveRuns[0].SessionId != firstID {
 			t.Fatalf("unexpected bot detail before legacy routing: %+v", detail.Bot)
 		}
 
 		settings["name"] = "Renamed invented bot"
-		call("bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 1, "settings": settings}, 200)
+		saved := call("bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 1, "settings": settings}, 200)
+		if saved["bot"].(map[string]any)["conversationId"] != nil {
+			t.Fatal("updating bot settings created a legacy conversation")
+		}
 		var titleBy *string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT title_by FROM session WHERE id = $1", firstID).Scan(&titleBy); err != nil || titleBy != nil {
 			t.Fatalf("bot rename changed automatic title eligibility: %v, %v", titleBy, err)
@@ -2070,8 +2072,8 @@ func TestSQLRules(t *testing.T) {
 		}
 		call("message_send", doc{"sessionId": secondID, "requestId": newID(), "text": "Invented follow-up"}, 200)
 		legacy := call("bot_run", doc{"botId": bot, "requestId": newID(), "text": "Invented Run now"}, 200)
-		legacyID := legacy["sessionId"]
-		if legacyID != home || legacyID == firstID || legacyID == secondID {
+		legacyID, _ := legacy["sessionId"].(string)
+		if legacyID == "" || legacyID == firstID || legacyID == secondID {
 			t.Fatalf("legacy Run now reused a direct conversation: %v", legacy)
 		}
 		for session, want := range map[any]string{firstID: "high", secondID: "high", legacyID: "medium"} {
@@ -2092,7 +2094,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		for _, row := range listed.Sessions {
 			want := contract.SessionOrigin("direct")
-			if row.Id == home {
+			if row.Id == legacyID {
 				want = "bot"
 			}
 			if row.Origin == nil || *row.Origin != want || string(row.SortKey[0]) != `"3"` {
@@ -2127,7 +2129,7 @@ func TestSQLRules(t *testing.T) {
 		// Finish a new bot run through the execution state machine so it records the quiet verdict as production does.
 		var routine contract.BotRunReply
 		e.opInto(t, "bot_run", doc{"botId": bot, "requestId": newID()}, headers, &routine)
-		if routine.Run == nil || routine.Run.ExecutionId == nil || routine.SessionId != home {
+		if routine.Run == nil || routine.Run.ExecutionId == nil || routine.SessionId != legacyID {
 			t.Fatalf("expected another run in the bot conversation: %+v", routine)
 		}
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -2142,11 +2144,11 @@ func TestSQLRules(t *testing.T) {
 			t.Fatalf("quiet history did not include the completed run: %+v", checks.Runs)
 		}
 		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}, "group": "attention", "limit": 1}, headers, &listed)
-		if listed.Total != 2 || len(listed.Sessions) != 1 || listed.Sessions[0].Id == home {
+		if listed.Total != 2 || len(listed.Sessions) != 1 || listed.Sessions[0].Id == legacyID {
 			t.Fatalf("the routine conversation was not folded before paging: %+v", listed)
 		}
 		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}, "origin": []string{"direct"}}}, headers, &listed)
-		if len(listed.Sessions) != 2 || slices.ContainsFunc(listed.Sessions, func(row contract.SessionRow) bool { return row.Id == home }) {
+		if len(listed.Sessions) != 2 || slices.ContainsFunc(listed.Sessions, func(row contract.SessionRow) bool { return row.Id == legacyID }) {
 			t.Fatalf("the Direct chat filter included a run or lost a chat: %+v", listed.Sessions)
 		}
 

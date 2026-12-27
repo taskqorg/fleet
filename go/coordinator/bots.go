@@ -235,6 +235,12 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 		}
 		out.MemoryRevision = &contract.BotMemoryRevision{Revision: int64(row.Revision), Memory: row.Memory, Provenance: revisionProvenanceOf(row.Provenance)}
 	}
+	if r.StandingInstructions != nil && *r.StandingInstructions {
+		out.StandingInstructions, err = botStandingInstructions(q, bot.Settings.ProfileId)
+		if err != nil {
+			return out, err
+		}
+	}
 	out.Model, err = botModel(q, bot)
 	if err != nil || !bot.Paused {
 		return out, err
@@ -244,6 +250,31 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 		out.Waiting = &waiting[0]
 	}
 	return out, err
+}
+
+// A bot reader gets only the standing instructions of its assigned profile.
+func botStandingInstructions(q *Request, profileID string) (*contract.BotStandingInstructions, error) {
+	if !idPattern.MatchString(profileID) {
+		return nil, nil
+	}
+	head, err := headOf(q, "agent", profileID, false)
+	if err != nil || head == nil {
+		return nil, err
+	}
+	profile, err := contract.ParseProfile(head.Content)
+	if err != nil || profile.Id != profileID {
+		return nil, nil
+	}
+	actor := head.revisionView(q).Actor
+	author := ""
+	if actor.Person != nil && actor.Person.Name != "" {
+		author = actor.Person.Name
+	} else if actor.Kind == contract.ActorKindSystem {
+		author = "Fleet"
+	} else if actor.Kind == contract.ActorKindAgent {
+		author = "Fleet agent"
+	}
+	return &contract.BotStandingInstructions{Text: profile.Instructions, Revision: head.Revision, Author: nonEmptyPtr(author)}, nil
 }
 
 func pausedBotRequests(q *Request, botID *string, resuming bool) ([]contract.PausedBotRequests, error) {
@@ -304,6 +335,7 @@ func revisionProvenance(q *Request) ([]byte, error) {
 		p.Actor = "agent"
 	} else if personRequests(q) {
 		p.Actor = "human"
+		p.AuthorName = nonEmptyPtr(q.person.Name)
 	}
 	return jsonBytes(p), nil
 }
@@ -499,9 +531,6 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	}
 	saved, err := readBotFull(q, r.BotId)
 	if err != nil {
-		return out, err
-	}
-	if _, err := botConversation(q, &saved, ""); err != nil {
 		return out, err
 	}
 	if err := problemsAdopt(q, saved.Id, settings.Duty); err != nil {

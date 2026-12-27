@@ -147,12 +147,13 @@ func (v *BotDuty) Validate() error {
 }
 
 type BotGetReply struct {
-	Bot              BotRecord            `json:"bot"`
-	CanEdit          *bool                `json:"canEdit,omitempty"`
-	MemoryRevision   *BotMemoryRevision   `json:"memoryRevision,omitempty"`
-	Model            *BotModel            `json:"model,omitempty"`
-	SettingsRevision *BotSettingsRevision `json:"settingsRevision,omitempty"`
-	Waiting          *PausedBotRequests   `json:"waiting,omitempty"`
+	Bot                  BotRecord                `json:"bot"`
+	CanEdit              *bool                    `json:"canEdit,omitempty"`
+	MemoryRevision       *BotMemoryRevision       `json:"memoryRevision,omitempty"`
+	Model                *BotModel                `json:"model,omitempty"`
+	SettingsRevision     *BotSettingsRevision     `json:"settingsRevision,omitempty"`
+	StandingInstructions *BotStandingInstructions `json:"standingInstructions,omitempty"`
+	Waiting              *PausedBotRequests       `json:"waiting,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -175,6 +176,11 @@ func (v *BotGetReply) Validate() error {
 			return err
 		}
 	}
+	if v.StandingInstructions != nil {
+		if err := Check(v.StandingInstructions, "standingInstructions"); err != nil {
+			return err
+		}
+	}
 	if v.Waiting != nil {
 		if err := Check(v.Waiting, "waiting"); err != nil {
 			return err
@@ -184,9 +190,10 @@ func (v *BotGetReply) Validate() error {
 }
 
 type BotGetRequest struct {
-	BotId            string `json:"botId"`
-	MemoryRevision   *int64 `json:"memoryRevision,omitempty"`
-	SettingsRevision *int64 `json:"settingsRevision,omitempty"`
+	BotId                string `json:"botId"`
+	MemoryRevision       *int64 `json:"memoryRevision,omitempty"`
+	SettingsRevision     *int64 `json:"settingsRevision,omitempty"`
+	StandingInstructions *bool  `json:"standingInstructions,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -695,6 +702,17 @@ func (v *BotSettingsSaveRequest) Validate() error {
 	return nil
 }
 
+type BotStandingInstructions struct {
+	Author   *string `json:"author,omitempty"`
+	Revision int64   `json:"revision"`
+	Text     string  `json:"text"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotStandingInstructions) Validate() error {
+	return nil
+}
+
 type BotStopAllOutcome struct {
 	ExecutionId string      `json:"executionId"`
 	Stop        StopOutcome `json:"stop"`
@@ -920,6 +938,7 @@ func (v *PausedBotRequests) Validate() error {
 
 type RevisionProvenance struct {
 	Actor       string  `json:"actor"`
+	AuthorName  *string `json:"authorName,omitempty"`
 	ExecutionId *string `json:"executionId,omitempty"`
 }
 
@@ -1103,7 +1122,7 @@ func init() {
 	for n, o := range map[string]Operation{
 		"bot_avatar_clear":            {Read: false, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Clear a bot's avatar: the bot shows its letter again.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_avatar_set":              {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's avatar to a stored image or video artifact of the bot's project: any still or animated picture (PNG, JPEG, WebP, AVIF, GIF, APNG, SVG) or a muted loop (WebM, MP4). stillArtifactId is an optional still frame that lists show in place of an animated file; glow (#RRGGBB) colours the activity light. Make one with the avatar-make pipeline or upload it (artifact_upload_begin).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"glow\":{\"type\":\"string\"},\"stillArtifactId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"artifactId\"],\"type\":\"object\"}")},
-		"bot_get":                     {Read: true, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback.", Changes: []string{"bot", "execution", "setting-change", "question", "task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"memoryRevision\":{\"minimum\":1,\"type\":\"integer\"},\"settingsRevision\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
+		"bot_get":                     {Read: true, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback. With standingInstructions, include the saved profile instructions for this bot.", Changes: []string{"bot", "execution", "setting-change", "question", "task", "problem", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"memoryRevision\":{\"minimum\":1,\"type\":\"integer\"},\"settingsRevision\":{\"minimum\":1,\"type\":\"integer\"},\"standingInstructions\":{\"type\":\"boolean\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_identity_set":            {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's identity colour and pattern (OR-72): color one of rose, violet, sky, teal, lime, sand, coral, slate, or '' for the automatic one; pattern solid, hatch or '' (solid).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"color\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"botId\",\"color\",\"pattern\"],\"type\":\"object\"}")},
 		"bot_list":                    {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "List bot settings and runtime status visible in granted projects, optionally for one project.", Changes: []string{"bot", "execution", "setting-change", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[],\"type\":\"object\"}")},
 		"bot_memory_save":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Save working memory using bot.memoryRevision as baseRevision. On 409, read bot_get and reconcile your edits with current bot.memory before retrying. A run can save only for the bot it works for in the bot project. Save historical text at the current baseRevision to restore it. Operator directives are stored independently in bot settings.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"memory\":{\"type\":\"string\"}},\"required\":[\"botId\",\"baseRevision\",\"memory\"],\"type\":\"object\"}")},
