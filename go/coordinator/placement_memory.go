@@ -1,10 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The free-memory reading already holds what running agents use. Placement adds only a start amount for the
@@ -124,4 +128,54 @@ type oomRetry struct {
 
 func (r oomRetry) allows(host string, load *hostLoadObservation, now int64) bool {
 	return host != r.Host && !load.placementObservationStale(now) && load.MemFree != nil && *load.MemFree > r.Free
+}
+
+func (r oomRetry) noRouteReason() string {
+	return fmt.Sprintf("The run on %s ran out of memory. Recovery needs an eligible alternate with a fresh free-memory reading above %.2f GiB", r.Host, r.Free/(1<<30))
+}
+
+func automaticOOMRetry(run *agentExecution, started bool) (*oomRetry, error) {
+	if run == nil || run.Dispatch == nil || run.State != "failed" {
+		return nil, nil
+	}
+	oom := run.Observation == "confirmed" && run.Error == contract.RunOutOfMemory
+	if (oom && run.OOMRetryStarted) || (run.Dispatch.OOMRetry != nil && (oom || !started)) {
+		return nil, fail(409, "The automatic retry after running out of memory was already used")
+	}
+	if !oom {
+		return nil, nil
+	}
+	if run.OOMFree == nil || deref(run.HostID) == "" {
+		return nil, fail(409, "The run ran out of memory and its host's free memory at failure is unknown")
+	}
+	return &oomRetry{Host: *run.HostID, Free: *run.OOMFree}, nil
+}
+
+func recordOOMRetry(q *Request, run *agentExecution) error {
+	run.OOMRetryStarted = true
+	return executionPutSettling(q, run, false)
+}
+
+func lastStartedTaskTurn(q *Request, taskID, sessionID *string) (*agentExecution, error) {
+	id, err := q.db().TaskLastStartedTurn(q.ctx(), db.TaskLastStartedTurnParams{TaskID: taskID, SessionID: sessionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return executionMaybe(q, id)
+}
+
+func automaticOOMSource(q *Request, run *agentExecution, taskID string, started bool) (*agentExecution, *oomRetry, error) {
+	retry, err := automaticOOMRetry(run, started)
+	if err != nil || retry != nil || run == nil || run.Dispatch == nil || started || run.State != "failed" {
+		return run, retry, err
+	}
+	previous, err := lastStartedTaskTurn(q, &taskID, &run.SessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	retry, err = automaticOOMRetry(previous, true)
+	return previous, retry, err
 }

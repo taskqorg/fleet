@@ -2746,6 +2746,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := loadDispatchHomes(q, &e); err != nil {
 			return err
 		}
+		if settled, err := reconcileQueuedDeliveryOOM(q, &e); err != nil || settled {
+			return err
+		}
 		// Refresh under DISPATCH to see assignments committed after the pass snapshot, including script jobs.
 		if err := k.memory.load(q); err != nil {
 			return err
@@ -2927,7 +2930,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return nil
 		}
 		if e.Dispatch != nil && e.Dispatch.OOMRetry != nil {
-			settled, err := failDispatchExecution(q, id, "The run ran out of memory and no eligible alternate has a larger free-memory budget")
+			reason := e.Dispatch.OOMRetry.noRouteReason()
+			if held != nil && slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" }) {
+				reason += ". The retained workspace prevents moving this turn"
+			}
+			settled, err := failDispatchExecution(q, id, reason+hostRefusalDetail(cs, reason))
 			if err != nil || !settled {
 				return err
 			}

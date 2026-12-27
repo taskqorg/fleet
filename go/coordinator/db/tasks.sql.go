@@ -1613,6 +1613,25 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 	return err
 }
 
+const taskLastStartedTurn = `-- name: TaskLastStartedTurn :one
+SELECT id FROM execution
+WHERE task_id = $1 AND session_id = $2 AND kind = 'agent_run'
+ AND started_at IS NOT NULL AND tombstoned_at IS NULL AND task_primary_attempt(execution)
+ORDER BY started_at DESC, seq DESC LIMIT 1
+`
+
+type TaskLastStartedTurnParams struct {
+	TaskID    *string
+	SessionID *string
+}
+
+func (q *Queries) TaskLastStartedTurn(ctx context.Context, arg TaskLastStartedTurnParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskLastStartedTurn, arg.TaskID, arg.SessionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const taskLatestSucceededReportSummary = `-- name: TaskLatestSucceededReportSummary :one
 SELECT coalesce(data->'report'->>'summary', '')::text FROM execution x
 WHERE x.task_id = $1 AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL AND task_primary_attempt(x)

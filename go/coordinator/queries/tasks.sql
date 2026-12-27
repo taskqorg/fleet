@@ -240,6 +240,12 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY (@acceptance::boolean AND execution_never_started(x)),seq DESC LIMIT 1;
 
+-- name: TaskLastStartedTurn :one
+SELECT id FROM execution
+WHERE task_id = @task_id AND session_id = @session_id AND kind = 'agent_run'
+ AND started_at IS NOT NULL AND tombstoned_at IS NULL AND task_primary_attempt(execution)
+ORDER BY started_at DESC, seq DESC LIMIT 1;
+
 -- name: TaskConversationTurns :many
 -- The task's confirmed successful agent runs of one conversation that did not report failure, newest first.
 SELECT x.id FROM execution x

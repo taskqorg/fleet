@@ -885,6 +885,18 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if len(stops) > 0 {
 		return holdStoppedOnForge(q, t, change, stops)
 	}
+	oomSource, retry, err := automaticOOMSource(q, execution, t.ID, latest.StartedAt != nil)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			return problem(deliveryRoute, refusal.Msg)
+		}
+		return err
+	}
+	if retry != nil {
+		q.oomRetry = retry
+		defer func() { q.oomRetry = nil }()
+	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
@@ -911,6 +923,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if !stopsRead {
 			// A turn is about to start. Roll it back and read first whether somebody else stopped the change.
 			return &forgeStopsNeeded{change}
+		}
+		if retry != nil {
+			if err := recordOOMRetry(q, oomSource); err != nil {
+				return err
+			}
 		}
 		admission := deliveryRecoveryAdmission{
 			Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubFailedHead: githubFailedHead,
@@ -947,6 +964,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		code = deliveryRoute
 	}
 	reason := work.evidence + ". Fleet has no remaining eligible recovery route"
+	if retry != nil {
+		reason += ". " + retry.noRouteReason()
+	}
 	return problem(code, reason)
 }
 
