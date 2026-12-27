@@ -390,8 +390,11 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	state := contract.ReadinessProbeStateNotMeasured
 	detail := c.unavailable
 	switch {
-	case c.legacyFailure && c.unavailable == nil:
+	case c.legacyFailure:
 		reason := contract.AntigravityLegacySandboxFailure
+		if detail != nil {
+			reason = contract.AntigravityLegacySandboxPrefix + *detail
+		}
 		detail = &reason
 	case quotaDeferred:
 		reason := antigravityQuotaStop
@@ -402,7 +405,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	}
 	since := c.measuringSince.UnixMilli()
 	report := &contract.AntigravitySandboxProbe{State: &state, Since: &since, Detail: detail}
-	if c.unavailable != nil && !quotaDeferred {
+	if c.unavailable != nil && (!quotaDeferred || c.legacyFailure) {
 		checkedAt := c.checked.UnixMilli()
 		report.CheckedAt = &checkedAt
 	}
@@ -739,11 +742,11 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 				return nil, false, antigravityProbeDenial(denial + antigravityProbeDenialSummary([]any{update.RawOutput, update.Content.V}, session.root))
 			}
 			if status == "failed" {
-				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
+				return nil, false, diagnostic(currentStage, "tool-failed")
 			}
 		}
 		if done && event["type"] != "turn.completed" {
-			return nil, false, antigravityProbeUnavailable("Antigravity did not complete the sandbox probe turn")
+			return nil, false, diagnostic(currentStage, "turn-not-completed")
 		}
 		stage.Store(int32(session.stage))
 		return next, done, nil

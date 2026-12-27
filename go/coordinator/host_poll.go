@@ -1953,8 +1953,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				case probe == nil:
 					row.AntigravitySandboxProbe = priorProbe
 				case probe.Measuring() || probe.Unknown():
-					if probe.Unknown() && deref(probe.Detail) == contract.AntigravityLegacySandboxFailure &&
-						(priorProbe == nil || deref(priorProbe.Detail) != contract.AntigravityLegacySandboxFailure) {
+					if probe.HasLegacyFailure() && !priorProbe.HasLegacyFailure() {
 						if err := problemClose(wq, antigravitySandboxWriteCause(host)); err != nil {
 							return err
 						}
