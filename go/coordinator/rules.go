@@ -648,6 +648,7 @@ func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, e
 	(service = 'coordinator' AND kind = 'server') AS CoordinatorHTTP,
 	if(service = 'coordinator', '', host_id) AS HostID, count() AS Calls, countIf(outcome = 'error') AS Errors, groupUniqArrayIf(5)(trace_id, outcome = 'error') AS Exemplars
 	FROM span WHERE start >= now64() - toIntervalSecond({w:UInt32}) AND kind IN ('server', 'client', 'internal', 'pass')
+	AND NOT (service = 'coordinator' AND kind = 'server' AND name = 'GET /mcp' AND attrs['http.response.status_code'] = '405')
 	GROUP BY service, Name, HostID, CoordinatorHTTP HAVING Calls >= {n:UInt32} AND Errors / Calls > {r:Float64}`,
 		map[string]string{"w": strconv.Itoa(int(ruleSpikeWindow.Seconds())), "n": strconv.Itoa(ruleSpikeCalls), "r": strconv.FormatFloat(ruleSpikeRatio, 'f', -1, 64)}, &spikes); err != nil {
 		return nil, err
