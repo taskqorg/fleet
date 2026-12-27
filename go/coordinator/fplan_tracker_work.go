@@ -251,7 +251,7 @@ func fplanTrackerPrepare(ctx context.Context, app *App, b db.YoutrackBinding, id
 	}
 	call, release, err := youtrackBoundOpen(ctx, app, b)
 	if err != nil {
-		return fplanTrackerResult{Blocked: errors.Is(err, errYoutrackIdentity), Err: fplanSyncError("summary-connection-identity-unverified")}
+		return fplanTrackerIdentityFailure(err, false)
 	}
 	defer release()
 	if issue, err := youtrackReadIssue(ctx, call, b, id); err != nil || issue.Resolved != nil {
@@ -272,8 +272,16 @@ func fplanTrackerGrantFailure(err error, send bool) fplanTrackerResult {
 }
 
 func fplanTrackerIssueFailure(err error, send bool) fplanTrackerResult {
+	if errors.Is(err, errYoutrackReadDenied) {
+		return fplanTrackerResult{NotSent: send, Blocked: true, Err: fplanSyncError("summary-issue-read-access-denied")}
+	}
 	return fplanTrackerResult{NotSent: send, Blocked: err == nil || errors.Is(err, errNotFound),
 		Err: fplanSyncError("summary-issue-not-open-in-binding")}
+}
+
+func fplanTrackerIdentityFailure(err error, send bool) fplanTrackerResult {
+	blocked := errors.Is(err, errYoutrackIdentityMismatch) || errors.Is(err, errYoutrackReadDenied)
+	return fplanTrackerResult{NotSent: send, Blocked: blocked, Err: fplanSyncError("summary-connection-identity-unverified")}
 }
 
 func fplanTrackerWriteFailure(line contract.CallLine, operation string) fplanTrackerResult {
@@ -291,13 +299,12 @@ func fplanTrackerWriteFailure(line contract.CallLine, operation string) fplanTra
 }
 
 func fplanTrackerCall(ctx context.Context, app *App, b db.YoutrackBinding, row db.FplanTracker, selected, marker, text string, send bool) fplanTrackerResult {
-	retry := fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-connection-or-grant-unavailable")}
 	if err := youtrackLiveCommentGrant(ctx, app, b); err != nil {
 		return fplanTrackerGrantFailure(err, send)
 	}
 	call, closeCall, err := youtrackBoundOpen(ctx, app, b)
 	if err != nil {
-		return retry
+		return fplanTrackerIdentityFailure(err, send)
 	}
 	defer closeCall()
 	if row.IssueID == nil {
@@ -310,7 +317,7 @@ func fplanTrackerCall(ctx context.Context, app *App, b db.YoutrackBinding, row d
 	work := db.YoutrackCommentWork{ID: youtrackCommentID(b, issue.ID, row.TaskID+":"+deref(row.SendHash)),
 		IssueID: issue.ID, SentAt: row.SentAt, Kind: "fplan"}
 	if !send {
-		receipt := youtrackCommentLookup(ctx, app, b, work)
+		receipt := youtrackCommentReceipt(ctx, call, b, work)
 		return fplanTrackerResult{Sent: receipt.Err == nil && receipt.Post.valid(), Err: receipt.Err}
 	}
 	return fplanTrackerPost(ctx, call, b, issue, text+"\n\n"+youtrackCommentMarker(work))

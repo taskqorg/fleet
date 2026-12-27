@@ -129,8 +129,13 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 
 func prepareYoutrackCommentEndpoint(ctx context.Context, a *App, call youtrackCall, projectID, remoteProjectID string, repairAttached bool) error {
 	target := map[string]string{"boundProject": remoteProjectID}
+	var lastRead contract.CallLine
+	read := func(ctx context.Context, tool string, args any) contract.CallLine {
+		lastRead = call(ctx, tool, args)
+		return lastRead
+	}
 	check := func() contract.CallLine {
-		return call(ctx, "outside_comment_ready", target)
+		return read(ctx, "outside_comment_ready", target)
 	}
 	ready := func(line contract.CallLine) bool {
 		body, ok := jsonAs[struct{ Ready bool }](line.Output)
@@ -139,9 +144,8 @@ func prepareYoutrackCommentEndpoint(ctx context.Context, a *App, call youtrackCa
 	setupError := func(step string, line contract.CallLine) error {
 		return youtrackAppError(step, line, "Check the grant again to verify app setup before retrying")
 	}
-	probeError := func(line contract.CallLine) error {
-		err := setupError("check the bound project's Fleet Outside Access app", line)
-		if line.Status == 429 || line.Status >= 500 || deref(line.ErrorCode) == "unreachable" {
+	probeError := func(err error) error {
+		if lastRead.Status == 429 || lastRead.Status >= 500 || deref(lastRead.ErrorCode) == "unreachable" {
 			return &youtrackCommentProbeError{err}
 		}
 		return err
@@ -151,7 +155,7 @@ func prepareYoutrackCommentEndpoint(ctx context.Context, a *App, call youtrackCa
 		return nil
 	}
 	if line.Status != 404 {
-		return probeError(line)
+		return probeError(setupError("check the bound project's Fleet Outside Access app", line))
 	}
 
 	// Import is instance-wide. A second project may reuse the app imported by the first.
@@ -165,11 +169,11 @@ func prepareYoutrackCommentEndpoint(ctx context.Context, a *App, call youtrackCa
 		return nil
 	}
 	if line.Status != 404 {
-		return probeError(line)
+		return probeError(setupError("check the bound project's Fleet Outside Access app", line))
 	}
-	app, installed, err := readYoutrackApp(ctx, call, "outside_app")
+	app, installed, err := readYoutrackApp(ctx, read, "outside_app")
 	if err != nil {
-		return err
+		return probeError(err)
 	}
 	if !installed {
 		pkg, err := zipYoutrackApp(youtrackOutsideAppFiles, "youtrack_outside_app", "manifest.json", "comments.js")
@@ -188,9 +192,9 @@ func prepareYoutrackCommentEndpoint(ctx context.Context, a *App, call youtrackCa
 			return fail(503, "YouTrack does not show Fleet Outside Access after installation")
 		}
 	}
-	attachment, err := youtrackHooksAttachment(ctx, call, remoteProjectID, app.ID)
+	attachment, err := youtrackHooksAttachment(ctx, read, remoteProjectID, app.ID)
 	if err != nil {
-		return err
+		return probeError(err)
 	}
 	if attachment != "" && !repairAttached {
 		return fail(409, "Check whether Fleet Outside Access is enabled in the bound YouTrack project")
