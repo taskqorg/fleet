@@ -251,21 +251,25 @@ WITH revisions AS MATERIALIZED (
     v->>'host' AS host, lower('publishing:' || (v->>'repo')) AS target, v->>'number' AS number,
     v->>'branch' AS branch, v->>'head' AS head
   FROM jsonb_array_elements($1::jsonb) AS changes(v)
+), publications AS MATERIALIZED (
+  -- Resolve the JSON execution key before the RLS-protected primary-key join.
+  SELECT observed.ordinal, published.project_id, published.value->>'sourceExecutionId' AS execution_id
+  FROM revisions observed
+  JOIN LATERAL (
+    SELECT a.value, a.project_id FROM audit_log a
+    WHERE a.project_id = ANY(ARRAY(SELECT jsonb_array_elements_text(observed.projects)))
+      AND a.publishing_target = observed.target
+      AND a.publishing_number = observed.number
+      AND a.value->>'provider' = observed.provider AND lower(a.value->>'host') = lower(observed.host)
+      AND a.field IN ('publish_draft', 'republish_draft')
+      AND coalesce(a.value->>'outcome', 'completed') = 'completed'
+      AND coalesce(a.value->>'error', '') = ''
+    ORDER BY a.at DESC, a.seq DESC LIMIT 1
+  ) published ON published.value->>'headSha' = observed.head AND published.value->>'branch' = observed.branch
 )
-SELECT observed.ordinal::integer, t.state
-FROM revisions observed
-JOIN LATERAL (
-  SELECT a.value, a.project_id FROM audit_log a
-  WHERE a.project_id = ANY(ARRAY(SELECT jsonb_array_elements_text(observed.projects)))
-    AND a.publishing_target = observed.target
-    AND a.publishing_number = observed.number
-    AND a.value->>'provider' = observed.provider AND lower(a.value->>'host') = lower(observed.host)
-    AND a.field IN ('publish_draft', 'republish_draft')
-    AND coalesce(a.value->>'outcome', 'completed') = 'completed'
-    AND coalesce(a.value->>'error', '') = ''
-  ORDER BY a.at DESC, a.seq DESC LIMIT 1
-) published ON published.value->>'headSha' = observed.head AND published.value->>'branch' = observed.branch
-JOIN execution e ON e.id = published.value->>'sourceExecutionId' AND e.project_id = published.project_id
+SELECT published.ordinal::integer AS observed_ordinal, t.state
+FROM publications published
+JOIN execution e ON e.id = published.execution_id AND e.project_id = published.project_id
 LEFT JOIN session s ON s.id = e.session_id AND s.project_id = published.project_id
 JOIN task t ON t.id = coalesce(e.task_id, s.task_id) AND t.project_id = published.project_id
 WHERE t.tombstoned_at IS NULL AND t.state IN ('failed', 'cancelled')
