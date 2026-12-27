@@ -16,6 +16,16 @@ type toolReceipt struct {
 	payload   any // what the receipt hashes: the arguments as the caller bound them (nil: the body)
 }
 
+func operationRead(name string, read bool, b json.RawMessage) bool {
+	switch name {
+	case "balance_set", agentPreferenceSet:
+		return string(recOf(b)["dryRun"]) == "true"
+	case "problems_batch_close":
+		return string(recOf(b)["preview"]) == "true"
+	}
+	return read
+}
+
 // runOp is the one dispatcher of operations: POST /api/ops/{name} and the MCP servers (/api/tools, /api/project-tools,
 // /api/recovery-tools, /api/hosts/agent-tools). A long operation runs without a surrounding transaction (it opens its
 // own); any other runs in its own transaction in the person's scope. Every call refreshes the person's access and passes
@@ -46,13 +56,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	// A preview uses the same authority and typed input as a write, in
 	// a read transaction with no write receipt or dispatch wake.
-	read := reg.read
-	if name == "balance_set" {
-		read = string(recOf(b)["dryRun"]) == "true"
-	}
-	if name == "problems_batch_close" {
-		read = string(recOf(b)["preview"]) == "true"
-	}
+	read := operationRead(name, reg.read, b)
 	if !read || sub.tx == nil {
 		sub.tx = nil
 		sub.accessTx = nil

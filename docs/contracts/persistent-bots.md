@@ -106,7 +106,7 @@ A saved bot has a director, allowed projects, Fleet profile, versioned instructi
 An agent may do what the person it works for may do, except one list that is closed to every agent: every run and every outside agent, a bot's or not (owner decision 2026-12-25). Fleet refuses these with 403 at the gate of every operation. A new operation is open unless it gets a line there. The list is `closedToAgents` in [`go/coordinator/closed_ops.go`](../../go/coordinator/closed_ops.go):
 
 - key values;
-- money and budgets, subscriptions, prices and balancing included;
+- money and budgets, subscriptions, prices and general balancing included (see the [installation agent-type exception](#owner-delegated-agent-type-preference));
 - the access of people: people, groups, grants, service grants, project apps;
 - removing anything for good, triggers and closing a pull request included (it deletes its branch), and archiving a project;
 - messages to live users: no Fleet operation sends one today;
@@ -124,6 +124,14 @@ Besides the list, a bot's run has these limits of its own:
 - with `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree` and `artifact_rules`; any other setting, also one that Fleet does not know, is a person's. A project it creates takes only these, `repos`, `roles`, `placement`, and `data` when it is `personal`. Every other setting stays at its default and the reply's `note` names it; `integration.autoMerge` is off.
 
 The bot hands a refused act up: `problem_escalate` with kind `coordinator` and the reason, or, without a Problem in hand, it ends the run with the request in its report. The refusal says so.
+
+#### Owner-delegated agent-type preference
+
+`balance_agent_preference_get` and `balance_agent_preference_set` serve one installation preference for a registered harness. The director or connected person must retain full installation access. The Hub also requires an allowed `projectId` for both calls. That project scopes the call and approval, while the setting applies to the installation.
+
+Read the stored and effective preference, optional expiry and current revision with `balance_agent_preference_get {harness}`. Preview with `balance_agent_preference_set {harness, value, until?, expectedRevision, dryRun: true}`. The values are `prefer`, `normal` (stored as `default` when a timed fallback is needed) and `avoid`. Omit `until` for a permanent preference, or send a future Unix timestamp in milliseconds. Preview returns the current and proposed preference and writes no setting or approval.
+
+To request and apply the change, call the same set operation with `dryRun` omitted or false and supply a stable `requestId`. Fleet opens an approval card for the owner in person, for that exact harness, value, expiry and base revision. Only the same Hub connection or Fleet conversation acting for the same director can retry it. Approval changes no setting by itself. Retry the same arguments after approval, then read the setting back. A repeated committed request returns its recorded result while its revision is current. A different current revision or different arguments for the same request return a conflict. A new proposal needs a fresh preview and request ID. `balance_set` and `balance_undo` remain closed to agents.
 
 A bot's run is a run in the bot's conversation or one that works on the bot's behalf: work that a bot started keeps the bot's two limits above and its attribution. Fleet answers it when it inserts the execution, and keeps the answer in `works_for_bot_id`, empty for nobody. The placement of a run on a task asks once more, because the run gets the task's text as it reads then (`bot_id` and `spend_bot_id` stay the attribution of runs and cost). The bot goes with everything a run starts:
 

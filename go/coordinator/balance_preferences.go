@@ -66,17 +66,9 @@ func balanceSet(q *Request, r *contract.BalanceSetRequest) (contract.BalanceSetR
 	if err != nil {
 		return out, err
 	}
-	previous := balancePreferenceValue(target.previous)
-	if value != contract.BalancePreferenceDefault || until != nil {
-		next := contract.BalancePreferenceSetting{Value: value, Until: until, SetBy: actor(q, "fleet"), SetAt: now, Reason: r.Reason}
-		if until != nil {
-			fallback := effectivePreference(previous, now)
-			if previous.Until != nil {
-				fallback = effectivePreference(previous, *previous.Until)
-			}
-			next.Fallback = &fallback
-		}
-		out.Setting, out.Effective = &next, value
+	out.Setting = nextBalancePreference(target.previous, value, until, actor(q, "fleet"), now, r.Reason)
+	if out.Setting != nil {
+		out.Effective = value
 	}
 	if target.previous == nil && out.Setting == nil {
 		return out, nil
@@ -91,6 +83,23 @@ func balanceSet(q *Request, r *contract.BalanceSetRequest) (contract.BalanceSetR
 		out.ChangeId = &id
 	}
 	return out, err
+}
+
+func nextBalancePreference(previous *contract.BalancePreferenceSetting, value contract.BalancePreference, until *int64, setBy string, now int64, reason *string) *contract.BalancePreferenceSetting {
+	if value == contract.BalancePreferenceDefault && until == nil {
+		return nil
+	}
+	next := &contract.BalancePreferenceSetting{Value: value, Until: until, SetBy: setBy, SetAt: now, Reason: reason}
+	if until != nil {
+		prior := balancePreferenceValue(previous)
+		// Restore the prior permanent value, including when replacing a temporary preference.
+		at := now
+		if prior.Until != nil {
+			at = *prior.Until
+		}
+		next.Fallback = ptr(effectivePreference(prior, at))
+	}
+	return next
 }
 
 func balanceUntil(raw *contract.BalanceUntil, item contract.BalancePreferenceItem, k *dispatchContext, now int64) (*int64, error) {

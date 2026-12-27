@@ -16,7 +16,7 @@ What people must be able to do, in the owner's words where possible. Each line n
 | B6 | **A profile names a kind of model, not one model.** A profile says what kind of model its work needs ("a model that can code"); the candidates for that kind are listed once and shared. | Built. The coding worker uses the shared `coding` class. Fixed profiles and existing session bindings retain their pair. |
 | B7 | **Limit how much runs on a host.** At most N at once on a host. | Built: `maxConcurrent` (`hosts_update`). A pipeline host job counts once it runs; a script step handed to its host and queued in the executor does not, so a host with queued steps still takes agent runs and shows its true running count. |
 | B8 | **See the balance one item at a time.** Each host, subscription, model class and pinned project shows its effective state and why, on Live. | `balance_view` reports project and task load, observed host capacity, subscription usage, project restrictions, spend and budgets. The Balancing screen shows these suggestions. |
-| B9 | **Change it by voice.** HAL0 applies every change the screen can make, says what it moved, and can undo it. | Agents can use `balance_set` with `dryRun`, apply the change, and call `balance_undo`. HAL0 voice integration remains pending. |
+| B9 | **Change it by voice.** HAL0 applies every change the screen can make, says what it moved, and can undo it. | The [owner-delegated preference operations](contracts/persistent-bots.md#owner-delegated-agent-type-preference) support preview, approval and application for installation agent-type preferences. General agent balancing and HAL0 voice integration remain pending. |
 | B10 | **Explain.** Every queued run shows why it waits; every started run shows why it went where it went. | Built: `route_decision`, `waitReason` and `waitDetail`. The detail can name other hosts, their paths and accounts, so a reader with a project scope gets the short text of the task page instead (`viewerWait`). |
 | B11 | **Accounts are understandable.** "Only 2 real Codex accounts, yet Fleet shows several": one screen says which real accounts exist, on which hosts each is logged in and whether that login works, the rules in plain words for which account a task takes, and the picks as they happen, with controls. | `balance_view` groups verified quota links into one subscription with its host logins, quota readings, project and task usage, and routing record IDs. The Balancing screen shows the group and its per-host logins. |
 | B12 | **A conversation stays where it lives.** Each harness used by a conversation has its own home host and login. A continuation on that harness tries its home first and moves only on a forcing condition or an explicit choice. | Built in dispatch. A harness with no history in the conversation is placed as new work. |
@@ -73,7 +73,7 @@ A class-backed start under a zero share resolves as follows. *Unusable*: no subs
 | All unusable | none ready (paused, out, saturated) | Waits; nothing is bypassed |
 | One kind only saturated | a route ready | Waits on the share |
 
-Use the account's existing `switchPct` as the quota line. Both changes use Balance preview, apply and undo. HAL0 resolves “six Antigravity, four Codex until Friday” into one `balance_set` mutation after a dry run. Send `item: {kind: "installation", id: "balancing"}`, `field: "weights"`, `value: [4, 6, 0]` in Codex, Antigravity, Claude order and one resolved return time. A zero share requires `until` at most 7 days ahead (else 400 naming `until`). The earlier shares apply from that time, read at the moment of use, and the sweep audits the restoration, as for harness preferences. The balance view and `balance_view` show the end time, who set the shares and what returns, to every reader. A null value restores preference order. For a subscription, pass `field: "switchPct"` with a percentage to set the quota line or null to clear it.
+Use the account's existing `switchPct` as the quota line. Both changes use Balance preview, apply and undo. An operator applies “six Antigravity, four Codex until Friday” with one `balance_set` mutation after previewing. Send `item: {kind: "installation", id: "balancing"}`, `field: "weights"`, `value: [4, 6, 0]` in Codex, Antigravity, Claude order and one resolved return time. A zero share requires `until` at most 7 days ahead (else 400 naming `until`). The earlier shares apply from that time, read at the moment of use, and the sweep audits the restoration, as for harness preferences. The balance view and `balance_view` show the end time, who set the shares and what returns, to every reader. A null value restores preference order. For a subscription, pass `field: "switchPct"` with a percentage to set the quota line or null to clear it.
 
 Check a 4/4/2 distribution over 1,000 synthetic conversation IDs for sampling error and verify that an unavailable kind passes its share to the next ready kind by weight. Compare the deployed last-ten strip with the recorded route decisions.
 
@@ -171,7 +171,7 @@ Keep each affected subject durable before advancing a shared cursor. Reconcile u
 
 Agents get every capability first (fleet.md R7); the web screen uses the same operations.
 
-Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_undo` and `hosts_update`) to PM sessions, project PM bots and bots with Problems duty. These tools are included even when the selected profile does not opt into the full Fleet catalogue. Calls use the director's existing grants, including the resource checks below. Fleet records writes against the execution and the person it acted for.
+Calls use the director's existing grants and the resource checks below. Fleet records writes against the agent and the person it acted for. Agents use the [owner-delegated preference operations](contracts/persistent-bots.md#owner-delegated-agent-type-preference) for installation agent-type preferences. The [closed operation rules](contracts/persistent-bots.md#closed-to-every-agent) reserve `balance_set` and `balance_undo` for people.
 
 | Operation | Does | Authority |
 |---|---|---|
@@ -186,7 +186,7 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 
 Host cap and resource intake use the existing host and subscription settings. Project restrictions are saved as a project revision. An expiry restores the standing setting and adds an audit row. Newer edits take precedence.
 
-**HAL0.** HAL0 maps a request to `balance_set`, runs it with `dryRun` first, then applies it and answers in one line what moved: "Mac out until 09:00: 5 queued runs move to pds, 2 running finish on the Mac." "Antigravity wherever possible" is `balance_set {item: harness antigravity, field: preference, value: prefer, until: <timestamp>}`. "Put it back" is `balance_undo` of its last change. These are ordinary settings, not radical actions, so no confirmation card is needed (OR-61). HAL0's daily brief names open suggestions.
+HAL0's daily brief names open suggestions.
 
 ## Balance summary
 

@@ -13,6 +13,7 @@ import (
 // closedToAgents: the operations no agent may call, by what each would do. Accepting or reviewing own work and widening
 // rights through project settings depend on the target: mayDecideTask, publishing_record_code_review and
 // agentMaySaveProject. Stopping another's work: agentMayStop and agentMayStopBot.
+// Installation harness preference uses balance_agent_preference_set with an owner approval. Both general balance writes stay closed.
 var closedToAgents = func() map[string]string {
 	out := map[string]string{}
 	for what, names := range map[string]string{

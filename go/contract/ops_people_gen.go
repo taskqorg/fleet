@@ -113,6 +113,110 @@ func (v *AgentConnectionsRevokePersonRequest) Validate() error {
 	return nil
 }
 
+type BalanceAgentPreferenceGetReply struct {
+	Effective BalanceAgentPreferenceValue  `json:"effective"`
+	Harness   ProfileHarness               `json:"harness"`
+	Revision  string                       `json:"revision"`
+	Stored    *BalanceAgentPreferenceValue `json:"stored,omitempty"`
+	Until     *int64                       `json:"until,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceAgentPreferenceGetReply) Validate() error {
+	if err := Check(&v.Effective, "effective"); err != nil {
+		return err
+	}
+	if err := Check(&v.Harness, "harness"); err != nil {
+		return err
+	}
+	if v.Stored != nil {
+		if err := Check(v.Stored, "stored"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BalanceAgentPreferenceGetRequest struct {
+	Harness ProfileHarness `json:"harness"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceAgentPreferenceGetRequest) Validate() error {
+	if err := Check(&v.Harness, "harness"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceAgentPreferenceGetRequest) Closed() bool { return true }
+
+type BalanceAgentPreferenceSetReply struct {
+	ChangeId   *string                         `json:"changeId,omitempty"`
+	Current    BalanceAgentPreferenceGetReply  `json:"current"`
+	Proposed   *BalanceAgentPreferenceGetReply `json:"proposed,omitempty"`
+	QuestionId *string                         `json:"questionId,omitempty"`
+	State      string                          `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceAgentPreferenceSetReply) Validate() error {
+	if err := Check(&v.Current, "current"); err != nil {
+		return err
+	}
+	if v.Proposed != nil {
+		if err := Check(v.Proposed, "proposed"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BalanceAgentPreferenceSetRequest struct {
+	DryRun           *bool                       `json:"dryRun,omitempty"`
+	ExpectedRevision string                      `json:"expectedRevision"`
+	Harness          ProfileHarness              `json:"harness"`
+	RequestId        *string                     `json:"requestId,omitempty"`
+	Until            *int64                      `json:"until,omitempty"`
+	Value            BalanceAgentPreferenceValue `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceAgentPreferenceSetRequest) Validate() error {
+	if err := Check(&v.Harness, "harness"); err != nil {
+		return err
+	}
+	if err := Check(&v.Value, "value"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceAgentPreferenceSetRequest) Closed() bool { return true }
+
+type BalanceAgentPreferenceValue string
+
+const (
+	BalanceAgentPreferenceValuePrefer BalanceAgentPreferenceValue = "prefer"
+	BalanceAgentPreferenceValueNormal BalanceAgentPreferenceValue = "normal"
+	BalanceAgentPreferenceValueAvoid  BalanceAgentPreferenceValue = "avoid"
+)
+
+// BalanceAgentPreferenceValueValues lists every BalanceAgentPreferenceValue in schema order.
+var BalanceAgentPreferenceValueValues = []BalanceAgentPreferenceValue{BalanceAgentPreferenceValuePrefer, BalanceAgentPreferenceValueNormal, BalanceAgentPreferenceValueAvoid}
+
+// Valid: v is one of the schema's values.
+func (v BalanceAgentPreferenceValue) Valid() bool {
+	for _, x := range BalanceAgentPreferenceValueValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type BalanceChange struct {
 	Reason *string `json:"reason"`
 	SetAt  *int64  `json:"setAt"`
@@ -3116,6 +3220,8 @@ func init() {
 		"agent_connection_disconnect":     {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Disconnect one outside agent connection, revoking its OAuth tokens and personal gateway run token.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"agent_connections_list":          {Read: true, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "List outside agent connections (and optionally recent calls) for yourself, or for any person when you have owner or full access.", Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"},\"includeRecentCalls\":{\"type\":\"boolean\"},\"includeRevoked\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"agent_connections_revoke_person": {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Revoke all active outside agent connections, OAuth tokens and personal gateway run tokens of a person.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"}},\"required\":[\"email\"],\"type\":\"object\"}")},
+		"balance_agent_preference_get":    {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Read a single installation agent-type preference (effective, stored, until and revision). Requires full installation access.", InputSchema: json.RawMessage("{\"properties\":{\"harness\":{\"enum\":[\"codex\",\"claude\",\"antigravity\",\"acp\"],\"type\":\"string\"}},\"required\":[\"harness\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_agent_preference_set":    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Preview or request an owner-delegated installation preference for one agent type. Use the revision from balance_agent_preference_get, value prefer, normal or avoid, and omit until for permanence. Preview uses dryRun: true. To apply, submit a stable requestId and retry the same arguments after the Fleet owner personally approves the card.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"expectedRevision\":{\"type\":\"string\"},\"harness\":{\"enum\":[\"codex\",\"claude\",\"antigravity\",\"acp\"],\"type\":\"string\"},\"requestId\":{\"$comment\":\"Required for a change request. Retry the same arguments after approval.\",\"type\":\"string\"},\"until\":{\"$comment\":\"Future Unix milliseconds. Omit for a permanent preference.\",\"type\":\"integer\"},\"value\":{\"enum\":[\"prefer\",\"normal\",\"avoid\"],\"type\":\"string\"}},\"required\":[\"harness\",\"value\",\"expectedRevision\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_roles":                   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Default order and visible daily runs by Balancing role and agent for 14 UTC dates, with median observed wall time.", View: true, Changes: []string{"execution", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"project\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"balance_set":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Set weights on installation/balancing as ten whole tokens in Codex, Antigravity, Claude order, or null to restore preference order. For “six Antigravity, four Codex until Friday” send weights [4,6,0] in one balance_set with the resolved return time. Set switchPct on a subscription to a positive percentage at most 100, or null to clear it. Harness and model preferences default to installation scope (owner authority). Set preferenceScope to director to narrow your own work. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\",\"weights\",\"switchPct\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\",\"installation\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"preferenceScope\":{\"enum\":[\"installation\",\"director\"],\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":0,\"type\":[\"number\",\"null\"]},{\"items\":{\"minimum\":0,\"type\":\"integer\"},\"type\":\"array\"},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_summary":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Count occupied slots, queued agent runs and out-of-intake hosts visible to the caller.", View: true, Changes: []string{"execution", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
