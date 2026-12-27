@@ -380,6 +380,7 @@ type codeResult struct {
 
 // codeCall is one bridged call in a reply's calls; the fields are in the order of their JSON keys.
 type codeCall struct {
+	Detail  string `json:"detail,omitempty"`
 	Ms      int64  `json:"ms"`
 	Outcome string `json:"outcome"`
 	Tool    string `json:"tool"`
@@ -952,9 +953,9 @@ func (s *codeServer) call(rt *codeRuntime, j *codeJob, m codeLine) {
 	server, tool, args := m.Server, m.Tool, m.Args.V
 	value, fail := s.bridge(rt, server, tool, args)
 	label := callLabel(server, tool)
-	outcome := "ok"
+	call := codeCall{Tool: label, Outcome: "ok"}
 	if fail != nil {
-		outcome = fail.Outcome
+		call.Outcome, call.Detail = fail.Outcome, fail.Detail
 		fail.Tool = label
 	}
 	reply := M{"type": "reply", "id": m.ID.V, "ok": fail == nil, "value": value}
@@ -965,7 +966,8 @@ func (s *codeServer) call(rt *codeRuntime, j *codeJob, m codeLine) {
 	// ran, so a call chained off this reply (fleet.a().then(fleet.b)) arrives while this one still counts.
 	key := m.key()
 	s.mu.Lock()
-	j.calls = append(j.calls, codeCall{Tool: label, Ms: time.Since(start).Milliseconds(), Outcome: outcome}) // done at the provider: listed now
+	call.Ms = time.Since(start).Milliseconds()
+	j.calls = append(j.calls, call) // done at the provider: listed now
 	gone := rt.gone
 	if !gone {
 		rt.awaiting[key] = j
@@ -997,6 +999,7 @@ type codeCallError struct {
 	Outcome string `json:"outcome"`
 	Code    string `json:"code"`
 	Output  any    `json:"output"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 func callError(outcome, code string, output any) *codeCallError {
@@ -1045,7 +1048,11 @@ func (s *codeServer) bridge(rt *codeRuntime, server, tool string, args any) (any
 			if line.ErrorCode != nil {
 				code = *line.ErrorCode
 			}
-			return nil, callError(string(line.Outcome), code, output)
+			failed := callError(string(line.Outcome), code, output)
+			if line.Detail != nil {
+				failed.Detail = *line.Detail
+			}
+			return nil, failed
 		}
 		return output, nil
 	}

@@ -364,6 +364,15 @@ func (x *exchange) answerJSON() CallLine {
 	if named == "unknown" || named == "" && gatewayUnknown[code] {
 		outcome = CallOutcomeUnknown
 	}
+	if x.line.Tool == "file_at" && x.line.CallId != "" && res.StatusCode == http.StatusBadRequest && code == "bad-request" {
+		// This is Fleet's validation reply. Upstream errors keep their HTTP code and output.
+		var refusal struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(body, &refusal) == nil && refusal.Reason != "" {
+			x.line.Detail = &refusal.Reason
+		}
+	}
 	x.fail(outcome, code)
 	return x.line
 }

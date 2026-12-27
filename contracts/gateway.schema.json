@@ -150,7 +150,7 @@
       "output": {"$comment": "In-process call only: the provider's reply body."},
       "transfer": {"$ref": "#/$defs/CallTransfer"},
       "phase": {"$ref": "#/$defs/CallPhase"},
-      "detail": {"$comment": "Project access calls: what was read, the SQL text or the file path, and the rows returned; the audit of every query.", "type": "string"}}},
+      "detail": {"$comment": "Project access audit detail, or the catalogue guidance for a rejected GitHub file_at argument. Validation guidance omits submitted arguments.", "type": "string"}}},
     "CallPhase": {"type": "string", "enum": ["started", "completed"]},
     "CallTransferDirection": {"type": "string", "enum": ["upload", "download"]},
     "CallTransfer": {"$comment": "The file of a file tool call: bytes moved, and their sha256 (absent on a download's started line).", "type": "object", "required": ["direction", "bytes", "mediaType", "name"], "properties": {

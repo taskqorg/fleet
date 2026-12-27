@@ -91,7 +91,8 @@ SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::ti
   coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
   coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
   coalesce((data->>'callFailureClasses')::bigint, 0)::bigint AS failure_classes,
-  coalesce(data->>'sqlState', '')::text AS sql_state
+  coalesce(data->>'sqlState', '')::text AS sql_state,
+  coalesce(CASE WHEN NOT data ? 'hubTool' THEN data->>'detail' END, '')::text AS detail
 FROM execution
 WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= $1::timestamptz
  AND coalesce(data->>'phase', '') <> 'started'
@@ -109,6 +110,7 @@ type AgentGapFailedCallsRow struct {
 	Outcome           string
 	FailureClasses    int64
 	SqlState          string
+	Detail            string
 }
 
 // Failed gateway calls since since: the tool_run rows spool ingest wrote (connection_ingest.go).
@@ -132,6 +134,7 @@ func (q *Queries) AgentGapFailedCalls(ctx context.Context, since pgtype.Timestam
 			&i.Outcome,
 			&i.FailureClasses,
 			&i.SqlState,
+			&i.Detail,
 		); err != nil {
 			return nil, err
 		}
