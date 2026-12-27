@@ -72,14 +72,14 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 		if run == nil {
 			return fail(409, "The task conversation already owns a turn")
 		}
-		if next.HostID != s.HostID {
-			// The execution carries the selected host. Future turns keep the
-			// conversation's own explicit placement setting.
+		if next.HostID != s.HostID || next.Effort != s.Effort {
+			// The recovery turn keeps its selected host and effort. Later turns
+			// use the conversation's own settings.
 			fresh, err := sessionByID(sub, s.ID)
 			if err != nil {
 				return err
 			}
-			fresh.HostID = s.HostID
+			fresh.HostID, fresh.Effort = s.HostID, s.Effort
 			return sessionPut(sub, &fresh)
 		}
 		return nil
