@@ -105,10 +105,12 @@ try {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=', 'base64'));
   const files = Object.entries({ fixture: 'fixture.json', source: 'replay.mjs', recipe: 'recipe.txt' })
     .map(([role, path]) => ({ role, path, sha256: sha256(path) }));
+  writeFileSync(join(dir, 'legacy-requirements.txt'), 'Version 1 accepted arbitrary additional artifact roles.\n');
   writeJSON('handoff.json', {
     version: 1, referenceHead: head, components: `offline replay at ${head}`,
     coverage: 'Synthetic Queue PR/task/run/job relation and three hosts with zeroes and gaps. No historical replies or browser equivalence.',
-    files, cases,
+    files: [...files, { role: 'requirements', path: 'legacy-requirements.txt', sha256: sha256('legacy-requirements.txt') }],
+    cases,
   });
   const handoff = call('handoff', 'handoff.json');
   assert.equal(handoff.status, 0, JSON.stringify(handoff));
@@ -206,13 +208,15 @@ try {
     steps: [{ ...step(action, area, expect, `Inventory after ${action}`), area, dataSources }],
   });
   const scope = [
-    inventory('available', 'open', { entries: ['host-a', 'host-b', 'host-c'], excluded: [] }, { entries: reply }),
+    inventory('available', 'open',
+      { entries: ['host-a', 'host-b', 'host-c'], excluded: [], notice: 'Inventory available' }, { entries: reply }),
     inventory('filtered', 'filter', { count: 3 }, { count: reply }),
   ];
   writeJSON('requirements.json', {
     source: 'https://fleet.example.invalid/tasks/T-example-inventory',
     states: [
-      { case: 'available', step: 1, action: 'open', object: area, fields: { entries: 'populated', excluded: 'observed' } },
+      { case: 'available', step: 1, action: 'open', object: area,
+        fields: { entries: 'populated', excluded: 'empty', notice: 'observed' } },
       { case: 'filtered', step: 1, action: 'filter', object: area, fields: { count: 'nonzero' } },
     ],
   });
@@ -221,7 +225,10 @@ try {
     files: [...files, { role: 'requirements', path: 'requirements.json', sha256: sha256('requirements.json') }],
     changedAreas: [area],
   };
-  const inventoryValues = [{ entries: data.hosts.map(host => host.id), excluded: [] }, { count: data.hosts.length }];
+  const inventoryValues = [
+    { entries: data.hosts.map(host => host.id), excluded: [], notice: data.hosts.length ? 'Inventory available' : '' },
+    { count: data.hosts.length },
+  ];
   const checkScope = (cases, values) => {
     writeJSON('scope.json', { ...scopedManifest, cases });
     const handoffSha256 = sha256('scope.json');
@@ -246,16 +253,20 @@ try {
   emptyScope[0].steps[0].expect.entries = [];
   delete emptyScope[0].steps[0].dataSources.entries;
   const emptyPair = checkScope(emptyScope, [{ ...inventoryValues[0], entries: [] }, inventoryValues[1]]);
+  const missingNoticeScope = structuredClone(scope);
+  missingNoticeScope[0].steps[0].expect.notice = '';
+  const missingNotice = checkScope(missingNoticeScope, [{ ...inventoryValues[0], notice: '' }, inventoryValues[1]]);
   const omittedState = checkScope(scope.slice(0, 1), inventoryValues);
   const unboundScope = structuredClone(scope);
   delete unboundScope[0].steps[0].dataSources.entries;
   const omittedBinding = checkScope(unboundScope, inventoryValues);
 
   console.log(JSON.stringify({ positive, negative, unavailable, approved, adjacent, wrongReplay, substituted,
-    covered, emptyPair, omittedState, omittedBinding }, null, 2));
+    covered, emptyPair, missingNotice, omittedState, omittedBinding }, null, 2));
   assert.equal(covered.status, 0, JSON.stringify(covered));
   for (const [result, message] of [
     [emptyPair, /^Required expectation is empty: available/],
+    [missingNotice, /^Required expectation is empty: available.*notice$/],
     [omittedState, /^Missing required case: filtered/],
     [omittedBinding, /^Missing required fixture binding: available/],
   ]) {

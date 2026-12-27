@@ -44,11 +44,15 @@ function checkRequiredStates(requirements, cases) {
       `Missing required paired step: ${at}`);
     for (const [field, kind] of Object.entries(state.fields)) {
       const location = `${at} / ${field}`;
-      assert(['observed', 'populated', 'nonzero'].includes(kind), `Unknown observation requirement: ${location}`);
+      assert(['observed', 'empty', 'populated', 'nonzero'].includes(kind), `Unknown observation requirement: ${location}`);
       assert(Object.hasOwn(step.expect, field), `Missing required expectation: ${location}`);
-      if (kind === 'observed') continue;
       const value = step.expect[field];
+      if (kind === 'empty') {
+        assert(!populated(value), `Required expectation must be empty: ${location}`);
+        continue;
+      }
       assert(populated(value), `Required expectation is empty: ${location}`);
+      if (kind === 'observed') continue;
       if (kind === 'nonzero') {
         assert(Number.isFinite(value) && value !== 0, `Required expectation must be a finite nonzero number: ${location}`);
       }
@@ -71,7 +75,7 @@ function readHandoff(path) {
   for (const file of manifest.files) {
     assert(nonempty(file.role) && !roles.has(file.role), 'Missing or duplicate artifact role');
     const bytes = checkedFile(path, file);
-    if (file.role === 'requirements') requirements = JSON.parse(bytes);
+    if (manifest.version === 2 && file.role === 'requirements') requirements = JSON.parse(bytes);
     roles.add(file.role);
   }
   for (const role of ['source', 'recipe', 'fixture']) assert(roles.has(role), `Missing ${role}`);
@@ -111,7 +115,7 @@ function readHandoff(path) {
   }
   assert(uncovered.size === 0, `Changed areas lack required comparisons: ${[...uncovered].join(', ')}`);
   assert(manifest.cases.some(scenario => scenario.required !== false), 'Missing required cases');
-  if (roles.has('requirements')) checkRequiredStates(requirements, cases);
+  if (manifest.version === 2) checkRequiredStates(requirements, cases);
   return { manifest, handoffSha256: sha256(bytes) };
 }
 
