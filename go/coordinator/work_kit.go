@@ -802,8 +802,13 @@ func (k *workKit) step(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 // kitSchedule: the owner's item key of queue name is next due at at, its retries started afresh (a run waiting for
 // its job, an experiment's next look). Called in the owner's step transaction.
 func kitSchedule(q *Request, name, key string, at time.Time) error {
+	return kitScheduleWithStatus(q, name, key, at, nil)
+}
+
+// kitScheduleWithStatus keeps an explanation visible for an item that is parked instead of retried.
+func kitScheduleWithStatus(q *Request, name, key string, at time.Time, reason *string) error {
 	rt := kitQueueNamed(name).Retry
-	return exec(q, `UPDATE `+rt.Table+` SET attempts=0,last_error=NULL,next_attempt_at=$2 WHERE `+rt.Key+`=$1`, key, at)
+	return exec(q, `UPDATE `+rt.Table+` SET attempts=0,last_error=$3,next_attempt_at=$2 WHERE `+rt.Key+`=$1`, key, at, reason)
 }
 
 // kitWake: a producer's new work for item key of queue name, in the producer's transaction: the item is due at now

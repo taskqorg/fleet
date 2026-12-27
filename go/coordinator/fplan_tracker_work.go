@@ -10,6 +10,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -106,8 +107,10 @@ func fplanTrackerDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 type fplanTrackerResult struct {
 	Issue   youtrackIssue
 	Created bool
+	Ready   bool
 	Sent    bool
 	NotSent bool
+	Blocked bool
 	Err     error
 }
 
@@ -119,7 +122,8 @@ func fplanTrackerStep(q *Request, now time.Time, c *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	if result, ok := c.Result.(fplanTrackerResult); ok {
+	result, hasResult := c.Result.(fplanTrackerResult)
+	if hasResult {
 		switch {
 		case result.Issue.ID != "":
 			return q.db().FplanTrackerTarget(q.ctx(), db.FplanTrackerTargetParams{
@@ -127,9 +131,20 @@ func fplanTrackerStep(q *Request, now time.Time, c *kitClaim) error {
 			})
 		case result.Sent:
 			return q.db().FplanTrackerConfirmed(q.ctx(), row.TaskID)
+		case result.Blocked:
+			if result.NotSent && row.SentAt != nil {
+				if err := q.db().FplanTrackerClearIntent(q.ctx(), db.FplanTrackerClearIntentParams{TaskID: row.TaskID, SentAt: row.SentAt}); err != nil {
+					return err
+				}
+			}
+			// A producer may have queued a new plan while the provider call ran.
+			if row.NextAttemptAt.After(now) {
+				return nil
+			}
+			return fplanTrackerPark(q, row.TaskID, result.Err.Error())
 		case result.NotSent:
 			return &fplanTrackerRefusal{reason: result.Err.Error(), sentAt: row.SentAt}
-		default:
+		case !result.Ready:
 			return result.Err
 		}
 	}
@@ -156,10 +171,14 @@ func fplanTrackerStep(q *Request, now time.Time, c *kitClaim) error {
 	}
 	binding, err := fplanTrackerBinding(q, row, plan.SummaryIssue)
 	if err != nil {
+		var unavailable fplanSyncError
+		if errors.As(err, &unavailable) {
+			return fplanTrackerPark(q, row.TaskID, unavailable.Error())
+		}
 		return err
 	}
 	if row.IssueID != nil && plan.SummaryIssue != "" && !strings.EqualFold(plan.SummaryIssue, deref(row.IssueKey)) {
-		return fplanSyncError("summary-target-changed")
+		return fplanTrackerPark(q, row.TaskID, "summary-target-changed")
 	}
 	marker := fplanTrackerMarker(task.ID)
 	text := fplanSummaryText(task, plan)
@@ -173,6 +192,13 @@ func fplanTrackerStep(q *Request, now time.Time, c *kitClaim) error {
 		intent = "create"
 	}
 	send := row.SentAt == nil && (row.IssueID != nil || selected == "")
+	if send && row.IssueID != nil && !result.Ready {
+		// Provisioning cannot post a summary. Finish it before recording a comment send intent.
+		c.Call = func(ctx context.Context) any {
+			return fplanTrackerPrepare(ctx, q.app, binding, *row.IssueID)
+		}
+		return nil
+	}
 	if row.SentAt == nil {
 		// While resolving an existing issue, persist the binding but no mutation intent.
 		var sentAt *time.Time
@@ -192,6 +218,10 @@ func fplanTrackerStep(q *Request, now time.Time, c *kitClaim) error {
 		return fplanTrackerCall(ctx, q.app, binding, row, selected, marker, text, send)
 	}
 	return nil
+}
+
+func fplanTrackerPark(q *Request, id, reason string) error {
+	return kitScheduleWithStatus(q, fplanTrackerQueue, id, fplanIdleUntil, &reason)
 }
 
 func fplanTrackerBinding(q *Request, row db.FplanTracker, issue string) (db.YoutrackBinding, error) {
@@ -215,10 +245,55 @@ func fplanTrackerBinding(q *Request, row db.FplanTracker, issue string) (db.Yout
 	return found[0], nil
 }
 
+func fplanTrackerPrepare(ctx context.Context, app *App, b db.YoutrackBinding, id string) fplanTrackerResult {
+	if err := youtrackLiveCommentGrant(ctx, app, b); err != nil {
+		return fplanTrackerGrantFailure(err, false)
+	}
+	call, release, err := youtrackBoundOpen(ctx, app, b)
+	if err != nil {
+		return fplanTrackerResult{Blocked: errors.Is(err, errYoutrackIdentity), Err: fplanSyncError("summary-connection-identity-unverified")}
+	}
+	defer release()
+	if issue, err := youtrackReadIssue(ctx, call, b, id); err != nil || issue.Resolved != nil {
+		return fplanTrackerIssueFailure(err, false)
+	}
+	if err := prepareYoutrackCommentEndpoint(ctx, app, call, b.ProjectID, b.RemoteProjectID, false); err != nil {
+		var probeFailure *youtrackCommentProbeError
+		return fplanTrackerResult{Blocked: !errors.As(err, &probeFailure), Err: fplanSyncError(err.Error())}
+	}
+	return fplanTrackerResult{Ready: true}
+}
+
+func fplanTrackerGrantFailure(err error, send bool) fplanTrackerResult {
+	var httpErr *HTTPError
+	blocked := errors.Is(err, errNotFound) || errors.Is(err, pgx.ErrNoRows) ||
+		errors.As(err, &httpErr) && httpErr.Code == 403
+	return fplanTrackerResult{NotSent: send, Blocked: blocked, Err: fplanSyncError("summary-connection-or-grant-unavailable")}
+}
+
+func fplanTrackerIssueFailure(err error, send bool) fplanTrackerResult {
+	return fplanTrackerResult{NotSent: send, Blocked: err == nil || errors.Is(err, errNotFound),
+		Err: fplanSyncError("summary-issue-not-open-in-binding")}
+}
+
+func fplanTrackerWriteFailure(line contract.CallLine, operation string) fplanTrackerResult {
+	notSent := youtrackDefiniteRefusal(line)
+	if notSent {
+		code := deref(line.ErrorCode)
+		switch code {
+		case "unreachable", "intake-paused", "budget-reached", "http-429":
+			return fplanTrackerResult{NotSent: true, Err: fplanSyncError("summary-" + operation + "-" + code)}
+		default:
+			return fplanTrackerResult{NotSent: true, Blocked: true, Err: fplanSyncError("summary-" + operation + "-" + code)}
+		}
+	}
+	return fplanTrackerResult{Err: fplanSyncError("summary-" + operation + "-outcome-unconfirmed")}
+}
+
 func fplanTrackerCall(ctx context.Context, app *App, b db.YoutrackBinding, row db.FplanTracker, selected, marker, text string, send bool) fplanTrackerResult {
 	retry := fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-connection-or-grant-unavailable")}
 	if err := youtrackLiveCommentGrant(ctx, app, b); err != nil {
-		return retry
+		return fplanTrackerGrantFailure(err, send)
 	}
 	call, closeCall, err := youtrackBoundOpen(ctx, app, b)
 	if err != nil {
@@ -230,7 +305,7 @@ func fplanTrackerCall(ctx context.Context, app *App, b db.YoutrackBinding, row d
 	}
 	issue, err := youtrackReadIssue(ctx, call, b, *row.IssueID)
 	if err != nil || issue.Resolved != nil {
-		return fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-issue-not-open-in-binding")}
+		return fplanTrackerIssueFailure(err, send)
 	}
 	work := db.YoutrackCommentWork{ID: youtrackCommentID(b, issue.ID, row.TaskID+":"+deref(row.SendHash)),
 		IssueID: issue.ID, SentAt: row.SentAt, Kind: "fplan"}
@@ -238,21 +313,25 @@ func fplanTrackerCall(ctx context.Context, app *App, b db.YoutrackBinding, row d
 		receipt := youtrackCommentLookup(ctx, app, b, work)
 		return fplanTrackerResult{Sent: receipt.Err == nil && receipt.Post.valid(), Err: receipt.Err}
 	}
+	return fplanTrackerPost(ctx, call, b, issue, text+"\n\n"+youtrackCommentMarker(work))
+}
+
+func fplanTrackerPost(ctx context.Context, call youtrackCall, b db.YoutrackBinding, issue youtrackIssue, text string) fplanTrackerResult {
 	// This project endpoint checks membership and visibility in the same transaction as the comment.
 	line := call(ctx, "outside_comment_add", map[string]string{
-		"boundProject": b.RemoteProjectID, "issue": issue.Key, "text": text + "\n\n" + youtrackCommentMarker(work),
+		"boundProject": b.RemoteProjectID, "issue": issue.Key, "text": text,
 	})
 	if post, ok := jsonAs[youtrackPosted](line.Output); line.Outcome == contract.CallOutcomeOk && ok && post.valid() {
 		return fplanTrackerResult{Sent: true}
 	}
-	return fplanTrackerResult{NotSent: youtrackDefiniteRefusal(line), Err: fplanSyncError("summary-comment-outcome-unconfirmed")}
+	return fplanTrackerWriteFailure(line, "comment")
 }
 
 func fplanTrackerIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, selected, marker string, pending, send bool) fplanTrackerResult {
 	if !pending && selected != "" {
 		issue, err := youtrackResolveIssue(ctx, call, b, selected)
 		if err != nil || issue.Resolved != nil || !youtrackScopeContains(b, issue.ID) {
-			return fplanTrackerResult{Err: fplanSyncError("summary-issue-not-open-in-binding")}
+			return fplanTrackerIssueFailure(err, false)
 		}
 		return fplanTrackerResult{Issue: issue}
 	}
@@ -291,8 +370,7 @@ func fplanTrackerIssue(ctx context.Context, call youtrackCall, b db.YoutrackBind
 		youtrackEntityID.MatchString(issue.ID) && youtrackIssueKey.MatchString(issue.Key) && issue.Project.ID == b.RemoteProjectID {
 		return fplanTrackerResult{Issue: issue, Created: true}
 	}
-	unknown.NotSent = youtrackDefiniteRefusal(line)
-	return unknown
+	return fplanTrackerWriteFailure(line, "create")
 }
 
 func fplanTrackerMarker(taskID string) string {

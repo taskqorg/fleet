@@ -15,6 +15,11 @@ var youtrackOutsideAppFiles embed.FS
 
 const youtrackOutsideApp = "fleet-outside-access"
 
+var youtrackCommentSetupLock keyedLock
+
+// A failed readiness read has no mutation to reconcile and may be retried.
+type youtrackCommentProbeError struct{ error }
+
 // youtrackGrantGone: the causes a retry cannot fix: outside agents no longer allowed, or the approved binding gone.
 func youtrackGrantGone(q *Request, g accessGrant) error {
 	if !outsideAgentsAllowed(projectSettingsOf(q, g.ProjectID)) {
@@ -119,7 +124,11 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 	}
 	defer release()
 
-	target := map[string]string{"boundProject": g.YoutrackProjectID}
+	return prepareYoutrackCommentEndpoint(ctx, a, call, g.ProjectID, g.YoutrackProjectID, true)
+}
+
+func prepareYoutrackCommentEndpoint(ctx context.Context, a *App, call youtrackCall, projectID, remoteProjectID string, repairAttached bool) error {
+	target := map[string]string{"boundProject": remoteProjectID}
 	check := func() contract.CallLine {
 		return call(ctx, "outside_comment_ready", target)
 	}
@@ -130,14 +139,34 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 	setupError := func(step string, line contract.CallLine) error {
 		return youtrackAppError(step, line, "Check the grant again to verify app setup before retrying")
 	}
+	probeError := func(line contract.CallLine) error {
+		err := setupError("check the bound project's Fleet Outside Access app", line)
+		if line.Status == 429 || line.Status >= 500 || deref(line.ErrorCode) == "unreachable" {
+			return &youtrackCommentProbeError{err}
+		}
+		return err
+	}
 	line := check()
 	if ready(line) {
 		return nil
 	}
 	if line.Status != 404 {
-		return setupError("check the bound project's Fleet Outside Access app", line)
+		return probeError(line)
 	}
 
+	// Import is instance-wide. A second project may reuse the app imported by the first.
+	unlock, err := youtrackCommentSetupLock.lockCtx(ctx, youtrackOutsideApp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	line = check()
+	if ready(line) {
+		return nil
+	}
+	if line.Status != 404 {
+		return probeError(line)
+	}
 	app, installed, err := readYoutrackApp(ctx, call, "outside_app")
 	if err != nil {
 		return err
@@ -147,7 +176,7 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 		if err != nil {
 			return err
 		}
-		line := uploadYoutrackApp(ctx, a, g.ProjectID, youtrackOutsideApp, pkg)
+		line := uploadYoutrackApp(ctx, a, projectID, youtrackOutsideApp, pkg)
 		if line.Outcome != contract.CallOutcomeOk {
 			return setupError("install Fleet Outside Access", line)
 		}
@@ -159,16 +188,19 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 			return fail(503, "YouTrack does not show Fleet Outside Access after installation")
 		}
 	}
-	attachment, err := youtrackHooksAttachment(ctx, call, g.YoutrackProjectID, app.ID)
+	attachment, err := youtrackHooksAttachment(ctx, call, remoteProjectID, app.ID)
 	if err != nil {
 		return err
 	}
+	if attachment != "" && !repairAttached {
+		return fail(409, "Check whether Fleet Outside Access is enabled in the bound YouTrack project")
+	}
 	if attachment == "" {
-		line := call(ctx, "handoff_app_attach", youtrackAttachArgs{Project: g.YoutrackProjectID, App: youtrackRef{ID: app.ID}})
+		line := call(ctx, "handoff_app_attach", youtrackAttachArgs{Project: remoteProjectID, App: youtrackRef{ID: app.ID}})
 		if line.Outcome != contract.CallOutcomeOk {
 			return setupError("attach Fleet Outside Access to the bound project", line)
 		}
-		attachment, err = youtrackHooksAttachment(ctx, call, g.YoutrackProjectID, app.ID)
+		attachment, err = youtrackHooksAttachment(ctx, call, remoteProjectID, app.ID)
 		if err != nil {
 			return err
 		}
@@ -177,7 +209,7 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 		}
 	}
 	line = call(ctx, "handoff_app_settings", youtrackSettingsArgs{
-		Project: g.YoutrackProjectID, Configuration: attachment, Enabled: true, ProjectSettings: "{}",
+		Project: remoteProjectID, Configuration: attachment, Enabled: true, ProjectSettings: "{}",
 	})
 	if line.Outcome != contract.CallOutcomeOk {
 		return setupError("enable Fleet Outside Access in the bound project", line)
