@@ -1236,6 +1236,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if err != nil {
 		return nil, err
 	}
+	if cv.Kind == "steer" && executionEnds(string(row.State)) {
+		return nil, nil // the run ended while the poll was taking the execution fence
+	}
 	e, err := executionRawOf(row) // open: the handoff gate may rewrite it
 	if err != nil {
 		return nil, err
