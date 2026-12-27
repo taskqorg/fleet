@@ -13,12 +13,18 @@ export const hostNames = new Map([
 ]);
 
 const finite = (value: number | undefined | null): value is number => value != null && Number.isFinite(value);
-function utilization(free: number | undefined | null, total: number | undefined | null) {
-  return finite(free) && finite(total) && total > 0 && free >= 0 && free <= total ? 100 * (1 - free / total) : undefined;
+function freeShare(free: number | undefined | null, total: number | undefined | null) {
+  return finite(free) && finite(total) && total > 0 && free >= 0 && free <= total ? free / total : undefined;
 }
 export const percent = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
+export const diskFreePercent = (value?: number) => value != null && value > 0 && value < .5 ? '<1%' : percent(value);
 export const selectedValue = (column: Resource, point: LiveHostInterval) => column === 'CPU' ? point.cpuLoadPct : column === 'RAM' ? point.ramUsedPct : point.diskFreeBytes;
-const diskUsed = (point: LiveHostInterval) => utilization(point.diskFreeBytes?.value, point.diskTotalBytes);
+export const liveDiskPercent = (point: LiveHostInterval) => diskPercent(point.diskFreeBytes?.value, point.diskTotalBytes);
+
+function diskPercent(free?: number, total?: number) {
+  const share = freeShare(free, total);
+  return share == null ? undefined : 100 * share;
+}
 
 export function LiveHostResources(p: {
   info: boolean;
@@ -41,7 +47,10 @@ export function LiveHostResources(p: {
     if (!p.online) return undefined;
     const load = p.host.load;
     if (name === 'CPU') return finite(load?.load1) && load?.cpus ? 100 * load.load1 / load.cpus : undefined;
-    if (name === 'RAM') return utilization(load?.memFree, load?.memTotal);
+    if (name === 'RAM') {
+      const share = freeShare(load?.memFree, load?.memTotal);
+      return share == null ? undefined : 100 * (1 - share);
+    }
     return currentDisk().free;
   };
   const diskText = () => {
@@ -62,7 +71,8 @@ export function LiveHostResources(p: {
   };
   const trendText = () => {
     const burn = diskTrend();
-    return burn == null ? '–' : (burn > 0 ? '+' : '') + (burn / 1e9).toFixed(2) + ' GB/h';
+    const freeDelta = burn == null ? undefined : -burn;
+    return freeDelta == null ? '–' : (freeDelta > 0 ? '+' : '') + (freeDelta / 1e9).toFixed(2) + ' GB/h';
   };
   if (p.info) return <>
     <span class="live-disk-free">
@@ -71,22 +81,28 @@ export function LiveHostResources(p: {
           {p.legacy?.swapPressure === 'growing' ? ', growing' : ''} · </span>
       </Show>{diskText()}
     </span>
-    <div class="live-disk-trend"><strong>Disk usage trend</strong>
+    <div class="live-disk-trend"><strong>Free space trend</strong>
       <Button type="button" kind="quiet" cls="live-disk-recent mono" label={trendText()} tip={recentText()} activateTip
-        name={`${diskTrend() == null ? 'Disk trend unavailable' : trendText()}. ${recentText()}`} />
+        name={`Free space trend ${diskTrend() == null ? 'unavailable' : trendText()}. ${recentText()}`} />
     </div>
   </>;
   return <div class="live-resources">
     <For each={resources}>{name => {
       const shown = () => currentValue(name);
-      const formatted = () => name === 'Disk' && shown() != null ? bytes(shown()!).text : percent(shown());
+      const formatted = () => {
+        if (name !== 'Disk') return percent(shown());
+        const { free, total } = currentDisk();
+        const share = diskPercent(free, total);
+        return share == null && free != null ? bytes(free).text : diskFreePercent(share);
+      };
       const samples = () => p.hourly?.points.map(point => {
         const sample = selectedValue(name, point);
-        const reading = name === 'Disk' ? diskUsed(point) : sample?.value;
+        const reading = name === 'Disk' ? liveDiskPercent(point) : sample?.value;
         return {
           value: reading ?? null,
-          unplotted: name === 'Disk' && reading == null && sample ? bytes(sample.value).text + ' free · disk use unavailable' : undefined,
-          reason: sample ? `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes` : undefined,
+          unplotted: name === 'Disk' && reading == null && sample ? bytes(sample.value).text + ' free · share unavailable' : undefined,
+          reason: sample ? [name === 'Disk' && reading != null ? bytes(sample.value).text + ' free' : '',
+            `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes`].filter(Boolean).join(' · ') : undefined,
         };
       });
       const warning = () => name === 'Disk' ? p.host.diskCapacity?.stale ? undefined :
@@ -94,9 +110,9 @@ export function LiveHostResources(p: {
         : (shown() ?? 0) >= 95 ? 'danger' : (shown() ?? 0) >= 80 ? 'attention' : undefined;
       return <div class="live-resource" data-tone={warning()}>
         <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
-        <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk use' : name}`} cursor={p.cursor}
+        <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk free' : name}`} cursor={p.cursor}
           samples={samples()} onInspect={p.onInspect && ((hour, preview) => p.onInspect?.(name, hour, preview))}
-          scale={liveBarScales[name]} markResourcePeaks format={value => percent(value)} />
+          scale={liveBarScales[name]} markResourcePeaks format={name === 'Disk' ? diskFreePercent : percent} />
         <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>
       </div>;
     }}</For>
