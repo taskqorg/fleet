@@ -34,7 +34,7 @@ import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import { hostNames, LiveHostResources, percent, selectedValue, type Resource } from './live-observations.tsx';
+import { hostNames, LiveHostResources, percent, diskFreePercent, liveDiskPercent, selectedValue, type Resource } from './live-observations.tsx';
 import { failedWork, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, HostRun, TaskRow } from '../../../contracts/generated/ops.ts';
@@ -392,8 +392,10 @@ export function Live(props: { wall: boolean }) {
     const point = stale() ? undefined : hourly()?.points.find(entry => entry.fromMs === hour);
     const observed = point && metric !== 'Starts' ? selectedValue(metric, point) : undefined;
     const label = metric === 'Starts' ? metric : metric === 'Disk' ? 'Disk min free' : metric + ' peak';
+    const diskShare = metric === 'Disk' && point ? liveDiskPercent(point) : undefined;
     const value = metric === 'Starts' ? point?.starts : observed &&
-      (metric === 'Disk' ? bytes(observed.value).text : percent(observed.value));
+      (metric === 'Disk' ? [diskShare == null ? '' : diskFreePercent(diskShare), bytes(observed.value).text].filter(Boolean).join(' · ')
+        : percent(observed.value));
     const coverage = metric === 'Starts'
       ? point?.outsideStarts ? ` · ${point.outsideStarts} outside Focus` : ''
       : observed && point && observed.observedMinutes < point.expectedMinutes
@@ -1050,13 +1052,24 @@ export function Live(props: { wall: boolean }) {
         const key = () => f().key;
         const read = () => figureSeries[key()];
         const chart = () => read().data;
-        const samples = () => chart()?.toMs === chartEnd() && chart()?.points.length === chartHours()
+        const samples = createMemo(() => chart()?.toMs === chartEnd() && chart()?.points.length === chartHours()
           ? chart()!.points.map(({ observation }) => ({
               value: pointValue(key(), observation), partial: observation.coverage === 'partial',
               reason: [observation.reason, observation.outside ? `${observation.outside} outside Focus` : undefined].filter(Boolean).join(' · '),
             }))
-          : undefined;
-        const label = () => `${f().label}, ${chartHours() === 24 ? '24 hours' : '7 days'} UTC`;
+          : undefined);
+        const working = () => key() === 'working';
+        const historyName = () => working() ? 'Distinct runs working per hour' : f().label;
+        const label = () => `${historyName()}, ${chartHours() === 24 ? '24 hours' : '7 days'} UTC`;
+        const scale = createMemo(() => {
+          const metric = key();
+          if (metric === 'tokens' || metric === 'spend') return undefined;
+          if (metric !== 'working') return liveBarScales[metric];
+          const positive = (samples() ?? []).map(sample => sample.value ?? 0).filter(value => value > 0).sort((a, b) => a - b);
+          const peak = positive.at(-1) ?? 1;
+          // Keep the ordinary hours readable while fitting the busiest hour in the same plot.
+          return [positive[Math.floor(positive.length / 2)] ?? peak, peak] as const;
+        });
         const scoped = () => restricted() && key() !== 'done';
         const figure = () => scoped() ? scopedFigure(key()) : f().value;
         const name = () => scoped() && key() === 'working' ? 'Runs working this hour'
@@ -1068,9 +1081,9 @@ export function Live(props: { wall: boolean }) {
           of={scoped() ? undefined : f().of} focusValue={!props.wall && key() === 'spend'} valueDescription={description()}
           sub={scoped() ? undefined : f().sub} trend={[]} trendLabel={label()}
           history={<LiveHourlyBars label={label()} cursor={hourCursor} samples={samples()}
-            scale={key() === 'tokens' || key() === 'spend' ? undefined : liveBarScales[key() as 'working' | 'runs' | 'done' | 'failed']}
-            format={value => key() === 'spend' ? money(value).text : count(value).text}
-            onPin={(hour, anchor) => pinSeries(chart(), name(), hour, anchor)} />}
+            scale={scale()} describeScale={working()}
+            format={value => key() === 'spend' ? money(value).text : working() ? `${value} distinct runs` : count(value).text}
+            onPin={(hour, anchor) => pinSeries(chart(), working() ? historyName() : name(), hour, anchor)} />}
           alert={!scoped() && f().alert} stale={stale() || (!scoped() && f().stale) || kept(read())} />;
       }}</For>
     </section>

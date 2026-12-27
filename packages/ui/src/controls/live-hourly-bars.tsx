@@ -22,7 +22,6 @@ export type LiveBarSample = {
 
 type Scale = readonly [linear: number, max: number];
 export const liveBarScales = {
-  working: [4, 4],
   runs: [60, 60],
   done: [8, 24],
   failed: [2, 2],
@@ -46,6 +45,7 @@ export function LiveHourlyBars(p: {
   scale?: Scale;
   /** Resource readings in the logarithmic extension of the retained scale. */
   markResourcePeaks?: boolean;
+  describeScale?: boolean;
   format: (value: number) => string;
   onInspect?: (hour: number, preview: boolean) => void;
   onPin?: (hour: number, anchor: HTMLElement) => void;
@@ -66,7 +66,7 @@ export function LiveHourlyBars(p: {
     const s = samples()?.[i];
     const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : s?.unplotted ?? 'Unavailable';
     const qualifier = s?.value == null ? undefined : s.value > scale()[1] ? 'Above the chart scale'
-      : p.markResourcePeaks && scale()[0] < scale()[1] && s.value > scale()[0] ? 'Logarithmic extension' : undefined;
+      : (p.markResourcePeaks || p.describeScale) && scale()[0] < scale()[1] && s.value > scale()[0] ? 'Logarithmic extension' : undefined;
     return [utcClock(dateAt(i)), measured, s?.reason, qualifier, s?.related ? 'Related to the selected task' : undefined].filter(Boolean).join(' · ');
   };
   const missing = createMemo(() => {
@@ -162,6 +162,8 @@ export function LiveHourlyBars(p: {
         style={{ left: range().start / p.cursor.hours * 100 + '%', width: range().length / p.cursor.hours * 100 + '%' }} />}</For>
       <Show when={active()}><i class="live-hourly-hair" aria-hidden="true" style={{ left: (index() + .5) / p.cursor.hours * 100 + '%' }} /></Show>
       <span class="live-hourly-input" role={p.cursor.keep ? 'slider' : 'img'} aria-label={p.label}
+        aria-description={p.describeScale ? (scale()[0] === scale()[1] ? `Linear scale, maximum ${scale()[1]}` :
+          `Linear up to ${scale()[0]}, logarithmic above, maximum ${scale()[1]}`) : undefined}
         tabindex={p.cursor.keep ? 0 : undefined} aria-valuemin={p.cursor.keep ? 0 : undefined}
         aria-valuemax={p.cursor.keep ? p.cursor.hours - 1 : undefined}
         aria-valuenow={p.cursor.keep ? Math.max(0, Math.min(p.cursor.hours - 1, index())) : undefined}
