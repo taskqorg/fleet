@@ -149,6 +149,7 @@ func adoptRoleProfile(q *Request, e *dispatchExecution) error {
 		return err
 	}
 	e.AgentConfig, e.Model, e.Effort = run.AgentConfig, run.Model, run.Effort
+	e.Dispatch.EffortOverride = run.EffortOverride
 	if e.rest == nil {
 		e.rest = recordRest{}
 	}
@@ -249,13 +250,14 @@ func takeBackUnhandedPlacement(q *Request, e *dispatchExecution, s *dispatchSess
 
 // runProfile: what a run takes from its session's profile.
 type runProfile struct {
-	AgentConfig   json.RawMessage
-	ProfileSha256 string
-	Model         string
-	Effort        json.RawMessage
-	Harness       string // empty for a model class: placement draws the kind
-	Definitions   []contract.DefinitionRef
-	Skills        json.RawMessage // the profile's skills, nil when it names none
+	AgentConfig    json.RawMessage
+	ProfileSha256  string
+	Model          string
+	Effort         json.RawMessage
+	EffortOverride string // explicit conversation effort while placement selects a model-class candidate
+	Harness        string // empty for a model class: placement draws the kind
+	Definitions    []contract.DefinitionRef
+	Skills         json.RawMessage // the profile's skills, nil when it names none
 }
 
 // sessionRunProfile: the one derivation of a run's profile fields, for an enqueued turn (agentTurn) and for a first run
@@ -293,15 +295,13 @@ func sessionRunProfile(q *Request, s *agentSession) (runProfile, bool, error) {
 		}
 		r.Definitions = append(r.Definitions, classRef)
 		r.Harness, r.Model, r.Effort = "", "", nil
-	}
-	if s.Effort != "" && (r.Harness == "codex" || ac.ModelClass != "") {
+		r.EffortOverride = s.Effort
+	} else if s.Effort != "" && r.Harness == "codex" {
 		r.Effort = jsonBytes(s.Effort)
-		if r.Harness == "codex" {
-			config := recOf(s.AgentConfig)
-			config["effort"] = r.Effort
-			r.AgentConfig = jsonBytes(config)
-			r.ProfileSha256 = frameHash(jsonValue(r.AgentConfig))
-		}
+		config := recOf(s.AgentConfig)
+		config["effort"] = r.Effort
+		r.AgentConfig = jsonBytes(config)
+		r.ProfileSha256 = frameHash(jsonValue(r.AgentConfig))
 	}
 	return r, true, nil
 }

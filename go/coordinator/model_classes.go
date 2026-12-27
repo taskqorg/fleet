@@ -169,7 +169,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 
 func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext, cfg contract.Profile, ref *contract.DefinitionRef, tier contract.ModelClassDefinition, settings contract.PersonSettings, now int64, parentHarness string) ([]*candidate, error) {
 	var out []*candidate
-	effort, _ := jsonText(e.Effort)
+	effort := e.Dispatch.EffortOverride
 	for _, model := range orderedModelCandidates(tier, settings, now) {
 		if effort != "" {
 			if model.Harness != contract.ProfileHarnessCodex {
@@ -246,6 +246,7 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 	}
 	spec := *e.Dispatch
 	spec.selectHarness(c.Harness)
+	spec.EffortOverride = ""
 	e.Dispatch, e.Model, e.Effort = &spec, c.Model, jsonBytes(c.Effort)
 	var refs []contract.DefinitionRef
 	if err := json.Unmarshal(e.rest["definitions"], &refs); err != nil {

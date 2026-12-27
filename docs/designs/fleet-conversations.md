@@ -90,7 +90,7 @@ The list shows an activity badge on top of the state: Running, Queued, Waiting o
 ### Agent operations
 
 Agents get the model first, through the existing operations:
-- `session_start` takes an optional `subject` and `projects`. With `botId` it opens a fresh direct conversation in the bot’s project with the bot’s profile and automatic title. Legacy subjectless routing for Run now and bot-addressed messages keeps its own conversation. `session_context` returns the bot ID from any of its conversations. The `listed` flag follows from the start (a pipeline or Lab step is hidden), so it is no input;
+- `session_start` takes an optional `subject` and `projects`. With `botId` it opens a fresh direct conversation in the bot’s project with the bot’s profile and automatic title. An agent can start it when a role in its project grants that profile. Legacy subjectless routing for Run now and bot-addressed messages keeps its own conversation. `session_context` returns the bot ID from any of its conversations. The `listed` flag follows from the start (a pipeline or Lab step is hidden), so it is no input;
 - `message_send` addresses a conversation by its id, and its free `thread` string is removed;
 - `session_rename` changes the title, and a new `session_update` changes the project set and the people with access;
 - `session_fork` forks at an execution;

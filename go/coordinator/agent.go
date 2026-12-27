@@ -317,6 +317,7 @@ func (s *agentSession) profile() (agentProfile, bool) { return profileOf(s.Agent
 
 // agentDispatch: an execution's dispatch record: where and how it starts (dispatch.go reads it as dispatchSpec).
 type agentDispatch struct {
+	EffortOverride   string                 `json:"effortOverride,omitempty"`
 	Reviewer         string                 `json:"reviewer,omitempty"`
 	Harness          string                 `json:"harness"`
 	ProjectID        *string                `json:"projectId"`

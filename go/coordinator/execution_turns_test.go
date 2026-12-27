@@ -1975,6 +1975,15 @@ func TestSQLRules(t *testing.T) {
 		}
 		call("session_start", doc{"botId": bot, "requestId": rid, "effort": "low"}, 409)
 		call("session_start", doc{"botId": bot, "projectId": "fleet", "requestId": newID()}, 404)
+		agent := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		agent.agent = "execution:" + first["executionId"].(string)
+		_, err := e.app.runOp(agent, "session_start", jsonBytes(doc{
+			"projectId": "specq", "botId": bot, "requestId": newID(), "callerSessionId": firstID, "callerExecutionId": first["executionId"],
+		}), nil)
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code != 403 || refusal.Msg != "Profile not in project roles" {
+			t.Fatalf("agent start bypassed the project profile grant: %v", err)
+		}
 		var detail contract.BotGetReply
 		e.opInto(t, "bot_get", doc{"botId": bot}, headers, &detail)
 		if home == "" || deref(detail.Bot.ConversationId) != home || len(detail.Bot.ActiveRuns) != 1 || detail.Bot.ActiveRuns[0].SessionId != firstID {

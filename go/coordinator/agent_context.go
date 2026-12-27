@@ -1705,6 +1705,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		pre = &ps[i]
 	}
 	role, profileID := deref(r.Role), firstString(bot.Settings.ProfileId, deref(r.ProfileId))
+	if bot.Id != "" && q.agent != "" && !profileInRoles(project, profileID) {
+		return none, fail(403, "Profile not in project roles")
+	}
 	givenProfile := given["profileId"]
 	roleMapped := "" // the profile the role chose, kept on the session so its first run follows a changed mapping
 	if !givenProfile && role != "" {

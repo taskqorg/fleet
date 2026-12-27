@@ -33,7 +33,7 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 			if err != nil {
 				return nil, "", err
 			}
-			next.AgentConfig = route.modelProfile
+			next.AgentConfig, next.Effort = route.modelProfile, ""
 			next.ModelBinding = &modelClassBinding{Class: *route.modelClassRef, Profile: ref}
 		}
 	}
@@ -120,6 +120,8 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 		return nil, nil
 	}
 	if rung == deliveryStrongerClass || rung == deliveryOtherAgent {
+		// These rungs select a new pair using the recovery class, even if the earlier turn waited for a specific effort.
+		spec.EffortOverride = ""
 		p, _ := s.profile()
 		source, err := readTrustedProfile(q, p.ID)
 		if err != nil {
