@@ -248,7 +248,7 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 		return fail(409, "Use an answered agreement question on this task")
 	}
 	proposal, ok := jsonAs[contract.FplanAgreement](recOf(round.Data)["fplanAgreement"])
-	if !ok || !fplanImplementAnswer(deref(round.Answer)) || !sameFplanDecisions(proposal, *a) {
+	if !ok || fplanReplyKeepsHold(deref(round.Answer)) || !sameFplanDecisions(proposal, *a) {
 		return fail(409, "Use the complete proposal from an agreement round answered implement")
 	}
 	if a.SummaryIssue != nil && !youtrackIssueKey.MatchString(*a.SummaryIssue) {
@@ -330,12 +330,19 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	return nil
 }
 
-func fplanImplementAnswer(answer string) bool {
-	switch strings.ToLower(strings.Trim(strings.TrimSpace(answer), ".!")) {
-	case "implement", "реализуй", "ок реализуй", "ok implement":
+// The controller interprets free text before calling implement. These structured
+// replies resolve proposals only and cannot serve as the decision to start.
+var fplanPartialReply = regexp.MustCompile(`^(accept except [0-9]+|принять кроме [0-9]+|[0-9]+ ?[abcабв]|[0-9]+ (no|нет))$`)
+
+func fplanReplyKeepsHold(answer string) bool {
+	answer = strings.Join(strings.Fields(strings.ToLower(answer)), " ")
+	answer = strings.TrimRight(answer, ".!")
+	switch answer {
+	case "accept", "принять", "no", "нет", "не реализуй", "do not implement", strings.ToLower(designRework):
 		return true
+	default:
+		return fplanPartialReply.MatchString(answer)
 	}
-	return false
 }
 
 func sameFplanDecisions(proposed, submitted contract.FplanAgreement) bool {
