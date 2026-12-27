@@ -318,8 +318,8 @@ func taskReportOnly(q *Request, t db.Task) (bool, error) {
 }
 
 // noChangeAwaitsNoProof: the task's latest finished run is a noChangeResult, so there is no delivery to prove.
-func noChangeAwaitsNoProof(q *Request, t db.Task) (bool, error) {
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
+func noChangeAwaitsNoProof(q *Request, t db.Task, knownLatest *db.TaskAcceptanceExecutionRow) (bool, error) {
+	latest, err := acceptanceExecution(q, t.ID, false, knownLatest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -457,6 +457,10 @@ func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, er
 
 // Acceptance uses the same retained evidence regardless of who requests or answers it.
 func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) (*deliveryMergedPR, error) {
+	return requestedAcceptanceDeliveryWithLatest(q, t, req, policy, nil)
+}
+
+func requestedAcceptanceDeliveryWithLatest(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy, latest *db.TaskAcceptanceExecutionRow) (*deliveryMergedPR, error) {
 	liveCheck, err := taskLiveCheck(t)
 	if err != nil {
 		if errors.Is(err, errUnconfiguredObservation) {
@@ -467,7 +471,7 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 	if reportOnly, err := taskReportOnly(q, t); err != nil || reportOnly {
 		return nil, err
 	}
-	if noChange, err := noChangeAwaitsNoProof(q, t); err != nil || noChange {
+	if noChange, err := noChangeAwaitsNoProof(q, t, latest); err != nil || noChange {
 		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
@@ -932,12 +936,16 @@ func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceE
 // eligibleTaskResult selects the task's result; every path then passes the
 // shared installed-evidence guards (see guardInstalledSelection).
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
-	result, err := selectTaskResult(q, taskID, earlier, pending, requireReport, delivery)
+	return eligibleTaskResultWithLatest(q, taskID, earlier, pending, requireReport, delivery, nil)
+}
+
+func eligibleTaskResultWithLatest(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR, latest *db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, error) {
+	result, err := selectTaskResult(q, taskID, earlier, pending, requireReport, delivery, latest)
 	var refusal *HTTPError
 	if !earlier && errors.As(err, &refusal) && refusal.Code == 409 {
 		// A purge or contradiction on the turn that would have been selected still blocks the fallback.
-		if latest, lerr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Acceptance: true}); lerr == nil {
-			if gerr := guardInstalledSelection(q, taskID, latest.ID); selectionBlocked(gerr) {
+		if selected, lerr := acceptanceExecution(q, taskID, false, latest); lerr == nil {
+			if gerr := guardInstalledSelectionWithLatest(q, taskID, selected.ID, latest); selectionBlocked(gerr) {
 				return taskAcceptanceResult{}, gerr
 			}
 		}
@@ -945,7 +953,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	if err != nil || result.id == "" {
 		return result, err
 	}
-	if err := guardInstalledSelection(q, taskID, result.id); err != nil || earlier {
+	if err := guardInstalledSelectionWithLatest(q, taskID, result.id, latest); err != nil || earlier {
 		return result, err
 	}
 	return guardMergedSelection(q, taskID, result)
@@ -1052,7 +1060,7 @@ func originalsStoredAgain(owed, again []db.Artifact) bool {
 	})
 }
 
-func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
+func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR, latest *db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, error) {
 	t, err := taskLoad(q, taskID)
 	if err != nil {
 		return taskAcceptanceResult{}, err
@@ -1070,7 +1078,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 	if err != nil {
 		return taskAcceptanceResult{}, err
 	}
-	retained, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	retained, err := requestedAcceptanceDeliveryWithLatest(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)), latest)
 	if err != nil {
 		return taskAcceptanceResult{}, err
 	}
@@ -1115,7 +1123,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 		}
 	}
 	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
-	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
+	result, err := acceptanceResultWithLatest(q, taskID, earlier, pending, requireReport, latest)
 	if err == nil && retained != nil && (taskDeliveryInstalled(*retained) || taskDeliveryEndsAtMerge(*retained)) && !earlier && len(result.required) > 0 {
 		// A required log from a verification turn is not a replacement for
 		// an earlier required implementation original.
@@ -2898,6 +2906,10 @@ func installedCheckEvidenceOwner(q *Request, t db.Task, latest db.TaskAcceptance
 // for an installed delivery: a purged owed original of the selected execution
 // gives 409, and a later same-session contradicting turn blocks.
 func guardInstalledSelection(q *Request, taskID, executionID string) error {
+	return guardInstalledSelectionWithLatest(q, taskID, executionID, nil)
+}
+
+func guardInstalledSelectionWithLatest(q *Request, taskID, executionID string, latest *db.TaskAcceptanceExecutionRow) error {
 	t, err := taskLoad(q, taskID)
 	if err != nil {
 		return err
@@ -2906,7 +2918,7 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 	if err != nil {
 		return err
 	}
-	retained, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	retained, err := requestedAcceptanceDeliveryWithLatest(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)), latest)
 	if err != nil || retained == nil || !taskDeliveryInstalled(*retained) {
 		return err
 	}

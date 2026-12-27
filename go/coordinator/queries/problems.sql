@@ -246,6 +246,13 @@ ORDER BY seq DESC LIMIT NULLIF(@lim::int, 0);
 -- name: ProblemGet :one
 SELECT * FROM problem WHERE id = $1;
 
+-- name: ProblemDetail :one
+SELECT sqlc.embed(problem),
+ CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for
+FROM problem
+WHERE id = sqlc.narg(id)::text OR seq = sqlc.narg(seq)::bigint
+ OR (cause = sqlc.narg(cause)::text AND state = 'open');
+
 -- name: ProblemLock :one
 SELECT * FROM problem WHERE id = $1 FOR UPDATE;
 

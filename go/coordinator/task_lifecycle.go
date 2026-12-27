@@ -882,7 +882,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	noChange, err := noChangeAwaitsNoProof(q, t)
+	noChange, err := noChangeAwaitsNoProof(q, t, nil)
 	if err != nil {
 		return "", time.Time{}, err
 	}

@@ -323,7 +323,13 @@ func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptance
 }
 
 func previewTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) error {
-	offer, err := planTaskRecoveryOffer(q, t, latest, operator)
+	var acceptanceLatest *db.TaskAcceptanceExecutionRow
+	// The latest primary run already ranks first for ordinary acceptance
+	// unless the acceptance ordering demotes it as never started.
+	if !txWrites(q.tx) && latest.ID != "" && !latest.NeverStarted {
+		acceptanceLatest = &latest
+	}
+	offer, err := planTaskRecoveryOffer(q, t, latest, operator, acceptanceLatest)
 	if err != nil || offer.existing.ID != "" || !offer.task.AutoAccept {
 		return err
 	}

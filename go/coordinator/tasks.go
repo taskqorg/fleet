@@ -1255,7 +1255,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			return false, err
 		}
 		if awaitsDelivery {
-			if bypass, err := noChangeAwaitsNoProof(q, task); err != nil || !bypass {
+			if bypass, err := noChangeAwaitsNoProof(q, task, nil); err != nil || !bypass {
 				return false, err
 			}
 		}
@@ -1478,11 +1478,22 @@ var (
 	errMissingSuccessfulWorkReport  = deliveryRefusal("missing_worker_report", "The agent process finished without a successful work report")
 )
 
+func acceptanceExecution(q *Request, taskID string, earlier bool, latest *db.TaskAcceptanceExecutionRow) (db.TaskAcceptanceExecutionRow, error) {
+	if !earlier && latest != nil {
+		return *latest, nil
+	}
+	return q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier, Acceptance: true})
+}
+
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
 // When requireReport is true (automatic Fleet offers), an agent_run requires a successful work report;
 // explicit operator/agent requests still require confirmed success, no pending work, stored required artifacts,
 // and no failed work report.
 func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport bool) (taskAcceptanceResult, error) {
+	return acceptanceResultWithLatest(q, taskID, earlier, pending, requireReport, nil)
+}
+
+func acceptanceResultWithLatest(q *Request, taskID string, earlier, pending, requireReport bool, latest *db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, error) {
 	var result taskAcceptanceResult
 	if pending {
 		return result, fail(409, "Task work or a queued continuation is still pending")
@@ -1492,7 +1503,7 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		return result, err
 	}
 	visual := needsDesignSelection(task) || minorUITask(task)
-	e, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier, Acceptance: true})
+	e, err := acceptanceExecution(q, taskID, earlier, latest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if visual {
 			return result, fail(409, "The visual task awaits a successful implementation execution")
