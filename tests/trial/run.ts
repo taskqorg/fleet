@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import type {ExecutionsRunnersReply} from '../../contracts/generated/ops.ts';
 import {hostCommand, lit} from '../harness.ts';
 import {readGrant} from './grant.ts';
 import {reads} from './reads.ts';
@@ -241,6 +242,20 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
   assert.deepEqual(wrong, []);
   assert.ok(answered >= all.length * 0.75, 'the sweep reads real rows, not refusals');
   assert.ok(held >= 20, 'the sweep reaches project B, or S3 proves nothing');
+
+  const ownerRunners: ExecutionsRunnersReply = await op('executions_runners', {});
+  const memberRunners: ExecutionsRunnersReply = await op('executions_runners', {}, MEMBER);
+  const taskRun = ownerRunners.runs.find(run => run.id === first.executionId);
+  const standalone = ownerRunners.runs.find(run => run.id === second.executionId);
+  assert.ok(taskRun && standalone);
+  assert.deepEqual([taskRun.projectId, taskRun.taskId, standalone.projectId, standalone.taskId, standalone.sessionId],
+    [B, first.taskId, B, null, second.sessionId]);
+  assert.ok(memberRunners.runs.every(run => run.projectId !== B && run.id !== first.executionId && run.id !== second.executionId));
+  const excludeProjectIds = [B];
+  const allowed = new Set((await op('executions_list', {excludeProjectIds, limit: 500})).executions.map((run: {id: string}) => run.id));
+  for (const run of [taskRun, standalone]) {
+    assert.equal(allowed.has(run.id), !excludeProjectIds.includes(run.projectId ?? '-'), 'ignore works for an execution with or without a task');
+  }
 
   // Replay the task produced by S4 across a UTC midnight, then restore its real acceptance timestamp.
   const accepted = sql(`SELECT accepted_at FROM task WHERE id=${lit(first.taskId)}`);
