@@ -86,18 +86,23 @@ ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE OF e;
 
 -- name: TaskHasActiveLinkedExecutions :one
 -- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
--- Read from the live partial index before matching any linkage, as in TaskActiveLinkedExecutionCount.
--- Ordering by seq lets the planner use execution_active_seq even when RLS obscures the live-state estimate.
-WITH live AS MATERIALIZED (
- SELECT e.task_id,e.session_id,e.parent_execution_id,e.delegation IS NOT NULL AS delegated,e.data->>'pipelineRunId' AS pipeline_run_id
+-- Resolve the JSON link before entering the parent lookup so it can use the primary key under RLS.
+WITH taskless AS MATERIALIZED (
+ SELECT e.session_id,e.parent_execution_id,e.delegation IS NOT NULL AS delegated,e.data->>'pipelineRunId' AS pipeline_run_id
  FROM execution e
- WHERE e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
+ WHERE e.task_id IS NULL
+   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
    AND NOT (e.data ? 'receiptHistoryOnly')
- ORDER BY e.seq
 )
 SELECT EXISTS (
- SELECT 1 FROM live e
- WHERE e.task_id = @task_id OR (e.task_id IS NULL AND (
+ SELECT 1
+ FROM execution e
+ WHERE e.task_id = @task_id
+   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
+   AND NOT (e.data ? 'receiptHistoryOnly')
+ UNION ALL
+ SELECT 1 FROM taskless e
+ WHERE (
   EXISTS (SELECT 1 FROM session s WHERE s.id = e.session_id AND s.task_id = @task_id)
   OR EXISTS (
    SELECT 1 FROM execution r LEFT JOIN session s ON s.id = r.session_id
@@ -105,7 +110,7 @@ SELECT EXISTS (
      AND ((e.delegated AND r.id = e.parent_execution_id) OR (r.kind = 'pipeline_run' AND r.id = e.pipeline_run_id))
      AND coalesce(r.task_id,s.task_id) = @task_id
   )
- ))
+ )
 )::boolean;
 
 -- name: TaskActiveLinkedExecutionCount :one
