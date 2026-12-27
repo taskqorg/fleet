@@ -8,8 +8,6 @@ package db
 import (
 	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const deliveryBaselineDelete = `-- name: DeliveryBaselineDelete :exec
@@ -797,25 +795,6 @@ func (q *Queries) DeliverySettingsPut(ctx context.Context, arg DeliverySettingsP
 		arg.ProjectID,
 	)
 	return err
-}
-
-const deliverySiteAt = `-- name: DeliverySiteAt :one
-SELECT coordinator_version, ui_version
-FROM delivery_site_observation WHERE covered_from IS NOT NULL AND first_seen <= $1::timestamptz
-  AND last_seen >= $1::timestamptz
-ORDER BY first_seen DESC LIMIT 1
-`
-
-type DeliverySiteAtRow struct {
-	CoordinatorVersion string
-	UiVersion          string
-}
-
-func (q *Queries) DeliverySiteAt(ctx context.Context, checkedAt pgtype.Timestamptz) (DeliverySiteAtRow, error) {
-	row := q.db.QueryRow(ctx, deliverySiteAt, checkedAt)
-	var i DeliverySiteAtRow
-	err := row.Scan(&i.CoordinatorVersion, &i.UiVersion)
-	return i, err
 }
 
 const deliverySiteExtend = `-- name: DeliverySiteExtend :exec

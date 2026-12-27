@@ -8,32 +8,7 @@ package db
 import (
 	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
-
-const hostUpdateAt = `-- name: HostUpdateAt :one
-SELECT version, update_state FROM host_update
-WHERE host_id = $1 AND at <= $2::timestamptz
-ORDER BY at DESC, seq DESC LIMIT 1
-`
-
-type HostUpdateAtParams struct {
-	HostID    string
-	CheckedAt pgtype.Timestamptz
-}
-
-type HostUpdateAtRow struct {
-	Version     string
-	UpdateState string
-}
-
-func (q *Queries) HostUpdateAt(ctx context.Context, arg HostUpdateAtParams) (HostUpdateAtRow, error) {
-	row := q.db.QueryRow(ctx, hostUpdateAt, arg.HostID, arg.CheckedAt)
-	var i HostUpdateAtRow
-	err := row.Scan(&i.Version, &i.UpdateState)
-	return i, err
-}
 
 const hostUpdateInsert = `-- name: HostUpdateInsert :exec
 INSERT INTO host_update(host_id, holder, version, update_state, reason, at, payload)

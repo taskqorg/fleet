@@ -139,14 +139,10 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 	var publications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 	var forgeStops map[forgeChange][]forgeStopEvent
 	forgeReads := map[forgeChange]forgeChangeRead{}
-	var coverage *attestationCoverage
 	var refusal *committedRefusal
 	run := func(wq *Request) error {
 		wq.deliveryPublications, wq.forgeStops, wq.forgeReads = publications, forgeStops, forgeReads
-		wq.attestationCoverage = coverage
-		defer func() {
-			wq.deliveryPublications, wq.forgeStops, wq.forgeReads, wq.attestationCoverage = nil, nil, nil, nil
-		}()
+		defer func() { wq.deliveryPublications, wq.forgeStops, wq.forgeReads = nil, nil, nil }()
 		refusal = nil
 		err := fn(wq)
 		if errors.As(err, &refusal) {
@@ -174,15 +170,6 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 			if forgeReads[unread.change] = readForgeChange(ctx, s.appOf(), unread.change); ctx.Err() != nil {
 				return ctx.Err()
 			}
-			continue
-		}
-		var ancestry *attestationCoverageNeeded
-		if errors.As(err, &ancestry) {
-			covered, err := fleetReleaseContains(ctx, s.appOf(), ancestry.project, ancestry.merge, ancestry.target)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			coverage = &attestationCoverage{request: *ancestry, covered: covered, err: err}
 			continue
 		}
 		var need *deliveryPublicationNeeded

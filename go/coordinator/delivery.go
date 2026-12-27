@@ -367,7 +367,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 						continue
 					}
 					keyed = true
-					key := gitLabDeliveryRepoKey(ref.Host, ref.Slug)
+					key := "gitlab:" + strings.ToLower(ref.Host+"/"+ref.Slug)
 					keyedRepo[key] = true
 					t := byKey[key]
 					if t == nil {
@@ -458,7 +458,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			for _, change := range changes {
 				key := change.ref.Slug
 				if change.ref.Provider == "gitlab" {
-					key = gitLabDeliveryRepoKey(change.ref.Host, key)
+					key = "gitlab:" + change.ref.Host + "/" + key
 				}
 				target := byKey[key]
 				if target == nil || !slices.Contains(target.projects, change.project) || slices.Contains(exact[key], change) {

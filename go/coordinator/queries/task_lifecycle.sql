@@ -1361,17 +1361,12 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: TaskLiveCheckAttestationInsert :exec
 INSERT INTO task_live_check_attestation (id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by,
-  delivery_key, evidence_artifact_id, version_target, version_refusal)
+  delivery_key, evidence_artifact_id, version_target, version_refusal, capture_key)
 VALUES (@id, @task_id, sqlc.narg(project_id), @outcome, @complete, @observed, @installed_version, sqlc.narg(checked_at), @recorded_by,
-  @delivery_key, @evidence_artifact_id, @version_target, @version_refusal);
+  @delivery_key, @evidence_artifact_id, @version_target, @version_refusal, @capture_key);
 
 -- name: TaskLiveCheckAttestations :many
 SELECT * FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id;
-
--- name: TaskLiveCheckEditedAfter :one
-SELECT EXISTS (SELECT 1 FROM audit_log WHERE target='task:' || @task_id::text
- AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text AND field='edited' AND at > @checked_at::timestamptz
- AND (value ? 'liveCheck' OR (@brief_check::boolean AND value ? 'expectedOutcome')));
 
 -- name: TaskInstalledCheckEvidenceOwner :one
 -- The latest admitted check of this key in the session that succeeded with a report naming the key.

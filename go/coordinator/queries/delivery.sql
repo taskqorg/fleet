@@ -174,12 +174,6 @@ FROM delivery_site_observation ORDER BY first_seen;
 SELECT first_seen, last_seen, covered_from, coordinator_version, ui_version, project_id, tombstoned_at
 FROM delivery_site_observation WHERE covered_from IS NOT NULL ORDER BY first_seen DESC LIMIT 1;
 
--- name: DeliverySiteAt :one
-SELECT coordinator_version, ui_version
-FROM delivery_site_observation WHERE covered_from IS NOT NULL AND first_seen <= @checked_at::timestamptz
-  AND last_seen >= @checked_at::timestamptz
-ORDER BY first_seen DESC LIMIT 1;
-
 -- name: DeliverySiteExtend :exec
 UPDATE delivery_site_observation SET last_seen = @last_seen WHERE first_seen = @first_seen;
 

@@ -612,7 +612,6 @@ type Request struct {
 	deliveryPublications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 	forgeStops           map[forgeChange][]forgeStopEvent // who stopped a change on the forge, read before this write (human_stop.go)
 	forgeReads           map[forgeChange]forgeChangeRead  // changes read on the forge before this write (confirmNoOpenChange)
-	attestationCoverage  *attestationCoverage             // release ancestry read outside the attestation write
 }
 
 func (q *Request) baseCtx() context.Context {

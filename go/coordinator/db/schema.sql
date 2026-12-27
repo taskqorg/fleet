@@ -2079,7 +2079,8 @@ CREATE TABLE task_live_check_attestation (
   "delivery_key" text NOT NULL,
   "evidence_artifact_id" text NOT NULL,
   "version_target" text NOT NULL,
-  "version_refusal" text NOT NULL
+  "version_refusal" text NOT NULL,
+  "capture_key" text NOT NULL
 );
 CREATE TABLE task_recovery (
   "task_id" text NOT NULL,

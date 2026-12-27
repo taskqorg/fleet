@@ -2624,6 +2624,7 @@ type TaskLiveCheckAttestation struct {
 	EvidenceArtifactID string
 	VersionTarget      string
 	VersionRefusal     string
+	CaptureKey         string
 }
 
 type TaskRecovery struct {

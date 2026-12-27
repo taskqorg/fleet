@@ -41,10 +41,6 @@ type gitLabInstallation struct {
 	At        string           `json:"at"`
 }
 
-func gitLabDeliveryRepoKey(host, slug string) string {
-	return "gitlab:" + strings.ToLower(host+"/"+slug)
-}
-
 var gitLabDeployRef = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,200}$`)
 
 func parseGitLabDeployment(raw json.RawMessage) (*gitLabDeployment, error) {

@@ -10,15 +10,14 @@ import (
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // External live-check proof (docs/contracts/task-lifecycle.md, External live-check proof).
 // The row keeps the submitted evidence and the version qualification made for its exact delivery.
 type liveCheckSubject struct {
-	taskID, projectID, key string
-	delivery               deliveryMergedPR
-	installedAt, now       time.Time
+	taskID, projectID, key, checkKey string
+	delivery                         deliveryMergedPR
+	installedAt, now                 time.Time
 }
 
 func externalCheckBinding(key string, pr deliveryMergedPR) string {
@@ -60,8 +59,8 @@ func liveCheckAttestationRefusal(a db.TaskLiveCheckAttestation, s liveCheckSubje
 		return "The check belongs to a different installation or live-check requirement."
 	case a.VersionRefusal != "":
 		return a.VersionRefusal
-	case a.EvidenceArtifactID == "":
-		return "The check has no original evidence report."
+	case a.CaptureKey == "":
+		return "The check has no verified observation of the original."
 	case !validCommitSHA(a.VersionTarget):
 		return "The installed revision was not verified."
 	}
@@ -84,7 +83,8 @@ func liveCheckSubjectFor(q *Request, t db.Task) (liveCheckSubject, error) {
 	s.delivery, s.installedAt = pr, installed
 	check, err := taskLiveCheck(t)
 	if err == nil && check != "" && retained.VerificationKey == deliveryCheckKey(t.ID, check, pr) {
-		s.key = externalCheckBinding(retained.VerificationKey, pr)
+		s.checkKey = retained.VerificationKey
+		s.key = externalCheckBinding(s.checkKey, pr)
 	}
 	return s, nil
 }
@@ -94,160 +94,6 @@ func fleetAttestationTag(version string) string {
 		return "v" + version
 	}
 	return version
-}
-
-func externalReleaseMatchesDelivery(tag string, release contract.DeliveryRelease, pr deliveryMergedPR, checkedAt time.Time) bool {
-	v, original := releaseVersionOf(tag), releaseVersionOf(pr.Release)
-	published, err := time.Parse(time.RFC3339Nano, release.Published)
-	return release.Tag == tag && deliveryReleaseTag(tag) && validCommitSHA(release.Target) &&
-		releaseVersionRe.MatchString(v) && releaseVersionRe.MatchString(original) && !versionLess(v, original) &&
-		(!uiOnlyRelease(tag) || uiOnlyRelease(pr.Release)) && err == nil && !checkedAt.Before(published) &&
-		(tag != pr.Release || release.Target == pr.ReleaseTarget)
-}
-
-func externalGitLabVersion(s liveCheckSubject, a db.TaskLiveCheckAttestation) (string, string) {
-	pr := s.delivery
-	key := gitLabDeliveryRepoKey(urlHost(pr.URL), pr.Repo)
-	deliveryMu.Lock()
-	repo := deliveryLast.repos[key]
-	deliveryMu.Unlock()
-	if repo == nil || repo.problem != "" || repo.checkedAt.Before(*a.CheckedAt) {
-		return "", "Fleet has no GitLab deployment observation covering the check time."
-	}
-	// The delivery observer qualified the jobs, health and ancestry for this merge and project.
-	install := repo.gitLabInstalls[s.projectID][pr.MergeSHA]
-	if install == nil || install.Policy != pr.GitLab.Policy || install.Branch != pr.GitLab.Branch {
-		return "", "Fleet has no verified current deployment for the delivered merge."
-	}
-	at, err := time.Parse(time.RFC3339Nano, install.At)
-	if err != nil || at.Before(s.installedAt) || at.After(*a.CheckedAt) || !validCommitSHA(install.SHA) || a.InstalledVersion != install.SHA {
-		return "", "The reported SHA does not match the verified GitLab deployment at the check time."
-	}
-	return install.SHA, ""
-}
-
-func releaseExecutorInstalledAt(release contract.DeliveryRelease, host string, at time.Time) bool {
-	published, _ := time.Parse(time.RFC3339Nano, release.Published) // checked before this call
-	installed, err := time.Parse(time.RFC3339Nano, release.Installed[host])
-	return release.InstalledVersions[host] == releaseVersionOf(release.Tag) && err == nil &&
-		!installed.Before(published) && !installed.After(at)
-}
-
-func attestationExecutorInstalled(q *Request, pr deliveryMergedPR, release contract.DeliveryRelease, at time.Time, browser bool) (bool, error) {
-	expected := releaseVersionOf(release.Tag)
-	for _, host := range pr.InstalledOn {
-		if host.Target == "coordinator" || host.Target == "site" || !releaseExecutorInstalledAt(release, host.Target, at) {
-			continue
-		}
-		update, err := q.db().HostUpdateAt(q.ctx(), db.HostUpdateAtParams{HostID: host.Target, CheckedAt: pgtype.Timestamptz{Time: at, Valid: true}})
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if update.Version != expected || update.UpdateState != string(contract.UpdateStateOk) {
-			continue
-		}
-		if !browser {
-			return true, nil
-		}
-		observation, err := q.db().HostObservationOf(q.ctx(), host.Target)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		var seen hostSeen
-		if err := json.Unmarshal(observation.Payload, &seen); err != nil {
-			return false, err
-		}
-		if seen.Platform == string(contract.PlatformLinux) && fleetCaptureHostCapable(seen.Capabilities) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-type attestationCoverageNeeded struct{ binding, project, merge, target string }
-
-func (*attestationCoverageNeeded) Error() string {
-	return "read release ancestry for external live check"
-}
-
-type attestationCoverage struct {
-	request attestationCoverageNeeded
-	covered bool
-	err     error
-}
-
-// Version qualification uses retained release history and the ordered site sightings,
-// which distinguish what was installed at check time from what a newer release made available.
-func qualifyAttestationVersion(q *Request, a db.TaskLiveCheckAttestation, s liveCheckSubject, browser bool) (target, refusal string, err error) {
-	pr := s.delivery
-	const wrongVersion = "The reported version does not match an installed release for this delivery."
-	if pr.GitLab != nil {
-		target, refusal := externalGitLabVersion(s, a)
-		return target, refusal, nil
-	}
-	tag := fleetAttestationTag(a.InstalledVersion)
-	if !deliveryReleaseTag(tag) || !releaseVersionRe.MatchString(releaseVersionOf(tag)) {
-		return "", wrongVersion, nil
-	}
-	raw, err := q.db().EntDeliveryRelease(q.ctx(), tag)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "The reported version has no retained release record.", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	var release contract.DeliveryRelease
-	if err := json.Unmarshal(raw, &release); err != nil {
-		return "", "", err
-	}
-	if !externalReleaseMatchesDelivery(tag, release, pr, *a.CheckedAt) {
-		return "", wrongVersion, nil
-	}
-	site, err := q.db().DeliverySiteAt(q.ctx(), pgtype.Timestamptz{Time: *a.CheckedAt, Valid: true})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "Fleet has no installation sighting covering the check time.", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	installedVersion := site.CoordinatorVersion
-	if uiOnlyRelease(pr.Release) {
-		installedVersion = site.UiVersion
-	}
-	if installedVersion != releaseVersionOf(tag) || browser && site.UiVersion != installedVersion {
-		return "", wrongVersion, nil
-	}
-	if !uiOnlyRelease(pr.Release) {
-		installed, err := attestationExecutorInstalled(q, pr, release, *a.CheckedAt, browser)
-		if err != nil {
-			return "", "", err
-		}
-		if !installed {
-			return "", "Fleet has no matching installation of that release on an eligible executor at the check time.", nil
-		}
-	}
-	if release.Target == pr.ReleaseTarget || release.Target == pr.MergeSHA {
-		return release.Target, "", nil
-	}
-	need := attestationCoverageNeeded{s.key, s.projectID, pr.MergeSHA, release.Target}
-	switch {
-	case q.attestationCoverage == nil:
-		return "", "", &need
-	case q.attestationCoverage.request != need:
-		return "", "", fail(409, "The selected delivery or release changed during verification. Read the current delivery before retrying.")
-	case q.attestationCoverage.err != nil:
-		return "", "Release ancestry could not be verified for the reported version.", nil
-	case !q.attestationCoverage.covered:
-		return "", "The reported release does not contain the delivered merge.", nil
-	default:
-		return release.Target, "", nil
-	}
 }
 
 // externalLiveChecks returns eligible attestations for this exact installation.
@@ -309,7 +155,13 @@ func taskLiveCheckAttestationFacts(q *Request, t db.Task) ([]contract.TaskLiveCh
 		f := contract.TaskLiveCheckAttestation{
 			Id: a.ID, RecordedBy: a.RecordedBy, RecordedAt: a.RecordedAt.Format(time.RFC3339Nano),
 			Observed: a.Observed, InstalledVersion: a.InstalledVersion, Outcome: a.Outcome, Complete: a.Complete,
-			Counted: reason == "", RefusalReason: optStr(reason), EvidenceArtifactId: optStr(a.EvidenceArtifactID),
+			Counted: reason == "", RefusalReason: optStr(reason),
+		}
+		if a.EvidenceArtifactID != "" {
+			ctx := fleetScreenshotReadContext(withTx(q), fleetScreenshotReader(q.person))
+			if _, err := readableArtifactRow(ctx, q.app, a.EvidenceArtifactID); err == nil {
+				f.EvidenceArtifactId = &a.EvidenceArtifactID
+			}
 		}
 		if a.CheckedAt != nil {
 			f.CheckedAt = strPtr(a.CheckedAt.Format(time.RFC3339Nano))
@@ -323,59 +175,90 @@ func init() {
 	op("task_live_check_attach", taskLiveCheckAttach)
 }
 
-func externalReportMatches(original db.Artifact, id string, s liveCheckSubject, at time.Time) bool {
-	report := strings.HasPrefix(original.MediaType, "text/") || strings.HasPrefix(original.MediaType, "application/json")
-	return original.ID == id && deref(original.TaskID) == s.taskID && deref(original.ProjectID) == s.projectID &&
-		original.State == "stored" && original.Role == "original" && original.DerivedFromArtifactID == nil &&
-		report && original.ExecutionID != nil && !at.After(original.CreatedAt)
-}
-
-// Bind to a retained original and its producer. The attacher supplies the
-// observation, while Fleet supplies the artifact's task, project and time.
-func externalCheckOriginal(q *Request, t db.Task, a *db.TaskLiveCheckAttestation, r *contract.TaskLiveCheckAttachRequest, s liveCheckSubject) (browser bool, refusal string, err error) {
-	if deref(r.ExpectedMergeSha) != s.delivery.MergeSHA {
-		return false, "The expected merge is missing or does not match the current delivery.", nil
+// externalCaptureRefusal evaluates only the observation saved at capture time.
+// Its successful installation status includes the producer's release ancestry check.
+func externalCaptureRefusal(a db.TaskLiveCheckAttestation, s liveCheckSubject, r *contract.TaskLiveCheckAttachRequest, f externalCaptureFacts) string {
+	pr := s.delivery
+	switch {
+	case deref(r.ExpectedMergeSha) != pr.MergeSHA || f.MergeSHA != pr.MergeSHA || f.HeadSHA != pr.HeadSHA || f.Change != pr.URL:
+		return "The original observation belongs to a different delivery."
+	case f.CheckKey == "" || f.CheckKey != s.checkKey:
+		return "The original observation belongs to a different live-check requirement."
+	case f.InstallationGap != "":
+		return "The original observation could not verify installation: " + f.InstallationGap
+	case f.CapturedAt == nil || a.CheckedAt == nil || !a.CheckedAt.Equal(*f.CapturedAt):
+		return "The reported check time does not match the original observation."
+	case !validCommitSHA(f.InstalledSHA) || f.InstalledVersion == "":
+		return "The original observation has no verified installed revision."
 	}
-	evidence := deref(r.EvidenceArtifactId)
-	if evidence == "" {
-		return false, "A stored original report of this check is required.", nil
-	}
-	original, err := q.db().ArtByID(q.ctx(), evidence)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, "", err
-	}
-	if !externalReportMatches(original, evidence, s, *a.CheckedAt) {
-		return false, "The original report is missing, belongs to different work, or predates the check.", nil
-	}
-	run, err := getExecution(q, *original.ExecutionID)
-	if err != nil && !errors.Is(err, errNotFound) {
-		return false, "", err
-	}
-	if run.TaskID != t.ID || run.ProjectID != s.projectID {
-		return false, "The report's producing execution is not bound to this task and project.", nil
-	}
-	browser = contract.FleetProductionCaptureTarget(run.ProjectID, run.SiteTargetID, contract.ProductionBrowserOrigin)
-	if browser {
-		start, _ := jsonAs[*int64](run.StartedAt)
-		end, _ := jsonAs[*int64](run.FinishedAt)
-		started, ended := msTimeOf(start), msTimeOf(end)
-		if started == nil || ended == nil || run.State != "succeeded" || run.Observation != "confirmed" ||
-			a.CheckedAt.Before(*started) || a.CheckedAt.After(*ended) {
-			return false, "The check is outside the confirmed managed-browser execution.", nil
+	if pr.GitLab != nil {
+		// The pipeline and both health samples belong to the observation, not the latest deployment.
+		if f.GitLab == nil || f.GitLab.Policy != pr.GitLab.Policy || f.GitLab.Branch != pr.GitLab.Branch ||
+			f.GitLab.SHA != f.InstalledSHA || f.HealthSHA != f.InstalledSHA || a.InstalledVersion != f.InstalledVersion {
+			return "The reported version does not match the original GitLab installation observation."
+		}
+	} else {
+		if f.GitLab != nil || f.DeliveryAt != pr.DeliveredAt || fleetAttestationTag(a.InstalledVersion) != fleetAttestationTag(f.InstalledVersion) {
+			return "The reported version does not match the original Fleet installation observation."
+		}
+		if !uiOnlyRelease(pr.Release) && (!f.LinuxExecutor || f.ExecutorGap != "") {
+			return firstString(f.ExecutorGap, "The original observation did not verify an eligible Linux executor.")
 		}
 	}
-	edited, err := q.db().TaskLiveCheckEditedAfter(q.ctx(), db.TaskLiveCheckEditedAfterParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, CheckedAt: pgtype.Timestamptz{Time: *a.CheckedAt, Valid: true},
-		BriefCheck: strings.TrimSpace(rawText(recOf(t.CompletionRequirements)["liveCheck"])) == "",
-	})
-	if err != nil {
-		return false, "", err
+	installed, err := time.Parse(time.RFC3339Nano, f.DeliveryAt)
+	if err != nil || installed.Before(s.installedAt) || f.CapturedAt.Before(installed) {
+		return "The original observation has no matching installation before capture."
 	}
-	if edited {
-		return false, "The live-check criterion changed after this observation.", nil
+	return ""
+}
+
+func qualifyExternalCapture(q *Request, a *db.TaskLiveCheckAttestation, s liveCheckSubject, r *contract.TaskLiveCheckAttachRequest) error {
+	id := deref(r.EvidenceArtifactId)
+	if id == "" {
+		a.VersionRefusal = "The live check has no original with a retained observation."
+		return nil
+	}
+	ctx := fleetScreenshotReadContext(withTx(q), fleetScreenshotReader(q.person))
+	original, err := readableArtifactRow(ctx, q.app, id)
+	var denied *HTTPError
+	if errors.Is(err, errNotFound) || errors.As(err, &denied) && (denied.Code == 403 || denied.Code == 404) {
+		a.VersionRefusal = "The original evidence is unavailable to this actor."
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if deref(original.TaskID) != s.taskID || deref(original.ProjectID) != s.projectID {
+		a.VersionRefusal = "The original evidence does not belong to this task and project."
+		return nil
 	}
 	a.EvidenceArtifactID = original.ID
-	return browser, "", nil
+	observations, err := q.db().ExternalCheckCaptureForOriginal(q.ctx(), db.ExternalCheckCaptureForOriginalParams{
+		ArtifactID: original.ID, ProjectID: original.ProjectID, TaskID: original.TaskID,
+	})
+	if err != nil {
+		return err
+	}
+	switch len(observations) {
+	case 0:
+		a.VersionRefusal = "The original evidence has no retained capture observation."
+		return nil
+	case 1:
+	default:
+		a.VersionRefusal = "The original evidence matches multiple retained capture observations."
+		return nil
+	}
+	row := observations[0]
+	var f externalCaptureFacts
+	if err := json.Unmarshal(row.Facts, &f); err != nil {
+		return err
+	}
+	a.VersionRefusal = externalCaptureRefusal(*a, s, r, f)
+	if a.VersionRefusal == "" {
+		a.CaptureKey = frameHash([]string{row.ExecutionID, row.ID})
+		a.VersionTarget = f.InstalledSHA
+	}
+	return nil
 }
 
 func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (contract.TaskDetail, error) {
@@ -400,9 +283,6 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if s.installedAt.IsZero() {
 		return none, fail(409, "The task has no verified installed delivery")
 	}
-	if q.attestationCoverage != nil && q.attestationCoverage.request.binding != s.key {
-		return none, fail(409, "The selected delivery changed during verification. Read the current delivery before retrying.")
-	}
 	a := db.TaskLiveCheckAttestation{
 		ID: newID(), TaskID: t.ID, ProjectID: t.ProjectID, Outcome: string(r.Outcome), Complete: r.Complete,
 		Observed: strings.TrimSpace(r.Observed), InstalledVersion: strings.TrimSpace(r.InstalledVersion),
@@ -417,31 +297,24 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if err != nil {
 		return none, err
 	}
-	if reason := liveCheckEvidenceRefusal(a, s); reason == "" {
-		var browser bool
-		browser, a.VersionRefusal, err = externalCheckOriginal(q, t, &a, r, s)
-		if err != nil {
-			return none, err
-		}
-		if a.VersionRefusal == "" {
-			for _, row := range prior {
-				if row.EvidenceArtifactID == a.EvidenceArtifactID && validCommitSHA(row.VersionTarget) {
-					if sameLiveCheckObservation(row, a) {
-						return taskDetail(q, t.ID)
-					}
-					a.VersionRefusal = "This original report already qualified another observation."
-					break
-				}
-			}
-		}
-		if a.VersionRefusal == "" {
-			a.VersionTarget, a.VersionRefusal, err = qualifyAttestationVersion(q, a, s, browser)
-			if err != nil {
-				return none, err
-			}
-		}
-	} else {
+	if reason := liveCheckEvidenceRefusal(a, s); reason != "" {
 		a.VersionRefusal = reason
+	} else if err := qualifyExternalCapture(q, &a, s, r); err != nil {
+		return none, err
+	}
+	// The task lifecycle lock serializes claims, including aliases of the same original.
+	if a.CaptureKey != "" {
+		for _, row := range prior {
+			if row.CaptureKey != a.CaptureKey || row.VersionRefusal != "" {
+				continue
+			}
+			if sameLiveCheckObservation(row, a) {
+				return taskDetail(q, t.ID)
+			}
+			a.VersionRefusal = "This capture already qualified a live check."
+			a.VersionTarget = ""
+			break
+		}
 	}
 	for _, row := range prior {
 		if sameLiveCheckObservation(row, a) && row.VersionTarget == a.VersionTarget && row.VersionRefusal == a.VersionRefusal {
@@ -451,7 +324,7 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if err := q.db().TaskLiveCheckAttestationInsert(q.ctx(), db.TaskLiveCheckAttestationInsertParams{
 		ID: a.ID, TaskID: a.TaskID, ProjectID: a.ProjectID, Outcome: a.Outcome, Complete: a.Complete,
 		Observed: a.Observed, InstalledVersion: a.InstalledVersion, CheckedAt: a.CheckedAt, RecordedBy: a.RecordedBy,
-		DeliveryKey: a.DeliveryKey, EvidenceArtifactID: a.EvidenceArtifactID, VersionTarget: a.VersionTarget, VersionRefusal: a.VersionRefusal,
+		DeliveryKey: a.DeliveryKey, CaptureKey: a.CaptureKey, EvidenceArtifactID: a.EvidenceArtifactID, VersionTarget: a.VersionTarget, VersionRefusal: a.VersionRefusal,
 	}); err != nil {
 		return none, err
 	}
@@ -466,12 +339,10 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 		Counted          bool       `json:"counted"`
 		RefusalReason    string     `json:"refusalReason,omitempty"`
 		VersionTarget    string     `json:"versionTarget,omitempty"`
-		EvidenceArtifact string     `json:"evidenceArtifactId,omitempty"`
 	}{
 		Outcome: a.Outcome, Complete: a.Complete, Observed: truncateRunes(a.Observed, 500),
 		InstalledVersion: truncateRunes(a.InstalledVersion, 120), CheckedAt: a.CheckedAt,
 		RecordedBy: truncateRunes(a.RecordedBy, 120), Counted: reason == "", RefusalReason: reason, VersionTarget: a.VersionTarget,
-		EvidenceArtifact: a.EvidenceArtifactID,
 	}
 	if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 		return none, err
@@ -483,9 +354,11 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 }
 
 func sameLiveCheckObservation(a, b db.TaskLiveCheckAttestation) bool {
+	evidenceA := firstString(a.CaptureKey, a.EvidenceArtifactID)
+	evidenceB := firstString(b.CaptureKey, b.EvidenceArtifactID)
 	return a.TaskID == b.TaskID && deref(a.ProjectID) == deref(b.ProjectID) &&
 		a.CheckedAt != nil && b.CheckedAt != nil && a.CheckedAt.Equal(*b.CheckedAt) &&
-		a.EvidenceArtifactID == b.EvidenceArtifactID &&
+		evidenceA == evidenceB &&
 		a.DeliveryKey == b.DeliveryKey && a.Outcome == b.Outcome && a.Complete == b.Complete &&
 		fleetAttestationTag(a.InstalledVersion) == fleetAttestationTag(b.InstalledVersion) && a.Observed == b.Observed
 }

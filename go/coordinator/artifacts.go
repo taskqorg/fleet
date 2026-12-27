@@ -2215,16 +2215,25 @@ func artifactBytes(ctx context.Context, a *App, id string, max int64) ([]byte, e
 	}
 }
 
-// artifactView: metadata and a presigned GET for the given host.
-func artifactView(ctx context.Context, a *App, id, hostID string) (contract.ArtifactView, error) {
+// readableArtifactRow authorizes the original without presigning or fetching its bytes.
+func readableArtifactRow(ctx context.Context, a *App, id string) (*Artifact, error) {
 	x, err := artifactRow(ctx, a, id)
 	if err != nil {
-		return contract.ArtifactView{}, err
+		return nil, err
 	}
 	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
-		return contract.ArtifactView{}, err
+		return nil, err
 	}
 	if err := checkSiteScreenshotRead(ctx, a, x); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// artifactView: metadata and a presigned GET for the given host.
+func artifactView(ctx context.Context, a *App, id, hostID string) (contract.ArtifactView, error) {
+	x, err := readableArtifactRow(ctx, a, id)
+	if err != nil {
 		return contract.ArtifactView{}, err
 	}
 	cs, err := connDB(ctx, a).ArtCopyStates(ctx, x.ID)

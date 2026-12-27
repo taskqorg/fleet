@@ -164,7 +164,7 @@ func TestAcceptance(t *testing.T) {
 		{"not complete", installed.Add(time.Minute), "affirmative", false, false},
 	} {
 		check := db.TaskLiveCheckAttestation{Outcome: c.outcome, Complete: c.complete, RecordedBy: "a@example.test", Observed: "o",
-			InstalledVersion: "v1", CheckedAt: &c.at, DeliveryKey: "key", EvidenceArtifactID: "report", VersionTarget: strings.Repeat("a", 40)}
+			InstalledVersion: "v1", CheckedAt: &c.at, DeliveryKey: "key", EvidenceArtifactID: "report", CaptureKey: "capture", VersionTarget: strings.Repeat("a", 40)}
 		if got := liveCheckAttestationRefusal(check, liveCheckSubject{key: "key", installedAt: installed, now: now}) == ""; got != c.want {
 			t.Errorf("live check %s: proves the task %t, want %t", c.name, got, c.want)
 		}

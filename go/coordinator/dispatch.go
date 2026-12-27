@@ -1784,10 +1784,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// A capture session needs the browser whatever execution.tools or execution.profiles say.
 			// A missing browser outranks another missing tool, so the wait names the capability the task declared.
-			hostHasBrowser := browserStartCapable(k.caps[id])
-			if needsProductionCapture {
-				hostHasBrowser = fleetCaptureHostCapable(k.caps[id])
-			}
+			hostHasBrowser := browserStartCapable(k.caps[id]) &&
+				(!needsProductionCapture || contract.HasCapability(k.caps[id], string(contract.CapabilityFleetProductionCaptureV1)))
 			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID, hostHasBrowser) {
 				missingTool = "browser"
 			}
@@ -4565,10 +4563,6 @@ func closeResolvedTaskBrowserWait(q *Request, taskID, placedExecution string) er
 func browserStartCapable(caps []string) bool {
 	return contract.HasCapability(caps, contract.ToolCapability("browser")) &&
 		contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1))
-}
-
-func fleetCaptureHostCapable(caps []string) bool {
-	return browserStartCapable(caps) && contract.HasCapability(caps, string(contract.CapabilityFleetProductionCaptureV1))
 }
 
 // siteBrowserProfileDenied: the run needs the browser (a site target or a task requirement) but the project's execution

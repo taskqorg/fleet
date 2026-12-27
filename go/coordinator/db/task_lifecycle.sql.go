@@ -1872,9 +1872,9 @@ func (q *Queries) TaskLinkedGitLabMRs(ctx context.Context, arg TaskLinkedGitLabM
 
 const taskLiveCheckAttestationInsert = `-- name: TaskLiveCheckAttestationInsert :exec
 INSERT INTO task_live_check_attestation (id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by,
-  delivery_key, evidence_artifact_id, version_target, version_refusal)
+  delivery_key, evidence_artifact_id, version_target, version_refusal, capture_key)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-  $10, $11, $12, $13)
+  $10, $11, $12, $13, $14)
 `
 
 type TaskLiveCheckAttestationInsertParams struct {
@@ -1891,6 +1891,7 @@ type TaskLiveCheckAttestationInsertParams struct {
 	EvidenceArtifactID string
 	VersionTarget      string
 	VersionRefusal     string
+	CaptureKey         string
 }
 
 func (q *Queries) TaskLiveCheckAttestationInsert(ctx context.Context, arg TaskLiveCheckAttestationInsertParams) error {
@@ -1908,12 +1909,13 @@ func (q *Queries) TaskLiveCheckAttestationInsert(ctx context.Context, arg TaskLi
 		arg.EvidenceArtifactID,
 		arg.VersionTarget,
 		arg.VersionRefusal,
+		arg.CaptureKey,
 	)
 	return err
 }
 
 const taskLiveCheckAttestations = `-- name: TaskLiveCheckAttestations :many
-SELECT id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by, recorded_at, delivery_key, evidence_artifact_id, version_target, version_refusal FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id
+SELECT id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by, recorded_at, delivery_key, evidence_artifact_id, version_target, version_refusal, capture_key FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id
 `
 
 func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) ([]TaskLiveCheckAttestation, error) {
@@ -1940,6 +1942,7 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 			&i.EvidenceArtifactID,
 			&i.VersionTarget,
 			&i.VersionRefusal,
+			&i.CaptureKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1949,31 +1952,6 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskLiveCheckEditedAfter = `-- name: TaskLiveCheckEditedAfter :one
-SELECT EXISTS (SELECT 1 FROM audit_log WHERE target='task:' || $1::text
- AND project_id IS NOT DISTINCT FROM $2::text AND field='edited' AND at > $3::timestamptz
- AND (value ? 'liveCheck' OR ($4::boolean AND value ? 'expectedOutcome')))
-`
-
-type TaskLiveCheckEditedAfterParams struct {
-	TaskID     string
-	ProjectID  *string
-	CheckedAt  pgtype.Timestamptz
-	BriefCheck bool
-}
-
-func (q *Queries) TaskLiveCheckEditedAfter(ctx context.Context, arg TaskLiveCheckEditedAfterParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskLiveCheckEditedAfter,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.CheckedAt,
-		arg.BriefCheck,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const taskLivenessDue = `-- name: TaskLivenessDue :many
