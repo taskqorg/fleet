@@ -441,6 +441,9 @@ WITH signals AS (
     coalesce(lease.execution_id,e.id,CASE WHEN age.kind <> '' THEN age.id END,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
     coalesce(lease.kind,e.recovery_kind,CASE WHEN age.kind <> '' THEN 'stalled' END,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
+    coalesce(dp.root_reason,'')::text AS root_reason,
+    coalesce(dp.reason_code,'')::text AS reason_code,
+    coalesce(dp.gap_refusal_reason,'')::text AS gap_refusal_reason,
     CASE WHEN q.id IS NOT NULL THEN 'question'
          WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
@@ -463,15 +466,22 @@ WITH signals AS (
     SELECT 'delivery_proof'::text AS kind,
       CASE WHEN d.wait_reason IN ('awaiting result','awaiting recovery') THEN 'The delivered task cannot be closed'
         WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'Waiting for live-check proof'
-        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
+        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(coalesce(blocker.stall_since, d.state_at) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
         || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
-      d.state_at AS since,
+      blocker.reason AS root_reason, blocker.reason_code, blocker.gap_refusal_reason,
+      coalesce(blocker.stall_since, d.state_at) AS since,
       d.wait_reason IN ('awaiting result','awaiting recovery') AS refused
     FROM task d
     LEFT JOIN LATERAL (
-      SELECT bp.data->>'reason' AS reason FROM problem bp
-      WHERE bp.cause='problem:task-recovery:'||d.id||':delivery' AND bp.state='open' AND bp.tombstoned_at IS NULL
-      ORDER BY bp.seq DESC LIMIT 1
+      SELECT nullif(coalesce(bp.data->>'rootReason',
+        regexp_replace(bp.data->>'reason',
+          '^((The delivered task cannot be closed|Waiting for (live-check|delivery) proof) since [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC(: |$))+', '')), '') AS reason,
+        bp.data->>'reasonCode' AS reason_code, bp.data->>'gapRefusalReason' AS gap_refusal_reason,
+        bp.stall_since
+      FROM problem bp
+      WHERE bp.cause IN ('problem:task-recovery:'||d.id||':delivery', 'problem:task-recovery:'||d.id||':delivery_proof')
+        AND bp.state='open' AND bp.tombstoned_at IS NULL
+      ORDER BY (bp.cause='problem:task-recovery:'||d.id||':delivery') DESC, bp.seq DESC LIMIT 1
     ) blocker ON true
     WHERE d.id=t.id AND d.state='waiting' AND (
       d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
@@ -594,7 +604,7 @@ WITH signals AS (
     AND NOT task_scheduled(t.state, t.not_before, $2::timestamptz)
     AND ($7::text IS NULL OR t.id=$7::text)
 )
-SELECT task_id, project_id, code, title, execution_id, question_id, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
+SELECT task_id, project_id, code, title, execution_id, question_id, recovery_kind, blocker, root_reason, reason_code, gap_refusal_reason, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
@@ -608,17 +618,20 @@ type TaskStallSignalsParams struct {
 }
 
 type TaskStallSignalsRow struct {
-	TaskID       string
-	ProjectID    *string
-	Code         *string
-	Title        string
-	ExecutionID  string
-	QuestionID   string
-	RecoveryKind string
-	Blocker      string
-	StallKind    string
-	Reason       string
-	Since        pgtype.Timestamptz
+	TaskID           string
+	ProjectID        *string
+	Code             *string
+	Title            string
+	ExecutionID      string
+	QuestionID       string
+	RecoveryKind     string
+	Blocker          string
+	RootReason       string
+	ReasonCode       string
+	GapRefusalReason string
+	StallKind        string
+	Reason           string
+	Since            pgtype.Timestamptz
 }
 
 func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsParams) ([]TaskStallSignalsRow, error) {
@@ -647,6 +660,9 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 			&i.QuestionID,
 			&i.RecoveryKind,
 			&i.Blocker,
+			&i.RootReason,
+			&i.ReasonCode,
+			&i.GapRefusalReason,
 			&i.StallKind,
 			&i.Reason,
 			&i.Since,
@@ -894,6 +910,7 @@ func (q *Queries) WorkStallRecoveryRows(ctx context.Context, arg WorkStallRecove
 const workStallRefresh = `-- name: WorkStallRefresh :exec
 UPDATE problem SET stall_since= $1::timestamptz, text= $2, data= $3::jsonb
 WHERE id= $4 AND state='open'
+ AND (stall_since, text, data) IS DISTINCT FROM ($1::timestamptz, $2::text, $3::jsonb)
 `
 
 type WorkStallRefreshParams struct {

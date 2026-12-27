@@ -4019,9 +4019,11 @@ func (v *TaskLiveCheckAttestation) Validate() error {
 type TaskNextAction struct {
 	Attempts         *int64             `json:"attempts,omitempty"`
 	Error            *string            `json:"error,omitempty"`
+	GapRefusalReason *string            `json:"gapRefusalReason,omitempty"`
 	Kind             TaskNextActionKind `json:"kind"`
 	NextAttemptAt    *string            `json:"nextAttemptAt,omitempty"`
 	Owner            string             `json:"owner"`
+	ReasonCode       *string            `json:"reasonCode,omitempty"`
 	Reference        string             `json:"reference"`
 	ReleaseCondition string             `json:"releaseCondition"`
 }

@@ -112,9 +112,10 @@ func decode(raw json.RawMessage, v any) error {
 }
 
 type HTTPError struct {
-	Code  int
-	Msg   string
-	Extra any // a struct whose JSON fields join the error body (a 409's DefinitionConflict or reason, an upload's received)
+	deliveryReason string
+	Code           int
+	Msg            string
+	Extra          any // a struct whose JSON fields join the error body (a 409's DefinitionConflict or reason, an upload's received)
 	// Refused marks a refusal by design (a removed host): its span outcome is refused, not error.
 	Refused bool
 }

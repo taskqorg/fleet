@@ -36,6 +36,10 @@ const (
 )
 
 type workStallEvidence struct {
+	deliveryRecoveryTelemetry
+	RootReason string `json:"rootReason"`
+	Since      int64  `json:"since"`
+
 	TaskID            string          `json:"taskId,omitempty"`
 	TaskCode          string          `json:"taskCode,omitempty"`
 	ExecutionID       string          `json:"executionId,omitempty"`
@@ -465,6 +469,10 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			return err
 		}
 	}
+	evidence.Since = since.UnixMilli()
+	if evidence.Kind != deliveryProofStall {
+		evidence.RootReason = evidence.Reason
+	}
 	text := evidence.Reason
 	if title != "" {
 		text = title + " · " + text
@@ -523,6 +531,8 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
+				old.RootReason != evidence.RootReason || old.Since != evidence.Since || old.Reason != evidence.Reason ||
+				old.deliveryRecoveryTelemetry != evidence.deliveryRecoveryTelemetry ||
 				old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.BlockedConnection != evidence.BlockedConnection || old.RecoveryWait != nil ||
 				!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
 				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
@@ -900,6 +910,8 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		// The reason quotes the delivery Problem in full: the person who handles it needs the exact refusal.
 		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
 		evidence.RecoveryKind = deliveryProofStall
+		evidence.RootReason = s.RootReason
+		evidence.deliveryRecoveryTelemetry = deliveryRecoveryTelemetry{ReasonCode: s.ReasonCode, GapRefusalReason: s.GapRefusalReason}
 	}
 	if q.limitBudget != nil && (s.StallKind == handoffStall || s.StallKind == silentStall) {
 		current, err := existingExecutionAgeStall(q, evidence, s.Since.Time)

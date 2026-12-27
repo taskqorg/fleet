@@ -643,44 +643,57 @@ func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 }
 
 func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, error) {
+	verified, _, err := taskDeliveryVerification(q, t, requirement, pr)
+	return verified, err
+}
+
+func taskDeliveryVerification(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, string, error) {
 	if pr.Delivered {
 		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
-			return false, err
+			return false, "", err
 		}
 	}
 	if requirement == "" {
-		return pr.Delivered, nil
+		return pr.Delivered, "not_required", nil
 	}
-	at, err := taskDeliveryMilestone(q, t, requirement, pr)
-	if err != nil || at != nil {
-		return at != nil, err
+	milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+	if err != nil {
+		return false, "", err
 	}
-	if requirement == "" {
-		return false, nil
+	if milestone.VerifiedAt != nil {
+		if milestone.Attempt == 0 {
+			return true, "unadmitted", nil
+		}
+		return true, deliveryVerifyAttempt(int(milestone.Attempt)), nil
 	}
 	external, err := externalLiveChecks(q, t)
-	return len(external) > 0, err
+	return len(external) > 0, "external", err
 }
 
 // taskDeliveryMilestone returns the required delivery or live verification time.
 func taskDeliveryMilestone(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (*time.Time, error) {
+	milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+	return milestone.VerifiedAt, err
+}
+
+func taskDeliveryMilestoneRecord(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (db.TaskDeliveryVerifiedAtRow, error) {
 	if !pr.Delivered {
-		return nil, nil
+		return db.TaskDeliveryVerifiedAtRow{}, nil
 	}
 	at, err := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if err != nil {
-		return nil, nil
+		return db.TaskDeliveryVerifiedAtRow{}, nil
 	}
 	if requirement == "" {
-		return &at, nil
+		return db.TaskDeliveryVerifiedAtRow{VerifiedAt: &at}, nil
 	}
-	verifiedAt, err := q.db().TaskDeliveryVerifiedAt(q.ctx(), db.TaskDeliveryVerifiedAtParams{
+	verified, err := q.db().TaskDeliveryVerifiedAt(q.ctx(), db.TaskDeliveryVerifiedAtParams{
 		TaskID: &t.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: at, Valid: true},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return db.TaskDeliveryVerifiedAtRow{}, nil
 	}
-	return verifiedAt, err
+	return verified, err
 }
 
 func taskDeliveryInstalled(pr deliveryMergedPR) bool {
@@ -1503,7 +1516,11 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return none, err
 	}
 	if designStageExecution(latest) || idleExecutionNeedsDecision(latest) {
-		return none, fail(409, "The latest turn cannot supply implementation or delivery evidence")
+		code := "latest_turn_ineligible"
+		if latestEndedFailed(latest) {
+			code = "latest_turn_failed"
+		}
+		return none, deliveryRefusal(code, "The latest turn cannot supply implementation or delivery evidence")
 	}
 	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), true, false)
 }
@@ -1707,12 +1724,12 @@ func failedTurnSummary(q *Request, latest db.TaskAcceptanceExecutionRow) (string
 func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport, allowLiveEvidence, allowAbandonedPublisher bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
-		return none, fail(409, "The visual delivery has no exact Fleet repository head")
+		return none, deliveryRefusal("visual_head_mismatch", "The visual delivery has no exact Fleet repository head")
 	}
 	publication, err := q.db().TaskLatestVisualPublication(q.ctx(), &t.ID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil &&
 		(publication.Number != fmt.Sprint(pr.Number) || publication.Branch != pr.Branch || publication.Head != pr.HeadSHA) {
-		return none, fail(409, "The retained delivery is not the task's current published head")
+		return none, deliveryRefusal("visual_head_mismatch", "The retained delivery is not the task's current published head")
 	}
 	if err != nil {
 		return none, err
@@ -2190,13 +2207,17 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if needsDesignSelection(t) && proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
-	verified, err := taskDeliveryVerified(q, t, requirement, pr)
+	verified, attempt, err := taskDeliveryVerification(q, t, requirement, pr)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if !verified {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
+	span := deliveryWakeSpan(q)
+	span.Set("fleet.delivery_verify.gap", "none")
+	span.Set("fleet.delivery_verify.attempt", attempt)
+	span.Set("fleet.delivery_verify.decision", "verified")
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
 	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
@@ -2231,7 +2252,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		}
 	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {
-		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
+		deliveryWakeSpan(q).Set("fleet.delivery_verify.decision", "result_refused")
+		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg,
+			deliveryRecoveryTelemetry{ReasonCode: deliveryRefusalCode(conflict)})
 	}
 	if err != nil {
 		return "", time.Time{}, err
@@ -2299,6 +2322,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	span := deliveryWakeSpan(q)
+	span.Set("fleet.delivery_verify.attempt", deliveryVerifyAttempt(len(attempts)))
+	span.Set("fleet.delivery_verify.gap", "none")
+	span.Set("fleet.delivery_verify.decision", "waiting")
 	_, installed := deliveryCheckInstallation(pr)
 	superseded, err := q.db().TaskDeliveryVerificationSuperseded(q.ctx(), db.TaskDeliveryVerificationSupersededParams{
 		VerificationKey: key, Attempt: int32(len(attempts) + 1),
@@ -2312,8 +2339,13 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		// the first isolated check of the newly installed target.
 		recoveryBlocked = ""
 	}
-	recover := func(reason string) (string, time.Time, error) {
-		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason)
+	var gapRefusal string
+	recover := func(reason, code string) (string, time.Time, error) {
+		if gapRefusal == "" {
+			span.Set("fleet.delivery_verify.decision", "recovery_required")
+		}
+		return "live check requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, reason,
+			deliveryRecoveryTelemetry{ReasonCode: firstString(gapRefusal, code), GapRefusalReason: gapRefusal})
 	}
 	var sessionID *string
 	var latestID string
@@ -2323,15 +2355,19 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	// A gap report settles at once: the same check is not run a second time (docs/contracts/task-lifecycle.md, Evidence gaps).
 	if e != nil && e.terminal() && hasDeliveryGapReport(e, key) {
+		span.Set("fleet.delivery_verify.gap", string(*e.Report.LiveCheckGap))
 		if *e.Report.LiveCheckGap == contract.LiveCheckGapUnavailableEvidence {
-			return recover("The delivery check had no access or no tool. Missing: " + truncateRunes(strings.TrimRight(strings.TrimSpace(*e.Report.Summary), "."), 500) +
-				". Repair it, then a task operator retries to run the check again")
+			gapRefusal = "unavailable_evidence"
+			traceDeliveryGapRefusal(q, gapRefusal)
+			return recover("The delivery check had no access or no tool. Missing: "+truncateRunes(strings.TrimRight(strings.TrimSpace(*e.Report.Summary), "."), 500)+
+				". Repair it, then a task operator retries to run the check again", "unavailable_evidence")
 		}
-		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
+		completed, refusal, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
+		gapRefusal = refusal
 		if err != nil || completed {
 			return "delivered, not observed", time.Time{}, err
 		}
-		return recover("The delivery check was not observed and the task cannot close by itself.")
+		return recover("The delivery check was not observed and the task cannot close by itself.", "live_check_unverified")
 	}
 	if recoveryBlocked == "" && installed && len(attempts) == 0 && latestID != "" {
 		landedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt) // Checked by deliveryCheckInstallation.
@@ -2358,19 +2394,23 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if exhausted && installed {
 		// Replay fences still prevent new turns. Settlement uses only retained
 		// installation and check reports.
-		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
+		completed, refusal, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
+		gapRefusal = refusal
 		if err != nil || completed {
 			return "delivered with verification gap", time.Time{}, err
 		}
 	}
 	if recoveryBlocked != "" {
+		if gapRefusal == "" {
+			span.Set("fleet.delivery_verify.decision", "replay_blocked")
+		}
 		return recoveryBlocked, time.Time{}, nil
 	}
 	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
-		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
+		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.", "budget_exhausted")
 	}
 	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" {
-		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
+		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.", "latest_turn_failed")
 	}
 	deadline := windowEnd
 	if installed {
@@ -2395,7 +2435,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if err != nil {
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code < 500 {
-			return recover(conflict.Msg)
+			return recover(conflict.Msg, deliveryRefusalCode(conflict))
 		}
 		return "", time.Time{}, err
 	}
@@ -2406,7 +2446,18 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: continued.ID,
 		Deadline: deadline, Attempt: int32(len(attempts) + 1),
 	})
+	if err == nil {
+		span.Set("fleet.delivery_verify.attempt", deliveryVerifyAttempt(len(attempts)+1))
+		span.Set("fleet.delivery_verify.decision", "admitted")
+	}
 	return "", now.Add(5 * time.Second), err
+}
+
+func deliveryVerifyAttempt(count int) string {
+	if count > 2 {
+		return "3+"
+	}
+	return strconv.Itoa(count)
 }
 
 func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string) string {
@@ -2468,11 +2519,11 @@ func reportedDeliveryGap(e *agentExecution, key string) bool {
 	return e.Observation == "confirmed" && e.terminal() && hasDeliveryGapReport(e, key)
 }
 
-func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string) error {
+func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string, telemetry ...deliveryRecoveryTelemetry) error {
 	if e == nil {
-		return taskRecoveryProblem(q, t, "", "", reason, "delivery")
+		return taskRecoveryProblem(q, t, "", "", reason, "delivery", telemetry...)
 	}
-	return taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "delivery")
+	return taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "delivery", telemetry...)
 }
 
 // Idle settlement also runs at startup, before a delivery wake can clear a
@@ -2732,7 +2783,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 // not succeed or whose report outcome is not succeeded.
 var (
 	errPurgedOriginal    = fail(409, "A required original of the selected result is no longer available")
-	errContradictingTurn = fail(409, "A later turn contradicts the selected result")
+	errContradictingTurn = deliveryRefusal("latest_turn_failed", "A later turn contradicts the selected result")
 	// The installed-check path selected a publisher whose owed original is purged.
 	errPurgedPublisherOriginal = fail(409, "A required publisher original is no longer available")
 	// The delivery ends at the merge and its exact publisher owes an original that is pending or failed.

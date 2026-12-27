@@ -978,6 +978,22 @@ func (q *Queries) TaskDeliveryReviewPublisher(ctx context.Context, arg TaskDeliv
 	return execution_id, err
 }
 
+const taskDeliveryStallRootRefresh = `-- name: TaskDeliveryStallRootRefresh :exec
+UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb
+WHERE id=$2 AND state='open' AND stall_since IS NOT NULL
+ AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb)
+`
+
+type TaskDeliveryStallRootRefreshParams struct {
+	Root []byte
+	ID   string
+}
+
+func (q *Queries) TaskDeliveryStallRootRefresh(ctx context.Context, arg TaskDeliveryStallRootRefreshParams) error {
+	_, err := q.db.Exec(ctx, taskDeliveryStallRootRefresh, arg.Root, arg.ID)
+	return err
+}
+
 const taskDeliveryVerificationAdmit = `-- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6)
@@ -1075,27 +1091,36 @@ func (q *Queries) TaskDeliveryVerificationSuperseded(ctx context.Context, arg Ta
 }
 
 const taskDeliveryVerifiedAt = `-- name: TaskDeliveryVerifiedAt :one
-SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
- WHERE e.task_id=$1 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+SELECT e.ended_at AS verified_at,
+ coalesce((SELECT max(v.attempt) FROM task_delivery_verification v WHERE v.execution_id=e.id
+   AND v.task_id=t.id AND v.project_id IS NOT DISTINCT FROM t.project_id
+   AND v.verification_key=$1::text),0)::int AS attempt
+FROM execution e JOIN task t ON t.id=e.task_id
+ WHERE e.task_id=$2 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
  AND e.data->'report'->>'outcome'='succeeded'
- AND e.data->'report'->>'liveCheck'=$2::text
+ AND e.data->'report'->>'liveCheck'=$1::text
  AND e.ended_at>=$3::timestamptz
  ORDER BY e.ended_at LIMIT 1
 `
 
 type TaskDeliveryVerifiedAtParams struct {
-	TaskID          *string
 	VerificationKey string
+	TaskID          *string
 	DeliveredAt     pgtype.Timestamptz
 }
 
-func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVerifiedAtParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt, arg.TaskID, arg.VerificationKey, arg.DeliveredAt)
-	var verified_at *time.Time
-	err := row.Scan(&verified_at)
-	return verified_at, err
+type TaskDeliveryVerifiedAtRow struct {
+	VerifiedAt *time.Time
+	Attempt    int32
+}
+
+func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVerifiedAtParams) (TaskDeliveryVerifiedAtRow, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt, arg.VerificationKey, arg.TaskID, arg.DeliveredAt)
+	var i TaskDeliveryVerifiedAtRow
+	err := row.Scan(&i.VerifiedAt, &i.Attempt)
+	return i, err
 }
 
 const taskDependencyCyclePath = `-- name: TaskDependencyCyclePath :one
@@ -2219,21 +2244,28 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 }
 
 const taskRecoveryProblemFind = `-- name: TaskRecoveryProblemFind :one
-SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
- AND data->>'taskId'=$1::text
- ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1
+SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='task-recovery'
+ AND data->>'taskId'=$1::text AND tombstoned_at IS NULL
+ AND stall_since IS NULL AND cause NOT LIKE '%:stalled'
+ ORDER BY seq DESC LIMIT 1
 `
 
 type TaskRecoveryProblemFindRow struct {
 	Seq        int64
 	OwnerBotID *string
 	Text       string
+	Data       []byte
 }
 
 func (q *Queries) TaskRecoveryProblemFind(ctx context.Context, taskID string) (TaskRecoveryProblemFindRow, error) {
 	row := q.db.QueryRow(ctx, taskRecoveryProblemFind, taskID)
 	var i TaskRecoveryProblemFindRow
-	err := row.Scan(&i.Seq, &i.OwnerBotID, &i.Text)
+	err := row.Scan(
+		&i.Seq,
+		&i.OwnerBotID,
+		&i.Text,
+		&i.Data,
+	)
 	return i, err
 }
 
@@ -2547,6 +2579,31 @@ func (q *Queries) TaskSessionContinuesPublisher(ctx context.Context, arg TaskSes
 	)
 	var i TaskSessionContinuesPublisherRow
 	err := row.Scan(&i.Continued, &i.InterveningIds)
+	return i, err
+}
+
+const taskStallNextAction = `-- name: TaskStallNextAction :one
+SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='task-recovery'
+ AND target_kind='task' AND target_id=$1::text AND tombstoned_at IS NULL AND stall_since IS NOT NULL
+ ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1
+`
+
+type TaskStallNextActionRow struct {
+	Seq        int64
+	OwnerBotID *string
+	Text       string
+	Data       []byte
+}
+
+func (q *Queries) TaskStallNextAction(ctx context.Context, taskID string) (TaskStallNextActionRow, error) {
+	row := q.db.QueryRow(ctx, taskStallNextAction, taskID)
+	var i TaskStallNextActionRow
+	err := row.Scan(
+		&i.Seq,
+		&i.OwnerBotID,
+		&i.Text,
+		&i.Data,
+	)
 	return i, err
 }
 

@@ -1475,7 +1475,7 @@ const retainedResultReconciliation = "The selected execution has no required ori
 
 var (
 	errRetainedResultReconciliation = fail(409, retainedResultReconciliation)
-	errMissingSuccessfulWorkReport  = fail(409, "The agent process finished without a successful work report")
+	errMissingSuccessfulWorkReport  = deliveryRefusal("missing_worker_report", "The agent process finished without a successful work report")
 )
 
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
@@ -1592,7 +1592,7 @@ func sessionDeliveredRun(q *Request, task db.Task, executionID string) (string, 
 func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	if e.Outcome == "failed" {
-		return none, fail(409, "The worker reported that the task is incomplete")
+		return none, deliveryRefusal("latest_turn_failed", "The worker reported that the task is incomplete")
 	}
 	if e.State != db.ExecutionStateSucceeded || e.Observation != db.ObservationConfirmed {
 		return none, fail(409, "Latest work has no confirmed successful result")

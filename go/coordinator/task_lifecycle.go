@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	neturl "net/url"
 	"slices"
 	"strconv"
@@ -819,16 +820,20 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "task closed", time.Time{}, err
 		}
 		disposition := "historical installed delivery gap eligible"
+		var telemetry deliveryRecoveryTelemetry
 		detail := "Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap."
 		if _, err := planHistoricalDeliveryGap(q, t, cache); err != nil {
 			var refusal *HTTPError
 			if !errors.As(err, &refusal) || refusal.Code >= 500 {
 				return "", time.Time{}, err
 			}
+			telemetry.GapRefusalReason = deliveryRefusalCode(refusal)
+			telemetry.ReasonCode = telemetry.GapRefusalReason
+			traceDeliveryGapRefusal(q, telemetry.GapRefusalReason)
 			disposition = "historical installed delivery ineligible for gap"
 			detail = "Fleet recorded a failure with a retained installation; delivery-gap completion is not eligible: " + refusal.Msg + "."
 		}
-		return disposition, time.Time{}, taskRecoveryProblem(q, t, "", "", detail, "delivery")
+		return disposition, time.Time{}, taskRecoveryProblem(q, t, "", "", detail, "delivery", telemetry)
 	}
 	if !openTask[string(t.State)] {
 		return "task closed", time.Time{}, nil
@@ -2404,7 +2409,7 @@ func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, 
 	return false, nil
 }
 
-func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) error {
+func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string, telemetry ...deliveryRecoveryTelemetry) error {
 	cause := taskRecoveryCause(firstString(t.ID, sid, eid), kind)
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
 	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
@@ -2427,6 +2432,19 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 		next = " Inspect retained receipts and confirm any external effects before authorizing corrective work."
 	}
 	data := map[string]string{"taskId": t.ID, "taskCode": deref(t.Code), "executionId": eid, "sessionId": sid, "reason": reason}
+	root := map[string]string{}
+	if kind == "delivery" {
+		root["rootReason"] = reason
+	}
+	if len(telemetry) != 0 {
+		if value := telemetry[0].ReasonCode; value != "" {
+			root["reasonCode"] = value
+		}
+		if value := telemetry[0].GapRefusalReason; value != "" {
+			root["gapRefusalReason"] = value
+		}
+	}
+	maps.Copy(data, root)
 	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, kind, data)
 	if err != nil {
 		return err
@@ -2459,6 +2477,9 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	}
 	if err == nil {
 		if open.StallStage != nil {
+			if kind == "delivery" && jsonPathString(open.Data, "stallKind") == deliveryProofStall {
+				return q.db().TaskDeliveryStallRootRefresh(q.ctx(), db.TaskDeliveryStallRootRefreshParams{ID: open.ID, Root: jsonBytes(root)})
+			}
 			return nil
 		}
 		if len(deadEndActions) > 0 {
@@ -2791,6 +2812,26 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	makeAction := func(kind contract.TaskNextActionKind, owner, ref, release string) *contract.TaskNextAction {
 		return &contract.TaskNextAction{Kind: kind, Owner: owner, Reference: ref, ReleaseCondition: release}
 	}
+	problemAction := func(seq int64, bot *string, reason string, data []byte) *contract.TaskNextAction {
+		owner := "coordinator"
+		if bot != nil {
+			owner = "bot:" + *bot
+		}
+		action := makeAction(contract.TaskNextActionKindReconcile, owner, problemCode(seq), reason)
+		action.ReasonCode = strPtr(jsonPathString(data, "reasonCode"))
+		action.GapRefusalReason = strPtr(jsonPathString(data, "gapRefusalReason"))
+		return action
+	}
+	if t.State == db.TaskStateFailed {
+		problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, "delivery"))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && jsonPathString(problem.Data, "gapRefusalReason") != "" {
+			return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
+		}
+		return nil, nil
+	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
 	if !openTask[string(t.State)] || deref(t.WaitReason) == deliveredResult {
 		return nil, nil
@@ -2885,14 +2926,22 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID); err == nil {
-		owner := "coordinator"
-		if problem.OwnerBotID != nil {
-			owner = "bot:" + *problem.OwnerBotID
-		}
-		return makeAction(contract.TaskNextActionKindReconcile, owner, problemCode(problem.Seq), problem.Text), nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+	stall, stallErr := q.db().TaskStallNextAction(q.ctx(), t.ID)
+	if stallErr != nil && !errors.Is(stallErr, pgx.ErrNoRows) {
+		return nil, stallErr
+	}
+	if stallErr == nil && jsonPathString(stall.Data, "stallKind") == recoveryExhaustedStall {
+		return problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data), nil
+	}
+	problem, problemErr := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID)
+	if problemErr != nil && !errors.Is(problemErr, pgx.ErrNoRows) {
+		return nil, problemErr
+	}
+	if stallErr == nil && (problemErr != nil || stall.Seq > problem.Seq) {
+		return problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data), nil
+	}
+	if problemErr == nil {
+		return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
 	}
 	wake, wakeErr := q.db().TaskWakeForAction(q.ctx(), &t.ID)
 	if wakeErr != nil && !errors.Is(wakeErr, pgx.ErrNoRows) {

@@ -190,7 +190,7 @@
     "TaskDerivedCheckRequest": {"type": "object", "additionalProperties": true},
     "TaskDerivedDrift": {"type": "object", "required": ["taskId", "stored", "expected"], "properties": {"taskId": {"type": "string"}, "stored": {}, "expected": {}}},
     "TaskNextActionKind": {"type":"string","enum":["pause","run","dispatch","question","dependency","delivery","acceptance","reconcile","unknown"]},
-    "TaskNextAction": {"type":"object","required":["kind","owner","reference","releaseCondition"],"properties":{"kind":{"$ref":"#/$defs/TaskNextActionKind"},"owner":{"type":"string"},"reference":{"type":"string"},"releaseCondition":{"type":"string"},"nextAttemptAt":{"type":"string"},"attempts":{"type":"integer"},"error":{"type":"string"}}},
+    "TaskNextAction": {"type":"object","required":["kind","owner","reference","releaseCondition"],"properties":{"kind":{"$ref":"#/$defs/TaskNextActionKind"},"owner":{"type":"string"},"reference":{"type":"string"},"releaseCondition":{"type":"string"},"reasonCode":{"type":"string"},"gapRefusalReason":{"type":"string"},"nextAttemptAt":{"type":"string"},"attempts":{"type":"integer"},"error":{"type":"string"}}},
     "SimilarOpenTask": {"type": "object", "required": ["code", "state", "createdBy", "createdAt"], "properties": {"code": {"type": ["string", "null"]}, "state": {"$ref": "#/$defs/TaskState"}, "createdBy": {"type": ["string", "null"]}, "createdAt": {"type": "string"}}},
     "TaskPausedRunStop": {
       "type": "object", "required": ["activeRuns", "runs", "outcome"],
