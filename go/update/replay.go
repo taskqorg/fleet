@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -126,6 +127,9 @@ func (r *replayRecord) runReplay(root, release, ver string) error {
 	if pressure {
 		if os.Getuid() == 0 || os.Getenv("FLEET_INPUT_DIR") != "" || os.Getenv("FLEET_EXECUTION_ID") != "" {
 			return errors.New("runtime authorization unavailable: use an authorized disposable VM outside an active Fleet run as a non-root user")
+		}
+		if err := authorizeReplayPressure(r.BootID); err != nil {
+			return fmt.Errorf("runtime authorization unavailable: %w", err)
 		}
 		runtimeDir = fmt.Sprintf("/run/user/%d", os.Getuid())
 	}
@@ -251,6 +255,26 @@ func (r *replayRecord) runReplay(root, release, ver string) error {
 		return fmt.Errorf("exact-release startup unavailable: %w", err)
 	}
 	return err
+}
+
+// The VM provisioner authorizes this boot. A replay caller cannot opt a host in.
+func authorizeReplayPressure(bootID string) error {
+	const permit = "/run/fleet-executor-replay"
+	info, err := os.Lstat(permit)
+	if err != nil {
+		return fmt.Errorf("disposable VM permit: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
+		return errors.New("disposable VM permit must be a root-owned regular file with no group or other write access")
+	}
+	data, err := os.ReadFile(permit)
+	if err != nil {
+		return fmt.Errorf("read disposable VM permit: %w", err)
+	}
+	if bootID == "" || strings.TrimSpace(string(data)) != bootID {
+		return errors.New("disposable VM permit does not authorize the current boot")
+	}
+	return nil
 }
 
 func replaySwap() ([]string, error) {

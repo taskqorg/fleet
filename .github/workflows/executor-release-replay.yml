@@ -36,8 +36,11 @@ jobs:
       - name: Build replay utility
         working-directory: go
         run: go build -ldflags "-X main.version=$(git rev-parse HEAD)" -o "$RUNNER_TEMP/fleet-update" ./update
-      - name: Enable scope manager on the disposable runner
-        run: sudo systemctl start "user@$(id -u).service"
+      - name: Authorize pressure on this disposable runner boot
+        run: |
+          sudo install -o root -g root -m 0444 /dev/null /run/fleet-executor-replay
+          sudo sh -c 'cat /proc/sys/kernel/random/boot_id > /run/fleet-executor-replay'
+          sudo systemctl start "user@$(id -u).service"
       - name: Replay exact executor release
         run: |
           set -o pipefail

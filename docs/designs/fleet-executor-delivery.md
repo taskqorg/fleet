@@ -28,7 +28,9 @@ Retain the replay record with the task, including the independently observed ins
 
 For Linux, dispatch **Executor release replay** in the Fleet repository with those pins. GitHub Actions stores the JSON as `executor-release-replay-linux`. When both the workflow run and the task are relevant, link the run and store its JSON on the task. A workflow run proves only the platform it exercised.
 
-On an already authorized disposable Windows WSL2 environment, run the installed verifier as the disposable user with a working systemd user manager:
+The disposable VM provisioner writes its current `/proc/sys/kernel/random/boot_id` to the root-owned `/run/fleet-executor-replay` file with mode `0444`. This is the runtime permit for pressure and belongs only to that authorized disposable environment and boot. The Linux workflow sets it up within its own runner. A missing, stale or writable permit leaves pressure unavailable.
+
+On an authorized disposable Windows WSL2 environment with this permit, run the installed verifier as the disposable user with a working systemd user manager:
 
 ```sh
 fleet-update replay-executor disposable '<vTAG>' '<full-commit>' win32 > executor-replay.json
