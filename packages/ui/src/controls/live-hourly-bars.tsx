@@ -14,6 +14,7 @@ export type LiveHourCursor = {
 
 export type LiveBarSample = {
   value: number | null;
+  unplotted?: string;
   partial?: boolean;
   reason?: string;
   related?: boolean;
@@ -46,6 +47,7 @@ export function LiveHourlyBars(p: {
   /** Resource readings in the logarithmic extension of the retained scale. */
   markResourcePeaks?: boolean;
   format: (value: number) => string;
+  onInspect?: (hour: number, preview: boolean) => void;
   onPin?: (hour: number, anchor: HTMLElement) => void;
 }) {
   let canvas!: HTMLCanvasElement;
@@ -53,7 +55,7 @@ export function LiveHourlyBars(p: {
     (p.cursor.toMs - p.cursor.hours * HOUR)) / HOUR);
   const dateAt = (i: number) => p.cursor.toMs - (p.cursor.hours - i) * HOUR;
   const active = () => index() >= 0 && index() < p.cursor.hours;
-  const samples = () => p.samples?.length === p.cursor.hours && p.samples.some(sample => sample.value != null)
+  const samples = () => p.samples?.length === p.cursor.hours && p.samples.some(sample => sample.value != null || sample.unplotted != null)
     ? p.samples : undefined;
   const scale = createMemo<Scale>(() => {
     if (p.scale) return p.scale;
@@ -62,7 +64,7 @@ export function LiveHourlyBars(p: {
   });
   const describe = (i: number) => {
     const s = samples()?.[i];
-    const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : 'Unavailable';
+    const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : s?.unplotted ?? 'Unavailable';
     const qualifier = s?.value == null ? undefined : s.value > scale()[1] ? 'Above the chart scale'
       : p.markResourcePeaks && scale()[0] < scale()[1] && s.value > scale()[0] ? 'Logarithmic extension' : undefined;
     return [utcClock(dateAt(i)), measured, s?.reason, qualifier, s?.related ? 'Related to the selected task' : undefined].filter(Boolean).join(' · ');
@@ -142,9 +144,17 @@ export function LiveHourlyBars(p: {
     const box = target.getBoundingClientRect();
     return Math.max(0, Math.min(p.cursor.hours - 1, Math.floor(p.cursor.hours * (x - box.left) / box.width)));
   };
-  const show = (i: number) => p.cursor.readout?.({ label: p.label, text: describe(i) });
-  const clear = () => { p.cursor.preview?.(); p.cursor.readout?.(); };
-  onCleanup(clear);
+  const show = (i: number, preview: boolean) => {
+    if (p.onInspect) p.onInspect(dateAt(i), preview);
+    else p.cursor.readout?.({ label: p.label, text: describe(i) });
+  };
+  let previewing = false;
+  const clear = (force = false) => {
+    if (force || previewing) p.cursor.preview?.();
+    previewing = false;
+    if (!p.onInspect) p.cursor.readout?.();
+  };
+  onCleanup(() => { if (previewing) clear(); });
   return <span class="live-hourly-bars" data-ui="live-hourly-bars" data-hours={p.cursor.hours} data-samples={samples() ? '' : undefined}>
     <Show when={samples()} fallback={<span class="live-hourly-dash" role="img" aria-label={p.label + ' unavailable'}>—</span>}>
       <canvas ref={canvas} aria-hidden="true" />
@@ -159,28 +169,36 @@ export function LiveHourlyBars(p: {
         onPointerMove={e => {
           if (e.pointerType !== 'mouse' || !p.cursor.preview) return;
           const i = pointerIndex(e.currentTarget, e.clientX);
-          p.cursor.preview(dateAt(i)); show(i);
+          previewing = true;
+          p.cursor.preview(dateAt(i)); show(i, true);
         }}
-        onPointerLeave={clear}
-        onPointerCancel={clear}
-        onBlur={clear}
-        onFocus={() => { if (active() && p.cursor.keep) show(index()); }}
-        onClick={e => {
-          if (!p.cursor.keep) return;
+        onPointerLeave={() => clear()}
+        onPointerCancel={() => clear()}
+        onBlur={() => clear()}
+        onFocus={() => { if (active() && p.cursor.keep && !p.onInspect) show(index(), false); }}
+        onPointerUp={e => {
+          if (e.pointerType !== 'touch' || !p.onInspect || !p.cursor.keep) return;
           const i = pointerIndex(e.currentTarget, e.clientX);
-          p.cursor.preview?.(); p.cursor.keep(dateAt(i)); show(i);
+          clear(true);
+          p.cursor.keep(dateAt(i));
+          show(i, false);
+        }}
+        onClick={e => {
+          if (!p.cursor.keep || (p.onInspect && e instanceof PointerEvent && e.pointerType === 'touch')) return;
+          const i = pointerIndex(e.currentTarget, e.clientX);
+          clear(true); p.cursor.keep(dateAt(i)); show(i, false);
           p.onPin?.(dateAt(i), e.currentTarget);
         }}
         onKeyDown={e => {
           if (!p.cursor.keep) return;
-          if (e.key === 'Escape') { e.preventDefault(); clear(); p.cursor.keep?.(); return; }
+          if (e.key === 'Escape') { e.preventDefault(); clear(true); p.cursor.keep?.(); return; }
           const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : e.key === 'PageUp' ? -24 : e.key === 'PageDown' ? 24 : 0;
           if (!step && !['Home', 'End', 'Enter', ' '].includes(e.key)) return;
           e.preventDefault();
           const next = e.key === 'Home' ? 0 : e.key === 'End' ? p.cursor.hours - 1 : Math.max(0, Math.min(p.cursor.hours - 1, index() + step));
-          p.cursor.preview?.();
+          clear(true);
           p.cursor.keep?.(dateAt(next));
-          show(next);
+          show(next, false);
           if (e.key === 'Enter' || e.key === ' ') p.onPin?.(dateAt(next), e.currentTarget);
         }} />
     </Show>

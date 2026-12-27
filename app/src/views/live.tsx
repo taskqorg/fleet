@@ -7,13 +7,13 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
-import type { AnalyticsSeriesExpandRequest, AnalyticsSeriesMetric, AnalyticsSeriesObservation, AnalyticsSeriesReply, DeliveryItem, LiveDeliveryHistoryReply, WorkStallRow } from '../../../contracts/generated/ops.ts';
+import type { AnalyticsSeriesExpandRequest, AnalyticsSeriesMetric, AnalyticsSeriesObservation, AnalyticsSeriesReply, DeliveryItem, LiveDeliveryHistoryReply, LiveHostHourly, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
   AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, InfiniteList, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHourlyBars, liveBarScales, type LiveHourCursor, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   zone,
-  timeOf, money, spendOf, utcClock, type SpendPair,
+  timeOf, money, spendOf, bytes, utcClock, utcDayLabel, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
@@ -34,7 +34,7 @@ import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import { hostNames, LiveHostResources } from './live-observations.tsx';
+import { hostNames, LiveHostResources, percent, selectedValue, type Resource } from './live-observations.tsx';
 import { failedWork, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, TaskRow } from '../../../contracts/generated/ops.ts';
@@ -252,7 +252,20 @@ export function Live(props: { wall: boolean }) {
   };
   const returnKeyOf = (node: HTMLElement) => node.dataset.liveReturn ?? node.dataset.returnKey ?? node.getAttribute('href');
   const [chartSelection, setChartSelection] = createSignal<LiveIndicesSelection>(returning ?? {});
-  const [chartPreview, previewChartHour] = createSignal<number>();
+  const [chartPreview, setChartPreview] = createSignal<number>();
+  type HostInspection = {
+    hostId: string;
+    metric: Resource | 'Starts';
+    hourly: () => LiveHostHourly | undefined;
+    scope: string;
+    hour: number;
+  };
+  const [previewInspection, setPreviewInspection] = createSignal<HostInspection>();
+  const [keptInspection, setKeptInspection] = createSignal<HostInspection>();
+  const previewChartHour = (hour?: number) => {
+    setPreviewInspection(undefined);
+    setChartPreview(hour);
+  };
   const [deliveryTask, setDeliveryTask] = createSignal<string>();
   const [activityTask, setActivityTask] = createSignal<string>();
   const relatedTask = () => activityTask() ?? deliveryTask();
@@ -284,7 +297,14 @@ export function Live(props: { wall: boolean }) {
     key: row => row.kind + ':' + row.id,
     opts: { revalidate: true },
   });
-  const replaceChartHour = (hour?: number) => setChartSelection({ ...chartSelection(), hour });
+  const selectCharts = (selection: LiveIndicesSelection) => {
+    if (selection.hour !== chartSelection().hour) setKeptInspection(undefined);
+    setChartSelection(selection);
+  };
+  const replaceChartHour = (hour?: number) => {
+    setKeptInspection(undefined);
+    setChartSelection({ ...chartSelection(), hour });
+  };
   const hourCursor: LiveHourCursor = {
     get hours() { return chartHours(); },
     get toMs() { return chartEnd(); },
@@ -304,6 +324,34 @@ export function Live(props: { wall: boolean }) {
       return hourly;
     };
   };
+  const inspectHost = (hostId: string, hourly: HostInspection['hourly'], metric: HostInspection['metric'], hour: number, preview: boolean) => {
+    if (access.value.state !== 'open') return;
+    const inspection = { hostId, hourly, metric, hour, scope: scopesKey() };
+    if (preview) setPreviewInspection(inspection);
+    else setKeptInspection(inspection);
+  };
+  const inspectedHostReading = createMemo(() => {
+    const preview = chartPreview();
+    const inspection = preview == null ? keptInspection() : previewInspection();
+    if (props.wall || !inspection || access.value.state !== 'open' || inspection.scope !== scopesKey() ||
+        !hostsOp.data?.hosts.some(host => host.id === inspection.hostId)) return;
+    const { hostId, hourly, metric, hour } = inspection;
+    const end = chartEnd();
+    if (hour !== hourCursor.selected || !(hour >= end - chartHours() * 3_600_000 && hour < end)) return;
+    const point = stale() ? undefined : hourly()?.points.find(entry => entry.fromMs === hour);
+    const observed = point && metric !== 'Starts' ? selectedValue(metric, point) : undefined;
+    const label = metric === 'Starts' ? metric : metric === 'Disk' ? 'Disk min free' : metric + ' peak';
+    const value = metric === 'Starts' ? point?.starts : observed &&
+      (metric === 'Disk' ? bytes(observed.value).text : percent(observed.value));
+    const coverage = metric === 'Starts'
+      ? point?.outsideStarts ? ` · ${point.outsideStarts} outside Focus` : ''
+      : observed && point && observed.observedMinutes < point.expectedMinutes
+        ? ` · ${observed.observedMinutes}/${point.expectedMinutes} min` : '';
+    return {
+      title: `${hostNames.get(hostId) ?? hostId} · ${utcDayLabel(new Date(hour))} ${utcClock(hour)}`,
+      text: `${label} ${value ?? 'unavailable'}${coverage}`,
+    };
+  });
   const deliveryHistory = useOp('live_delivery_history', () => Number.isFinite(chartEnd())
     ? {...scopeIds(), seriesVersion: 1, hours: chartHours(), toMs: chartEnd()} : null, { revalidate: true });
   const series = (metric: AnalyticsSeriesMetric, project?: string) => useOp('analytics_series', () => Number.isFinite(chartEnd())
@@ -995,21 +1043,24 @@ export function Live(props: { wall: boolean }) {
     <div ref={view} class="live" tabindex={-1} data-charts="B" data-density="1" data-ui="live" data-wall={props.wall ? '' : undefined} data-stale={stale() ? '' : undefined}
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <div ref={deliverySelectionMount} class="live-selection-slot" />
-      <Show when={canShowChecks()}>
+      <Show when={canShowChecks() || inspectedHostReading()}>
         <ShellStatus>
-          <span class={liveCheck() ? undefined : 'live-quiet-check'}>
+          <Show when={inspectedHostReading()}>{reading => <span class="live-figure-readout live-host-inspection" data-active="">
+            <strong>{reading().title}</strong><span>{reading().text}</span>
+          </span>}</Show>
+          <Show when={canShowChecks()}><span class={liveCheck() ? undefined : 'live-quiet-check'}>
             <Button label={liveCheck()?.label ?? "Open critical problem with paused owner"}
               icon="triangle-alert" iconOnly kind={liveCheck()?.kind ?? "danger"}
               onClick={e => {
                 const path = liveCheck()?.path;
                 if (path) go(path, { retainSource: true, opener: e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined });
               }} />
-          </span>
+          </span></Show>
         </ShellStatus>
       </Show>
       <Show when={canShowChecks() && prefsRead.value && compactSignals()}>{signals()}</Show>
       <LiveIndices timezone="UTC" data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
-        wall={props.wall} selection={chartSelection()} onSelection={setChartSelection}
+        wall={props.wall} selection={chartSelection()} onSelection={selectCharts}
         cursor={{hour: chartPreview(), preview: previewChartHour}}
         composition={{
           intake: <>
@@ -1095,14 +1146,16 @@ export function Live(props: { wall: boolean }) {
             <Show when={hostsOp.data} fallback={<HostBand name="Loading" state="loading" />}>
               <Show when={bands().length} fallback={<Empty text="No hosts yet. Register a host to run agents on it." action={props.wall ? undefined : <Button label="System › Hosts" icon="panels-top-left" onClick={() => go('/hosts')} />} />}>
                 <HostCapacity heading={head('Hosts', bands().length)} hosts={bands().map(b => b.host)} band={id => bands().find(b => b.id === id)?.props}
-                  history={hostHistory.data} hourly={hostHourly} fresh={fresh} now={now()} cursor={hourCursor}
-                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall}
+                  history={hostHistory.data} onInspectStarts={(id, hourly, hour, preview) => inspectHost(id, hourly, 'Starts', hour, preview)}
+                  hourly={hostHourly} fresh={fresh} now={now()} cursor={hourCursor}
+                  stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory) || hostHistory.stale} passive={props.wall}
                   opened={selectedHost()} onOpened={selectHost}
                   names={hostNames} runs={scopedHostRuns()} partial={hostScopePartial() || runsCapped() || !runnersOp.data || !!runnersOp.error}
                   recordedFrom={runsRecordedFrom()} stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
                   resources={(host, hourly, info) => <LiveHostResources host={host()} now={now()} hourly={hourly()}
                     legacy={hostHistory.data?.hosts.find(point => point.hostId === host().id)?.buckets.at(-1)}
-                    info={info} cursor={hourCursor} online={fresh(host()) && !stale() && !kept(hostsOp)} />} />
+                    info={info} cursor={hourCursor} onInspect={(metric, hour, preview) => inspectHost(host().id, hourly, metric, hour, preview)}
+                    online={fresh(host()) && !stale() && !kept(hostsOp)} />} />
               </Show>
             </Show>
           </section>
@@ -1216,7 +1269,7 @@ export function Live(props: { wall: boolean }) {
                 <DeliveryPace data={history()} passive={props.wall} updating={historyLoading()} onRelatedTask={setDeliveryTask} relatedTask={activityTask()}
                   selectionMount={deliverySelectionMount}
                   cursor={{previewHour: chartPreview(), keptHour: chartSelection().hour, preview: previewChartHour,
-                    keep: hour => setChartSelection({...chartSelection(), hour})}}
+                    keep: replaceChartHour}}
                   details={(repo, cell) => <LiveDeliveryDetails sample={cell} repo={repo}
                     subject={cell.pr == null ? undefined : history().subjects[String(cell.pr)]} />} />
               </>}</Show>
