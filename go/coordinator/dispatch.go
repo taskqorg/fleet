@@ -2399,7 +2399,8 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 				// Placement's transaction has rolled back, including any start command.
 				failure := err
 				err = a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-					return failDispatchExecution(q, id, failure.Error())
+					_, err := failDispatchExecution(q, id, failure.Error())
+					return err
 				})
 				if err != nil {
 					err = fmt.Errorf("quarantine after %v: %w", failure, err)
@@ -2424,32 +2425,33 @@ func dispatchPermanentError(err error) bool {
 	return code == "P0001" || strings.HasPrefix(code, "23") || errors.Is(err, errNotFound)
 }
 
-func failDispatchExecution(q *Request, id, reason string) error {
+func failDispatchExecution(q *Request, id, reason string) (bool, error) {
 	if err := lockExecutionTask(q, id); err != nil {
-		return err
+		return false, err
 	}
 	e, err := q.db().DispQueuedForFailure(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // a concurrent claim or stop won
+		return false, nil // a concurrent claim or stop won
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := executionTransition(q, id, executionEvent{To: "failed", Observation: "confirmed", Problem: &reason}); err != nil {
-		return err
+		return false, err
 	}
 	if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
-		return err
+		return false, err
 	}
 	if e.TaskID != nil {
 		if err := wakeTask(q, *e.TaskID); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return problemRaise(q, "dispatch", Problem{
+	err = problemRaise(q, "dispatch", Problem{
 		Cause: "dispatch-failure:" + id, Text: reason, ProjectID: deref(e.ProjectID),
 		Data: map[string]string{"executionId": id},
 	})
+	return err == nil, err
 }
 
 const botPausedWaitReason = "bot-paused"
@@ -2925,7 +2927,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return nil
 		}
 		if e.Dispatch != nil && e.Dispatch.OOMRetry != nil {
-			return failDispatchExecution(q, id, "The run ran out of memory and no eligible alternate has a larger free-memory budget")
+			settled, err := failDispatchExecution(q, id, "The run ran out of memory and no eligible alternate has a larger free-memory budget")
+			if err != nil || !settled {
+				return err
+			}
+			return recordDecision(q, &e, polling, cs, nil)
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
 		if first != nil {
@@ -2988,7 +2994,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				afterCommit(q, func() { a.wakeDispatch() })
 				return nil
 			}
-			return failDispatchExecution(q, id, reason+hostRefusalDetail(cs, reason))
+			_, err := failDispatchExecution(q, id, reason+hostRefusalDetail(cs, reason))
+			return err
 		}
 		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
