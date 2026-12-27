@@ -932,13 +932,13 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	if unresolvable {
-		repair, err := unscoped(q, func() (string, error) { return failedDeliveryCheckRepair(q, t) })
-		if err != nil {
-			return "", time.Time{}, err
+		failedRepair, err := reportFailedDeliveryCheckRepair(q, t)
+		if err != nil || failedRepair {
+			return "dependency recovery", deadlineWake, err
 		}
-		if repair != "" || blocked != "question" {
+		if blocked != "question" {
 			return "dependency recovery", deadlineWake, taskRecoveryProblem(q, t, "", "",
-				firstString(repair, "A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task."), "dependency")
+				"A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task.", "dependency")
 		}
 	}
 	if !unresolvable {
@@ -2492,7 +2492,13 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string, t
 	if err == nil {
 		if open.StallStage != nil {
 			if kind == "delivery" && jsonPathString(open.Data, "stallKind") == deliveryProofStall {
-				return q.db().TaskDeliveryStallRootRefresh(q.ctx(), db.TaskDeliveryStallRootRefreshParams{ID: open.ID, Root: jsonBytes(root)})
+				updated, err := q.db().TaskDeliveryStallRootRefresh(q.ctx(), db.TaskDeliveryStallRootRefreshParams{
+					ID: open.ID, Root: jsonBytes(root), Wake: root["reasonCode"] == deliveryRepairFailed,
+				})
+				if updated > 0 && root["reasonCode"] == deliveryRepairFailed && q.app != nil {
+					afterCommit(q, q.app.wakeBots)
+				}
+				return err
 			}
 			return nil
 		}

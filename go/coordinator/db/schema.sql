@@ -1968,7 +1968,6 @@ CREATE TABLE task_delivery_check_breaker (
   "signature" text NOT NULL,
   "verification_key" text NOT NULL,
   "execution_id" text NOT NULL,
-  "window_started_at" timestamp with time zone,
   "resumed_by" text,
   "repair_task_id" text
 );

@@ -633,7 +633,7 @@ func (q *Queries) TaskDeferredProblemWakes(ctx context.Context, taskID string) (
 }
 
 const taskDeliveryCheckBreaker = `-- name: TaskDeliveryCheckBreaker :one
-SELECT task_id, project_id, signature, verification_key, execution_id, window_started_at, resumed_by, repair_task_id FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2
+SELECT task_id, project_id, signature, verification_key, execution_id, resumed_by, repair_task_id FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2
 `
 
 type TaskDeliveryCheckBreakerParams struct {
@@ -650,32 +650,19 @@ func (q *Queries) TaskDeliveryCheckBreaker(ctx context.Context, arg TaskDelivery
 		&i.Signature,
 		&i.VerificationKey,
 		&i.ExecutionID,
-		&i.WindowStartedAt,
 		&i.ResumedBy,
 		&i.RepairTaskID,
 	)
 	return i, err
 }
 
-const taskDeliveryCheckBreakerArm = `-- name: TaskDeliveryCheckBreakerArm :exec
-UPDATE task_delivery_check_breaker SET window_started_at=$3
-WHERE task_id=$1 AND signature=$2 AND window_started_at IS NULL
-`
-
-type TaskDeliveryCheckBreakerArmParams struct {
-	TaskID          string
-	Signature       string
-	WindowStartedAt *time.Time
-}
-
-func (q *Queries) TaskDeliveryCheckBreakerArm(ctx context.Context, arg TaskDeliveryCheckBreakerArmParams) error {
-	_, err := q.db.Exec(ctx, taskDeliveryCheckBreakerArm, arg.TaskID, arg.Signature, arg.WindowStartedAt)
-	return err
-}
-
 const taskDeliveryCheckBreakerOpen = `-- name: TaskDeliveryCheckBreakerOpen :exec
 INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
-VALUES ($1,$2,$3,$4,$5) ON CONFLICT (task_id,signature) DO NOTHING
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT (task_id,signature) DO UPDATE
+SET verification_key=excluded.verification_key, execution_id=excluded.execution_id
+WHERE task_delivery_check_breaker.resumed_by IS NULL
+ AND task_delivery_check_breaker.verification_key<>excluded.verification_key
 `
 
 type TaskDeliveryCheckBreakerOpenParams struct {
@@ -698,47 +685,108 @@ func (q *Queries) TaskDeliveryCheckBreakerOpen(ctx context.Context, arg TaskDeli
 }
 
 const taskDeliveryCheckBreakerResume = `-- name: TaskDeliveryCheckBreakerResume :exec
-UPDATE task_delivery_check_breaker SET resumed_by=$3, repair_task_id=$4
+UPDATE task_delivery_check_breaker SET resumed_by=$3
 WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL
 `
 
 type TaskDeliveryCheckBreakerResumeParams struct {
-	TaskID       string
-	Signature    string
-	ResumedBy    *string
-	RepairTaskID *string
+	TaskID    string
+	Signature string
+	ResumedBy *string
 }
 
 func (q *Queries) TaskDeliveryCheckBreakerResume(ctx context.Context, arg TaskDeliveryCheckBreakerResumeParams) error {
-	_, err := q.db.Exec(ctx, taskDeliveryCheckBreakerResume,
-		arg.TaskID,
-		arg.Signature,
-		arg.ResumedBy,
-		arg.RepairTaskID,
-	)
+	_, err := q.db.Exec(ctx, taskDeliveryCheckBreakerResume, arg.TaskID, arg.Signature, arg.ResumedBy)
 	return err
 }
 
 const taskDeliveryCheckFailedRepair = `-- name: TaskDeliveryCheckFailedRepair :one
-SELECT coalesce(b.code,'the linked repair')::text AS repair,
+SELECT c.execution_id, coalesce(b.code,'the linked repair')::text AS repair,
  (CASE WHEN b.project_id IS NOT DISTINCT FROM d.project_id THEN b.state::text ELSE 'became unavailable' END)::text AS state
-FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
-WHERE d.task_id=$1 AND d.kind='blocks' AND b.state IN ('failed','cancelled')
- AND EXISTS (SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
-  WHERE c.task_id=d.task_id AND c.verification_key=p.verification_key AND c.resumed_by IS NULL)
-ORDER BY b.id LIMIT 1
+FROM task_delivery_check_breaker c
+JOIN task_delivery_result p ON p.task_id=c.task_id AND p.verification_key=c.verification_key
+JOIN task_dependency d ON d.task_id=c.task_id AND d.depends_on_task_id=c.repair_task_id AND d.kind='blocks'
+JOIN task b ON b.id=d.depends_on_task_id
+JOIN execution e ON e.id=c.execution_id
+WHERE c.task_id=$1 AND c.resumed_by IS NULL AND b.state IN ('failed','cancelled')
+ORDER BY e.seq DESC,c.signature LIMIT 1
 `
 
 type TaskDeliveryCheckFailedRepairRow struct {
-	Repair string
-	State  string
+	ExecutionID string
+	Repair      string
+	State       string
 }
 
 func (q *Queries) TaskDeliveryCheckFailedRepair(ctx context.Context, taskID string) (TaskDeliveryCheckFailedRepairRow, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryCheckFailedRepair, taskID)
 	var i TaskDeliveryCheckFailedRepairRow
-	err := row.Scan(&i.Repair, &i.State)
+	err := row.Scan(&i.ExecutionID, &i.Repair, &i.State)
 	return i, err
+}
+
+const taskDeliveryCheckRepairLink = `-- name: TaskDeliveryCheckRepairLink :execrows
+UPDATE task_delivery_check_breaker SET repair_task_id=$1
+WHERE (task_id,signature)=(
+ SELECT c.task_id,c.signature FROM task_delivery_check_breaker c
+ JOIN task_delivery_result p ON p.task_id=c.task_id AND p.verification_key=c.verification_key
+ JOIN execution e ON e.id=c.execution_id
+ WHERE c.task_id=$2::text AND c.resumed_by IS NULL
+ ORDER BY e.seq DESC,c.signature LIMIT 1
+)
+`
+
+type TaskDeliveryCheckRepairLinkParams struct {
+	RepairTaskID *string
+	TaskID       string
+}
+
+func (q *Queries) TaskDeliveryCheckRepairLink(ctx context.Context, arg TaskDeliveryCheckRepairLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taskDeliveryCheckRepairLink, arg.RepairTaskID, arg.TaskID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const taskDeliveryCheckRepairProof = `-- name: TaskDeliveryCheckRepairProof :one
+SELECT p.task_id, p.project_id, p.proof, p.verification_key, p.stage_since FROM task_dependency d
+JOIN task b ON b.id=d.depends_on_task_id
+JOIN task_delivery_result p ON p.task_id=b.id AND p.project_id IS NOT DISTINCT FROM b.project_id
+WHERE d.task_id=$1 AND d.depends_on_task_id=$2 AND d.kind='blocks' AND task_result_ready(b.id)
+`
+
+type TaskDeliveryCheckRepairProofParams struct {
+	TaskID          string
+	DependsOnTaskID string
+}
+
+func (q *Queries) TaskDeliveryCheckRepairProof(ctx context.Context, arg TaskDeliveryCheckRepairProofParams) (TaskDeliveryResult, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryCheckRepairProof, arg.TaskID, arg.DependsOnTaskID)
+	var i TaskDeliveryResult
+	err := row.Scan(
+		&i.TaskID,
+		&i.ProjectID,
+		&i.Proof,
+		&i.VerificationKey,
+		&i.StageSince,
+	)
+	return i, err
+}
+
+const taskDeliveryCheckRepairUnlink = `-- name: TaskDeliveryCheckRepairUnlink :exec
+UPDATE task_delivery_check_breaker SET repair_task_id=NULL
+WHERE task_id=$1 AND repair_task_id=$2 AND resumed_by IS NULL
+`
+
+type TaskDeliveryCheckRepairUnlinkParams struct {
+	TaskID       string
+	RepairTaskID *string
+}
+
+func (q *Queries) TaskDeliveryCheckRepairUnlink(ctx context.Context, arg TaskDeliveryCheckRepairUnlinkParams) error {
+	_, err := q.db.Exec(ctx, taskDeliveryCheckRepairUnlink, arg.TaskID, arg.RepairTaskID)
+	return err
 }
 
 const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
@@ -1087,20 +1135,26 @@ func (q *Queries) TaskDeliveryReviewPublisher(ctx context.Context, arg TaskDeliv
 	return execution_id, err
 }
 
-const taskDeliveryStallRootRefresh = `-- name: TaskDeliveryStallRootRefresh :exec
-UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb
-WHERE id=$2 AND state='open' AND stall_since IS NOT NULL
+const taskDeliveryStallRootRefresh = `-- name: TaskDeliveryStallRootRefresh :execrows
+UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb,
+ wake_reason = CASE WHEN $2::boolean AND phase<>'snoozed' AND question_id IS NULL
+                    THEN 'changed' ELSE wake_reason END
+WHERE id=$3 AND state='open' AND stall_since IS NOT NULL
  AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb)
 `
 
 type TaskDeliveryStallRootRefreshParams struct {
 	Root []byte
+	Wake bool
 	ID   string
 }
 
-func (q *Queries) TaskDeliveryStallRootRefresh(ctx context.Context, arg TaskDeliveryStallRootRefreshParams) error {
-	_, err := q.db.Exec(ctx, taskDeliveryStallRootRefresh, arg.Root, arg.ID)
-	return err
+func (q *Queries) TaskDeliveryStallRootRefresh(ctx context.Context, arg TaskDeliveryStallRootRefreshParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taskDeliveryStallRootRefresh, arg.Root, arg.Wake, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskDeliveryVerificationAdmit = `-- name: TaskDeliveryVerificationAdmit :exec
@@ -3354,7 +3408,8 @@ func (q *Queries) TaskWakeBlocker(ctx context.Context, id string) error {
 const taskWakeDependents = `-- name: TaskWakeDependents :many
 SELECT d.task_id, (coalesce(b.state='completed',false) AND EXISTS (
  SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
- WHERE c.task_id=d.task_id AND c.verification_key=p.verification_key AND c.resumed_by IS NULL
+ WHERE c.task_id=d.task_id AND c.repair_task_id=d.depends_on_task_id
+  AND c.verification_key=p.verification_key AND c.resumed_by IS NULL
 ))::boolean AS stagger
 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.depends_on_task_id=$2::text AND d.kind='blocks'

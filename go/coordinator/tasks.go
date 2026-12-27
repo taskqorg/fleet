@@ -2681,6 +2681,7 @@ type newTask struct {
 	ProjectID, ExpectedOutcome, Priority, ResultDestination *string
 	BotID                                                   *string
 	Title, CreatedBy, DirectedBy, BlocksTaskID              string
+	DeliveryRepair                                          bool
 	CompletionRequirements                                  json.RawMessage
 	DependsOn                                               []string
 	RequireVisualImpact                                     bool       // public Fleet intake requires the caller to classify scope
@@ -2810,6 +2811,9 @@ func insertTask(q *Request, v newTask) (string, error) {
 		}
 	}
 	var dependent db.Task
+	if v.DeliveryRepair && v.BlocksTaskID == "" {
+		return "", fail(400, "deliveryRepair requires blocksTaskId")
+	}
 	if v.BlocksTaskID != "" {
 		dependent, err = taskLoad(q, v.BlocksTaskID)
 		if err != nil {
@@ -2870,6 +2874,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		}
 		if _, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
 			return "", err
+		}
+		if v.DeliveryRepair {
+			if err := linkDeliveryCheckRepair(q, dependent.ID, id); err != nil {
+				return "", err
+			}
 		}
 		if err := wakeTask(q, dependent.ID); err != nil {
 			return "", err
@@ -3153,6 +3162,9 @@ func changeTaskDependency(q *Request, taskID string, project *string, blocker, r
 		}
 		if n == 0 {
 			return fail(409, "The task has no matching dependency")
+		}
+		if err := q.db().TaskDeliveryCheckRepairUnlink(q.ctx(), db.TaskDeliveryCheckRepairUnlinkParams{TaskID: taskID, RepairTaskID: &blocker}); err != nil {
+			return err
 		}
 	}
 	if replacement != "" {

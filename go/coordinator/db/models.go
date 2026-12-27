@@ -2501,7 +2501,6 @@ type TaskDeliveryCheckBreaker struct {
 	Signature       string
 	VerificationKey string
 	ExecutionID     string
-	WindowStartedAt *time.Time
 	ResumedBy       *string
 	RepairTaskID    *string
 }

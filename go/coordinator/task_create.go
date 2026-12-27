@@ -161,7 +161,7 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		id, err = createTask(q, newTask{NotBefore: notBefore, RepositoryID: r.RepositoryId, ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title,
 			ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority, CompletionRequirements: r.CompletionRequirements,
 			ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
-			DependsOn: r.DependsOn, BlocksTaskID: deref(r.BlocksTaskId),
+			DependsOn: r.DependsOn, BlocksTaskID: deref(r.BlocksTaskId), DeliveryRepair: isTrue(r.DeliveryRepair),
 			HoldReason: deref(r.HoldReason),
 			Held:       q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held),
 			Youtrack:   q.taskYoutrack, RequireVisualImpact: true})
