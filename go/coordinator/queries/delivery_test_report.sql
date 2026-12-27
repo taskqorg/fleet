@@ -67,10 +67,12 @@ WHERE completed_at < $1 AND compressed_report IS NOT NULL;
 -- name: DeliveryTestExpireSummaries :exec
 DELETE FROM delivery_test_report WHERE completed_at < $1;
 
--- name: DeliveryTestRead :one
-SELECT state, runner, event, completed_at, summary, source_run_id, source_attempt,
+-- name: DeliveryTestRead :many
+SELECT job_id, state, runner, event, completed_at, summary, source_run_id, source_attempt, conclusion,
  CASE WHEN sqlc.arg(include_details)::boolean THEN compressed_report END::bytea AS details
-FROM delivery_test_report WHERE run_id = $1 AND attempt = $2 AND job_id = $3;
+FROM delivery_test_report
+WHERE run_id = $1 AND attempt = $2 AND (sqlc.narg(job_id)::bigint IS NULL OR job_id = sqlc.narg(job_id))
+ORDER BY job_id LIMIT 2;
 
 -- name: DeliveryTestBaseline :many
 SELECT summary FROM delivery_test_report

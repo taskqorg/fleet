@@ -245,6 +245,19 @@ func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64,
 	if response.Jobs == nil {
 		return nil, fmt.Errorf("CI report attempt jobs response has no jobs list")
 	}
+	if response.TotalCount > len(response.Jobs) {
+		return nil, fmt.Errorf("CI report attempt jobs list is truncated")
+	}
+	var found bool
+	for _, job := range response.Jobs {
+		if job.Name != "go-test" {
+			continue
+		}
+		if found {
+			return nil, fmt.Errorf("CI report attempt has more than one go-test job")
+		}
+		found = true
+	}
 	for _, job := range response.Jobs {
 		if job.Name != "go-test" {
 			continue
@@ -300,7 +313,7 @@ func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64,
 				}
 				row.ArtifactID, row.ArchiveDigest = &artifact.Artifact, &artifact.SHA256
 				row.CompressedReport = compressed
-				row.Summary = jsonBytes(report.summary())
+				row.Summary = jsonBytes(report.summary(job))
 			}
 		} else if row.State == "missing" {
 			if job.Steps == nil && row.Conclusion != "skipped" {
@@ -310,9 +323,6 @@ func collectCITestAttempt(ctx context.Context, a *App, run dhRun, attempt int64,
 			continue
 		}
 		return &row, nil
-	}
-	if response.TotalCount > len(response.Jobs) {
-		return nil, fmt.Errorf("CI report go-test job is unknown in a truncated jobs list")
 	}
 	return nil, nil
 }
@@ -325,10 +335,15 @@ type ciTestTiming struct {
 
 type ciTestSummary struct {
 	Compile, Execution *float64
+	Wait               *float64   `json:",omitempty"`
+	Preparation        *float64   `json:",omitempty"`
+	Remaining          *float64   `json:",omitempty"`
+	JobCreated         *time.Time `json:",omitempty"`
+	JobStarted         *time.Time `json:",omitempty"`
 	Tests              []ciTestTiming
 }
 
-func (r ciTestReport) summary() ciTestSummary {
+func (r ciTestReport) summary(job ciJob) ciTestSummary {
 	tests := []ciTestTiming{}
 	for _, stream := range r.Streams {
 		if stream.Cached {
@@ -338,5 +353,25 @@ func (r ciTestReport) summary() ciTestSummary {
 			tests = append(tests, ciTestTiming{stream.Pkg, test.Name, test.Outcome, stream.Shard, test.Group, test.Repeat, test.Elapsed})
 		}
 	}
-	return ciTestSummary{r.Compile, r.Execution, tests}
+	out := ciTestSummary{Compile: r.Compile, Execution: r.Execution, Tests: tests}
+	if ms := msBetween(&job.CreatedAt, &job.StartedAt); ms != nil {
+		out.Wait = ptr(float64(*ms) / 1000)
+		created, _ := time.Parse(time.RFC3339, job.CreatedAt)
+		out.JobCreated = &created
+	}
+	start, startErr := time.Parse(time.RFC3339, job.StartedAt)
+	end, endErr := time.Parse(time.RFC3339, deref(job.CompletedAt))
+	if startErr == nil {
+		out.JobStarted = &start
+	}
+	insideJob := func(t *time.Time) bool {
+		return startErr == nil && endErr == nil && t != nil && !t.Before(start) && !t.After(end)
+	}
+	if insideJob(r.CompileStart) {
+		out.Preparation = ptr(r.CompileStart.Sub(start).Seconds())
+	}
+	if insideJob(r.TestEnd) {
+		out.Remaining = ptr(end.Sub(*r.TestEnd).Seconds())
+	}
+	return out
 }

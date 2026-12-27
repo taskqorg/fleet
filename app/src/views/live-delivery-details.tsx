@@ -3,6 +3,7 @@ import type { DeliveryHistoryReply, DeliveryJob, LiveDeliveryCell, LiveDeliveryS
 import type { LinkedDeliveryMeasurement } from '../../../packages/ui/src/controls/delivery-pace.tsx';
 import { durationSeconds } from '../../../packages/ui/src/index.ts';
 import { useOp } from '../store.ts';
+import { LiveDeliveryTests } from './live-delivery-tests.tsx';
 
 const githubLink = (url?: string) => url?.startsWith('https://github.com/') ? url : undefined;
 const exact = (ms: number) => durationSeconds(ms / 1000);
@@ -55,6 +56,11 @@ export function LiveDeliveryDetails(p: { sample: LiveDeliveryCell | LinkedDelive
     const base = `https://github.com/${p.repo}/actions/runs/${run.id}`;
     if (run.url === base) return `${base}/attempts/${run.attempt}`;
   };
+  const testIdentity = () => {
+    if (p.repo !== 'taskqorg/fleet' || p.sample.pr != null && !authorized()) return;
+    const run = evidence();
+    return run?.id && run.attempt ? `${run.id}/${run.attempt}` : undefined;
+  };
   const job = () => evidence()?.job;
   const jobLink = () => {
     const run = evidence(), step = job();
@@ -62,20 +68,27 @@ export function LiveDeliveryDetails(p: { sample: LiveDeliveryCell | LinkedDelive
     const expected = `https://github.com/${p.repo}/actions/runs/${run.id}/job/${step.id}`;
     if (step.url === expected) return step.url;
   };
+  const haveActions = () => !!(githubLink(p.subject?.url) || p.subject?.taskCode || attempt() || jobLink() || githubLink(release()?.workflow?.url));
+  const links = () => <>
+    <Show when={githubLink(p.subject?.url)}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">PR #{p.sample.pr}</a>}</Show>
+    <Show when={p.subject?.taskCode}>{code => <a href={`/tasks/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Task</a>}</Show>
+    <Show when={attempt()}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">CI attempt {evidence()?.attempt}</a>}</Show>
+    <Show when={jobLink()}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">Job</a>}</Show>
+    <Show when={githubLink(release()?.workflow?.url)}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">Release</a>}</Show>
+  </>;
   return <>
     <Show when={history.error}><p class="muted">Additional delivery details unavailable.</p></Show>
     <Show when={job()}>{step =>
       <div class="dv-focus"><span>{step().name} · {exact(step().durationMs)}</span>
         <span>Runner wait · {step().waitMs > 0 ? exact(step().waitMs) : '–'}</span></div>}
     </Show>
-    <Show when={githubLink(p.subject?.url) || p.subject?.taskCode || attempt() || jobLink() || githubLink(release()?.workflow?.url)}>
-      <div class="cd-actions">
-        <Show when={githubLink(p.subject?.url)}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">PR #{p.sample.pr}</a>}</Show>
-        <Show when={p.subject?.taskCode}>{code => <a href={`/tasks/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Task</a>}</Show>
-        <Show when={attempt()}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">CI attempt {evidence()?.attempt}</a>}</Show>
-        <Show when={jobLink()}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">Job</a>}</Show>
-        <Show when={githubLink(release()?.workflow?.url)}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">Release</a>}</Show>
-      </div>
-    </Show>
+    <Show keyed when={testIdentity()} fallback={
+      <Show when={haveActions()}><div class="cd-actions">{links()}</div></Show>
+    }>{identity => {
+      const [run, attempt] = identity.split('/').map(Number);
+      return <LiveDeliveryTests run={run} attempt={attempt} existingJobUrl={jobLink()} haveActions={haveActions()}>
+        {links()}
+      </LiveDeliveryTests>;
+    }}</Show>
   </>;
 }

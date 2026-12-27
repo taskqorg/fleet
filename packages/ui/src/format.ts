@@ -30,11 +30,15 @@ export function exact(t: number): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** Minute-resolution clock for observations displayed in UTC. */
-export function utcClock(t: number): string {
+/** Clock for observations displayed in UTC, with seconds when the measurement needs them. */
+export function utcClock(t: number, withSeconds = false): string {
   const d = new Date(t);
-  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}${withSeconds ? ':' + pad(d.getUTCSeconds()) : ''} UTC`;
 }
+
+/** Seconds with fractional precision for CI test measurements. */
+const secondsFormatter = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+export const measuredSeconds = (value: number) => `${secondsFormatter.format(value)} s`;
 
 export function zonedTime(t: number, zone: string): string {
   const options: Intl.DateTimeFormatOptions = {
