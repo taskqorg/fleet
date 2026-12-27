@@ -592,7 +592,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
-	if jsonPathString(question.Data, "problemId") != "" {
+	if questionReplyOwnedByProblem(question) {
 		return "decision recorded", time.Time{}, nil
 	}
 	defer carriesPerson(q, deref(question.AnsweredBy))()
@@ -726,6 +726,9 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "asking session requires recovery", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
 			"The answer is retained, but the reply session is unavailable or its authority changed.", "reply")
 	}
+	if w.CursorID != nil {
+		return reconcileQuestionAnswerRead(q, now, t, question, sid, *w.CursorID)
+	}
 	asking, err := executionMaybe(q, runID)
 	if err != nil {
 		return "", time.Time{}, err
@@ -766,6 +769,57 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "ordinary message admitted", time.Time{}, err
 	}
 	return "ordinary message recorded", time.Time{}, err
+}
+
+func obsoleteQueuedReply(q *Request, m agentQueued) (string, error) {
+	id, reply := strings.CutPrefix(m.RequestID, "reply:")
+	if !reply || m.Source != "wake" {
+		return "", nil
+	}
+	question, err := q.db().TaskQuestion(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (question.State != db.QuestionStateAnswered || question.TombstonedAt != nil) {
+		return "question no longer answered", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if questionReplyOwnedByProblem(question) {
+		return "answer belongs to Problem", nil
+	}
+	session, err := sessionMaybe(q, m.SessionID)
+	if err != nil {
+		return "", err
+	}
+	if session == nil || session.TaskID != m.TaskID || session.ProjectID != m.ProjectID {
+		return "reply conversation changed scope", nil
+	}
+	return "", nil
+}
+
+func reconcileQuestionAnswerRead(q *Request, now time.Time, t db.Task, question db.Question, sid, readerID string) (string, time.Time, error) {
+	reader, err := executionMaybe(q, readerID)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if reader != nil && reader.SessionID == sid && !reader.terminal() {
+		return "waiting for answer read confirmation", now.Add(5 * time.Second), nil
+	}
+	if reader != nil && reader.SessionID == sid && reader.State == "succeeded" && reader.Observation == "confirmed" {
+		results, err := q.db().QuestionAnswerReadResults(q.ctx(), db.QuestionAnswerReadResultsParams{ExecutionID: readerID, QuestionID: question.ID})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		for _, result := range results {
+			var read agentQuestion
+			isError, _ := jsonBool(recOf(result)["isError"])
+			if !isError && json.Unmarshal([]byte(outputText(result)), &read) == nil &&
+				read.ID == question.ID && read.State == string(db.QuestionStateAnswered) && read.Answer == deref(question.Answer) {
+				return "read by asking session", time.Time{}, nil
+			}
+		}
+	}
+	return "reply receipt needs recovery", time.Time{}, taskRecoveryProblem(q, t, readerID, sid,
+		fmt.Sprintf("Fleet retained the answer to %s, but the asking execution has no confirmed read result.", firstString(deref(question.Code), "the question")), "reply")
 }
 
 func questionReplyReceipt(q *Request, sid, requestID, text string) (string, bool, error) {

@@ -45,6 +45,12 @@ SELECT * FROM event WHERE execution_id=$1 ORDER BY seq;
 -- name: EventByID :one
 SELECT * FROM event WHERE id=$1;
 
+-- name: QuestionAnswerReadResults :many
+SELECT (payload#>'{data,item,result}')::jsonb AS result FROM event
+WHERE execution_id = @execution_id::text AND type='item.completed' AND NOT delta AND tombstoned_at IS NULL
+ AND payload#>>'{data,item,server}'='fleet' AND payload#>>'{data,item,tool}'='ask'
+ AND payload#>>'{data,item,status}'='completed' AND payload#>>'{data,item,arguments,resume}' = @question_id::text;
+
 -- name: LegacyDraftRequestMatches :one
 -- Old pack reservations have no request ID. Reuse only when the producing
 -- execution's retained draft attempts all identify the same timed-out request.

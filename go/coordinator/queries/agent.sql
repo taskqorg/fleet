@@ -91,7 +91,7 @@ WHERE (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id)
  AND (sqlc.narg(steer_command_id)::text IS NULL OR steer_command_id = sqlc.narg(steer_command_id))
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id=queued_message.request_id
   AND queued_message.source='wake' AND queued_message.state='cancelled'
-  AND w.kind='reply' AND w.disposition='read by asking session')
+  AND w.kind='reply' AND (w.disposition='read by asking session' OR w.cursor_id IS NOT NULL))
 ORDER BY seq;
 
 -- name: QueuedMessageForWithdrawal :one

@@ -3407,6 +3407,30 @@ func (q *Queries) TaskWakeBlocker(ctx context.Context, id string) error {
 	return err
 }
 
+const taskWakeClaimAnswerRead = `-- name: TaskWakeClaimAnswerRead :exec
+WITH seen AS (
+ UPDATE task_wake w SET cursor_id = $2::text,disposition=NULL,wait_reason='waiting for answer read confirmation'
+ WHERE w.id = $3::text AND w.kind='reply' AND w.cursor_id IS NULL
+ AND (w.disposition IS NULL OR w.disposition='ordinary message recorded')
+ AND NOT EXISTS (SELECT 1 FROM message m WHERE m.session_id = $1::text AND m.request_id=w.id AND m.source='wake')
+ RETURNING w.id
+)
+UPDATE queued_message m SET state='cancelled' FROM seen
+WHERE m.session_id = $1::text AND m.request_id=seen.id AND m.source='wake' AND m.state='queued'
+`
+
+type TaskWakeClaimAnswerReadParams struct {
+	SessionID   string
+	ExecutionID string
+	ID          string
+}
+
+// A reply wake's cursor retains the execution that attempted the direct read.
+func (q *Queries) TaskWakeClaimAnswerRead(ctx context.Context, arg TaskWakeClaimAnswerReadParams) error {
+	_, err := q.db.Exec(ctx, taskWakeClaimAnswerRead, arg.SessionID, arg.ExecutionID, arg.ID)
+	return err
+}
+
 const taskWakeDependents = `-- name: TaskWakeDependents :many
 SELECT d.task_id, (coalesce(b.state='completed',false) AND EXISTS (
  SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
@@ -3624,20 +3648,6 @@ func (q *Queries) TaskWakeQuestionTask(ctx context.Context, id string) (*string,
 	var task_id *string
 	err := row.Scan(&task_id)
 	return task_id, err
-}
-
-const taskWakeReadAnswer = `-- name: TaskWakeReadAnswer :exec
-WITH seen AS (
- UPDATE task_wake w SET disposition='read by asking session',wait_reason=NULL
- WHERE w.id=$1 AND w.kind='reply' AND (w.disposition IS NULL OR w.disposition='ordinary message recorded') RETURNING w.id
-)
-UPDATE queued_message m SET state='cancelled' FROM seen
-WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued'
-`
-
-func (q *Queries) TaskWakeReadAnswer(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, taskWakeReadAnswer, id)
-	return err
 }
 
 const taskWakeReplyTarget = `-- name: TaskWakeReplyTarget :one

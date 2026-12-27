@@ -663,3 +663,35 @@ func (q *Queries) LegacyDraftRequestMatches(ctx context.Context, arg LegacyDraft
 	err := row.Scan(&column_1)
 	return column_1, err
 }
+
+const questionAnswerReadResults = `-- name: QuestionAnswerReadResults :many
+SELECT (payload#>'{data,item,result}')::jsonb AS result FROM event
+WHERE execution_id = $1::text AND type='item.completed' AND NOT delta AND tombstoned_at IS NULL
+ AND payload#>>'{data,item,server}'='fleet' AND payload#>>'{data,item,tool}'='ask'
+ AND payload#>>'{data,item,status}'='completed' AND payload#>>'{data,item,arguments,resume}' = $2::text
+`
+
+type QuestionAnswerReadResultsParams struct {
+	ExecutionID string
+	QuestionID  string
+}
+
+func (q *Queries) QuestionAnswerReadResults(ctx context.Context, arg QuestionAnswerReadResultsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, questionAnswerReadResults, arg.ExecutionID, arg.QuestionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var result []byte
+		if err := rows.Scan(&result); err != nil {
+			return nil, err
+		}
+		items = append(items, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
