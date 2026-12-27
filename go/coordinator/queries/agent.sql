@@ -3,8 +3,9 @@
 
 -- name: AgentTranscriptArtifacts :many
 -- The artifacts of a session's executions, in creation order (a handoff's results).
-SELECT a.execution_id, a.name, a.content_hash FROM artifact a
+SELECT a.execution_id, a.id, a.name, a.content_hash FROM artifact a
 WHERE a.execution_id IN (SELECT e.id FROM execution e WHERE e.session_id = @session_id::text)
+AND a.state = 'stored' AND a.tombstoned_at IS NULL
 ORDER BY a.seq;
 
 -- name: AgentExecutionLink :one

@@ -1223,6 +1223,19 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 	return items, nil
 }
 
+const taskFailureFollowUp = `-- name: TaskFailureFollowUp :one
+SELECT (data->'taskFailureTriage'->>'followUpCode')::text AS code FROM question
+WHERE task_id=$1 AND state='answered' AND nullif(data->'taskFailureTriage'->>'followUpCode', '') IS NOT NULL
+ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) TaskFailureFollowUp(ctx context.Context, taskID *string) (string, error) {
+	row := q.db.QueryRow(ctx, taskFailureFollowUp, taskID)
+	var code string
+	err := row.Scan(&code)
+	return code, err
+}
+
 const taskFailureRoomSession = `-- name: TaskFailureRoomSession :one
 SELECT w.session_id
 FROM telegram_work w JOIN session s ON s.id=w.session_id AND s.tombstoned_at IS NULL

@@ -2196,6 +2196,18 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
 // runAnswerChecks and runAnswerAfter apply the Lab and budget rules of the question. The reply is the question's record.
 func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.RawMessage, error) {
+	if answer == retryFailedTask || answer == ackFailedTask {
+		row, err := q.db().TaskQuestion(q.ctx(), id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		// Match task_retry's lock order before resolveQuestionForAnswer locks the row.
+		if row.State == db.QuestionStateOpen && row.TaskID != nil && jsonGiven(recOf(row.Data)["taskFailureTriage"]) {
+			if err := q.db().TaskLifecycleLock(q.ctx(), *row.TaskID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	var retrySession string
 	if answer == idleRetryResult {
 		var err error

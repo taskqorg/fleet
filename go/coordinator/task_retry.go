@@ -49,6 +49,11 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if t.State != db.TaskStateFailed {
 		return none, fail(409, fmt.Sprintf("Task is %s: only a failed task can be retried", t.State))
 	}
+	if next, err := q.db().TaskFailureFollowUp(q.ctx(), &id); err == nil {
+		return none, fail(409, "Failure triage already created follow-up "+next+": continue on that task")
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
 	if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil {
 		return none, err
 	} else if installed {
