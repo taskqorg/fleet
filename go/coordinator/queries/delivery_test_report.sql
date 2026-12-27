@@ -6,7 +6,8 @@ ON CONFLICT DO NOTHING;
 
 -- name: DeliveryTestScanBatch :many
 SELECT day, event, page FROM delivery_test_scan
-WHERE day >= sqlc.arg(first_day) AND day <= sqlc.arg(last_day)
+WHERE day <= sqlc.arg(last_day)
+ AND (day >= sqlc.arg(first_day) OR (sqlc.arg(resume_older_pages)::boolean AND page > 1))
 ORDER BY coalesce(checked_at, day), day, event
 LIMIT sqlc.arg(batch_size);
 
@@ -17,7 +18,7 @@ SET page = sqlc.arg(next_page),
 WHERE day = sqlc.arg(scan_day) AND event = sqlc.arg(scan_event) AND page = sqlc.arg(previous_page);
 
 -- name: DeliveryTestScanExpire :exec
-DELETE FROM delivery_test_scan WHERE day < $1;
+DELETE FROM delivery_test_scan WHERE day < $1 AND page = 1;
 
 -- name: DeliveryTestWorkAdd :exec
 INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number, next_attempt_at)

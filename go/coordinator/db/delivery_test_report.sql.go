@@ -199,15 +199,17 @@ func (q *Queries) DeliveryTestScanAdvance(ctx context.Context, arg DeliveryTestS
 
 const deliveryTestScanBatch = `-- name: DeliveryTestScanBatch :many
 SELECT day, event, page FROM delivery_test_scan
-WHERE day >= $1 AND day <= $2
+WHERE day <= $1
+ AND (day >= $2 OR ($3::boolean AND page > 1))
 ORDER BY coalesce(checked_at, day), day, event
-LIMIT $3
+LIMIT $4
 `
 
 type DeliveryTestScanBatchParams struct {
-	FirstDay  time.Time
-	LastDay   time.Time
-	BatchSize int32
+	LastDay          time.Time
+	FirstDay         time.Time
+	ResumeOlderPages bool
+	BatchSize        int32
 }
 
 type DeliveryTestScanBatchRow struct {
@@ -217,7 +219,12 @@ type DeliveryTestScanBatchRow struct {
 }
 
 func (q *Queries) DeliveryTestScanBatch(ctx context.Context, arg DeliveryTestScanBatchParams) ([]DeliveryTestScanBatchRow, error) {
-	rows, err := q.db.Query(ctx, deliveryTestScanBatch, arg.FirstDay, arg.LastDay, arg.BatchSize)
+	rows, err := q.db.Query(ctx, deliveryTestScanBatch,
+		arg.LastDay,
+		arg.FirstDay,
+		arg.ResumeOlderPages,
+		arg.BatchSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +244,7 @@ func (q *Queries) DeliveryTestScanBatch(ctx context.Context, arg DeliveryTestSca
 }
 
 const deliveryTestScanExpire = `-- name: DeliveryTestScanExpire :exec
-DELETE FROM delivery_test_scan WHERE day < $1
+DELETE FROM delivery_test_scan WHERE day < $1 AND page = 1
 `
 
 func (q *Queries) DeliveryTestScanExpire(ctx context.Context, day time.Time) error {

@@ -100,7 +100,7 @@ func collectCITestReports(ctx context.Context, a *App, now time.Time) error {
 			return err
 		}
 		history, err := d.DeliveryTestScanBatch(c, db.DeliveryTestScanBatchParams{
-			FirstDay: firstDay, LastDay: recent.AddDate(0, 0, -1), BatchSize: ciTestHistoryPages,
+			FirstDay: firstDay, LastDay: recent.AddDate(0, 0, -1), BatchSize: ciTestHistoryPages, ResumeOlderPages: true,
 		})
 		scans = append(scans, history...)
 		return err
