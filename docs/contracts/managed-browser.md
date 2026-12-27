@@ -151,8 +151,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `project_update`. Set `targetId` to a declared target, `capture` to true or false,
   `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
   An enabled managed capture uses an explicit read-only verification target. The declared
-  target supplies the exact origin. Changing the setting invalidates existing screenshot
-  bindings. Enabling capture does not approve a site credential or transfer an existing approval
+  target supplies the exact origin. Changing the capture setting invalidates bindings for that
+  target. Storage and reading use the current policy. Enabling capture does not approve a site credential or transfer an existing approval
   to another target. An active site grant is still required. Hosts using the changed capture
   rules advertise `project-screenshot-policy-v1`. Projects without the setting keep the existing
   opt-ins in [site-screenshots.json](../../go/contract/site-screenshots.json).

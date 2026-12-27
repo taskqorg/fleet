@@ -177,7 +177,7 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		VALUES ('fleet-browser-web','problem:invented:fleet-browser-web','direct','fleet','Invented','{}')`)
 	var approval struct{ QuestionId string }
 	e.opInto(t, "problem_escalate", doc{"id": "fleet-browser-web", "kind": "authority", "text": "Invented reason",
-		"siteAccessTargets": []string{"fleet/web"}}, e.ownerHeaders(), &approval)
+		"siteAccessTargets": []string{"fleet/web", "fleet/session-only"}}, e.ownerHeaders(), &approval)
 	e.opInto(t, "question_answer", doc{"questionId": approval.QuestionId, "answer": approveSiteAccess}, e.ownerHeaders(), &doc{})
 	if code, _ := start("declared-unlinked", "web", ""); code != 403 {
 		t.Fatalf("declared Fleet verification accepted an unlinked session: %d", code)
@@ -201,6 +201,11 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if !isTrue(grant.Capture) || grant.Production == nil || grant.Generation == nil {
 		t.Fatal("approved declared target did not issue the managed capture grant")
 	}
+	otherStatus, otherRun := start("unrelated-site-before-policy", "session-only", task.ID)
+	otherGrant := ask(otherRun, "session-only", nil)
+	if otherStatus != 200 || otherGrant.Production == nil || otherGrant.Generation == nil || isTrue(otherGrant.Capture) {
+		t.Fatal("the unrelated target did not receive its ordinary access")
+	}
 	config.Screenshots = &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
 	saveSettings("fleet-browser-managed-screenshot-policy")
 	oldStatus, oldRun := start("configured-policy-old-host", "web", task.ID)
@@ -211,6 +216,9 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		host, string(contract.CapabilityProjectScreenshotPolicyV1))
 	config.Screenshots = &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "off"}
 	saveSettings("fleet-browser-disable-capture-and-retention")
+	if reply := ask(otherRun, "session-only", otherGrant.Generation); deref(reply.Generation) != *otherGrant.Generation || isTrue(reply.Capture) {
+		t.Fatal("changing screenshots for web revoked the other target's generation")
+	}
 	if reply := ask(run, "web", grant.Generation); isTrue(reply.Capture) || reply.Generation != nil {
 		t.Fatal("changing the project policy did not revoke the previous capture binding")
 	}

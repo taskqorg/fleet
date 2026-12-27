@@ -306,8 +306,10 @@ func (p siteAccessProject) runGrant(q *Request, projectID string, target contrac
 		return fleetSiteGrant()
 	}
 	grant := siteAccessGrantOf(q, projectID, target, p.Roles, now)
-	if grant.reason == "" && p.Config != nil && p.Config.Screenshots != nil {
-		grant.generation = sha256Text(grant.generation + "\x00" + canonical(p.Config.Screenshots))
+	if grant.reason == "" && p.Config != nil {
+		if screenshots := p.Config.Screenshots; screenshots != nil && screenshots.TargetId == target.Id {
+			grant.generation = sha256Text(grant.generation + "\x00capture:" + canonical(screenshots.Capture))
+		}
 	}
 	return grant
 }

@@ -396,6 +396,15 @@ global.fetch = async (url, options) => {
 	grant := typed[contract.BrowserAccessReply](json.RawMessage(enc(M{
 		"production": production, "managed": true, "capture": true, "generation": generation, "targetId": contract.ProductionBrowserTarget,
 	})))
+	readOnlyGrant := grant
+	readOnlyGrant.Capture = new(false)
+	readOnly, err := newBrowserAuthority(payload, readOnlyGrant)
+	noErr(t, err)
+	browserReplies(t, readOnly.Config, dir, access, []browserStep{
+		// The page fixture also checks that read-only POST /me works and write POSTs are blocked.
+		{"navigate", M{"url": origin}, `{"result":null,"url":"https://fleet.ufobe.com/","title":"[redacted]"}`},
+		{"screenshot", M{}, ""},
+	})
 	authority, err := newBrowserAuthority(payload, grant)
 	noErr(t, err)
 	for _, other := range []contract.BrowserAccessReply{
