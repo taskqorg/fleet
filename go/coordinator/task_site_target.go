@@ -33,8 +33,8 @@ func checkTaskSiteTarget(q *Request, projectID, id string) error {
 	if target == nil {
 		return fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
 	}
-	if explicitCaptureTarget(projectID, *target) {
-		return fail(409, "Site target unavailable: the capture target is selected by a session, not a task")
+	if explicitSessionSiteTarget(p.Config, projectID, *target) {
+		return fail(409, "Site target unavailable: start a session that explicitly names this target")
 	}
 	return nil
 }
@@ -83,7 +83,7 @@ func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
 		return ""
 	}
 	if p := agentView[siteAccessProject](settings); p.target(id) == nil || !contains(p.target(id).Roles, role) ||
-		explicitCaptureTarget(projectID, *p.target(id)) {
+		explicitSessionSiteTarget(p.Config, projectID, *p.target(id)) {
 		return ""
 	}
 	return id
@@ -110,7 +110,9 @@ func freezeRunSiteBinding(q *Request, e *agentExecution, s agentSession) {
 	e.SiteBinding = &runSiteBinding{Target: target}
 	if target != nil {
 		e.SiteBinding.Generation = project.runGrant(q, s.ProjectID, *target, nowMs()).generation
-		e.SiteBinding.Capture = s.SiteTargetID == target.Id && fleetCaptureSite(s.ProjectID, *target) &&
+		policy := screenshotPolicy(s.ProjectID, project.Config)
+		selectedCapture := policy.Capture == "managed-task" && policy.Target == target.Id && policy.Origin == target.Origin
+		e.SiteBinding.Capture = s.SiteTargetID == target.Id && (fleetCaptureSite(s.ProjectID, *target) || selectedCapture) &&
 			s.Branch != nil && fleetCaptureSession(s.TaskID, s.Access, *s.Branch, q.peopleSnapshot().person(s.DirectedBy))
 	}
 }

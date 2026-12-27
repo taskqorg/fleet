@@ -914,6 +914,10 @@ func init() {
 		if r.ResumePlacement != nil && (deref(r.Blocker) != "technical" || isTrue(r.TaskLaunch)) {
 			return contract.QuestionAskReply{}, fail(400, "Resume placement requires a technical blocker")
 		}
+		if r.DesignRepair != nil && (deref(r.Blocker) != "technical" || r.ResumePlacement != nil ||
+			r.Choice != nil || len(r.Options) != 0 || isTrue(r.TaskLaunch) || len(r.DesignRepair.ArtifactIds) == 0) {
+			return contract.QuestionAskReply{}, fail(400, "A design repair requires a technical blocker and retained artifact IDs")
+		}
 		taskLaunch := isTrue(r.TaskLaunch)
 		fplanRound := isTrue(r.FplanRound)
 		if (r.FplanAgreement != nil) != fplanRound {
@@ -956,6 +960,25 @@ func init() {
 			}
 			taskID = link.TaskID
 		}
+		if r.DesignRepair != nil && r.DesignRepair.QuestionId != nil {
+			row, err := q.db().TaskQuestion(q.ctx(), *r.DesignRepair.QuestionId)
+			if err != nil {
+				return contract.QuestionAskReply{}, err
+			}
+			if deref(row.ProjectID) != r.ProjectId || deref(row.TaskID) != deref(taskID) ||
+				jsonPathString(row.Data, "designRepair.designer") == "" {
+				return contract.QuestionAskReply{}, errNotFound
+			}
+			ids := make([]any, 0, len(r.DesignRepair.ArtifactIds))
+			for _, id := range r.DesignRepair.ArtifactIds {
+				ids = append(ids, id)
+			}
+			if _, err := answerQuestion(q, row.ID, r.Text, q.agent, ids); err != nil {
+				return contract.QuestionAskReply{}, err
+			}
+			answered, err := q.db().TaskQuestion(q.ctx(), row.ID)
+			return projectQuestionOf(answered), err
+		}
 		replay := func(row db.Question) (contract.QuestionAskReply, error) {
 			d := projectQuestionOf(row)
 			var data struct {
@@ -964,11 +987,21 @@ func init() {
 				TaskLaunch        bool                         `json:"taskLaunch"`
 				OwnerActionReason string                       `json:"ownerActionReason"`
 				ResumePlacement   contract.TaskResumePlacement `json:"resumePlacement"`
+				DesignRepair      *designRepair                `json:"designRepair"`
 			}
 			_ = json.Unmarshal(row.Data, &data)
 			originalText := d.Text
 			if d.OwnerAction != nil {
 				originalText = data.OwnerActionReason
+			}
+			if (data.DesignRepair != nil) != (r.DesignRepair != nil) {
+				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
+			}
+			if data.DesignRepair != nil {
+				if !slices.Equal(data.DesignRepair.Previous, r.DesignRepair.ArtifactIds) {
+					return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
+				}
+				originalText = strings.TrimSuffix(originalText, data.DesignRepair.fallback())
 			}
 			if originalText != r.Text || !reflect.DeepEqual(d.FplanAgreement, r.FplanAgreement) || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch || data.ResumePlacement != valueOr(r.ResumePlacement) ||
@@ -1074,6 +1107,28 @@ func init() {
 			v = projectQuestionOf(existing)
 			v.Reused, v.Code = ptr(true), existing.Code
 			return v, nil
+		}
+		var repair designRepair
+		if r.DesignRepair != nil {
+			repair, err = planDesignRepair(q, &ask, r.DesignRepair.ArtifactIds)
+			if err != nil {
+				return v, err
+			}
+			if repair.Designer != "" {
+				err = withSavepoint(q, func(sub *Request) error { return sendDesignRepair(sub, ask, repair) })
+				if err != nil {
+					var refusal *HTTPError
+					if !errors.As(err, &refusal) || refusal.Code >= 500 {
+						return v, err
+					}
+					repair.Designer = ""
+					repair.Reason = "The original designer's conversation refused the ordinary repair message."
+				}
+			}
+			data := recOf(ask.Data)
+			data["designRepair"] = jsonBytes(repair)
+			ask.Data = jsonBytes(data)
+			ask.Text += repair.fallback()
 		}
 		if _, err = askQuestionAs(q, ask); err != nil {
 			return v, err

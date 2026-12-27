@@ -163,7 +163,7 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 	if origin != "" {
 		production := M{"origin": origin}
 		// Fleet production additionally needs the coordinator's run-level authorization.
-		if projectID == contract.CyprusBrowserProject && contract.SiteCaptureTarget(projectID, targetID, origin) {
+		if contract.SiteCaptureMode(projectID, targetID, origin) == "legacy" {
 			production["capture"] = true
 		}
 		config["production"] = production
@@ -472,17 +472,25 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	if err != nil {
 		return nil, err
 	}
-	if siteManaged(access.Managed) {
-		config["production"].(M)["managed"] = true
+	production := config["production"].(M)
+	managed := siteManaged(access.Managed)
+	fleet := origin == contract.ProductionBrowserOrigin
+	fleetVerification := managed && fleet && contract.FleetProductionCaptureTarget(browserProject(payload), deref(access.TargetId), origin) &&
+		deref(access.Production.ReadinessProbe.ExpectedIdentity) == contract.ProductionBrowserIdentity
+	if managed {
+		production["managed"] = true
+	}
+	if fleetVerification {
+		production["fleetReadOnly"] = true
+	}
+	if access.Capture != nil && !*access.Capture {
+		delete(production, "capture")
 	}
 	if siteManaged(access.Capture) {
-		if !siteManaged(access.Managed) || deref(access.Generation) == "" ||
-			!contract.FleetProductionCaptureTarget(browserProject(payload), deref(access.TargetId), origin) ||
-			deref(access.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity {
+		if !managed || deref(access.Generation) == "" || deref(access.TargetId) == "" || fleet && !fleetVerification {
 			return nil, errors.New("browser-production-authority-unavailable")
 		}
-		production := config["production"].(M)
-		production["capture"], production["fleetReadOnly"] = true, true
+		production["capture"] = true
 	}
 	node, err := managedBrowserRuntime(config)
 	if err != nil {

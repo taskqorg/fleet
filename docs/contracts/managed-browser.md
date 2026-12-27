@@ -147,11 +147,23 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   in project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
   The owner's opt-in of 2026-12-27 (T-FLT-1586) also covers exactly project `fleet`, target
   `web` and origin `https://fleet.ufobe.com` as `site-agents`.
-  The owner decision is installed with Fleet's browser policy. An active site grant is still required.
+  A Fleet administrator acting in person can change `agentSiteAccess.screenshots` with
+  `project_update`. Set `targetId` to a declared target, `capture` to true or false,
+  `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
+  An enabled managed capture uses an explicit read-only verification target. The declared
+  target supplies the exact origin. Changing the capture setting invalidates bindings for that
+  target. Storage and reading use the current policy. Enabling capture does not approve a site credential or transfer an existing approval
+  to another target. An active site grant is still required. Hosts using the changed capture
+  rules advertise `project-screenshot-policy-v1`. Projects without the setting keep the existing
+  opt-ins in [site-screenshots.json](../../go/contract/site-screenshots.json).
   The active page must be on the opted-in origin throughout capture. Earlier HTTPS activity does
   not affect that opt-in. `https://cyprus.bz` has no opt-in.
   Stored screenshots from the opted-in origin are marked as possibly containing personal data
-  and are confined to the source project. Loopback preview and matrix capture retain their existing rules.
+  and are confined to the source project. Configured storage checks the execution's frozen
+  capture binding against the target and origin. For retained originals, including older
+  records without target metadata, read policy follows the artifact's stored source project.
+  Fleet's protected originals retain the existing full-access requirement.
+  Loopback preview and matrix capture retain their existing rules.
 - Fleet production capture uses a task-linked, branchless, read-only `session_start` on project
   `fleet` with explicit `siteTargetId: "web"`, a mapped role eligible for project-browser, and a
   director authorized for the full scope of the `site-agents` principal. The task and session must
@@ -182,17 +194,23 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
+- A declared target can set `explicitSessionOnly: true`. The default and task inheritance skip it.
+  An active run keeps access only if its session named the target and the run did not inherit it from
+  the task. Clearing the restriction or removing the target requires an authorized person.
+  Agent edits must retain the restricted target ID and its flag. The setting controls selection
+  independently of the site's credential and capture policy.
 - Task site target. A task stores one optional `siteTargetId` (`task_create`, `task_update`; an empty string clears
   it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field
   or nested in `completionRequirements` is checked against the project's declared targets and the `worker` role, in
   the project the task resolves to (for a bot task, the bot's project), and refused with 409 and the causes of an
-  explicit session target. Explicit-only capture targets are refused.
+  explicit session target. Targets reserved for explicit sessions are refused.
 - Run binding. A run's target is resolved once, when the run is queued (first start, recovery, continuation, a
   restored session), and frozen on the run: the task's target when it lists the run's role (never a reviewer), else
   the target the session's own start request named, else the project default or sole eligible target as selected by
   the run's frozen project revision. Session records are never rewritten; a task update binds only later runs. A
-  settings-only project revision never moves or revokes a frozen binding. Capture requires the
-  session's explicit selection, independent of any task default.
+  change to defaults does not move a frozen binding. The current explicit-session restriction and
+  the current site grant still apply. Capture requires the session's explicit selection, independent
+  of any task default.
 - `session_start` for a task that names a target and with a `siteTargetId` naming another one (reviewers exempt) is
   refused with 409. The check runs after the idempotent replay lookup, so replaying the original request returns the
   existing session.

@@ -2667,7 +2667,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if held, err := dispatchBotTurn(q, &e); err != nil || held {
 			return err
 		}
-		if blocked, err := q.db().TaskStartPauseBlocked(q.ctx(), id); err != nil || blocked {
+		if blocked, err := taskStartBlocked(q, id); err != nil || blocked {
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
@@ -4383,7 +4383,8 @@ func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string
 }
 
 func captureSessionTarget(projectID, siteTargetID string) bool {
-	return projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID
+	policy := contract.SiteScreenshotSettings(projectID)
+	return policy.Capture == "legacy" && siteTargetID == policy.Target
 }
 
 // browserProfileMissing: the project's execution settings do not give profileID the project-browser tool

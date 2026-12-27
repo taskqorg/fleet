@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"unicode"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Site access authors intent. The private grant independently approves the target and its role bindings.
@@ -21,7 +23,7 @@ func parseAgentSiteAccess(raw json.RawMessage, roles rawObject) (*contract.Agent
 		return nil, err
 	}
 	if config.Mode == contract.AgentSiteAccessModeNotAWebApp {
-		if len(config.Targets) != 0 || config.DefaultTargetId != nil {
+		if len(config.Targets) != 0 || config.DefaultTargetId != nil || config.Screenshots != nil {
 			return nil, bad("non-web targets")
 		}
 		return config, nil
@@ -53,7 +55,57 @@ func parseAgentSiteAccess(raw json.RawMessage, roles rawObject) (*contract.Agent
 	if config.DefaultTargetId != nil && !ids[*config.DefaultTargetId] {
 		return nil, bad("default target")
 	}
+	if policy := config.Screenshots; policy != nil {
+		if !ids[policy.TargetId] || !slices.Contains([]string{"off", "project", "task"}, policy.Storage) ||
+			!slices.Contains([]string{"off", "project", "full-access"}, policy.Read) {
+			return nil, bad("screenshot target")
+		}
+		for _, target := range config.Targets {
+			if target.Id == policy.TargetId && policy.Capture &&
+				(target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly || !isTrue(target.ExplicitSessionOnly)) {
+				return nil, bad("screenshot capture requires an explicit verify_read_only target")
+			}
+		}
+	}
 	return config, nil
+}
+
+func screenshotPolicy(project string, config *contract.AgentSiteAccess) contract.SiteScreenshotPolicy {
+	if config == nil || config.Screenshots == nil {
+		return contract.SiteScreenshotSettings(project)
+	}
+	s := config.Screenshots
+	p := contract.SiteScreenshotPolicy{Configured: true, Target: s.TargetId, Storage: s.Storage, Read: s.Read}
+	if s.Capture {
+		p.Capture = "managed-task"
+	}
+	for _, t := range config.Targets {
+		if t.Id == s.TargetId {
+			p.Origin = t.Origin
+			break
+		}
+	}
+	// The owner approval for existing protected originals does not expose them
+	// to additional readers when the project names a different target.
+	if p.Read == "project" && contract.SiteScreenshotSettings(project).Read == "full-access" {
+		p.Read = "full-access"
+	}
+	return p
+}
+
+func currentScreenshotPolicy(ctx context.Context, a *App, project string) contract.SiteScreenshotPolicy {
+	if project == "" {
+		return contract.SiteScreenshotPolicy{}
+	}
+	rows, err := connDB(ctx, a).DefHeadTexts(ctx, db.DefHeadTextsParams{Kind: "project", ID: &project})
+	if err != nil {
+		return contract.SiteScreenshotPolicy{}
+	}
+	if len(rows) == 0 {
+		return contract.SiteScreenshotSettings(project)
+	}
+	configured := agentView[siteAccessProject](recOf([]byte(rows[0].Content))["settings"])
+	return screenshotPolicy(project, configured.Config)
 }
 
 func hasNullSiteFields(raw json.RawMessage) bool {
@@ -121,7 +173,7 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	eligible := make([]*contract.AgentSiteTarget, 0, len(config.Targets))
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		if slices.Contains(target.Roles, role) && !explicitCaptureTarget(projectID, *target) &&
+		if slices.Contains(target.Roles, role) && !explicitSessionSiteTarget(config, projectID, *target) &&
 			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
 			eligible = append(eligible, target)
 		}
@@ -156,20 +208,21 @@ func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject
 	if role == "" || profile == "" || rawText(roles[role]) != profile || !slices.Contains(target.Roles, role) {
 		return nil, "role_not_bound_to_target"
 	}
-	if target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly && access != "write" && !captureTarget(projectID, *target) {
+	if target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly && access != "write" &&
+		!(config.Screenshots == nil && captureTarget(projectID, *target)) {
 		return nil, "scope_not_eligible"
 	}
 	return target, ""
 }
 
-// captureTarget is the screenshot opt-in of owner decision 1B (T-FLT-1110): only the exact
-// cs dev-next target at its opted-in origin. Only an explicit request reaches it.
+// Only an explicit request reaches a legacy screenshot opt-in.
 func captureTarget(projectID string, target contract.AgentSiteTarget) bool {
-	return projectID == contract.CyprusBrowserProject && contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
+	return contract.SiteCaptureMode(projectID, target.Id, target.Origin) == "legacy"
 }
 
-func explicitCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
-	return captureTarget(projectID, target) || fleetCaptureSite(projectID, target)
+func explicitSessionSiteTarget(config *contract.AgentSiteAccess, projectID string, target contract.AgentSiteTarget) bool {
+	return isTrue(target.ExplicitSessionOnly) || fleetCaptureSite(projectID, target) ||
+		((config == nil || config.Screenshots == nil) && captureTarget(projectID, target))
 }
 
 // sessionSiteAccess adds the built-in Fleet target for explicit selection only.

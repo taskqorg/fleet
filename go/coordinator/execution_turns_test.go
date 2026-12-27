@@ -2437,6 +2437,36 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	t.Run("dependency", func(t *testing.T) {
+		const project = "desiign"
+		code, task := e.callJSON(t, "POST", "/api/ops/task_create",
+			doc{"projectId": project, "title": "Invented pipeline task", "held": true}, e.ownerHeaders())
+		if code != 200 {
+			t.Fatalf("create pipeline task: %d %v", code, task)
+		}
+		architect := Person{Email: "architect@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "project", ID: project}}}
+		withoutGrant := architect
+		withoutGrant.Grants = nil
+		for _, c := range []struct {
+			name   string
+			person *Person
+			caller *appCaller
+			status int
+		}{
+			{name: "project architect", person: &architect},
+			{name: "project grant missing", person: &withoutGrant, status: 404},
+			{name: "app pipeline grant", person: &architect, caller: &appCaller{ProjectID: project}, status: 403},
+		} {
+			request := scopedRequest(e.ctx, e.app, c.person)
+			request.caller = c.caller
+			err := e.app.store.Read(e.ctx, request, func(q *Request) error {
+				return authorizePrimaryPipeline(q, task["id"].(string), project)
+			})
+			var refused *HTTPError
+			if c.status == 0 && err != nil || c.status != 0 && (!errors.As(err, &refused) || refused.Code != c.status) {
+				t.Errorf("%s: primary pipeline admission returned %v, want status %d", c.name, err, c.status)
+			}
+		}
+
 		for _, id := range []string{"dep-a", "dep-b", "dep-c"} {
 			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,expected_outcome,state,directed_by) VALUES($1,'desiign',$1,'','queued',$2)`, id, testOwnerEmail)
 		}

@@ -212,6 +212,7 @@ func siteGrantProfiles(target contract.AgentSiteTarget, roles rawObject) map[str
 }
 
 func siteAccessGrantRecipe(project string, target contract.AgentSiteTarget, roles rawObject) (string, string) {
+	target = siteCredentialTarget(target)
 	target.Roles = slices.Clone(target.Roles)
 	slices.Sort(target.Roles)
 	profiles := siteGrantProfiles(target, roles)

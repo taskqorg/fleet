@@ -270,7 +270,7 @@ func authorizePrimaryPipeline(q *Request, taskID, projectID string) error {
 	if !idOK(taskID) || projectID == "" {
 		return fail(400, "Expected taskId and its projectId")
 	}
-	if !mayEditProject(q) {
+	if !mayWriteProject(q.person) {
 		return fail(403, "Starting primary task work requires project write access")
 	}
 	if q.caller != nil {

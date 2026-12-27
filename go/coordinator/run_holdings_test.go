@@ -235,8 +235,10 @@ func TestWhatARunMayHold(t *testing.T) {
 		parse := func(targets ...doc) (*contract.AgentSiteAccess, error) {
 			return parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": targets}), roles)
 		}
+		explicit := target("explicit", "verify_read_only", site, "worker")
+		explicit["explicitSessionOnly"] = true
 		config, err := parse(target("read", "verify_read_only", site, "worker"), target("operator", "operator", site, "worker"),
-			target("pm-only", "verify_read_only", site, "pm"), target("dev-next", "operator", contract.CyprusCaptureOrigin, "worker"))
+			target("pm-only", "verify_read_only", site, "pm"), target("dev-next", "operator", contract.CyprusCaptureOrigin, "worker"), explicit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,6 +251,9 @@ func TestWhatARunMayHold(t *testing.T) {
 			{"cs", "worker", "pm", "write", "operator", ""}, // the role is mapped to another profile
 			{"cs", "worker", "coding-worker", "read", "dev-next", "dev-next"},
 			{"other", "worker", "coding-worker", "read", "dev-next", ""}, // the screenshot target is of one project
+			{"other", "worker", "coding-worker", "read", "", "read"},
+			{"other", "worker", "coding-worker", "read", "explicit", "explicit"},
+			{"other", "pm", "pm", "read", "explicit", ""},
 		} {
 			got := ""
 			if s, _ := selectSiteTarget(config, roles, c.project, c.role, c.profile, c.access, c.requested); s != nil {

@@ -1191,7 +1191,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	var automaticDeadline time.Time
 	if cv.Kind == "start" {
 		if !isTrue(cv.HandedOut) {
-			if blocked, err := wq.db().TaskStartPauseBlocked(wq.ctx(), cv.ExecutionID); err != nil || blocked {
+			if blocked, err := taskStartBlocked(wq, cv.ExecutionID); err != nil || blocked {
 				return nil, err
 			}
 		}

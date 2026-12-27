@@ -264,6 +264,18 @@ func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	previousSites, nextSites := agentView[siteAccessProject](was), agentView[siteAccessProject](now)
+	if previousSites.Config != nil {
+		for _, target := range previousSites.Config.Targets {
+			if !isTrue(target.ExplicitSessionOnly) {
+				continue
+			}
+			next := nextSites.target(target.Id)
+			if next == nil || !isTrue(next.ExplicitSessionOnly) {
+				return fail(403, fmt.Sprintf(noProjectGrant, "agentSiteAccess.targets."+target.Id+".explicitSessionOnly"))
+			}
+		}
+	}
 	if caller.Bot == "" {
 		for _, k := range []string{"integration", "approvals"} {
 			if !sameJSON(was[k], now[k]) {

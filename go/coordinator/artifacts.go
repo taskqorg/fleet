@@ -417,6 +417,7 @@ func presignFor(s *StoreRow, hostID, method, key string, q map[string]string) (s
 // ---- artifacts ----
 
 type Artifact struct {
+	restrictedReadAuthorized                                                   bool // authority checked by hostMayRead for this request
 	ID, Scope, ContentHash, MediaType, Name, Role, State                       string
 	ProjectID, ExecutionID, TaskID, LegacyID, DerivedFrom, Previous, LastError *string
 	Code                                                                       *string // D17 R code; originals only
@@ -518,6 +519,7 @@ type execInfo struct {
 	ProjectID, TaskID, Experiment *string
 	Required                      []string          // the names an agent declared required (artifactDeclare)
 	Refused                       []artifactFailure // reservations the coordinator refused (artifactRefused)
+	SiteBinding                   json.RawMessage
 }
 
 func execGet(ctx context.Context, a *App, id string) (*execInfo, error) {
@@ -531,7 +533,7 @@ func execGet(ctx context.Context, a *App, id string) (*execInfo, error) {
 	var refused []artifactFailure
 	json.Unmarshal(r.RefusedArtifacts, &refused)
 	return &execInfo{ID: r.ID, HostID: r.HostID, ProjectID: r.ProjectID, TaskID: r.TaskID, Experiment: r.ExperimentID, Required: jsonStrings(r.RequiredArtifacts),
-		Refused: refused}, nil
+		Refused: refused, SiteBinding: r.SiteBinding}, nil
 }
 
 // jsonStrings: the strings of a JSON list (other items and other values are left out).
@@ -997,11 +999,19 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, fai
 		return nil, err
 	}
 	if b.MediaType == contract.SiteScreenshotMediaType {
-		switch deref(e.ProjectID) {
-		case contract.CyprusBrowserProject:
-		case contract.ProductionBrowserProject:
+		policy := currentScreenshotPolicy(ctx, a, deref(e.ProjectID))
+		if policy.Configured || policy.Storage == "task" {
+			binding := agentView[runSiteBinding](e.SiteBinding)
+			if !binding.Capture || binding.Target == nil ||
+				binding.Target.Id != policy.Target || binding.Target.Origin != policy.Origin {
+				return nil, fail(403, "Site screenshot needs a capture binding for its source target")
+			}
+		}
+		switch policy.Storage {
+		case "project":
+		case "task":
 			if deref(e.TaskID) == "" {
-				return nil, fail(403, "Fleet site screenshot needs a task-linked execution")
+				return nil, fail(403, "Site screenshot needs a task-linked execution")
 			}
 		default:
 			return nil, fail(403, "Site screenshot must stay in its source project")
@@ -2089,8 +2099,9 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 
 type fleetScreenshotReadKey struct{}
 
-func fleetScreenshot(x *Artifact) bool {
-	return deref(x.ProjectID) == contract.ProductionBrowserProject && x.MediaType == contract.SiteScreenshotMediaType
+func fleetScreenshot(ctx context.Context, a *App, x *Artifact) bool {
+	return x.MediaType == contract.SiteScreenshotMediaType &&
+		currentScreenshotPolicy(ctx, a, deref(x.ProjectID)).Read != "project"
 }
 
 func fleetScreenshotReader(person *Person) bool {
@@ -2104,6 +2115,17 @@ func fleetScreenshotReadContext(ctx context.Context, permitted bool) context.Con
 	return ctx
 }
 
+func checkSiteScreenshotRead(ctx context.Context, a *App, x *Artifact) error {
+	if x.MediaType != contract.SiteScreenshotMediaType {
+		return nil
+	}
+	read := currentScreenshotPolicy(ctx, a, deref(x.ProjectID)).Read
+	if read == "off" || (read != "project" && ctx.Value(fleetScreenshotReadKey{}) != true) {
+		return errNotFound
+	}
+	return nil
+}
+
 // artifactRead streams the bytes of a stored artifact from a verified copy.
 func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifact, func() (readCloser, error), error) {
 	x, err := artifactRow(ctx, a, id)
@@ -2113,8 +2135,8 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
 		return nil, nil, err
 	}
-	if fleetScreenshot(x) && ctx.Value(fleetScreenshotReadKey{}) != true {
-		return nil, nil, errNotFound
+	if err := checkSiteScreenshotRead(ctx, a, x); err != nil {
+		return nil, nil, err
 	}
 	if x.State != "stored" {
 		return nil, nil, fail(409, "Artifact not stored")
@@ -2170,8 +2192,8 @@ func artifactView(ctx context.Context, a *App, id, hostID string) (contract.Arti
 	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
 		return contract.ArtifactView{}, err
 	}
-	if fleetScreenshot(x) && ctx.Value(fleetScreenshotReadKey{}) != true {
-		return contract.ArtifactView{}, errNotFound
+	if err := checkSiteScreenshotRead(ctx, a, x); err != nil {
+		return contract.ArtifactView{}, err
 	}
 	cs, err := connDB(ctx, a).ArtCopyStates(ctx, x.ID)
 	if err != nil {
