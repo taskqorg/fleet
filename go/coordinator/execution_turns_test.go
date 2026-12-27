@@ -6945,6 +6945,11 @@ func TestSQLRules(t *testing.T) {
 			t.Error("no alert although every answer was read")
 		}
 	})
+
+	t.Run("delivery check after installed repair", func(t *testing.T) {
+		// Other SQL scenarios leave pending placements that reserve memory on a newly eligible host.
+		checkDeliveryRepairWake(t, openTestCoordinator(t, false))
+	})
 }
 
 // countedTx counts the statements, and among them the reads of every subscription.
@@ -6969,4 +6974,208 @@ func (c *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 		c.accounts++
 	}
 	return c.Tx.Query(ctx, sql, args...)
+}
+
+// A delivery-check gap parks after one attempt. Only a linked, installed repair may
+// admit a new check after the original deadline, and only a passing report settles it.
+func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
+	t.Helper()
+	const project, host, repo = "invented-proof-repair", "invented-repair-host", "taskqorg/fleet"
+	const check, missing = "Read the probe", "page-zoom-runtime-unsupported"
+	const installedVersion = "1.261227.1"
+	call := func(op string, body doc, want int) map[string]any {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders())
+		if code != want {
+			t.Fatalf("%s: HTTP %d, want %d: %v", op, code, want, reply)
+		}
+		return reply
+	}
+	call("project_create", doc{"id": project, "requestId": project, "content": doc{
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented verification fixture"}},
+		"settings": doc{"id": project, "name": "Invented verification fixture", "contextFiles": []string{"rules.md"},
+			"repos":        []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}},
+			"environments": []doc{{"hostId": host, "repo": "main", "checkoutPath": "/invented"}},
+			"integration":  doc{"mode": "pr", "autoAccept": true}},
+	}}, 200)
+	secret := e.registerHost(t, host)
+	pollHost := func(version string) {
+		t.Helper()
+		status, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: host, Version: &version, Platform: contract.PlatformLinux, ProjectRoots: []string{project},
+			Load:         &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)},
+			Capabilities: []string{"codex", string(contract.CapabilityStartAccessV1), string(contract.CapabilityCheckoutOriginV1)},
+		}, map[string]string{"Authorization": "Bearer " + secret})
+		if status != 200 {
+			t.Fatalf("host poll: %d %v", status, reply)
+		}
+	}
+	pollHost(installedVersion)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('invented-repair-account','Invented','codex',$1,'all',$2)`, testOwnerEmail,
+		jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "invented-repair-login", "readiness": "ready"}}}))
+
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	task, sid, first, repair, unrelated := newID(), newID(), newID(), newID(), newID()
+	makeProof := func(number int64, stage string, when time.Time) deliveryMergedPR {
+		return deliveryMergedPR{Number: number, Repo: repo, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+			HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40),
+			Stage: stage, Delivered: stage == "installed", Release: "v" + installedVersion, ReleaseCovered: true,
+			MergedAt: when.Add(-time.Minute).Format(time.RFC3339), DeliveredAt: when.Format(time.RFC3339),
+			InstalledOn: []taskDeliveryHostProof{{Target: host, Version: installedVersion}}}
+	}
+	target := makeProof(156300, "installed", now.Add(-time.Minute))
+	key := deliveryCheckKey(task, check, target)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,completion_requirements)
+		VALUES($1,$2,'Invented installed change','waiting',$3,$4,$5)`,
+		task, project, awaitingLiveCheckProof, testOwnerEmail, jsonBytes(doc{"liveCheck": check}))
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by)
+		VALUES($1,$2,'Invented repair R1','waiting',$3,$4),
+		($5,$2,'Invented ordinary prerequisite','waiting',$3,$4)`, repair, project, awaitingDeliveryProof, testOwnerEmail, unrelated)
+	retain := func(q *Request, id string, proof deliveryMergedPR) error {
+		row, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		return retainTaskDelivery(q, row, proof)
+	}
+	write(func(q *Request) error {
+		if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: task,
+			DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "codex-researcher", "model": "gpt-6.2-sol"})}); err != nil {
+			return err
+		}
+		return retain(q, task, target)
+	})
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,host_id,started_at)
+		VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,$6,$7)`, first, task, sid, project, testOwnerEmail, host, now)
+	write(func(q *Request) error {
+		return q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+			VerificationKey: key, TaskID: task, ProjectID: ptr(project), ExecutionID: first, Deadline: now.Add(deliveryCheckWindow), Attempt: 1,
+		})
+	})
+	finish := func(id, outcome, summary string, gap *contract.LiveCheckGap) {
+		t.Helper()
+		write(func(q *Request) error {
+			q.agent = "execution:" + id
+			report, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: id, Outcome: jsonBytes(outcome),
+				Summary: jsonBytes(summary), LiveCheck: &key, LiveCheckGap: gap})
+			if err != nil || report.Action != "accepted" {
+				return fmt.Errorf("worker_done: %+v, %w", report, err)
+			}
+			_, err = executionTransition(q, id, executionEvent{To: "succeeded", Observation: "confirmed"})
+			return err
+		})
+	}
+	wake := func(id string, at time.Time) {
+		t.Helper()
+		write(func(q *Request) error {
+			w, err := q.db().TaskWakeGet(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			return applyTaskWake(q, at, &kitClaim{Key: id, Guard: []any{w.Revision}})
+		})
+	}
+	attempts := func(want int) []db.TaskDeliveryVerification {
+		t.Helper()
+		rows, err := db.New(e.ownerStore.pool).TaskDeliveryVerificationAttempts(e.ctx, key)
+		if err != nil || len(rows) != want {
+			problem, _ := db.New(e.ownerStore.pool).ProblemOpenGet(e.ctx, taskRecoveryCause(task, "delivery"))
+			t.Fatalf("verification attempts = %+v (%v), want %d. Recovery: %s", rows, err, want, problem.Text)
+		}
+		return rows
+	}
+
+	finish(first, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
+	wake("task:"+task, time.Now().Add(time.Second))
+	attempts(1)
+	problem := call("problem_get", doc{"cause": taskRecoveryCause(task, "delivery")}, 200)
+	var read contract.ProblemGetReply
+	if err := json.Unmarshal(jsonBytes(problem), &read); err != nil || read.Recovery == nil ||
+		!slices.ContainsFunc(read.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+			return a.Action == "retry" && a.Status == "needs_repair" && strings.Contains(deref(a.Reason), missing)
+		}) {
+		t.Fatalf("retry eligibility did not name the missing capability: %v (%v)", problem, err)
+	}
+	call("problem_recover", doc{"id": read.Problem.Id, "action": "retry", "reason": "Invented recovery request"}, 409)
+	completion := now.Add(3 * time.Hour)
+	publication := now.Add(-30 * time.Second)
+	call("task_dependency_set", doc{"taskId": task, "dependsOn": unrelated, "action": "add"}, 200)
+	write(func(q *Request) error {
+		if err := retain(q, unrelated, makeProof(156302, "installed", now.Add(time.Minute))); err != nil {
+			return err
+		}
+		return acceptTaskResult(q, unrelated, testOwnerEmail, nil, acceptanceBasis{policy: "invented fixture"})
+	})
+	wake("blocker:"+unrelated, completion.Add(-2*time.Minute))
+	wake("task:"+task, completion.Add(-time.Minute))
+	attempts(1)
+
+	cancelled := call("task_create", doc{"projectId": project, "title": "Invented cancelled repair",
+		"blocksTaskId": task, "deliveryRepair": true, "held": true}, 200)["id"].(string)
+	write(func(q *Request) error {
+		if err := q.db().ProblemQuietWake(q.ctx(), []string{read.Problem.Id}); err != nil {
+			return err
+		}
+		return cancelTask(q, cancelled)
+	})
+	wake("blocker:"+cancelled, completion.Add(-time.Minute))
+	wake("task:"+task, completion.Add(-time.Minute))
+	attempts(1)
+	failed, err := db.New(e.ownerStore.pool).ProblemGet(e.ctx, read.Problem.Id)
+	if err != nil || deref(failed.WakeReason) != "changed" || !strings.Contains(failed.Text, "cancelled") {
+		t.Fatalf("the original delivery Problem was not woken on repair cancellation: %+v (%v)", failed, err)
+	}
+
+	call("task_dependency_set", doc{"taskId": task, "dependsOn": cancelled, "replaceDependencyId": repair,
+		"action": "replace", "deliveryRepair": true}, 200)
+	write(func(q *Request) error {
+		return retain(q, repair, makeProof(156301, "merged", publication))
+	})
+	write(func(q *Request) error {
+		_, _, err := decideTaskAction(q, completion, db.TaskWake{SourceID: task})
+		return err
+	})
+	attempts(1)
+	write(func(q *Request) error {
+		if err := retain(q, repair, makeProof(156301, "installed", publication)); err != nil {
+			return err
+		}
+		return acceptTaskResult(q, repair, testOwnerEmail, nil, acceptanceBasis{policy: "invented fixture"})
+	})
+	wake("blocker:"+repair, completion)
+	scheduled, err := db.New(e.ownerStore.pool).TaskWakeGet(e.ctx, "task:"+task)
+	if err != nil || !scheduled.NextAttemptAt.After(completion) || scheduled.NextAttemptAt.After(completion.Add(30*time.Second)) {
+		t.Fatalf("repair completion did not stagger the dependent wake: %+v, %v", scheduled, err)
+	}
+	pollHost("1.261227.0")
+	wake("task:"+task, scheduled.NextAttemptAt)
+	attempts(1)
+	pollHost(installedVersion)
+	eligibleAt := scheduled.NextAttemptAt.Add(time.Hour)
+	wake("task:"+task, eligibleAt)
+	second := attempts(2)[1]
+	if second.ExecutionID == first || !second.Deadline.Equal(eligibleAt.Add(deliveryCheckWindow)) {
+		t.Fatalf("corrected check lacks a fresh window: %+v", second)
+	}
+	if err := e.app.dispatchPass(e.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	var placed *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT host_id FROM execution WHERE id=$1", second.ExecutionID).Scan(&placed); err != nil || deref(placed) != host {
+		t.Fatalf("corrected execution host %q, want %q (%v)", deref(placed), host, err)
+	}
+	finish(second.ExecutionID, "succeeded", "Invented probe readback succeeded", nil)
+	wake("task:"+task, eligibleAt.Add(time.Minute))
+	attempts(2)
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM task WHERE id=$1", task).Scan(&state); err != nil || state != "completed" {
+		t.Fatalf("successful corrected check did not settle the task: %q (%v)", state, err)
+	}
 }

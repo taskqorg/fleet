@@ -767,6 +767,13 @@ CREATE POLICY live ON task AS RESTRICTIVE FOR SELECT TO public USING ((fleet_sho
 DROP POLICY IF EXISTS project_scope ON task;
 CREATE POLICY project_scope ON task FOR ALL TO public USING (fleet_visible(project_id));
 
+-- task_delivery_check_breaker
+ALTER TABLE task_delivery_check_breaker ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON task_delivery_check_breaker;
+CREATE POLICY live ON task_delivery_check_breaker AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR (project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))));
+DROP POLICY IF EXISTS project_scope ON task_delivery_check_breaker;
+CREATE POLICY project_scope ON task_delivery_check_breaker FOR ALL TO public USING (fleet_visible(project_id));
+
 -- task_delivery_result
 ALTER TABLE task_delivery_result ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON task_delivery_result;

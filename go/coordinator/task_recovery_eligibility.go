@@ -151,6 +151,8 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 	}
 	item.Status, item.Reason = "blocked", &refusal.Msg
 	switch {
+	case action == "retry" && deliveryRefusalCode(refusal) == "unavailable_evidence":
+		item.Status = "needs_repair"
 	case errors.Is(err, errRecoveryDeliveryPending),
 		errors.Is(err, errAcceptanceDeliveryProof),
 		errors.Is(err, errAcceptanceLiveCheckProof),

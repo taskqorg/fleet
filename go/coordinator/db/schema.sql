@@ -1962,6 +1962,15 @@ CREATE TABLE task_create_request (
   "request_sha" text NOT NULL,
   "task_id" text NOT NULL
 );
+CREATE TABLE task_delivery_check_breaker (
+  "task_id" text NOT NULL,
+  "project_id" text,
+  "signature" text NOT NULL,
+  "verification_key" text NOT NULL,
+  "execution_id" text NOT NULL,
+  "resumed_by" text,
+  "repair_task_id" text
+);
 CREATE TABLE task_delivery_result (
   "task_id" text NOT NULL,
   "project_id" text,

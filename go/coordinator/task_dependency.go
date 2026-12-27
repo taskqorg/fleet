@@ -118,8 +118,19 @@ func taskDependencySet(q *Request, r *contract.TaskDependencySetRequest) (contra
 	if !mayEditProject(q) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
 		return none, fail(403, "Editing a dependency requires write access to the task project")
 	}
+	if isTrue(r.DeliveryRepair) && replacement == "" {
+		return none, fail(400, "deliveryRepair requires adding or replacing a prerequisite")
+	}
 	if err := editTaskDependency(q, t, blocker, replacement, ""); err != nil {
 		return none, err
+	}
+	if isTrue(r.DeliveryRepair) {
+		if err := linkDeliveryCheckRepair(q, t.ID, replacement); err != nil {
+			return none, err
+		}
+		if err := wakeTask(q, t.ID); err != nil {
+			return none, err
+		}
 	}
 	return taskDetail(q, r.TaskId)
 }

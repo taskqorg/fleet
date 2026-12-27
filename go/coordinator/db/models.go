@@ -2495,6 +2495,16 @@ type TaskCreateRequest struct {
 	TaskID      string
 }
 
+type TaskDeliveryCheckBreaker struct {
+	TaskID          string
+	ProjectID       *string
+	Signature       string
+	VerificationKey string
+	ExecutionID     string
+	ResumedBy       *string
+	RepairTaskID    *string
+}
+
 type TaskDeliveryResult struct {
 	TaskID          string
 	ProjectID       *string

@@ -117,7 +117,12 @@ UPDATE queued_message m SET state='cancelled' FROM seen
 WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued';
 
 -- name: TaskWakeDependents :many
-SELECT d.task_id FROM task_dependency d
+SELECT d.task_id, (coalesce(b.state='completed',false) AND EXISTS (
+ SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
+ WHERE c.task_id=d.task_id AND c.repair_task_id=d.depends_on_task_id
+  AND c.verification_key=p.verification_key AND c.resumed_by IS NULL
+))::boolean AS stagger
+FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.depends_on_task_id=sqlc.arg(blocker)::text AND d.kind='blocks'
  AND d.task_id>sqlc.arg(after_id)::text
 ORDER BY d.task_id LIMIT $1;
@@ -467,6 +472,52 @@ SELECT v.* FROM task_delivery_verification v WHERE v.verification_key=$1
  AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.id=v.execution_id
   AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
 ORDER BY v.attempt;
+
+-- name: TaskDeliveryCheckBreakerOpen :exec
+INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT (task_id,signature) DO UPDATE
+SET verification_key=excluded.verification_key, execution_id=excluded.execution_id
+WHERE task_delivery_check_breaker.resumed_by IS NULL
+ AND task_delivery_check_breaker.verification_key<>excluded.verification_key;
+
+-- name: TaskDeliveryCheckBreaker :one
+SELECT * FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2;
+
+-- name: TaskDeliveryCheckRepairLink :execrows
+UPDATE task_delivery_check_breaker SET repair_task_id=sqlc.arg(repair_task_id)
+WHERE (task_id,signature)=(
+ SELECT c.task_id,c.signature FROM task_delivery_check_breaker c
+ JOIN task_delivery_result p ON p.task_id=c.task_id AND p.verification_key=c.verification_key
+ JOIN execution e ON e.id=c.execution_id
+ WHERE c.task_id=sqlc.arg(task_id)::text AND c.resumed_by IS NULL
+ ORDER BY e.seq DESC,c.signature LIMIT 1
+);
+
+-- name: TaskDeliveryCheckRepairUnlink :exec
+UPDATE task_delivery_check_breaker SET repair_task_id=NULL
+WHERE task_id=$1 AND repair_task_id=$2 AND resumed_by IS NULL;
+
+-- name: TaskDeliveryCheckBreakerResume :exec
+UPDATE task_delivery_check_breaker SET resumed_by=$3
+WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL;
+
+-- name: TaskDeliveryCheckRepairProof :one
+SELECT p.* FROM task_dependency d
+JOIN task b ON b.id=d.depends_on_task_id
+JOIN task_delivery_result p ON p.task_id=b.id AND p.project_id IS NOT DISTINCT FROM b.project_id
+WHERE d.task_id=$1 AND d.depends_on_task_id=$2 AND d.kind='blocks' AND task_result_ready(b.id);
+
+-- name: TaskDeliveryCheckFailedRepair :one
+SELECT c.execution_id, coalesce(b.code,'the linked repair')::text AS repair,
+ (CASE WHEN b.project_id IS NOT DISTINCT FROM d.project_id THEN b.state::text ELSE 'became unavailable' END)::text AS state
+FROM task_delivery_check_breaker c
+JOIN task_delivery_result p ON p.task_id=c.task_id AND p.verification_key=c.verification_key
+JOIN task_dependency d ON d.task_id=c.task_id AND d.depends_on_task_id=c.repair_task_id AND d.kind='blocks'
+JOIN task b ON b.id=d.depends_on_task_id
+JOIN execution e ON e.id=c.execution_id
+WHERE c.task_id=$1 AND c.resumed_by IS NULL AND b.state IN ('failed','cancelled')
+ORDER BY e.seq DESC,c.signature LIMIT 1;
 
 -- name: TaskDeliveryVerificationSuperseded :one
 SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
@@ -933,8 +984,10 @@ SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='ta
  AND target_kind='task' AND target_id=sqlc.arg(task_id)::text AND tombstoned_at IS NULL AND stall_since IS NOT NULL
  ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1;
 
--- name: TaskDeliveryStallRootRefresh :exec
-UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb
+-- name: TaskDeliveryStallRootRefresh :execrows
+UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb,
+ wake_reason = CASE WHEN sqlc.arg(wake)::boolean AND phase<>'snoozed' AND question_id IS NULL
+                    THEN 'changed' ELSE wake_reason END
 WHERE id=sqlc.arg(id) AND state='open' AND stall_since IS NOT NULL
  AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb);
 

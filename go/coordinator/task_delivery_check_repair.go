@@ -1,0 +1,390 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	deliveryCapabilityName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$`)
+	deliveryLinuxOnly      = regexp.MustCompile(`(?i)\b(linux(?:/systemd)?[- ]only|only on linux|requires? (a )?linux|must run on linux)\b`)
+	deliveryLegacyGapCode  = regexp.MustCompile(`\b[a-z][a-z0-9]+(?:[-_][a-z0-9]+){2,}[-_](?:unavailable|unsupported|unqualified|missing)\b`)
+)
+
+func deliveryCheckConstraints(summary, requirement string) (contract.Platform, string) {
+	var platform contract.Platform
+	var capability string
+	for _, line := range strings.Split(summary, "\n") {
+		name, value, ok := strings.Cut(strings.ToLower(strings.TrimSpace(line)), ":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch name {
+		case "required platform":
+			if p := contract.Platform(value); p.Valid() {
+				platform = p
+			}
+		case "missing capability":
+			if deliveryCapabilityName.MatchString(value) {
+				capability = value
+			}
+		}
+	}
+	if platform == "" && (deliveryLinuxOnly.MatchString(requirement) || deliveryLinuxOnly.MatchString(summary)) {
+		platform = contract.PlatformLinux
+	}
+	return platform, capability
+}
+
+func deliveryUnavailableCheck(q *Request, latest *agentExecution, key string, attempts []db.TaskDeliveryVerification) (*agentExecution, error) {
+	isGap := func(e *agentExecution) bool {
+		return e != nil && e.terminal() && hasDeliveryGapReport(e, key) &&
+			valueOr(e.Report.LiveCheckGap) == contract.LiveCheckGapUnavailableEvidence
+	}
+	if isGap(latest) {
+		return latest, nil
+	}
+	if len(attempts) == 0 {
+		return nil, nil
+	}
+	last := attempts[len(attempts)-1]
+	if latest != nil && last.ExecutionID == latest.ID {
+		return nil, nil
+	}
+	admitted, err := executionMaybe(q, last.ExecutionID)
+	if isGap(admitted) {
+		return admitted, err
+	}
+	return nil, err
+}
+
+func deliveryUnavailableReason(e *agentExecution) string {
+	detail := strings.TrimRight(strings.TrimSpace(deref(e.Report.Summary)), ".")
+	return "Delivery verification needs repair. Worker report: " + detail
+}
+
+func recoveryUnavailableEvidence(q *Request, t db.Task, latestID string, cache *recoveryReadinessCache) error {
+	proof, pr, found, err := cache.loadProof(q, t)
+	if err != nil || !found || !pr.Delivered || deref(proof.ProjectID) != deref(t.ProjectID) {
+		return err
+	}
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
+		return nil
+	}
+	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
+	if err != nil {
+		return err
+	}
+	return refuseUnavailableDeliveryRetry(q, latestID, proof.VerificationKey, attempts)
+}
+
+func refuseUnavailableDeliveryRetry(q *Request, latestID, key string, attempts []db.TaskDeliveryVerification) error {
+	latest, err := executionMaybe(q, latestID)
+	if err != nil {
+		return err
+	}
+	gap, err := deliveryUnavailableCheck(q, latest, key, attempts)
+	if err != nil || gap == nil {
+		return err
+	}
+	return deliveryRefusal("unavailable_evidence", deliveryUnavailableReason(gap))
+}
+
+type deliveryCheckPlacement struct {
+	Platform contract.Platform `json:"platform,omitempty"`
+	Tool     string            `json:"tool,omitempty"`
+	// Versions restrict a repair check to the executors whose installation was verified.
+	Versions map[string]string `json:"versions,omitempty"`
+}
+
+func (p deliveryCheckPlacement) refusal(host dispatchHost, capabilities []string) (RefusalCode, string, string) {
+	if p.Platform != "" && host.Platform != string(p.Platform) {
+		return RefusalHostRequiredPlatform, "Delivery verification requires " + string(p.Platform), "host:" + host.ID + ":required-platform"
+	}
+	if p.Tool != "" && !contract.HasCapability(capabilities, contract.ToolCapability(p.Tool)) {
+		return RefusalHostTool, "Delivery verification requires " + p.Tool, "host:" + host.ID + ":tool:" + p.Tool
+	}
+	if p.Versions != nil {
+		required, covered := p.Versions[host.ID]
+		if !covered || !releaseVersionRe.MatchString(host.Version) || olderVersion(host.Version, required) {
+			return RefusalHostCapabilityVersion, "Repair installation is unproved on " + host.ID, "host:" + host.ID + ":delivery-repair-version"
+		}
+	}
+	return "", "", ""
+}
+
+func deliveryRepairWakeJitter(taskID string) time.Duration {
+	// Stable across replay. Spread the dependent admissions across several work-kit passes.
+	return time.Duration(1000+crc32.ChecksumIEEE([]byte(taskID))%24000) * time.Millisecond
+}
+
+// Only a finished dependency with retained native rollout evidence can qualify an executor.
+// A completed task without a PR, or site/CI installation without host evidence, cannot.
+func deliveryCheckRepair(q *Request, t db.Task, repair string, after time.Time) (map[string]string, error) {
+	if repair == "" {
+		return nil, nil
+	}
+	proof, err := q.db().TaskDeliveryCheckRepairProof(q.ctx(), db.TaskDeliveryCheckRepairProofParams{TaskID: t.ID, DependsOnTaskID: repair})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || !proof.StageSince.After(after) {
+		return nil, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return nil, err
+	}
+	native, installed := deliveryCheckInstallation(pr)
+	if !native || !installed || !pr.Delivered {
+		return nil, nil
+	}
+	hosts := make(map[string]string)
+	for _, host := range pr.InstalledOn {
+		floor := firstString(host.RequiredVersion, releaseVersionOf(pr.Release))
+		if host.Target != "coordinator" && host.Target != "site" && releaseVersionRe.MatchString(floor) &&
+			releaseVersionRe.MatchString(host.Version) && !olderVersion(host.Version, floor) {
+			hosts[host.Target] = floor
+		}
+	}
+	return hosts, nil
+}
+
+func linkDeliveryCheckRepair(q *Request, taskID, repair string) error {
+	n, err := q.db().TaskDeliveryCheckRepairLink(q.ctx(), db.TaskDeliveryCheckRepairLinkParams{TaskID: taskID, RepairTaskID: &repair})
+	if err == nil && n == 0 {
+		return fail(409, "The dependent task has no open unavailable-evidence check to repair")
+	}
+	return err
+}
+
+// Probe normal placement before committing a corrective turn, and retain the same constraints
+// for dispatch. A refused or unconfirmed admission leaves the verification budget untouched.
+func admitCorrectedDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string, placement deliveryCheckPlacement) (*agentExecution, error) {
+	if err := exec(q, "SAVEPOINT corrected_delivery_check"); err != nil {
+		return nil, err
+	}
+	run, err := admitTaskContinuation(q, t, e, requestID, input, fleetFor(q, fleetDelivery))
+	if err == nil && run != nil {
+		err = qualifyCorrectedDeliveryPlacement(q, run.ID, placement)
+	}
+	if err != nil || run == nil {
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT corrected_delivery_check"); rollbackErr != nil {
+			return nil, rollbackErr
+		}
+	}
+	if releaseErr := exec(q, "RELEASE SAVEPOINT corrected_delivery_check"); releaseErr != nil {
+		return nil, releaseErr
+	}
+	return run, err
+}
+
+func qualifyCorrectedDeliveryPlacement(q *Request, id string, placement deliveryCheckPlacement) error {
+	run, err := executionGetAs[dispatchExecution](q, id)
+	if err != nil {
+		return err
+	}
+	if run.Dispatch == nil || run.HostID != nil || run.State != "preparing" {
+		return fail(409, "The corrective check did not produce an unplaced execution.")
+	}
+	run.Dispatch.DeliveryCheck = &placement
+	hosts, err := loadDispatchContext(q, q.ctx())
+	if err != nil {
+		return err
+	}
+	candidates, err := q.app.placementProbe(q, &run, hosts, false)
+	if err != nil {
+		return err
+	}
+	best, first, _ := dispatchChoice(candidates)
+	if best == nil {
+		const noRoute = "No eligible host can run the corrected delivery check"
+		if first != nil {
+			return fail(409, noRoute+". "+first.Skipped)
+		}
+		return fail(409, noRoute)
+	}
+	return executionPutSettling(q, &run, false)
+}
+
+func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap *agentExecution, key, requirement, input string, attempts []db.TaskDeliveryVerification, recoveryBlocked string) (string, time.Time, error) {
+	const unavailable = "unavailable_evidence"
+	traceDeliveryGapRefusal(q, unavailable)
+	span := deliveryWakeSpan(q)
+	span.Set("fleet.delivery_verify.gap", unavailable)
+	span.Set("fleet.delivery_verify.decision", "recovery_required")
+	reason := deliveryUnavailableReason(gap)
+	stop := func(detail string, due time.Time) (string, time.Time, error) {
+		return "live check needs repair", due, taskRecoveryProblem(q, t, gap.ID, gap.SessionID, reason+". "+detail, "delivery",
+			deliveryRecoveryTelemetry{ReasonCode: unavailable, GapRefusalReason: unavailable})
+	}
+	platform, capability := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
+	placement := deliveryCheckPlacement{Platform: platform}
+	if placement.Platform == "" {
+		blockers, err := q.db().TaskEnvironmentBlockers(q.ctx(), &t.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if slices.ContainsFunc(blockers, func(b db.TaskEnvironmentBlockersRow) bool { return b.Linux }) {
+			placement.Platform = contract.PlatformLinux
+		}
+	}
+	if tool, ok := strings.CutPrefix(capability, "tool:"); ok {
+		placement.Tool = tool
+	}
+	if capability == "" {
+		summary := strings.ToLower(deref(gap.Report.Summary))
+		codes := deliveryLegacyGapCode.FindAllString(summary, -1)
+		if len(codes) > 0 {
+			slices.Sort(codes)
+			capability = strings.Join(slices.Compact(codes), " ")
+		} else {
+			line, _, _ := strings.Cut(summary, "\n")
+			capability = deliveryFailureVolatile.ReplaceAllString(line, "#")
+			capability = strings.Trim(strings.Join(strings.Fields(capability), " "), " .")
+		}
+	}
+	mismatch, err := deliveryCheckHostMismatch(q, gap, placement)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if mismatch {
+		// Free-form diagnostics differ by host. The declared constraint identifies the same gap.
+		capability = contract.ToolCapability(placement.Tool)
+	}
+	signature := sha256hex(jsonBytes([]string{string(placement.Platform), capability}))
+	if err := q.db().TaskDeliveryCheckBreakerOpen(q.ctx(), db.TaskDeliveryCheckBreakerOpenParams{
+		TaskID: t.ID, ProjectID: t.ProjectID, Signature: signature, VerificationKey: key, ExecutionID: gap.ID,
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	breaker, err := q.db().TaskDeliveryCheckBreaker(q.ctx(), db.TaskDeliveryCheckBreakerParams{TaskID: t.ID, Signature: signature})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if breaker.ResumedBy != nil {
+		return stop("The same prerequisite already received one corrected verification turn.", time.Time{})
+	}
+	if recoveryBlocked == "" {
+		blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(gap.SessionID))
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if blocked {
+			recoveryBlocked = "technical recovery blocked"
+		}
+	}
+	if recoveryBlocked != "" {
+		return stop("Corrective verification is blocked by "+recoveryBlocked+".", time.Time{})
+	}
+	if err := checkDeliveryGapReport(q, t, gap, key); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			return stop(refusal.Msg, time.Time{})
+		}
+		return "", time.Time{}, err
+	}
+	if !mismatch {
+		placement.Versions, err = deliveryCheckRepair(q, t, deref(breaker.RepairTaskID), time.UnixMilli(gap.Report.At))
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if len(placement.Versions) == 0 {
+			return stop("Link the repair with deliveryRepair: true and verify its installation on an eligible executor.", time.Time{})
+		}
+	}
+	requestID := "verify-delivery:" + key + ":corrected:" + signature
+	run, err := admitCorrectedDeliveryCheck(q, t, gap, requestID, input, placement)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			var due time.Time
+			if !mismatch {
+				due = now.Add(taskLifecycleAuditPeriod)
+			}
+			return stop(refusal.Msg, due)
+		}
+		return "", time.Time{}, err
+	}
+	if run == nil {
+		return "waiting to admit corrected live check", now.Add(5 * time.Second), nil
+	}
+	if err := q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+		VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: run.ID,
+		Deadline: now.Add(deliveryCheckWindow), Attempt: int32(len(attempts) + 1),
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := q.db().TaskDeliveryCheckBreakerResume(q.ctx(), db.TaskDeliveryCheckBreakerResumeParams{
+		TaskID: t.ID, Signature: signature, ResumedBy: &run.ID,
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	span.Set("fleet.delivery_verify.attempt", deliveryVerifyAttempt(len(attempts)+1))
+	span.Set("fleet.delivery_verify.decision", "admitted")
+	return "", now.Add(5 * time.Second), nil
+}
+
+// Use the executor poll's observed platform and capabilities to distinguish a
+// placement mismatch from a capability failure within a qualifying executor.
+func deliveryCheckHostMismatch(q *Request, gap *agentExecution, placement deliveryCheckPlacement) (bool, error) {
+	if (placement.Platform == "" && placement.Tool == "") || deref(gap.HostID) == "" {
+		return false, nil
+	}
+	row, err := q.db().HostObservationOf(q.ctx(), *gap.HostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var seen hostSeen
+	if err := lenientDecode(row.Payload, &seen); err != nil {
+		return false, err
+	}
+	if placement.Platform != "" && contract.Platform(seen.Platform).Valid() && string(placement.Platform) != seen.Platform {
+		return true, nil
+	}
+	return placement.Tool != "" && seen.Capabilities != nil &&
+		!contract.HasCapability(seen.Capabilities, contract.ToolCapability(placement.Tool)), nil
+}
+
+const deliveryRepairFailed = "delivery_repair_failed"
+
+func reportFailedDeliveryCheckRepair(q *Request, t db.Task) (bool, error) {
+	repair, err := unscoped(q, func() (db.TaskDeliveryCheckFailedRepairRow, error) {
+		return q.db().TaskDeliveryCheckFailedRepair(q.ctx(), t.ID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	run, err := executionMaybe(q, repair.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	reason := fmt.Sprintf("Delivery verification repair %s %s. Designate a replacement repair or resolve the dependency.", repair.Repair, repair.State)
+	var session string
+	if run != nil {
+		session = run.SessionID
+		if run.Report != nil {
+			reason += " " + deliveryUnavailableReason(run)
+		}
+	}
+	return true, taskRecoveryProblem(q, t, repair.ExecutionID, session, reason, "delivery",
+		deliveryRecoveryTelemetry{ReasonCode: deliveryRepairFailed, GapRefusalReason: "unavailable_evidence"})
+}

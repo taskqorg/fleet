@@ -178,10 +178,14 @@ func taskWakesDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
 }
 
 func wakeTask(q *Request, id string) error {
+	return wakeTaskAt(q, id, time.Now())
+}
+
+func wakeTaskAt(q *Request, id string, at time.Time) error {
 	if err := q.db().TaskWakeDirty(q.ctx(), id); err != nil {
 		return err
 	}
-	if err := kitSchedule(q, taskWakeQueue, "task:"+id, time.Now()); err != nil {
+	if err := kitSchedule(q, taskWakeQueue, "task:"+id, at); err != nil {
 		return err
 	}
 	return kitNotify(q, taskWakeQueue)
@@ -562,15 +566,19 @@ func wakeDependents(q *Request, now time.Time, w db.TaskWake) (string, time.Time
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	for _, id := range ids {
-		if err := wakeTask(q, id); err != nil {
+	for _, dependent := range ids {
+		at := now
+		if dependent.Stagger {
+			at = at.Add(deliveryRepairWakeJitter(dependent.TaskID))
+		}
+		if err := wakeTaskAt(q, dependent.TaskID, at); err != nil {
 			return "", time.Time{}, err
 		}
 	}
 	if len(ids) < taskWakeCohort {
 		return "dependents scheduled", time.Time{}, nil
 	}
-	return "", now, q.db().TaskWakeAdvance(q.ctx(), db.TaskWakeAdvanceParams{ID: w.ID, CursorID: ptr(ids[len(ids)-1])})
+	return "", now, q.db().TaskWakeAdvance(q.ctx(), db.TaskWakeAdvanceParams{ID: w.ID, CursorID: ptr(ids[len(ids)-1].TaskID)})
 }
 
 func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Time, error) {
@@ -923,9 +931,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if unresolvable && blocked != "question" {
-		return "dependency recovery", deadlineWake, taskRecoveryProblem(q, t, "", "",
-			"A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task.", "dependency")
+	if unresolvable {
+		failedRepair, err := reportFailedDeliveryCheckRepair(q, t)
+		if err != nil || failedRepair {
+			return "dependency recovery", deadlineWake, err
+		}
+		if blocked != "question" {
+			return "dependency recovery", deadlineWake, taskRecoveryProblem(q, t, "", "",
+				"A required task failed, was cancelled or is unavailable. Resolve the dependency or close this task.", "dependency")
+		}
 	}
 	if !unresolvable {
 		if err := problemClose(q, taskRecoveryCause(t.ID, "dependency")); err != nil {
@@ -2478,7 +2492,13 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string, t
 	if err == nil {
 		if open.StallStage != nil {
 			if kind == "delivery" && jsonPathString(open.Data, "stallKind") == deliveryProofStall {
-				return q.db().TaskDeliveryStallRootRefresh(q.ctx(), db.TaskDeliveryStallRootRefreshParams{ID: open.ID, Root: jsonBytes(root)})
+				updated, err := q.db().TaskDeliveryStallRootRefresh(q.ctx(), db.TaskDeliveryStallRootRefreshParams{
+					ID: open.ID, Root: jsonBytes(root), Wake: root["reasonCode"] == deliveryRepairFailed,
+				})
+				if updated > 0 && root["reasonCode"] == deliveryRepairFailed && q.app != nil {
+					afterCommit(q, q.app.wakeBots)
+				}
+				return err
 			}
 			return nil
 		}
