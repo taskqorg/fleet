@@ -985,7 +985,12 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	} else {
 		var err error
 		if path, err = fillPath(t, args); err != nil {
-			return refusal(400, "error", "bad-request", err.Error())
+			a := refusal(400, "error", "bad-request", err.Error())
+			if c.Provider == "github" && q.tool == "file_at" {
+				// fillPath uses catalogue text and omits the rejected value.
+				a.detail = err.Error()
+			}
+			return a
 		}
 		if c.Provider == "anthropic" {
 			var ok bool

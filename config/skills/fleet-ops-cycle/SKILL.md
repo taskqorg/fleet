@@ -13,6 +13,14 @@ Each batch starts without memory of the last one. Put what the next one must kno
 
 Before the first `pull_get` in a pass, load the GitHub connection tool's input schema. For a direct Claude call, use `ToolSearch` with `query: "select:mcp__github__pull_get"` even if you already searched for Fleet operations. When calling through Code Mode, first read the `pull_get` entry from `conn["github"].$tools()`. Use the loaded schema, with the owner and bare repository name in separate fields. If the tool or schema is unavailable, report the gap for that read.
 
+## Read files and contracts
+
+Before the first `file_at` in each pass, load its granted input schema. For a direct Claude call, use `ToolSearch` with `query: "select:mcp__github__file_at"`. For a direct call in another harness, read the GitHub tool's own definition. In Code Mode, read the `file_at` entry from `conn["github"].$tools()`. Report an unavailable tool or schema for that read.
+
+For an allowed config JSON such as `config/tool-pins.json`, resolve the revision before calling. For a merged Fleet PR, read its `mergeSha` from `delivery_history` with that PR number. For a proposed PR head, read `head.sha` and `head.repo` from `pull_get`. Use the repository that contains the commit and check that `ref` is exactly 40 lowercase hexadecimal characters. If the exact revision is unavailable, report the missing evidence.
+
+For contracts such as `fleet.md`, nested config such as agent profiles, and other paths outside the schema, read supported Fleet records or resolved source context. Use `project_context` for project settings and context files it includes, and the Problem's linked task or decision for recorded requirements. Use the applicable resolved source and revision when the text is supplied in the execution context. If these sources do not supply the needed file or decision, report which source and revision are missing in the Problem's note.
+
 ## Work an item
 
 1. Treat items with one cause as one.

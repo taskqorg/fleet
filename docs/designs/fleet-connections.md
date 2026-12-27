@@ -191,6 +191,12 @@ The [Fleet operations pass](../../config/skills/fleet-ops-cycle/SKILL.md) loads 
 
 Missing or invalid path fields return Fleet HTTP 400 `bad-request` before any GitHub request. Sending `pull_number` in place of `number` reports that `number` is missing and lists `owner`, `repo` and `number` as required. A GitHub rejection carries the provider status, for example `provider-404` when the PR is absent or outside the connection's visibility.
 
+#### GitHub config JSON at an exact commit
+
+`github.file_at` reads a JSON file directly under `config/`, such as `config/tool-pins.json`. Use the path pattern in the granted schema and a full 40-character lowercase hexadecimal commit SHA in `ref`. Use the SHA for the revision of interest. For example, Fleet's `delivery_history` supplies `mergeSha` for a merged PR and `pull_get` supplies `head.sha` and `head.repo` for a PR head. Use the repository that contains the selected commit.
+
+Fleet rejects an invalid or missing path field with HTTP 400 `bad-request` before calling GitHub. The gateway's validation reason names the field and includes its schema guidance where available. Call errors and gateway call records keep that reason without the submitted values. An upstream rejection keeps the provider HTTP status, for example 404 when the repository, commit or file is absent or inaccessible.
+
 #### GitHub workflow runs by head SHA
 
 `github.workflow_runs_sha` reads up to 100 runs of one workflow filtered by event and exact head commit. Send all five fields as strings. Use the owner and bare repository name separately, and use a workflow filename or a quoted numeric workflow ID. Each of these three fields is a single segment of ASCII letters, digits, underscores, periods or hyphens. Fleet rejects `.` and `..`. The event uses lowercase ASCII letters and underscores, such as `pull_request`. The SHA is the full 40-character lowercase hexadecimal head commit SHA.

@@ -674,7 +674,7 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 
 // recordCallGap writes the gap of one failed gateway call (id its tool_run row): on the agent run that made it
 // (parent), else on the call's own row.
-func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64, sqlState string) (bool, error) {
+func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64, sqlState, detail string) (bool, error) {
 	if !at.Valid {
 		return false, nil
 	}
@@ -694,6 +694,9 @@ func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID
 	}
 	if line == "" {
 		line = code
+	}
+	if connection == "github" && tool == "file_at" && code == "bad-request" && detail != "" {
+		line += ": " + detail
 	}
 	err := q.db().AgentGapPut(q.ctx(), db.AgentGapPutParams{ID: id, ExecutionID: owner, ProjectID: projectID, Source: "gateway", At: at,
 		Class: class, Family: gapFamilyOf(class), Tool: connection + "/" + tool, Line: line, Rules: r.digest})
@@ -747,7 +750,7 @@ func ingestCallGap(q *Request, id string, parent, projectID *string, startedAt *
 		at = gapTime(recorded)
 	}
 	code := firstString(deref(l.ErrorCode), string(l.Outcome))
-	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses, deref(l.SqlState))
+	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses, deref(l.SqlState), deref(l.Detail))
 	return err
 }
 
@@ -838,7 +841,7 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 			return err
 		}
 		for _, c := range calls {
-			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses, c.SqlState)
+			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses, c.SqlState, c.Detail)
 			if err != nil {
 				return err
 			}

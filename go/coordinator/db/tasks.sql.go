@@ -1043,8 +1043,11 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(CASE WHEN payload_id IS NOT NULL THEN problem_report WHEN $1::timestamptz IS NULL THEN data->'report' END)::jsonb AS report,
- (CASE WHEN payload_id IS NOT NULL THEN problem_run_work WHEN $1::timestamptz IS NULL THEN data#>'{runHealth,work}' END)::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
- THEN data->>'error' ELSE '' END)::text AS failure_detail
+ (CASE WHEN payload_id IS NOT NULL THEN problem_run_work WHEN $1::timestamptz IS NULL THEN data#>'{runHealth,work}' END)::jsonb AS run_work,system_actor,seq,
+ (CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_') THEN data->>'error'
+  WHEN kind='tool_run' AND problem='step:bad-request' AND data->>'connection'='github' AND data->>'tool'='file_at'
+   AND NOT data ? 'hubTool' THEN coalesce(data->>'detail', '')
+  ELSE '' END)::text AS failure_detail
 FROM (
  SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,
   account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,ended_at,definitions,system_actor,seq,

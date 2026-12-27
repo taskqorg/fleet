@@ -18,7 +18,8 @@ let nextId = 1;
 
 class FleetCallError extends Error {
   constructor(d) {
-    super(`${d.tool}: ${d.outcome}${d.code ? ' ' + d.code : ''}`);
+    const status = `${d.tool}: ${d.outcome}${d.code ? ' ' + d.code : ''}`;
+    super(d.detail ? `${status}: ${d.detail}` : status);
     this.name = 'FleetCallError';
     Object.assign(this, d);
   }
