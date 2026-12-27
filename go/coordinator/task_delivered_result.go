@@ -124,6 +124,40 @@ func mayJudgeNoChange(q *Request, t db.Task) bool {
 	return mayDecideTask(q, t.ID) && maySettleDeliveredResult(q, t, false)
 }
 
+// Read current proof as older offers do not always carry a gap marker.
+func checkVisualGapAuthority(q *Request, t db.Task, executionID string, offer questionData) error {
+	if designImpactOf(t.CompletionRequirements) != "visual" || answersInPerson(q) {
+		return nil
+	}
+	denied := fail(403, "An independent person must decide the visual result with incomplete evidence.")
+	if offer.HumanOnly || offer.FailedCheckExecutionID != "" {
+		return denied
+	}
+	missing, err := taskSiteProofMissing(q, t, executionID)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return denied
+	}
+	if offer.Delivery == nil {
+		check, err := taskLiveCheck(t)
+		if err != nil {
+			return err
+		}
+		if check != "" {
+			_, judge, err := noChangeResult(q, t, executionID)
+			if err != nil {
+				return err
+			}
+			if judge {
+				return denied
+			}
+		}
+	}
+	return nil
+}
+
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || (deref(t.WaitReason) != deliveredResult && (t.State != db.TaskStatePaused || offer.PausedProof == "")) {
@@ -133,7 +167,7 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
 		canSettle = mayJudgeNoChange(q, t)
 	}
-	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == ""
+	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == "" && checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData) == nil
 	var humanOnly *bool
 	if offer.HumanOnly {
 		humanOnly = ptr(true)
@@ -228,6 +262,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
+	}
+	if err := checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData); err != nil {
+		return empty, err
 	}
 	if offer.HumanOnly && !reopen && (offer.Delivery == nil || !mayAcceptInstalledGap(q, t, *offer.Delivery)) {
 		return empty, fail(403, "An independent project operator must decide this offer. Only the Fleet owner can waive minor-UI evidence.")

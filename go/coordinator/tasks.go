@@ -1902,25 +1902,13 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 	return a.URL == b.URL && a.Repo == b.Repo && a.Number == b.Number && a.HeadSHA == b.HeadSHA && a.MergeSHA == b.MergeSHA && a.Release == b.Release && a.Stage == b.Stage
 }
 
-func checkHumanAcceptance(q *Request, t db.Task, by string, forceHuman bool) error {
+func checkHumanAcceptance(q *Request, t db.Task, by string, requireIndependent bool) error {
 	view := acceptancePolicyView(t)
-	if view.visual && !answersInPerson(q) {
-		return fail(403, "An independent person must accept the visual result.")
+	if view.human && (by == deliveryActor || !answersInPerson(q)) {
+		return fail(403, "This result requires human acceptance")
 	}
-	if forceHuman && !view.human && (by == deliveryActor || !mayDecideTask(q, t.ID)) {
+	if (requireIndependent || view.visual) && (by == deliveryActor || !mayDecideTask(q, t.ID)) {
 		return fail(403, "This result needs a decision of somebody other than the task's own run")
-	}
-	if view.human {
-		if q.hubFleet != nil {
-			return fail(403, "This result requires human acceptance")
-		}
-		p := q.person
-		if p == nil || q.agent != "" || by == deliveryActor || p.machine() {
-			return fail(403, "This result requires human acceptance")
-		}
-		if entry := q.peopleSnapshot().person(p.Email); entry != nil && entry.machine() {
-			return fail(403, "This result requires human acceptance")
-		}
 	}
 	return nil
 }
