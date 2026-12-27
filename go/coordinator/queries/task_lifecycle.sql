@@ -909,9 +909,21 @@ SELECT id FROM question WHERE task_id=sqlc.arg(task_id) AND execution_id=sqlc.ar
  AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb ORDER BY seq;
 
 -- name: TaskRecoveryProblemFind :one
-SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
- AND data->>'taskId'=sqlc.arg(task_id)::text
+SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='task-recovery'
+ AND data->>'taskId'=sqlc.arg(task_id)::text AND tombstoned_at IS NULL
+ AND stall_since IS NULL AND cause NOT LIKE '%:stalled'
+ ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskStallNextAction :one
+SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='task-recovery'
+ AND target_kind='task' AND target_id=sqlc.arg(task_id)::text AND tombstoned_at IS NULL AND stall_since IS NOT NULL
+ AND data->>'stallKind' IN ('delivery_proof','recovery_exhausted')
  ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1;
+
+-- name: TaskDeliveryStallRootRefresh :exec
+UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb
+WHERE id=sqlc.arg(id) AND state='open' AND stall_since IS NOT NULL
+ AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb);
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (

@@ -4,6 +4,9 @@ WITH signals AS (
     coalesce(lease.execution_id,e.id,CASE WHEN age.kind <> '' THEN age.id END,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
     coalesce(lease.kind,e.recovery_kind,CASE WHEN age.kind <> '' THEN 'stalled' END,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
+    coalesce(dp.root_reason,'')::text AS root_reason,
+    coalesce(dp.reason_code,'')::text AS reason_code,
+    coalesce(dp.gap_refusal_reason,'')::text AS gap_refusal_reason,
     CASE WHEN q.id IS NOT NULL THEN 'question'
          WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
@@ -26,15 +29,22 @@ WITH signals AS (
     SELECT 'delivery_proof'::text AS kind,
       CASE WHEN d.wait_reason IN ('awaiting result','awaiting recovery') THEN 'The delivered task cannot be closed'
         WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'Waiting for live-check proof'
-        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
+        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(coalesce(blocker.stall_since, d.state_at) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
         || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
-      d.state_at AS since,
+      blocker.reason AS root_reason, blocker.reason_code, blocker.gap_refusal_reason,
+      coalesce(blocker.stall_since, d.state_at) AS since,
       d.wait_reason IN ('awaiting result','awaiting recovery') AS refused
     FROM task d
     LEFT JOIN LATERAL (
-      SELECT bp.data->>'reason' AS reason FROM problem bp
-      WHERE bp.cause='problem:task-recovery:'||d.id||':delivery' AND bp.state='open' AND bp.tombstoned_at IS NULL
-      ORDER BY bp.seq DESC LIMIT 1
+      SELECT nullif(coalesce(bp.data->>'rootReason',
+        regexp_replace(bp.data->>'reason',
+          '^((The delivered task cannot be closed|Waiting for (live-check|delivery) proof) since [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC(: |$))+', '')), '') AS reason,
+        bp.data->>'reasonCode' AS reason_code, bp.data->>'gapRefusalReason' AS gap_refusal_reason,
+        bp.stall_since
+      FROM problem bp
+      WHERE bp.cause IN ('problem:task-recovery:'||d.id||':delivery', 'problem:task-recovery:'||d.id||':delivery_proof')
+        AND bp.state='open' AND bp.tombstoned_at IS NULL
+      ORDER BY (bp.cause='problem:task-recovery:'||d.id||':delivery') DESC, bp.seq DESC LIMIT 1
     ) blocker ON true
     WHERE d.id=t.id AND d.state='waiting' AND (
       d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
@@ -249,7 +259,8 @@ RETURNING id,project_id,stall_stage;
 
 -- name: WorkStallRefresh :exec
 UPDATE problem SET stall_since= @since::timestamptz, text= @text, data= @data::jsonb
-WHERE id= @id AND state='open';
+WHERE id= @id AND state='open'
+ AND (stall_since, text, data) IS DISTINCT FROM (@since::timestamptz, @text::text, @data::jsonb);
 
 -- name: WorkStallDiagnosisStuck :execrows
 UPDATE problem SET phase='stuck', phase_at=now(), stall_deadline=NULL, wake_reason=NULL,

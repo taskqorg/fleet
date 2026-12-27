@@ -627,7 +627,7 @@ func minorUIEvidence(q *Request, t db.Task, executionID, head string) ([]string,
 			}
 		}
 	}
-	return nil, fail(409, "Minor UI fast-track requires stored before and after screenshots and a regression report for one candidate head")
+	return nil, deliveryRefusal("minor_ui_artifacts_missing", "Minor UI fast-track requires stored before and after screenshots and a regression report for one candidate head")
 }
 
 func minorUIArtifactSet(files map[string]string, head string) ([]string, error) {
@@ -644,7 +644,7 @@ func minorUIArtifactSet(files map[string]string, head string) ([]string, error) 
 			id = files[name+" text/plain"]
 		}
 		if id == "" {
-			return nil, fail(409, "Minor UI fast-track requires stored "+name+" for this execution")
+			return nil, deliveryRefusal("minor_ui_artifacts_missing", "Minor UI fast-track requires stored "+name+" for this execution")
 		}
 		ids = append(ids, id)
 	}
