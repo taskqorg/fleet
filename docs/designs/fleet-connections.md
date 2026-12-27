@@ -193,6 +193,12 @@ For example, `{"owner":"taskqorg","repo":"fleet","workflow":"ci.yml","event":"pu
 
 Fleet returns HTTP 400 `bad-request` for missing or invalid path or filter fields before it calls GitHub. An upstream rejection carries the provider status, for example `provider-404` for a workflow GitHub cannot find or expose to the connection. [GitHub workflow runs API](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
 
+#### GitHub workflow artifacts
+
+`github.run_artifacts {owner, repo, run_id}` returns the first 100 artifact metadata entries for the run, with GitHub's `total_count`. `github.artifact_download {owner, repo, artifact_id}` returns JSON with the original ZIP in base64 (`zip`), its byte count (`bytes`) and SHA-256 (`sha256`). Both are read-only tools that require the existing connection and tool grants and GitHub Actions read access.
+
+The download follows one GitHub HTTP 302 to the allowed HTTPS Actions or GitHub Azure Blob storage hosts. The storage request carries no GitHub credential. The gateway returns no signed URL, accepts ZIP and octet-stream media types only with a valid ZIP directory, and refuses archives over 8 MiB or the connection's `replyBytes` limit if lower. The gateway leaves the archive intact for the caller.
+
 ### 6. Accounting and budgets
 
 *   **Which tools cost money.** One fact in the provider catalogue, `charge`, on every tool: `free`, `reported` (the reply says the amount, or the read of the job it starts) or `unreported` (the provider charges and never says the amount: Hugging Face). The coordinator does not start with a tool that leaves it out. Ingest reads it from the coordinator's own catalogue and records it on the call (`data.billed`), so a gateway with an older snapshot changes nothing. A call of a free tool counts as a call and never as a pricing gap. A billed call without an amount is "not reported by the provider", never zero and never free, unless the provider refused it (outcome `error`).

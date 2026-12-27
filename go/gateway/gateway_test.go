@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -256,6 +257,7 @@ func TestAccess(t *testing.T) {
 		{"token, key and snapshot", tokenKeyAndSnapshot},
 		{"path value", pathValues},
 		{"GitHub compare refs", githubCompareRefs},
+		{"GitHub Actions artifacts", githubActionsArtifacts},
 		{"loopback only", loopbackOnly},
 		{"key split across reads", keySplitAcrossReads},
 		{"key in an upload", keyInUpload},
@@ -690,6 +692,172 @@ func pathValues(t *testing.T) {
 	}
 	if _, err := fillPath(tool{Path: "/t/{jobId}"}, map[string]json.RawMessage{"jobId": json.RawMessage(`"a/b"`)}); err == nil {
 		t.Fatal("an unpatterned field took a slash")
+	}
+}
+
+type artifactRoundTrip func(*http.Request) (*http.Response, error)
+
+func (send artifactRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
+
+func githubActionsArtifacts(t *testing.T) {
+	const (
+		key      = "invented-actions-key"
+		run      = "/repos/octo-org/octo-docs/actions/runs/2332938/artifacts?per_page=100"
+		download = "/repos/octo-org/octo-docs/actions/artifacts/11/zip"
+		signed   = "https://productionresultssa0.blob.core.windows.net/artifact?sig=invented"
+		listArgs = `{"owner":"octo-org","repo":"octo-docs","run_id":"2332938"}`
+		zipArgs  = `{"owner":"octo-org","repo":"octo-docs","artifact_id":"11"}`
+	)
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	file, err := writer.Create("report.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, "invented artifact"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfg := &config{Snapshot: filepath.Join(dir, "snapshot.json"), KeysDir: filepath.Join(dir, "keys"),
+		StateDir: filepath.Join(dir, "state"), requestTimeout: time.Second}
+	f := &fixture{t: t, dir: dir, config: cfg}
+	granted := []string{"run_artifacts", "artifact_download"}
+	f.write(map[string]any{
+		"schema": 2, "generated_ms": 1,
+		"providers": map[string]any{"github": testProviderCatalogue(t)["github"]},
+		"connections": map[string]connection{
+			"github": {Provider: "github", Intake: "all", Tools: granted,
+				Keys:   []contract.GatewayKey{{Id: fp(key), State: "active"}},
+				Limits: &contract.GatewayLimits{ReplyBytes: ptr(int64(archive.Len()))}},
+			"github-list-only": {Provider: "github", Intake: "all", Tools: []string{"run_artifacts"},
+				Keys: []contract.GatewayKey{{Id: fp(key), State: "active"}}},
+		},
+		"tokens": []contract.GatewayRunToken{
+			{Sha256: sha(testToken), ExecutionId: "artifact-reader", Connections: []string{"github", "github-list-only"}},
+			{Sha256: sha("invented-ungranted"), ExecutionId: "other-run"},
+		},
+	})
+	keyDir := filepath.Join(cfg.KeysDir, "github")
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keyDir, fp(key)), []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, tool, token, args     string
+		api, storage, want          int
+		location, mediaType, output string
+		length                      int64
+		connection                  string
+	}{
+		{name: "list", tool: "run_artifacts", args: listArgs, api: 200, want: 200},
+		{name: "no connection grant", token: "invented-ungranted", want: 403},
+		{name: "no tool grant", connection: "github-list-only", want: 404},
+		{name: "invalid artifact ID", args: strings.Replace(zipArgs, "11", "../11", 1), want: 400},
+		{name: "expired", api: 410, want: 410},
+		{name: "unexpected API success", api: 200, want: 502},
+		{name: "ZIP bytes", api: 302, location: signed, storage: 200, mediaType: "application/zip", want: 200},
+		{name: "octet-stream ZIP", api: 302, location: signed, storage: 200, mediaType: "application/octet-stream", want: 200},
+		{name: "missing redirect", api: 302, want: 502},
+		{name: "untrusted host", api: 302, location: "https://arbitrary.blob.core.windows.net/file", want: 502},
+		{name: "suffix lookalike", api: 302, location: "https://productionresultssa0.blob.core.windows.net.example.invalid/file", want: 502},
+		{name: "non-HTTPS storage", api: 302, location: strings.Replace(signed, "https:", "http:", 1), want: 502},
+		{name: "user info", api: 302, location: strings.Replace(signed, "https://", "https://invented@", 1), want: 502},
+		{name: "nonstandard port", api: 302, location: strings.Replace(signed, ".net/", ".net:444/", 1), want: 502},
+		{name: "second redirect", api: 302, location: signed, storage: 302, want: 502},
+		{name: "storage unauthorized", api: 302, location: signed, storage: 401, want: 502},
+		{name: "wrong type", api: 302, location: signed, storage: 200, mediaType: "text/html", want: 502},
+		{name: "invalid ZIP", api: 302, location: signed, storage: 200, mediaType: "application/zip", output: "<html>", want: 502},
+		{name: "over reported limit", api: 302, location: signed, storage: 200, mediaType: "application/zip", length: int64(archive.Len() + 1), want: 413},
+		{name: "over streamed limit", api: 302, location: signed, storage: 200, mediaType: "application/zip", length: -1, output: archive.String() + "x", want: 413},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			toolName, args, token := c.tool, c.args, c.token
+			if toolName == "" {
+				toolName = "artifact_download"
+			}
+			if args == "" {
+				args = zipArgs
+			}
+			if token == "" {
+				token = testToken
+			}
+			var apiCalls, storageCalls int
+			g.client.Transport = artifactRoundTrip(func(r *http.Request) (*http.Response, error) {
+				response := &http.Response{Header: make(http.Header), ContentLength: -1}
+				var output string
+				switch r.URL.Hostname() {
+				case "api.github.com":
+					apiCalls++
+					wantPath := download
+					if toolName == "run_artifacts" {
+						wantPath = run
+						// The field names and IDs are from GitHub's documented run-artifacts reply.
+						output = `{"total_count":1,"artifacts":[{"id":11,"name":"Rails","size_in_bytes":556,"expired":false,"workflow_run":{"id":2332938}}]}`
+					}
+					if r.Method != http.MethodGet || r.URL.RequestURI() != wantPath || r.Header.Get("Authorization") != "Bearer "+key {
+						t.Error("incorrect GitHub request")
+					}
+					response.StatusCode = c.api
+					response.Header.Set("Location", c.location)
+				default:
+					storageCalls++
+					if r.Method != http.MethodGet || r.URL.String() != signed || r.Header.Get("Authorization") != "" || r.Header.Get("Referer") != "" {
+						t.Error("unexpected storage request or forwarded headers")
+					}
+					response.StatusCode = c.storage
+					response.Header.Set("Location", "https://other.actions.githubusercontent.com/next")
+					response.Header.Set("Content-Type", c.mediaType)
+					response.ContentLength = c.length
+					output = c.output
+					if output == "" {
+						output = archive.String()
+					}
+				}
+				if response.StatusCode == 0 {
+					t.Error("request reached an unexpected upstream")
+					response.StatusCode = 400
+				}
+				response.Body = io.NopCloser(strings.NewReader(output))
+				return response, nil
+			})
+			connectionName := c.connection
+			if connectionName == "" {
+				connectionName = "github"
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/call/"+connectionName+"/"+toolName, strings.NewReader(args))
+			req.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, req)
+			if w.Code != c.want || (apiCalls == 1) != (c.api != 0) || (storageCalls == 1) != (c.storage != 0) || apiCalls > 1 || storageCalls > 1 {
+				t.Fatalf("status %d, want %d, API calls %d, storage calls %d, reply %s", w.Code, c.want, apiCalls, storageCalls, w.Body)
+			}
+			if strings.Contains(w.Body.String(), "sig=invented") || strings.Contains(w.Body.String(), key) {
+				t.Fatal("reply contains credential material")
+			}
+			if w.Code == http.StatusOK && toolName == "run_artifacts" && !strings.Contains(w.Body.String(), `"id":11`) {
+				t.Fatal("listing did not return the artifact metadata")
+			}
+			if w.Code == http.StatusOK && toolName == "artifact_download" {
+				var got struct {
+					ZIP    []byte `json:"zip"`
+					Bytes  int    `json:"bytes"`
+					SHA256 string `json:"sha256"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !bytes.Equal(got.ZIP, archive.Bytes()) ||
+					got.Bytes != archive.Len() || got.SHA256 != sha(archive.String()) {
+					t.Fatalf("ZIP, size or digest did not match the provider reply: %v", err)
+				}
+			}
+		})
 	}
 }
 
