@@ -720,18 +720,18 @@
 
 .live-side > .capacity { min-inline-size: 0; max-inline-size: 100%; }
 .host-capacity { table-layout: fixed; inline-size: 100%; }
-.host-capacity > :is(thead,tbody) > tr > :is(td,th) {
+.host-capacity :is(td,th) {
   padding: var(--space-1) 0;
   vertical-align: middle;
   text-align: center;
   white-space: nowrap;
   border-color: var(--line-soft);
 }
-.host-capacity > :is(thead,tbody) > tr > th:first-child { text-align: start; }
-.host-capacity > thead > tr > th { font-size: var(--font-size-xs); }
-.host-capacity > thead > tr > th:nth-child(2) { inline-size: 18%; }
-.host-capacity > thead > tr > th:nth-child(n+3):nth-child(-n+5) { inline-size: 9%; }
-.host-capacity > thead > tr > th:last-child { inline-size: 28%; }
+.host-capacity th:first-child { text-align: start; }
+.host-capacity thead th { font-size: var(--font-size-xs); }
+.host-capacity thead th:nth-child(2) { inline-size: 18%; }
+.host-capacity thead th:nth-child(n+3):nth-child(-n+5) { inline-size: 9%; }
+.host-capacity thead th:last-child { inline-size: 28%; }
 .host-capacity .harness { display: inline-flex; vertical-align: middle; }
 .host-capacity .harness svg { inline-size: 1rem; block-size: 1rem; }
 .host-capacity .host-line button {
@@ -745,7 +745,7 @@
 .host-capacity [data-tone=success] .host-dot { background: var(--success-fg); }
 .host-capacity [data-tone=danger] .host-dot { background: var(--danger-fg); }
 .host-capacity [data-tone=attention] .host-dot { background: var(--attention-fg); }
-.host-capacity .host-line :is([data-zero],.slot-divider) { color: var(--fg-faint); font-weight: normal; }
+.host-capacity :is([data-zero],.slot-divider) { color: var(--fg-faint); font-weight: normal; }
 .host-capacity .slot-divider { margin-inline: .12em; }
 .host-capacity .starts {
   display: grid; grid-template-columns: 3ch minmax(0,1fr);
@@ -766,7 +766,7 @@
 }
 @container fleet-table (inline-size < 17rem) {
   .host-capacity .starts { grid-template-columns: minmax(0,1fr); text-align: center; }
-  .host-capacity > thead > tr > th:last-child { white-space: normal; }
+  .host-capacity thead th:last-child { white-space: normal; }
   .host-capacity .host-dot { display: none; }
 }
 @container live-charts (width < 44rem){.live .li-top:not(:has(.live-intake)){grid-template-columns:1fr}.live .li-top .li-toolbar{max-inline-size:none;justify-content:start}}
@@ -803,19 +803,19 @@
 .live .live-side>section{gap:var(--space-1)}
 .live .live-side .live-list{margin:0}
 .live .live-side .live-h{min-block-size:1.5rem;display:flex;align-items:center}
-.live-side .live-project-head,.live-side .host-capacity > thead{font-size:var(--font-size-xs);color:var(--fg-muted);font-weight:var(--font-weight-medium)}
-.live .live-project-grid,.live .host-capacity > :is(thead,tbody) > tr{padding-inline:var(--space-2);min-block-size:2.15rem;align-items:center;font-size:var(--font-size-sm)}
+.live-side .live-project-head,.live-side .host-capacity thead{font-size:var(--font-size-xs);color:var(--fg-muted);font-weight:var(--font-weight-medium)}
+.live .live-project-grid,.live .host-capacity tr{padding-inline:var(--space-2);min-block-size:2.15rem;align-items:center;font-size:var(--font-size-sm)}
 .live .live-project-row:has(>.disclosure) .live-project-grid,.live .live-projects:has(.live-project-row>.disclosure)>.live-project-head{padding-inline-start:2.1rem}
 .live .live-project-grid{grid-template-columns:minmax(0,1fr) 3.5rem 2.7rem 3rem 4.75rem minmax(3rem,.5fr);gap:var(--space-1)}
-.live .live-project-head,.live .host-capacity > thead > tr{font-size:var(--font-size-xs);min-block-size:1.6rem;line-height:1.15;padding-block:0}
+.live .live-project-head,.live .host-capacity thead tr{font-size:var(--font-size-xs);min-block-size:1.6rem;line-height:1.15;padding-block:0}
 .live .live-project-row .live-project-completed{min-block-size:2.15rem}
 .live .live-hosts,.live .capacity{min-inline-size:0;max-inline-size:100%}
-.live .host-capacity,.live .host-capacity > :is(thead,tbody){display:block;min-width:0}
-.live .host-capacity > tbody{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
-.live .host-capacity > :is(thead,tbody) > tr{display:grid;grid-template-columns:minmax(6rem,1fr) 3.15rem repeat(3,1.55rem) 3.15rem minmax(0,2.5fr);gap:.25rem}
-.live .host-capacity > :is(thead,tbody) > tr:has(> .runlist){grid-template-columns:1fr}
-.live .host-capacity > :is(thead,tbody) > tr+tr{border-top:1px solid var(--line-soft)}
-.live .host-capacity > :is(thead,tbody) > tr>:is(th,td){min-width:0;inline-size:auto;position:static;padding:0;border:0;background:none;vertical-align:middle}
+.live .host-capacity,.live .host-capacity :is(thead,tbody){display:block;min-width:0}
+.live .host-capacity tbody{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
+.live .host-capacity tr{display:grid;grid-template-columns:minmax(6rem,1fr) 3.15rem repeat(3,1.55rem) 3.15rem minmax(0,2.5fr);gap:.25rem}
+.live .host-capacity tr:has(.runlist){grid-template-columns:1fr}
+.live .host-capacity tr+tr{border-top:1px solid var(--line-soft)}
+.live .host-capacity tr>:is(th,td){min-width:0;inline-size:auto;position:static;padding:0;border:0;background:none;vertical-align:middle}
 .live .host-capacity .host-line{padding-block:var(--space-1)}
 .live .host-capacity :is(.starts,.live-resource){display:grid;grid-template-columns:minmax(0,1fr);gap:2px;text-align:center;align-items:center}
 .live .host-capacity .starts b,.live .host-capacity .live-resource strong{grid-row:1;font-size:var(--font-size-sm);font-weight:normal;line-height:1.25}
@@ -826,7 +826,7 @@
 .live .host-capacity .host-line:has([data-swap]) .host-dot{background:var(--attention-fg)}
 .live .host-capacity .runlist{padding-block:var(--space-2);background:none}
 .live .host-capacity .capacity-total{color:var(--fg-muted);font-weight:var(--font-weight-medium)}
-.live :is(.host-capacity .host-line,.live-project-row) [data-zero]{color:color-mix(in srgb,var(--fg-faint) 84%,var(--fg));font-weight:normal}
+.live :is(.host-capacity,.live-project-row) [data-zero]{color:color-mix(in srgb,var(--fg-faint) 84%,var(--fg));font-weight:normal}
 .live .host-capacity .slot-divider{margin-inline:1px}
 .live .host-capacity .host-line button{font-weight:var(--font-weight-medium)}
 @container live (width >= 880px){
@@ -837,7 +837,7 @@
 .live .host-capacity .host-line[data-tone=danger] .host-dot{background:var(--danger-fg)}
 .live .host-capacity .starts b:has([data-zero])+.live-history-plot:has(.spark>i:only-child){opacity:.6}
 .live .host-capacity .host-line:hover,.live .host-capacity .host-line:has([aria-expanded=true]){background:var(--hover)}
-.live .host-capacity > thead > tr{border-inline:1px solid transparent}
+.live .host-capacity thead tr{border-inline:1px solid transparent}
 .live .host-capacity .capacity-total td:empty{display:none}
 .live .host-capacity .metrics-head span{min-width:0}
 .live .li-compact-facts>div:not([data-reason]) dt i{display:none}
@@ -856,7 +856,7 @@
 }
 
 @container fleet-table (width < 29rem){
-.live .host-capacity > :is(thead,tbody) > tr{grid-template-columns:minmax(0,1fr) 17% repeat(3,9%) 26%;gap:.25rem}
+.live .host-capacity tr{grid-template-columns:minmax(0,1fr) 17% repeat(3,9%) 26%;gap:.25rem}
 .live .host-capacity .metrics-head{display:none}
 .live .host-capacity .metrics{grid-column:1/-1;padding:0 0 var(--space-1)}
 .live .host-capacity .live-resources{padding:0;gap:var(--space-4)}
@@ -873,16 +873,16 @@
   .live[data-density] .host-capacity .live-resource-label{text-align:start}
   .live[data-density] .host-capacity .live-resource strong{grid-column:2}
   .live[data-density] .host-capacity .live-resource .live-history-plot{grid-area:2/1/3/-1}
-  .live[data-density] .host-capacity > :is(thead,tbody) > tr{grid-template-columns:minmax(0,1fr) 17% repeat(3,8%) 24%;gap:2px}
+  .live[data-density] .host-capacity tr{grid-template-columns:minmax(0,1fr) 17% repeat(3,8%) 24%;gap:2px}
 }
 @container fleet-table (width < 18rem){
   .live[data-density] .host-capacity .starts{grid-template-columns:minmax(0,1fr);text-align:center}
 }
-.live[data-density] .host-capacity > :is(thead,tbody) > tr:has(> .runlist){grid-template-columns:minmax(0,1fr)}
+.live[data-density] .host-capacity tr:has(.runlist){grid-template-columns:minmax(0,1fr)}
 .live .host-capacity .host-label{line-height:1.45}
 
 /* Host timeline and project identity */
-.live .host-capacity > :is(thead,tbody) > tr:has(> .runlist){background:var(--surface-sunken)}
+.live .host-capacity tr:has(.runlist){background:var(--surface-sunken)}
 .live .host-capacity .runlist{min-inline-size:0;max-inline-size:100%;padding:var(--space-2) 0}
 .slot-summary,.slot-storage,.slot-past>div:first-child{color:var(--fg-muted);font-size:var(--font-size-sm);flex-wrap:wrap}
 .slot-summary strong{font-weight:var(--font-weight-medium);color:var(--fg)}
@@ -964,12 +964,12 @@
 .live-side :is(button,summary):hover .live-chevron{color:var(--fg)}
 .live .live-side .host-capacity .host-line button{gap:var(--space-1)}
 .live .live-side .host-line button[aria-expanded=true] .host-label{text-decoration:none}
-.live .live-side .host-capacity > :is(thead,tbody) > tr.host-line,.live .live-side .live-project-row>.live-project-grid{min-block-size:var(--line-height-row);font-size:var(--font-size-sm);line-height:1.3}
+.live .live-side .host-capacity tr.host-line,.live .live-side .live-project-row>.live-project-grid{min-block-size:var(--line-height-row);font-size:var(--font-size-sm);line-height:1.3}
 .live .live-side .live-projects .live-project-row .live-project-completed{list-style:none;display:grid;place-items:center;padding:0;inline-size:calc(var(--edge) * 2 + var(--rail));min-block-size:var(--line-height-row);cursor:pointer}
 .live-side .disclosure summary::marker{content:""}
 .live .live-side .live-projects:has(.disclosure) .live-project-grid{padding-inline-start:calc(var(--edge) + var(--rail) + var(--space-1))}
-.live .live-side .host-capacity > thead > tr > th:first-child,.live .live-side .host-capacity .capacity-total th{padding-inline-start:calc(var(--rail) + var(--space-1))}
-.live .live-side .live-project-head,.live .live-side .host-capacity > thead > tr{min-block-size:1.75rem}
+.live .live-side .host-capacity thead th:first-child,.live .live-side .host-capacity .capacity-total th{padding-inline-start:calc(var(--rail) + var(--space-1))}
+.live .live-side .live-project-head,.live .live-side .host-capacity thead tr{min-block-size:1.75rem}
 .live .live-side .live-project-head>span{cursor:default}
 .live .live-side .live-h{font-weight:var(--font-weight-medium);font-size:var(--font-size-sm);letter-spacing:.055em}
 .live-side .host-label{white-space:nowrap}
@@ -1256,7 +1256,7 @@
 
 /* Keep the original resource tracks and give the host name the space recovered from compact counters. */
 @container fleet-table (width >= 29rem) {
-  .live .host-capacity > :is(thead,tbody) > tr:not(:has(> .runlist)) {
+  .live .host-capacity tr:not(:has(.runlist)) {
     grid-template-columns: minmax(0,1fr) 2.85rem repeat(3,1.4rem) 3.15rem minmax(0,41%);
   }
 }
@@ -1299,8 +1299,8 @@
 .live .li-window { flex: none; }
 .live .live-side { gap: var(--space-3); }
 .live .live-side .live-h { margin: 0; min-block-size: 1.85rem; white-space: nowrap; gap: .35em; }
-.live .live-side :is(.live-project-head, .host-capacity > thead > tr) { min-block-size: 2rem; padding-block-end: 4px; }
-.live .live-side .host-capacity > thead > tr > th:first-child { padding-inline-start: 0; }
+.live .live-side :is(.live-project-head, .host-capacity thead tr) { min-block-size: 2rem; padding-block-end: 4px; }
+.live .live-side .host-capacity thead th:first-child { padding-inline-start: 0; }
 .live .live-side .live-project-head > .live-h {
   grid-column: 1;
   margin-inline-start: calc(-1 * (var(--rail) + var(--space-1)));
@@ -1398,7 +1398,7 @@
 .live-signal-bucket .live-signal-preview.muted { text-align: end; }
 .live-signals .disclosure > summary:has(.live-signal-bucket) { min-block-size: 2.5rem; }
 .live :is(.li-head h2, .li-quantile) { font-size: var(--live-body); font-weight: var(--font-weight-medium); }
-.live :is(.host-capacity > thead > tr > th, .dkey) { font-size: var(--live-caption); }
+.live :is(.host-capacity thead th, .dkey) { font-size: var(--live-caption); }
 .live .host-capacity .live-resource strong { font-size: var(--live-body); font-weight: var(--font-weight-bold); }
 
 
@@ -1517,7 +1517,7 @@
 button.dv-stage-value { background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 @container fleet-table (width >= 29rem) {
-  .live .live-side .host-capacity > :is(thead,tbody) > tr:not(:has(> .runlist)) { grid-template-columns: minmax(6.2rem,1.75fr) 2.8rem repeat(3,1.3rem) minmax(3rem,1fr) minmax(0,3fr); gap: .1875rem; }
+  .live .live-side .host-capacity tr:not(:has(.runlist)) { grid-template-columns: minmax(6.2rem,1.75fr) 2.8rem repeat(3,1.3rem) minmax(3rem,1fr) minmax(0,3fr); gap: .1875rem; }
   .live .host-capacity :is(.metrics-head,.live-resources) { gap: .1875rem; padding-inline-start: 0; }
 }
 

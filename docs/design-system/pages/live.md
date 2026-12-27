@@ -151,8 +151,6 @@ The rendered states are on the [design board](../README.md#design-board), canvas
 
 The Hosts summary keeps the current CPU, RAM and free disk snapshot and its severity while the shared cursor moves. The expanded free disk value uses the same snapshot. Starts in the summary and Σ use the same trailing 60 minutes of scoped starts. Count all displayed hosts, including inactive hosts with a known count. A complete set of twelve five-minute buckets can report zero. A missing host count, incomplete bucket set or stale response leaves that host’s count and Σ unavailable.
 
-An expanded host on normal Live shows physical free bytes, the measured burn rate and its severity, then uses the same [Fleet footprint and Object storage sections as Hosts](hosts.md). Read `hosts_disk` only for the selected host. The footprint follows the viewer’s server grants. Live Focus still scopes activity and starts.
-
 Hover, tap or use the keyboard on a host plot to inspect the shared UTC hour. The compact shell readout identifies the host, UTC date and time, and the selected metric. It shows hourly Starts with outside-Focus counts where recorded, peak normalized CPU load, peak RAM use or minimum free disk. Partial physical readings include their observed and expected minutes. A recorded minimum of free disk remains inspectable when disk-use percentage is unavailable because total capacity is missing. Unavailable readings stay distinct from measured zero. Physical resources remain global under Focus.
 
 ## Hourly charts

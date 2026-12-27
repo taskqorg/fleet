@@ -674,7 +674,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       slots={hostSlots(h(), dayRuns(), props.onOpen)}
       strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' })) } : undefined} />
     <Show when={props.fullAccess}><HostHealth host={h().id} now={props.now} /></Show>
-    <HostDiskCapacity reading={h().diskCapacity} online={props.live} now={props.now} clockOffsetMs={props.clockOffsetMs} />
+    <HostDiskCapacity reading={h().diskCapacity} now={props.now} clockOffsetMs={props.clockOffsetMs} />
     <Show when={h().id} keyed>{_id => <HostStorage host={h()} online={props.live} clockOffsetMs={props.clockOffsetMs} />}</Show>
     {/* Frame 2A: one line per kind, name and version; a version off its pin in attention with the pin beside it. */}
     <Show when={h().harnessVersions?.length}>

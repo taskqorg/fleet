@@ -137,7 +137,6 @@
   .disk-figure.attention b { color: var(--attention-fg); }
   .disk-sub { margin: var(--space-4) 0 var(--space-1); color: var(--fg-faint); font-size: var(--font-size-sm); font-weight: 500; text-transform: uppercase; }
   .host-storage { display: contents; }
-  .slot-resources > .host-storage { display: block; flex: 1 0 100%; min-inline-size: 0; }
   .footprint-metrics {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
