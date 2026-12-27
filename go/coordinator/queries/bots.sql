@@ -18,8 +18,10 @@ WITH conversation AS (
     ORDER BY e.seq DESC LIMIT 20
   ) r
 ), latest_run AS (
-  SELECT e.started_at, e.updated_at, e.state FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
+  -- Resolve visible conversations once so the latest-run lookup does not recheck session RLS for each run.
+  SELECT e.started_at, e.updated_at, e.state FROM execution e
   WHERE e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+    AND e.session_id = ANY(ARRAY(SELECT rs.id FROM session rs WHERE rs.bot_id = $1))
   ORDER BY e.seq DESC LIMIT 1
 )
 SELECT b.id, b.code, b.project_id, b.director, b.revision, b.memory_revision,
