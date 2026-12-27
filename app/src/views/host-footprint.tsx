@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
-import { AgeChip, Button, DataTable, DetailSection, Disclosure, Icon, KvRow, TableName, bytes } from '../../../packages/ui/src/index.ts';
+import { AgeChip, Button, DataTable, DetailSection, Disclosure, EntityCode, Icon, KvRow, TableName, bytes } from '../../../packages/ui/src/index.ts';
 import type { DiskFootprintBytes, HostDiskCoverageReason, HostRow } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
 
@@ -21,10 +21,14 @@ const other = (reading: DiskFootprintBytes) =>
   measured(reading.retainedBytes) && measured(reading.unclassifiedBytes)
     ? reading.retainedBytes + reading.unclassifiedBytes : undefined;
 
-function FootprintRow(p: { label: string; reading: DiskFootprintBytes; aggregate?: boolean }) {
+function FootprintRow(p: { label: string; reading: DiskFootprintBytes; projectId?: string; aggregate?: boolean }) {
   const cells = () => [p.reading.baselineBytes, p.reading.activeBytes, p.reading.idleBytes, other(p.reading)];
   return <tr class={p.aggregate ? 'footprint-aggregate' : undefined}>
-    <TableName label={p.label} />
+    <Show when={p.projectId} fallback={<TableName label={p.label} />}>{id =>
+      <th scope="row" class="t-name">
+        <EntityCode kind="project" id={id()} code={p.label} form="code" />
+      </th>
+    }</Show>
     <For each={cells()}>{value =>
       <td class="num" data-zero={value === 0 ? '' : undefined} data-unavailable={measured(value) ? undefined : ''}>
         {measured(value) ? amount(value) : <><span aria-hidden="true">—</span><span class="sr-only">Unavailable</span></>}
@@ -47,7 +51,7 @@ export function HostStorage(p: { host: HostRow; online: boolean; clockOffsetMs: 
     if (reason) return coverageReasons[reason] ?? 'Coverage unavailable';
     return snapshot()?.host == null ? 'Host-wide usage unavailable in this view' : undefined;
   };
-  const rows = createMemo(() => {
+  const rows = createMemo<{ label: string; reading: DiskFootprintBytes; projectId?: string }[]>(() => {
     const data = inventory();
     if (!data) return [];
     const names = new Map<string, string>();
@@ -56,7 +60,7 @@ export function HostStorage(p: { host: HostRow; online: boolean; clockOffsetMs: 
       if (typeof project.id === 'string' && typeof label === 'string') names.set(project.id, label);
     }
     const attributed = Object.entries(data.projects).map(([id, reading]) =>
-      ({ label: names.get(id) || 'Project', reading }));
+      ({ label: names.get(id) || 'Project', reading, projectId: id }));
     return [
       ...(data.shared ? [{ label: 'Host shared', reading: data.shared }] : []),
       ...attributed.sort((a, b) => a.label.localeCompare(b.label)),
@@ -100,7 +104,7 @@ export function HostStorage(p: { host: HostRow; online: boolean; clockOffsetMs: 
                 <Show when={inventory()?.host}>{host =>
                   <FootprintRow label="Σ measured" reading={host()} aggregate />
                 }</Show>
-                <For each={rows()}>{row => <FootprintRow label={row.label} reading={row.reading} />}</For>
+                <For each={rows()}>{row => <FootprintRow label={row.label} reading={row.reading} projectId={row.projectId} />}</For>
               </DataTable>
             </Disclosure>
           </Show>

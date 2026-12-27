@@ -166,6 +166,22 @@
   .footprint-table thead th:first-child { width: 30%; }
   .footprint-table > tbody > .footprint-aggregate { background: var(--surface-sunken); font-weight: var(--font-weight-medium); }
   .footprint-table td[data-zero] { color: var(--fg-muted); font-weight: normal; }
+  .footprint-table .ec-reference { display: flex; inline-size: fit-content; max-inline-size: 100%; }
+  .footprint-table .ec-code {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: inherit;
+    color: inherit;
+  }
+  .footprint-table .ec-copy { display: flex; }
+  @media (not (any-pointer: coarse)) {
+    .footprint-table .ec-copy > .btn {
+      block-size: var(--size-icon-sm);
+      min-block-size: var(--size-icon-sm);
+    }
+  }
   .footprint-table .footprint-other.btn {
     min-block-size: var(--size-hit-phone, 44px);
     min-inline-size: min(100%, var(--size-hit-phone, 44px));
