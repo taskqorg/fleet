@@ -6946,7 +6946,10 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
-	t.Run("delivery check after installed repair", func(t *testing.T) { checkDeliveryRepairWake(t, e) })
+	t.Run("delivery check after installed repair", func(t *testing.T) {
+		// Other SQL scenarios leave pending placements that reserve memory on a newly eligible host.
+		checkDeliveryRepairWake(t, openTestCoordinator(t, false))
+	})
 }
 
 // countedTx counts the statements, and among them the reads of every subscription.
@@ -7083,7 +7086,8 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		t.Helper()
 		rows, err := db.New(e.ownerStore.pool).TaskDeliveryVerificationAttempts(e.ctx, key)
 		if err != nil || len(rows) != want {
-			t.Fatalf("verification attempts = %+v (%v), want %d", rows, err, want)
+			problem, _ := db.New(e.ownerStore.pool).ProblemOpenGet(e.ctx, taskRecoveryCause(task, "delivery"))
+			t.Fatalf("verification attempts = %+v (%v), want %d. Recovery: %s", rows, err, want, problem.Text)
 		}
 		return rows
 	}
