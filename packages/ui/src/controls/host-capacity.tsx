@@ -1,8 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { HostRow, LiveHostHistoryReply, LiveHostHourly, RunnerRun } from '../../../../contracts/generated/ops.ts';
+import type { HostRow, HostRun, LiveHostActivity, LiveHostHistoryReply, LiveHostHourly } from '../../../../contracts/generated/ops.ts';
 import { LiveChevron } from './live-chevron.tsx';
-import { hostActivityBucket } from './host-activity.ts';
 import { HostTimeline } from './host-timeline.tsx';
 import { DataTable } from './tables.tsx';
 import { Button, HarnessMark } from './primitives.tsx';
@@ -20,11 +19,12 @@ export function HostCapacity(p: {
   band: (id: string) => HostBandProps | undefined;
   names: ReadonlyMap<string, string>;
   stateFor: (host: HostRow, online: boolean, now: number) => { text: string; tone: string };
-  runs: readonly RunnerRun[];
+  inScope: (run: HostRun) => boolean;
   partial: boolean;
+  activity?: LiveHostActivity;
+  activityDetails: (hostId: string, hour: number | undefined, hours: 24 | 168, end: number) => JSX.Element;
   hosts: readonly HostRow[];
   history: LiveHostHistoryReply | null;
-  recordedFrom: number;
   relatedTask?: string;
   onRelatedTask?: (code?: string) => void;
   focused?: boolean;
@@ -43,11 +43,6 @@ export function HostCapacity(p: {
   const sum = (value: (host: HostRow) => number | null | undefined) => {
     const values = p.hosts.map(value);
     return values.every(x => x != null) ? values.reduce<number>((n, x) => n + x!, 0) : undefined;
-  };
-  const jobsCeiling = () => {
-    const byHour = Map.groupBy(p.runs.filter(run => run.kind === 'host_job' && run.startedAt != null),
-      run => JSON.stringify([run.hostId, Math.floor(run.startedAt! / hostActivityBucket)]));
-    return 10 * Math.ceil(Math.max(1, ...Array.from(byHour.values(), entries => entries.length)) / 10);
   };
   const startsLastHour = (id: string) => {
     if (p.historyStale || p.history?.bucketMs !== 300_000) return undefined;
@@ -76,13 +71,13 @@ export function HostCapacity(p: {
       const band = () => p.band(id);
       const expanded = () => !p.passive && p.opened === id;
       const hourly = p.hourly(id);
-      const ownRuns = () => p.runs.filter(run => run.hostId === id && run.kind !== 'tool_run');
-      const allowedRuns = createMemo(() => new Set(ownRuns().map(run => run.id)));
-      const currentRuns = () => host().runs?.filter(run => !p.focused || allowedRuns().has(run.id));
-      const related = () => p.relatedTask && ownRuns().some(run => run.taskCode === p.relatedTask);
+      const currentRuns = createMemo(() => host().runs?.filter(p.inScope));
+      const allowedRuns = createMemo(() => new Set(currentRuns()?.map(run => run.id)));
+      const knownRuns = () => p.activity?.hostId === id ? p.activity.rows : [];
+      const related = () => p.relatedTask && knownRuns().some(run => run.taskCode === p.relatedTask);
       const samples = () => hourly()?.points.map(point => ({
         value: point.starts,
-        related: !!p.relatedTask && ownRuns().some(run => run.taskCode === p.relatedTask && run.startedAt != null &&
+        related: !!p.relatedTask && knownRuns().some(run => run.taskCode === p.relatedTask && run.startedAt != null &&
           run.startedAt >= point.fromMs && run.startedAt < point.toMs),
         reason: point.outsideStarts ? point.outsideStarts + ' outside Focus' : undefined,
       }));
@@ -117,10 +112,10 @@ export function HostCapacity(p: {
               {p.resources(host, hourly, true)}
             </div>
             <Show when={!p.passive}>
-              <HostTimeline host={online(host()) ? host() : undefined} currentRuns={currentRuns()} scoped={p.focused}
+              <HostTimeline hostId={id} host={online(host()) ? host() : undefined} currentRuns={currentRuns()} scoped={p.focused}
                 slots={band()?.slots?.filter(slot => slot.state !== 'idle' &&
                   (!p.focused || slot.state !== 'busy' || !!slot.returnKey && allowedRuns().has(slot.returnKey.slice(`slot:${id}:`.length)))) ?? []}
-                runs={ownRuns()} jobsCeiling={jobsCeiling()} partial={p.partial} recordedFrom={p.recordedFrom} now={p.now}
+                activity={p.activity?.hostId === id ? p.activity : undefined} activityDetails={p.activityDetails} partial={p.partial} now={p.now}
                 cursor={p.cursor} relatedTask={p.relatedTask} onRelatedTask={p.onRelatedTask} />
             </Show>
           </div>

@@ -237,7 +237,7 @@ const liveHost = (id: string, platform: string, slotLimit: number, load1: number
   return { id, configured: true, intake: 'in', executes: true, platform, lastSeenAt: clock - 2_000, capabilities: [], problems: [],
     runningByHarness: { claude: own.length }, running: own.length, slots: null, queued: 0, stores: 'ready', version: '0.0.0',
     autoUpdate: null, update: null, slotLimit, harnessVersions: [{ harness: 'claude', expected: '0.0.0', observed: '0.0.0' }],
-    runs: own.map(run => ({ id: run.id, state: 'running', startedAt: iso(run.startedAt!), taskId: run.taskId, taskCode: run.taskCode,
+    runs: own.map(run => ({ id: run.id, projectId: run.projectId, state: 'running', startedAt: iso(run.startedAt!), taskId: run.taskId, taskCode: run.taskCode,
       title: run.taskTitle, phase: 'running', phaseAt: iso(run.startedAt!) })),
     load: { load1, cpus, memFree: memGiB * 0.4 * gib, memTotal: memGiB * gib, diskFree: freeGiB * gib, diskTotal: diskGiB * gib,
       diskSampleAt: clock - 2_000, at: clock - 2_000 } };

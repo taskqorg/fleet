@@ -12,6 +12,140 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const liveHostActivity = `-- name: LiveHostActivity :many
+WITH eligible AS (
+ SELECT e.id,e.seq,e.kind::text AS kind,e.state::text AS state,e.started_at,e.ended_at,e.task_id,e.session_id,
+   CASE WHEN e.kind='host_job' THEN 'job' WHEN e.task_id IS NOT NULL THEN 'task'
+        WHEN e.session_id IS NOT NULL THEN 'session' ELSE 'job' END::text AS track,
+   coalesce(e.started_at IS NOT NULL AND (e.ended_at > e.started_at AND e.problem IS DISTINCT FROM 'unknown:abandoned'
+     OR e.ended_at IS NULL AND e.state IN ('running','waiting')), false)::boolean AS timed
+ FROM execution e
+ WHERE e.host_id=$1::text AND e.kind NOT IN ('pipeline_run','pipeline_step','tool_run')
+   AND ($2::text[] IS NULL OR coalesce(e.project_id,'-')=ANY($2::text[]))
+   AND NOT (coalesce(e.project_id,'-')=ANY(coalesce($3::text[],'{}')))
+   AND ($4::text[] IS NULL OR coalesce(e.project_id,'-')=ANY($4::text[]))
+   AND (NOT $5::boolean OR e.state='failed')
+   AND (e.ended_at>$6::timestamptz OR e.ended_at IS NULL
+        OR (e.ended_at=$6::timestamptz AND (e.started_at IS NULL OR e.started_at=e.ended_at)))
+   AND (e.started_at<$7::timestamptz OR
+        (e.started_at IS NULL AND e.ended_at<$7::timestamptz))
+   -- Resolve the exclusion by execution_id for the selected host's jobs. An anti-join
+   -- can scan every retained command to hash the few route tests globally.
+   AND (e.kind<>'host_job' OR (SELECT true FROM command c
+     WHERE c.execution_id=e.id AND c.payload->'payload'->>'routeTest' IS NOT NULL LIMIT 1) IS DISTINCT FROM true)
+), selected AS (
+ SELECT e.id, e.seq, e.kind, e.state, e.started_at, e.ended_at, e.task_id, e.session_id, e.track, e.timed, date_bin(interval '1 hour', greatest(coalesce(e.started_at,e.ended_at), $6::timestamptz), $6::timestamptz)::timestamptz AS bucket
+ FROM eligible e
+ WHERE (NOT $8::boolean OR e.seq>$9::bigint)
+), ranked AS (
+ SELECT e.id, e.seq, e.kind, e.state, e.started_at, e.ended_at, e.task_id, e.session_id, e.track, e.timed, e.bucket, row_number() OVER (PARTITION BY bucket,track ORDER BY seq) AS rank,
+    count(*) OVER (PARTITION BY bucket,track) AS total,
+    count(*) FILTER (WHERE state='failed') OVER (PARTITION BY bucket,track) AS failures,
+    count(*) FILTER (WHERE started_at>=bucket) OVER (PARTITION BY bucket,track) AS starts,
+    count(*) FILTER (WHERE state='failed' AND started_at>=bucket) OVER (PARTITION BY bucket,track) AS failed_starts,
+    count(*) FILTER (WHERE timed IS NOT TRUE) OVER (PARTITION BY bucket,track) AS untimed
+ FROM selected e
+), picked AS (
+ SELECT id, seq, kind, state, started_at, ended_at, task_id, session_id, track, timed, bucket, rank, total, failures, starts, failed_starts, untimed FROM ranked
+ WHERE $8::boolean OR rank<=CASE WHEN track='job' THEN 1 ELSE 12 END
+ ORDER BY seq LIMIT $10::integer
+)
+SELECT e.id,e.seq,e.kind,e.state,e.started_at,e.ended_at,e.bucket,e.track,e.timed,e.total,e.failures,e.starts,e.failed_starts,e.untimed,
+ t.id AS task_id,t.code AS task_code,t.title AS task_title,s.id AS session_id,s.code AS session_code,s.title AS session_title
+FROM picked e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
+ORDER BY e.seq
+`
+
+type LiveHostActivityParams struct {
+	Host          string
+	Focus         []string
+	Ignored       []string
+	AgentProjects []string
+	OnlyFailures  bool
+	FromAt        pgtype.Timestamptz
+	UntilAt       pgtype.Timestamptz
+	Detail        bool
+	AfterSeq      int64
+	RowLimit      int32
+}
+
+type LiveHostActivityRow struct {
+	ID           string
+	Seq          int64
+	Kind         string
+	State        string
+	StartedAt    *time.Time
+	EndedAt      *time.Time
+	Bucket       pgtype.Timestamptz
+	Track        string
+	Timed        bool
+	Total        int64
+	Failures     int64
+	Starts       int64
+	FailedStarts int64
+	Untimed      int64
+	TaskID       *string
+	TaskCode     *string
+	TaskTitle    *string
+	SessionID    *string
+	SessionCode  *string
+	SessionTitle *string
+}
+
+// The overview keeps representative records per hour and track. Details use
+// the same eligibility and an exclusive sequence cursor for the chosen hour.
+func (q *Queries) LiveHostActivity(ctx context.Context, arg LiveHostActivityParams) ([]LiveHostActivityRow, error) {
+	rows, err := q.db.Query(ctx, liveHostActivity,
+		arg.Host,
+		arg.Focus,
+		arg.Ignored,
+		arg.AgentProjects,
+		arg.OnlyFailures,
+		arg.FromAt,
+		arg.UntilAt,
+		arg.Detail,
+		arg.AfterSeq,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveHostActivityRow
+	for rows.Next() {
+		var i LiveHostActivityRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Kind,
+			&i.State,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.Bucket,
+			&i.Track,
+			&i.Timed,
+			&i.Total,
+			&i.Failures,
+			&i.Starts,
+			&i.FailedStarts,
+			&i.Untimed,
+			&i.TaskID,
+			&i.TaskCode,
+			&i.TaskTitle,
+			&i.SessionID,
+			&i.SessionCode,
+			&i.SessionTitle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const liveHostStarts = `-- name: LiveHostStarts :many
 WITH eligible AS MATERIALIZED (
     SELECT host_id::text AS host_id, started_at, coalesce(nullif(harness, ''), 'unknown')::text AS harness,

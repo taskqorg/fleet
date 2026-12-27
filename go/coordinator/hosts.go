@@ -889,7 +889,7 @@ func hostRuns(q *Request) (map[string][]contract.HostRun, error) {
 		if r.PhaseAt.Valid {
 			phaseAt = &r.PhaseAt.Time
 		}
-		out[r.HostID] = append(out[r.HostID], contract.HostRun{Id: r.ID, State: r.State, StartedAt: optTime(r.StartedAt), TaskId: r.TaskID, TaskCode: r.Code, Title: r.Title, SessionId: r.SessionID,
+		out[r.HostID] = append(out[r.HostID], contract.HostRun{Id: r.ID, State: r.State, ProjectId: r.ProjectID, StartedAt: optTime(r.StartedAt), TaskId: r.TaskID, TaskCode: r.Code, Title: r.Title, SessionId: r.SessionID,
 			Phase: &r.Phase, PhaseAt: optTime(phaseAt)})
 	}
 	return out, err

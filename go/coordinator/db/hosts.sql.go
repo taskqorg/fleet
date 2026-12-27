@@ -766,7 +766,7 @@ func (q *Queries) HostRemovedSecretCount(ctx context.Context, removedSecretHash 
 }
 
 const hostRuns = `-- name: HostRuns :many
-SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.task_id, e.session_id,
+SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.project_id, e.task_id, e.session_id,
  coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title, CASE WHEN e.kind = 'host_job' THEN 'host job' END) AS title,
  (CASE WHEN e.state = 'running' AND fin.at IS NOT NULL THEN 'finishing' ELSE e.state::text END)::text AS phase,
  (CASE WHEN e.state = 'running' AND fin.at IS NOT NULL THEN fin.at WHEN e.state = 'running' THEN e.started_at
@@ -782,6 +782,7 @@ type HostRunsRow struct {
 	ID        string
 	State     string
 	StartedAt *time.Time
+	ProjectID *string
 	TaskID    *string
 	SessionID *string
 	Code      *string
@@ -809,6 +810,7 @@ func (q *Queries) HostRuns(ctx context.Context) ([]HostRunsRow, error) {
 			&i.ID,
 			&i.State,
 			&i.StartedAt,
+			&i.ProjectID,
 			&i.TaskID,
 			&i.SessionID,
 			&i.Code,

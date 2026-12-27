@@ -2314,6 +2314,7 @@ type HostRun struct {
 	Id        string  `json:"id"`
 	Phase     *string `json:"phase,omitempty"`
 	PhaseAt   *string `json:"phaseAt,omitempty"`
+	ProjectId *string `json:"projectId"`
 	SessionId *string `json:"sessionId,omitempty"`
 	StartedAt *string `json:"startedAt"`
 	State     string  `json:"state"`
