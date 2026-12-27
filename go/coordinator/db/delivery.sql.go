@@ -247,15 +247,15 @@ func (q *Queries) DeliveryHostsSeen(ctx context.Context) ([]DeliveryHostsSeenRow
 
 const deliveryParkedTasks = `-- name: DeliveryParkedTasks :many
 WITH revisions AS (
-  SELECT (v->>'ordinal')::integer AS ordinal, v->>'project' AS project, v->>'provider' AS provider,
+  SELECT (v->>'ordinal')::integer AS ordinal, (v->'projects')::jsonb AS projects, v->>'provider' AS provider,
     v->>'host' AS host, v->>'repo' AS repo, v->>'number' AS number, v->>'branch' AS branch, v->>'head' AS head
   FROM jsonb_array_elements($1::jsonb) AS changes(v)
 )
 SELECT observed.ordinal::integer, t.state
 FROM revisions observed
 JOIN LATERAL (
-  SELECT a.value FROM audit_log a
-  WHERE a.project_id = observed.project
+  SELECT a.value, a.project_id FROM audit_log a
+  WHERE a.project_id = ANY(ARRAY(SELECT jsonb_array_elements_text(observed.projects)))
     AND a.publishing_target = lower('publishing:' || observed.repo)
     AND a.publishing_number = observed.number
     AND a.value->>'provider' = observed.provider AND lower(a.value->>'host') = lower(observed.host)
@@ -264,9 +264,9 @@ JOIN LATERAL (
     AND coalesce(a.value->>'error', '') = ''
   ORDER BY a.at DESC, a.seq DESC LIMIT 1
 ) published ON published.value->>'headSha' = observed.head AND published.value->>'branch' = observed.branch
-JOIN execution e ON e.id = published.value->>'sourceExecutionId' AND e.project_id = observed.project
-LEFT JOIN session s ON s.id = e.session_id AND s.project_id = observed.project
-JOIN task t ON t.id = coalesce(e.task_id, s.task_id) AND t.project_id = observed.project
+JOIN execution e ON e.id = published.value->>'sourceExecutionId' AND e.project_id = published.project_id
+LEFT JOIN session s ON s.id = e.session_id AND s.project_id = published.project_id
+JOIN task t ON t.id = coalesce(e.task_id, s.task_id) AND t.project_id = published.project_id
 WHERE t.tombstoned_at IS NULL AND t.state IN ('failed', 'cancelled')
 `
 

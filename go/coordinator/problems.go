@@ -1004,7 +1004,7 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	err := requestPhase(q, "problems_list.query", func(q *Request) (err error) {
 		rows, err = q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
 			ProjectID: r.ProjectId, Before: before, Lim: queryLimit, IncludeSnoozed: r.IncludeSnoozed,
-			MinSeverity: minSeverity, Waiting: waiting,
+			MinSeverity: minSeverity, Waiting: waiting, IncludeImpact: includeImpact,
 			Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...)})
 		return err
 	})
@@ -1051,6 +1051,9 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			row := problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false)
 			if includeImpact {
 				row.Impact = problemImpact(row)
+				if listed.LinkedQuestionClosed {
+					row.LinkedQuestionClosed = ptr(true)
+				}
 				task, ok := related[jsonPathString(row.Data, "taskId")]
 				if ok && deref(task.ProjectID) == deref(row.ProjectId) {
 					row.RelatedTaskCode = task.Code

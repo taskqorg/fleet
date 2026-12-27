@@ -104,7 +104,7 @@ export function Signals(p: DisclosureMemory & {
   groupOpen: (key: string) => boolean;
   onGroupToggle: (key: string, open: boolean) => void;
 }) {
-  const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && row.questionId && p.decisions?.get(row.questionId)?.eligibility === 'eligible'
+  const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && !row.linkedQuestionClosed && row.questionId && p.decisions?.get(row.questionId)?.eligibility === 'eligible'
     ? 'needs' : row.phase === 'stuck' || row.phase === 'new' && row.impact?.kind === 'regression' ? 'failing' : 'tracking';
   const groups = createMemo(() => {
     const active: Signal[] = [];
@@ -149,7 +149,7 @@ export function Signals(p: DisclosureMemory & {
 
   const confirmed = () => p.loaded && !p.kept && !p.partial && !p.failed;
   const eligibilityKnown = (rows: readonly ProblemRow[]) => rows.every(row => {
-    if (!row.questionId || row.phase === 'snoozed') return true;
+    if (!row.questionId || row.linkedQuestionClosed || row.phase === 'snoozed') return true;
     const state = p.decisions?.get(row.questionId)?.eligibility;
     return state && state !== 'unknown' && state !== 'unavailable';
   });

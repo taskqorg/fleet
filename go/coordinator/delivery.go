@@ -135,14 +135,12 @@ func deliveryStatus(q *Request, r *contract.DeliveryStatusRequest) (contract.Del
 	}
 	// The focus works like access: a repository shows when a focused project that is not left out (excludeProjectIds, the
 	// person's ignored projects) lists it; items carry only its first project.
-	out := deliveryReply(last, func(p string) bool { return (full || mayAccessProjectID(q.person, p)) && in(p) })
+	may := func(p string) bool { return (full || mayAccessProjectID(q.person, p)) && in(p) }
+	out := deliveryReply(last, may)
 	if err := linkDeliveryItems(q, out.Items); err != nil {
 		return out, err
 	}
-	if out.Error != nil {
-		return out, nil
-	}
-	return out, linkParkedDeliveryTasks(q, out.Items)
+	return out, linkParkedDeliveryTasks(q, out.Items, last.repos, may)
 }
 
 // deliveryReply: the part of the last pass a caller may see. A repository (its items, landing count, error and
