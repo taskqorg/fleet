@@ -179,6 +179,8 @@ A successful read returns GitHub's combined `state`, including `pending` when th
 
 #### GitHub pull request read
 
+The [Fleet operations pass](../../config/skills/fleet-ops-cycle/SKILL.md) loads the granted `pull_get` schema before calling it. In Claude, select the GitHub tool itself with `ToolSearch`. When using Code Mode, read its entry from `conn["github"].$tools()`.
+
 `github.pull_get` takes three required fields, for example `{"owner":"taskqorg","repo":"fleet","number":"1667"}`. Send the owner and bare repository name as separate strings. Each is a single path segment of ASCII letters, digits, underscores, periods or hyphens. Fleet rejects `.` and `..`. Send the PR number as a string of decimal digits or as an unquoted JSON integer written with digits only.
 
 Missing or invalid path fields return Fleet HTTP 400 `bad-request` before any GitHub request. Sending `pull_number` in place of `number` reports that `number` is missing and lists `owner`, `repo` and `number` as required. A GitHub rejection carries the provider status, for example `provider-404` when the PR is absent or outside the connection's visibility.
