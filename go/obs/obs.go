@@ -260,6 +260,9 @@ func (s *Span) Fail(class string) {
 	}
 }
 
+// StartTime returns the span's start with its local monotonic clock when available.
+func (s *Span) StartTime() time.Time { return s.begin }
+
 // End finishes the span once (by the goroutine that owns it): err (when the outcome is still ok) marks it an error, classed by Classify; the span goes to the sink.
 func (s *Span) End(err error) {
 	if s != nil {

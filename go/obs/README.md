@@ -7,7 +7,7 @@
 ## Interface
 
 - `Start`, `StartAt`, `From`, `WithRun`, `RunOf`, `WithRemote`, and `Traceparent` create and propagate execution context.
-- `Span.Set`, `Fail`, and `End` record attributes, error class, timing, and completion.
+- `Span.StartTime` returns the local start used for elapsed timings. `Span.Set`, `Fail`, and `End` record attributes, error class, timing, and completion.
 - `Handler` and `Transport` wrap HTTP server and client paths. `Recorder` captures response status and access-refusal state; `MarkRefused` marks an access refusal.
 - The doors (`doors.go`): `Main` names a program; `Client`, `Command`, `Child` and `Wait` record outbound calls, child programs and waits; `(*Span).Statement` adds a database statement to a span and its parents. `Spool` and `BatchFiles` (`files.go`) keep the spans of programs that do not send them themselves.
 - `SetFailHook` receives a recovered panic of `Handler` or `Pass` (before it is re-raised) and a failed `Pass`, with the span name; `errtrack` sets it.

@@ -1080,16 +1080,32 @@ func appRoutes() {
 	})
 	assets := http.StripPrefix("/assets/", http.FileServer(noDirs{http.Dir(filepath.Join(dir, "assets"))}))
 	publicRoute("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		aw := &assetCacheWriter{ResponseWriter: w}
+		span := obs.From(r.Context())
+		if span != nil {
+			span.Set("fleet.assets.before_handler_us", strconv.FormatInt(start.Sub(span.StartTime()).Microseconds(), 10))
+			defer func() {
+				span.Set("fleet.assets.handler_us", strconv.FormatInt(time.Since(start).Microseconds(), 10))
+				span.Set("fleet.assets.write_us", strconv.FormatInt(aw.writeTime.Microseconds(), 10))
+			}()
+		}
 		if root := os.Getenv("FLEET_UI_ROOT"); root != "" {
 			name := strings.TrimPrefix(r.URL.Path, "/assets/")
 			if name != "" && filepath.Base(name) == name {
-				if b, err := os.ReadFile(filepath.Join(root, "assets", name)); err == nil {
+				readStart := time.Now()
+				b, err := os.ReadFile(filepath.Join(root, "assets", name))
+				if span != nil {
+					span.Set("fleet.assets.pool_read_us", strconv.FormatInt(time.Since(readStart).Microseconds(), 10))
+				}
+				if err == nil {
+					span.Set("fleet.assets.source", "pool")
 					http.ServeContent(aw, r, name, time.Time{}, bytes.NewReader(b))
 					return
 				}
 			}
 		}
+		span.Set("fleet.assets.source", "bundled")
 		assets.ServeHTTP(aw, r)
 	})
 	publicRoute("GET /sw.js", file("sw.js", "text/javascript", "no-store"))
@@ -1151,6 +1167,7 @@ func appRoutes() {
 type assetCacheWriter struct {
 	http.ResponseWriter
 	wroteHeader bool
+	writeTime   time.Duration
 }
 
 func (w *assetCacheWriter) WriteHeader(code int) {
@@ -1162,14 +1179,19 @@ func (w *assetCacheWriter) WriteHeader(code int) {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 	}
+	start := time.Now()
 	w.ResponseWriter.WriteHeader(code)
+	w.writeTime += time.Since(start)
 }
 
 func (w *assetCacheWriter) Write(b []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	return w.ResponseWriter.Write(b)
+	start := time.Now()
+	n, err := w.ResponseWriter.Write(b)
+	w.writeTime += time.Since(start)
+	return n, err
 }
 
 func etagMatches(header, etag string) bool {
