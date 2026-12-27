@@ -111,8 +111,12 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 	if load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs {
 		why = placementDiskRefusal(hostID, load.DiskFree, load.DiskTotal)
 	}
+	status := "is overloaded"
 	if why == "" && load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0 {
 		why = hostMemoryReservation(load, assigned, candidate)
+		if why != "" && candidate > 0 {
+			status = "cannot admit a new start"
+		}
 	}
 	if why == "" {
 		why = load.activePressure(now)
@@ -123,7 +127,7 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 	if load.SwapTotal != nil && *load.SwapTotal > 0 && load.SwapUsed != nil && *load.SwapUsed > ruleSwapUsedShare*(*load.SwapTotal) {
 		why += fmt.Sprintf(", swap %s/%s GB", gb(*load.SwapUsed), gb(*load.SwapTotal))
 	}
-	reason := fmt.Sprintf("%s is overloaded (%s)", hostID, why)
+	reason := fmt.Sprintf("%s %s (%s)", hostID, status, why)
 	if top := topConsumers(load.Top, 3); top != "" {
 		reason += "; top: " + top
 	}

@@ -61,7 +61,7 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 			return host + " observation is stale and free memory is unknown"
 		}
 		if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
-			return host + " observation is stale (" + reason + ")"
+			return host + " cannot admit a new start using the stale observation (" + reason + ")"
 		}
 		if checkDisk {
 			if reason := hostOverloadReason(host, load, now); reason != "" {
@@ -79,11 +79,10 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 	if checkDisk {
 		return hostOverloadWithMemory(host, load, now, assigned, candidate)
 	}
-	reason := hostMemoryReservation(load, assigned, candidate)
-	if reason == "" {
-		reason = load.activePressure(now)
+	if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
+		return host + " cannot admit a new start (" + reason + ")"
 	}
-	if reason != "" {
+	if reason := load.activePressure(now); reason != "" {
 		return host + " is overloaded (" + reason + ")"
 	}
 	return ""
