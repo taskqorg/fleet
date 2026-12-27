@@ -2135,9 +2135,10 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT NOT task_result_ready('dep-a')").Scan(&waiting); err != nil || !waiting {
 			t.Fatalf("verified installation must still block: waiting %t, %v", waiting, err)
 		}
+		// The process can exit normally after reporting a failed live check.
 		run := newID()
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,directed_by,started_at,ended_at)
-			VALUES($1,'agent_run','failed','confirmed','dep-a','desiign',$2,now(),now())`, run, testOwnerEmail)
+			VALUES($1,'agent_run','succeeded','confirmed','dep-a','desiign',$2,now(),now())`, run, testOwnerEmail)
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			proof, err := q.db().TaskDeliveryProof(q.ctx(), "dep-a")
 			if err != nil {

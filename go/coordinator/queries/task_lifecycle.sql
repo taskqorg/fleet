@@ -1221,10 +1221,10 @@ LEFT JOIN LATERAL (
 WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.created_at>sqlc.arg(since)::timestamptz;
 
 -- name: TaskOutcomeChecks :many
--- A failed ordinary check reports without a key. Its admission binds the failure to the delivery.
+-- An admission binds a failed report to the delivery. A confirmed process exit does not decide the report outcome.
 SELECT e.id, e.ended_at AS observed_at,
  CASE WHEN e.data->'report'->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
-      WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
+      WHEN e.data->'report'->>'outcome'='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
  coalesce(e.data->'report'->>'summary', '')::text AS summary
 FROM execution e
 LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
@@ -1236,7 +1236,7 @@ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sq
   (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
    (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
     AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text)
-   OR (e.state='failed' AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
+   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
   ))
   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL
    AND e.data->'report'->>'outcome'='failed'

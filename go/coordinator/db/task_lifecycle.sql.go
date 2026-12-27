@@ -1831,7 +1831,7 @@ func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (boo
 const taskOutcomeChecks = `-- name: TaskOutcomeChecks :many
 SELECT e.id, e.ended_at AS observed_at,
  CASE WHEN e.data->'report'->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
-      WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
+      WHEN e.data->'report'->>'outcome'='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
  coalesce(e.data->'report'->>'summary', '')::text AS summary
 FROM execution e
 LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
@@ -1843,7 +1843,7 @@ WHERE e.task_id=$2::text AND e.project_id IS NOT DISTINCT FROM $3::text
   (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
    (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
     AND e.data->'report'->>'liveCheck'=$1::text)
-   OR (e.state='failed' AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
+   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
   ))
   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL
    AND e.data->'report'->>'outcome'='failed'
@@ -1872,7 +1872,7 @@ type TaskOutcomeChecksRow struct {
 	Summary    string
 }
 
-// A failed ordinary check reports without a key. Its admission binds the failure to the delivery.
+// An admission binds a failed report to the delivery. A confirmed process exit does not decide the report outcome.
 func (q *Queries) TaskOutcomeChecks(ctx context.Context, arg TaskOutcomeChecksParams) ([]TaskOutcomeChecksRow, error) {
 	rows, err := q.db.Query(ctx, taskOutcomeChecks,
 		arg.VerificationKey,
