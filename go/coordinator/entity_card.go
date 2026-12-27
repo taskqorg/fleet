@@ -253,7 +253,7 @@ func cardTask(q *Request, id string) (*contract.EntityCardReply, error) {
 }
 
 func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
-	r, err := cardRow(q.db().EntCardQuestion(q.ctx(), id))
+	r, err := cardRow(q.db().EntCardQuestion(q.ctx(), db.EntCardQuestionParams{ID: id, ExcludeProblemDecisions: delegatedProblemDecisionRead(q)}))
 	if r == nil || err != nil {
 		return nil, err
 	}

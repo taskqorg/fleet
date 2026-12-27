@@ -32,7 +32,7 @@ SELECT t.id, t.code, t.title, (CASE WHEN t.state='paused' AND t.pause_reason='he
 
 -- name: EntCardQuestion :one
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code, s.code AS session_code
- FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id=$1;
+ FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id = sqlc.arg(id)::text AND (NOT @exclude_problem_decisions::boolean OR NOT (x.data ? 'problemDecision'));
 
 -- name: EntCardConversation :one
 -- One session with the sessions_list columns (sessions.go sessionBase), read for this session only.
@@ -117,6 +117,7 @@ SELECT count(*) FROM task t LEFT JOIN task_derived d ON d.task_id=t.id
 -- Question hits: ids, else the search by text or code; the focus first, open ones first, then recently asked.
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE (sqlc.narg(ids)::text[] IS NULL OR x.id=ANY(sqlc.narg(ids)::text[]))
+ AND (NOT @exclude_problem_decisions::boolean OR NOT (x.data ? 'problemDecision'))
  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
  AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE sqlc.narg(project)::text)
  AND (sqlc.narg(state)::text IS NULL OR x.state::text=sqlc.narg(state)::text)

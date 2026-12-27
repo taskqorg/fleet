@@ -193,8 +193,13 @@ func (q *Queries) EntCardProjectCounts(ctx context.Context, arg EntCardProjectCo
 
 const entCardQuestion = `-- name: EntCardQuestion :one
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code, s.code AS session_code
- FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id=$1
+ FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id = $1::text AND (NOT $2::boolean OR NOT (x.data ? 'problemDecision'))
 `
+
+type EntCardQuestionParams struct {
+	ID                      string
+	ExcludeProblemDecisions bool
+}
 
 type EntCardQuestionRow struct {
 	ID          string
@@ -212,8 +217,8 @@ type EntCardQuestionRow struct {
 	SessionCode *string
 }
 
-func (q *Queries) EntCardQuestion(ctx context.Context, id string) (EntCardQuestionRow, error) {
-	row := q.db.QueryRow(ctx, entCardQuestion, id)
+func (q *Queries) EntCardQuestion(ctx context.Context, arg EntCardQuestionParams) (EntCardQuestionRow, error) {
+	row := q.db.QueryRow(ctx, entCardQuestion, arg.ID, arg.ExcludeProblemDecisions)
 	var i EntCardQuestionRow
 	err := row.Scan(
 		&i.ID,
@@ -629,23 +634,25 @@ func (q *Queries) EntSearchHosts(ctx context.Context) ([]EntSearchHostsRow, erro
 const entSearchQuestions = `-- name: EntSearchQuestions :many
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE ($1::text[] IS NULL OR x.id=ANY($1::text[]))
- AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
- AND ($3::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $3::text)
- AND ($4::text IS NULL OR x.state::text=$4::text)
- AND NOT coalesce(x.project_id=ANY($5::text[]),false) AND (NOT $6::boolean OR x.project_id IS NOT NULL)
- ORDER BY coalesce(x.project_id,'-')=ANY($7::text[]) DESC, x.state='open' DESC, x.seq DESC
- LIMIT $8
+ AND (NOT $2::boolean OR NOT (x.data ? 'problemDecision'))
+ AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
+ AND ($4::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $4::text)
+ AND ($5::text IS NULL OR x.state::text=$5::text)
+ AND NOT coalesce(x.project_id=ANY($6::text[]),false) AND (NOT $7::boolean OR x.project_id IS NOT NULL)
+ ORDER BY coalesce(x.project_id,'-')=ANY($8::text[]) DESC, x.state='open' DESC, x.seq DESC
+ LIMIT $9
 `
 
 type EntSearchQuestionsParams struct {
-	Ids        []string
-	Words      []string
-	Project    *string
-	State      *string
-	Ignored    []string
-	IgnoreNone bool
-	Focus      []string
-	Lim        int32
+	Ids                     []string
+	ExcludeProblemDecisions bool
+	Words                   []string
+	Project                 *string
+	State                   *string
+	Ignored                 []string
+	IgnoreNone              bool
+	Focus                   []string
+	Lim                     int32
 }
 
 type EntSearchQuestionsRow struct {
@@ -663,6 +670,7 @@ type EntSearchQuestionsRow struct {
 func (q *Queries) EntSearchQuestions(ctx context.Context, arg EntSearchQuestionsParams) ([]EntSearchQuestionsRow, error) {
 	rows, err := q.db.Query(ctx, entSearchQuestions,
 		arg.Ids,
+		arg.ExcludeProblemDecisions,
 		arg.Words,
 		arg.Project,
 		arg.State,

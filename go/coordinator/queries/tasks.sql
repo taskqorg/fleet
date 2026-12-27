@@ -408,6 +408,7 @@ SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,option
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
 FROM question
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
+ AND (NOT @exclude_problem_decisions::boolean OR NOT (data ? 'problemDecision'))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))
  AND (sqlc.narg(bot_id)::text IS NULL
   OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = sqlc.narg(bot_id) AND s.tombstoned_at IS NULL)

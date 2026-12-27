@@ -38,6 +38,7 @@ type telegramDecisionData struct {
 	Access                 json.RawMessage                        `json:"access"`
 	SiteAccessKeys         []string                               `json:"siteAccessKeys"`
 	BudgetAsk              json.RawMessage                        `json:"budgetAsk"`
+	ProblemDecision        *contract.ProblemDecision              `json:"problemDecision"`
 	Escalation             string                                 `json:"escalation"`
 	SuppressTelegram       bool                                   `json:"suppressTelegram,omitempty"`
 	ArtifactIDs            []string                               `json:"artifactIds"`
@@ -114,7 +115,7 @@ func (d *telegramDecisionData) readAnswerEligibility(q *Request, id string, p *P
 }
 
 func (d telegramDecisionData) answerButtons() bool {
-	return d.answerEligibility == "" || d.answerEligibility == "eligible" || d.answerEligibility == "rework-only"
+	return d.ProblemDecision == nil && (d.answerEligibility == "" || d.answerEligibility == "eligible" || d.answerEligibility == "rework-only")
 }
 
 func (d telegramDecisionData) blocksAnswer(kind, answer string) bool {
@@ -463,6 +464,9 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		}
 	}
 	if open {
+		if data.ProblemDecision != nil {
+			wait = say(lang, "decisionWaitAct", "")
+		}
 		spec.Wait = telegramCardText(wait, lang)
 		switch {
 		case spec.Open && card != nil && route == "q:":

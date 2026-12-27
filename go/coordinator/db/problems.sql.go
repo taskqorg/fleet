@@ -720,6 +720,80 @@ func (q *Queries) ProblemConnectionReader(ctx context.Context, arg ProblemConnec
 	return err
 }
 
+const problemDecisionQuestions = `-- name: ProblemDecisionQuestions :many
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class, q.holds_work FROM problem p
+CROSS JOIN LATERAL (
+ SELECT qu.id, qu.kind, qu.project_id, qu.task_id, qu.execution_id, qu.session_id, qu.text, qu.options, qu.asked_by, qu.asked_at, qu.answer, qu.answered_by, qu.answered_at, qu.state, qu.updated_at, qu.data, qu.seq, qu.cause, qu.addressed_to, qu.request_id, qu.code, qu.tombstoned_at, qu.class, qu.holds_work FROM question qu
+ WHERE qu.data->>'problemId' = p.id AND qu.project_id IS NOT DISTINCT FROM p.project_id
+  AND qu.tombstoned_at IS NULL
+  AND (qu.data ? 'problemDecision' OR (qu.state = 'answered' AND NOT (qu.data ? 'ownerDeadline')))
+ ORDER BY (qu.data ? 'problemDecision') DESC, qu.seq DESC LIMIT 1
+) q
+WHERE p.id = ANY($1::text[])
+`
+
+// A scoped card, including a withdrawal, supersedes older cards. Legacy answers are
+// evidence only. Question visibility is still applied by RLS.
+func (q *Queries) ProblemDecisionQuestions(ctx context.Context, ids []string) ([]Question, error) {
+	rows, err := q.db.Query(ctx, problemDecisionQuestions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
+			&i.HoldsWork,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const problemDecisionSettle = `-- name: ProblemDecisionSettle :exec
+UPDATE question SET data = jsonb_set(data, '{problemDecisionStatus}', to_jsonb($1::text))
+WHERE id = $2 AND state = 'answered' AND data ? 'problemDecision'
+`
+
+type ProblemDecisionSettleParams struct {
+	Status string
+	ID     string
+}
+
+func (q *Queries) ProblemDecisionSettle(ctx context.Context, arg ProblemDecisionSettleParams) error {
+	_, err := q.db.Exec(ctx, problemDecisionSettle, arg.Status, arg.ID)
+	return err
+}
+
 const problemDetail = `-- name: ProblemDetail :one
 SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until,
  CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for
@@ -1184,6 +1258,7 @@ const problemNotifiedInCycle = `-- name: ProblemNotifiedInCycle :one
 SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = $1::text
+  AND NOT (q.data ? 'problemDecision')
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
   AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
   AND coalesce(q.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
@@ -1219,6 +1294,7 @@ type ProblemNotifiedInCycleParams struct {
 // (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
 // before Telegram delivery, at the coverage reset, by an external takeover or for an agent's or person's question does
 // not suppress its replacement.
+// Exact scoped questions are deduplicated at creation, independently of this generic alert.
 func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemNotifiedInCycle,
 		arg.ProblemID,

@@ -7,7 +7,7 @@ description: The Fleet operations duty pass (HAL0). Use it on every wake with Pr
 
 The wake brings the stalled tasks and critical Problems first, then the questions to you, then the other Problems. Each Problem has a dossier and the result of the run it waited for. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
 
-Each batch starts without memory of the last one. Put what the next one must know into the Problem's `note` and `work`.
+Each batch starts without memory of the last one. Fleet retains owner decisions on the Problem. Put other facts that the next batch needs into the Problem's `note` and `work`.
 
 ## Read a GitHub pull request
 
@@ -24,7 +24,7 @@ For contracts such as `fleet.md`, nested config such as agent profiles, and othe
 ## Work an item
 
 1. Treat items with one cause as one.
-2. Read the dossier. Read the record itself (`problem_get`, `task_get`, `questions_list`) before you change anything: the dossier is as old as the wake. Read state through Fleet operations, not through SQL, and copy IDs from the replies.
+2. Read the dossier. Read the record itself (`problem_get`, `task_get`, `questions_list`) before you change anything: the dossier is as old as the wake. Read state through Fleet operations, not through SQL, and copy IDs from the replies. Read `problem_get.decision` even when there is no active `questionId`.
 3. Settle it:
    - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. If not, read what was merged and released since the Problem opened (`delivery_history`) and measure the signal again (a slow page: `db_explain`). If it is repaired, set `watching`. Otherwise create and release one task with the cause and your measurements; Fleet starts it. Its goal is the repair, which the worker can show before the merge. The time after the release is yours: when the task is done, set `watching`. The worker has no `db_explain` or `telemetry_trace`: never ask it to use them.
    - **Stalled task.** Apply the action that `problem_get` calls eligible, with `problem_recover`. Do not repeat what was already tried without new evidence.
@@ -48,7 +48,13 @@ A Problem with your run in `work` comes back with the result when that run ends.
 First read what you can read yourself: the linked task's state, the last event, whether it repeated, the measurement. Close an old Problem that had no new event for a week and shows no harm, and name the gap in `note`; access, money, deletion, design or a lost result still goes up. Hand up one clear question with your recommendation.
 
 - **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found and tried.
-- **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Say in plain words what he has to decide.
+- **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Use `decision` for an ordinary approval. Give the exact action, full target set, verified conditions and what each choice does. Use stable scope values so a later batch can recognize them. Keep using the specialized delivery and browser-access fields for those decisions.
+
+## Continue an owner decision
+
+Recheck the live state of every target and match the retained action, targets and conditions before acting. A refusal from the owner ends that action. An approval does not change your grants. Execute only the selected result, and split a group only when the selected option explicitly permits it. When readback confirms the one-time action finished, record its question code and `status: applied` in `problem_update.decisionSettlement` with the evidence in `note`. Read back each target after an unknown result or before any retry.
+
+If Fleet or a provider refuses access, hand the Problem to the coordinator once. Give the original decision code, the observed refusal, each target's known state and the next authorized step. Use the same route for historical or legacy decisions whose scope or execution is uncertain. Withdraw a proved legacy duplicate only through `questions_withdraw` with the original decision code and proof of equivalence, within your existing authority. Withdrawn unanswered cards carry no decision.
 
 ## Never
 

@@ -889,9 +889,11 @@ ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "
 -- (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
 -- before Telegram delivery, at the coverage reset, by an external takeover or for an agent's or person's question does
 -- not suppress its replacement.
+-- Exact scoped questions are deduplicated at creation, independently of this generic alert.
 SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = @problem_id::text
+  AND NOT (q.data ? 'problemDecision')
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
   AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
   AND coalesce(q.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
@@ -1054,3 +1056,20 @@ SELECT EXISTS (
 ) AND NOT EXISTS (
  SELECT 1 FROM route_health AS r WHERE r.host_id = sqlc.arg(route_host)::text AND r.state <> 'healthy'
 ) AS recovered;
+
+-- name: ProblemDecisionQuestions :many
+-- A scoped card, including a withdrawal, supersedes older cards. Legacy answers are
+-- evidence only. Question visibility is still applied by RLS.
+SELECT q.* FROM problem p
+CROSS JOIN LATERAL (
+ SELECT qu.* FROM question qu
+ WHERE qu.data->>'problemId' = p.id AND qu.project_id IS NOT DISTINCT FROM p.project_id
+  AND qu.tombstoned_at IS NULL
+  AND (qu.data ? 'problemDecision' OR (qu.state = 'answered' AND NOT (qu.data ? 'ownerDeadline')))
+ ORDER BY (qu.data ? 'problemDecision') DESC, qu.seq DESC LIMIT 1
+) q
+WHERE p.id = ANY(@ids::text[]);
+
+-- name: ProblemDecisionSettle :exec
+UPDATE question SET data = jsonb_set(data, '{problemDecisionStatus}', to_jsonb(@status::text))
+WHERE id = @id AND state = 'answered' AND data ? 'problemDecision';
