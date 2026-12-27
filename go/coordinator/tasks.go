@@ -3907,9 +3907,23 @@ func init() {
 				return none, err
 			}
 		}
+		if req := r.CompletionRequirements; req != nil && req.RequiredCapabilities != nil {
+			if deref(t.ProjectID) != "fleet" || !slices.Equal(req.RequiredCapabilities, []string{contract.PostgreSQLFixtureTool}) {
+				return none, fail(400, "The task update only adds the PostgreSQL fixture requirement to Fleet tasks")
+			}
+			_, err := q.db().TaskDeclarePostgreSQLFixture(q.ctx(), db.TaskDeclarePostgreSQLFixtureParams{
+				TaskID: id, Capability: contract.PostgreSQLFixtureTool,
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return none, fail(409, "Hold the task before adding the PostgreSQL fixture requirement")
+			}
+			if err != nil {
+				return none, err
+			}
+		}
 		siteTarget := r.SiteTargetId
-		if siteTarget == nil && r.CompletionRequirements != nil && nestedSiteTargetGiven(q.body) { // an absent or null nested field decodes to "" and must not clear
-			siteTarget = &r.CompletionRequirements.SiteTargetId
+		if siteTarget == nil && r.CompletionRequirements != nil {
+			siteTarget = r.CompletionRequirements.SiteTargetId
 		}
 		if siteTarget != nil {
 			if !openTask[string(t.State)] {
@@ -4841,16 +4855,6 @@ func (x holdOp) reason(r *contract.TaskHoldRequest) string {
 		return deref(r.Reason)
 	}
 	return ""
-}
-
-// nestedSiteTargetGiven: completionRequirements.siteTargetId is present as a string, so "" is an explicit clear.
-func nestedSiteTargetGiven(body []byte) bool {
-	var m struct {
-		C *struct { // a pointer, so a repeated key with null resets it exactly as the typed request does
-			S *string `json:"siteTargetId"`
-		} `json:"completionRequirements"`
-	}
-	return json.Unmarshal(body, &m) == nil && m.C != nil && m.C.S != nil
 }
 
 // liveCheckWriteChanges: whether TaskUpdateFields with this live check alters the row: "" removes the

@@ -244,7 +244,7 @@
     "TaskTakeRequest": {"type": "object", "required": ["taskId"], "properties": {"taskId": {"type": "string"}}, "additionalProperties": true},
     "TaskVisualImpact": {"type": "string", "enum": ["visual", "unknown", "minor-ui", "nonvisual"], "description": "Fleet tasks only. Set completionRequirements.visualImpact at intake. Task completionRequirements must be an object (or legacy array), not another JSON type, to declare it. Once a design selection is recorded, or the task is unknown, minor-ui or past its first writer, lowering is refused with 409. To declare or change the impact with task_update, the task must be nonterminal, have object-valued or legacy array-valued completionRequirements and be before the first implementation writer, except for a Fleet owner promoting a stopped, unpublished task to full design. Earlier entries in a legacy array are preserved under completionRequirements.legacyRequirements. Repeating the stored declaration is allowed. A visual task can switch to minor-ui or nonvisual before a design is selected. An unknown task cannot switch directly to either. A minor-ui task can move to the full workflow."},
     "TaskVisualStage": {"type": "string", "enum": ["design", "design_review", "implement", "deliver"]},
-    "TaskSiteTargetUpdate": {"type": "object", "required": ["siteTargetId"], "properties": {"siteTargetId": {"type": "string"}}, "additionalProperties": false},
+    "TaskCompletionRequirementsUpdate": {"type": "object", "properties": {"siteTargetId": {"type": "string"}, "requiredCapabilities": {"type": "array", "items": {"type": "string"}, "description": "On a held Fleet task, pass [\"postgresql-fixture\"] to add this requirement and preserve existing requirements."}}, "additionalProperties": false},
     "TaskUpdateReply": {"$ref": "#/$defs/TaskDetail"},
     "TaskUpdateRequest": {
       "type": "object", "required": ["taskId"],
@@ -261,7 +261,7 @@
         "reason": {"type": "string", "maxLength": 4000, "description": "Audit reason when waiving or replacing a dependency."},
         "replaceDependencyId": {"type": "string"},
         "visualImpact": {"$ref": "#/$defs/TaskVisualImpact"},
-        "completionRequirements": {"$ref": "#/$defs/TaskSiteTargetUpdate"},
+        "completionRequirements": {"$ref": "#/$defs/TaskCompletionRequirementsUpdate"},
         "siteTargetId": {"type": "string", "description": "Site target of the project (agentSiteAccess) every run of the task is bound to, checked against the project targets and the worker role. On task_update an empty string clears it."},
         "repositoryId": {"type": "string", "description": "Id of one of the project's repos (project settings repos[].id) that holds the task's work. The worker's worktree, branch and merge request use it. Omitted: the project's primary repository. An unknown id is refused with the valid ids. On task_update an empty string returns to the primary repository."},
         "youtrackIssue": {"type": "string", "description": "Link this open task to a readable YouTrack issue key or immutable ID in the project’s active binding. The issue may already have other Fleet tasks. A task keeps its first link."},

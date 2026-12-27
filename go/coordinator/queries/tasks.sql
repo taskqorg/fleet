@@ -639,6 +639,18 @@ UPDATE task SET completion_requirements=jsonb_set(
  '{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
 WHERE id=sqlc.arg(task_id);
 
+-- name: TaskDeclarePostgreSQLFixture :one
+UPDATE task SET completion_requirements=
+ (CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements', completion_requirements) END)
+ || jsonb_build_object('requiredCapabilities',
+       coalesce(nullif(completion_requirements->'requiredCapabilities', 'null'::jsonb), '[]'::jsonb)
+       || CASE WHEN completion_requirements->'requiredCapabilities' @> jsonb_build_array(sqlc.arg(capability)::text)
+               THEN '[]'::jsonb ELSE jsonb_build_array(sqlc.arg(capability)::text) END),updated_at=now()
+WHERE id=sqlc.arg(task_id) AND project_id='fleet' AND state='paused' AND pause_reason='held'
+RETURNING id;
+
 -- name: TaskDesignImpactReduced :one
 SELECT EXISTS (SELECT 1 FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='designImpactReduction'
  WHERE t.id=$1 AND t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual'));

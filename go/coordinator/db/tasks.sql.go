@@ -568,6 +568,31 @@ func (q *Queries) TaskDeclareDesignImpact(ctx context.Context, arg TaskDeclareDe
 	return err
 }
 
+const taskDeclarePostgreSQLFixture = `-- name: TaskDeclarePostgreSQLFixture :one
+UPDATE task SET completion_requirements=
+ (CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements', completion_requirements) END)
+ || jsonb_build_object('requiredCapabilities',
+       coalesce(nullif(completion_requirements->'requiredCapabilities', 'null'::jsonb), '[]'::jsonb)
+       || CASE WHEN completion_requirements->'requiredCapabilities' @> jsonb_build_array($1::text)
+               THEN '[]'::jsonb ELSE jsonb_build_array($1::text) END),updated_at=now()
+WHERE id=$2 AND project_id='fleet' AND state='paused' AND pause_reason='held'
+RETURNING id
+`
+
+type TaskDeclarePostgreSQLFixtureParams struct {
+	Capability string
+	TaskID     string
+}
+
+func (q *Queries) TaskDeclarePostgreSQLFixture(ctx context.Context, arg TaskDeclarePostgreSQLFixtureParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeclarePostgreSQLFixture, arg.Capability, arg.TaskID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const taskDeleteTriggers = `-- name: TaskDeleteTriggers :exec
 DELETE FROM trigger t USING session s WHERE s.id=t.session_id AND s.task_id=$1
 `
