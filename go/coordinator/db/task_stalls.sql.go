@@ -465,8 +465,8 @@ WITH signals AS (
     -- a stall at once and names that blocker (T-FLT-1121).
     SELECT 'delivery_proof'::text AS kind,
       CASE WHEN d.wait_reason IN ('awaiting result','awaiting recovery') THEN 'The delivered task cannot be closed'
-        WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'Waiting for live-check proof'
-        ELSE 'Waiting for delivery proof' END || ' since ' || to_char(coalesce(blocker.stall_since, d.state_at) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
+        WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'Waiting for a passing live check'
+        ELSE 'Waiting for merge or installation confirmation' END || ' since ' || to_char(coalesce(blocker.stall_since, d.state_at) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
         || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
       blocker.reason AS root_reason, blocker.reason_code, blocker.gap_refusal_reason,
       coalesce(blocker.stall_since, d.state_at) AS since,

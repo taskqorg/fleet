@@ -184,6 +184,11 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 			}
 		}
 	}
+	if pr.URL == incoming.URL && pr.HeadSHA == incoming.HeadSHA && pr.MergeSHA == incoming.MergeSHA && len(incoming.ChangedFiles) > 0 {
+		pr.ChangedFiles = incoming.ChangedFiles
+	} else if pr.URL == old.URL && pr.HeadSHA == old.HeadSHA && pr.MergeSHA == old.MergeSHA {
+		pr.ChangedFiles = old.ChangedFiles
+	}
 	requirement, _ := taskLiveCheck(t)
 	key := deliveryCheckKey(t.ID, requirement, pr)
 	if needsDesignSelection(t) && deref(previous.ProjectID) == deref(t.ProjectID) &&
@@ -213,6 +218,13 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 	})
 	if err != nil {
 		return err
+	}
+	if n != 0 && minorUITask(t) && backendOnlyInstalledChange(pr) &&
+		(!backendOnlyInstalledChange(old) || old.URL != pr.URL || old.HeadSHA != pr.HeadSHA || old.MergeSHA != pr.MergeSHA) {
+		if err := audit(q, "task:"+t.ID, "installed_backend_file_scope", nil, pr,
+			auditExtra{ProjectID: t.ProjectID, Reason: "The exact installed PR changes only backend files"}); err != nil {
+			return err
+		}
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
 		if gitLabMergeOnly || !landing.Delivered {
@@ -259,8 +271,7 @@ func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 }
 
 func taskRequiresHuman(t db.Task) bool {
-	req, err := taskAcceptancePolicy(t)
-	return err == nil && req.Acceptance == "human"
+	return acceptancePolicyView(t).human
 }
 
 // A destination can name a PR as a deliverable before there is a PR to link.
@@ -270,6 +281,7 @@ var (
 		`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?` + prDestinationTerm + `\b|` +
 			`\b` + prDestinationTerm + `\s+if (?:a|the) defect is reproduced\b`)
 	githubPRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
+	gitlabMRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:merge\s+request|mr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 )
 
 const prDestinationTerm = `(?:pull requests?|prs?|merge requests?|mrs?)`
@@ -422,8 +434,8 @@ const (
 var (
 	errAcceptancePolicy                 = fail(409, awaitingAcceptancePolicy)
 	errUnconfiguredObservation          = fail(409, awaitingObservationPolicy)
-	errAcceptanceDeliveryProof          = fail(409, awaitingDeliveryProof)
-	errAcceptanceLiveCheckProof         = fail(409, awaitingLiveCheckProof)
+	errAcceptanceDeliveryProof          = fail(409, "Waiting for the linked change to be verified.")
+	errAcceptanceLiveCheckProof         = fail(409, "Waiting for a passing live check for the linked change.")
 	errRequiredRecoveryLiveCheck        = fail(409, "Task is waiting for the required live check")
 	errRequiredRecoverySiblingProof     = fail(409, "The sibling task has no retained delivery proof")
 	errRequiredRecoverySiblingLiveCheck = fail(409, "The sibling task's current delivery and live check are unverified")
@@ -431,13 +443,11 @@ var (
 )
 
 func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, error) {
-	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
-	req, err := taskAcceptancePolicy(t)
-	if !policy.autoAccept || !policy.autoAcceptConfigured || err != nil ||
-		taskRequiresHuman(t) || designImpactOf(t.CompletionRequirements) == "visual" || minorUITask(t) || req.AutoAccept != nil && !*req.AutoAccept {
-		return false, nil, nil
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil || !d.autoAccept(true) {
+		return false, nil, err
 	}
-	delivery, err := requestedAcceptanceDelivery(q, t, req, policy)
+	delivery, err := requestedAcceptanceDelivery(q, t, d.policy.requirements, d.project)
 	return err == nil, delivery, err
 }
 
@@ -1763,13 +1773,13 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 			return reconciled, err
 		}
 	}
-	if allowLiveEvidence && requireReport && run.Outcome == "" && run.Kind == db.ExecutionKindAgentRun &&
+	if allowLiveEvidence && (requireReport || needsDesignSelection(t)) && run.Outcome == "" && run.Kind == db.ExecutionKindAgentRun &&
 		run.State == db.ExecutionStateSucceeded && run.Observation == db.ObservationConfirmed {
 		liveEvidence, err = visualInstalledEvidence(q, t, pr, run)
 		if err != nil {
 			return none, err
 		}
-		if len(liveEvidence) == 0 && taskDeliveryInstalled(pr) {
+		if requireReport && len(liveEvidence) == 0 && taskDeliveryInstalled(pr) {
 			reported, ok, err := visualReportingContinuation(q, t, pr, run)
 			if err != nil || ok {
 				return reported, err
@@ -1910,7 +1920,8 @@ func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMerg
 
 func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) ([]Artifact, error) {
 	destination := "Fleet task and merged PR on " + pr.Repo + ", with exact installed-release live check retained on the task"
-	if !needsDesignSelection(t) || t.HeldBy != nil || !strings.EqualFold(strings.TrimSpace(deref(t.ResultDestination)), destination) ||
+	if !needsDesignSelection(t) || t.HeldBy != nil ||
+		(!deliverySuppliesResult(t, pr) && !strings.EqualFold(strings.TrimSpace(deref(t.ResultDestination)), destination)) ||
 		!pr.Delivered || pr.Stage != string(contract.DeliveryStageInstalled) || pr.RollbackConfirmed ||
 		!pr.ReleaseCovered || len(pr.InstalledOn) == 0 || !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.MergeSHA) {
 		return nil, nil
@@ -2048,11 +2059,8 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	}
 	if isGitLabDelivery(pr) {
 		normalized := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(dest, ".")))
-		switch normalized {
-		case "mr", "merge request", "a merge request", "reviewed merge request", "a reviewed merge request":
-			return true
-		}
-		return false
+		match := gitlabMRDestinationPattern.FindStringSubmatch(normalized)
+		return len(match) != 0 && (match[1] == "" || strings.EqualFold(match[1], pr.Repo))
 	}
 	if githubPRDestinationMatches(dest, pr.Repo) {
 		return true
@@ -2094,6 +2102,22 @@ func offeredDelivery(q *Request, t db.Task, ref *deliveryMergedPR) (*deliveryMer
 }
 
 func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
+	if data.HumanOnly {
+		t, err := taskLoad(q, taskID)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		pr, gap, err := installedHumanOffer(q, t, pending)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		if data.Delivery == nil || gap == "" || gap != data.InstalledGap || !sameDeliveryRef(data.Delivery, &pr) ||
+			data.Delivery.ReleaseTarget != pr.ReleaseTarget || data.Delivery.DeliveredAt != pr.DeliveredAt ||
+			installedChangeLabel(*data.Delivery) != installedChangeLabel(pr) {
+			return taskAcceptanceResult{}, fail(409, "The installation or missing evidence changed. Request a fresh offer.")
+		}
+		return taskAcceptanceResult{delivery: &pr, requireHuman: true}, nil
+	}
 	if data.FailedCheckExecutionID != "" && data.Delivery != nil {
 		t, err := taskLoad(q, taskID)
 		if err != nil {
@@ -2200,8 +2224,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "pending owner answer", now.Add(5 * time.Second), err
 	}
 	if taskDeliveryInstalled(pr) {
-		if wait, err := scheduledStallObservation(q, t, now); err != nil || wait.Reason != "" {
-			return wait.Reason, wait.ScheduledAt, err
+		d, err := evaluateInstalledDisposition(q, t, nil, now)
+		if err != nil || d.blocked != "" {
+			return d.blocked, now.Add(time.Minute), err
 		}
 	}
 	if needsDesignSelection(t) && proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
@@ -2520,6 +2545,22 @@ func reportedDeliveryGap(e *agentExecution, key string) bool {
 }
 
 func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string, telemetry ...deliveryRecoveryTelemetry) error {
+	view := acceptancePolicyView(t)
+	if view.visual || view.minorUI {
+		pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+		if err != nil {
+			return err
+		}
+		pr, gap, err := installedHumanOffer(q, t, pending)
+		var refusal *HTTPError
+		if err != nil && (!errors.As(err, &refusal) || refusal.Code != 409) {
+			return err
+		}
+		if gap != "" {
+			return retainInstalledHumanOffer(q, t, pr, gap, deliveryActor)
+		}
+	}
+
 	if e == nil {
 		return taskRecoveryProblem(q, t, "", "", reason, "delivery", telemetry...)
 	}
@@ -2618,7 +2659,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		var selected taskAcceptanceResult
 		if data.FailedCheckExecutionID != "" && data.Delivery != nil {
 			selected, err = eligibleOfferedTaskResult(q, t.ID, offer.ID, data, pending, deref(offer.AskedBy))
-		} else if needsDesignSelection(t) || minorUITask(t) {
+		} else if needsDesignSelection(t) || minorUITask(t) && !backendOnlyInstalledChange(pr) {
 			if data.Delivery == nil {
 				continue
 			}
@@ -2680,9 +2721,11 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if err != nil {
 		return false, err
 	}
-	req, policyErr := taskAcceptancePolicy(t)
-	if !earlier && !selected.requireHuman && !proofMissing && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
-		designImpactOf(t.CompletionRequirements) != "visual" && (req.AutoAccept == nil || *req.AutoAccept) {
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil {
+		return false, err
+	}
+	if !earlier && !selected.requireHuman && !proofMissing && d.autoAccept(false) {
 		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
 		if err != nil {
 			return false, err
@@ -2705,8 +2748,10 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		return true, audit(q, taskID, "delivery_reconciled", nil, pr, auditExtra{ProjectID: t.ProjectID, Reason: "auto_accepted"})
 	}
 	offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. %s", pr.Number, pr.Repo, t.Title)
-	if pr.Release != "" {
-		offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). %s", pr.Number, pr.Repo, pr.Release, t.Title)
+	if taskDeliveryInstalled(pr) {
+		offerText = installedChangeLabel(pr) + " " + t.Title
+	} else if isGitLabDelivery(pr) {
+		offerText = fmt.Sprintf("MR !%d in %s merged. %s", pr.Number, pr.Repo, t.Title)
 	}
 	_, err = requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier}, nil, &offerText, deliveryActor, &pr)
 	if err != nil {

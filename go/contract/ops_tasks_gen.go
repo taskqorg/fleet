@@ -3510,6 +3510,7 @@ type TaskDeliveredResult struct {
 	At          string   `json:"at"`
 	CanSettle   bool     `json:"canSettle"`
 	ExecutionId *string  `json:"executionId,omitempty"`
+	HumanOnly   *bool    `json:"humanOnly,omitempty"`
 	ResultId    string   `json:"resultId"`
 	Summary     string   `json:"summary"`
 }

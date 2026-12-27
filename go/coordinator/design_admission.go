@@ -548,6 +548,15 @@ func visualResultEvidence(q *Request, t db.Task, run db.TaskAcceptanceExecutionR
 		return nil, fail(409, "The visual task awaits a successful implementation execution")
 	}
 	if minorUITask(t) {
+		if head != "" {
+			_, installed, _, err := retainedTaskInstallation(q, t, nil)
+			if err != nil {
+				return nil, err
+			}
+			if installed.HeadSHA == head && backendOnlyInstalledChange(installed) {
+				return nil, nil
+			}
+		}
 		return minorUIResultEvidence(q, t, run, head)
 	}
 	_, err := visualResultAdmissions(q, t, run.ID)

@@ -291,6 +291,9 @@ func recoveryEligibilityRefusal(state string, err error) (*contract.ProblemRecov
 }
 
 func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, operatorRetry, closedProblem bool) error {
+	if fresh, err := planReopenedInstalledWork(q, t, latest, operatorRetry); err != nil || fresh != nil {
+		return err
+	}
 	s, err := taskRecoveryRetrySessionFor(q, t, latest, kind, false, true, operatorRetry, closedProblem)
 	if err != nil {
 		return err

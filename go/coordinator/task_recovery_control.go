@@ -164,6 +164,15 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	switch action {
 	case "retry":
+		fresh, freshErr := planReopenedInstalledWork(q, t, latest, operatorRetry)
+		if freshErr != nil {
+			return out, freshErr
+		}
+		if fresh != nil {
+			out.ExecutionId, err = startReopenedInstalledWork(q, t, p, *fresh, reason)
+			auditNote = "Reopened work on a fresh branch"
+			break
+		}
 		var operatorRequestID string
 		if operatorRetry {
 			operatorRequestID = fmt.Sprintf("recover:operator:%s:%d", p.ID, p.Reopened)
@@ -432,7 +441,7 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
 		return "", nil, err
 	}
-	return fmt.Sprintf("Superseded by %s (%s). %s", firstString(deref(source.Code), source.ID), pr.URL, reason), rewired, nil
+	return fmt.Sprintf("Task %s already delivered this work (%s). %s", firstString(deref(source.Code), source.ID), pr.URL, reason), rewired, nil
 }
 
 func rewireSupersededDependencies(q *Request, duplicate, source, reason string) error {
@@ -541,9 +550,9 @@ func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDelive
 }
 
 func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCache) error {
-	_, _, installed, err := retainedTaskInstallation(q, t, cache)
-	if err == nil && installed {
-		return fail(409, "The task has an installed delivery. Reconcile the delivered result and record any verification gap.")
+	d, err := evaluateInstalledDisposition(q, t, cache, time.Now())
+	if err == nil && d.delivery.URL != "" {
+		return fail(409, installedChangeLabel(d.delivery)+" Review the installed change and any missing evidence.")
 	}
 	return err
 }
@@ -900,13 +909,13 @@ func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcce
 func requireNoTaskRecoveryDeliveryEvidence(q *Request, taskID string) error {
 	if _, err := q.db().TaskDeliveryProof(q.ctx(), taskID); !errors.Is(err, pgx.ErrNoRows) {
 		if err == nil {
-			err = fail(409, "The task already has scoped delivery evidence to reconcile")
+			err = fail(409, "This task already has a linked change. Review its current merge and installation status.")
 		}
 		return err
 	}
 	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{taskID})
 	if err == nil && len(refs) != 0 {
-		return fail(409, "The task already has scoped delivery evidence to reconcile")
+		return fail(409, "This task already has a linked change. Review its current merge and installation status.")
 	}
 	return err
 }
@@ -1497,14 +1506,31 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceE
 }
 
 type taskRecoveryOffer struct {
-	existing db.TaskBotAcceptanceRow
-	task     acceptTask
-	result   taskAcceptanceResult
-	delivery *deliveryMergedPR
-	text     *string
+	existing     db.TaskBotAcceptanceRow
+	task         acceptTask
+	result       taskAcceptanceResult
+	delivery     *deliveryMergedPR
+	text         *string
+	installedGap string
 }
 
 func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (taskRecoveryOffer, error) {
+	offer, err := planOrdinaryRecoveryOffer(q, t, latest, operator)
+	var refusal *HTTPError
+	if !errors.As(err, &refusal) || refusal.Code >= 500 {
+		return offer, err
+	}
+	pr, gap, gapErr := installedHumanOffer(q, t, false)
+	if gapErr != nil {
+		return offer, gapErr
+	}
+	if gap == "" {
+		return offer, err
+	}
+	return taskRecoveryOffer{delivery: &pr, installedGap: gap}, nil
+}
+
+func planOrdinaryRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (taskRecoveryOffer, error) {
 	var offer taskRecoveryOffer
 	existing, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
 	if err == nil {
@@ -1536,10 +1562,7 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 			return offer, err
 		}
 		pr := *result.delivery
-		offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, t.Title, summary)
-		if pr.Release != "" {
-			offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, pr.Release, t.Title, summary)
-		}
+		offerText := installedChangeLabel(pr) + " Review the result of " + t.Title + ". The live check reported: " + summary
 		offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, FailedCheckExecutionID: latest.ID, FailedCheckSummary: summary}
 		offer.result = result
 		offer.delivery = result.delivery
@@ -1577,6 +1600,9 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 	offer, err := planTaskRecoveryOffer(q, t, latest, operator)
 	if err != nil {
 		return nil, err
+	}
+	if offer.installedGap != "" {
+		return nil, retainInstalledHumanOffer(q, t, *offer.delivery, offer.installedGap, actor(q, "fleet"))
 	}
 	if existing := offer.existing; existing.ID != "" {
 		moved, err := returnBotAcceptance(q, existing.ID, existing.ProjectID, existing.AddressedTo, "Recovery returned the existing acceptance to people.")

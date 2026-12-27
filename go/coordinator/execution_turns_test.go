@@ -4774,71 +4774,318 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	// An automatic recovery turn without a host is withdrawn when its task finishes outside Fleet, a person's retry is not.
-	// T-FLT-1257: the worker that published the head ended to wait for its review, and a later turn of the conversation
-	// merged it and reported. Without that report the task is held, and a retry is open.
-	t.Run("visual head published by a silent turn", func(t *testing.T) {
+	// The installed result stays actionable after a contradicting turn. A
+	// confirmed readback restores normal acceptance. A complete backend-only
+	// file list exempts minor UI, while a renamed UI file keeps its evidence gate.
+	t.Run("installed acceptance for visual and minor UI", func(t *testing.T) {
 		const project, repo = "fleet", "taskqorg/fleet"
-		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": "silent-publisher", "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
-			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": true},
-			"repos": []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
-			t.Fatal(code, reply)
+		call := func(t *testing.T, op string, body doc, want int) map[string]any {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders())
+			if code != want {
+				t.Fatalf("%s: HTTP %d, want %d: %v", op, code, want, reply)
+			}
+			return reply
 		}
-		for i, reported := range []bool{true, false} {
-			task, sid, publisher, later := newID(), newID(), newID(), newID()
-			head, number := strings.Repeat(fmt.Sprint(i+1), 40), 2726+i
-			link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
-			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,expected_outcome,result_destination,completion_requirements)
-				VALUES($1,$2,$1,'waiting',$3,$4,'Change the pill.','The owner''s design choice recorded on this task','{"visualImpact":"visual"}')`, task, project, awaitingResult, testOwnerEmail)
-			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
-			for n, run := range []string{publisher, later} {
-				record := doc{}
-				if run == later && reported {
-					record["report"] = doc{"outcome": "succeeded", "summary": "Ready."}
+		call(t, "project_create", doc{"id": project, "requestId": "silent-publisher", "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker"}, "integration": doc{"mode": "pr", "autoMerge": true, "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}}}}}, 200)
+		for i, c := range []struct {
+			name, impact, destination string
+			files                     []installedChangedFile
+			reported, contradicted    bool
+		}{
+			{"machine-directed unconfirmed work restarts on fresh branch", "nonvisual", "PR and a separate implementation report", nil, false, false},
+			{"unconfirmed nonvisual work with replacement PR", "nonvisual", "PR and a separate implementation report", nil, false, false},
+			{"previously supported later report", "visual", "Owner's design choice recorded on this task", nil, true, false},
+			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
+			{"contradiction followed by readback", "visual", "merged pull request in taskqorg/fleet", nil, false, true},
+			{"backend-only minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
+			{"UI-touching minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Previous: "app/pill.tsx", Status: "renamed"}}, false, false},
+			{"owner waiver with project auto-accept disabled", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				task, sid, publisher, later := newID(), newID(), newID(), newID()
+				head, number := strings.Repeat(fmt.Sprint(i+1), 40), 2726+i
+				link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+				check := ""
+				director := testOwnerEmail
+				if strings.HasPrefix(c.name, "machine-directed") {
+					director = "invented-reopen-director"
+					lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, director)
+					lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, project)
 				}
-				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
-					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-make_interval(mins=>$6),now()-make_interval(mins=>$6-1),$7::text::jsonb)`,
-					run, task, sid, project, testOwnerEmail, 30-10*n, string(jsonBytes(record)))
-			}
-			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,answer,answered_by,answered_at,data)
-				VALUES($1,'operator_decision',$2,$3,'Invented','answered','Use this unsealed draft',$4,now(),$5::text::jsonb)`, newID(), project, task, testOwnerEmail,
-				string(jsonBytes(doc{"designUnsealedSelection": doc{"revision": 1, "unsealed": true}, "designBuildExecution": later, "priorDesignBuildExecutions": []string{publisher}})))
-			lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now()-interval '29 minutes',$4::text::jsonb)",
-				newID(), "publishing:"+repo, project, string(jsonBytes(doc{"sourceExecutionId": publisher, "commandId": "c", "provider": "github", "host": "github.com", "repo": repo,
-					"kind": "pull_request", "baseBranch": "main", "state": "OPEN", "number": number, "branch": "fleet/" + sid, "headSha": head})))
-			at := now.Add(-time.Minute).Format(time.RFC3339)
-			pr := deliveryMergedPR{Number: int64(number), Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head, MergeSHA: strings.Repeat("b", 40), MergedAt: at, DeliveredAt: at, Delivered: true, Stage: "installed"}
-			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
-				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), deliveryCheckKey(task, "", pr))
-			code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders())
-			var offered, result string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(delivered_result->>'executionId',''),coalesce(delivered_result->>'resultId','') FROM task WHERE id=$1", task).Scan(&offered, &result); err != nil {
-				t.Fatal(err)
-			}
-			if reported {
-				if code != 200 || offered != later {
-					t.Errorf("reported later turn: %d %v, offers %q, want %q", code, reply["message"], offered, later)
+				waiver := strings.HasPrefix(c.name, "owner waiver")
+				if c.contradicted || waiver {
+					check = "Read back the installed change"
 				}
-				if code, reply := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": task, "resultId": result}, e.ownerHeaders()); code != 200 {
-					t.Errorf("accept the reported result: %d %v", code, reply["message"])
+				if waiver {
+					var revision int64
+					var raw []byte
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.revision, r.content FROM definition_revision r
+						JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision
+						WHERE d.kind='project' AND d.id=$1`, project).Scan(&revision, &raw); err != nil {
+						t.Fatal(err)
+					}
+					var content doc
+					if err := json.Unmarshal(raw, &content); err != nil {
+						t.Fatal(err)
+					}
+					content["settings"].(map[string]any)["integration"].(map[string]any)["autoAccept"] = false
+					call(t, "project_update", doc{"projectId": project, "requestId": "disable-install-auto-accept", "baseRevision": revision, "content": content}, 200)
 				}
-				continue
-			}
-			var text string
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				row, err := taskLoad(q, task)
-				if err != nil {
-					return err
+				lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,result_destination,completion_requirements)
+					VALUES($1,$2,$1,'waiting',$3,$4,$5,$6::text::jsonb)`, task, project, awaitingResult, director, c.destination,
+					string(jsonBytes(doc{"visualImpact": c.impact, "liveCheck": check})))
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, director)
+				pr := deliveryMergedPR{Number: int64(number), Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head,
+					MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40), Release: "v1.2.3",
+					MergedAt: now.Add(-24 * time.Minute).Format(time.RFC3339), DeliveredAt: now.Add(-22 * time.Minute).Format(time.RFC3339),
+					Delivered: true, Stage: "installed", ReleaseCovered: true, InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", SHA: strings.Repeat("c", 40)}}}
+				if c.files != nil {
+					files, err := installedGitHubFiles(e.ctx, func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+						switch tool {
+						case "pull_get":
+							return jsonBytes(doc{"html_url": link, "head": doc{"sha": head}, "merge_commit_sha": pr.MergeSHA,
+								"merged_at": pr.MergedAt, "changed_files": len(c.files)}), nil
+						case "pull_files":
+							return jsonBytes(c.files), nil
+						default:
+							return nil, fmt.Errorf("unexpected forge read %s", tool)
+						}
+					}, pr)
+					if err != nil || len(files) != len(c.files) {
+						t.Fatalf("verified forge file scope: %v, %v", files, err)
+					}
+					pr.ChangedFiles = files
 				}
-				if err := taskRecoveryProblem(q, row, later, sid, errMissingSuccessfulWorkReport.Error(), "result"); err != nil {
-					return err
+				key := deliveryCheckKey(task, check, pr)
+				addTurn := func(run, outcome string, report doc, minutes int) {
+					t.Helper()
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+						VALUES($1,'agent_run',$2,'confirmed',$3,$4,$5,$6,$7,$8,$9::text::jsonb)`,
+						run, outcome, task, sid, project, director, now.Add(-time.Duration(minutes)*time.Minute),
+						now.Add(-time.Duration(minutes-1)*time.Minute), string(jsonBytes(report)))
 				}
-				return q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE source='task-recovery' AND data->>'taskId'=$1", task).Scan(&text)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if code != 409 || offered != "" || !strings.Contains(text, "Eligible controls: retry.") {
-				t.Errorf("no report at all: %d %v, offers %q, Problem %q", code, reply["message"], offered, text)
-			}
+				addTurn(publisher, "succeeded", doc{}, 30)
+				addTurn(later, "succeeded", doc{}, 20)
+				if c.reported {
+					lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded","summary":"Ready."}}' WHERE id=$1`, later)
+				}
+				current := later
+				if c.impact == "nonvisual" {
+					lifecycleSQL(t, e, `UPDATE execution SET state='failed',observation='unconfirmed',problem='unknown:abandoned' WHERE id=$1`, later)
+					lifecycleSQL(t, e, "UPDATE task SET wait_reason=$2 WHERE id=$1", task, awaitingRecovery)
+				}
+				if c.contradicted {
+					current = newID()
+					addTurn(current, "failed", doc{"report": doc{"outcome": "failed", "summary": "Readback contradicted the previous turn."}}, 10)
+				}
+				choice := newID()
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,answer,answered_by,answered_at,data)
+					VALUES($1,'operator_decision',$2,$3,'Invented','answered','Use this unsealed draft',$4,$5,$6::text::jsonb)`, choice, project, task, testOwnerEmail, now,
+					string(jsonBytes(doc{"designUnsealedSelection": doc{"revision": 1, "unsealed": true}, "designBuildExecution": later, "priorDesignBuildExecutions": []string{publisher}})))
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,$4,$5::text::jsonb)",
+					newID(), "publishing:"+repo, project, now.Add(-29*time.Minute), string(jsonBytes(doc{"sourceExecutionId": publisher, "commandId": "c", "provider": "github", "host": "github.com", "repo": repo,
+						"kind": "pull_request", "baseBranch": "main", "state": "OPEN", "number": number, "branch": "fleet/" + sid, "headSha": head})))
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					row, err := taskLoad(q, task)
+					if err != nil {
+						return err
+					}
+					if err := retainTaskDelivery(q, row, pr, now); err != nil {
+						return err
+					}
+					return taskRecoveryProblem(q, row, current, sid, "Check the installed result.", "delivery")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				request := func() deliveredTaskResult {
+					t.Helper()
+					call(t, "task_request_acceptance", doc{"taskId": task}, 200)
+					var raw []byte
+					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT delivered_result FROM task WHERE id=$1", task).Scan(&raw); err != nil {
+						t.Fatal(err)
+					}
+					var offer deliveredTaskResult
+					if err := json.Unmarshal(raw, &offer); err != nil || offer.ResultID == "" {
+						t.Fatalf("no forward acceptance action: %s (%v)", raw, err)
+					}
+					return offer
+				}
+				if waiver {
+					read := pr
+					read.Stage = "merged"
+					person := e.app.peopleSnapshot().person(testOwnerEmail)
+					if err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, person), []string{GLOBAL}, func(q *Request) error {
+						row, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						if err := deliveryReconcileReady(q, row, "accepted_with_gap"); err != nil {
+							return err
+						}
+						return applyDeliveryProofVerdict(q, row, pr, forgeChangeRead{pr: read, at: now}, "accepted_with_gap", "The owner reviewed the installed change.")
+					}); err != nil {
+						t.Fatal(err)
+					}
+					var accepted, gap string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT accepted_by, acceptance_evidence->>'gap' FROM task WHERE id=$1", task).Scan(&accepted, &gap); err != nil ||
+						accepted != testOwnerEmail || !strings.Contains(gap, check) {
+						t.Fatalf("owner waiver not retained: %q, %q, %v", accepted, gap, err)
+					}
+					return
+				}
+				if strings.Contains(c.name, "fresh branch") {
+					for _, stage := range []struct{ wait, reason string }{
+						{awaitingDeliveryProof, "Waiting for merge or installation confirmation"},
+						{awaitingLiveCheckProof, "Waiting for a passing live check"},
+					} {
+						lifecycleSQL(t, e, "UPDATE task SET wait_reason=$2,state_at=$3 WHERE id=$1", task, stage.wait, now.Add(-time.Hour))
+						if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+							stalls, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &task))
+							if err != nil {
+								return err
+							}
+							if len(stalls) != 1 || !strings.HasPrefix(stalls[0].Reason, stage.reason) {
+								return fmt.Errorf("expanded Live reason: %+v, want %q", stalls, stage.reason)
+							}
+							return nil
+						}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					lifecycleSQL(t, e, "UPDATE task SET wait_reason=$2 WHERE id=$1", task, awaitingRecovery)
+				}
+				problem := call(t, "problem_get", doc{"cause": taskRecoveryCause(task, "delivery")}, 200)
+				var recovery contract.ProblemGetReply
+				if err := json.Unmarshal(jsonBytes(problem), &recovery); err != nil || recovery.Recovery == nil {
+					t.Fatalf("installed recovery unavailable: %v, %v", problem, err)
+				}
+				controls := recoveryActionsEligible(recovery.Recovery.Actions)
+				if !slices.Contains(controls, "offer") || slices.Contains(controls, "fail") {
+					t.Fatalf("installed recovery must offer a safe action: %s", jsonBytes(recovery.Recovery))
+				}
+				if c.contradicted || c.impact == "nonvisual" {
+					call(t, "problem_recover", doc{"id": recovery.Problem.Id, "action": "offer", "reason": "Show the missing installed check."}, 200)
+				}
+				offer := request()
+				if c.impact == "visual" || offer.HumanOnly {
+					person := e.app.peopleSnapshot().person(testOwnerEmail)
+					q := scopedRequest(e.ctx, e.app, person)
+					q.agent = "execution:" + publisher
+					err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
+						_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false)
+						return err
+					})
+					var denied *HTTPError
+					if !errors.As(err, &denied) || denied.Code != 403 {
+						t.Fatalf("publishing run accepted its own result: %v", err)
+					}
+				}
+				if c.impact == "visual" && !c.reported && !c.contradicted {
+					lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id=$1", choice)
+					call(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultID}, 409)
+					lifecycleSQL(t, e, "UPDATE question SET state='answered' WHERE id=$1", choice)
+					lifecycleSQL(t, e, "UPDATE audit_log SET field='invented' WHERE field='publish_draft' AND value->>'sourceExecutionId'=$1", publisher)
+					call(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultID}, 409)
+					lifecycleSQL(t, e, "UPDATE audit_log SET field='publish_draft' WHERE field='invented' AND value->>'sourceExecutionId'=$1", publisher)
+					original := newID()
+					lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,state)
+						VALUES($1,$2,'prod',$3,1,'text/plain','required-original.md',$4,$5,true,'deleted')`,
+						original, project, strings.Repeat("b", 64), publisher, task)
+					call(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultID}, 409)
+					lifecycleSQL(t, e, "DELETE FROM artifact WHERE id=$1", original)
+				}
+				if c.reported && (offer.HumanOnly || offer.ExecutionID != later) {
+					t.Fatalf("the later report must remain eligible: %+v", offer)
+				}
+				if backendOnlyInstalledChange(pr) {
+					if offer.HumanOnly || offer.ExecutionID != publisher {
+						t.Fatalf("a backend-only PR needs no screenshots: %+v", offer)
+					}
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						row, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						auto, delivery, err := requestedAutoAcceptance(q, row)
+						if err == nil && (!auto || delivery == nil || !sameDeliveryRef(delivery, &pr)) {
+							return errors.New("explicit and automatic delivery acceptance disagree for the exact backend PR")
+						}
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var audited bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS(SELECT 1 FROM audit_log WHERE target=$1 AND field='installed_backend_file_scope')", "task:"+task).Scan(&audited); err != nil || audited != backendOnlyInstalledChange(pr) {
+					t.Fatalf("backend scope audit = %v, error %v", audited, err)
+				}
+				if wantGap := !c.reported && !backendOnlyInstalledChange(pr); offer.HumanOnly != wantGap || wantGap &&
+					(!strings.Contains(offer.Summary, head) || !strings.Contains(offer.Summary, pr.ReleaseTarget) || offer.InstalledGap == "") {
+					t.Fatalf("gap offer for %v: %+v", wantGap, offer)
+				}
+				if c.contradicted {
+					stale := offer.ResultID
+					readback := newID()
+					addTurn(readback, "succeeded", doc{"report": doc{"outcome": "succeeded", "summary": "Verified the installed revision.", "liveCheck": key}}, 4)
+					call(t, "task_accept", doc{"taskId": task, "resultId": stale}, 409)
+					offer = request()
+					if offer.HumanOnly || offer.ExecutionID != publisher {
+						t.Fatalf("readback should restore ordinary acceptance of the reportless publisher: %+v", offer)
+					}
+				}
+				if c.impact == "nonvisual" {
+					reopened := offer.ResultID
+					call(t, "task_reopen", doc{"taskId": task, "resultId": reopened}, 200)
+					call(t, "task_request_acceptance", doc{"taskId": task}, 409)
+					pending := call(t, "problem_get", doc{"cause": taskRecoveryCause(task, "delivery")}, 200)
+					var reopenedProblem contract.ProblemGetReply
+					if err := json.Unmarshal(jsonBytes(pending), &reopenedProblem); err != nil || reopenedProblem.Recovery == nil ||
+						!slices.Contains(recoveryActionsEligible(reopenedProblem.Recovery.Actions), "retry") ||
+						slices.Contains(recoveryActionsEligible(reopenedProblem.Recovery.Actions), "fail") {
+						t.Fatalf("reopened installation has no safe recovery action: %v, %v", pending, err)
+					}
+					if strings.Contains(c.name, "fresh branch") {
+						fenced := false
+						before := e.app.fenceTaskPublishing
+						e.app.fenceTaskPublishing = func(_ context.Context, id string) error {
+							fenced = id == task
+							return nil
+						}
+						t.Cleanup(func() { e.app.fenceTaskPublishing = before })
+						retry := call(t, "problem_recover", doc{"id": reopenedProblem.Problem.Id, "action": "retry", "reason": "Continue the reopened work."}, 200)
+						var base, sessionDirector, taskDirector, auditActor string
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT s.payload->>'startBaseBranch', s.directed_by, t.directed_by,
+							(SELECT actor FROM audit_log WHERE target='task:'||t.id AND field='reopen_work' ORDER BY seq DESC LIMIT 1)
+							FROM session s JOIN execution x ON x.session_id=s.id JOIN task t ON t.id=x.task_id WHERE x.id=$1`,
+							retry["executionId"]).Scan(&base, &sessionDirector, &taskDirector, &auditActor); err != nil ||
+							base != "main" || !fenced || sessionDirector != director || taskDirector != director || auditActor != testOwnerEmail {
+							t.Fatalf("fresh worker branch, publishing fence or authority: %q, %t, director %q/%q actor %q, %v",
+								base, fenced, sessionDirector, taskDirector, auditActor, err)
+						}
+						return
+					}
+					pr.Number += 100
+					pr.HeadSHA = strings.Repeat("d", 40)
+					pr.URL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, pr.Number)
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						row, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						return retainTaskDelivery(q, row, pr, now)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					offer = request()
+					if !offer.HumanOnly || offer.ResultID == reopened || offer.Delivery.URL != pr.URL {
+						t.Fatalf("a reopened PR blocked the replacement: %+v", offer)
+					}
+				}
+				call(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultID}, 200)
+			})
 		}
 	})
 

@@ -107,9 +107,9 @@ export const workStalls: Stall[] = [
   { code: 'T-FLT-1132', title: 'Retries take the current project definition, not a frozen session snapshot', kind: 'review_replan', reason: 'Review replan awaits an owner decision, but its question is not open', since: NOW - 5 * DAY + 3 * HOUR, state: 'done', attempts: 4 },
   { code: 'T-FLT-1142', title: 'Deliver the consolidated Fleet dispatch, recovery and first-pass quality patch', kind: 'recovery_exhausted', reason: 'Recovery lease expired without a result; the pull request is open without delivery progress', since: NOW - 4 * DAY, state: 'waiting', attempts: 15, work: 'needs a look (15 runs so far)' },
   { code: 'T-LBG-2', title: 'LBG importdam fails on pds21: mkdir(): File exists in Video->getUrl() (DAM-3)', kind: 'unrecorded', reason: '', since: NOW - 4 * DAY + 5 * HOUR, state: 'waiting', attempts: 2 },
-  { code: 'T-FLT-1202', title: 'Reader-watch held tasks outlive their problems and run blind', kind: 'delivery_proof', reason: 'Waiting for delivery proof', since: NOW - 2 * HOUR - 5 * MIN, state: 'waiting', attempts: 14 },
-  { code: 'T-FLT-1218', title: 'Managed browser on owner-mac fails under launchd since 16.12: keep Chromium\u2019s failure cause, probe the owned path', kind: 'delivery_proof', reason: 'Waiting for delivery proof', since: NOW - 82 * MIN, state: 'waiting', attempts: 3 },
-  { code: 'T-FLT-1219', title: 'Proof-based site-check acceptance (T-FLT-1131 remainder, from commit ed440cac)', kind: 'delivery_proof', reason: 'Waiting for delivery proof', since: NOW - 60 * MIN, state: 'waiting', attempts: 5 },
+  { code: 'T-FLT-1202', title: 'Reader-watch held tasks outlive their problems and run blind', kind: 'delivery_proof', reason: 'Waiting for change checks', since: NOW - 2 * HOUR - 5 * MIN, state: 'waiting', attempts: 14 },
+  { code: 'T-FLT-1218', title: 'Managed browser on owner-mac fails under launchd since 16.12: keep Chromium\u2019s failure cause, probe the owned path', kind: 'delivery_proof', reason: 'Waiting for change checks', since: NOW - 82 * MIN, state: 'waiting', attempts: 3 },
+  { code: 'T-FLT-1219', title: 'Proof-based site-check acceptance (T-FLT-1131 remainder, from commit ed440cac)', kind: 'delivery_proof', reason: 'Waiting for change checks', since: NOW - 60 * MIN, state: 'waiting', attempts: 5 },
 ];
 export const recovery = ['T-FLT-1142', 'T-FLT-1202', 'T-FLT-1218', 'T-FLT-1219'].map(code => ({
   decisionId: code, taskCode: code, title: workStalls.find(s => s.code === code)!.title, actions: ['diagnose', 'cancel'] as ('diagnose' | 'cancel')[],
