@@ -19,12 +19,18 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 	if rung != deliverySameSession {
 		route, err := deliveryAlternateRoute(q, &next, previous, rung)
 		if err != nil {
+			var refused *HTTPError
+			if asHTTP(err, &refused) && refused.Code == 409 {
+				return nil, refused.Msg, nil
+			}
 			return nil, "", err
 		}
 		if route == nil {
 			return nil, deliveryUnavailableRoute(rung), nil
 		}
-		next.HostID = route.Host
+		if q.oomRetry == nil {
+			next.HostID = route.Host
+		}
 		if route.Host != deref(previous.HostID) {
 			input += fmt.Sprintf("\nThis host may have a newly prepared worktree. Before editing, fetch the existing managed branch %s from origin, verify it equals %s, and fast-forward only if the worktree is clean and its history is an ancestor. Stop if the published head moved or the worktree contains different work.", branch, head)
 		}
@@ -169,7 +175,7 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 	spec.OOMRetry = q.oomRetry
 	previousHarness := spec.Harness
 	if rung == deliveryOtherHost && (s.WorkingDirectory != "" || s.WorkspaceKey != "" || s.HostID != "") {
-		return nil, nil
+		return nil, fail(409, "The conversation's host or workspace binding prevents an alternate host")
 	}
 	if rung == deliveryStrongerClass || rung == deliveryOtherAgent {
 		// These rungs select a new pair using the recovery class, even if the earlier turn waited for a specific effort.
@@ -232,7 +238,8 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 			return false
 		})
 		if i < 0 {
-			return nil, nil
+			reason := deliveryUnavailableRoute(rung)
+			return nil, fail(409, reason+hostRefusalDetail(routes, reason))
 		}
 		return routes[i], nil
 	})

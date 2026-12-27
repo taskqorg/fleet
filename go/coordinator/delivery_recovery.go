@@ -897,6 +897,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		q.oomRetry = retry
 		defer func() { q.oomRetry = nil }()
 	}
+	var refusals []string
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
@@ -906,6 +907,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 		if refusal != "" {
+			if !slices.Contains(refusals, refusal) {
+				refusals = append(refusals, refusal)
+			}
 			// Record why this route was skipped, once per reason: a waiting change is refused again on every pass.
 			// One task Problem carries any final refusal.
 			recorded, err := q.db().DeliveryRecoveryRefused(q.ctx(), db.DeliveryRecoveryRefusedParams{
@@ -966,6 +970,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	reason := work.evidence + ". Fleet has no remaining eligible recovery route"
 	if retry != nil {
 		reason += ". " + retry.noRouteReason()
+	}
+	if len(refusals) != 0 {
+		reason += ". " + strings.Join(refusals, " · ")
 	}
 	return problem(code, reason)
 }
