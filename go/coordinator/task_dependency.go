@@ -83,22 +83,135 @@ func taskDependencySet(q *Request, r *contract.TaskDependencySetRequest) (contra
 	if !idOK(r.TaskId) || !idOK(r.DependsOn) {
 		return none, fail(400, "Expected taskId and dependsOn")
 	}
-	if r.Action != "add" && r.Action != "remove" {
-		return none, fail(400, "Expected action add or remove")
+	switch r.Action {
+	case "add", "remove":
+		if r.ReplaceDependencyId != nil {
+			return none, fail(400, "replaceDependencyId requires action replace")
+		}
+	case "replace":
+		if !idOK(deref(r.ReplaceDependencyId)) {
+			return none, fail(400, "Expected replaceDependencyId")
+		}
+	default:
+		return none, fail(400, "Expected action add, remove or replace")
 	}
 	prerequisite, err := dependencyTaskID(q, r.DependsOn)
 	if err != nil {
 		return none, err
 	}
+	blocker, replacement := prerequisite, ""
 	if r.Action == "add" {
-		err = resolveTaskDependency(q, r.TaskId, "", prerequisite)
-	} else {
-		err = resolveTaskDependency(q, r.TaskId, prerequisite, "")
+		blocker, replacement = "", prerequisite
 	}
+	if r.Action == "replace" {
+		replacement, err = dependencyTaskID(q, *r.ReplaceDependencyId)
+		if err != nil {
+			return none, err
+		}
+	}
+	t, err := taskLoad(q, r.TaskId)
 	if err != nil {
 		return none, err
 	}
+	if !mayEditProject(q) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+		return none, fail(403, "Editing a dependency requires write access to the task project")
+	}
+	if err := editTaskDependency(q, t, blocker, replacement, ""); err != nil {
+		return none, err
+	}
 	return taskDetail(q, r.TaskId)
+}
+
+func resolveTaskDependency(q *Request, t db.Task, blocker, replacement, reason string) error {
+	if !idOK(blocker) || (replacement != "" && !idOK(replacement)) {
+		return fail(400, "Supply a dependency to waive and, if needed, a different replacement")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fail(400, "Expected a reason to waive or replace a dependency")
+	}
+	if err := taskTextLimit("reason", reason); err != nil {
+		return err
+	}
+	if !mayWriteProject(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) ||
+		!(mayEditProject(q) || deref(t.DirectedBy) == q.person.Email) || !mayDecideTask(q, t.ID) {
+		return fail(403, "Resolving a dependency requires a task director or project operator with project write access")
+	}
+	blocker, err := dependencyTaskID(q, blocker)
+	if err != nil {
+		return err
+	}
+	if replacement, err = dependencyTaskID(q, replacement); err != nil {
+		return err
+	}
+	// Check that the nominated predecessor is linked before reading its state or proof.
+	linked, err := q.db().TaskDependencyLinked(q.ctx(), db.TaskDependencyLinkedParams{TaskID: t.ID, Blocker: blocker})
+	if err != nil {
+		return err
+	}
+	if !linked {
+		return fail(409, "The task has no matching dependency")
+	}
+	if err := requireReadableDependency(q, t.ProjectID, blocker); err != nil {
+		return err
+	}
+	if err := unscopedNoVal(q, func() error { return checkDependencyRecovery(q, blocker) }); err != nil {
+		return err
+	}
+	return editTaskDependency(q, t, blocker, replacement, reason)
+}
+
+func checkDependencyRecovery(q *Request, blocker string) error {
+	if err := q.db().TaskLifecycleLock(q.ctx(), blocker); err != nil {
+		return err
+	}
+	t, err := taskLoad(q, blocker)
+	if err != nil {
+		return err
+	}
+	if !openTask[string(t.State)] {
+		return nil
+	}
+	proof, pr, installed, err := retainedTaskInstallation(q, t, nil)
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return fail(409, "The predecessor must be closed or have verified installation")
+	}
+	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
+		return err
+	}
+	regressed, err := q.db().TaskDeliveryCheckRegressed(q.ctx(), db.TaskDeliveryCheckRegressedParams{TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: proof.VerificationKey})
+	if err != nil {
+		return err
+	}
+	if regressed {
+		return fail(409, "A confirmed live check reported a regression for the installed predecessor")
+	}
+	return nil
+}
+
+func editTaskDependency(q *Request, t db.Task, blocker, replacement, reason string) error {
+	if blocker == replacement || (blocker != "" && !idOK(blocker)) || (replacement != "" && !idOK(replacement)) {
+		return fail(400, "Supply a dependency to waive and, if needed, a different replacement")
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+		return err
+	}
+	t, err := taskLoad(q, t.ID)
+	if err != nil {
+		return err
+	}
+	if !openTask[string(t.State)] {
+		return fail(409, "The dependent task is closed")
+	}
+	if replacement != "" {
+		if err := requireReadableDependency(q, t.ProjectID, replacement); err != nil {
+			return err
+		}
+	}
+	return changeTaskDependency(q, t.ID, t.ProjectID, blocker, replacement, reason)
 }
 
 // dependencySuggestions lists the unlinked tasks of the same project that an open task's title or expected outcome names as a

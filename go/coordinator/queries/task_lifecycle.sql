@@ -468,6 +468,21 @@ SELECT v.* FROM task_delivery_verification v WHERE v.verification_key=$1
   AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
 ORDER BY v.attempt;
 
+-- name: TaskDeliveryCheckRegressed :one
+-- Use the last decisive confirmed report on this installation. A gap cannot clear a regression.
+SELECT coalesce((
+ SELECT e.data->'report'->>'outcome'='failed'
+ FROM task_delivery_verification v JOIN execution e ON e.id=v.execution_id
+ WHERE v.task_id=sqlc.arg(task_id) AND v.verification_key=sqlc.arg(verification_key)
+ AND v.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND e.task_id=v.task_id AND e.project_id IS NOT DISTINCT FROM v.project_id
+ AND e.observation='confirmed' AND e.tombstoned_at IS NULL AND e.ended_at IS NOT NULL
+ AND ((e.data->'report'->>'outcome'='failed' AND coalesce(e.data->'report'->>'liveCheckGap','')='')
+  OR (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
+   AND e.data->'report'->>'liveCheck'=v.verification_key AND e.ended_at BETWEEN e.started_at AND v.deadline))
+ ORDER BY e.ended_at DESC,e.seq DESC LIMIT 1
+),false)::boolean;
+
 -- name: TaskDeliveryVerificationSuperseded :one
 SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
  WHERE v.verification_key=$1 AND v.attempt=$2
@@ -765,6 +780,16 @@ WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY 
 
 -- name: TaskDependencyWaive :execrows
 DELETE FROM task_dependency WHERE task_id=sqlc.arg(task_id) AND depends_on_task_id=sqlc.arg(blocker) AND kind='blocks';
+
+-- name: TaskDependencyLinked :one
+SELECT EXISTS (
+ SELECT 1 FROM task_dependency WHERE task_id=sqlc.arg(task_id) AND depends_on_task_id=sqlc.arg(blocker) AND kind='blocks'
+)::boolean;
+
+-- name: TaskDependencyDownstream :many
+SELECT d.task_id, d.project_id FROM task_dependency d
+WHERE d.depends_on_task_id=$1 AND d.kind='blocks'
+ORDER BY d.task_id;
 
 -- name: TaskFirstPendingMessage :one
 SELECT m.id FROM queued_message m JOIN session s ON s.id=m.session_id

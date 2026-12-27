@@ -2091,6 +2091,144 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("predecessor %s: ready %v, %v, want %v", step.name, ready, err, step.ready)
 			}
 		}
+
+		// Persist delivery through the coordinator's writer, then exercise the explicit action at its API.
+		installed := deliveryMergedPR{
+			Repo: "invented/repository", URL: "https://github.com/invented/repository/pull/1", Number: 1,
+			HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40),
+			MergedAt: now.Add(-time.Hour).Format(time.RFC3339), DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339),
+			Stage: "installed", Delivered: true,
+		}
+		retain := func(proof deliveryMergedPR) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				row, err := taskLoad(q, "dep-a")
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, row, proof, now)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM task_delivery_result WHERE task_id='dep-a'")
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',accepted_at=NULL,accepted_by=NULL WHERE id='dep-a'")
+		waive := func(reason string, want int) {
+			t.Helper()
+			code, body := e.callJSON(t, "POST", "/api/ops/task_update",
+				doc{"taskId": "dep-b", "waiveDependencyId": "dep-a", "reason": reason}, e.ownerHeaders())
+			if code != want {
+				t.Fatalf("waive status %d, want %d: %v", code, want, body)
+			}
+		}
+		merged := installed
+		merged.Stage = "merged"
+		retain(merged)
+		waive("Invented decision", 409)
+		rolledBack := installed
+		rolledBack.RollbackConfirmed = true
+		retain(rolledBack)
+		waive("Invented decision", 409)
+		retain(installed)
+		waive("", 400)
+		var waiting bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT NOT task_result_ready('dep-a')").Scan(&waiting); err != nil || !waiting {
+			t.Fatalf("verified installation must still block: waiting %t, %v", waiting, err)
+		}
+		run := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,directed_by,started_at,ended_at)
+			VALUES($1,'agent_run','failed','confirmed','dep-a','desiign',$2,now(),now())`, run, testOwnerEmail)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			proof, err := q.db().TaskDeliveryProof(q.ctx(), "dep-a")
+			if err != nil {
+				return err
+			}
+			if err := q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+				VerificationKey: proof.VerificationKey, TaskID: "dep-a", ProjectID: proof.ProjectID,
+				ExecutionID: run, Deadline: now.Add(time.Minute), Attempt: 1,
+			}); err != nil {
+				return err
+			}
+			result, err := executionGetAs[agentExecution](q, run)
+			if err != nil {
+				return err
+			}
+			result.StartedAt, result.FinishedAt = jsonBytes(now.UnixMilli()), jsonBytes(now.UnixMilli())
+			result.Report = &contract.WorkerReport{Outcome: "failed", Summary: ptr("Invented regression")}
+			return executionPut(q, &result)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waive("Invented decision", 409)
+		installed.HeadSHA = strings.Repeat("c", 40)
+		retain(installed) // the failed report still belongs to the old installation
+
+		pm := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,started_at)
+			VALUES($1,'agent_run','running','confirmed','desiign',$2,now())`, pm, testOwnerEmail)
+		req := &Request{app: e.app, r: httptest.NewRequest(http.MethodPost, "/api/ops/task_update", nil).WithContext(e.ctx),
+			person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + pm}
+		_, err := e.app.runOp(req, "task_update", jsonBytes(doc{"taskId": "dep-b", "waiveDependencyId": "dep-a",
+			"replaceDependencyId": "dep-c", "reason": "Invented decision"}), nil)
+		var conflict *HTTPError
+		if !errors.As(err, &conflict) || conflict.Code != 409 || !strings.HasPrefix(conflict.Msg, "This link creates a cycle.") {
+			t.Fatalf("delegated replacement cycle: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET task_id='dep-b' WHERE id=$1", pm)
+		args := jsonBytes(doc{"taskId": "dep-b", "waiveDependencyId": "dep-a", "reason": "Invented decision"})
+		if _, err := e.app.runOp(req, "task_update", args, nil); !errors.As(err, &conflict) || conflict.Code != 403 {
+			t.Fatalf("task worker waiver: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET task_id=NULL WHERE id=$1", pm)
+		if _, err := e.app.runOp(req, "task_update", args, nil); err != nil {
+			t.Fatal(err)
+		}
+		var actor, director, reason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor,on_behalf_of,payload->>'reason' FROM audit_log WHERE target='task:dep-b'
+			AND field='dependency' AND previous=to_jsonb('dep-a'::text) AND value=to_jsonb(''::text)`).Scan(&actor, &director, &reason); err != nil || actor != "execution:"+pm || director != testOwnerEmail || reason != "Invented decision" {
+			t.Fatalf("waiver audit: %q on behalf of %q, reason %q: %v", actor, director, reason, err)
+		}
+
+		// A rewire rolls back on a cycle, then coalesces an existing new link and wakes a cross-project dependent.
+		lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id='dep-c'")
+		lifecycleSQL(t, e, "UPDATE task_dependency SET project_id='specq' WHERE task_id='dep-c'")
+		rewire := func() (ids []string, err error) {
+			err = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				ids, err = rewireSupersededDependencies(q, "dep-b", "dep-a", "Invented duplicate")
+				return err
+			})
+			return ids, err
+		}
+		if code, body := link("dep-a", "dep-c"); code != 200 {
+			t.Fatalf("cycle setup: %d %v", code, body)
+		}
+		if _, err := rewire(); !errors.As(err, &conflict) || conflict.Code != 409 {
+			t.Fatalf("rewire cycle: %v", err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM task_dependency WHERE task_id='dep-a' AND depends_on_task_id='dep-c'")
+		if code, body := link("dep-c", "dep-a"); code != 200 {
+			t.Fatalf("existing replacement setup: %d %v", code, body)
+		}
+
+		ids, err := rewire()
+		if err != nil || !slices.Equal(ids, []string{"dep-c"}) {
+			t.Fatalf("rewired: %v, %v", ids, err)
+		}
+		var edges []string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT array_agg(depends_on_task_id ORDER BY depends_on_task_id)
+			FROM task_dependency WHERE task_id='dep-c'`).Scan(&edges); err != nil || !slices.Equal(edges, []string{"dep-a"}) {
+			t.Fatalf("dependent edges: %v, %v", edges, err)
+		}
+		code, reply := e.callJSON(t, "POST", "/api/ops/task_dependency_set",
+			doc{"taskId": "dep-c", "dependsOn": "dep-a", "action": "replace", "replaceDependencyId": "dep-b"}, e.ownerHeaders())
+		if code != 200 {
+			t.Fatalf("ordinary replacement of an open predecessor: %d %v", code, reply)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='cancelled' WHERE id='dep-b'")
+		args = jsonBytes(doc{"taskId": "dep-c", "waiveDependencyId": "dep-b", "replaceDependencyId": "dep-a", "reason": "Invented replacement"})
+		if _, err := e.app.runOp(req, "task_update", args, nil); err != nil {
+			t.Fatalf("audited replacement of a terminal predecessor: %v", err)
+		}
 	})
 
 	t.Run("run mark", func(t *testing.T) {

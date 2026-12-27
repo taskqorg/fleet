@@ -3125,29 +3125,8 @@ func dependencyCycle(q *Request, dependent string, prerequisites []string) error
 	return fail(409, "This link creates a cycle. "+strings.Join(steps, " "))
 }
 
-// resolveTaskDependency waives blocker, replaces it with replacement, or (blocker empty) only adds replacement as a blocks link.
-func resolveTaskDependency(q *Request, taskID, blocker, replacement string) error {
-	if (blocker == "" && replacement == "") || (blocker != "" && !idOK(blocker)) || (replacement != "" && (!idOK(replacement) || blocker == replacement)) {
-		return fail(400, "Supply a dependency to waive and, if needed, a different replacement")
-	}
-	t, err := taskLoad(q, taskID)
-	if err != nil {
-		return err
-	}
-	if !mayEditProject(q) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
-		return fail(403, "Resolving a dependency requires write access to the task project")
-	}
-	if !openTask[string(t.State)] {
-		return fail(409, "The dependent task is closed")
-	}
-	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
-		return err
-	}
+func changeTaskDependency(q *Request, taskID string, project *string, blocker, replacement, reason string) error {
 	if replacement != "" {
-		// A predecessor may be in another project when the caller can read that project; the cycle check spans projects.
-		if err := requireReadableDependency(q, t.ProjectID, replacement); err != nil {
-			return err
-		}
 		if err := dependencyCycle(q, taskID, []string{replacement}); err != nil {
 			return err
 		}
@@ -3162,23 +3141,15 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		}
 	}
 	if replacement != "" {
-		changed, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID})
+		changed, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: project})
 		if err != nil {
 			return err
 		}
 		if !changed && blocker == "" {
-			return nil // the link already exists: no audit, wake or decision change
+			return nil
 		}
 	}
-	if err := audit(q, "task:"+taskID, "dependency", blocker, replacement, auditExtra{ProjectID: t.ProjectID}); err != nil {
-		return err
-	}
-	decision, err := q.db().TaskRecoveryDecision(q.ctx(), db.TaskRecoveryDecisionParams{TaskID: &taskID, Cause: "dependency"})
-	if err == nil {
-		if err := questionsWithdraw(q, []string{decision}); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if err := audit(q, "task:"+taskID, "dependency", blocker, replacement, auditExtra{ProjectID: project, Reason: reason}); err != nil {
 		return err
 	}
 	failed, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), taskID) })
@@ -3186,6 +3157,14 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		return err
 	}
 	if !failed {
+		decision, err := q.db().TaskRecoveryDecision(q.ctx(), db.TaskRecoveryDecisionParams{TaskID: &taskID, Cause: "dependency"})
+		if err == nil {
+			if err := questionsWithdraw(q, []string{decision}); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if err := problemClose(q, taskRecoveryCause(taskID, "dependency")); err != nil {
 			return err
 		}
@@ -3891,24 +3870,12 @@ func init() {
 				return none, err
 			}
 		}
-		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil {
-			if !idOK(deref(r.WaiveDependencyId)) {
-				return none, fail(400, "Supply a dependency to waive and, if needed, a different replacement")
-			}
-			waive, err := dependencyTaskID(q, deref(r.WaiveDependencyId))
-			if err != nil {
-				return none, err
-			}
-			replace := deref(r.ReplaceDependencyId)
-			if replace != "" {
-				if replace, err = dependencyTaskID(q, replace); err != nil {
-					return none, err
-				}
-			}
-			if err := resolveTaskDependency(q, id, waive, replace); err != nil {
+		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.Reason != nil {
+			if err := resolveTaskDependency(q, t, deref(r.WaiveDependencyId), deref(r.ReplaceDependencyId), deref(r.Reason)); err != nil {
 				return none, err
 			}
 		}
+
 		if r.VisualImpact != nil {
 			if err := declareDesignImpact(q, id, string(*r.VisualImpact), false); err != nil {
 				return none, err

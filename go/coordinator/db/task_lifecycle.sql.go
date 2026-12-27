@@ -632,6 +632,35 @@ func (q *Queries) TaskDeferredProblemWakes(ctx context.Context, taskID string) (
 	return items, nil
 }
 
+const taskDeliveryCheckRegressed = `-- name: TaskDeliveryCheckRegressed :one
+SELECT coalesce((
+ SELECT e.data->'report'->>'outcome'='failed'
+ FROM task_delivery_verification v JOIN execution e ON e.id=v.execution_id
+ WHERE v.task_id=$1 AND v.verification_key=$2
+ AND v.project_id IS NOT DISTINCT FROM $3::text
+ AND e.task_id=v.task_id AND e.project_id IS NOT DISTINCT FROM v.project_id
+ AND e.observation='confirmed' AND e.tombstoned_at IS NULL AND e.ended_at IS NOT NULL
+ AND ((e.data->'report'->>'outcome'='failed' AND coalesce(e.data->'report'->>'liveCheckGap','')='')
+  OR (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
+   AND e.data->'report'->>'liveCheck'=v.verification_key AND e.ended_at BETWEEN e.started_at AND v.deadline))
+ ORDER BY e.ended_at DESC,e.seq DESC LIMIT 1
+),false)::boolean
+`
+
+type TaskDeliveryCheckRegressedParams struct {
+	TaskID          string
+	VerificationKey string
+	ProjectID       *string
+}
+
+// Use the last decisive confirmed report on this installation. A gap cannot clear a regression.
+func (q *Queries) TaskDeliveryCheckRegressed(ctx context.Context, arg TaskDeliveryCheckRegressedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryCheckRegressed, arg.TaskID, arg.VerificationKey, arg.ProjectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
 SELECT EXISTS (
  SELECT 1 FROM execution x
@@ -1119,6 +1148,55 @@ func (q *Queries) TaskDependencyCyclePath(ctx context.Context, arg TaskDependenc
 	var path []string
 	err := row.Scan(&path)
 	return path, err
+}
+
+const taskDependencyDownstream = `-- name: TaskDependencyDownstream :many
+SELECT d.task_id, d.project_id FROM task_dependency d
+WHERE d.depends_on_task_id=$1 AND d.kind='blocks'
+ORDER BY d.task_id
+`
+
+type TaskDependencyDownstreamRow struct {
+	TaskID    string
+	ProjectID *string
+}
+
+func (q *Queries) TaskDependencyDownstream(ctx context.Context, dependsOnTaskID string) ([]TaskDependencyDownstreamRow, error) {
+	rows, err := q.db.Query(ctx, taskDependencyDownstream, dependsOnTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskDependencyDownstreamRow
+	for rows.Next() {
+		var i TaskDependencyDownstreamRow
+		if err := rows.Scan(&i.TaskID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskDependencyLinked = `-- name: TaskDependencyLinked :one
+SELECT EXISTS (
+ SELECT 1 FROM task_dependency WHERE task_id=$1 AND depends_on_task_id=$2 AND kind='blocks'
+)::boolean
+`
+
+type TaskDependencyLinkedParams struct {
+	TaskID  string
+	Blocker string
+}
+
+func (q *Queries) TaskDependencyLinked(ctx context.Context, arg TaskDependencyLinkedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDependencyLinked, arg.TaskID, arg.Blocker)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskDependencyPending = `-- name: TaskDependencyPending :one
