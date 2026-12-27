@@ -115,7 +115,7 @@ SELECT host_id::text AS host_id, coalesce(harness,'')::text AS harness, count(*)
 -- phase: preparing, running, or finishing (the start command completed, so the agent's process closed, and the run
 -- waits for its settlement); phase_at: when that phase began: the handoff to the host (data.handoffPlacedAt) while
 -- preparing, the start while running, the start command's completion while finishing; null when not recorded.
-SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.task_id, e.session_id,
+SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.project_id, e.task_id, e.session_id,
  coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title, CASE WHEN e.kind = 'host_job' THEN 'host job' END) AS title,
  (CASE WHEN e.state = 'running' AND fin.at IS NOT NULL THEN 'finishing' ELSE e.state::text END)::text AS phase,
  (CASE WHEN e.state = 'running' AND fin.at IS NOT NULL THEN fin.at WHEN e.state = 'running' THEN e.started_at

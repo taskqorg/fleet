@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
-import type { HostRow, RunnerRun } from '../../../../contracts/generated/ops.ts';
+import type { JSX } from '@solidjs/web';
+import type { HostRow, LiveHostActivity, LiveHostActivityRow } from '../../../../contracts/generated/ops.ts';
 import { duration, liveChartLabels, utcClock } from '../format.ts';
 import { ChartDetails } from './chart-details.tsx';
 import { hostActivity, hostActivityBucket, hostJobsTrackHeight, type HostMark, type HostSpan } from './host-activity.ts';
@@ -8,15 +9,16 @@ import { LiveRow } from './live-row.tsx';
 import { lifeOf } from '../registry.ts';
 import { WorkerSlot, type WorkerSlotProps } from './worker-slot.tsx';
 
-const { hour } = liveChartLabels('UTC');
-const runName = (run: RunnerRun) => run.taskTitle || run.sessionTitle || run.kind.replaceAll('_', ' ');
+const { day, hour } = liveChartLabels('UTC');
+const runName = (run: LiveHostActivityRow) => run.taskTitle || run.sessionTitle || run.kind.replaceAll('_', ' ');
 const spanName = (span: HostSpan) => [span.run.taskCode || span.run.sessionCode, runName(span.run), span.run.kind === 'child_agent' ? 'Child run' : undefined, span.phase].filter(Boolean).join(' · ');
 type TrackPoint = { trackId: string; time: number; runId?: string; bin?: number; failures?: boolean; x: number; y: number };
 
 export function HostTimeline(p: {
-  slots: readonly WorkerSlotProps[]; host?: HostRow; runs: readonly RunnerRun[];
+  slots: readonly WorkerSlotProps[]; host?: HostRow; hostId: string; activity?: LiveHostActivity;
+  activityDetails: (hostId: string, hour: number | undefined, hours: 24 | 168, end: number) => JSX.Element;
   currentRuns: HostRow['runs']; scoped?: boolean;
-  partial: boolean; recordedFrom: number; now: number; cursor: LiveHourCursor; jobsCeiling: number;
+  partial: boolean; now: number; cursor: LiveHourCursor;
   relatedTask?: string; onRelatedTask?: (code?: string) => void;
 }) {
   let chart!: HTMLElement;
@@ -24,15 +26,26 @@ export function HostTimeline(p: {
   const [hover, setHover] = createSignal<TrackPoint>();
   const [pinned, pin] = createSignal<TrackPoint>();
   const position = () => pinned() ?? hover();
-  const plot = createMemo(() => hostActivity(p.runs, p.now, p.cursor.hours, p.cursor.toMs, p.jobsCeiling, p.host));
+  const plot = createMemo(() => hostActivity(p.activity, p.now, p.cursor.hours, p.cursor.toMs, p.host));
   const windowLabel = () => p.cursor.hours === 24 ? '24 h' : '7 d';
-  const complete = () => !p.partial && p.recordedFrom <= plot().from;
-  const missing = () => p.recordedFrom < plot().to ? plot().x(plot().binAt(p.recordedFrom)) : 100;
+  const missing = createMemo(() => p.activity?.tracks.filter(bucket => bucket.coverage !== 'complete') ?? []);
+  const complete = () => !!p.activity && !missing().length;
+  const selectedBucket = () => position()?.bin ?? plot().binAt(position()?.time ?? 0);
+  const hourUnavailable = () => !p.activity ||
+    missing().filter(bucket => bucket.hourMs === selectedBucket() && bucket.coverage === 'missing').length === 3;
+  const count = (track: string) => {
+    const bucket = selectedBucket();
+    const total = p.activity?.tracks.find(row => row.hourMs === bucket && row.track === track);
+    if (!total || total.coverage === 'missing') return '–';
+    const value = track === 'job' ? total.starts : total.overlaps;
+    if (total.coverage === 'partial') return '≥' + value;
+    return value;
+  };
   const inspect = (sample: TrackPoint, keep = false) => {
-    const code = p.runs.find(run => run.id === sample.runId)?.taskCode ?? undefined;
+    const code = p.activity?.rows.find(run => run.id === sample.runId)?.taskCode ?? undefined;
     p.onRelatedTask?.(code);
     if (!sample.failures) {
-      const stamp = plot().binAt(sample.time);
+      const stamp = sample.bin ?? plot().binAt(sample.time);
       if (keep) { p.cursor.preview?.(); p.cursor.keep?.(stamp); }
       else p.cursor.preview?.(stamp);
     }
@@ -114,14 +127,6 @@ export function HostTimeline(p: {
       return true;
     });
   };
-  const jobs = () => {
-    const sample = position();
-    if (!sample) return [];
-    if (!pinned()) return plot().bins.get(plot().binAt(sample.time)) ?? [];
-    const from = sample.bin ?? plot().binAt(sample.time);
-    return plot().spans.filter(span => span.kind === 'job' && span.from >= from && span.from < from + hostActivityBucket);
-  };
-  const concurrent = () => plot().spans.filter(span => span.kind !== 'job' && span.from <= (time() ?? 0) && span.until >= (time() ?? 0));
   const phases = createMemo(() => (p.host ? p.currentRuns ?? [] : []).reduce((counts, run) => {
     const phase = run.phase ?? run.state;
     if (phase === 'running') counts.running++;
@@ -129,28 +134,30 @@ export function HostTimeline(p: {
     if (phase === 'finishing') counts.finishing++;
     return counts;
   }, { running: 0, preparing: 0, finishing: 0 }));
-  const failures = createMemo(() => plot().spans.filter(span => span.failed));
+  const failures = () => p.activity?.tracks.reduce((n, bucket) => n + bucket.failures, 0) ?? 0;
   const failurePoint = (el: HTMLElement): TrackPoint => {
     const bounds = el.getBoundingClientRect();
-    return { trackId: '', time: p.now, failures: true, x: bounds.left + bounds.width / 2, y: bounds.top };
+    const time = p.activity?.tracks.filter(bucket => bucket.failures).reduce((latest, bucket) => Math.max(latest, bucket.hourMs), plot().from) ?? plot().from;
+    return { trackId: '', time, failures: true, x: bounds.left + bounds.width / 2, y: bounds.top };
   };
-  const listedRuns = () => position()?.failures ? failures() : jobs();
   const summary = () => <Show when={!position()?.failures} fallback={
-    <div class="ht-top"><strong>Failed runs</strong><b class="mono">{complete() ? '' : '≥'}{failures().length}</b></div>
+    <div class="ht-top"><strong>Failed runs</strong><b class="mono">{complete() ? '' : '≥'}{failures()}</b></div>
   }><Show when={!outsideWindow() || found()} fallback={<p>Selected activity is outside the history window.</p>}>
     <Show when={found()} fallback={<>
-      <div class="ht-top"><strong>Activity</strong><b class="mono">{time() != null ? utcClock(time()!) : '–'}</b></div>
+      <div class="ht-top"><strong>Activity</strong><b class="mono">{time() != null ? day(selectedBucket()) + ' · ' + utcClock(selectedBucket()) : '–'}</b></div>
       <Show when={position()?.runId == null} fallback={<p>Selected run is no longer available.</p>}>
-        <div class="ht-stat"><span>Task runs</span><span class="mono">{complete() ? '' : '≥'}{concurrent().filter(item => item.kind === 'task').length}</span></div>
-        <div class="ht-stat"><span>Sessions</span><span class="mono">{complete() ? '' : '≥'}{concurrent().filter(item => item.kind === 'session').length}</span></div>
-        <div class="ht-stat"><span>Jobs · 1 h</span><span class="mono">{complete() ? '' : '≥'}{jobs().length}</span></div>
-        <Show when={jobs().some(item => item.failed)}><div class="ht-stat"><span>Failed jobs</span><span class="mono">{jobs().filter(item => item.failed).length}</span></div></Show>
+        <Show when={!hourUnavailable()} fallback={<p>Activity unavailable for this hour.</p>}>
+          <Show when={missing().some(bucket => bucket.hourMs === plot().binAt(time() ?? 0))}><p>Some activity timing is unavailable.</p></Show>
+          <div class="ht-stat"><span>Task runs</span><span class="mono">{count('task')}</span></div>
+          <div class="ht-stat"><span>Sessions</span><span class="mono">{count('session')}</span></div>
+          <div class="ht-stat"><span>Jobs · 1 h</span><span class="mono">{count('job')}</span></div>
+        </Show>
       </Show>
     </>}>{span => <>
       <ul class="ht-task-card"><LiveRow kind="task" code={span().run.taskCode ?? span().run.sessionCode ?? undefined}
         title={runName(span().run)} state={lifeOf.execution[span().run.state]} stateLabel={span().phase} /></ul>
-      <div class="ht-stat"><span>{span().phase}</span><span class="mono">{utcClock(span().from)}–{span().live ? 'now' : hour(span().until)} · {duration((span().until - span().from) / 1000).text}</span></div>
-      <Show when={span().run.model}><div class="ht-stat"><span>{span().run.harness}</span><span>{span().run.model}</span></div></Show>
+      <div class="ht-stat"><span>{span().phase}</span><span class="mono">{day(span().from)} · {utcClock(span().from)}–{span().live ? 'now' : day(span().from) === day(span().until)
+        ? hour(span().until) : day(span().until) + ' ' + hour(span().until)} · {duration((span().until - span().from) / 1000).text}</span></div>
     </>}</Show>
   </Show></Show>;
 
@@ -163,12 +170,12 @@ export function HostTimeline(p: {
           <span>Some phases unavailable</span>
         </Show></Show>
       <Show when={p.host?.slotLimit != null}><span>{Math.max(0, p.host!.slotLimit! - p.host!.running)} free</span></Show>
-      <Show when={failures().length}>
+      <Show when={failures()}>
         <button type="button" class="ht-failures" data-ink="error" aria-haspopup="dialog"
           onFocus={event => { if (!pinned()) inspect(failurePoint(event.currentTarget)); }} onBlur={clear}
           onPointerEnter={event => { if (!pinned() && event.pointerType !== 'touch') inspect(failurePoint(event.currentTarget)); }}
           onPointerLeave={clear} onClick={event => { trigger = event.currentTarget; inspect(failurePoint(trigger), true); }}>
-          {complete() ? '' : '≥'}{failures().length} failed
+          {complete() ? '' : '≥'}{failures()} failed
         </button>
       </Show>
     </div>
@@ -178,7 +185,7 @@ export function HostTimeline(p: {
       <span class="muted"><Show when={!complete()}>Partial · </Show>{windowLabel()}</span>
       <Show when={position() && !position()?.failures}>
         <span class="ht-inspected" aria-hidden="true">{time() == null ? '–' : hour(time()!)}
-          {' · '}{found() ? spanName(found()!) : (time() ?? 0) < p.recordedFrom ? 'Unavailable' : `${concurrent().length} runs · ${jobs().length} jobs`}</span>
+          {' · '}{found() ? spanName(found()!) : hourUnavailable() ? 'Unavailable' : `${count('task')} runs · ${count('job')} jobs`}</span>
       </Show>
     </div>
     <div class="ht-body">
@@ -189,7 +196,7 @@ export function HostTimeline(p: {
           <span class={track().activeIds ? 'ht-label mono ht-code' : 'ht-label'}>{track().name}
             <b class="mono">{track().count == null ? '' : (complete() ? '' : '≥') + track().count}</b>
           </span>
-          <div class="ht-track" role="group" aria-label={track().name} style={{ '--host-history-gap': Math.min(missing(), ...track().marks.map(mark => mark.left)) + '%',
+          <div class="ht-track" role="group" aria-label={track().name} style={{ '--host-history-gap': p.activity ? '0%' : '100%',
               'block-size': (track().id === 'jobs' ? hostJobsTrackHeight : Math.max(18, track().lanes * 11)) + 'px' }}
             onPointerMove={event => {
               if (!pinned() && event.pointerType !== 'touch') inspect(fromPointer(track().id, event.currentTarget, event.clientX, event.clientY, track().marks));
@@ -201,7 +208,11 @@ export function HostTimeline(p: {
                 inspect(fromPointer(track().id, event.currentTarget, event.clientX, event.clientY, track().marks), true);
               }
             }}>
+            <For each={missing().filter(bucket => bucket.track === (track().id === 'jobs' ? 'job' : track().id))}>{bucket => <i class="ht-gap" style={{
+              left: plot().x(bucket.hourMs) + '%', width: 100 / p.cursor.hours + '%',
+            }} />}</For>
             <For each={track().marks} keyed={mark => mark.id}>{mark => <button type="button" aria-haspopup="dialog"
+              data-live-return={`host-mark:${encodeURIComponent(p.hostId)}:${encodeURIComponent(mark().id)}`}
               aria-label={mark().span ? spanName(mark().span!) : 'Jobs · ' + utcClock(mark().bin!)}
               onClick={event => {
                 event.stopPropagation();
@@ -214,8 +225,8 @@ export function HostTimeline(p: {
               data-related={p.relatedTask && mark().span?.run.taskCode === p.relatedTask ? '' : undefined} data-ink={mark().tone} data-active={mark().span?.live ? 'yes' : undefined}
               data-current={position()?.runId && mark().span?.run.id === position()?.runId || position()?.bin != null && mark().bin === currentBin() ? 'yes' : undefined}
               style={{ left: mark().left + '%', width: mark().width + '%',
-                top: (mark().bar ? hostJobsTrackHeight - mark().bar!.height : mark().lane * 11 + 2) + 'px',
-                height: (mark().bar?.height ?? 8) + 'px',
+                top: (mark().tone === 'untimed' ? 0 : mark().bar ? hostJobsTrackHeight - mark().bar!.height : mark().lane * 11 + 2) + 'px',
+                height: (mark().tone === 'untimed' ? hostJobsTrackHeight : mark().bar?.height ?? 8) + 'px',
                 '--job-failed-height': mark().tone === 'job' && mark().bar?.failedHeight ? mark().bar!.failedHeight + 'px' : undefined }} />}</For>
             <Show when={!outsideWindow() && cursor() != null}><i class="ht-hair" style={{ left: cursor() + '%' }} /></Show>
           </div>
@@ -230,13 +241,9 @@ export function HostTimeline(p: {
         <Show when={span().run.sessionCode}>{code => <a href={`/conversations/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Session</a>}</Show>
         <a href={`/executions/${encodeURIComponent(span().run.id)}`} target="_blank" rel="noopener noreferrer">Run</a>
       </div>}</Show>
-      <Show when={!found() && listedRuns().length}>
-        <ul class="ht-run-links"><For each={listedRuns()} keyed={span => span.run.id}>{span =>
-          <li><a href={`/executions/${encodeURIComponent(span().run.id)}`} target="_blank" rel="noopener noreferrer">
-            {spanName(span())} · {utcClock(span().from)}
-          </a></li>}
-        </For></ul>
-      </Show>
+      <Show when={!found() && !outsideWindow() && p.activity && position()} keyed>{sample =>
+        p.activityDetails(p.hostId, sample.failures ? undefined : sample.bin ?? plot().binAt(sample.time), p.cursor.hours, plot().to)
+      }</Show>
     </ChartDetails></Show>
   </section>;
 }

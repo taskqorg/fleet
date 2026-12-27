@@ -1,18 +1,18 @@
 // Live (docs/design-system/pages/live.md): what runs where right now, and what is broken. Status bar, six figures,
 // one capacity grid with worker slots and the A2 timeline, and the side column (projects, delivery, CI
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
-// gauges, slots in start order), executions_runners (figures, timeline, slot details), executions_list (failures in
-// plain words), live_tasks (task codes and projects, done today), live_host_history (intake starts and host
+// gauges, slots in start order), executions_runners (figures, slot details), executions_list (failures in
+// plain words), live_tasks (task codes and projects, done today), live_host_history (intake starts, activity and host
 // resource history), delivery_status, executions_ci, project_list.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
-import type { AnalyticsSeriesExpandRequest, AnalyticsSeriesMetric, AnalyticsSeriesObservation, AnalyticsSeriesReply, DeliveryItem, LiveDeliveryHistoryReply, LiveHostHourly, WorkStallRow } from '../../../contracts/generated/ops.ts';
+import type { AnalyticsSeriesExpandRequest, AnalyticsSeriesMetric, AnalyticsSeriesObservation, AnalyticsSeriesReply, DeliveryItem, LiveDeliveryHistoryReply, LiveHostHourly, LiveHostActivityRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
   AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, InfiniteList, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHourlyBars, liveBarScales, type LiveHourCursor, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
-  zone,
+  zone, liveChartLabels,
   timeOf, money, spendOf, bytes, utcClock, utcDayLabel, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
@@ -37,8 +37,20 @@ import { CHIP_STAGE } from './delivery-model.tsx';
 import { hostNames, LiveHostResources, percent, selectedValue, type Resource } from './live-observations.tsx';
 import { failedWork, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
-import type { CostFigure, DeliveryStage, HostRow, TaskRow } from '../../../contracts/generated/ops.ts';
+import type { CostFigure, DeliveryStage, HostRow, HostRun, TaskRow } from '../../../contracts/generated/ops.ts';
 
+const activityClock = liveChartLabels('UTC');
+const activityTiming = (row: LiveHostActivityRow) => {
+  const {startedAt, endedAt} = row;
+  if (!row.timed || startedAt == null) {
+    return utcClock(endedAt ?? startedAt!) + ' · Duration unavailable';
+  }
+  const start = activityClock.day(startedAt) + ' · ' + utcClock(startedAt);
+  if (endedAt == null) return start + '–now';
+  const endDay = activityClock.day(endedAt);
+  const end = (endDay === activityClock.day(startedAt) ? '' : endDay + ' ') + activityClock.hour(endedAt);
+  return start + '–' + end + ' · ' + duration((endedAt - startedAt) / 1000).text;
+};
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR;
 /** A failure counts on Live while it is this recent: it names what fails now, not what failed this morning. */
 const RECENT = HOUR;
@@ -313,6 +325,45 @@ export function Live(props: { wall: boolean }) {
     get keep() { return props.wall ? undefined : replaceChartHour; },
     get readout() { return props.wall ? undefined : setHourReadout; },
   };
+  const activityRequest = (hostId: string, hours: 24 | 168, toMs: number) =>
+    ({ hostId, hours, toMs, ...scopeIds(), activityVersion: 1 });
+  const activityRead = useOp('live_host_history', () => {
+    const host = selectedHost();
+    return host && access.value.state === 'open' && hostsOp.data?.hosts.some(row => row.id === host) && Number.isFinite(chartEnd())
+      ? activityRequest(host, chartHours(), chartEnd()) : null;
+  }, { every: 15_000, revalidate: true });
+  const hostActivity = () => {
+    const result = activityRead.data?.activity;
+    if (!result || activityRead.restored || activityRead.stale || activityRead.error || activityRead.awaitingReply) return;
+    if (result.hostId === selectedHost() && result.toMs === chartEnd() &&
+        result.toMs - result.fromMs === chartHours() * HOUR) return result;
+  };
+  const ActivityDetails = (detail: { hostId: string; hour?: number; hours: 24 | 168; end: number }) => {
+    const details = useOpPages('live_host_history', () => access.value.state === 'open' &&
+      detail.hostId === selectedHost() ? {
+        ...activityRequest(detail.hostId, detail.hours, detail.end), activityHourMs: detail.hour, activityFailures: detail.hour == null ? true : undefined,
+      } : null, {
+      page: reply => ({ rows: reply.activity?.rows ?? [], next: reply.activity?.next ?? null }),
+      after: (activityAfter: string) => ({ activityAfter }),
+      key: (row: LiveHostActivityRow) => row.id,
+      opts: { every: 15_000, revalidate: true },
+    });
+    return <Show when={!details.first.error} fallback={<p>Activity details unavailable.</p>}>
+      <Show when={details.first.data && !details.first.restored && !details.first.awaitingReply && !details.first.stale}
+        fallback={<p role="status">Loading activity…</p>}>
+        <Show when={details.pages.rows.length}>
+          <InfiniteList pages={details.pages} label={detail.hour == null ? "Failed runs" : "Activity in this hour"}>
+            <ul class="ht-run-links"><For each={details.pages.rows} keyed={row => row.id}>{row =>
+              <li><a href={`/executions/${encodeURIComponent(row().id)}`} target="_blank" rel="noopener noreferrer">
+                {row().taskCode || row().sessionCode} {row().taskTitle || row().sessionTitle || row().kind.replaceAll('_', ' ')}
+                {' · '}{row().state}{' · '}{activityTiming(row())}
+              </a></li>
+            }</For></ul>
+          </InfiniteList>
+        </Show>
+      </Show>
+    </Show>;
+  };
   const hostHourly = (hostId: string) => {
     const read = useOp('live_host_history', () => prefsRead.value && Number.isFinite(chartEnd())
       ? { hostId, ...scopeIds(), hours: chartHours(), toMs: chartEnd() } : null,
@@ -447,31 +498,16 @@ export function Live(props: { wall: boolean }) {
   });
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
-  const hostScopeReady = () => prefsRead.value && runnersOp.state === 'current' &&
-    !runnersOp.awaitingReply && !runnersOp.stale && !runnersOp.error && !!runnersOp.data;
-  const hostExecutions = createMemo(() => runs().filter(run => run.kind !== 'tool_run'));
-  const scopedHostRuns = createMemo(() => {
-    if (!prefsRead.value) return [];
-    if (!restricted()) return hostExecutions();
-    if (!hostScopeReady()) return [];
+  const activeHostRunInScope = (run: HostRun) => {
+    if (!prefsRead.value) return false;
+    if (!restricted()) return true;
+    if (run.projectId === undefined) return false;
     const { projectIds, excludeProjectIds } = scopeIds();
-    return hostExecutions().filter(run => {
-      // Null is the released No project value. An older reply without the field proves no membership.
-      if (run.projectId === undefined) return false;
-      const project = run.projectId ?? '-';
-      return (!projectIds || projectIds.includes(project)) && !excludeProjectIds?.includes(project);
-    });
-  });
-  const hostScopePartial = () => restricted() && (!hostScopeReady() || hostExecutions().some(run => run.projectId === undefined));
-  const runsRecordedFrom = () => {
-    const data = runnersOp.data;
-    if (!data || runnersOp.error || hostScopePartial()) return chartEnd();
-    const from = Math.ceil((data.serverNow - DAY) / HOUR) * HOUR;
-    if (!runsCapped()) return from;
-    const retained = hostExecutions().filter(run => run.endedAt != null);
-    const first = Math.min(chartEnd(), ...retained.map(run => run.endedAt!));
-    return Math.max(from, Math.ceil(first / HOUR) * HOUR);
+    const project = run.projectId ?? '-';
+    return (!projectIds || projectIds.includes(project)) && !excludeProjectIds?.includes(project);
   };
+  const hostScopePartial = () => restricted() && (!prefsRead.value ||
+    hostsOp.data?.hosts.find(host => host.id === selectedHost())?.runs?.some(run => run.projectId === undefined));
   const failures = createMemo(() => new Map((failuresOp.data?.executions ?? []).filter(e => e.failure).map(e => [e.id, e])));
   const taskById = createMemo(() => new Map([...(liveTasks.data?.open ?? []), ...(liveTasks.data?.completed ?? [])].map(t => [t.id, t])));
   // Peers for outliers (work-facts.md): the open tasks' attempts and times in work, so a task far past the rest stands out.
@@ -662,7 +698,6 @@ export function Live(props: { wall: boolean }) {
   // A figure that cannot be known says why, never 0 or "?": the run read failed or is loading, or a price is missing.
   const runsGone = () => runnersOp.data ? undefined : runnersOp.error ? 'Run data could not be read. Retrying.' : 'Loading run data…';
   // executions_runners sends the newest 500 runs (tool calls apart): the 6 h count is whole only when they reach back past 6 h.
-  const runsCapped = createMemo(() => hostExecutions().length >= 500);
   const failedCapped = createMemo(() => {
     const own = runs().filter(r => r.kind !== 'tool_run');
     return own.length >= 500 && !own.some(r => (r.startedAt ?? r.endedAt ?? Infinity) <= now() - 6 * HOUR);
@@ -902,22 +937,27 @@ export function Live(props: { wall: boolean }) {
     return f.length ? f.slice(0, 2).map(p => projectName().get(p) ?? p).join(', ') + (f.length > 2 ? ` +${f.length - 2}` : '') : 'all projects';
   });
   const wallClock = createMemo(() => clock(now() - offset()).slice(0, 5));
+  const returnMarkHost = returning?.focus?.startsWith('host-mark:')
+    ? decodeURIComponent(returning.focus.split(':')[1]) : undefined;
   const returnReads = [indices, hostsOp, runnersOp, liveTasks, projectsOp, deliveryOp, ciOp, recent, stalls, checks];
   createEffect(() => returning && !props.wall && !stallReturn ?
-    [liveTasks.state, ...returnReads.flatMap(read => [read.data, read.error, read.restored])] : null, reads => {
+    [liveTasks.state, returnMarkHost && [prefsRead.value, selectedHost(), hostActivity(), activityRead.error], ...returnReads.flatMap(read => [read.data, read.error, read.restored])] : null, reads => {
     if (!reads || liveTasks.state === 'updating' && !liveTasks.error || !restoring || !returning || !(hostsOp.data || hostsOp.error) || !(indices.data || indices.error)) return;
     // Late reads can add the opener or extend the scroll range after the charts render.
     const frame = requestAnimationFrame(() => {
       if (!restoring) return;
       const scroller = view.closest('.shell-main');
       const key = returning.focus;
+      if (returnMarkHost && (!prefsRead.value || selectedHost() === returnMarkHost &&
+        hostsOp.data?.hosts.some(host => host.id === returnMarkHost) && !hostActivity() && !activityRead.error)) return;
       const opener = key ? (LIVE_FOCUS.includes(key)
         ? view.querySelector<HTMLElement>(key)
         : [...view.querySelectorAll<HTMLElement>('a[href], [data-live-return], [data-return-key]')].find(node => returnKeyOf(node) === key))
         : null;
       let scroll = returning.scroll;
       let rowScroll: (() => number) | undefined;
-      if (scroller && opener && returnKeyOf(opener)) {
+      // Restore the saved scroll independently of focus on a Run history mark.
+      if (!returnMarkHost && scroller && opener && returnKeyOf(opener)) {
         const position = () => opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
         const rowTop = returning.rowTop ?? scroller.scrollTop + position() - returning.scroll;
         rowScroll = () => {
@@ -927,12 +967,14 @@ export function Live(props: { wall: boolean }) {
         };
         scroll = rowScroll();
       }
-      const canRestore = (!key || !!opener) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= scroll);
+      const fallback = !opener && returnMarkHost && hostActivity()
+        ? view.querySelector<HTMLElement>(`[data-live-return="${CSS.escape(`host:${returnMarkHost}`)}"]`) : null;
+      const canRestore = (!key || !!opener || !!fallback) && (!scroller || scroller.scrollHeight - scroller.clientHeight >= scroll);
       const settled = returnReads.every(read => read === checks && !canShowChecks() || !!(read.error || (read.data && !read.restored)));
       if (!canRestore && !settled) return;
       restoring = false;
       if (scroller) scroller.scrollTop = scroll;
-      if (opener) opener.focus({preventScroll: true});
+      if (opener || fallback) (opener ?? fallback)?.focus({preventScroll: true});
       else if (key?.startsWith('/tasks/')) {
         const inWork = view.querySelector<HTMLElement>('.live-main .live-open');
         inWork?.scrollIntoView({block: 'nearest'});
@@ -1168,8 +1210,9 @@ export function Live(props: { wall: boolean }) {
                   hourly={hostHourly} fresh={fresh} now={now()} cursor={hourCursor}
                   stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory) || hostHistory.stale} passive={props.wall}
                   opened={selectedHost()} onOpened={selectHost}
-                  names={hostNames} runs={scopedHostRuns()} partial={hostScopePartial() || runsCapped() || !runnersOp.data || !!runnersOp.error}
-                  recordedFrom={runsRecordedFrom()} stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
+                  names={hostNames} inScope={activeHostRunInScope} partial={!!hostScopePartial()} activity={hostActivity()}
+                  activityDetails={(hostId, hour, hours, end) => <ActivityDetails hostId={hostId} hour={hour} hours={hours} end={end} />}
+                  stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
                   resources={(host, hourly, info) => <LiveHostResources host={host()} now={now()} hourly={hourly()}
                     legacy={hostHistory.data?.hosts.find(point => point.hostId === host().id)?.buckets.at(-1)}
                     info={info} cursor={hourCursor} onInspect={(metric, hour, preview) => inspectHost(host().id, hourly, metric, hour, preview)}

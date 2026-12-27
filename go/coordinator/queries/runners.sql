@@ -166,3 +166,48 @@ SELECT host_id::text AS host_id, harness::text AS harness, window_kind::text AS 
     count(*) FILTER (WHERE in_focus)::bigint AS starts,
     count(*) FILTER (WHERE NOT in_focus)::bigint AS outside
 FROM samples GROUP BY host_id, harness, window_kind, bucket;
+
+-- name: LiveHostActivity :many
+-- The overview keeps every timed run/session and one aggregate carrier per bucket.
+-- Details use the same eligibility and a descending exclusive sequence cursor.
+WITH eligible AS (
+ SELECT e.id,e.seq,e.kind::text AS kind,e.state::text AS state,e.started_at,e.ended_at,e.task_id,e.session_id,
+   CASE WHEN e.kind='host_job' THEN 'job' WHEN e.task_id IS NOT NULL THEN 'task'
+        WHEN e.session_id IS NOT NULL THEN 'session' ELSE 'job' END::text AS track,
+   coalesce(e.started_at IS NOT NULL AND (e.ended_at > e.started_at AND e.problem IS DISTINCT FROM 'unknown:abandoned'
+     OR e.ended_at IS NULL AND e.state IN ('running','waiting')), false)::boolean AS timed
+ FROM execution e
+ WHERE e.host_id=sqlc.arg(host)::text AND e.kind NOT IN ('pipeline_run','pipeline_step','tool_run')
+   AND (sqlc.narg(focus)::text[] IS NULL OR coalesce(e.project_id,'-')=ANY(sqlc.narg(focus)::text[]))
+   AND NOT (coalesce(e.project_id,'-')=ANY(coalesce(sqlc.arg(ignored)::text[],'{}')))
+   AND (sqlc.narg(agent_projects)::text[] IS NULL OR coalesce(e.project_id,'-')=ANY(sqlc.narg(agent_projects)::text[]))
+   AND (NOT sqlc.arg(only_failures)::boolean OR e.state='failed')
+   AND (e.ended_at>sqlc.arg(from_at)::timestamptz OR e.ended_at IS NULL
+        OR (e.ended_at=sqlc.arg(from_at)::timestamptz AND (e.started_at IS NULL OR e.started_at=e.ended_at)))
+   AND (e.started_at<sqlc.arg(until_at)::timestamptz OR
+        (e.started_at IS NULL AND e.ended_at<sqlc.arg(until_at)::timestamptz))
+   -- Resolve the exclusion by execution_id for the selected host's jobs. An anti-join
+   -- can scan every retained command to hash the few route tests globally.
+   AND (e.kind<>'host_job' OR (SELECT true FROM command c
+     WHERE c.execution_id=e.id AND c.payload->'payload'->>'routeTest' IS NOT NULL LIMIT 1) IS DISTINCT FROM true)
+), selected AS (
+ SELECT e.*, date_bin(interval '1 hour', greatest(coalesce(e.started_at,e.ended_at), sqlc.arg(from_at)::timestamptz), sqlc.arg(from_at)::timestamptz)::timestamptz AS bucket
+ FROM eligible e
+ WHERE (NOT sqlc.arg(detail)::boolean OR e.seq<sqlc.arg(before_seq)::bigint)
+), ranked AS (
+ SELECT e.*, row_number() OVER (PARTITION BY bucket,track ORDER BY seq) AS rank,
+    count(*) OVER (PARTITION BY bucket,track) AS total,
+    count(*) FILTER (WHERE state='failed') OVER (PARTITION BY bucket,track) AS failures,
+    count(*) FILTER (WHERE started_at>=bucket) OVER (PARTITION BY bucket,track) AS starts,
+    count(*) FILTER (WHERE state='failed' AND started_at>=bucket) OVER (PARTITION BY bucket,track) AS failed_starts,
+    count(*) FILTER (WHERE timed IS NOT TRUE) OVER (PARTITION BY bucket,track) AS untimed
+ FROM selected e
+), picked AS (
+ SELECT * FROM ranked
+ WHERE sqlc.arg(detail)::boolean OR rank=1 OR (track<>'job' AND timed)
+ ORDER BY seq DESC LIMIT sqlc.narg(row_limit)::integer
+)
+SELECT e.id,e.seq,e.kind,e.state,e.started_at,e.ended_at,e.bucket,e.track,e.timed,e.total,e.failures,e.starts,e.failed_starts,e.untimed,
+ t.id AS task_id,t.code AS task_code,t.title AS task_title,s.id AS session_id,s.code AS session_code,s.title AS session_title
+FROM picked e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
+ORDER BY e.seq DESC;

@@ -106,6 +106,10 @@ await step('S4 main chain: a queued task is started, run by the executor, return
   const seriesArgs = {metric: 'tasks_completed', hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS};
   const taskHistory = await turn.tool('fleet', 'live_host_history', {hostId: HOST, hours: 24, toMs: seriesArgs.toMs});
   assert.equal(taskHistory.hourly.points.length, 24);
+  const activityArgs = {hostId: HOST, hours: 24, toMs: seriesArgs.toMs, activityVersion: 1};
+  const agentActivity = await turn.tool('fleet', 'live_host_history', activityArgs);
+  const webActivity = await op('live_host_history', {...activityArgs, projectIds: [B]});
+  assert.deepEqual(agentActivity.activity, webActivity.activity);
   const agentSeries = await turn.tool('fleet', 'analytics_series', seriesArgs);
   const webSeries = await op('analytics_series', {...seriesArgs, projectIds: [B]});
   assert.deepEqual(agentSeries.scope.projectIds, [B]);
@@ -395,6 +399,63 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
     assert.deepEqual([excludedUnassigned.value, excludedUnassigned.outside], [0, undefined]);
   } finally {
     c.sql(`UPDATE task SET project_id=${lit(B)}, accepted_at=${lit(accepted)} WHERE id=${lit(first.taskId)}`);
+  }
+
+  // Keep a real executor-written identity and make its recorded interval cross the 24 h boundary.
+  // A second host's newer rows exhaust the runner feed while this host's history stays readable.
+  const activityEnd = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const activityHour = activityEnd - 24 * HOUR_MS;
+  const fixturePrefix = 'trial-live-activity-load-';
+  const originalTimes = sql(`SELECT started_at,ended_at FROM execution WHERE id=${lit(first.executionId)}`).split('|');
+  try {
+    c.sql(`UPDATE execution SET started_at=${lit(iso(activityHour - 600_000))}, ended_at=${lit(iso(activityHour + 600_000))}
+      WHERE id=${lit(first.executionId)}`);
+    c.sql(`INSERT INTO execution (id,kind,state,observation,project_id,host_id,started_at,ended_at)
+      SELECT ${lit(fixturePrefix)} || n, e.kind,e.state,e.observation,e.project_id,'trial-other-host',
+        now()-interval '30 minutes',now()-interval '29 minutes'
+      FROM execution e CROSS JOIN generate_series(1,510) AS n WHERE e.id=${lit(first.executionId)}`);
+    const feed: ExecutionsRunnersReply = await op('executions_runners', {});
+    assert.equal(feed.runs.length, 500);
+    assert.ok(!feed.runs.some(row => row.id === first.executionId));
+    const request = {hostId: HOST, toMs: activityEnd, activityVersion: 1, projectIds: [B]};
+    for (const hours of [24, 168]) {
+      const {activity} = await op('live_host_history', {...request, hours});
+      const run = activity.rows.find((row: {id: string}) => row.id === first.executionId);
+      assert.deepEqual([activity.fromMs, activity.toMs, run.startedAt, run.endedAt],
+        [activityEnd - hours * HOUR_MS, activityEnd, activityHour - 600_000, activityHour + 600_000]);
+      assert.ok(activity.rows.every((row: {id: string}) => !row.id.startsWith(fixturePrefix)));
+      const detail = await op('live_host_history', {...request, hours, activityHourMs: activityHour});
+      assert.ok(detail.activity.rows.some((row: {id: string}) => row.id === first.executionId));
+    }
+    const denseHour = activityHour + HOUR_MS;
+    const insert = (ids: string, from: number | null, end: number, kind: string) => c.sql(`
+      INSERT INTO execution (id,kind,state,observation,project_id,host_id,task_id,started_at,ended_at)
+      SELECT ${lit(fixturePrefix)} || n, '${kind}'::execution_kind,e.state,e.observation,e.project_id,e.host_id,e.task_id,
+        ${from == null ? 'NULL' : lit(iso(from))},${lit(iso(end))}
+      FROM execution e CROSS JOIN generate_series(${ids}) AS n WHERE e.id=${lit(first.executionId)}`);
+    insert('511,570', denseHour + 600_000, denseHour + 720_000, 'agent_run');
+    insert('571,571', null, denseHour + 2 * HOUR_MS, 'host_job');
+    const overview = (await op('live_host_history', {...request, hours: 24})).activity;
+    assert.equal(overview.rows.filter((row: {id: string}) => row.id.startsWith(fixturePrefix)).length, 60);
+    const bucket = (hourMs: number, track: string) => overview.tracks.find((row: any) => row.hourMs === hourMs && row.track === track);
+    assert.deepEqual([bucket(activityHour, 'task').starts, bucket(activityHour, 'task').overlaps], [0, 1]);
+    assert.deepEqual([bucket(denseHour + HOUR_MS, 'job').coverage, bucket(denseHour + HOUR_MS, 'job').starts], ['complete', 0]);
+    assert.deepEqual([bucket(denseHour + 2 * HOUR_MS, 'job').coverage, bucket(denseHour + 2 * HOUR_MS, 'job').untimed], ['missing', 1]);
+    const detailRequest = {...request, hours: 24, activityHourMs: denseHour};
+    const firstPage = (await op('live_host_history', detailRequest)).activity;
+    const secondPage = (await op('live_host_history', {...detailRequest, activityAfter: firstPage.next})).activity;
+    assert.deepEqual([firstPage.rows.length, secondPage.rows.length, secondPage.next], [50, 10, undefined]);
+    insert('572,572', denseHour + 600_000, denseHour + 720_000, 'agent_run');
+    assert.equal((await op('live_host_history', detailRequest)).activity.rows[0].id, fixturePrefix + '572');
+    const untimed = (await op('live_host_history', {...detailRequest, activityHourMs: denseHour + 2 * HOUR_MS})).activity.rows[0];
+    assert.deepEqual([untimed.id, untimed.startedAt, untimed.timed], [fixturePrefix + '571', undefined, false]);
+    assert.equal((await ask('live_host_history', {...request, hours: 24}, MEMBER)).status, 404);
+    const excluded = await op('live_host_history', {...request, hours: 24, excludeProjectIds: [B]});
+    assert.equal(excluded.activity.rows.length, 0);
+  } finally {
+    c.sql(`DELETE FROM execution WHERE id LIKE ${lit(fixturePrefix + '%')}`);
+    c.sql(`UPDATE execution SET started_at=${lit(originalTimes[0])}, ended_at=${lit(originalTimes[1])}
+      WHERE id=${lit(first.executionId)}`);
   }
 
   // Replay an executor-written start at a closed UTC boundary, then restore the record.

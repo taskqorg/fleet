@@ -30,7 +30,7 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 		snapshot, err = readLiveHostSnapshot(q, req)
 		return err
 	})
-	if err != nil || len(snapshot.args.Hosts) == 0 {
+	if err != nil || snapshot.reply.Activity != nil || len(snapshot.args.Hosts) == 0 {
 		return snapshot.reply, err
 	}
 
@@ -60,7 +60,11 @@ func readLiveHostSnapshot(q *Request, req *contract.LiveHostHistoryRequest) (liv
 		FromMs: from.UnixMilli(), BucketMs: liveHostBucket.Milliseconds(), Hosts: []contract.LiveHostHistory{},
 	}}
 	reply := &out.reply
-	hourly := req.Hours != nil || req.ToMs != nil || req.HostId != nil
+	activity := req.ActivityVersion != nil
+	if activity && *req.ActivityVersion != 1 || !activity && (req.ActivityHourMs != nil || req.ActivityFailures != nil || req.ActivityAfter != nil) {
+		return out, fail(400, "Expected activityVersion 1 for activity")
+	}
+	hourly := activity || req.Hours != nil || req.ToMs != nil || req.HostId != nil
 	if hourly {
 		if strings.TrimSpace(valueOr(req.HostId)) == "" {
 			return out, fail(400, "Specify hostId for hourly history")
@@ -118,6 +122,10 @@ func readLiveHostSnapshot(q *Request, req *contract.LiveHostHistoryRequest) (liv
 	out.args = db.LiveHostStartsParams{
 		Hosts: ids, FromAt: tstz(from), UntilAt: tstz(until), BucketSeconds: int32(reply.BucketMs / 1000),
 		Focus: focus, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
+	}
+	if activity {
+		reply.Activity, err = readLiveHostActivity(q, req, out.args)
+		return out, err
 	}
 	if hourly {
 		args := &out.args
