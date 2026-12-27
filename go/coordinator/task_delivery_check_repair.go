@@ -226,9 +226,10 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	span.Set("fleet.delivery_verify.gap", unavailable)
 	span.Set("fleet.delivery_verify.decision", "recovery_required")
 	reason := deliveryUnavailableReason(gap)
+	reasonCode := unavailable
 	stop := func(detail string, due time.Time) (string, time.Time, error) {
 		return "live check needs repair", due, taskRecoveryProblem(q, t, gap.ID, gap.SessionID, reason+". "+detail, "delivery",
-			deliveryRecoveryTelemetry{ReasonCode: unavailable, GapRefusalReason: unavailable})
+			deliveryRecoveryTelemetry{ReasonCode: reasonCode, GapRefusalReason: unavailable})
 	}
 	platform, capability := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
 	placement := deliveryCheckPlacement{Platform: platform}
@@ -276,6 +277,11 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	}
 	if breaker.ResumedBy != nil {
 		return stop("The same prerequisite already received one corrected verification turn.", time.Time{})
+	}
+	if len(attempts) >= deliveryCheckMaxAttempts {
+		reasonCode = deliveryCheckBudgetSpent
+		span.Set("fleet.delivery_verify.reason", reasonCode)
+		return stop("The delivery verification retry budget is exhausted.", time.Time{})
 	}
 	if recoveryBlocked == "" {
 		blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(gap.SessionID))
