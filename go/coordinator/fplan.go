@@ -348,7 +348,10 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 			return fail(409, "This outcome was replaced")
 		}
 	}
-	role := "operator"
+	role := firstString(strings.Join(q.person.Roles, ", "), "person")
+	if q.person.Owner {
+		role = "owner"
+	}
 	if q.hubFleet != nil {
 		role = "outside-agent"
 	}
@@ -381,8 +384,9 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 		return nil
 	}
 	independent := q.agent == "" && q.host == nil && mayDecideTask(q, task.ID)
-	if role != "operator" && detachedReview(&session) && session.ProjectID == deref(task.ProjectID) {
+	if detachedReview(&session) && session.ProjectID == deref(task.ProjectID) {
 		target := session.ReviewTaskID
+		role = firstString(session.Role, "reviewer")
 		independent = target == task.ID || item != nil && slices.Contains(item.TaskIds, target)
 	}
 	if !independent || item != nil && item.ReportedBy == who {

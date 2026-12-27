@@ -52,6 +52,16 @@ func fplanSummaryText(task db.Task, plan fplanSnapshot) string {
 		for _, taskID := range item.TaskIds {
 			fmt.Fprintf(&text, " · [work task](https://fleet.ufobe.com/tasks/%s)", url.PathEscape(taskID))
 		}
+		switch item.Status {
+		case "awaiting_work":
+			text.WriteString(" · finish the assigned work")
+		case "unverified":
+			text.WriteString(" · run the accepted check")
+		case "failed":
+			text.WriteString(" · resolve the failed check and verify again")
+		case "replaced":
+			fmt.Fprintf(&text, " · follow `%s`", deref(item.ReplacedBy))
+		}
 		text.WriteByte('\n')
 	}
 	if plan.Confirmed {

@@ -10,9 +10,6 @@ CREATE TABLE fplan_revision (
     PRIMARY KEY (task_id, revision),
     UNIQUE (task_id, request_id)
 );
-ALTER TABLE fplan_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
-CREATE POLICY project_scope ON fplan_revision FOR ALL TO public
-    USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
 
 CREATE TABLE fplan_tracker (
     task_id text PRIMARY KEY REFERENCES task(id),
@@ -28,6 +25,3 @@ CREATE TABLE fplan_tracker (
     next_attempt_at timestamptz NOT NULL DEFAULT now(),
     last_error text
 );
-ALTER TABLE fplan_tracker ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
-CREATE POLICY project_scope ON fplan_tracker FOR ALL TO public
-    USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));

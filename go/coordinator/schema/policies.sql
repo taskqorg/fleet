@@ -356,6 +356,16 @@ CREATE POLICY live ON forge_retirement AS RESTRICTIVE FOR SELECT TO public USING
 DROP POLICY IF EXISTS project_scope ON forge_retirement;
 CREATE POLICY project_scope ON forge_retirement FOR ALL TO public USING (fleet_visible(project_id));
 
+-- fplan_revision
+ALTER TABLE fplan_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON fplan_revision;
+CREATE POLICY project_scope ON fplan_revision FOR ALL TO public USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
+
+-- fplan_tracker
+ALTER TABLE fplan_tracker ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON fplan_tracker;
+CREATE POLICY project_scope ON fplan_tracker FOR ALL TO public USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
+
 -- handoff
 ALTER TABLE handoff ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS directed_session ON handoff;
