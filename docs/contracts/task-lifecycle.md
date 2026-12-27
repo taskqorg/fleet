@@ -8,7 +8,7 @@ A direct operator failure records one triage decision in the same transaction as
 
 Opening the task leaves it untriaged. An actor with project write access other than the execution that produced the failure may acknowledge it or create one fresh follow-up with the same project and brief. Retry records the original task in the follow-up’s `retry_of` audit entry and clears triage in the same transaction. The original PilotQ card links to the follow-up. The brief carries the title, expected outcome, completion requirements, priority and result destination. A stored blank title reads as “Untitled task” in triage and on its follow-up. The original stays failed. Repeated or competing answers cannot create another follow-up. A follow-up can independently enter triage.
 
-The follow-up brief points to the predecessor and failure decision for the [recovery checkpoint](../execution-continuity.md#continuation-and-handoff). If triage has created that follow-up, `task_retry` refuses to reopen the predecessor and names the follow-up. Both retry routes serialize on the predecessor. Use the same open task and its technical wait for a temporary blocker.
+The follow-up brief points to the predecessor and failure decision for the [recovery checkpoint](../execution-continuity.md#continuation-and-handoff). Both retry routes serialize on the predecessor and refuse while it has an active linked execution. If triage has created that follow-up, `task_retry` refuses to reopen the predecessor and names the follow-up. Use the same open task and its technical wait for a temporary blocker.
 
 ## Question classification
 

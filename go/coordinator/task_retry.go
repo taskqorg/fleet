@@ -54,6 +54,9 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return none, err
 	}
+	if err := requireInactiveFailedTask(q, id); err != nil {
+		return none, err
+	}
 	if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil {
 		return none, err
 	} else if installed {
@@ -131,6 +134,19 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		fallback = jsonBytes(retryReceipt{RequestID: rid, Reply: reply})
 	}
 	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
+}
+
+// The failed task and its execution settle separately. Both retry routes check
+// the execution while holding the predecessor's task lock.
+func requireInactiveFailedTask(q *Request, id string) error {
+	active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &id)
+	if err != nil {
+		return err
+	}
+	if active {
+		return fail(409, "The failed task still has an active execution. Retry after it stops.")
+	}
+	return nil
 }
 
 // taskRetryDirector keeps the task's director and checks their current grant
