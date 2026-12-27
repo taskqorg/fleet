@@ -50,8 +50,7 @@ func init() {
 		return *c, nil
 	})
 	// entity_refs: the live state of the references a screen renders (entity-card.md "Live state of many references"):
-	// one read for a batch, the codes resolved in one query, each entity read by its kind's card reader under the same
-	// grants. A reference the caller may not see, or a malformed one, is left out rather than failing the batch.
+	// one read for a batch under the card's grants. Unknown, forbidden and malformed references are left out.
 	op("entity_refs", entityRefs)
 }
 
@@ -82,20 +81,52 @@ func entityRefs(q *Request, r *contract.EntityRefsRequest) (contract.EntityRefsR
 			return contract.EntityRefsReply{}, err
 		}
 	}
-	out := contract.EntityRefsReply{Items: []contract.EntityRefState{}}
-	seen := map[string]*contract.EntityCardReply{}
+	type target struct {
+		kind contract.EntityKind
+		id   string
+	}
+	targets := make([]target, len(r.Refs))
+	var conversationIDs []string
 	for i, ref := range r.Refs {
 		kind, id, err := cardTarget(q, &ref, found, kinds)
 		if err != nil {
 			continue
 		}
-		key := string(kind) + ":" + id
-		c, ok := seen[key]
+		targets[i] = target{kind, id}
+		if kind == contract.EntityKindConversation {
+			conversationIDs = append(conversationIDs, id)
+		}
+	}
+	conversations := map[string]db.EntConversationRefsRow{}
+	if len(conversationIDs) > 0 {
+		rows, err := q.db().EntConversationRefs(q.ctx(), conversationIDs)
+		if err != nil {
+			return contract.EntityRefsReply{}, err
+		}
+		for _, row := range rows {
+			conversations[row.ID] = row
+		}
+	}
+	out := contract.EntityRefsReply{Items: []contract.EntityRefState{}}
+	seen := map[target]*contract.EntityCardReply{}
+	for i, ref := range targets {
+		if ref.kind == "" {
+			continue
+		}
+		if ref.kind == contract.EntityKindConversation {
+			if row, ok := conversations[ref.id]; ok {
+				out.Items = append(out.Items, contract.EntityRefState{Ref: int64(i), Kind: ref.kind, Id: row.ID,
+					Code: optStr(deref(row.Code)), State: optStr(row.State), Title: conversationCardTitle(row.FirstMessage, row.Code)})
+			}
+			continue
+		}
+		c, ok := seen[ref]
 		if !ok {
-			if c, err = readCard(q, kind, id, false); err != nil && !isClientError(err) {
+			var err error
+			if c, err = readCard(q, ref.kind, ref.id, false); err != nil && !isClientError(err) {
 				return contract.EntityRefsReply{}, err
 			}
-			seen[key] = c
+			seen[ref] = c
 		}
 		if c != nil {
 			out.Items = append(out.Items, contract.EntityRefState{Ref: int64(i), Kind: c.Kind, Id: c.Id, Code: c.Code, State: c.State, Title: c.Title, MediaType: c.MediaType, Preview: c.Preview})
@@ -168,13 +199,8 @@ func cardTarget(q *Request, r *contract.EntityCardRequest, found map[string]cont
 // readCard: one entity's card, nil when the caller may not see it.
 func readCard(q *Request, kind contract.EntityKind, id string, full bool) (*contract.EntityCardReply, error) {
 	reader := cardReaders[kind]
-	if !full {
-		switch kind {
-		case contract.EntityKindProject:
-			reader = cardProjectReference
-		case contract.EntityKindConversation:
-			reader = cardConversationReference
-		}
+	if !full && kind == contract.EntityKindProject {
+		reader = cardProjectReference
 	}
 	c, err := reader(q, id)
 	if c == nil || err != nil {
@@ -273,15 +299,7 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 
 // cardConversation: one session with the sessions_list columns, read for this session only (sessionBase reads all).
 func cardConversation(q *Request, id string) (*contract.EntityCardReply, error) {
-	return readConversationCard(q, id, true)
-}
-
-func cardConversationReference(q *Request, id string) (*contract.EntityCardReply, error) {
-	return readConversationCard(q, id, false)
-}
-
-func readConversationCard(q *Request, id string, includeActivity bool) (*contract.EntityCardReply, error) {
-	r, err := cardRow(q.db().EntCardConversation(q.ctx(), db.EntCardConversationParams{ID: id, IncludeActivity: includeActivity}))
+	r, err := cardRow(q.db().EntCardConversation(q.ctx(), id))
 	if r == nil || err != nil {
 		return nil, err
 	}
@@ -289,11 +307,15 @@ func readConversationCard(q *Request, id string, includeActivity bool) (*contrac
 	if r.ActivityAt.Valid {
 		at = &r.ActivityAt.Time
 	}
-	title := []rune(firstString(plainTitle(clip(r.FirstMessage, 400)), deref(r.Code), "Conversation"))
-	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Code: optStr(deref(r.Code)), Title: string(title[:min(200, len(title))]), State: optStr(r.State),
+	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Code: optStr(deref(r.Code)), Title: conversationCardTitle(r.FirstMessage, r.Code), State: optStr(r.State),
 		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(r.Harness), At: optStr(cardTime(at)), AtLabel: ptr("active"), Path: itemPath("conversations", firstString(deref(r.Code), id)),
 		Facts: facts(fact("Profile", contract.EntityFactTypeCode, r.Profile), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
 			fact("Runs", contract.EntityFactTypeCount, count(r.Runs)), fact("Open questions", contract.EntityFactTypeCount, count(r.OpenQuestions)))}, nil
+}
+
+func conversationCardTitle(firstMessage string, code *string) string {
+	title := []rune(firstString(plainTitle(clip(firstMessage, 400)), deref(code), "Conversation"))
+	return string(title[:min(200, len(title))])
 }
 
 var executionKindLabel = map[string]string{"agent_run": "Agent run", "pipeline_run": "Pipeline run", "pipeline_step": "Pipeline step", "child_agent": "Child agent", "tool_run": "Tool run", "host_job": "Host job"}

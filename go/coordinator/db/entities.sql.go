@@ -16,20 +16,15 @@ const entCardConversation = `-- name: EntCardConversation :one
 SELECT d.id, d.code, d.project_id, coalesce(d.payload->'agentConfig'->>'id','')::text AS profile, t.code AS task_code,
  (SELECT state FROM fleet_conversation_state(d.id))::text AS state, coalesce(last.harness,d.payload->'agentConfig'->>'harness','')::text AS harness,
  coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')::text AS first_message,
- (CASE WHEN $2::boolean THEN greatest(d.updated_at,
+ greatest(d.updated_at,
   (SELECT max(a.updated_at) FROM message a WHERE a.session_id=d.id),
-  (SELECT max(a.updated_at) FROM event a WHERE a.session_id=d.id AND NOT a.delta),ex.last_at) END)::timestamptz AS activity_at,
+  (SELECT max(a.updated_at) FROM event a WHERE a.session_id=d.id AND NOT a.delta),ex.last_at)::timestamptz AS activity_at,
  ex.n::bigint AS runs, (SELECT count(*) FROM question x WHERE x.session_id=d.id AND x.state='open' AND question_subject_live(x.id, x.task_id, x.data))::bigint AS open_questions
  FROM session d LEFT JOIN task t ON t.id=d.task_id
  LEFT JOIN LATERAL (SELECT e.harness FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1) last ON true
  LEFT JOIN LATERAL (SELECT count(*) AS n, max(greatest(e.started_at,e.ended_at)) AS last_at FROM execution e WHERE e.session_id=d.id) ex ON true
  WHERE d.id=$1
 `
-
-type EntCardConversationParams struct {
-	ID              string
-	IncludeActivity bool
-}
 
 type EntCardConversationRow struct {
 	ID            string
@@ -46,9 +41,8 @@ type EntCardConversationRow struct {
 }
 
 // One session with the sessions_list columns (sessions.go sessionBase), read for this session only.
-// Keep the history lookups inside CASE so even a generic plan skips them for a reference.
-func (q *Queries) EntCardConversation(ctx context.Context, arg EntCardConversationParams) (EntCardConversationRow, error) {
-	row := q.db.QueryRow(ctx, entCardConversation, arg.ID, arg.IncludeActivity)
+func (q *Queries) EntCardConversation(ctx context.Context, id string) (EntCardConversationRow, error) {
+	row := q.db.QueryRow(ctx, entCardConversation, id)
 	var i EntCardConversationRow
 	err := row.Scan(
 		&i.ID,
@@ -321,6 +315,45 @@ func (q *Queries) EntCardTask(ctx context.Context, id string) (EntCardTaskRow, e
 		&i.Runs,
 	)
 	return i, err
+}
+
+const entConversationRefs = `-- name: EntConversationRefs :many
+SELECT d.id, d.code, (SELECT state FROM fleet_conversation_state(d.id))::text AS state,
+ coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')::text AS first_message
+ FROM session d WHERE d.id=ANY($1::text[])
+`
+
+type EntConversationRefsRow struct {
+	ID           string
+	Code         *string
+	State        string
+	FirstMessage string
+}
+
+// The same state and first visible message as EntCardConversation, under the caller's RLS.
+func (q *Queries) EntConversationRefs(ctx context.Context, ids []string) ([]EntConversationRefsRow, error) {
+	rows, err := q.db.Query(ctx, entConversationRefs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EntConversationRefsRow
+	for rows.Next() {
+		var i EntConversationRefsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.State,
+			&i.FirstMessage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const entCountResults = `-- name: EntCountResults :one
