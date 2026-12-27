@@ -33,8 +33,8 @@ func checkTaskSiteTarget(q *Request, projectID, id string) error {
 	if target == nil {
 		return fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
 	}
-	if explicitCaptureTarget(projectID, *target) {
-		return fail(409, "Site target unavailable: the capture target is selected by a session, not a task")
+	if explicitSessionSiteTarget(projectID, *target) {
+		return fail(409, "Site target unavailable: start a session that explicitly names this target")
 	}
 	return nil
 }
@@ -83,7 +83,7 @@ func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
 		return ""
 	}
 	if p := agentView[siteAccessProject](settings); p.target(id) == nil || !contains(p.target(id).Roles, role) ||
-		explicitCaptureTarget(projectID, *p.target(id)) {
+		explicitSessionSiteTarget(projectID, *p.target(id)) {
 		return ""
 	}
 	return id

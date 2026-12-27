@@ -145,6 +145,11 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	}
 
 	config.DefaultTargetId = ptr(declared.Id)
+	config.Targets = append(config.Targets, contract.AgentSiteTarget{
+		Id: "session-only", Origin: unrelated.Origin, ExplicitSessionOnly: new(true),
+		Scope: contract.AgentSiteAccessScopeVerifyReadOnly, AuthKind: contract.AgentSiteAuthKindNone,
+		Roles: declared.Roles, Probe: contract.AgentSiteProbe{Path: "/", Method: contract.AgentSiteProbeMethodGET, ExpectedStatus: 200},
+	})
 	settings["agentSiteAccess"] = config
 	e.opInto(t, "project_update", doc{"projectId": project, "requestId": "fleet-browser-declared",
 		"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &doc{})
@@ -157,9 +162,11 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if code, _ := start("declared-unlinked", "web", ""); code != 403 {
 		t.Fatalf("declared Fleet verification accepted an unlinked session: %d", code)
 	}
-	if code, _ := e.callJSON(t, "POST", "/api/ops/task_create", doc{"title": "Invented task with capture default",
-		"projectId": project, "completionRequirements": doc{"visualImpact": "nonvisual", "siteTargetId": "web"}}, e.ownerHeaders()); code != 409 {
-		t.Fatalf("declared Fleet verification accepted a task default: %d", code)
+	for _, target := range []string{"web", "session-only"} {
+		if code, _ := e.callJSON(t, "POST", "/api/ops/task_create", doc{"title": "Invented task with session-only site",
+			"projectId": project, "completionRequirements": doc{"visualImpact": "nonvisual", "siteTargetId": target}}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("%s accepted a task default: %d", target, code)
+		}
 	}
 	if code, _ := e.callJSON(t, "POST", contract.RouteBrowserAccess.Path, contract.BrowserAccessRequest{
 		ProjectId: project, Managed: new(true), TargetId: ptr("web"), Pass: new(true),

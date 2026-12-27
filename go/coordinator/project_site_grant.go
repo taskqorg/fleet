@@ -102,6 +102,7 @@ func siteGrantReady(target contract.AgentSiteTarget, headers map[string]string, 
 	}
 	// Hash only in trusted code. The private random generation prevents guessing a low-entropy header
 	// from the digest even if a host observation is exported.
+	target = siteCredentialTarget(target)
 	target.Roles = slices.Clone(target.Roles)
 	slices.Sort(target.Roles)
 	out.generation = sha256Text(grant + "\x00" + string(credential) + "\x00" + canonical(target))
@@ -228,9 +229,15 @@ func accessClientID(production *contract.BrowserProductionAccess) string {
 	return ""
 }
 
+// The selection setting does not change the principal, role binding, origin or probe.
+func siteCredentialTarget(target contract.AgentSiteTarget) contract.AgentSiteTarget {
+	target.ExplicitSessionOnly = nil
+	return target
+}
+
 func sameSiteTarget(a, b contract.AgentSiteTarget) bool {
 	a.Roles, b.Roles = nil, nil
-	return reflect.DeepEqual(a, b)
+	return reflect.DeepEqual(siteCredentialTarget(a), siteCredentialTarget(b))
 }
 
 func siteGrantMatches(grant siteAccessGrant, target contract.AgentSiteTarget, roles rawObject) bool {
@@ -366,7 +373,7 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if target == nil {
 		return nil, s.Role, reason, false
 	}
-	if captureTarget(label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
+	if explicitSessionSiteTarget(label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
 		return nil, s.Role, "scope_not_eligible", false
 	}
 	capture := fleetCaptureRun(q, e, s, *target, dir, requester)

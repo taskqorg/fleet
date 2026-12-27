@@ -182,11 +182,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
+- A declared target can set `explicitSessionOnly: true`. The default and task inheritance skip it.
+  An active run keeps access only if its session named the target and the run did not inherit it from
+  the task. The setting controls selection independently of the site's credential and capture policy.
 - Task site target. A task stores one optional `siteTargetId` (`task_create`, `task_update`; an empty string clears
   it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field
   or nested in `completionRequirements` is checked against the project's declared targets and the `worker` role, in
   the project the task resolves to (for a bot task, the bot's project), and refused with 409 and the causes of an
-  explicit session target. Explicit-only capture targets are refused.
+  explicit session target. Targets reserved for explicit sessions are refused.
 - Run binding. A run's target is resolved once, when the run is queued (first start, recovery, continuation, a
   restored session), and frozen on the run: the task's target when it lists the run's role (never a reviewer), else
   the target the session's own start request named, else the project default or sole eligible target as selected by
