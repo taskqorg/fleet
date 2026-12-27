@@ -440,6 +440,8 @@ Answered agent questions and operator decisions durably wake the asker. Without 
 
 An active asker can acknowledge the answer by reading it. Otherwise admit at most one ordinary `reply:<question-id>` message when safe. Other open task questions defer replies to the task's own worker. A bot or side conversation can receive its reply while those questions remain open. A bot watching the task also receives a question-answer signal when it has an open question addressed to it on that task.
 
+A question wait retains the blocking question, its assigned handler and the condition stated on the card. The qualifying signal for an ordinary reply is the authorized answer to that question. Problem-linked answers follow the Problem's own wake even when the card links a task. The task lifecycle audit does not restore an ordinary reply for those answers, and the reducer discards any pending wake of that kind. A recorded message reconciles admission after a retry or restart. The effect of acting on the answer requires separate evidence from the resumed work.
+
 **Stopped tasks.** A task is stopped while it is paused, held, or `finishing outside Fleet`. For a stopped task:
 
 - Fleet starts no run, on any path. A message to its conversation stays queued, and a start no host has received is taken back.

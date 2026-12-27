@@ -592,6 +592,9 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
+	if jsonPathString(question.Data, "problemId") != "" {
+		return "decision recorded", time.Time{}, nil
+	}
 	defer carriesPerson(q, deref(question.AnsweredBy))()
 	if question.Kind == db.QuestionKindOperatorDecision && jsonGiven(recOf(question.Data)["reviewConvergence"]) {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})

@@ -3176,6 +3176,7 @@ FROM question qq LEFT JOIN session s ON s.id=qq.session_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.id=$1 AND qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
  AND NOT (qq.data ? 'reviewConvergence')
+ AND coalesce(qq.data->>'problemId','')=''
  AND (qq.task_id IS NOT NULL OR (qq.session_id IS NOT NULL AND qq.asked_by='execution:'||qq.execution_id))
 ON CONFLICT (id) DO NOTHING
 `
@@ -3190,6 +3191,7 @@ SELECT qq.id FROM question qq LEFT JOIN session s ON s.id=qq.session_id AND qq.a
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
  AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation','designUnsealedSelection','reviewConvergence'])
+ AND coalesce(qq.data->>'problemId','')=''
  AND qq.data->>'idle' IS DISTINCT FROM 'true'
  AND (t.state IN ('queued','in_progress','waiting','paused')
   OR (s.id IS NOT NULL AND qq.task_id IS NULL AND s.task_id IS NULL
