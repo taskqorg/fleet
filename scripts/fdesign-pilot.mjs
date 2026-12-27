@@ -198,7 +198,70 @@ try {
   assert.equal(substituted.status, 1, JSON.stringify(substituted));
   assert.match(substituted.error, /^Handoff source differs from the approved original/);
 
-  console.log(JSON.stringify({ positive, negative, unavailable, approved, adjacent, wrongReplay, substituted }, null, 2));
+  // Both states exercise one area. An area-only check cannot detect a dropped state.
+  const area = 'Inventory';
+  const reply = { fixture: 'fixture.json#/hosts', reference: 'inventory.items', candidate: 'inventory.items' };
+  const inventory = (id, action, expect, dataSources) => ({
+    ...desktop, id, navOpen: true,
+    steps: [{ ...step(action, area, expect, `Inventory after ${action}`), area, dataSources }],
+  });
+  const scope = [
+    inventory('available', 'open', { entries: ['host-a', 'host-b', 'host-c'], excluded: [] }, { entries: reply }),
+    inventory('filtered', 'filter', { count: 3 }, { count: reply }),
+  ];
+  writeJSON('requirements.json', {
+    source: 'https://fleet.example.invalid/tasks/T-example-inventory',
+    states: [
+      { case: 'available', step: 1, action: 'open', object: area, fields: { entries: 'populated', excluded: 'observed' } },
+      { case: 'filtered', step: 1, action: 'filter', object: area, fields: { count: 'nonzero' } },
+    ],
+  });
+  const scopedManifest = {
+    version: 2, referenceHead: head, components: 'Offline inventory replay', coverage: 'Synthetic inventory',
+    files: [...files, { role: 'requirements', path: 'requirements.json', sha256: sha256('requirements.json') }],
+    changedAreas: [area],
+  };
+  const inventoryValues = [{ entries: data.hosts.map(host => host.id), excluded: [] }, { count: data.hosts.length }];
+  const checkScope = (cases, values) => {
+    writeJSON('scope.json', { ...scopedManifest, cases });
+    const handoffSha256 = sha256('scope.json');
+    const observed = cases.map(({ steps: [step], ...scenario }, index) => ({
+      ...scenario,
+      steps: [{
+        action: step.action, object: step.object, values: values[index],
+        frame: { ...frame, caption: step.frame },
+        dataSources: Object.fromEntries(Object.entries(step.dataSources).map(([key, source]) => [
+          key, { fixture: source.fixture, response: source.reference },
+        ])),
+      }],
+    }));
+    const metadata = { handoffSha256, fixtureSha256, cases: observed };
+    const candidateHead = head === 'f'.repeat(40) ? 'e'.repeat(40) : 'f'.repeat(40);
+    writeJSON('scope-reference.json', { ...metadata, head });
+    writeJSON('scope-candidate.json', { ...metadata, head: candidateHead });
+    return call('compare', 'scope.json', 'scope-reference.json', 'scope-candidate.json', handoffSha256, candidateHead);
+  };
+  const covered = checkScope(scope, inventoryValues);
+  const emptyScope = structuredClone(scope);
+  emptyScope[0].steps[0].expect.entries = [];
+  delete emptyScope[0].steps[0].dataSources.entries;
+  const emptyPair = checkScope(emptyScope, [{ ...inventoryValues[0], entries: [] }, inventoryValues[1]]);
+  const omittedState = checkScope(scope.slice(0, 1), inventoryValues);
+  const unboundScope = structuredClone(scope);
+  delete unboundScope[0].steps[0].dataSources.entries;
+  const omittedBinding = checkScope(unboundScope, inventoryValues);
+
+  console.log(JSON.stringify({ positive, negative, unavailable, approved, adjacent, wrongReplay, substituted,
+    covered, emptyPair, omittedState, omittedBinding }, null, 2));
+  assert.equal(covered.status, 0, JSON.stringify(covered));
+  for (const [result, message] of [
+    [emptyPair, /^Required expectation is empty: available/],
+    [omittedState, /^Missing required case: filtered/],
+    [omittedBinding, /^Missing required fixture binding: available/],
+  ]) {
+    assert.equal(result.status, 1, JSON.stringify(result));
+    assert.match(result.error, message);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

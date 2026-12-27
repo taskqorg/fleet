@@ -29,32 +29,63 @@ function checkedFile(document, file) {
   return bytes;
 }
 
+function checkRequiredStates(requirements, cases) {
+  assert(nonempty(requirements?.source) && Array.isArray(requirements.states) && requirements.states.length,
+    'Required states need an approved source and a nonempty list');
+  for (const state of requirements.states) {
+    assert(nonempty(state?.case) && Number.isInteger(state.step) && state.step > 0 &&
+      nonempty(state.action) && nonempty(state.object) && object(state.fields) && Object.keys(state.fields).length,
+    'Incomplete required state');
+    const at = `${state.case} / step ${state.step} (${state.action}, ${state.object})`;
+    const scenario = cases.get(state.case);
+    assert(scenario && scenario.required !== false, `Missing required case: ${at}`);
+    const step = scenario.steps[state.step - 1];
+    assert(step?.area && step.action === state.action && step.object === state.object,
+      `Missing required paired step: ${at}`);
+    for (const [field, kind] of Object.entries(state.fields)) {
+      const location = `${at} / ${field}`;
+      assert(['observed', 'populated', 'nonzero'].includes(kind), `Unknown observation requirement: ${location}`);
+      assert(Object.hasOwn(step.expect, field), `Missing required expectation: ${location}`);
+      if (kind === 'observed') continue;
+      const value = step.expect[field];
+      assert(populated(value), `Required expectation is empty: ${location}`);
+      if (kind === 'nonzero') {
+        assert(Number.isFinite(value) && value !== 0, `Required expectation must be a finite nonzero number: ${location}`);
+      }
+      assert(Object.hasOwn(step.dataSources, field), `Missing required fixture binding: ${location}`);
+    }
+  }
+}
+
 function readHandoff(path) {
   const bytes = readFileSync(path);
   const manifest = JSON.parse(bytes);
-  assert.equal(manifest.version, 1, 'Unsupported handoff version');
+  assert([1, 2].includes(manifest.version), 'Unsupported handoff version');
   assert(manifest.managedReplay === undefined || manifest.managedReplay === true, 'Invalid managedReplay flag');
   assert(commit.test(manifest.referenceHead ?? ''), 'Missing reference commit');
   assert(nonempty(manifest.components) && nonempty(manifest.coverage), 'Missing component version or fixture coverage');
   assert(Array.isArray(manifest.files) && Array.isArray(manifest.cases) && manifest.cases.length,
     'Missing handoff files or cases');
   const roles = new Set();
+  let requirements;
   for (const file of manifest.files) {
     assert(nonempty(file.role) && !roles.has(file.role), 'Missing or duplicate artifact role');
-    checkedFile(path, file);
+    const bytes = checkedFile(path, file);
+    if (file.role === 'requirements') requirements = JSON.parse(bytes);
     roles.add(file.role);
   }
   for (const role of ['source', 'recipe', 'fixture']) assert(roles.has(role), `Missing ${role}`);
+  if (manifest.version === 2) assert(roles.has('requirements'), 'Missing requirements');
   const areas = manifest.changedAreas ?? [];
   if (Object.hasOwn(manifest, 'changedAreas')) {
     assert(Array.isArray(manifest.changedAreas) && areas.length && areas.every(nonempty) &&
       new Set(areas).size === areas.length, 'Expected distinct changed areas');
   }
   const uncovered = new Set(areas);
-  const cases = new Set();
+  const cases = new Map();
   for (const scenario of manifest.cases) {
     assert(nonempty(scenario.id) && !cases.has(scenario.id), 'Missing or duplicate case ID');
-    cases.add(scenario.id);
+    cases.set(scenario.id, scenario);
     assert(typeof scenario.route === 'string' && /^\/(?!\/)/.test(scenario.route) &&
       ['dark', 'light'].includes(scenario.theme) && Number.isFinite(scenario.zoom) && scenario.zoom > 0 &&
       [scenario.viewport?.width, scenario.viewport?.height].every(n => Number.isInteger(n) && n > 0),
@@ -80,6 +111,7 @@ function readHandoff(path) {
   }
   assert(uncovered.size === 0, `Changed areas lack required comparisons: ${[...uncovered].join(', ')}`);
   assert(manifest.cases.some(scenario => scenario.required !== false), 'Missing required cases');
+  if (roles.has('requirements')) checkRequiredStates(requirements, cases);
   return { manifest, handoffSha256: sha256(bytes) };
 }
 
