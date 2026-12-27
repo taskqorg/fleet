@@ -166,7 +166,7 @@ func (q *Queries) MessagePut(ctx context.Context, arg MessagePutParams) error {
 }
 
 const messages = `-- name: Messages :many
-SELECT id, session_id, execution_id, project_id, request_id, text, sent_by, source, payload, seq, updated_at, tombstoned_at FROM message
+SELECT id, session_id, execution_id, project_id, request_id, text, sent_by, source, payload, seq, updated_at, tombstoned_at, trigger_id FROM message
 WHERE session_id = $1
  AND ($2::text IS NULL OR request_id = $2)
 ORDER BY seq
@@ -199,6 +199,7 @@ func (q *Queries) Messages(ctx context.Context, arg MessagesParams) ([]Message, 
 			&i.Seq,
 			&i.UpdatedAt,
 			&i.TombstonedAt,
+			&i.TriggerID,
 		); err != nil {
 			return nil, err
 		}

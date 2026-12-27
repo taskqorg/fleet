@@ -795,7 +795,7 @@ const threadRowsSearchSession = `-- name: ThreadRowsSearchSession :many
 SELECT x.seq, x.src, x.v FROM (
  (
   SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') AS v
-  FROM (SELECT id, session_id, execution_id, project_id, request_id, text, sent_by, source, payload, seq, updated_at, tombstoned_at FROM message WHERE session_id = $1::text AND seq <= $2::bigint ORDER BY seq DESC OFFSET 0) mm
+  FROM (SELECT id, session_id, execution_id, project_id, request_id, text, sent_by, source, payload, seq, updated_at, tombstoned_at, trigger_id FROM message WHERE session_id = $1::text AND seq <= $2::bigint ORDER BY seq DESC OFFSET 0) mm
   WHERE mm.execution_id = ANY($3::text[]) AND mm.text ILIKE $4::text
   LIMIT $5::int
  )

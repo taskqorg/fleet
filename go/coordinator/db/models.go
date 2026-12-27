@@ -1657,6 +1657,7 @@ type Message struct {
 	Seq          int64
 	UpdatedAt    time.Time
 	TombstonedAt *time.Time
+	TriggerID    *string
 }
 
 type OauthAuthCode struct {

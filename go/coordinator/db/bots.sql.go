@@ -1557,7 +1557,7 @@ func (q *Queries) BotTurnInputs(ctx context.Context, id string) (BotTurnInputsRo
 }
 
 const botTurnMessage = `-- name: BotTurnMessage :one
-SELECT m.id, m.session_id, m.execution_id, m.project_id, m.request_id, m.text, m.sent_by, m.source, m.payload, m.seq, m.updated_at, m.tombstoned_at, coalesce(e.data->>'traceActor', '')::text AS trace_actor
+SELECT m.id, m.session_id, m.execution_id, m.project_id, m.request_id, m.text, m.sent_by, m.source, m.payload, m.seq, m.updated_at, m.tombstoned_at, m.trigger_id, coalesce(e.data->>'traceActor', '')::text AS trace_actor
 FROM message m JOIN execution e ON e.id = m.execution_id
 WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1
 `
@@ -1583,6 +1583,7 @@ func (q *Queries) BotTurnMessage(ctx context.Context, executionID *string) (BotT
 		&i.Message.Seq,
 		&i.Message.UpdatedAt,
 		&i.Message.TombstonedAt,
+		&i.Message.TriggerID,
 		&i.TraceActor,
 	)
 	return i, err

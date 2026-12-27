@@ -141,6 +141,10 @@ Agents first ([R7](../../fleet.md#principles)); the UI moves later (the session 
 | `trigger_delete` | `id`, `baseRevision` | `{deleted}` |
 | `trigger_run` | `id` | fires now, whatever `when` and the condition say |
 
+The list orders triggers by lowercased name and then by ID. For a bot trigger, it finds the newest visible message by sequence that belongs to the bot's conversations and the current trigger instance and has a visible execution. It compares that execution's timestamp with the timestamp of the latest visible non-shadow log entry for the current instance and reports the later outcome. Legacy messages without an instance use the earliest visible matching queue receipt's creation time, or the message's update time when no matching receipt is visible. Session triggers have no last-run projection in this list.
+
+The message lookup filters by an indexed trigger ID projected from the stored payload before selecting the latest visible wake by sequence. The session, execution and queue receipt stay subject to their existing visibility rules.
+
 Pause and resume are a save with `enabled`. Rights are today's rights: a person who directs the session or the bot (or has full access), and an agent for its own session or for a session or bot its director directs. A wake is a message, not a call: what the woken agent does is checked under its own director, as watch wakes are today.
 
 ## Migration
