@@ -889,6 +889,11 @@ ORDER BY seq;
 -- name: TaskHasFailureTriage :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'taskFailureTriage')::boolean;
 
+-- name: TaskFailureFollowUp :one
+SELECT (data->'taskFailureTriage'->>'followUpCode')::text AS code FROM question
+WHERE task_id=$1 AND state='answered' AND nullif(data->'taskFailureTriage'->>'followUpCode', '') IS NOT NULL
+ORDER BY seq DESC LIMIT 1;
+
 -- name: TaskHostLossContinuation :one
 SELECT e.id FROM message m JOIN execution e ON e.id=m.execution_id
 WHERE m.session_id=sqlc.arg(session_id)::text AND m.request_id='recover:host-loss:' || sqlc.arg(lost_execution_id)::text

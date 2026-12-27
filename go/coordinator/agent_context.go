@@ -592,7 +592,7 @@ func renderHandoff(turns []agentTurn, strategy, source string, inherited ...*age
 		if len(t.results) > 0 {
 			xs := []string{}
 			for _, r := range t.results {
-				xs = append(xs, r.Name+" "+r.ContentHash)
+				xs = append(xs, fmt.Sprintf("%s (artifact_id %s, SHA-256 %s)", r.Name, r.ID, r.ContentHash))
 			}
 			p += "\nResults: " + strings.Join(xs, ", ")
 		}

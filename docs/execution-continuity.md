@@ -44,6 +44,19 @@ Continue automatically within established rules; route substantive choices to th
 
 A handoff carries the goal, accepted decisions, completed work, remaining steps, files, results and unresolved external operations. Provide sufficient working context and references to retained history; reading the entire history is not mandatory.
 
+Before a planned pause or handoff, the worker records a checkpoint in the task's retained history. Include the last verified step and its evidence, retrievable references to saved work, the current applicable decision, the next action, and why work stopped or what must change before it resumes. Save source that would otherwise stay on the old host. If publication is pending or unconfirmed, keep the request identity, branch and exact head with the checkpoint. Automatic context handoffs give the receiving agent the IDs of stored results so it can retrieve their bytes.
+
+The receiving worker reads the latest task, decision and checkpoint before making changes. Current authorized decisions govern work resumed from an older brief. Check the original publication receipt and the current change on its exact branch and head before retrying. If the effect remains unknown, retain that uncertainty and route it for reconciliation.
+
+### Recovery responsibilities
+
+- The master coordinates the agreed outcome across tasks and checks the installed effect against the agreement using independent evidence.
+- The PM coordinates one writer, retains the task and its checkpoint on a temporary wait, and reads back the predecessor, current work and publication before directing any continuation.
+- The worker preserves evidence, records the technical wait on the same open task, and carries the work through the project delivery rules when it can resume.
+- The independent reviewer checks the candidate and its retained evidence under the project's review rules.
+- Fleet records the history, decision and continuation and enforces the existing admission and authority checks.
+- The owner decides product and authority changes and accepts results where human acceptance is required. The managing bot or coordinator handles technical blockers within existing grants.
+
 For pending Fleet tool calls from earlier turns, use any retained resource reference for an [authorized status read](designs/fleet-pm-agent.md#non-functional-requirements). A receipt lookup refusal leaves the original outcome unknown.
 
 Every handoff goes out within the automatic handoff budget (32,000 characters). Of a longer stored packet the newest part goes out, with a note on how to read the older turns, which stay in Fleet. A native session whose first turn, with its handoff, was refused as too long is not resumed: the next message starts a fresh one with a bounded handoff.

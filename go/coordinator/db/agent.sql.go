@@ -182,13 +182,15 @@ func (q *Queries) AgentTaskProject(ctx context.Context, id string) (AgentTaskPro
 
 const agentTranscriptArtifacts = `-- name: AgentTranscriptArtifacts :many
 
-SELECT a.execution_id, a.name, a.content_hash FROM artifact a
+SELECT a.execution_id, a.id, a.name, a.content_hash FROM artifact a
 WHERE a.execution_id IN (SELECT e.id FROM execution e WHERE e.session_id = $1::text)
+AND a.state = 'stored' AND a.tombstoned_at IS NULL
 ORDER BY a.seq
 `
 
 type AgentTranscriptArtifactsRow struct {
 	ExecutionID *string
+	ID          string
 	Name        string
 	ContentHash string
 }
@@ -205,7 +207,12 @@ func (q *Queries) AgentTranscriptArtifacts(ctx context.Context, sessionID string
 	var items []AgentTranscriptArtifactsRow
 	for rows.Next() {
 		var i AgentTranscriptArtifactsRow
-		if err := rows.Scan(&i.ExecutionID, &i.Name, &i.ContentHash); err != nil {
+		if err := rows.Scan(
+			&i.ExecutionID,
+			&i.ID,
+			&i.Name,
+			&i.ContentHash,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
