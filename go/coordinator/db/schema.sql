@@ -1188,7 +1188,8 @@ CREATE TABLE message (
   "payload" jsonb NOT NULL,
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "trigger_id" text
 );
 CREATE TABLE oauth_auth_code (
   "code_sha256" text NOT NULL,

@@ -363,8 +363,17 @@ LEFT JOIN LATERAL (
   SELECT x.state, x.observation, x.reason, x.at FROM (
     (SELECT (CASE WHEN e.state = 'preparing' THEN 'queued' ELSE e.state::text END) AS state, e.observation::text AS observation,
             coalesce(e.problem, '') AS reason, coalesce(e.started_at, e.updated_at) AS at
-     FROM session s JOIN message m ON m.session_id = s.id JOIN execution e ON e.id = m.execution_id
-     WHERE s.bot_id = t.bot_id AND m.payload->>'triggerId' = t.id
+     FROM (
+       -- Order the indexed candidates before checking session, instance, and execution visibility.
+       SELECT m.session_id, m.execution_id, m.payload, m.updated_at, m.seq
+       FROM message m WHERE m.trigger_id = t.id AND m.execution_id IS NOT NULL
+       ORDER BY m.seq DESC OFFSET 0
+     ) m
+     JOIN LATERAL (
+       SELECT e.state, e.observation, e.problem, e.started_at, e.updated_at
+       FROM execution e WHERE e.id = m.execution_id OFFSET 0
+     ) e ON true
+     WHERE (SELECT s.bot_id FROM session s WHERE s.id = m.session_id) = t.bot_id
        AND (m.payload->'botWake'->>'instance' = (extract(epoch FROM t.created_at)*1000000)::bigint::text
          OR (m.payload->'botWake'->>'instance' IS NULL AND coalesce(
            (SELECT min(q.created_at) FROM queued_message q WHERE q.execution_id = m.execution_id
