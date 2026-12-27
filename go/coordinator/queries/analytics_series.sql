@@ -13,6 +13,23 @@ WITH bounds AS (
 ), edges AS (
  -- Replay windows and the current observations can be far apart.
  SELECT min(from_at) AS lo, max(to_at) AS hi FROM bounds GROUP BY kind
+), observation_edges AS MATERIALIZED (
+ SELECT lo, hi, date_bin('1 hour', lo, 'epoch'::timestamptz) AS first_hour
+ FROM edges WHERE sqlc.arg(metric)::text = 'tokens_observed'
+), observed_execution_ids AS MATERIALIZED (
+ -- Find observable executions once. Correlated lookups here would repeat source RLS for each execution and window.
+ SELECT v.execution_id
+ FROM observation_edges w JOIN event v ON v.at >= w.lo AND v.at < w.hi
+ -- Raw usage frames are on the existing event_payload_pending index.
+ WHERE NOT v.delta AND v.type = 'usage.observation' AND v.frame_digest IS NULL AND v.archive_sha256 IS NULL
+ UNION
+ SELECT v.execution_id
+ FROM observation_edges w JOIN event v ON v.at >= w.lo AND v.at < w.hi
+ WHERE NOT v.delta AND v.type = 'usage.observation' AND v.archive_sha256 IS NOT NULL
+   AND date_bin('1 hour', v.at, 'epoch'::timestamptz) <> date_bin('1 hour', v.updated_at, 'epoch'::timestamptz)
+ UNION
+ SELECT a.execution_id
+ FROM observation_edges w JOIN usage_observation_hour a ON a.hour >= w.first_hour AND a.hour < w.hi
 ), eligible AS MATERIALIZED (
  SELECT DISTINCT e.id, e.project_id, e.kind, e.started_at, e.ended_at, e.observation,
    (e.kind='tool_run' AND e.data ? 'usageKey') AS provider_job,
@@ -22,7 +39,8 @@ WITH bounds AS (
      WHEN e.last_seen_at IS NOT NULL AND (e.ended_at IS NOT NULL OR (e.state = 'running' AND e.observation = 'confirmed'))
      THEN least(e.ended_at, e.last_seen_at)
    END AS observed_end
- FROM execution e CROSS JOIN edges w
+ FROM execution e LEFT JOIN observed_execution_ids o ON o.execution_id = e.id
+ CROSS JOIN edges w
  WHERE e.tombstoned_at IS NULL AND e.system_actor IS NULL
    AND NOT coalesce(e.project_id, '-') = ANY(sqlc.arg(ignored)::text[])
    AND (sqlc.narg(agent_projects)::text[] IS NULL OR coalesce(e.project_id, '-') = ANY(sqlc.narg(agent_projects)::text[]))
@@ -34,15 +52,7 @@ WITH bounds AS (
       AND e.started_at < w.hi AND (e.ended_at > w.lo OR e.ended_at IS NULL OR e.started_at >= w.lo)
     WHEN 'tokens_observed' THEN e.kind NOT IN ('pipeline_run','pipeline_step')
       AND (e.started_at < w.hi AND (e.ended_at >= w.lo OR e.ended_at IS NULL)
-        OR e.id IN (SELECT v.execution_id FROM event v
-          -- Raw usage frames are on the existing event_payload_pending index.
-          WHERE NOT v.delta AND v.type = 'usage.observation' AND v.frame_digest IS NULL
-            AND v.archive_sha256 IS NULL AND v.at >= w.lo AND v.at < w.hi)
-        OR e.id IN (SELECT v.execution_id FROM event v
-          WHERE NOT v.delta AND v.type = 'usage.observation' AND v.archive_sha256 IS NOT NULL
-            AND v.at >= w.lo AND v.at < w.hi
-            AND date_bin('1 hour',v.at,'epoch'::timestamptz) <> date_bin('1 hour',v.updated_at,'epoch'::timestamptz))
-        OR e.id IN (SELECT a.execution_id FROM usage_observation_hour a WHERE a.hour >= date_bin('1 hour', w.lo, 'epoch'::timestamptz) AND a.hour < w.hi))
+        OR o.execution_id IS NOT NULL)
     ELSE e.kind NOT IN ('pipeline_run','pipeline_step') AND e.started_at >= w.lo AND e.started_at < w.hi
    END
 ), counts AS (

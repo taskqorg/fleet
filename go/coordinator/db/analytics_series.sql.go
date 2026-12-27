@@ -25,20 +25,38 @@ WITH bounds AS (
 ), edges AS (
  -- Replay windows and the current observations can be far apart.
  SELECT min(from_at) AS lo, max(to_at) AS hi FROM bounds GROUP BY kind
+), observation_edges AS MATERIALIZED (
+ SELECT lo, hi, date_bin('1 hour', lo, 'epoch'::timestamptz) AS first_hour
+ FROM edges WHERE $8::text = 'tokens_observed'
+), observed_execution_ids AS MATERIALIZED (
+ -- Find observable executions once. Correlated lookups here would repeat source RLS for each execution and window.
+ SELECT v.execution_id
+ FROM observation_edges w JOIN event v ON v.at >= w.lo AND v.at < w.hi
+ -- Raw usage frames are on the existing event_payload_pending index.
+ WHERE NOT v.delta AND v.type = 'usage.observation' AND v.frame_digest IS NULL AND v.archive_sha256 IS NULL
+ UNION
+ SELECT v.execution_id
+ FROM observation_edges w JOIN event v ON v.at >= w.lo AND v.at < w.hi
+ WHERE NOT v.delta AND v.type = 'usage.observation' AND v.archive_sha256 IS NOT NULL
+   AND date_bin('1 hour', v.at, 'epoch'::timestamptz) <> date_bin('1 hour', v.updated_at, 'epoch'::timestamptz)
+ UNION
+ SELECT a.execution_id
+ FROM observation_edges w JOIN usage_observation_hour a ON a.hour >= w.first_hour AND a.hour < w.hi
 ), eligible AS MATERIALIZED (
  SELECT DISTINCT e.id, e.project_id, e.kind, e.started_at, e.ended_at, e.observation,
    (e.kind='tool_run' AND e.data ? 'usageKey') AS provider_job,
-   (cardinality($8::text[]) = 0 OR coalesce(e.project_id, '-') = ANY($8::text[])) AS in_focus,
+   (cardinality($9::text[]) = 0 OR coalesce(e.project_id, '-') = ANY($9::text[])) AS in_focus,
    CASE
      WHEN e.ended_at IS NOT NULL AND e.observation = 'confirmed' THEN e.ended_at
      WHEN e.last_seen_at IS NOT NULL AND (e.ended_at IS NOT NULL OR (e.state = 'running' AND e.observation = 'confirmed'))
      THEN least(e.ended_at, e.last_seen_at)
    END AS observed_end
- FROM execution e CROSS JOIN edges w
+ FROM execution e LEFT JOIN observed_execution_ids o ON o.execution_id = e.id
+ CROSS JOIN edges w
  WHERE e.tombstoned_at IS NULL AND e.system_actor IS NULL
-   AND NOT coalesce(e.project_id, '-') = ANY($9::text[])
-   AND ($10::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($10::text[]))
-   AND CASE $11::text
+   AND NOT coalesce(e.project_id, '-') = ANY($10::text[])
+   AND ($11::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($11::text[]))
+   AND CASE $8::text
     WHEN 'executions_started' THEN e.kind = 'agent_run' AND e.started_at >= w.lo AND e.started_at < w.hi
     WHEN 'executions_failed' THEN e.kind = 'agent_run' AND e.state = 'failed' AND e.ended_at >= w.lo AND e.ended_at < w.hi
     WHEN 'executions_working' THEN e.kind = 'agent_run' AND e.started_at < w.hi AND (e.ended_at > w.lo OR e.ended_at IS NULL)
@@ -46,20 +64,12 @@ WITH bounds AS (
       AND e.started_at < w.hi AND (e.ended_at > w.lo OR e.ended_at IS NULL OR e.started_at >= w.lo)
     WHEN 'tokens_observed' THEN e.kind NOT IN ('pipeline_run','pipeline_step')
       AND (e.started_at < w.hi AND (e.ended_at >= w.lo OR e.ended_at IS NULL)
-        OR e.id IN (SELECT v.execution_id FROM event v
-          -- Raw usage frames are on the existing event_payload_pending index.
-          WHERE NOT v.delta AND v.type = 'usage.observation' AND v.frame_digest IS NULL
-            AND v.archive_sha256 IS NULL AND v.at >= w.lo AND v.at < w.hi)
-        OR e.id IN (SELECT v.execution_id FROM event v
-          WHERE NOT v.delta AND v.type = 'usage.observation' AND v.archive_sha256 IS NOT NULL
-            AND v.at >= w.lo AND v.at < w.hi
-            AND date_bin('1 hour',v.at,'epoch'::timestamptz) <> date_bin('1 hour',v.updated_at,'epoch'::timestamptz))
-        OR e.id IN (SELECT a.execution_id FROM usage_observation_hour a WHERE a.hour >= date_bin('1 hour', w.lo, 'epoch'::timestamptz) AND a.hour < w.hi))
+        OR o.execution_id IS NOT NULL)
     ELSE e.kind NOT IN ('pipeline_run','pipeline_step') AND e.started_at >= w.lo AND e.started_at < w.hi
    END
 ), counts AS (
  SELECT b.kind, b.from_at, e.id, e.in_focus, e.started_at, e.ended_at, e.observed_end
- FROM bounds b JOIN eligible e ON CASE $11::text
+ FROM bounds b JOIN eligible e ON CASE $8::text
    WHEN 'executions_started' THEN e.started_at >= b.from_at AND e.started_at < b.to_at
    WHEN 'executions_failed' THEN e.ended_at >= b.from_at AND e.ended_at < b.to_at
    WHEN 'executions_working' THEN e.started_at < b.to_at AND e.observed_end > greatest(e.started_at, b.from_at)
@@ -72,7 +82,7 @@ WITH bounds AS (
  FROM eligible e
  LEFT JOIN execution_totals t ON t.execution_id=e.id AND t.project_id IS NOT DISTINCT FROM e.project_id
  LEFT JOIN execution_spend s ON s.execution_id=e.id AND s.project_id IS NOT DISTINCT FROM e.project_id
- WHERE $11::text IN ('tokens_started','tokens_observed') AND e.in_focus
+ WHERE $8::text IN ('tokens_started','tokens_observed') AND e.in_focus
    AND (e.kind = 'agent_run' OR (e.kind = 'child_agent' AND t.execution_id IS NOT NULL)
         OR s.model IS NOT NULL OR num_nonnulls(t.tokens_input,t.tokens_output,t.tokens_cache_read,t.tokens_cache_write) > 0)
 ), rebucket AS MATERIALIZED (
@@ -109,14 +119,14 @@ WITH bounds AS (
    sum(o.cache_read_tokens)::bigint AS cr, sum(o.cache_write_tokens)::bigint AS cw
  FROM bounds b JOIN observations o ON o.observed_at >= b.from_at AND o.observed_at < b.to_at
    AND (NOT o.archived OR o.observed_at + interval '1 hour' <= b.to_at)
- WHERE $11::text = 'tokens_observed'
+ WHERE $8::text = 'tokens_observed'
  GROUP BY b.kind, b.from_at, o.id
 ), token_samples AS MATERIALIZED (
  SELECT b.kind, b.from_at, u.id,
-   CASE WHEN $11::text = 'tokens_started' THEN u.tin WHEN u.observed_input <= u.tin OR u.tin IS NULL THEN o.tin END AS tin,
-   CASE WHEN $11::text = 'tokens_started' THEN u.tout WHEN u.observed_output <= u.tout OR u.tout IS NULL THEN o.tout END AS tout,
-   CASE WHEN $11::text = 'tokens_started' THEN u.cr WHEN u.observed_read <= u.cr OR u.cr IS NULL THEN o.cr END AS cr,
-   CASE WHEN $11::text = 'tokens_started' THEN u.cw WHEN u.observed_write <= u.cw OR u.cw IS NULL THEN o.cw END AS cw,
+   CASE WHEN $8::text = 'tokens_started' THEN u.tin WHEN u.observed_input <= u.tin OR u.tin IS NULL THEN o.tin END AS tin,
+   CASE WHEN $8::text = 'tokens_started' THEN u.tout WHEN u.observed_output <= u.tout OR u.tout IS NULL THEN o.tout END AS tout,
+   CASE WHEN $8::text = 'tokens_started' THEN u.cr WHEN u.observed_read <= u.cr OR u.cr IS NULL THEN o.cr END AS cr,
+   CASE WHEN $8::text = 'tokens_started' THEN u.cw WHEN u.observed_write <= u.cw OR u.cw IS NULL THEN o.cw END AS cw,
    rem.tin AS untimed_input, rem.tout AS untimed_output, rem.cr AS untimed_read, rem.cw AS untimed_write,
    (u.tin IS NULL OR u.tout IS NULL OR NOT u.final
      OR u.observed_input > u.tin OR u.observed_output > u.tout OR u.observed_read > u.cr OR u.observed_write > u.cw) IS TRUE AS incomplete_total,
@@ -131,7 +141,7 @@ WITH bounds AS (
          CASE WHEN u.cr >= coalesce(u.observed_read,0) THEN u.cr - coalesce(u.observed_read,0) END AS cr,
          CASE WHEN u.cw >= coalesce(u.observed_write,0) THEN u.cw - coalesce(u.observed_write,0) END AS cw
  ) rem
- WHERE CASE $11::text
+ WHERE CASE $8::text
    WHEN 'tokens_started' THEN u.started_at >= b.from_at AND u.started_at < b.to_at
    ELSE o.id IS NOT NULL OR (u.started_at < b.to_at AND (u.ended_at >= b.from_at OR u.ended_at IS NULL)) END
 ), money_leaves AS MATERIALIZED (
@@ -141,7 +151,7 @@ WITH bounds AS (
    s.execution_id,s.cost_currency,s.cost_basis,s.cost_value,s.cost_unpriced,s.stale,s.payload
  FROM eligible e
  LEFT JOIN execution_spend s ON s.execution_id=e.id AND s.project_id IS NOT DISTINCT FROM e.project_id
- WHERE $11::text IN ('spend_started','spend_observed') AND e.in_focus
+ WHERE $8::text IN ('spend_started','spend_observed') AND e.in_focus
    AND (e.kind <> 'child_agent' OR s.execution_id IS NOT NULL)
 ), money_values AS (
  SELECT m.id,m.cost_currency AS currency,m.cost_basis AS basis,m.cost_value AS value,m.cost_unpriced AS unpriced
@@ -168,16 +178,16 @@ WITH bounds AS (
    (NOT l.confirmed_interval OR l.ended_at > date_bin('1 hour', l.started_at, 'epoch'::timestamptz) + interval '1 hour') AS untimed
  FROM bounds b JOIN leaf_usd l ON l.started_at < b.to_at
  CROSS JOIN LATERAL (
-   SELECT ($11::text='spend_started'
+   SELECT ($8::text='spend_started'
        OR (l.confirmed_interval AND l.started_at >= b.from_at AND l.ended_at <= b.to_at)) AS include_value
  ) visibility
- WHERE CASE $11::text WHEN 'spend_started' THEN l.started_at >= b.from_at
+ WHERE CASE $8::text WHEN 'spend_started' THEN l.started_at >= b.from_at
        ELSE (l.ended_at > b.from_at OR l.ended_at IS NULL OR l.started_at >= b.from_at)
          AND (l.incomplete OR num_nonnulls(l.measured,l.estimated,l.subscription)>0 OR visibility.include_value)
  END
 ), samples AS MATERIALIZED (
  SELECT c.kind, c.from_at, c.id, c.in_focus, true AS known, false AS incomplete,
-   CASE $11::text
+   CASE $8::text
     WHEN 'executions_started' THEN jsonb_build_array(extract(epoch FROM c.started_at))
     WHEN 'executions_failed' THEN jsonb_build_array(extract(epoch FROM c.ended_at))
     ELSE jsonb_build_array(extract(epoch FROM c.started_at),extract(epoch FROM c.observed_end))
@@ -185,8 +195,8 @@ WITH bounds AS (
  FROM counts c
  UNION ALL
  SELECT t.kind,t.from_at,t.id,true,num_nonnulls(t.tin,t.tout,t.cr,t.cw)>0,
-   CASE WHEN $11::text='tokens_started' THEN t.incomplete_total ELSE t.incomplete_time END,
-   CASE WHEN $11::text='tokens_started'
+   CASE WHEN $8::text='tokens_started' THEN t.incomplete_total ELSE t.incomplete_time END,
+   CASE WHEN $8::text='tokens_started'
      THEN jsonb_build_array(t.tin,t.tout,t.cr,t.cw,t.untimed_input,t.untimed_output,t.untimed_read,t.untimed_write,t.incomplete_time)
      ELSE jsonb_build_array(t.tin,t.tout,t.cr,t.cw) END
  FROM token_samples t
@@ -194,7 +204,7 @@ WITH bounds AS (
  SELECT m.kind,m.from_at,m.id,true,
    num_nonnulls(m.measured,m.estimated,m.subscription)>0 OR NOT m.incomplete,m.incomplete,
    jsonb_build_array(m.measured,m.estimated,m.subscription,
-     CASE WHEN $11::text='spend_started' THEN m.untimed END)
+     CASE WHEN $8::text='spend_started' THEN m.untimed END)
  FROM money_samples m
 ), rollup AS (
  SELECT kind,from_at,count(*) FILTER (WHERE in_focus AND known) AS known,
@@ -208,7 +218,7 @@ WITH bounds AS (
 ), tokens AS (
  SELECT kind,from_at,
     jsonb_build_object('input',sum(tin),'output',sum(tout),'cacheRead',sum(cr),'cacheWrite',sum(cw),
-      'incompleteExecutions',count(*) FILTER (WHERE CASE WHEN $11::text='tokens_started' THEN incomplete_total ELSE incomplete_time END)) AS usage,
+      'incompleteExecutions',count(*) FILTER (WHERE CASE WHEN $8::text='tokens_started' THEN incomplete_total ELSE incomplete_time END)) AS usage,
     jsonb_build_object('input',sum(untimed_input),'output',sum(untimed_output),'cacheRead',sum(untimed_read),'cacheWrite',sum(untimed_write),
       'incompleteExecutions',count(*) FILTER (WHERE incomplete_time)) AS untimed
  FROM token_samples GROUP BY kind,from_at
@@ -244,10 +254,10 @@ type LiveExecutionSeriesParams struct {
 	WinFrom           pgtype.Timestamptz
 	WinTo             pgtype.Timestamptz
 	AsOf              pgtype.Timestamptz
+	Metric            string
 	Focus             []string
 	Ignored           []string
 	AgentProjects     []string
-	Metric            string
 }
 
 type LiveExecutionSeriesRow struct {
@@ -276,10 +286,10 @@ func (q *Queries) LiveExecutionSeries(ctx context.Context, arg LiveExecutionSeri
 		arg.WinFrom,
 		arg.WinTo,
 		arg.AsOf,
+		arg.Metric,
 		arg.Focus,
 		arg.Ignored,
 		arg.AgentProjects,
-		arg.Metric,
 	)
 	if err != nil {
 		return nil, err
