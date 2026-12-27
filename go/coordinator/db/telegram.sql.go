@@ -1261,6 +1261,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
       WHERE q.data ? 'problemId'
         AND prev.id <> q.id
         AND prev.data->>'problemId' = q.data->>'problemId'
+        AND NOT (prev.data ? 'problemDecision') AND NOT (q.data ? 'problemDecision')
         AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
         AND coalesce(prev.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
         AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
@@ -1647,7 +1648,7 @@ WITH alert_card AS MATERIALIZED (
     coalesce(prev.data->>'notifySeverity', '') AS severity, prev.data->>'notifyRiseSeq' AS rise_seq
   FROM alert_card c
   JOIN question prev ON prev.id = c.question_id
-  WHERE prev.data ? 'problemId'
+  WHERE prev.data ? 'problemId' AND NOT (prev.data ? 'problemDecision')
     AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
     AND coalesce(prev.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
@@ -1665,7 +1666,7 @@ WHERE q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data) AND (q
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
   AND NOT EXISTS (
     SELECT 1 FROM alerted prev
-    WHERE q.data ? 'problemId'
+    WHERE q.data ? 'problemId' AND NOT (q.data ? 'problemDecision')
       AND prev.id <> q.id
       AND prev.problem_id = q.data->>'problemId'
       AND coalesce(prev.cycle::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
@@ -1995,6 +1996,7 @@ SELECT coalesce((
   FROM question q
   JOIN question prev ON prev.id <> q.id
     AND prev.data->>'problemId' = q.data->>'problemId'
+    AND NOT (prev.data ? 'problemDecision') AND NOT (q.data ? 'problemDecision')
     AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
     AND coalesce(prev.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'

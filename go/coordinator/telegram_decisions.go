@@ -65,7 +65,7 @@ func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecis
 }
 
 func telegramOnlyAct(kind string, options []byte, data telegramDecisionData) bool {
-	return kind == "secret" || data.ProblemDecision != nil || data.Approval == nil &&
+	return kind == "secret" || data.Approval == nil &&
 		(data.Access != nil || len(data.SiteAccessKeys) > 0 || data.BudgetAsk != nil || data.Escalation == "only-you" && len(tgChoices(options)) == 0)
 }
 
@@ -411,9 +411,6 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 			question, details = telegramApprovalCopy(q, row.Project, *data.Approval, lang)
 		}
 		wait = say(lang, "decisionWaitAuthority", "")
-		if data.ProblemDecision != nil {
-			wait = say(lang, "decisionWaitAct", "")
-		}
 	case kind == "acceptance":
 		details = ""
 		var err error
@@ -467,6 +464,9 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		}
 	}
 	if open {
+		if data.ProblemDecision != nil {
+			wait = say(lang, "decisionWaitAct", "")
+		}
 		spec.Wait = telegramCardText(wait, lang)
 		switch {
 		case spec.Open && card != nil && route == "q:":

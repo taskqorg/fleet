@@ -1258,6 +1258,7 @@ const problemNotifiedInCycle = `-- name: ProblemNotifiedInCycle :one
 SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = $1::text
+  AND NOT (q.data ? 'problemDecision')
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
   AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
   AND coalesce(q.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
@@ -1293,6 +1294,7 @@ type ProblemNotifiedInCycleParams struct {
 // (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
 // before Telegram delivery, at the coverage reset, by an external takeover or for an agent's or person's question does
 // not suppress its replacement.
+// Exact scoped questions are deduplicated at creation, independently of this generic alert.
 func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemNotifiedInCycle,
 		arg.ProblemID,

@@ -443,7 +443,7 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			out.err = err
 			return out
 		}
-		if telegramOnlyAct(qr.Kind, qr.Options, questionData) {
+		if questionData.ProblemDecision != nil || telegramOnlyAct(qr.Kind, qr.Options, questionData) {
 			out.err = fail(403, "Open Fleet to complete this request")
 			return out
 		}

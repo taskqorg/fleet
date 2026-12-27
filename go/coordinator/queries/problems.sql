@@ -889,9 +889,11 @@ ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "
 -- (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
 -- before Telegram delivery, at the coverage reset, by an external takeover or for an agent's or person's question does
 -- not suppress its replacement.
+-- Exact scoped questions are deduplicated at creation, independently of this generic alert.
 SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = @problem_id::text
+  AND NOT (q.data ? 'problemDecision')
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
   AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
   AND coalesce(q.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
