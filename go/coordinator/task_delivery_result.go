@@ -2296,7 +2296,11 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	return "delivery rejected", time.Time{}, deliveredTaskDecision(q, t, e, "The delivered result was previously rejected.")
 }
 
-const deliveryCheckWindow = 45 * time.Minute
+const (
+	deliveryCheckWindow      = 45 * time.Minute
+	deliveryCheckMaxAttempts = 2
+	deliveryCheckBudgetSpent = "budget_exhausted"
+)
 
 func deliveryCheckInstallation(pr deliveryMergedPR) (native, installed bool) {
 	_, landedAtErr := time.Parse(time.RFC3339, pr.DeliveredAt)
@@ -2313,7 +2317,7 @@ func deliveryCheckBudget(now time.Time, installed bool, attempts []db.TaskDelive
 		// The first admission's deadline anchors the remaining time for an eligible retry.
 		windowEnd = attempts[0].Deadline.Add(deliveryCheckWindow)
 	}
-	return windowEnd, !now.Before(windowEnd) || len(attempts) >= 2
+	return windowEnd, !now.Before(windowEnd) || len(attempts) >= deliveryCheckMaxAttempts
 }
 
 func deliveryCheckRetryUnavailable(installed bool, attempts []db.TaskDeliveryVerification, latestID string) bool {
@@ -2437,7 +2441,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return recoveryBlocked, time.Time{}, nil
 	}
 	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
-		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.", "budget_exhausted")
+		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.", deliveryCheckBudgetSpent)
 	}
 	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" {
 		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.", "latest_turn_failed")
