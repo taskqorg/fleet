@@ -1547,6 +1547,7 @@ func TestSQLRules(t *testing.T) {
 		retried := func(task string) string { // the follow-up that a person's Retry on the failed task creates
 			question := newID()
 			lifecycleSQL(t, e, `UPDATE task SET state='failed' WHERE id=$1`, task)
+			lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='confirmed', ended_at=now() WHERE task_id=$1 AND state IN ('preparing','running','waiting')`, task)
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,task_id,state,data) VALUES ($1,'operator_decision','Invented','desiign',$2,'open','{"taskFailureTriage":{}}')`, question, task)
 			var next string
 			if err := e.app.store.Write(e.ctx, as(testOwnerEmail), []string{GLOBAL, DISPATCH}, func(q *Request) error {
