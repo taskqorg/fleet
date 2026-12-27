@@ -215,13 +215,19 @@ SELECT execution_id, coalesce(markdown, '')::text AS markdown, delta_of FROM (
 -- the result block of each ended execution with stored artifacts or a linked publishing observation.
 -- An event's block count is stored in the event_blocks_one and event_blocks_many indexes (thread_block_indexes.go),
 -- so the sum reads no payload of a one-block event: opening every payload of a session of 240k events took 48 s.
+-- Probe the sparse multi-block index per member to avoid a bitmap heap scan over a large array.
+-- A scalar artifact probe can stop at the first visible match instead of hashing stored artifacts across executions.
 -- A linked observation is found by its indexed source key, one probe per ended execution.
 SELECT ((SELECT count(*) FROM message WHERE execution_id = ANY (@ids::text[]))
  +(SELECT count(*) FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = ANY (@ids::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) = 1)
- +(SELECT coalesce(sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))),0) FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = ANY (@ids::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) > 1)
+ +(SELECT coalesce(sum((
+   SELECT sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)))
+   FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = member.id
+     AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) > 1
+ )),0) FROM (SELECT DISTINCT id FROM unnest(@ids::text[]) AS member(id)) member)
  +(SELECT count(*) FROM question WHERE execution_id = ANY (@ids::text[]))
  +(SELECT count(*) FROM event v WHERE NOT v.delta AND v.type='execution.ended' AND v.execution_id = ANY (@ids::text[])
-   AND (EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=v.execution_id AND a.state='stored')
+   AND ((SELECT true FROM artifact a WHERE a.execution_id=v.execution_id AND a.state='stored' LIMIT 1) IS TRUE
      OR EXISTS (SELECT 1 FROM execution e JOIN audit_log p ON p.publishing_observed_source_key=md5(e.id) AND p.project_id=e.project_id AND p.value->>'sourceExecutionId'=e.id
        WHERE e.id=v.execution_id))))::bigint AS n;
 
