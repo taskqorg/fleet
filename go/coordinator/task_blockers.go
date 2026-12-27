@@ -227,8 +227,13 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 			return err
 		}
 		var offer questionData
-		forceHuman := json.Unmarshal(row.Data, &offer) == nil && offer.FailedCheckExecutionID != ""
-		return checkHumanAcceptance(q, t, actor(q, "operator"), forceHuman)
+		if json.Unmarshal(row.Data, &offer) != nil {
+			offer = questionData{}
+		}
+		if err := checkVisualGapAuthority(q, t, offer); err != nil {
+			return err
+		}
+		return checkHumanAcceptance(q, t, actor(q, "operator"), offer.FailedCheckExecutionID != "")
 	}
 	if _, ok := data["approval"]; !ok {
 		return nil // not an approval card

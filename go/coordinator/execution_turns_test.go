@@ -5038,6 +5038,7 @@ func TestSQLRules(t *testing.T) {
 			{"machine-directed unconfirmed work restarts on fresh branch", "nonvisual", "PR and a separate implementation report", nil, false, false},
 			{"unconfirmed nonvisual work with replacement PR", "nonvisual", "PR and a separate implementation report", nil, false, false},
 			{"previously supported later report", "visual", "Owner's design choice recorded on this task", nil, true, false},
+			{"explicit human acceptance", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
 			{"contradiction followed by readback", "visual", "merged pull request in taskqorg/fleet", nil, false, true},
 			{"backend-only minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
@@ -5045,7 +5046,7 @@ func TestSQLRules(t *testing.T) {
 			{"owner waiver with project auto-accept disabled", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				task, sid, publisher, later := newID(), newID(), newID(), newID()
+				sid, publisher, later := newID(), newID(), newID()
 				head, number := strings.Repeat(fmt.Sprint(i+1), 40), 2726+i
 				link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 				check := ""
@@ -5074,9 +5075,18 @@ func TestSQLRules(t *testing.T) {
 					content["settings"].(map[string]any)["integration"].(map[string]any)["autoAccept"] = false
 					call(t, "project_update", doc{"projectId": project, "requestId": "disable-install-auto-accept", "baseRevision": revision, "content": content}, 200)
 				}
-				lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,result_destination,completion_requirements)
-					VALUES($1,$2,$1,'waiting',$3,$4,$5,$6::text::jsonb)`, task, project, awaitingResult, director, c.destination,
-					string(jsonBytes(doc{"visualImpact": c.impact, "liveCheck": check})))
+				requirements := doc{"visualImpact": c.impact, "liveCheck": check}
+				human := c.name == "explicit human acceptance"
+				if human {
+					requirements["acceptance"] = "human"
+				}
+				created := call(t, "task_create", doc{"title": c.name, "projectId": project,
+					"completionRequirements": requirements, "resultDestination": c.destination}, 200)
+				task, _ := created["id"].(string)
+				if task == "" {
+					t.Fatalf("task_create did not return an ID: %v", created)
+				}
+				lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2,directed_by=$3 WHERE id=$1", task, awaitingResult, director)
 				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, director)
 				pr := deliveryMergedPR{Number: int64(number), Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head,
 					MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40), Release: "v1.2.3",
@@ -5211,16 +5221,86 @@ func TestSQLRules(t *testing.T) {
 				}
 				offer := request()
 				if c.impact == "visual" || offer.HumanOnly {
-					person := e.app.peopleSnapshot().person(testOwnerEmail)
-					q := scopedRequest(e.ctx, e.app, person)
-					q.agent = "execution:" + publisher
-					err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
-						_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false)
-						return err
-					})
-					var denied *HTTPError
-					if !errors.As(err, &denied) || denied.Code != 403 {
-						t.Fatalf("publishing run accepted its own result: %v", err)
+					owner := e.app.peopleSnapshot().person(testOwnerEmail)
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents",
+						Grants: []personGrant{{Kind: "project", ID: project}}}
+					viewer := &Person{Email: "invented-viewer@example.invalid", Roles: []string{"viewer"}, Grants: machine.Grants}
+					for _, actorCase := range []struct {
+						name   string
+						person *Person
+						agent  string
+						hub    bool
+						allow  bool
+					}{
+						{"site-agents", machine, "", false, !human && !offer.HumanOnly},
+						{"authorized Hub", owner, "", true, !human && !offer.HumanOnly},
+						{"task publisher", owner, "execution:" + publisher, false, false},
+						{"project viewer", viewer, "", false, false},
+					} {
+						for _, legacy := range []bool{false, true} {
+							undo := errors.New("rollback acceptance probe")
+							q := scopedRequest(e.ctx, e.app, actorCase.person)
+							q.agent = actorCase.agent
+							if actorCase.hub {
+								q.hubFleet, q.hubProject = &hubFleetCall{}, project
+							}
+							err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
+								row, err := taskLoad(q, task)
+								if err != nil {
+									return err
+								}
+								var actionErr error
+								var eligible bool
+								if legacy {
+									id, err := askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: task, ProjectID: project,
+										ExecutionID: strPtr(offer.ExecutionID), AskedBy: &offer.OfferedBy, Text: offer.Summary,
+										Options: jsonBytes([]string{"accepted", "rejected"}), Data: jsonBytes(offer.questionData)})
+									if err != nil {
+										return err
+									}
+									status, err := exactQuestionEligibility(q, id, nil)
+									if err != nil {
+										return err
+									}
+									eligible = status == "eligible"
+									_, actionErr = answerQuestion(q, id, "accepted", actor(q, "operator"), nil)
+									if actionErr == nil {
+										answered, err := q.db().TaskQuestion(q.ctx(), id)
+										if err != nil {
+											return err
+										}
+										if deref(answered.AnsweredBy) != actorCase.person.Email {
+											return fmt.Errorf("question recorded actor %q", deref(answered.AnsweredBy))
+										}
+									}
+								} else {
+									eligible = deliveredTaskResultFor(q, row).CanSettle
+									_, actionErr = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false)
+								}
+								var denied *HTTPError
+								if eligible != actorCase.allow || actorCase.allow && actionErr != nil ||
+									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403) {
+									return fmt.Errorf("eligible=%t, want %t, acceptance error=%v", eligible, actorCase.allow, actionErr)
+								}
+								row, err = taskLoad(q, task)
+								if err != nil {
+									return err
+								}
+								if actorCase.allow {
+									evidence := taskAcceptanceEvidenceFor(row)
+									if row.State != db.TaskStateCompleted || deref(row.AcceptedBy) != actorCase.person.Email ||
+										evidence == nil || evidence.Actor != actorCase.person.Email || evidence.AutomaticBy != nil {
+										return fmt.Errorf("acceptance actor or evidence lost: %v", evidence)
+									}
+								} else if row.State != db.TaskStateWaiting || row.AcceptedAt != nil {
+									return fmt.Errorf("refused acceptance changed the task: %s", row.State)
+								}
+								return undo
+							})
+							if !errors.Is(err, undo) {
+								t.Errorf("%s (legacy question=%t): %v", actorCase.name, legacy, err)
+							}
+						}
 					}
 				}
 				if c.impact == "visual" && !c.reported && !c.contradicted {
