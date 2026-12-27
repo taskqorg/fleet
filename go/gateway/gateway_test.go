@@ -268,6 +268,7 @@ func TestAccess(t *testing.T) {
 		{"project site", projectSite},
 		{"coordinator-only connection", coordinatorOnlyConnection},
 		{"forge hygiene", forgeHygieneCalls},
+		{"GitLab merge settings", gitLabMergeSettings},
 		{"site operation", siteOperations},
 		{"server commands", serverCommands},
 	} {
@@ -605,6 +606,65 @@ func forgeHygieneCalls(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gitLabMergeSettings(t *testing.T) {
+	const operation = "project_settings_update"
+	const key = "invented-gitlab-key"
+	const changes = `"allow_merge_on_skipped_pipeline":false,"only_allow_merge_if_pipeline_succeeds":true,"remove_source_branch_after_merge":true`
+	paths := []string{"/api/v4/projects/12", "/api/v4/projects/invented%2Fgroup%2Frepository"}
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(writes.Add(1)) - 1
+		body, _ := io.ReadAll(r.Body)
+		if i >= len(paths) || r.Method != http.MethodPut || r.URL.RequestURI() != paths[i] ||
+			r.Header.Get("Authorization") != "Bearer "+key || string(body) != "{"+changes+"}" {
+			t.Errorf("unexpected GitLab request: %s %s %s", r.Method, r.URL.RequestURI(), body)
+		}
+		io.WriteString(w, `{"id":12,"runners_token":"invented-secret"}`)
+	}))
+	t.Cleanup(server.Close)
+	f := newFixture(t, server.URL, key)
+	entry := testProviderCatalogue(t)["gitlab"]
+	entry["baseUrl"] = server.URL
+	snapshot := testSnapshot(server.URL, []keyState{{key, "active"}}, []string{testToken}, "all")
+	snapshot["providers"] = map[string]any{"gitlab": entry}
+	connection := snapshot["connections"].(map[string]any)["tavily"].(map[string]any)
+	connection["provider"] = "gitlab"
+	connection["tools"] = []string{"projects_search"}
+	f.write(snapshot)
+	f.adoptWritten()
+
+	call := func(body string, want int) {
+		t.Helper()
+		status, _, reply := f.raw("POST", "/v1/call/tavily/"+operation, "Bearer "+testToken, body)
+		if status != want || want == 400 && reply["error"] != "bad-request" || want == 200 && len(reply) != 0 {
+			t.Fatalf("settings update %s: HTTP %d %v, want HTTP %d without runner token", body, status, reply, want)
+		}
+	}
+	call(`{"project_id":12,`+changes+"}", 404)
+	connection["tools"] = []string{operation}
+	f.write(snapshot)
+	f.adoptWritten()
+
+	for _, args := range []string{
+		`{"project_id":12,"visibility":"public",` + changes + "}",
+		`{"project_id":12,"api_key":"invented-other-key",` + changes + "}",
+		`{"project_id":12,"allow_merge_on_skipped_pipeline":"false"}`,
+		`{"project_id":12,"remove_source_branch_after_merge":null}`,
+		`{"project_id":12}`,
+		"{" + changes + "}",
+		`{"project_id":"invented/repository",` + changes + "}",
+		`{"project_id":"invented%2F..%2Frepository",` + changes + "}",
+		`{"project_id":"invented%252Frepository",` + changes + "}",
+		`{"project_id":"invented%00%2Frepository",` + changes + "}",
+		`{"project_id":"12?visibility=public",` + changes + "}",
+	} {
+		call(args, 400)
+	}
+	call(`{"project_id":12,`+changes+"}", 200)
+	call(`{"project_id":"invented%2Fgroup%2Frepository",`+changes+"}", 200)
+	expect(t, writes.Load(), 2, "provider writes")
 }
 
 // A run reads only the Bugsink project that its Fleet project names.

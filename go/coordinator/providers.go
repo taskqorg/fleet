@@ -1820,6 +1820,17 @@ const providersJSON = `
   "baseUrl": "https://gitlab.ufobe.com",
   "instructions": "GitLab of gitlab.ufobe.com as the connection's account (fleet-gradus: Developer on the group gradus): merge requests (mrs_open, mrs_merged, mr_merge), pipelines (pipelines_recent, pipeline_jobs, job_log, pipeline_run, pipeline_retry, job_retry) and releases. Find a project by name or group path with projects_search; its URL-encoded path_with_namespace (or numeric project id) is the project_id of the other tools and ssh_url_to_repo is the remote for a Fleet project.",
   "tools": {
+   "project_settings_update": {
+    "method": "PUT",
+    "path": "/api/v4/projects/{project_id}",
+    "unit": "requests",
+    "charge": "free", "idempotent": false,
+    "headers": {"Accept": "application/json"},
+    "forbiddenIsCall": true,
+    "description": "Update one or more GitLab project merge settings. Requires permission to edit the project. Returns the outcome of the update.",
+    "inputSchema": {"type": "object", "required": ["project_id"], "minProperties": 2, "additionalProperties": false, "properties": {"project_id": {"type": "string", "description": "Numeric project ID or URL-encoded path_with_namespace (for example group%2Fproject)."}, "only_allow_merge_if_pipeline_succeeds": {"type": "boolean"}, "allow_merge_on_skipped_pipeline": {"type": "boolean"}, "remove_source_branch_after_merge": {"type": "boolean"}}},
+    "pathPatterns": {"project_id": "^([0-9]+|[A-Za-z0-9_-][A-Za-z0-9_.-]*(%2[Ff][A-Za-z0-9_-][A-Za-z0-9_.-]*)+)$"}
+   },
    "mr_merge": {
     "method": "PUT",
     "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}/merge",

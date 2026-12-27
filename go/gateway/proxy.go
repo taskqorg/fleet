@@ -72,6 +72,7 @@ func refusal(status int, outcome, code, reason string) *answer {
 type body struct {
 	data                   []byte
 	uncertainOnServerError bool
+	omitProviderBody       bool
 	ciLog                  *deliveryCILog
 	ciArtifact             *deliveryCIArtifact
 	githubArtifact         bool
@@ -605,6 +606,10 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 				}
 			}
 		}
+		if b.omitProviderBody {
+			// GitLab project replies can include runner tokens.
+			data = []byte("{}")
+		}
 		if contract.ForgeHygieneProvider(c.Provider) {
 			var fields map[string]json.RawMessage
 			if status >= 200 && status <= 299 && t.Method == http.MethodGet {
@@ -961,9 +966,13 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	handoffResolve := c.Provider == "youtrack" && q.tool == "handoff_resolve"
 	outsideWrite := c.Provider == "youtrack" && (q.tool == "outside_comment_add" || q.tool == "outside_issue_create" || q.tool == "outside_issue_update")
 	hygieneWrite := contract.ForgeHygieneProvider(c.Provider) && q.tool == contract.HygieneEnable
-	singleWrite := hygieneWrite || projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
+	gitLabSettingsWrite := c.Provider == "gitlab" && q.tool == "project_settings_update"
+	if gitLabSettingsWrite && !gitLabProjectSettingsBodyAllowed(args) {
+		return refusal(400, "error", "bad-request", "Supply project_id and one or more supported GitLab project merge settings as JSON booleans")
+	}
+	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
 	if singleWrite && c.KeyPolicy != nil {
-		// The coordinator reads back these writes before deciding whether to retry.
+		// These writes require readback before deciding whether to retry.
 		policy := *c.KeyPolicy
 		policy.FailoverStatuses = nil
 		c.KeyPolicy = &policy
@@ -1012,7 +1021,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		return g.serveDownload(w, r, q, path, sent)
 	}
 	return g.call(r.Context(), q.connection, c, q.p, t, path, body{
-		data: sent, uncertainOnServerError: singleWrite, ciLog: ciLog, ciArtifact: ciArtifact,
+		data: sent, uncertainOnServerError: singleWrite, omitProviderBody: gitLabSettingsWrite, ciLog: ciLog, ciArtifact: ciArtifact,
 		githubArtifact: c.Provider == "github" && q.tool == "artifact_download",
 	})
 }
@@ -1743,6 +1752,25 @@ func hygieneBodyAllowed(provider string, args map[string]json.RawMessage) bool {
 		}
 	}
 	return len(args) != 0
+}
+
+func gitLabProjectSettingsBodyAllowed(args map[string]json.RawMessage) bool {
+	_, hasProject := args["project_id"]
+	if !hasProject || len(args) < 2 {
+		return false
+	}
+	for setting, raw := range args {
+		if setting == "project_id" {
+			continue
+		}
+		if setting != "allow_merge_on_skipped_pipeline" && !contract.ForgeHygieneSettingAllowed(contract.GitLabHygiene, setting) {
+			return false
+		}
+		if value := string(raw); value != "true" && value != "false" {
+			return false
+		}
+	}
+	return true
 }
 
 // fillPath puts body fields into {field} in the catalogue path (Meshy task id); a used field leaves the body.
