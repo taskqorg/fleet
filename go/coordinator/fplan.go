@@ -260,8 +260,8 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	}
 	items := make([]fplanItem, 0, len(a.Items))
 	for _, entry := range a.Items {
-		if !fplanItemID.MatchString(entry.Id) || !nonemptyFplanFields(entry.Outcome, entry.AcceptedOption, entry.Check, entry.Responsible, entry.NextStep) {
-			return fail(400, "Every item needs an ID, accepted outcome and option, check, responsible party and next step")
+		if !fplanItemID.MatchString(entry.Id) || !nonemptyFplanFields(entry.Outcome, entry.AcceptedOption, entry.Check, entry.Responsible, entry.Verifier, entry.NextStep) {
+			return fail(400, "Every item needs an ID, accepted outcome and option, check, responsible party, verifier and next step")
 		}
 		if _, exists := current[entry.Id]; exists {
 			return fail(400, "Duplicate outcome ID")
@@ -283,8 +283,8 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 		}
 		item := fplanItem{FplanItem: entry, Version: plan.Revision}
 		oldDefinition, newDefinition := old.FplanItem, entry
-		oldDefinition.Responsible, oldDefinition.NextStep = "", ""
-		newDefinition.Responsible, newDefinition.NextStep = "", ""
+		oldDefinition.Responsible, oldDefinition.Verifier, oldDefinition.NextStep = "", "", ""
+		newDefinition.Responsible, newDefinition.Verifier, newDefinition.NextStep = "", "", ""
 		if reflect.DeepEqual(oldDefinition, newDefinition) {
 			item.Version, item.ReportedBy, item.ReportedVersion, item.Evidence = old.Version, old.ReportedBy, old.ReportedVersion, old.Evidence
 		}
@@ -352,7 +352,7 @@ func sameFplanDecisions(proposed, submitted contract.FplanAgreement) bool {
 	for _, item := range submitted.Items {
 		source, ok := items[item.Id]
 		if !ok || item.Outcome != source.Outcome || item.Check != source.Check ||
-			item.AcceptedOption != source.AcceptedOption || deref(item.ReplacedBy) != deref(source.ReplacedBy) {
+			item.AcceptedOption != source.AcceptedOption || item.Verifier != source.Verifier || deref(item.ReplacedBy) != deref(source.ReplacedBy) {
 			return false
 		}
 	}

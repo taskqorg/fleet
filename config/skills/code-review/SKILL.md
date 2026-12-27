@@ -5,7 +5,7 @@ description: Code review for Fleet workers and read-only reviewers, using the ex
 
 # Code review
 
-[Review](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/review.md#review) in specq owns the rule: one full search, then only a closing check; only shown harm blocks; "good enough" ends it. This skill says how that runs in Fleet. A reviewer follows the read-only workflow, a writer the publishing worker workflow.
+[Review](https://github.com/taskqorg/specq/blob/c452ba0005b3924aebe2d708cb07da9c7b04e5d0/engineering/review.md#review) in specq owns the rule: one full search, then only a closing check; only shown harm blocks; "good enough" ends it. This skill says how that runs in Fleet. A reviewer follows the read-only workflow, a writer the publishing worker workflow.
 
 ## Read-only workflow
 
@@ -40,7 +40,7 @@ A finding blocks only when it shows harm: lost work or data, access for the wron
 - the proof: the command, input and observed output, or the exact line;
 - the broken rule and the other entry points, states and inputs you know that break it.
 
-The main goal is what the owner asked for; an extra sentence that a coordinator or agent added to the task is no ground to block. "Main goal not reached" means that the ordinary case of it does not work on this head, and the report shows it. A rare path that is not covered or checked is a named gap under a `Pass`, unless it shows one of the other harms or something the shared rule's "What blocks" names, such as a dropped accepted item or a narrowed owner request. A rare case the owner did not ask for is answered by removing its cause or by "not checked"; otherwise only access, money and lost data justify new code for it. Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/87cbf2dd43f279cd0a3db78bc951314854f1386c/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
+The main goal is what the owner asked for; an extra sentence that a coordinator or agent added to the task is no ground to block. "Main goal not reached" means that the ordinary case of it does not work on this head, and the report shows it. A rare path that is not covered or checked is a named gap under a `Pass`, unless it shows one of the other harms or something the shared rule's "What blocks" names, such as a dropped accepted item or a narrowed owner request. A rare case the owner did not ask for is answered by removing its cause or by "not checked"; otherwise only access, money and lost data justify new code for it. Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/c452ba0005b3924aebe2d708cb07da9c7b04e5d0/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
 
 Everything else, a suspicion from reading included, is a remark: one line for the pull request, no push.
 
@@ -70,7 +70,7 @@ Start the report with a `head_sha: <40-character head SHA>` line, then a `## Ver
 
 ## Contracts the reviewer checks
 
-For an enrolled fplan task, read `fplan_get` before checking reports. Use the accepted IDs and current criteria, including the separate goal. Record each observed verification with its applicable version and evidence link through `fplan_apply` when authorized.
+For an enrolled fplan task, read `fplan_get` before checking reports. Apply the [shared outcome verification rule](https://github.com/taskqorg/specq/blob/c452ba0005b3924aebe2d708cb07da9c7b04e5d0/engineering/task-planning.md#verify-the-outcome). Use the accepted IDs and current criteria, including the separate goal. Record each observed verification with its applicable version and evidence link through `fplan_apply` when authorized.
 
 1. What the owner asked for: the quoted owner text, the task's acceptance items and any agreement round linked there.
 2. The repository instructions: `AGENTS.md`, `fleet.md`, the `README.md` contracts along the changed paths, and the specq pages they cite at the pinned commit (`$FLEET_INPUT_DIR/context-sources/` when present).
