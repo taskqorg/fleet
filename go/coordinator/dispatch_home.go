@@ -305,7 +305,7 @@ func capacityCode(code RefusalCode) bool {
 func sandboxProbeWait(host string, p *contract.AntigravitySandboxProbe) string {
 	text := "sandbox write: unknown"
 	switch {
-	case p.Unknown() && deref(p.Detail) == contract.AntigravityQuotaStop:
+	case p.Unknown() && strings.TrimPrefix(deref(p.Detail), contract.AntigravityLegacySandboxPrefix) == contract.AntigravityQuotaStop:
 		return "sandbox write: not measured, Antigravity quota on " + host + " is used up"
 	case p.Measuring():
 		text = "sandbox write: measuring"

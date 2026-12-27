@@ -389,15 +389,15 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	}
 	state := contract.ReadinessProbeStateNotMeasured
 	detail := c.unavailable
-	switch {
-	case c.legacyFailure:
+	if quotaDeferred {
+		reason := antigravityQuotaStop
+		detail = &reason
+	}
+	if c.legacyFailure {
 		reason := contract.AntigravityLegacySandboxFailure
 		if detail != nil {
 			reason = contract.AntigravityLegacySandboxPrefix + *detail
 		}
-		detail = &reason
-	case quotaDeferred:
-		reason := antigravityQuotaStop
 		detail = &reason
 	}
 	if c.legacyFailure || quotaDeferred || now.Sub(c.measuringSince) >= antigravityMeasuringUnknown {
@@ -405,7 +405,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	}
 	since := c.measuringSince.UnixMilli()
 	report := &contract.AntigravitySandboxProbe{State: &state, Since: &since, Detail: detail}
-	if c.unavailable != nil && (!quotaDeferred || c.legacyFailure) {
+	if c.unavailable != nil && !quotaDeferred {
 		checkedAt := c.checked.UnixMilli()
 		report.CheckedAt = &checkedAt
 	}
