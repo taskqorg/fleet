@@ -383,7 +383,16 @@ global.fetch = async (url, options) => {
 	production := access["production"].(M)
 	production["readinessProbe"].(M)["identityField"] = "email"
 	production["readinessProbe"].(M)["expectedIdentity"] = contract.ProductionBrowserIdentity
-	t.Setenv("FLEET_BROWSER_EXECUTABLE", exe())
+	// The runner's installed Node can belong to another user. Give the mocked
+	// runtime an executable owned by this test and keep the real Node interpreter.
+	node, err := exec.LookPath("node")
+	noErr(t, err)
+	node, err = filepath.Abs(node)
+	noErr(t, err)
+	nodeShim := filepath.Join(dir, "node")
+	noErr(t, os.WriteFile(nodeShim, []byte("#!/bin/sh\nexec "+shQuote(node)+" \"$@\"\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FLEET_BROWSER_EXECUTABLE", nodeShim)
 	grant := typed[contract.BrowserAccessReply](json.RawMessage(enc(M{
 		"production": production, "managed": true, "capture": true, "generation": generation, "targetId": contract.ProductionBrowserTarget,
 	})))
