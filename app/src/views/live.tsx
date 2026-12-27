@@ -12,7 +12,7 @@ import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '..
 import {
   AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, InfiniteList, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHourlyBars, liveBarScales, type LiveHourCursor, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
-  zone,
+  zone, liveChartLabels,
   timeOf, money, spendOf, bytes, utcClock, utcDayLabel, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
@@ -39,6 +39,18 @@ import { failedWork, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, HostRun, TaskRow } from '../../../contracts/generated/ops.ts';
 
+const activityClock = liveChartLabels('UTC');
+const activityTiming = (row: LiveHostActivityRow) => {
+  const {startedAt, endedAt} = row;
+  if (!row.timed || startedAt == null) {
+    return utcClock(endedAt ?? startedAt!) + ' · Duration unavailable';
+  }
+  const start = activityClock.day(startedAt) + ' · ' + utcClock(startedAt);
+  if (endedAt == null) return start + '–now';
+  const endDay = activityClock.day(endedAt);
+  const end = (endDay === activityClock.day(startedAt) ? '' : endDay + ' ') + activityClock.hour(endedAt);
+  return start + '–' + end + ' · ' + duration((endedAt - startedAt) / 1000).text;
+};
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR;
 /** A failure counts on Live while it is this recent: it names what fails now, not what failed this morning. */
 const RECENT = HOUR;
@@ -344,8 +356,7 @@ export function Live(props: { wall: boolean }) {
             <ul class="ht-run-links"><For each={details.pages.rows} keyed={row => row.id}>{row =>
               <li><a href={`/executions/${encodeURIComponent(row().id)}`} target="_blank" rel="noopener noreferrer">
                 {row().taskCode || row().sessionCode} {row().taskTitle || row().sessionTitle || row().kind.replaceAll('_', ' ')}
-                {' · '}{row().state}{' · '}{utcClock(row().startedAt ?? row().endedAt!)}
-                {row().timed ? '' : ' · Duration unavailable'}
+                {' · '}{row().state}{' · '}{activityTiming(row())}
               </a></li>
             }</For></ul>
           </InfiniteList>

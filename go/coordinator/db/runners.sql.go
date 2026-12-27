@@ -36,7 +36,7 @@ WITH eligible AS (
 ), selected AS (
  SELECT e.id, e.seq, e.kind, e.state, e.started_at, e.ended_at, e.task_id, e.session_id, e.track, e.timed, date_bin(interval '1 hour', greatest(coalesce(e.started_at,e.ended_at), $6::timestamptz), $6::timestamptz)::timestamptz AS bucket
  FROM eligible e
- WHERE (NOT $8::boolean OR e.seq>$9::bigint)
+ WHERE (NOT $8::boolean OR e.seq<$9::bigint)
 ), ranked AS (
  SELECT e.id, e.seq, e.kind, e.state, e.started_at, e.ended_at, e.task_id, e.session_id, e.track, e.timed, e.bucket, row_number() OVER (PARTITION BY bucket,track ORDER BY seq) AS rank,
     count(*) OVER (PARTITION BY bucket,track) AS total,
@@ -47,13 +47,13 @@ WITH eligible AS (
  FROM selected e
 ), picked AS (
  SELECT id, seq, kind, state, started_at, ended_at, task_id, session_id, track, timed, bucket, rank, total, failures, starts, failed_starts, untimed FROM ranked
- WHERE $8::boolean OR rank<=CASE WHEN track='job' THEN 1 ELSE 12 END
- ORDER BY seq LIMIT $10::integer
+ WHERE $8::boolean OR rank=1 OR (track<>'job' AND timed)
+ ORDER BY seq DESC LIMIT $10::integer
 )
 SELECT e.id,e.seq,e.kind,e.state,e.started_at,e.ended_at,e.bucket,e.track,e.timed,e.total,e.failures,e.starts,e.failed_starts,e.untimed,
  t.id AS task_id,t.code AS task_code,t.title AS task_title,s.id AS session_id,s.code AS session_code,s.title AS session_title
 FROM picked e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
-ORDER BY e.seq
+ORDER BY e.seq DESC
 `
 
 type LiveHostActivityParams struct {
@@ -65,8 +65,8 @@ type LiveHostActivityParams struct {
 	FromAt        pgtype.Timestamptz
 	UntilAt       pgtype.Timestamptz
 	Detail        bool
-	AfterSeq      int64
-	RowLimit      int32
+	BeforeSeq     int64
+	RowLimit      *int32
 }
 
 type LiveHostActivityRow struct {
@@ -92,8 +92,8 @@ type LiveHostActivityRow struct {
 	SessionTitle *string
 }
 
-// The overview keeps representative records per hour and track. Details use
-// the same eligibility and an exclusive sequence cursor for the chosen hour.
+// The overview keeps every timed run/session and one aggregate carrier per bucket.
+// Details use the same eligibility and a descending exclusive sequence cursor.
 func (q *Queries) LiveHostActivity(ctx context.Context, arg LiveHostActivityParams) ([]LiveHostActivityRow, error) {
 	rows, err := q.db.Query(ctx, liveHostActivity,
 		arg.Host,
@@ -104,7 +104,7 @@ func (q *Queries) LiveHostActivity(ctx context.Context, arg LiveHostActivityPara
 		arg.FromAt,
 		arg.UntilAt,
 		arg.Detail,
-		arg.AfterSeq,
+		arg.BeforeSeq,
 		arg.RowLimit,
 	)
 	if err != nil {

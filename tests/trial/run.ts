@@ -427,6 +427,28 @@ await step('S2 read sweep: every read operation of the contracts answers on the 
       const detail = await op('live_host_history', {...request, hours, activityHourMs: activityHour});
       assert.ok(detail.activity.rows.some((row: {id: string}) => row.id === first.executionId));
     }
+    const denseHour = activityHour + HOUR_MS;
+    const insert = (ids: string, from: number | null, end: number, kind: string) => c.sql(`
+      INSERT INTO execution (id,kind,state,observation,project_id,host_id,task_id,started_at,ended_at)
+      SELECT ${lit(fixturePrefix)} || n, '${kind}'::execution_kind,e.state,e.observation,e.project_id,e.host_id,e.task_id,
+        ${from == null ? 'NULL' : lit(iso(from))},${lit(iso(end))}
+      FROM execution e CROSS JOIN generate_series(${ids}) AS n WHERE e.id=${lit(first.executionId)}`);
+    insert('511,570', denseHour + 600_000, denseHour + 720_000, 'agent_run');
+    insert('571,571', null, denseHour + 2 * HOUR_MS, 'host_job');
+    const overview = (await op('live_host_history', {...request, hours: 24})).activity;
+    assert.equal(overview.rows.filter((row: {id: string}) => row.id.startsWith(fixturePrefix)).length, 60);
+    const bucket = (hourMs: number, track: string) => overview.tracks.find((row: any) => row.hourMs === hourMs && row.track === track);
+    assert.deepEqual([bucket(activityHour, 'task').starts, bucket(activityHour, 'task').overlaps], [0, 1]);
+    assert.deepEqual([bucket(denseHour + HOUR_MS, 'job').coverage, bucket(denseHour + HOUR_MS, 'job').starts], ['complete', 0]);
+    assert.deepEqual([bucket(denseHour + 2 * HOUR_MS, 'job').coverage, bucket(denseHour + 2 * HOUR_MS, 'job').untimed], ['missing', 1]);
+    const detailRequest = {...request, hours: 24, activityHourMs: denseHour};
+    const firstPage = (await op('live_host_history', detailRequest)).activity;
+    const secondPage = (await op('live_host_history', {...detailRequest, activityAfter: firstPage.next})).activity;
+    assert.deepEqual([firstPage.rows.length, secondPage.rows.length, secondPage.next], [50, 10, undefined]);
+    insert('572,572', denseHour + 600_000, denseHour + 720_000, 'agent_run');
+    assert.equal((await op('live_host_history', detailRequest)).activity.rows[0].id, fixturePrefix + '572');
+    const untimed = (await op('live_host_history', {...detailRequest, activityHourMs: denseHour + 2 * HOUR_MS})).activity.rows[0];
+    assert.deepEqual([untimed.id, untimed.startedAt, untimed.timed], [fixturePrefix + '571', undefined, false]);
     assert.equal((await ask('live_host_history', {...request, hours: 24}, MEMBER)).status, 404);
     const excluded = await op('live_host_history', {...request, hours: 24, excludeProjectIds: [B]});
     assert.equal(excluded.activity.rows.length, 0);

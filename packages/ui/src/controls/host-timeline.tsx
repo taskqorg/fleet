@@ -28,24 +28,24 @@ export function HostTimeline(p: {
   const position = () => pinned() ?? hover();
   const plot = createMemo(() => hostActivity(p.activity, p.now, p.cursor.hours, p.cursor.toMs, p.host));
   const windowLabel = () => p.cursor.hours === 24 ? '24 h' : '7 d';
-  const missing = createMemo(() => p.activity?.tracks.filter(bucket => bucket.untimed > 0) ?? []);
+  const missing = createMemo(() => p.activity?.tracks.filter(bucket => bucket.coverage !== 'complete') ?? []);
   const complete = () => !!p.activity && !missing().length;
   const selectedBucket = () => position()?.bin ?? plot().binAt(position()?.time ?? 0);
   const hourUnavailable = () => !p.activity ||
-    missing().filter(bucket => bucket.hourMs === selectedBucket() && !bucket.starts).length === 3;
+    missing().filter(bucket => bucket.hourMs === selectedBucket() && bucket.coverage === 'missing').length === 3;
   const count = (track: string) => {
     const bucket = selectedBucket();
-    if (!p.activity) return '–';
-    const total = p.activity.tracks.find(row => row.hourMs === bucket && row.track === track);
-    const value = total?.starts ?? 0;
-    if (total?.untimed) return value ? '≥' + value : '–';
+    const total = p.activity?.tracks.find(row => row.hourMs === bucket && row.track === track);
+    if (!total || total.coverage === 'missing') return '–';
+    const value = track === 'job' ? total.starts : total.overlaps;
+    if (total.coverage === 'partial') return '≥' + value;
     return value;
   };
   const inspect = (sample: TrackPoint, keep = false) => {
     const code = p.activity?.rows.find(run => run.id === sample.runId)?.taskCode ?? undefined;
     p.onRelatedTask?.(code);
     if (!sample.failures) {
-      const stamp = plot().binAt(sample.time);
+      const stamp = sample.bin ?? plot().binAt(sample.time);
       if (keep) { p.cursor.preview?.(); p.cursor.keep?.(stamp); }
       else p.cursor.preview?.(stamp);
     }
@@ -225,8 +225,8 @@ export function HostTimeline(p: {
               data-related={p.relatedTask && mark().span?.run.taskCode === p.relatedTask ? '' : undefined} data-ink={mark().tone} data-active={mark().span?.live ? 'yes' : undefined}
               data-current={position()?.runId && mark().span?.run.id === position()?.runId || position()?.bin != null && mark().bin === currentBin() ? 'yes' : undefined}
               style={{ left: mark().left + '%', width: mark().width + '%',
-                top: (mark().bar ? hostJobsTrackHeight - mark().bar!.height : mark().lane * 11 + 2) + 'px',
-                height: (mark().bar?.height ?? 8) + 'px',
+                top: (mark().tone === 'untimed' ? 0 : mark().bar ? hostJobsTrackHeight - mark().bar!.height : mark().lane * 11 + 2) + 'px',
+                height: (mark().tone === 'untimed' ? hostJobsTrackHeight : mark().bar?.height ?? 8) + 'px',
                 '--job-failed-height': mark().tone === 'job' && mark().bar?.failedHeight ? mark().bar!.failedHeight + 'px' : undefined }} />}</For>
             <Show when={!outsideWindow() && cursor() != null}><i class="ht-hair" style={{ left: cursor() + '%' }} /></Show>
           </div>
@@ -241,7 +241,7 @@ export function HostTimeline(p: {
         <Show when={span().run.sessionCode}>{code => <a href={`/conversations/${encodeURIComponent(code())}`} target="_blank" rel="noopener noreferrer">Session</a>}</Show>
         <a href={`/executions/${encodeURIComponent(span().run.id)}`} target="_blank" rel="noopener noreferrer">Run</a>
       </div>}</Show>
-      <Show when={!found() && !outsideWindow() && (!hourUnavailable() || position()?.failures) && position()} keyed>{sample =>
+      <Show when={!found() && !outsideWindow() && p.activity && position()} keyed>{sample =>
         p.activityDetails(p.hostId, sample.failures ? undefined : sample.bin ?? plot().binAt(sample.time), p.cursor.hours, plot().to)
       }</Show>
     </ChartDetails></Show>

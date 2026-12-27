@@ -73,12 +73,12 @@ export function hostActivity(activity: LiveHostActivity | undefined, now: number
     Math.floor((time - from) / hostActivityBucket)));
   const jobBuckets = activity?.tracks.filter(bucket => bucket.track === 'job') ?? [];
   const jobsScale = 60; // Same visual scale in the day and week views. Details give the exact counts.
-  const binMarks = jobBuckets.filter(bucket => bucket.starts > 0).map(({ hourMs: bin, starts, failedStarts }): HostMark => {
-    const height = Math.min(hostJobsTrackHeight, Math.max(3, Math.round(hostJobsTrackHeight * starts / jobsScale)));
+  const binMarks = jobBuckets.filter(bucket => bucket.total > 0).map(({ hourMs: bin, starts, failedStarts }): HostMark => {
+    const height = starts ? Math.min(hostJobsTrackHeight, Math.max(3, Math.round(hostJobsTrackHeight * starts / jobsScale))) : 0;
     const failedHeight = failedStarts ? Math.max(1, Math.round(height * failedStarts / starts)) : 0;
     const tickWidth = 100 / hours;
     return { id: String(bin), bin, left: x(bin) + tickWidth / 12, width: tickWidth * 10 / 12, lane: 0,
-      tone: failedHeight >= height ? 'error' : 'job', bar: { height, failedHeight } };
+      tone: !height ? 'untimed' : failedHeight >= height ? 'error' : 'job', bar: { height, failedHeight } };
   });
   tracks.push({ id: 'jobs', name: 'Jobs', count: activity && jobBuckets.reduce((count, bucket) => count + bucket.total, 0), marks: binMarks, lanes: 1 });
 

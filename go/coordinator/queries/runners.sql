@@ -168,8 +168,8 @@ SELECT host_id::text AS host_id, harness::text AS harness, window_kind::text AS 
 FROM samples GROUP BY host_id, harness, window_kind, bucket;
 
 -- name: LiveHostActivity :many
--- The overview keeps representative records per hour and track. Details use
--- the same eligibility and an exclusive sequence cursor for the chosen hour.
+-- The overview keeps every timed run/session and one aggregate carrier per bucket.
+-- Details use the same eligibility and a descending exclusive sequence cursor.
 WITH eligible AS (
  SELECT e.id,e.seq,e.kind::text AS kind,e.state::text AS state,e.started_at,e.ended_at,e.task_id,e.session_id,
    CASE WHEN e.kind='host_job' THEN 'job' WHEN e.task_id IS NOT NULL THEN 'task'
@@ -193,7 +193,7 @@ WITH eligible AS (
 ), selected AS (
  SELECT e.*, date_bin(interval '1 hour', greatest(coalesce(e.started_at,e.ended_at), sqlc.arg(from_at)::timestamptz), sqlc.arg(from_at)::timestamptz)::timestamptz AS bucket
  FROM eligible e
- WHERE (NOT sqlc.arg(detail)::boolean OR e.seq>sqlc.arg(after_seq)::bigint)
+ WHERE (NOT sqlc.arg(detail)::boolean OR e.seq<sqlc.arg(before_seq)::bigint)
 ), ranked AS (
  SELECT e.*, row_number() OVER (PARTITION BY bucket,track ORDER BY seq) AS rank,
     count(*) OVER (PARTITION BY bucket,track) AS total,
@@ -204,10 +204,10 @@ WITH eligible AS (
  FROM selected e
 ), picked AS (
  SELECT * FROM ranked
- WHERE sqlc.arg(detail)::boolean OR rank<=CASE WHEN track='job' THEN 1 ELSE 12 END
- ORDER BY seq LIMIT sqlc.arg(row_limit)::integer
+ WHERE sqlc.arg(detail)::boolean OR rank=1 OR (track<>'job' AND timed)
+ ORDER BY seq DESC LIMIT sqlc.narg(row_limit)::integer
 )
 SELECT e.id,e.seq,e.kind,e.state,e.started_at,e.ended_at,e.bucket,e.track,e.timed,e.total,e.failures,e.starts,e.failed_starts,e.untimed,
  t.id AS task_id,t.code AS task_code,t.title AS task_title,s.id AS session_id,s.code AS session_code,s.title AS session_title
 FROM picked e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
-ORDER BY e.seq;
+ORDER BY e.seq DESC;

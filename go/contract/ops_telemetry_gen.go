@@ -526,9 +526,11 @@ func (v *LiveHostActivity) Validate() error {
 }
 
 type LiveHostActivityCount struct {
+	Coverage     string `json:"coverage"`
 	FailedStarts int64  `json:"failedStarts"`
 	Failures     int64  `json:"failures"`
 	HourMs       int64  `json:"hourMs"`
+	Overlaps     int64  `json:"overlaps"`
 	Starts       int64  `json:"starts"`
 	Total        int64  `json:"total"`
 	Track        string `json:"track"`

@@ -1470,6 +1470,7 @@
 .ht-track::before { content: ''; position: absolute; inset: 0 auto 0 0; inline-size: var(--host-history-gap, 0%); background: repeating-linear-gradient(135deg, transparent 0 calc(.375rem - 1px), var(--fg-muted) calc(.375rem - 1px) .375rem); opacity: .4; pointer-events: none; }
 .ht-track .ht-gap { position: absolute; inset-block: 0; background: repeating-linear-gradient(135deg, transparent 0 calc(.375rem - 1px), var(--fg-muted) calc(.375rem - 1px) .375rem); opacity: .4; pointer-events: none; }
 .ht-track button[data-live-return] { min-inline-size: 2px; }
+.ht-track button[data-ink=untimed] { background: transparent; }
 .ht-track > button[data-related] { background: var(--running-fg); outline: 1px solid var(--fg); z-index: 1; }
 
 .dv-sync { --dv-name: 5.7em; --dv-value: 4.45em; --dv-gap: var(--space-3); --dv-path: var(--related-fg); padding: var(--space-2) var(--space-3); }

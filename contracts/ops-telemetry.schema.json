@@ -50,9 +50,9 @@
       "hostId": {"type": "string"}, "fromMs": {"type": "integer"}, "toMs": {"type": "integer"}, "next": {"type": "string"},
       "tracks": {"type": "array", "items": {"$ref": "#/$defs/LiveHostActivityCount"}}, "rows": {"type": "array", "items": {"$ref": "#/$defs/LiveHostActivityRow"}}
     }, "additionalProperties": false},
-    "LiveHostActivityCount": {"type": "object", "required": ["hourMs", "track", "total", "failures", "starts", "failedStarts", "untimed"], "properties": {
+    "LiveHostActivityCount": {"type": "object", "required": ["hourMs", "track", "total", "failures", "starts", "failedStarts", "untimed", "overlaps", "coverage"], "properties": {
       "hourMs": {"type": "integer"}, "track": {"type": "string"}, "total": {"type": "integer"}, "failures": {"type": "integer"}, "starts": {"type": "integer"},
-      "failedStarts": {"type": "integer"}, "untimed": {"type": "integer"}
+      "failedStarts": {"type": "integer"}, "untimed": {"type": "integer"}, "overlaps": {"type": "integer"}, "coverage": {"type": "string"}
     }, "additionalProperties": false},
     "LiveHostActivityRow": {"type": "object", "required": ["id", "kind", "state", "track", "timed"], "properties": {
       "id": {"type": "string"}, "kind": {"type": "string"}, "state": {"$ref": "ops.schema.json#/$defs/ExecutionState"}, "track": {"type": "string"}, "timed": {"type": "boolean"},

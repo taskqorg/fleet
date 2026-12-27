@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,7 @@ func readLiveHostActivity(q *Request, req *contract.LiveHostHistoryRequest, wind
 	args := db.LiveHostActivityParams{
 		Host: out.HostId, Focus: window.Focus, Ignored: window.Ignored, AgentProjects: q.seriesProjects,
 		FromAt: window.FromAt, UntilAt: window.UntilAt,
-		// SQL emits at most 12 marks in each run/session bucket and one example in each jobs bucket.
-		RowLimit: int32(to.Sub(from)/time.Hour) * 25,
+		BeforeSeq: math.MaxInt64,
 	}
 	failures := isTrue(req.ActivityFailures)
 	if failures && req.ActivityHourMs != nil || req.ActivityAfter != nil && !failures && req.ActivityHourMs == nil {
@@ -46,9 +46,9 @@ func readLiveHostActivity(q *Request, req *contract.LiveHostHistoryRequest, wind
 			if err != nil || prefix != pin || position <= 0 {
 				return nil, fail(400, "Activity page does not match the host, window, detail and scope")
 			}
-			args.AfterSeq = position
+			args.BeforeSeq = position
 		}
-		args.OnlyFailures, args.Detail, args.RowLimit = failures, true, page+1
+		args.OnlyFailures, args.Detail, args.RowLimit = failures, true, ptr(int32(page+1))
 	}
 	rows, err := q.db().LiveHostActivity(q.ctx(), args)
 	if err != nil {
@@ -58,19 +58,38 @@ func readLiveHostActivity(q *Request, req *contract.LiveHostHistoryRequest, wind
 		rows = rows[:page]
 		out.Next = ptr(pin + "." + strconv.FormatInt(rows[page-1].Seq, 10))
 	}
-	type bucket struct {
-		at    int64
-		track string
+	trackIndex := map[string]int{"task": 0, "session": 1, "job": 2}
+	bucketIndex := func(at time.Time, track string) int {
+		return int(at.Sub(from)/time.Hour)*3 + trackIndex[track]
 	}
-	seen := make(map[bucket]bool)
+	if !args.Detail {
+		for at := from; at.Before(to); at = at.Add(time.Hour) {
+			for _, track := range []string{"task", "session", "job"} {
+				out.Tracks = append(out.Tracks, contract.LiveHostActivityCount{
+					HourMs: at.UnixMilli(), Track: track, Coverage: "complete",
+				})
+			}
+		}
+	}
 	for _, row := range rows {
-		key := bucket{row.Bucket.Time.UnixMilli(), row.Track}
-		if !args.Detail && !seen[key] {
-			out.Tracks = append(out.Tracks, contract.LiveHostActivityCount{
-				HourMs: key.at, Track: key.track, Total: row.Total, Failures: row.Failures,
-				Starts: row.Starts, FailedStarts: row.FailedStarts, Untimed: row.Untimed,
-			})
-			seen[key] = true
+		if !args.Detail {
+			bucket := &out.Tracks[bucketIndex(row.Bucket.Time, row.Track)]
+			bucket.Total, bucket.Failures, bucket.Starts = row.Total, row.Failures, row.Starts
+			bucket.FailedStarts, bucket.Untimed = row.FailedStarts, row.Untimed
+			if row.Track == "job" || !row.Timed || row.StartedAt == nil {
+				continue
+			}
+			end := to
+			if row.EndedAt != nil && row.EndedAt.Before(to) {
+				end = *row.EndedAt
+			}
+			start := row.StartedAt.Truncate(time.Hour)
+			if start.Before(from) {
+				start = from
+			}
+			for at := start; at.Before(end); at = at.Add(time.Hour) {
+				out.Tracks[bucketIndex(at, row.Track)].Overlaps++
+			}
 		}
 		out.Rows = append(out.Rows, contract.LiveHostActivityRow{
 			Id: row.ID, Kind: row.Kind, State: contract.ExecutionState(row.State), Track: row.Track, Timed: row.Timed,
@@ -78,6 +97,16 @@ func readLiveHostActivity(q *Request, req *contract.LiveHostHistoryRequest, wind
 			TaskId: row.TaskID, TaskCode: row.TaskCode, TaskTitle: row.TaskTitle,
 			SessionId: row.SessionID, SessionCode: row.SessionCode, SessionTitle: row.SessionTitle,
 		})
+	}
+	for i := range out.Tracks {
+		bucket := &out.Tracks[i]
+		if bucket.Untimed == 0 {
+			continue
+		}
+		bucket.Coverage = "partial"
+		if bucket.Track == "job" && bucket.Starts == 0 || bucket.Track != "job" && bucket.Overlaps == 0 {
+			bucket.Coverage = "missing"
+		}
 	}
 	return out, nil
 }
