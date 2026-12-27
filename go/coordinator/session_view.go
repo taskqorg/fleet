@@ -90,10 +90,12 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 		return out, err
 	}
 	out.Composer = contract.SessionComposer{SessionId: target.SessionId}
+	composerSession := s
 	if target.SessionId != nil {
 		if *target.SessionId == sid {
 			out.Composer.Agent = &head.Agent
 		} else if ts, err := sessionByID(q, *target.SessionId); err == nil {
+			composerSession = ts
 			a := sessionAgentOf(&ts)
 			out.Composer.Agent = &a
 		}
@@ -114,6 +116,20 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 				if err != nil {
 					return out, err
 				}
+			}
+			if canSteer {
+				pending, err := sessionEarlierReply(q, composerSession.ID, firstString(composerSession.DeliveryID, composerSession.TaskID), nil, nil)
+				if err != nil {
+					return out, err
+				}
+				canSteer = !pending
+			}
+			if canSteer {
+				waiting, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &composerSession.ID, State: ptr("queued")})
+				if err != nil {
+					return out, err
+				}
+				canSteer = !slices.ContainsFunc(waiting, queuedOwnerReply)
 			}
 			out.Composer.CanSteer = ptr(canSteer)
 		}

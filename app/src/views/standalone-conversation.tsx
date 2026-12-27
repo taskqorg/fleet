@@ -152,6 +152,10 @@ function SeparateBotChat(props: { id: string; project?: string; onClose: () => v
       };
       key = submissionKey(body);
       const request = await prepareSending(draftScope, 'session_start', body);
+      if (request.effort !== body.effort || request.firstTurnEffortOnly !== body.firstTurnEffortOnly || request.projectId !== body.projectId) {
+        key = undefined;
+        throw Error('This draft has an unresolved send with different settings. Restore those settings to retry.');
+      }
       const reply = await writeOnce('session_start', request, () => setError('Confirming send…'), { signal: alive });
       sendingId(draftScope, null, key);
       files.clear(attachments);

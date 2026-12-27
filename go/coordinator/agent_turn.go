@@ -778,6 +778,10 @@ func checkSteerReplayAccess(q *Request, s agentSession, run agentExecution) erro
 	return err
 }
 
+func queuedOwnerReply(m agentQueued) bool {
+	return m.Source == "wake" && strings.HasPrefix(m.RequestID, "reply:")
+}
+
 func sessionEarlierReply(q *Request, sid, taskID string, questionID *string, before *time.Time) (bool, error) {
 	return unscoped(q, func() (bool, error) {
 		return q.db().SessionEarlierReply(q.ctx(), db.SessionEarlierReplyParams{
@@ -1109,9 +1113,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	steer := (queueReason == "" || queueReason == "conversation busy" || queueReason == "earlier queued message") &&
 		effort == "" && profileID == "" && deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
 		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil) &&
-		!slices.ContainsFunc(waiting, func(m agentQueued) bool {
-			return m.Source == "wake" && strings.HasPrefix(m.RequestID, "reply:")
-		})
+		!slices.ContainsFunc(waiting, queuedOwnerReply)
 	var scopedTasklessSteer bool
 	if steer {
 		scopedTasklessSteer, err = issuedTasklessBugsink(q, *active)

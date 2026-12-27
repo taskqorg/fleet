@@ -50,12 +50,9 @@ type TurnSettings = { profile?: string; effort?: string };
 const switchLabel = 'Switch profile, model or effort';
 export const effortName = (value: string) => value === 'xhigh' ? 'Extra high' : value[0]?.toUpperCase() + value.slice(1);
 export function EffortChoice(p: { options?: string[]; value?: string; onChange: (value?: string) => void }) {
-  return <div class="sv-setting-field">
-    <span class="muted">Effort for next turn</span>
-    <Choice wrapLabels label="Effort for next turn" options={[
-      { id: '', label: 'Profile default' }, ...(p.options ?? []).map(id => ({ id, label: effortName(id) })),
-    ]} value={p.value ?? ''} onChange={id => p.onChange(id || undefined)} />
-  </div>;
+  const nodes = () => (p.options ?? []).map(id => ({ id, label: effortName(id) }));
+  return <EntityPicker label="Effort for next turn" nodes={nodes()} value={p.value ?? null}
+    placeholder="Profile default" searchPlaceholder="Find effort" onChange={id => p.onChange(id ?? undefined)} />;
 }
 
 export type SessionFrame = 'home' | 'conversations' | 'bot';
@@ -463,11 +460,17 @@ function Session(props: SessionProps & { routeItem: string }) {
     if (sid !== untrack(targetID) || executionId !== (untrack(active) ?? null) || configured !== untrack(turnSettings) || untrack(composerReason)) {
       throw Error('Composer target or settings changed. Review them and send again.');
     }
-    const body = { sessionId: sid, text, composer: { conversationId: props.id, executionId },
+    const body: Omit<Ops['message_send']['request'], 'requestId'> = { sessionId: sid, text, composer: { conversationId: props.id, executionId },
       ...(attachments.length ? { attachments } : steer ? { delivery: 'steer' } : {}),
       effort: configured?.effort, turnProfileId: configured?.profile,
     };
     const request = await prepareSending(dScope, 'message_send', body), sKey = submissionKey(body);
+    if (request.sessionId !== body.sessionId || request.composer?.executionId !== (body.composer?.executionId ?? null) ||
+        request.delivery !== body.delivery || request.effort !== body.effort || request.turnProfileId !== body.turnProfileId) {
+      const error = Error('This draft has an unresolved send with different settings. Restore those settings to retry.');
+      setFailure({ text: error.message });
+      throw error;
+    }
     setFailure(null);
     try {
       await writeOnce('message_send', request, unknown, { signal: alive });
