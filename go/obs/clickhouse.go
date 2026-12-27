@@ -72,35 +72,9 @@ func (c *ClickHouse) Query(ctx context.Context, sql string, params map[string]st
 
 // QueryWith is Query under ClickHouse settings of this one statement (limits of a free question).
 func (c *ClickHouse) QueryWith(ctx context.Context, sql string, params, settings map[string]string, out any) error {
-	return c.query(ctx, sql, params, settings, out, false)
-}
-
-// QueryObserved records the exchange and decode as separate phases of a traced request.
-func (c *ClickHouse) QueryObserved(ctx context.Context, sql string, params map[string]string, out any) error {
-	return c.query(ctx, sql, params, nil, out, From(ctx) != nil)
-}
-
-func (c *ClickHouse) query(ctx context.Context, sql string, params, settings map[string]string, out any, observed bool) error {
-	p := url.Values{}
-	for k, v := range settings {
-		p.Set(k, v)
-	}
-	for k, v := range params {
-		p.Set("param_"+k, v)
-	}
-	var exchange *Span
-	exchangeCtx := ctx
-	if observed {
-		exchangeCtx, exchange = Start(ctx, "clickhouse.query.exchange", KindInternal)
-	}
-	body, err := c.do(exchangeCtx, sql+" FORMAT JSONEachRow", p, nil)
-	exchange.End(err)
+	body, err := c.queryBody(ctx, sql, params, settings)
 	if err != nil {
 		return err
-	}
-	var decode *Span
-	if observed {
-		_, decode = Start(ctx, "clickhouse.query.decode", KindInternal)
 	}
 	var lines []json.RawMessage
 	sc := bufio.NewScanner(bytes.NewReader(body))
@@ -111,9 +85,50 @@ func (c *ClickHouse) query(ctx context.Context, sql string, params, settings map
 		}
 	}
 	js, _ := json.Marshal(lines)
-	err = json.Unmarshal(js, out)
-	decode.End(err)
-	return err
+	return json.Unmarshal(js, out)
+}
+
+// QueryObservedRows decodes each JSONEachRow line directly into the result and traces exchange and decode separately.
+func QueryObservedRows[T any](ctx context.Context, c *ClickHouse, sql string, params map[string]string) ([]T, error) {
+	var exchange *Span
+	exchangeCtx := ctx
+	if From(ctx) != nil {
+		exchangeCtx, exchange = Start(ctx, "clickhouse.query.exchange", KindInternal)
+	}
+	body, err := c.queryBody(exchangeCtx, sql, params, nil)
+	exchange.End(err)
+	if err != nil {
+		return nil, err
+	}
+	var decode *Span
+	if From(ctx) != nil {
+		_, decode = Start(ctx, "clickhouse.query.decode", KindInternal)
+	}
+	var rows []T
+	for line := range bytes.SplitSeq(body, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var row T
+		if err := json.Unmarshal(line, &row); err != nil {
+			decode.End(err)
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	decode.End(nil)
+	return rows, nil
+}
+
+func (c *ClickHouse) queryBody(ctx context.Context, sql string, params, settings map[string]string) ([]byte, error) {
+	p := url.Values{}
+	for k, v := range settings {
+		p.Set(k, v)
+	}
+	for k, v := range params {
+		p.Set("param_"+k, v)
+	}
+	return c.do(ctx, sql+" FORMAT JSONEachRow", p, nil)
 }
 
 func (c *ClickHouse) do(ctx context.Context, query string, p url.Values, body []byte) ([]byte, error) {

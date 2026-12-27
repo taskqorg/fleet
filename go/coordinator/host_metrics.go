@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // One point per original heartbeat. Nullable conversions preserve missing readings and measured zero.
@@ -74,8 +75,7 @@ type liveHostPoint struct {
 }
 
 func readLiveHostPoints(ctx context.Context, ids []string, from, until, liveFrom, liveUntil int64) ([]liveHostPoint, error) {
-	var points []liveHostPoint
-	err := spanStore.QueryObserved(ctx, `SELECT host_id AS host, toUnixTimestamp64Milli(start) AS stamp,
+	return obs.QueryObservedRows[liveHostPoint](ctx, spanStore, `SELECT host_id AS host, toUnixTimestamp64Milli(start) AS stamp,
 		load1 AS load, toInt64OrNull(attrs['fleet.cpus']) AS cpus,
 		mem_free AS memFree, toFloat64OrNull(attrs['fleet.mem_total']) AS memTotal,
 		disk_free AS diskFree, toFloat64OrNull(attrs['fleet.disk_total']) AS diskTotal,
@@ -89,8 +89,7 @@ func readLiveHostPoints(ctx context.Context, ids []string, from, until, liveFrom
 		map[string]string{
 			"hosts": clickhouseStrings(ids), "from": strconv.FormatInt(from, 10), "until": strconv.FormatInt(until, 10),
 			"liveFrom": strconv.FormatInt(liveFrom, 10), "liveUntil": strconv.FormatInt(liveUntil, 10),
-		}, &points)
-	return points, err
+		})
 }
 
 const (

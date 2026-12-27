@@ -425,6 +425,20 @@ func TestSpanWriter(t *testing.T) {
 		if err := ch.Query(ctx, `SELECT count() AS N FROM span WHERE name = {n:String}`, map[string]string{"n": name}, &got); err != nil || got[0].N != 2 {
 			t.Fatalf("%v rows, %v; want 2", got, err)
 		}
+		type reading struct {
+			Month    uint32
+			DiskFree *float64
+			Duration uint64
+		}
+		replies, err := QueryObservedRows[reading](ctx, ch, `SELECT toYYYYMM(start) AS Month,
+			if(start < {now:DateTime64(6)}, NULL, 0.) AS DiskFree, duration_ns AS Duration
+			FROM span WHERE name = {n:String} ORDER BY start`,
+			map[string]string{"n": name, "now": now.Format(TimeFormat)})
+		if err != nil || len(replies) != 2 || replies[0].Month >= replies[1].Month ||
+			replies[0].DiskFree != nil || replies[1].DiskFree == nil || *replies[1].DiskFree != 0 ||
+			replies[0].Duration != 1 || replies[1].Duration != 1 {
+			t.Fatalf("ordered JSONEachRow with null and zero: %+v, %v", replies, err)
+		}
 		good := row(name, now.Format(TimeFormat))
 		for _, bad := range [][2]string{{`"kind":"server"`, `"kind":"none"`}, {now.Format(TimeFormat), "yesterday"}, {`"duration_ns":1`, `"duration_ns":-1`},
 			{`"duration_ns":1`, `"duration_ns":"x"`}, {`"trace_id":"`, `"trace_id":"00`}, {`"duration_ns":1`, `"duration_ns":1,"items":1.5`}} {
