@@ -66,7 +66,7 @@ export function LiveDeliveryDetails(p: { sample: LiveDeliveryCell | LinkedDelive
     <Show when={history.error}><p class="muted">Additional delivery details unavailable.</p></Show>
     <Show when={job()}>{step =>
       <div class="dv-focus"><span>{step().name} · {exact(step().durationMs)}</span>
-        <span>Runner wait · {exact(step().waitMs)}</span></div>}
+        <span>Runner wait · {step().waitMs > 0 ? exact(step().waitMs) : '–'}</span></div>}
     </Show>
     <Show when={githubLink(p.subject?.url) || p.subject?.taskCode || attempt() || jobLink() || githubLink(release()?.workflow?.url)}>
       <div class="cd-actions">

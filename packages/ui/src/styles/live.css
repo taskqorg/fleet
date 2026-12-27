@@ -1083,6 +1083,15 @@
 }
 .live-signals .disclosure { margin: 0; min-inline-size: 0; }
 .live-signals .disclosure + .disclosure, .live-signal-rows { border-block-start: 1px solid var(--line-soft); }
+.live-signal-direct { margin: 0; padding: 0; list-style: none; border-block-start: 1px solid var(--line-soft); }
+.live-signal-direct li { padding: var(--space-1); }
+.live-signal-direct li + li { border-block-start: 1px solid var(--line-soft); }
+.live-signal-direct-title, .live-signal-direct-facts { display: flex; align-items: baseline; gap: var(--space-1) var(--space-2); min-inline-size: 0; }
+.live-signal-direct-title code { flex: none; white-space: nowrap; }
+.live-signal-direct-title a { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; }
+.live-signal-direct-title code, .live-signal-direct-facts { color: var(--fg-muted); font-size: var(--font-size-xs); }
+.live-signal-direct-facts { flex-wrap: wrap; }
+
 .live-signals .disclosure > summary {
   display: flex;
   align-items: center;

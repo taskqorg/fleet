@@ -42,7 +42,7 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
       return <Disclosure open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
         summary={<span class="live-signal-grid">
         <code>{problem().code}</code>
-        <span>{[row().task?.code ?? subject(), row().impact?.symptom].filter(Boolean).join(' · ') || 'Details'}</span>
+        <span>{[row().task?.code ?? subject(), row().impact?.symptom].filter(Boolean).join(' · ') || problem().text.split('\n')[0]}</span>
         <span data-phase={problem().phase}>{phaseLabel[problem().phase]}</span>
         <span><AgeChip t={Date.parse(problem().openedAt) - p.offset} /></span>
       </span>}>
@@ -118,7 +118,7 @@ export function Signals(p: DisclosureMemory & {
     }
     const phaseIndex = (row: Signal) => foreground.findIndex(phase => phase === row.problem.phase);
     for (const group of impact.values()) group.rows.sort((a, b) => phaseIndex(a) - phaseIndex(b));
-    const kindIndex = (group: ImpactGroup) => impacts.findIndex(([kind]) => kind === group.kind);
+    const kindIndex = (group: ImpactGroup) => group.kind === 'unknown' ? -1 : impacts.findIndex(([kind]) => kind === group.kind);
     return { impact: [...impact.values()].sort((a, b) => kindIndex(a) - kindIndex(b)), background, needs, count: seen.size };
   });
   const status = () => p.kept ? (p.partial ? 'Last known problems · stale · partial' : 'Last known problems · stale')
@@ -177,24 +177,42 @@ export function Signals(p: DisclosureMemory & {
             : row.impact?.subject ? [[row.impact.subject, row.impact.subject] as const] : [])));
           const fact = createMemo(() => {
             const kind = group().kind;
-            if (kind === 'unknown') {
-              const counts = foreground.map(phase => ({ phase, n: rows().filter(row => row.problem.phase === phase).length }))
-                .filter(({ n }) => n > 0);
-              return counts.map(({ phase, n }) => counts.length === 1 ? phaseLabel[phase] : `${n} ${phaseLabel[phase].toLowerCase()}`).join(' · ');
-            }
             const symptoms = new Set(rows().flatMap(row => row.impact?.kind === kind ? [row.impact.symptom] : []));
             return symptoms.size === 1 ? symptoms.values().next().value : kind === 'unverified' ? 'Proof missing' : 'See recorded symptoms';
           });
           const key = () => 'impact:' + group().key;
-          return <Disclosure open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
-            summary={<span class="live-signal-grid live-signal-impact" data-impact={group().kind}>
+          const details = () => <SignalRows rows={rows()} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />;
+          return <Show when={group().kind !== 'unknown'} fallback={
+            <ul class="live-signal-direct">
+              <For each={rows()} keyed={row => row.problem.id}>{row => {
+                const problem = () => row().problem;
+                return <li>
+                  <div class="live-signal-direct-title">
+                    <code title={phaseLabel[problem().phase]}>{problem().code}</code>
+                    <SignalLink href={problemPath(problem().code)} returnKey={'signal:' + problem().code + ':problem'}>
+                      {problem().text.split('\n')[0] || problem().code}
+                    </SignalLink>
+                  </div>
+                  <div class="live-signal-direct-facts">
+                    <span>{problem().source}</span>
+                    <Show when={problem().ownerName}><span>{problem().ownerName}</span></Show>
+                    <Show when={problem().count > 1}><span class="mono">×{problem().count}</span></Show>
+                    <AgeChip t={Date.parse(problem().openedAt) - p.offset} />
+                  </div>
+                </li>;
+              }}</For>
+            </ul>
+          }>
+            <Disclosure open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
+              summary={<span class="live-signal-grid live-signal-impact" data-impact={group().kind}>
               <span>{group().label}</span>
               <span>{subjects().size === 1 ? subjects().values().next().value : subjects().size > 1 ? `${subjects().size} affected objects` : '—'}</span>
               <span>{fact()}</span>
               <span class="mono">{rows().length}</span>
             </span>}>
-            <SignalRows rows={rows()} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />
-          </Disclosure>;
+              {details()}
+            </Disclosure>
+          </Show>;
         }}</For>
         </div>)}
       {groupPanel('tracking', 'Tracking', () => groups().background.length, () =>
