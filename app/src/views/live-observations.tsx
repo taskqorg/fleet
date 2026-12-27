@@ -2,6 +2,8 @@ import { For, Show } from 'solid-js';
 import { currentLiveDisk } from '../live-history.ts';
 import type { HostRow, LiveHostBucket, LiveHostHourly, LiveHostInterval } from '../../../contracts/generated/ops.ts';
 import { Button, LiveHourlyBars, bytes, liveBarScales, utcClock, type LiveHourCursor } from '../../../packages/ui/src/index.ts';
+import { currentDiskCapacity } from './host-disk-capacity.tsx';
+import { HostStorage } from './host-footprint.tsx';
 
 const resources = ['CPU', 'RAM', 'Disk'] as const;
 export type Resource = typeof resources[number];
@@ -29,6 +31,8 @@ export function LiveHostResources(p: {
   cursor: LiveHourCursor;
   now: number;
   online: boolean;
+  passive: boolean;
+  clockOffsetMs: number;
 }) {
   const currentDisk = () => {
     if (!p.online) return {};
@@ -49,7 +53,11 @@ export function LiveHostResources(p: {
     return !finite(free) ? 'Disk space unavailable' :
       `${bytes(free).text} free${finite(total) ? ` / ${bytes(total).text}` : ''}`;
   };
-  const diskTrend = () => p.host.diskCapacity?.stale ? undefined : p.host.diskCapacity?.burnBytesPerHour ?? undefined;
+  const capacity = () => currentDiskCapacity(p.host.diskCapacity, p.now, p.online);
+  const diskTrend = () => capacity()?.burnBytesPerHour;
+  const diskWarning = () => capacity()?.warning;
+  const diskSeverity = () => diskWarning() === 'failure' ? 'Critical' : diskWarning() === 'warning' ? 'Running low' : undefined;
+  const diskTone = () => diskWarning() === 'failure' ? 'danger' : diskWarning() === 'warning' ? 'attention' : undefined;
   const recentText = () => {
     const point = p.hourly?.recent15m;
     if (!point) return 'Recent host measurements unavailable';
@@ -62,7 +70,7 @@ export function LiveHostResources(p: {
   };
   const trendText = () => {
     const burn = diskTrend();
-    return burn == null ? '–' : (burn > 0 ? '+' : '') + (burn / 1e9).toFixed(2) + ' GB/h';
+    return burn == null ? 'Unavailable' : burn > 0 ? bytes(burn).text + '/h' : 'Stable or rising';
   };
   if (p.info) return <>
     <span class="live-disk-free">
@@ -71,10 +79,18 @@ export function LiveHostResources(p: {
           {p.legacy?.swapPressure === 'growing' ? ', growing' : ''} · </span>
       </Show>{diskText()}
     </span>
-    <div class="live-disk-trend"><strong>Disk usage trend</strong>
-      <Button type="button" kind="quiet" cls="live-disk-recent mono" label={trendText()} tip={recentText()} activateTip
-        name={`${diskTrend() == null ? 'Disk trend unavailable' : trendText()}. ${recentText()}`} />
+    <div class="live-disk-trend">
+      <strong>Physical disk burn rate <Show when={diskSeverity()}>{s =>
+        <span class={`t-${diskTone()}`}> · {s()}</span>
+      }</Show></strong>
+      <Show when={!p.passive} fallback={<span class="mono">{trendText()}</span>}>
+        <Button type="button" kind="quiet" cls="live-disk-recent mono" label={trendText()} tip={recentText()} activateTip
+          name={`Physical disk burn rate: ${trendText()}. ${recentText()}`} />
+      </Show>
     </div>
+    <Show when={!p.passive}>
+      <HostStorage host={p.host} online={p.online} clockOffsetMs={p.clockOffsetMs} />
+    </Show>
   </>;
   return <div class="live-resources">
     <For each={resources}>{name => {
@@ -89,15 +105,15 @@ export function LiveHostResources(p: {
           reason: sample ? `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes` : undefined,
         };
       });
-      const warning = () => name === 'Disk' ? p.host.diskCapacity?.stale ? undefined :
-        p.host.diskCapacity?.warning === 'failure' ? 'danger' : p.host.diskCapacity?.warning === 'warning' ? 'attention' : undefined
+      const warning = () => name === 'Disk' ? diskTone()
         : (shown() ?? 0) >= 95 ? 'danger' : (shown() ?? 0) >= 80 ? 'attention' : undefined;
       return <div class="live-resource" data-tone={warning()}>
         <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
         <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk use' : name}`} cursor={p.cursor}
           samples={samples()} onInspect={p.onInspect && ((hour, preview) => p.onInspect?.(name, hour, preview))}
           scale={liveBarScales[name]} markResourcePeaks format={value => percent(value)} />
-        <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>
+        <strong class="mono" aria-label={name === 'Disk' && diskSeverity() ? `${diskText()} · ${diskSeverity()}` : undefined}
+          data-tip={name === 'Disk' ? [diskText(), diskSeverity()].filter(Boolean).join(' · ') : undefined}>{formatted()}</strong>
       </div>;
     }}</For>
   </div>;

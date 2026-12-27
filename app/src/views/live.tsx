@@ -1172,7 +1172,8 @@ export function Live(props: { wall: boolean }) {
                   recordedFrom={runsRecordedFrom()} stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
                   resources={(host, hourly, info) => <LiveHostResources host={host()} now={now()} hourly={hourly()}
                     legacy={hostHistory.data?.hosts.find(point => point.hostId === host().id)?.buckets.at(-1)}
-                    info={info} cursor={hourCursor} onInspect={(metric, hour, preview) => inspectHost(host().id, hourly, metric, hour, preview)}
+                    info={info} passive={props.wall} clockOffsetMs={offset()} cursor={hourCursor}
+                    onInspect={(metric, hour, preview) => inspectHost(host().id, hourly, metric, hour, preview)}
                     online={fresh(host()) && !stale() && !kept(hostsOp)} />} />
               </Show>
             </Show>

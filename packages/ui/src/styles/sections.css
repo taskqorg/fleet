@@ -136,6 +136,50 @@
   .disk-figure b { font-size: var(--font-size-lg); font-weight: 600; }
   .disk-figure.attention b { color: var(--attention-fg); }
   .disk-sub { margin: var(--space-4) 0 var(--space-1); color: var(--fg-faint); font-size: var(--font-size-sm); font-weight: 500; text-transform: uppercase; }
+  .host-storage { display: contents; }
+  .slot-resources > .host-storage { display: block; flex: 1 0 100%; min-inline-size: 0; }
+  .footprint-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-2);
+    margin: var(--space-2) 0;
+    padding-block: var(--space-2);
+    border-block: 1px solid var(--line);
+  }
+  .footprint-metrics dt { overflow-wrap: anywhere; }
+  .footprint-metrics dd { margin: var(--space-1) 0 0; font-variant-numeric: tabular-nums; font-weight: var(--font-weight-medium); }
+  .footprint-extra { margin: var(--space-1) 0 var(--space-2); }
+  .disclosure > .footprint-summary {
+    min-block-size: var(--size-hit-phone, 44px);
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    list-style: none;
+  }
+  .footprint-summary::marker { content: ""; }
+  .footprint-summary .icon { color: var(--fg-muted); }
+  .disclosure[open] > .footprint-summary .icon { transform: rotate(90deg); }
+  .footprint-table { width: 100%; table-layout: fixed; }
+  .footprint-table :is(th, td) { overflow-wrap: anywhere; }
+  .footprint-table th:not(:first-child), .footprint-table td { text-align: end; }
+  .footprint-table thead th { vertical-align: middle; }
+  .footprint-table thead th:first-child { width: 30%; }
+  .footprint-table > tbody > .footprint-aggregate { background: var(--surface-sunken); font-weight: var(--font-weight-medium); }
+  .footprint-table td[data-zero] { color: var(--fg-muted); font-weight: normal; }
+  .footprint-table .footprint-other.btn {
+    min-block-size: var(--size-hit-phone, 44px);
+    min-inline-size: min(100%, var(--size-hit-phone, 44px));
+    padding-inline: 0;
+    justify-content: end;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+  .footprint-table td.footprint-other-explanation { text-align: start; color: var(--fg-muted); }
+  @container fleet-table (inline-size < 36rem) {
+    .footprint-table :is(th, td) { padding-inline: var(--space-2); font-size: var(--font-size-xs); }
+  }
   .host-log { margin: var(--space-2) 0 0; padding: var(--space-3) var(--space-4); background: var(--surface-sunken); color: var(--fg-muted); font: var(--font-size-sm)/1.4 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   @media (pointer: coarse) { .pins-cell { min-height: var(--size-row-phone); } }
 }
