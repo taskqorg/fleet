@@ -4,7 +4,7 @@ import type { HostRow, LiveHostBucket, LiveHostHourly, LiveHostInterval } from '
 import { Button, LiveHourlyBars, bytes, liveBarScales, utcClock, type LiveHourCursor } from '../../../packages/ui/src/index.ts';
 
 const resources = ['CPU', 'RAM', 'Disk'] as const;
-type Resource = typeof resources[number];
+export type Resource = typeof resources[number];
 
 export const hostNames = new Map([
   ['owner-mac', 'Mac'],
@@ -16,12 +16,13 @@ const finite = (value: number | undefined | null): value is number => value != n
 function utilization(free: number | undefined | null, total: number | undefined | null) {
   return finite(free) && finite(total) && total > 0 && free >= 0 && free <= total ? 100 * (1 - free / total) : undefined;
 }
-const percent = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
-const selectedValue = (column: Resource, point: LiveHostInterval) => column === 'CPU' ? point.cpuLoadPct : column === 'RAM' ? point.ramUsedPct : point.diskFreeBytes;
+export const percent = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
+export const selectedValue = (column: Resource, point: LiveHostInterval) => column === 'CPU' ? point.cpuLoadPct : column === 'RAM' ? point.ramUsedPct : point.diskFreeBytes;
 const diskUsed = (point: LiveHostInterval) => utilization(point.diskFreeBytes?.value, point.diskTotalBytes);
 
 export function LiveHostResources(p: {
   info: boolean;
+  onInspect?: (metric: Resource, hour: number, preview: boolean) => void;
   host: HostRow;
   hourly?: LiveHostHourly;
   legacy?: LiveHostBucket;
@@ -29,8 +30,6 @@ export function LiveHostResources(p: {
   now: number;
   online: boolean;
 }) {
-  const selected = () => p.hourly?.points.find(point => point.fromMs === p.cursor.selected);
-  const historySelected = () => p.cursor.selected != null;
   const currentDisk = () => {
     if (!p.online) return {};
     const load = p.host.load, inventory = p.host.disk;
@@ -79,7 +78,7 @@ export function LiveHostResources(p: {
   </>;
   return <div class="live-resources">
     <For each={resources}>{name => {
-      const shown = () => historySelected() ? selected() && selectedValue(name, selected()!)?.value : currentValue(name);
+      const shown = () => currentValue(name);
       const formatted = () => name === 'Disk' && shown() != null ? bytes(shown()!).text : percent(shown());
       const samples = () => p.hourly?.points.map(point => {
         const sample = selectedValue(name, point);
@@ -92,7 +91,8 @@ export function LiveHostResources(p: {
       return <div class="live-resource" data-tone={warning()}>
         <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
         <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk use' : name}`} cursor={p.cursor}
-          samples={samples()} scale={liveBarScales[name]} markResourcePeaks format={value => percent(value)} />
+          samples={samples()} onInspect={p.onInspect && ((hour, preview) => p.onInspect?.(name, hour, preview))}
+          scale={liveBarScales[name]} markResourcePeaks format={value => percent(value)} />
         <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>
       </div>;
     }}</For>

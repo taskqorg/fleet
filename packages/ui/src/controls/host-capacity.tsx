@@ -14,6 +14,7 @@ const harnessColumns = ['codex', 'claude', 'antigravity'] as const;
 export function HostCapacity(p: {
   heading?: JSX.Element;
   cursor: LiveHourCursor;
+  onInspectStarts?: (hostId: string, hourly: () => LiveHostHourly | undefined, hour: number, preview: boolean) => void;
   hourly: (hostId: string) => () => LiveHostHourly | undefined;
   resources: (host: () => HostRow, hourly: () => LiveHostHourly | undefined, info: boolean) => JSX.Element;
   band: (id: string) => HostBandProps | undefined;
@@ -48,20 +49,25 @@ export function HostCapacity(p: {
       run => JSON.stringify([run.hostId, Math.floor(run.startedAt! / hostActivityBucket)]));
     return 10 * Math.ceil(Math.max(1, ...Array.from(byHour.values(), entries => entries.length)) / 10);
   };
-  const startsLastHour = (id: string) =>
-    p.history?.hosts.find(item => item.hostId === id)?.buckets.reduce((count, bucket) => count + bucket.starts, 0);
+  const startsLastHour = (id: string) => {
+    if (p.historyStale || p.history?.bucketMs !== 300_000) return undefined;
+    const buckets = p.history.hosts.find(item => item.hostId === id)?.buckets;
+    if (buckets?.length !== 12 || !Array.from(buckets).every(bucket =>
+      Number.isSafeInteger(bucket?.starts) && bucket.starts >= 0)) return undefined;
+    return buckets.reduce((count, bucket) => count + bucket.starts, 0);
+  };
   const value = (n?: number | null) => <span class="mono" data-zero={n === 0 ? '' : undefined}>{n ?? '–'}</span>;
   const slots = (used?: number, limit?: number | null) => <>{value(used)}<span class="slot-divider">/</span>{value(limit)}</>;
   return <DataTable label="Host capacity" cls="host-capacity" keepColumns head={<tr>
     <th scope="col">{p.heading ?? 'Host'}</th><th scope="col">Slots</th>
     <For each={harnessColumns}>{harness => <th scope="col"><HarnessMark h={harness} /></th>}</For>
-    <th scope="col">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk free</span></th>
+    <th scope="col" aria-label="Starts in the last 60 minutes">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk free</span></th>
   </tr>}>
     <tr class="capacity-total">
       <th scope="row" aria-label="Total"><span aria-hidden="true">∑</span></th>
       <td>{slots(sum(host => online(host) ? host.running : undefined), sum(host => online(host) ? host.slotLimit : undefined))}</td>
       <For each={harnessColumns}>{harness => <td>{value(sum(host => online(host) ? host.runningByHarness[harness] ?? 0 : undefined))}</td>}</For>
-      <td>{value(!p.historyStale && p.cursor.selected == null ? sum(host => startsLastHour(host.id)) : undefined)}</td><td />
+      <td>{value(sum(host => startsLastHour(host.id)))}</td><td />
     </tr>
     <For each={hosts()} keyed={host => host.id}>{host => {
       const id = host().id;
@@ -73,8 +79,6 @@ export function HostCapacity(p: {
       const ownRuns = () => p.runs.filter(run => run.hostId === id && run.kind !== 'tool_run');
       const allowedRuns = createMemo(() => new Set(ownRuns().map(run => run.id)));
       const currentRuns = () => host().runs?.filter(run => !p.focused || allowedRuns().has(run.id));
-      const selected = () => hourly()?.points.find(point => point.fromMs === p.cursor.selected);
-      const starts = () => p.cursor.selected == null ? p.historyStale ? undefined : startsLastHour(id) : selected()?.starts;
       const related = () => p.relatedTask && ownRuns().some(run => run.taskCode === p.relatedTask);
       const samples = () => hourly()?.points.map(point => ({
         value: point.starts,
@@ -92,9 +96,10 @@ export function HostCapacity(p: {
           </Show></th>
           <td>{slots(online(host()) ? host().running : undefined, online(host()) ? host().slotLimit : undefined)}</td>
           <For each={harnessColumns}>{harness => <td>{value(online(host()) ? host().runningByHarness[harness] ?? 0 : undefined)}</td>}</For>
-          <td><span class="starts"><b data-tip={p.cursor.selected == null ? 'Starts in the last hour' : 'Starts in the inspected UTC hour'}>{value(starts())}</b>
+          <td><span class="starts"><b data-tip="Starts in the last 60 minutes">{value(startsLastHour(id))}</b>
             <LiveHourlyBars label={name() + ' starts'} samples={samples()} scale={liveBarScales.Starts}
-              cursor={p.cursor} format={String} />
+              cursor={p.cursor} format={String}
+              onInspect={p.onInspectStarts && ((hour, preview) => p.onInspectStarts?.(id, hourly, hour, preview))} />
           </span></td>
           <td class="metrics">{p.resources(host, hourly, false)}</td>
         </tr>
