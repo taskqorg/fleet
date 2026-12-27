@@ -176,10 +176,10 @@ export function BotDetail(props: {
     return t;
   }));
 
-  const chatDisabled = () => !online.value ? 'Offline' : props.botReadStale || props.canEdit === undefined
+  const botControlsDisabled = () => !online.value ? 'Offline' : props.botReadStale || props.canEdit === undefined
     ? 'Checking the bot' : !props.canEdit ? 'This account can only read this bot' : undefined;
   const runAction = async (kind: 'new' | 'pause' | 'stop', opener: HTMLElement) => {
-    if (actionBusy() || (kind === 'new' && chatDisabled())) return;
+    if (actionBusy() || botControlsDisabled()) return;
     setActionBusy(true); setActionError(''); setActionNote('');
     try {
       if (kind === 'new') {
@@ -242,11 +242,11 @@ export function BotDetail(props: {
               openFrom(conversations(), event.currentTarget);
             }}>Open conversations <Icon name="arrow-right" /></a>
             <Button label="New chat" icon="plus" kind="primary" returnKey="bot-new-chat" busy={actionBusy()}
-              disabledReason={chatDisabled()} onClick={e => void runAction('new', e.currentTarget as HTMLElement)} />
+              disabledReason={botControlsDisabled()} onClick={e => void runAction('new', e.currentTarget as HTMLElement)} />
             <Button label={props.bot.paused ? 'Resume bot' : 'Pause bot'} icon={props.bot.paused ? 'play' : 'pause'}
-              iconOnly busy={actionBusy()} onClick={e => void runAction('pause', e.currentTarget as HTMLElement)} />
+              iconOnly busy={actionBusy()} disabledReason={botControlsDisabled()} onClick={e => void runAction('pause', e.currentTarget as HTMLElement)} />
             <Show when={props.bot.activeRunId}>
-              <Button label="Stop" icon="circle-slash" iconOnly={configurationTab()} kind="danger" busy={actionBusy()} onClick={e => void runAction('stop', e.currentTarget as HTMLElement)} />
+              <Button label="Stop" icon="circle-slash" iconOnly={configurationTab()} kind="danger" busy={actionBusy()} disabledReason={botControlsDisabled()} onClick={e => void runAction('stop', e.currentTarget as HTMLElement)} />
             </Show>
             <Button label={pins.has('bot:' + props.bot.id) ? 'Unpin' : 'Pin to navigation'} icon="pin" iconOnly pressed={pins.has('bot:' + props.bot.id)} onClick={() => pins.toggle('bot:' + props.bot.id)} />
             <Button label="Close" icon="x" iconOnly onClick={closeDetail} />
@@ -321,7 +321,7 @@ export function BotDetail(props: {
             </Match>
             <Match when={tab() === 'settings'}>
               <BotConfiguration bot={props.bot} projects={props.projects} projectName={projectName()}
-                canEdit={props.canEdit} stale={props.botReadStale} chatDisabled={chatDisabled()} params={params()} onIdentitySaved={props.onReload} />
+                canEdit={props.canEdit} stale={props.botReadStale} chatDisabled={botControlsDisabled()} params={params()} onIdentitySaved={props.onReload} />
             </Match>
           </Switch>
         </div>
