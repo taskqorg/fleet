@@ -663,3 +663,37 @@ func (q *Queries) LegacyDraftRequestMatches(ctx context.Context, arg LegacyDraft
 	err := row.Scan(&column_1)
 	return column_1, err
 }
+
+const questionAnswerReadResults = `-- name: QuestionAnswerReadResults :many
+SELECT (tool->'output')::jsonb AS result FROM event
+CROSS JOIN LATERAL jsonb_path_query(payload#>'{data,fleetNormalized,blocks}', '$[*] ? (@.kind == "tool" && @.state == "completed")') tool
+WHERE execution_id = $1::text AND NOT delta AND tombstoned_at IS NULL
+ AND tool#>>'{input,resume}' = $2::text
+ AND (tool->>'name' IN ('mcp__fleet__ask','mcp_fleet_ask','Run mcp_fleet_ask')
+  OR (tool->>'name'='ask' AND payload#>>'{data,item,server}'='fleet'))
+`
+
+type QuestionAnswerReadResultsParams struct {
+	ExecutionID string
+	QuestionID  string
+}
+
+func (q *Queries) QuestionAnswerReadResults(ctx context.Context, arg QuestionAnswerReadResultsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, questionAnswerReadResults, arg.ExecutionID, arg.QuestionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var result []byte
+		if err := rows.Scan(&result); err != nil {
+			return nil, err
+		}
+		items = append(items, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

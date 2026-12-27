@@ -52,7 +52,12 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 			if err := q.db().TaskWakeAnswer(q.ctx(), rid); err != nil {
 				return nil, err
 			}
-			if err := q.db().TaskWakeReadAnswer(q.ctx(), "reply:"+rid); err != nil {
+			if err := q.db().TaskWakeClaimAnswerRead(q.ctx(), db.TaskWakeClaimAnswerReadParams{
+				ID: "reply:" + rid, ExecutionID: e.ID, SessionID: qu.SessionID,
+			}); err != nil {
+				return nil, err
+			}
+			if err := kitNotify(q, taskWakeQueue); err != nil {
 				return nil, err
 			}
 		}
@@ -186,11 +191,15 @@ func questionAskerSession(question db.Question) string {
 	return ""
 }
 
+func questionReplyOwnedByProblem(question db.Question) bool {
+	return jsonPathString(question.Data, "problemId") != ""
+}
+
 // wakeQuestionReply retains the semantic receipt in the answer transaction.
 func wakeQuestionReply(q *Request, question db.Question) error {
 	// problemAnswerAfter wakes the problem owner. A linked task is context for
 	// that decision and must not send its answer to an unrelated task worker.
-	if jsonPathString(question.Data, "problemId") != "" {
+	if questionReplyOwnedByProblem(question) {
 		return nil
 	}
 	if questionAskerSession(question) == "" && deref(question.TaskID) == "" {

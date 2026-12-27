@@ -45,6 +45,14 @@ SELECT * FROM event WHERE execution_id=$1 ORDER BY seq;
 -- name: EventByID :one
 SELECT * FROM event WHERE id=$1;
 
+-- name: QuestionAnswerReadResults :many
+SELECT (tool->'output')::jsonb AS result FROM event
+CROSS JOIN LATERAL jsonb_path_query(payload#>'{data,fleetNormalized,blocks}', '$[*] ? (@.kind == "tool" && @.state == "completed")') tool
+WHERE execution_id = @execution_id::text AND NOT delta AND tombstoned_at IS NULL
+ AND tool#>>'{input,resume}' = @question_id::text
+ AND (tool->>'name' IN ('mcp__fleet__ask','mcp_fleet_ask','Run mcp_fleet_ask')
+  OR (tool->>'name'='ask' AND payload#>>'{data,item,server}'='fleet'));
+
 -- name: LegacyDraftRequestMatches :one
 -- Old pack reservations have no request ID. Reuse only when the producing
 -- execution's retained draft attempts all identify the same timed-out request.

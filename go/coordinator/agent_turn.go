@@ -1268,6 +1268,15 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
+		if reason, err := obsoleteQueuedReply(q, m); err != nil {
+			return err
+		} else if reason != "" {
+			m.State, queued[i].State, m.Error = "cancelled", "cancelled", reason
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+			continue
+		}
 		covered, err := installedReviewWake(q, m)
 		if err != nil {
 			return err

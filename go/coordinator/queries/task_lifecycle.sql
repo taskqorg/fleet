@@ -14,6 +14,7 @@ FROM question qq LEFT JOIN session s ON s.id=qq.session_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.id=$1 AND qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
  AND NOT (qq.data ? 'reviewConvergence')
+ AND coalesce(qq.data->>'problemId','')=''
  AND (qq.task_id IS NOT NULL OR (qq.session_id IS NOT NULL AND qq.asked_by='execution:'||qq.execution_id))
 ON CONFLICT (id) DO NOTHING;
 
@@ -108,13 +109,17 @@ SELECT * FROM task_wake WHERE id=$1 FOR UPDATE;
 -- name: TaskWakeFinish :exec
 UPDATE task_wake SET disposition=sqlc.arg(disposition),wait_reason=NULL WHERE id=$1;
 
--- name: TaskWakeReadAnswer :exec
+-- name: TaskWakeClaimAnswerRead :exec
+-- A reply wake's cursor retains the execution that attempted the direct read.
 WITH seen AS (
- UPDATE task_wake w SET disposition='read by asking session',wait_reason=NULL
- WHERE w.id=$1 AND w.kind='reply' AND (w.disposition IS NULL OR w.disposition='ordinary message recorded') RETURNING w.id
+ UPDATE task_wake w SET cursor_id = @execution_id::text,disposition=NULL,wait_reason='waiting for answer read confirmation'
+ WHERE w.id = @id::text AND w.kind='reply' AND w.cursor_id IS NULL
+ AND (w.disposition IS NULL OR w.disposition='ordinary message recorded')
+ AND NOT EXISTS (SELECT 1 FROM message m WHERE m.session_id = @session_id::text AND m.request_id=w.id AND m.source='wake')
+ RETURNING w.id
 )
 UPDATE queued_message m SET state='cancelled' FROM seen
-WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued';
+WHERE m.session_id = @session_id::text AND m.request_id=seen.id AND m.source='wake' AND m.state='queued';
 
 -- name: TaskWakeDependents :many
 SELECT d.task_id, (coalesce(b.state='completed',false) AND EXISTS (
@@ -215,6 +220,7 @@ SELECT qq.id FROM question qq LEFT JOIN session s ON s.id=qq.session_id AND qq.a
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
  AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation','designUnsealedSelection','reviewConvergence'])
+ AND coalesce(qq.data->>'problemId','')=''
  AND qq.data->>'idle' IS DISTINCT FROM 'true'
  AND (t.state IN ('queued','in_progress','waiting','paused')
   OR (s.id IS NOT NULL AND qq.task_id IS NULL AND s.task_id IS NULL
