@@ -166,6 +166,14 @@ SELECT (EXISTS (SELECT 1 FROM bound) AND NOT EXISTS (
   AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
  FOR SHARE OF t SKIP LOCKED))::boolean;
 
+-- name: DesignRepairStartQuestion :one
+SELECT q.id, q.task_id
+FROM message m JOIN question q ON q.id = split_part(m.request_id, ':', 2)
+WHERE m.execution_id = $1 AND m.request_id = 'design-repair:' || q.id
+  AND q.data#>>'{designRepair,designer}' = m.session_id
+  AND q.project_id = m.project_id
+LIMIT 1;
+
 -- name: DispExecLock :exec
 SELECT 1 FROM execution WHERE id=$1 FOR UPDATE;
 

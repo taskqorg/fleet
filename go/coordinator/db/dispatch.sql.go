@@ -12,6 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const designRepairStartQuestion = `-- name: DesignRepairStartQuestion :one
+SELECT q.id, q.task_id
+FROM message m JOIN question q ON q.id = split_part(m.request_id, ':', 2)
+WHERE m.execution_id = $1 AND m.request_id = 'design-repair:' || q.id
+  AND q.data#>>'{designRepair,designer}' = m.session_id
+  AND q.project_id = m.project_id
+LIMIT 1
+`
+
+type DesignRepairStartQuestionRow struct {
+	ID     string
+	TaskID *string
+}
+
+func (q *Queries) DesignRepairStartQuestion(ctx context.Context, executionID *string) (DesignRepairStartQuestionRow, error) {
+	row := q.db.QueryRow(ctx, designRepairStartQuestion, executionID)
+	var i DesignRepairStartQuestionRow
+	err := row.Scan(&i.ID, &i.TaskID)
+	return i, err
+}
+
 const dispAbandonData = `-- name: DispAbandonData :exec
 UPDATE execution SET data=data||jsonb_build_object('stopDetail','abandoned','error','abandoned: ' || $1::text) WHERE id = $2
 `

@@ -140,6 +140,7 @@ resolves the existing designer from the current selection and sends one ordinary
 blocker, decision and previous package. Both conversations must belong to the same task and project
 and pass the current conversation and project grants. Holds, dependencies and unrelated blocking
 questions apply. If the route is unavailable the ordinary blocker records why and goes to its usual handler.
+If the repair turn ends without a package, the ordinary handler can reply with the next step.
 
 The designer retains a new supplemental package from that repair turn and returns it with
 `question_ask.designRepair`, using the blocker ID as `questionId` and the new stored originals

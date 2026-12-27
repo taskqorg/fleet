@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type designRepair struct {
@@ -145,25 +148,33 @@ func sendDesignRepair(q *Request, ask questionAsk, repair designRepair) error {
 }
 
 func designRepairAnswer(q *Request, row db.Question, repair designRepair, answer string, ids []any) (string, error) {
-	runID, bound := strings.CutPrefix(q.agent, "execution:")
-	if !bound || len(ids) == 0 {
-		return "", fail(403, "The original designer must return a new retained package")
-	}
-	run, err := getExecution(q, runID)
-	if err != nil {
-		return "", err
-	}
-	taskID, project := deref(row.TaskID), deref(row.ProjectID)
-	if run.SessionID != repair.Designer || run.TaskID != taskID || run.ProjectID != project {
-		return "", fail(403, "The repair must come from the original designer on this task")
-	}
 	receipt := "design-repair:" + row.ID
 	messages, err := messagesBySession(q, repair.Designer, &receipt)
 	if err != nil {
 		return "", err
 	}
-	if len(messages) != 1 || messages[0].ExecutionID != runID {
+	if len(messages) != 1 || messages[0].ExecutionID == "" {
+		return "", fail(409, "The designer handoff has not finished")
+	}
+	runID := messages[0].ExecutionID
+	run, err := getExecution(q, runID)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 0 {
+		if !run.terminal() {
+			return "", fail(409, "The designer handoff has not finished")
+		}
+		// The ordinary question authority already applies. This reply carries an instruction,
+		// without attesting that the original designer supplied a corrected package.
+		return "The designer handoff ended without a supplemental package. Next step:\n" + answer, nil
+	}
+	if q.agent != "execution:"+runID {
 		return "", fail(403, "The repair must come from the turn that received this handoff")
+	}
+	taskID, project := deref(row.TaskID), deref(row.ProjectID)
+	if run.SessionID != repair.Designer || run.TaskID != taskID || run.ProjectID != project {
+		return "", fail(403, "The repair must come from the original designer on this task")
 	}
 	profile, _ := profileOf(run.AgentConfig)
 	if !fleetDesigner(project, profile.ID) || row.State != db.QuestionStateAnswered &&
@@ -213,4 +224,20 @@ func designRepairAnswer(q *Request, row db.Question, repair designRepair, answer
 		fmt.Fprintf(&reply, "- %s (SHA-256 %s)\n", a.ID, a.ContentHash)
 	}
 	return reply.String(), nil
+}
+
+// Check both placement and first handout while the ordinary start lock holds the task.
+func taskStartBlocked(q *Request, executionID string) (bool, error) {
+	if blocked, err := q.db().TaskStartPauseBlocked(q.ctx(), executionID); err != nil || blocked {
+		return blocked, err
+	}
+	repair, err := q.db().DesignRepairStartQuestion(q.ctx(), &executionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	reason, err := waitReasonIgnoring(q, deref(repair.TaskID), repair.ID)
+	return reason != "", err
 }
