@@ -277,6 +277,10 @@ func (k *dispatchContext) diskBudgetWait(host string, now int64) string {
 }
 
 func (s *inventorySummary) freshAllocation(now int64) bool {
+	return s != nil && s.AllocatedBytes != nil && s.freshInventory(now)
+}
+
+func (s *inventorySummary) freshInventory(now int64) bool {
 	// The periodic scan is hourly. Allow one additional interval for the next scan to finish.
-	return s != nil && s.AllocatedBytes != nil && s.At > 0 && int64(s.At) <= now && now-int64(s.At) < (2*time.Hour).Milliseconds()
+	return s.At > 0 && int64(s.At) <= now && now-int64(s.At) < (2*time.Hour).Milliseconds()
 }

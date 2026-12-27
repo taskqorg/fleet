@@ -1044,6 +1044,19 @@ func (v *DiffFile) Validate() error {
 	return nil
 }
 
+type DiskFootprintBytes struct {
+	ActiveBytes       int64 `json:"activeBytes"`
+	BaselineBytes     int64 `json:"baselineBytes"`
+	IdleBytes         int64 `json:"idleBytes"`
+	RetainedBytes     int64 `json:"retainedBytes"`
+	UnclassifiedBytes int64 `json:"unclassifiedBytes"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DiskFootprintBytes) Validate() error {
+	return nil
+}
+
 // ExecutionActivity: Harness-agnostic run activity summary derived from event rows and host_observation.
 type ExecutionActivity struct {
 	Coverage              ActivitySignal `json:"coverage"`
@@ -2407,6 +2420,50 @@ func (v *HostWriteReply) Validate() error {
 	if err := Check(&v.Host, "host"); err != nil {
 		return err
 	}
+	return nil
+}
+
+type HostsDiskReply struct {
+	AllocatedBytes *int64                        `json:"allocatedBytes,omitempty"`
+	At             *int64                        `json:"at,omitempty"`
+	BudgetBytes    *int64                        `json:"budgetBytes,omitempty"`
+	Coverage       string                        `json:"coverage"`
+	Host           *DiskFootprintBytes           `json:"host,omitempty"`
+	HostId         string                        `json:"hostId"`
+	Projects       map[string]DiskFootprintBytes `json:"projects"`
+	Shared         *DiskFootprintBytes           `json:"shared,omitempty"`
+	Unassigned     *DiskFootprintBytes           `json:"unassigned,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostsDiskReply) Validate() error {
+	if v.Host != nil {
+		if err := Check(v.Host, "host"); err != nil {
+			return err
+		}
+	}
+	if v.Projects == nil {
+		return Missing("projects")
+	}
+	if v.Shared != nil {
+		if err := Check(v.Shared, "shared"); err != nil {
+			return err
+		}
+	}
+	if v.Unassigned != nil {
+		if err := Check(v.Unassigned, "unassigned"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostsDiskRequest struct {
+	HostId string `json:"hostId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostsDiskRequest) Validate() error {
 	return nil
 }
 
@@ -4595,6 +4652,7 @@ func init() {
 		"host_diagnosis":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "A host's latest diagnosis without asking it again (the host detail's Diagnosis section): the same reply as host_diagnose with wait 0. The coordinator asks every online host for a report every few minutes, and host_diagnose asks at once.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"}},\"required\":[\"host\"],\"type\":\"object\"}")},
 		"host_read":             {Read: false, Long: true, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Counts from the coordinator's own host, never log or query text (owner, or a run of project fleet; every call is audited). recipe journal-counts: lines of the coordinator's journal that contain the fixed pattern (pattern id) between from and to (epoch ms, UTC; to defaults to now and is not in the future; at most 24 h): the first and last journal timestamp seen, lines, matches and both per 10-minute bucket. recipe db-activity: one sample of the coordinator role's PostgreSQL sessions: sessions, active sessions, and per fixed query matcher the active queries and the age in seconds of the oldest. state unavailable with a reason means nothing was counted (no readable journal, or no journal line in the window); it is never a zero count.", InputSchema: json.RawMessage("{\"properties\":{\"from\":{\"$comment\":\"journal-counts: window start, epoch milliseconds\",\"type\":\"integer\"},\"pattern\":{\"$comment\":\"journal-counts: an id of the fixed list (go/coordinator/host_read.go hostReadPatterns); a free string is refused\",\"enum\":[\"context-deadline-exceeded\",\"managed-account-row-lock\"],\"type\":\"string\"},\"recipe\":{\"enum\":[\"journal-counts\",\"db-activity\"],\"type\":\"string\"},\"to\":{\"$comment\":\"journal-counts: window end, epoch milliseconds; absent: now. Never in the future, at most 24 h after from\",\"type\":\"integer\"}},\"required\":[\"recipe\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"host_update_history":   {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "A host's update history, newest first, one page per request (before: the previous reply's nextCursor): each change of the update result the host reported (version, state, reason, when), the component versions that release pins for the host (cli/codex, tool/node) and those it changed against the release the host last switched to.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"limit\":{\"$comment\":\"Entries per page (default 30, at most 100).\",\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
+		"hosts_disk":            {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Read one host's current Fleet footprint in allocated bytes, with project-scoped attribution. Physical headroom and object storage are separate.", Changes: []string{"host", "definition"}, InputSchema: json.RawMessage("{\"properties\":{\"hostId\":{\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"hosts_list":            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "List hosts, current readings and the Fleet data volume free-space trend, burn rate and time to full when observed. includeRemoved also lists removed hosts.", Changes: []string{"host", "execution", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"includeRemoved: also hosts removed by hosts_remove (state removed).\",\"additionalProperties\":true,\"properties\":{\"includeRemoved\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"hosts_register":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "no", Description: "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.\",\"additionalProperties\":true,\"properties\":{\"availability\":{\"$comment\":\"Defaults to always_on when absent.\",\"enum\":[\"always_on\",\"intermittent\"],\"type\":\"string\"},\"fleetMaxBytes\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"harnesses\":{},\"holder\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"maxConcurrent\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"name\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"hosts_remove":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder of the host: remove a host (id, preview). Preview first: running executions, open sessions, artifacts with no other copy; confirm cancels its running work and drops its secret and settings; the record stays for history until system_purge", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host (fleet-system-management.md, Hosts). preview true changes nothing and returns the counts; false removes: running work is cancelled, the secret and settings are dropped, the host record stays as a tombstone (state removed) for history.\",\"properties\":{\"id\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"preview\"],\"type\":\"object\"}")},

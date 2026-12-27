@@ -260,10 +260,12 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		HostID, Day string
 		Values      []*float64
 	}
-	if err := spanStore.Query(q.ctx(), `SELECT host_id AS HostID, toString(toDate(start)) AS Day, [`+strings.Join(cols, ", ")+`] AS Values
+	if fullHostDiskAccess(q) {
+		if err := spanStore.Query(q.ctx(), `SELECT host_id AS HostID, toString(toDate(start)) AS Day, [`+strings.Join(cols, ", ")+`] AS Values
 	FROM span WHERE name = 'host.disk' AND project_id IS NULL AND start >= now64() - toIntervalDay({d:UInt32}) AND `+where+`
 	GROUP BY host_id, Day ORDER BY host_id, Day`, params, &rows); err != nil {
-		return out, fail(400, "span store: "+err.Error())
+			return out, fail(400, "span store: "+err.Error())
+		}
 	}
 	for _, x := range rows {
 		p := contract.TelemetryDiskPoint{HostId: x.HostID, Day: x.Day, Values: map[string]float64{}}
@@ -278,7 +280,7 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		return out, fail(400, "span store: "+err.Error())
 	}
 	// Run-end spans carry a project: a project-scoped reader would get a part of the host's figures as their total.
-	if r.Host == nil || !fullAccess(q.person) || q.hubSpanProjects != nil {
+	if r.Host == nil || !fullHostDiskAccess(q) {
 		return out, nil
 	}
 	if err := freedAndKept(q.ctx(), where, params, &out); err != nil {

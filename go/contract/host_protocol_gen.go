@@ -2120,6 +2120,19 @@ func (v *HostEvents) Validate() error {
 	return nil
 }
 
+type HostInventoryFootprint struct {
+	RunTmpBytes     map[string]int64 `json:"runTmpBytes"`
+	SharedBaseBytes map[string]int64 `json:"sharedBaseBytes,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostInventoryFootprint) Validate() error {
+	if v.RunTmpBytes == nil {
+		return Missing("runTmpBytes")
+	}
+	return nil
+}
+
 type HostInventoryReply struct {
 	BudgetSweepBytes *int64   `json:"budgetSweepBytes,omitempty"`
 	Deferred         *int64   `json:"deferred,omitempty"`
@@ -2149,6 +2162,7 @@ type HostInventoryRequest struct {
 	Disk               *HostDisk                        `json:"disk,omitempty"`
 	DiskProjects       map[string]DiskProjectAllocation `json:"diskProjects,omitempty"`
 	DiskSessionBytes   map[string]int64                 `json:"diskSessionBytes,omitempty"`
+	Footprint          *HostInventoryFootprint          `json:"footprint,omitempty"`
 	PersonalOutputKeys json.RawMessage                  `json:"personalOutputKeys,omitempty"`
 	RetentionTeardown  *bool                            `json:"retentionTeardown,omitempty"`
 	Sessions           []HostInventorySession           `json:"sessions"`
@@ -2159,6 +2173,11 @@ type HostInventoryRequest struct {
 func (v *HostInventoryRequest) Validate() error {
 	if v.Disk != nil {
 		if err := Check(v.Disk, "disk"); err != nil {
+			return err
+		}
+	}
+	if v.Footprint != nil {
+		if err := Check(v.Footprint, "footprint"); err != nil {
 			return err
 		}
 	}
@@ -2174,14 +2193,15 @@ func (v *HostInventoryRequest) Validate() error {
 }
 
 type HostInventorySession struct {
-	Branches      *InventoryBranchScan `json:"branches,omitempty"`
-	Bytes         float64              `json:"bytes"`
-	ChangedAt     float64              `json:"changedAt"`
-	Id            string               `json:"id"`
-	Output        *bool                `json:"output,omitempty"`
-	OutputOnly    *bool                `json:"outputOnly,omitempty"`
-	Workspaces    []string             `json:"workspaces,omitempty"`
-	WorktreeBytes *int64               `json:"worktreeBytes,omitempty"`
+	Branches       *InventoryBranchScan `json:"branches,omitempty"`
+	Bytes          float64              `json:"bytes"`
+	ChangedAt      float64              `json:"changedAt"`
+	Id             string               `json:"id"`
+	Output         *bool                `json:"output,omitempty"`
+	OutputOnly     *bool                `json:"outputOnly,omitempty"`
+	WorkspaceBytes map[string]int64     `json:"workspaceBytes,omitempty"`
+	Workspaces     []string             `json:"workspaces,omitempty"`
+	WorktreeBytes  *int64               `json:"worktreeBytes,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

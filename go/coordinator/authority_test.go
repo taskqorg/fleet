@@ -42,6 +42,7 @@ func TestAuthority(t *testing.T) {
 		{"task_create", `{"projectId":"b"}`, []*Person{owner, service, architect}},
 		{"project_view", `{"projectId":"a"}`, []*Person{owner, service, architect, operator, viewer}},
 		{"project_view", `{"projectId":"b"}`, []*Person{owner, service, architect}},
+		{"hosts_disk", `{"hostId":"a"}`, []*Person{owner, service, architect, operator, viewer}},
 	} {
 		for _, p := range callers {
 			name := "no person"
@@ -115,6 +116,7 @@ func TestAuthority(t *testing.T) {
 		want     bool
 	}{
 		{"an operator's run", operator, false, "pipeline_run", true},
+		{"an operator's run", operator, false, "hosts_disk", true},
 		{"an operator's run", operator, false, "lab_promote", false},
 		{"an operator's run", operator, false, "connections_key_add", false},
 		{"a machine operator's run", &machine, false, "connections_key_add", false},

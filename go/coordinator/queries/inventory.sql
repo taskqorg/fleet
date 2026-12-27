@@ -60,6 +60,28 @@ LEFT JOIN LATERAL (
 ) t ON true
 ORDER BY d.id COLLATE "C";
 
+-- name: InventoryDiskRuns :many
+-- Only the reporting host's live workspaces and the runs whose temporary files it measured.
+WITH runs AS (
+  SELECT e.id, e.session_id, e.project_id, e.state, e.kind FROM execution e
+  WHERE e.host_id = @host::text AND e.session_id = ANY(@sessions::text[])
+    AND e.kind IN ('agent_run', 'host_job') AND e.state IN ('preparing', 'running', 'waiting')
+  UNION
+  SELECT e.id, e.session_id, e.project_id, e.state, e.kind FROM execution e
+  WHERE e.host_id = @host::text AND e.id = ANY(@temp_runs::text[])
+)
+SELECT r.id, coalesce(r.session_id, '')::text AS session_id, coalesce(r.project_id, '')::text AS project_id,
+       coalesce(w.workspace_key, '')::text AS workspace_key,
+       (r.state IN ('preparing', 'running', 'waiting'))::bool AS live,
+       (r.kind IN ('agent_run', 'host_job') AND r.state IN ('preparing', 'running', 'waiting'))::bool AS leases_workspace
+FROM runs r LEFT JOIN execution_workspace w ON w.execution_id = r.id;
+
+-- name: InventoryDiskVisibleProjects :many
+-- Read only the live definition IDs from this census, under the caller's project RLS.
+SELECT id FROM definition
+WHERE kind = 'project' AND head > 0 AND retired_at IS NULL AND deleted_at IS NULL
+  AND id = ANY(@projects::text[]);
+
 -- name: KeptTeardownWorkspaces :many
 -- A keep is scoped to the last execution of each workspace. Recover the
 -- effective proof from the command that produced the latest refusal.

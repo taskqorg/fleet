@@ -32,6 +32,7 @@ type inventorySummary struct {
 	AllocatedBytes       *int64              `json:"allocatedBytes,omitempty"`
 	BudgetSwept          bool                `json:"budgetSwept,omitempty"`
 	IdleBytes            int64               `json:"idleBytes,omitempty"`
+	Footprint            *diskFootprint      `json:"footprint,omitempty"`
 	Leftovers            []string            `json:"leftovers,omitempty"` // teardown or unknown in this inventory
 	Repeated             int64               `json:"repeated"`            // of them, also leftovers in the previous inventory
 	Kept                 int64               `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
@@ -128,6 +129,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
 		out.BudgetSweepBytes = nil
 		summary.IdleBytes = 0
+		summary.Footprint = nil
 		attribution = make(map[string]contract.DiskProjectAllocation, len(b.DiskProjects))
 		for id, value := range b.DiskProjects {
 			attribution[id] = value
@@ -169,6 +171,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			return err
 		}
 		projects := map[string]*contract.HostDiskProject{}
+		footprint, err := inventoryFootprint(q, host, b, ids[:len(bytes)])
+		if err != nil {
+			return err
+		}
 		var terminalKeep, outputOnlyLeftovers int64
 		outputOnlyComplete := measuredAll
 		closedComplete := measuredAll
@@ -207,6 +213,9 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			if err != nil {
 				timing.recordRow(true, rowStarted, freshBefore)
 				return err
+			}
+			if footprint != nil {
+				footprint.addSession(r, verdict)
 			}
 			if verdict == inventoryKeep && r.AllTerminal {
 				terminalKeep++
@@ -247,10 +256,16 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				return err
 			}
 			for _, r := range otherRows {
+				if footprint != nil {
+					footprint.addOtherSession(r, b.DiskSessionBytes[r.ID])
+				}
 				value := attribution[r.ProjectID]
 				value.Sessions = new(deref64(value.Sessions) + b.DiskSessionBytes[r.ID])
 				attribution[r.ProjectID] = value
 			}
+		}
+		if footprint != nil {
+			summary.Footprint = footprint.finish(b)
 		}
 		phaseStarted = time.Now()
 		if measuredAll {
