@@ -144,6 +144,13 @@
       "agent": "tool",
       "description": "Request cancellation of a bot's active execution through the execution lifecycle and report the observed stop outcome. A run stops only the bot it works for."
     },
+    "bot_stop_all": {
+      "read": false,
+      "errors": [400, 403, 404],
+      "auth": "person",
+      "agent": "tool",
+      "description": "Request stops for every active bot turn and return its execution stop outcome. A run stops only the bot it works for."
+    },
     "bot_runs": {
       "read": true,
       "errors": [
@@ -300,6 +307,7 @@
         "paused",
         "pausedAt",
         "activeRunId",
+        "activeRuns",
         "lastRunAt",
         "lastRunState",
         "needsYou",
@@ -343,6 +351,7 @@
           ],
           "$comment": "who paused it: a person's email, an agent, or fleet:burst for the failure breaker"
         },
+        "activeRuns": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/BotActiveRun"}},
         "activeRunId": {
           "type": [
             "string",
@@ -381,7 +390,7 @@
             "string",
             "null"
           ],
-          "$comment": "the bot's newest conversation without a subject: where Talk to it and person messages go"
+          "$comment": "the legacy subjectless destination for messages addressed to the bot and Run now"
         },
         "autoColor": {
           "type": "string",
@@ -430,6 +439,7 @@
         "revision",
         "paused",
         "activeRunId",
+        "activeRuns",
         "lastRunState",
         "lastRunAt",
         "needsYou",
@@ -454,6 +464,7 @@
         "paused": {
           "type": "boolean"
         },
+        "activeRuns": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/BotActiveRun"}},
         "activeRunId": {
           "type": [
             "string",
@@ -492,7 +503,7 @@
             "string",
             "null"
           ],
-          "$comment": "the bot's newest conversation without a subject: where Talk to it and person messages go"
+          "$comment": "the legacy subjectless destination for messages addressed to the bot and Run now"
         },
         "autoColor": {
           "type": "string",
@@ -1009,6 +1020,35 @@
         "stop": {
           "$ref": "ops-executions.schema.json#/$defs/StopOutcome"
         }
+      }
+    },
+    "BotActiveRun": {
+      "type": "object", "additionalProperties": false,
+      "required": ["executionId", "sessionId", "subject", "state", "startedAt"],
+      "properties": {
+        "executionId": {"type": "string"},
+        "sessionId": {"type": "string"},
+        "subject": {"type": ["string", "null"]},
+        "state": {"type": "string", "enum": ["queued", "running", "waiting"]},
+        "startedAt": {"type": ["string", "null"]}
+      }
+    },
+    "BotStopAllRequest": {
+      "type": "object", "additionalProperties": false, "required": ["botId"],
+      "properties": {"botId": {"type": "string"}}
+    },
+    "BotStopAllReply": {
+      "type": "object", "additionalProperties": false, "required": ["botId", "outcomes"],
+      "properties": {
+        "botId": {"type": "string"},
+        "outcomes": {"type": "array", "items": {"$ref": "#/$defs/BotStopAllOutcome"}}
+      }
+    },
+    "BotStopAllOutcome": {
+      "type": "object", "additionalProperties": false, "required": ["executionId", "stop"],
+      "properties": {
+        "executionId": {"type": "string"},
+        "stop": {"$ref": "ops-executions.schema.json#/$defs/StopOutcome"}
       }
     },
     "BotRunsRequest": {

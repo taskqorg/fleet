@@ -315,6 +315,7 @@ type agentResumeFields struct {
 		Harness string `json:"harness"`
 		Effort  string `json:"effort"`
 	} `json:"agentConfig"`
+	Effort          string          `json:"effort"`
 	NativeSessionID string          `json:"nativeSessionId"`
 	Account         json.RawMessage `json:"account"`
 	NativeSessions  json.RawMessage `json:"nativeSessions"`
@@ -353,7 +354,7 @@ func sessionResume(q *Request, sid string) (contract.SessionResumeReply, error) 
 	}
 	native := json.RawMessage("null")
 	if n := s.NativeSessionID; n != "" {
-		native = jsonBytes(agentNativeResume{Key: nativeKey(h), ID: n, ResumeArgv: resumeArgv(h, n, effort), ForkArgv: forkArgv(h, n)})
+		native = jsonBytes(agentNativeResume{Key: nativeKey(h), ID: n, ResumeArgv: resumeArgv(h, n, firstString(s.Effort, effort)), ForkArgv: forkArgv(h, n)})
 	}
 	rep := contract.SessionResumeReply{SessionId: sid, Harness: jsonBytes(h), Native: native}
 	for _, f := range []struct {
@@ -662,6 +663,28 @@ func sideOf(key string, cfg json.RawMessage) [4]string {
 	return [4]string{key, firstString(p.Model, contract.HarnessDefaultModel(harnessOfProfile(cfg))), effort, canonical(jsonValue(jsonBytes(rest)))}
 }
 
+func validateSessionEffort(q *Request, profile agentProfile, effort string) error {
+	switch effort {
+	case "none", "minimal", "low", "medium", "high", "xhigh":
+	default:
+		return fail(400, "Expected Codex effort none|minimal|low|medium|high|xhigh")
+	}
+	if profile.ModelClass != "" {
+		tier, _, err := readModelClass(q, profile.ModelClass, 0)
+		if err != nil {
+			return err
+		}
+		for _, candidate := range tier.Candidates {
+			if candidate.Harness == contract.ProfileHarnessCodex {
+				return nil
+			}
+		}
+	} else if profile.Harness == "codex" {
+		return nil
+	}
+	return fail(400, "Effort requires a profile with a Codex model")
+}
+
 func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransitionReply, error) {
 	return applySessionTransition(q, b, false)
 }
@@ -715,6 +738,9 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		if p != s.ProjectID && (fleetDesigner(s.ProjectID, current.ID) || fleetDesigner(p, pid)) {
 			return none, fail(409, "Start a separate Fleet design conversation in its project")
 		}
+		if s.BotID != "" && s.StartRequest != "" && s.ProjectID != p {
+			return none, fail(409, "A bot conversation stays in the bot’s project")
+		}
 		if s.TaskID != "" && s.ProjectID != p {
 			return none, fail(409, "Task-bound session cannot change project")
 		}
@@ -746,6 +772,19 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	}
 	profile := json.RawMessage(jsonBytes(profileDoc))
 	target, _ := profileOf(profile)
+	effort := s.Effort
+	if pid != current.ID {
+		effort = ""
+	}
+	if b.Effort != nil {
+		if s.BotID != "" && s.StartRequest == "" {
+			return none, fail(409, "Start a direct bot conversation to select its effort")
+		}
+		effort = *b.Effort
+		if err := validateSessionEffort(q, target, effort); err != nil {
+			return none, err
+		}
+	}
 	if a, err := agentActive(q, sid); err != nil || a != nil {
 		if err != nil {
 			return none, err
@@ -753,7 +792,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		if !selecting {
 			return none, fail(409, "Execution active")
 		}
-		pending := agentTransitionArgs{SessionID: sid, ProfileID: b.ProfileID, ProjectID: jsonBytes(project)}
+		pending := agentTransitionArgs{SessionID: sid, ProfileID: b.ProfileID, ProjectID: jsonBytes(project), Effort: b.Effort}
 		if hasAcct {
 			pending.Account = b.Account
 		}
@@ -781,11 +820,12 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		natives[fromKey] = prev
 	}
 	next := s
+	next.Effort = effort
 	next.NativeSessions, next.PendingTransition = natives, nil
 	if b.ProfileID != "" {
 		next.RoleProfile = "" // an explicit profile choice, even the role's own, is never replaced by a later remap
 	}
-	if s.ModelBinding != nil && target.ID == current.ID && target.ModelClass == s.ModelBinding.Class.Id {
+	if s.ModelBinding != nil && target.ID == current.ID && target.ModelClass == s.ModelBinding.Class.Id && (effort == "" || s.harness() == "codex") {
 		if err := retainSessionModel(q, &next, profile); err != nil {
 			var he *HTTPError
 			if !asHTTP(err, &he) || he.Code != 409 {
@@ -838,6 +878,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	typ := "create_with_handoff"
 	if s.NativeSessionID != "" {
 		from, to := sideOf(fromKey, s.AgentConfig), sideOf(toKey, next.AgentConfig)
+		from[2], to[2] = firstString(s.Effort, from[2]), firstString(next.Effort, to[2])
 		switch {
 		case from[0] != to[0]:
 		case from[3] != to[3]:
@@ -966,7 +1007,7 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	}
 	// A fork keeps its source's profile, project, preset (presets.go), access, branch and starter.
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), ForkOf: &fo, DirectedBy: source.DirectedBy, Account: account, ProjectID: source.ProjectID, Preset: source.Preset,
-		Access: source.Access, Branch: source.Branch, Starter: source.Starter}
+		Access: source.Access, Branch: source.Branch, Starter: source.Starter, Effort: source.Effort}
 	if jsonGiven(source.AgentConfig) {
 		s.AgentConfig, s.ModelBinding = source.AgentConfig, source.ModelBinding
 	}
@@ -1518,9 +1559,39 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			}
 		}
 	}
+	var bot contract.BotRecord
+	if given["botId"] {
+		if deref(r.BotId) == "" {
+			return none, fail(400, "Expected botId")
+		}
+		for _, key := range []string{"profileId", "role", "preset", "subject", "taskId", "reviewer", "reviewRecovery", "reviewHeadSha", "reviewBranch", "startFresh"} {
+			if given[key] {
+				return none, fail(400, "A direct bot conversation cannot set "+key)
+			}
+		}
+		var err error
+		bot, err = readBot(q, *r.BotId)
+		if err != nil {
+			return none, err
+		}
+		if r.ProjectId != nil && *r.ProjectId != bot.ProjectId {
+			return none, fail(404, "Bot is outside the selected project")
+		}
+		if err := botDirects(q, bot); err != nil {
+			return none, err
+		}
+		if err := botRunMayStart(q, bot); err != nil {
+			return none, err
+		}
+		if err := checkBotAuthority(q, bot.Director, bot.ProjectId, bot.Settings.ProfileId); err != nil {
+			return none, err
+		}
+	}
 	// A person with full access may start outside projects (no projectId); an agent's call always names its project (agentArgs).
 	pid := ""
-	if given["projectId"] || q.person == nil || q.agent != "" {
+	if bot.Id != "" {
+		pid = bot.ProjectId
+	} else if given["projectId"] || q.person == nil || q.agent != "" {
 		if pid = deref(r.ProjectId); pid == "" {
 			return none, fail(400, "Expected projectId")
 		}
@@ -1553,6 +1624,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, err
 	} else if len(old) > 0 {
 		o := old[0]
+		if bot.Id != o.BotID || deref(r.Effort) != o.StartEffort {
+			return none, fail(409, "requestId already started a session with another bot or effort")
+		}
 		if machineReview && o.TaskID != "" {
 			return none, fail(409, "requestId already started a task conversation")
 		}
@@ -1603,12 +1677,15 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 				}
 			}
 		}
-		if o.TaskID != "" && o.StartRequest == key {
+		if (o.TaskID != "" || o.BotID != "") && o.StartRequest == key {
 			first, err := messagesBySession(q, o.ID, ptr("start:"+rid))
 			if err != nil {
 				return none, err
 			}
-			if len(first) == 0 && len(out.ExecutionId) == 0 {
+			if o.BotID != "" && len(first) > 0 {
+				out.ExecutionId = agentNullText(first[0].ExecutionID)
+			}
+			if o.TaskID != "" && len(first) == 0 && len(out.ExecutionId) == 0 {
 				out.NextAction = ptr(sessionStartNoTurn)
 			}
 		}
@@ -1627,7 +1704,10 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		pre = &ps[i]
 	}
-	role, profileID := deref(r.Role), deref(r.ProfileId)
+	role, profileID := deref(r.Role), firstString(bot.Settings.ProfileId, deref(r.ProfileId))
+	if bot.Id != "" && q.agent != "" && !profileInRoles(project, profileID) {
+		return none, fail(403, "Profile not in project roles")
+	}
 	givenProfile := given["profileId"]
 	roleMapped := "" // the profile the role chose, kept on the session so its first run follows a changed mapping
 	if !givenProfile && role != "" {
@@ -1661,7 +1741,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if err := machineRequestProfile(q, project, role, profileID, pre, r, machineReview); err != nil {
 		return none, err
 	}
-	mappedReviewer := pid != "" && (role == "" || role == "reviewer") &&
+	mappedReviewer := bot.Id == "" && pid != "" && (role == "" || role == "reviewer") &&
 		profileID != "" && presetSettingsOf(project).Roles["reviewer"] == profileID
 	fixedReview := standardReviewChoice(profileID)
 	scopedReview := mappedReviewer && role == "reviewer" && !givenProfile && fixedReview != "" &&
@@ -1788,7 +1868,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, fail(400, "Expected setup run|skip")
 	}
 	directedBy := ""
-	if q.person != nil {
+	if bot.Id != "" {
+		directedBy = bot.Director
+	} else if q.person != nil {
 		directedBy = director(q)
 	} else if c := deref(r.CallerExecutionId); c != "" {
 		if e, _ := executionMaybe(q, c); e != nil {
@@ -1916,7 +1998,13 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 	}
-	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
+	effort := deref(r.Effort)
+	if given["effort"] {
+		if err := validateSessionEffort(q, agentView[agentProfile](profile), effort); err != nil {
+			return none, err
+		}
+	}
+	s := agentSession{ID: newID(), CreatedAt: nowMs(), BotID: bot.Id, AgentConfig: jsonBytes(profile), StartRequest: key, Effort: effort, StartEffort: effort, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: siteTargetID,
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}

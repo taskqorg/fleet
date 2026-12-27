@@ -6,6 +6,19 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+type BotActiveRun struct {
+	ExecutionId string  `json:"executionId"`
+	SessionId   string  `json:"sessionId"`
+	StartedAt   *string `json:"startedAt"`
+	State       string  `json:"state"`
+	Subject     *string `json:"subject"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotActiveRun) Validate() error {
+	return nil
+}
+
 type BotAutomationEvent string
 
 const (
@@ -205,26 +218,35 @@ func (v *BotIdentitySetRequest) Validate() error {
 }
 
 type BotListItem struct {
-	ActiveRunId    *string    `json:"activeRunId"`
-	AutoColor      *string    `json:"autoColor,omitempty"`
-	Avatar         *BotAvatar `json:"avatar,omitempty"`
-	Code           *string    `json:"code,omitempty"`
-	Color          *string    `json:"color,omitempty"`
-	ConversationId *string    `json:"conversationId"`
-	Id             string     `json:"id"`
-	LastRunAt      *string    `json:"lastRunAt"`
-	LastRunState   *string    `json:"lastRunState"`
-	Name           string     `json:"name"`
-	NeedsYou       bool       `json:"needsYou"`
-	Pattern        *string    `json:"pattern,omitempty"`
-	Paused         bool       `json:"paused"`
-	ProjectId      string     `json:"projectId"`
-	Purpose        string     `json:"purpose"`
-	Revision       int64      `json:"revision"`
+	ActiveRunId    *string        `json:"activeRunId"`
+	ActiveRuns     []BotActiveRun `json:"activeRuns"`
+	AutoColor      *string        `json:"autoColor,omitempty"`
+	Avatar         *BotAvatar     `json:"avatar,omitempty"`
+	Code           *string        `json:"code,omitempty"`
+	Color          *string        `json:"color,omitempty"`
+	ConversationId *string        `json:"conversationId"`
+	Id             string         `json:"id"`
+	LastRunAt      *string        `json:"lastRunAt"`
+	LastRunState   *string        `json:"lastRunState"`
+	Name           string         `json:"name"`
+	NeedsYou       bool           `json:"needsYou"`
+	Pattern        *string        `json:"pattern,omitempty"`
+	Paused         bool           `json:"paused"`
+	ProjectId      string         `json:"projectId"`
+	Purpose        string         `json:"purpose"`
+	Revision       int64          `json:"revision"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BotListItem) Validate() error {
+	if v.ActiveRuns == nil {
+		return Missing("activeRuns")
+	}
+	for i := range v.ActiveRuns {
+		if err := Check(&v.ActiveRuns[i], "activeRuns"); err != nil {
+			return err
+		}
+	}
 	if v.Avatar != nil {
 		if err := Check(v.Avatar, "avatar"); err != nil {
 			return err
@@ -348,30 +370,39 @@ func (v *BotProblemDuty) Validate() error {
 }
 
 type BotRecord struct {
-	ActiveRunId    *string     `json:"activeRunId"`
-	AutoColor      *string     `json:"autoColor,omitempty"`
-	Avatar         *BotAvatar  `json:"avatar,omitempty"`
-	Code           *string     `json:"code,omitempty"`
-	Color          *string     `json:"color,omitempty"`
-	ConversationId *string     `json:"conversationId"`
-	Director       string      `json:"director"`
-	Id             string      `json:"id"`
-	LastRunAt      *string     `json:"lastRunAt"`
-	LastRunState   *string     `json:"lastRunState"`
-	Memory         string      `json:"memory"`
-	MemoryRevision int64       `json:"memoryRevision"`
-	NeedsYou       bool        `json:"needsYou"`
-	Pattern        *string     `json:"pattern,omitempty"`
-	Paused         bool        `json:"paused"`
-	PausedAt       *string     `json:"pausedAt"`
-	PausedBy       *string     `json:"pausedBy,omitempty"`
-	ProjectId      string      `json:"projectId"`
-	Revision       int64       `json:"revision"`
-	Settings       BotSettings `json:"settings"`
+	ActiveRunId    *string        `json:"activeRunId"`
+	ActiveRuns     []BotActiveRun `json:"activeRuns"`
+	AutoColor      *string        `json:"autoColor,omitempty"`
+	Avatar         *BotAvatar     `json:"avatar,omitempty"`
+	Code           *string        `json:"code,omitempty"`
+	Color          *string        `json:"color,omitempty"`
+	ConversationId *string        `json:"conversationId"`
+	Director       string         `json:"director"`
+	Id             string         `json:"id"`
+	LastRunAt      *string        `json:"lastRunAt"`
+	LastRunState   *string        `json:"lastRunState"`
+	Memory         string         `json:"memory"`
+	MemoryRevision int64          `json:"memoryRevision"`
+	NeedsYou       bool           `json:"needsYou"`
+	Pattern        *string        `json:"pattern,omitempty"`
+	Paused         bool           `json:"paused"`
+	PausedAt       *string        `json:"pausedAt"`
+	PausedBy       *string        `json:"pausedBy,omitempty"`
+	ProjectId      string         `json:"projectId"`
+	Revision       int64          `json:"revision"`
+	Settings       BotSettings    `json:"settings"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BotRecord) Validate() error {
+	if v.ActiveRuns == nil {
+		return Missing("activeRuns")
+	}
+	for i := range v.ActiveRuns {
+		if err := Check(&v.ActiveRuns[i], "activeRuns"); err != nil {
+			return err
+		}
+	}
 	if v.Avatar != nil {
 		if err := Check(v.Avatar, "avatar"); err != nil {
 			return err
@@ -661,6 +692,46 @@ func (v *BotSettingsSaveRequest) Validate() error {
 	if err := Check(&v.Settings, "settings"); err != nil {
 		return err
 	}
+	return nil
+}
+
+type BotStopAllOutcome struct {
+	ExecutionId string      `json:"executionId"`
+	Stop        StopOutcome `json:"stop"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotStopAllOutcome) Validate() error {
+	if err := Check(&v.Stop, "stop"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type BotStopAllReply struct {
+	BotId    string              `json:"botId"`
+	Outcomes []BotStopAllOutcome `json:"outcomes"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotStopAllReply) Validate() error {
+	if v.Outcomes == nil {
+		return Missing("outcomes")
+	}
+	for i := range v.Outcomes {
+		if err := Check(&v.Outcomes[i], "outcomes"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BotStopAllRequest struct {
+	BotId string `json:"botId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotStopAllRequest) Validate() error {
 	return nil
 }
 
@@ -1040,6 +1111,7 @@ func init() {
 		"bot_runs":                    {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "List bot wakes and runs, including retained trigger skips without an execution, quiet wakes, and queued, failed and unconfirmed work.", Changes: []string{"execution", "session", "trigger"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"after\":{\"type\":\"string\"},\"automationId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"cause\":{\"enum\":[\"manual\",\"schedule\",\"needs_you\",\"message\",\"trigger\"],\"type\":\"string\"},\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"observation\":{\"enum\":[\"confirmed\",\"unconfirmed\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quiet\":{\"type\":\"boolean\"},\"runId\":{\"type\":\"string\"},\"state\":{\"enum\":[\"queued\",\"running\",\"waiting\",\"succeeded\",\"failed\",\"cancelled\",\"skipped\",\"unknown\"],\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}")},
 		"bot_settings_save":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Save bot settings at baseRevision. A person creates a bot and its Home conversation with a new UUID and baseRevision 0. Instructions and SOUL are operator directives. A run may edit an existing bot in its execution project, subject to the configuration grant and the own-bot restriction. A profile, duty or host change returns an owner approval card. Retry the same save in the same conversation after approval.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"settings\":{\"additionalProperties\":false,\"properties\":{\"duty\":{\"$comment\":\"Which problems the bot owns (docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). Absent: none.\",\"additionalProperties\":false,\"properties\":{\"problems\":{\"additionalProperties\":false,\"properties\":{\"projects\":{\"$comment\":\"project ids whose problems this bot owns\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"owns every problem without a project and those of projects no other bot claims\",\"type\":\"boolean\"}},\"type\":\"object\"}},\"type\":\"object\"},\"homeHost\":{\"$comment\":\"the host the bot runs on; absent is the Fleet server\",\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"purpose\":{\"type\":\"string\"},\"soul\":{\"type\":\"string\"},\"spareHost\":{\"$comment\":\"the one other host, when the home cannot take the run\",\"type\":\"string\"}},\"required\":[\"name\",\"purpose\",\"profileId\",\"instructions\",\"soul\"],\"type\":\"object\"}},\"required\":[\"botId\",\"projectId\",\"baseRevision\",\"settings\"],\"type\":\"object\"}")},
 		"bot_stop":                    {Read: false, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Request cancellation of a bot's active execution through the execution lifecycle and report the observed stop outcome. A run stops only the bot it works for.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
+		"bot_stop_all":                {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Request stops for every active bot turn and return its execution stop outcome. A run stops only the bot it works for.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_task_link":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Link a Fleet task in the bot's project as a managed task of the bot without attaching the Home conversation.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"executionId\":{\"$comment\":\"the bot run (execution) the link names; default the calling run\",\"type\":\"string\"},\"linkKind\":{\"enum\":[\"created\",\"continued\",\"managed\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"taskId\"],\"type\":\"object\"}")},
 		"bot_tasks":                   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "List managed Fleet tasks linked to a bot, keeping each task's own Fleet state and independent history.", Changes: []string{"bot", "task", "execution", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"after\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"state\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"youtrack_comment_sync":       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Queue a zero-PII YouTrack comment for a correlated Fleet task's open question or current result offer. milestoneId is the Fleet question or acceptance question ID. Use link or accepted to inspect an existing coordinator notice. Replaying the same milestone reuses its durable write and reports the last confirmed outcome. recheck: true expedites the safe readback of an unknown write.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"milestoneId\":{\"type\":\"string\"},\"recheck\":{\"type\":\"boolean\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"milestoneId\"],\"type\":\"object\"}")},

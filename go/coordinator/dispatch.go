@@ -1009,6 +1009,7 @@ func subOf(a *dispatchAccountRec) *candidateSubscription {
 type dispatchSpec struct {
 	VerifyCheckoutOrigin bool `json:"verifyCheckoutOrigin,omitempty"`
 
+	EffortOverride   string                 `json:"effortOverride,omitempty"`
 	Reviewer         string                 `json:"reviewer,omitempty"`
 	ProjectID        *string                `json:"projectId,omitempty"`
 	Harness          string                 `json:"harness,omitempty"`

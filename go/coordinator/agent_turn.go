@@ -334,7 +334,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	}
 	if hasProfile {
 		e.AgentConfig, e.ProfileSha256, e.Model, e.Effort = run.AgentConfig, run.ProfileSha256, run.Model, run.Effort
-		e.Dispatch.Harness = run.Harness
+		e.Dispatch.Harness, e.Dispatch.EffortOverride = run.Harness, run.EffortOverride
 		e.Definitions = jsonBytes(run.Definitions)
 	}
 	if execution != nil {
