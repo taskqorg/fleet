@@ -126,20 +126,23 @@ func (q *Queries) DeliveryTestPut(ctx context.Context, arg DeliveryTestPutParams
 	return err
 }
 
-const deliveryTestRead = `-- name: DeliveryTestRead :one
-SELECT state, runner, event, completed_at, summary, source_run_id, source_attempt,
- CASE WHEN $4::boolean THEN compressed_report END::bytea AS details
-FROM delivery_test_report WHERE run_id = $1 AND attempt = $2 AND job_id = $3
+const deliveryTestRead = `-- name: DeliveryTestRead :many
+SELECT job_id, state, runner, event, completed_at, summary, source_run_id, source_attempt, conclusion,
+ CASE WHEN $3::boolean THEN compressed_report END::bytea AS details
+FROM delivery_test_report
+WHERE run_id = $1 AND attempt = $2 AND ($4::bigint IS NULL OR job_id = $4)
+ORDER BY job_id LIMIT 2
 `
 
 type DeliveryTestReadParams struct {
 	RunID          int64
 	Attempt        int64
-	JobID          int64
 	IncludeDetails bool
+	JobID          *int64
 }
 
 type DeliveryTestReadRow struct {
+	JobID         int64
 	State         string
 	Runner        string
 	Event         string
@@ -147,28 +150,44 @@ type DeliveryTestReadRow struct {
 	Summary       []byte
 	SourceRunID   *int64
 	SourceAttempt *int64
+	Conclusion    string
 	Details       []byte
 }
 
-func (q *Queries) DeliveryTestRead(ctx context.Context, arg DeliveryTestReadParams) (DeliveryTestReadRow, error) {
-	row := q.db.QueryRow(ctx, deliveryTestRead,
+func (q *Queries) DeliveryTestRead(ctx context.Context, arg DeliveryTestReadParams) ([]DeliveryTestReadRow, error) {
+	rows, err := q.db.Query(ctx, deliveryTestRead,
 		arg.RunID,
 		arg.Attempt,
-		arg.JobID,
 		arg.IncludeDetails,
+		arg.JobID,
 	)
-	var i DeliveryTestReadRow
-	err := row.Scan(
-		&i.State,
-		&i.Runner,
-		&i.Event,
-		&i.CompletedAt,
-		&i.Summary,
-		&i.SourceRunID,
-		&i.SourceAttempt,
-		&i.Details,
-	)
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryTestReadRow
+	for rows.Next() {
+		var i DeliveryTestReadRow
+		if err := rows.Scan(
+			&i.JobID,
+			&i.State,
+			&i.Runner,
+			&i.Event,
+			&i.CompletedAt,
+			&i.Summary,
+			&i.SourceRunID,
+			&i.SourceAttempt,
+			&i.Conclusion,
+			&i.Details,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deliveryTestScanAdvance = `-- name: DeliveryTestScanAdvance :exec
