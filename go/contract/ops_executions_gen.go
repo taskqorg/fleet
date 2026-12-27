@@ -225,19 +225,25 @@ func (v DeleteKind) Valid() bool {
 
 // DeliveryBaseline: P50/P90 over a window (nearest rank); a named one is a stored snapshot.
 type DeliveryBaseline struct {
-	At          *string        `json:"at,omitempty"`
-	Counts      DeliveryCounts `json:"counts"`
-	From        string         `json:"from"`
-	MetricBasis *string        `json:"metricBasis,omitempty"`
-	Name        *string        `json:"name,omitempty"`
-	Stats       []DeliveryStat `json:"stats"`
-	Until       string         `json:"until"`
+	At          *string          `json:"at,omitempty"`
+	Counts      DeliveryCounts   `json:"counts"`
+	From        string           `json:"from"`
+	MetricBasis *string          `json:"metricBasis,omitempty"`
+	Name        *string          `json:"name,omitempty"`
+	QueueCi     *DeliveryQueueCI `json:"queueCi,omitempty"`
+	Stats       []DeliveryStat   `json:"stats"`
+	Until       string           `json:"until"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *DeliveryBaseline) Validate() error {
 	if err := Check(&v.Counts, "counts"); err != nil {
 		return err
+	}
+	if v.QueueCi != nil {
+		if err := Check(v.QueueCi, "queueCi"); err != nil {
+			return err
+		}
 	}
 	if v.Stats == nil {
 		return Missing("stats")
@@ -545,6 +551,18 @@ func (v *DeliveryPr) Validate() error {
 	if v.Installed == nil {
 		return Missing("installed")
 	}
+	return nil
+}
+
+// DeliveryQueueCI: Counts of timed PRs by reuse of the retained successful queue attempt's ui-stability job.
+type DeliveryQueueCI struct {
+	Full    int64 `json:"full"`
+	Reused  int64 `json:"reused"`
+	Unknown int64 `json:"unknown"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DeliveryQueueCI) Validate() error {
 	return nil
 }
 

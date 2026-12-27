@@ -1325,14 +1325,13 @@ func baselineFrom(t time.Time) time.Time {
 
 func deliveryWindow(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from, until time.Time) contract.DeliveryBaseline {
 	f, u := from.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)
-	b := contract.DeliveryBaseline{MetricBasis: ptr(deliveryBasis), From: f, Until: u, Stats: deliveryValues(prs, runs, f, u).stats()}
-	for _, p := range prs {
-		if p.Merged >= f && p.Merged < u {
-			b.Counts.Prs++
-			b.Counts.Flakes += p.Flakes
-		}
-	}
+	b := contract.DeliveryBaseline{MetricBasis: ptr(deliveryBasis), From: f, Until: u, Stats: deliveryValues(prs, runs, f, u).stats(),
+		QueueCi: &contract.DeliveryQueueCI{}}
+	byPR := map[int64][]contract.DeliveryRun{}
 	for _, r := range runs {
+		if r.Pr != nil {
+			byPR[*r.Pr] = append(byPR[*r.Pr], r)
+		}
 		if r.Created >= f && r.Created < u {
 			b.Counts.Runs++
 			if r.Conclusion == "failure" || r.Conclusion == "timed_out" {
@@ -1340,7 +1339,35 @@ func deliveryWindow(prs []contract.DeliveryPr, runs []contract.DeliveryRun, from
 			}
 		}
 	}
+	for _, p := range prs {
+		if p.Merged >= f && p.Merged < u {
+			b.Counts.Prs++
+			b.Counts.Flakes += p.Flakes
+			if _, timed := p.Durations["queue"]; timed {
+				reused := deliveryQueueReuse(queuePeakRun(p, byPR[p.Number]))
+				switch {
+				case reused == nil:
+					b.QueueCi.Unknown++
+				case *reused:
+					b.QueueCi.Reused++
+				default:
+					b.QueueCi.Full++
+				}
+			}
+		}
+	}
 	return b
+}
+
+func deliveryQueueReuse(run *contract.DeliveryRun) *bool {
+	if run != nil {
+		for _, job := range run.Jobs {
+			if job.Name == "ui-stability" && job.Conclusion == "success" {
+				return job.Reused
+			}
+		}
+	}
+	return nil
 }
 
 // ---- regression check ----
@@ -1437,6 +1464,32 @@ func fmtMs(ms int64) string {
 	return fmt.Sprintf("%ds", int(d.Seconds()))
 }
 
+func deliveryQueueCIText(mix *contract.DeliveryQueueCI) string {
+	if mix == nil {
+		return "unavailable"
+	}
+	return fmt.Sprintf("%d reused, %d full, %d unknown", mix.Reused, mix.Full, mix.Unknown)
+}
+
+func deliveryRegressionText(r contract.DeliveryRegression, current, baseline contract.DeliveryBaseline) string {
+	times := ""
+	if r.Ratio > 0 {
+		times = fmt.Sprintf("×%.1f, ", r.Ratio)
+	}
+	text := fmt.Sprintf("Delivery got slower: %s %s is %s over the last 24 h, baseline %s (%s%d values).", r.Key, strings.ToUpper(string(r.Metric)), fmtMs(r.CurrentMs), fmtMs(r.BaselineMs), times, r.N)
+	if r.Key == "queue" {
+		text += fmt.Sprintf(" Queue CI for timed PRs was %s (baseline %s).", deliveryQueueCIText(current.QueueCi), deliveryQueueCIText(baseline.QueueCi))
+	}
+	if r.FirstPr != nil {
+		text += fmt.Sprintf(" First over the threshold: #%d", *r.FirstPr)
+		if r.LastGoodPr != nil {
+			text += fmt.Sprintf(", after #%d", *r.LastGoodPr)
+		}
+		text += "."
+	}
+	return text
+}
+
 // deliveryCheck compares the last 24 h with the named snapshot or the preceding 7 days.
 // Only comparable checks can clear an open regression.
 func deliveryCheck(q *Request, prs []contract.DeliveryPr, runs []contract.DeliveryRun, now time.Time, pendingFrom string) (contract.DeliveryRegressionsReply, error) {
@@ -1465,20 +1518,8 @@ func deliveryCheck(q *Request, prs []contract.DeliveryPr, runs []contract.Delive
 	regs, evaluated := deliveryCompare(prs, cur, base, s)
 	var ps []Problem
 	for _, r := range regs {
-		times := ""
-		if r.Ratio > 0 {
-			times = fmt.Sprintf("×%.1f, ", r.Ratio)
-		}
-		text := fmt.Sprintf("Delivery got slower: %s %s is %s over the last 24 h, baseline %s (%s%d values).", r.Key, strings.ToUpper(string(r.Metric)), fmtMs(r.CurrentMs), fmtMs(r.BaselineMs), times, r.N)
-		if r.FirstPr != nil {
-			text += fmt.Sprintf(" First over the threshold: #%d", *r.FirstPr)
-			if r.LastGoodPr != nil {
-				text += fmt.Sprintf(", after #%d", *r.LastGoodPr)
-			}
-			text += "."
-		}
 		// The pull request and compare links stay in the problem's data (links), never in its words (OR-38).
-		ps = append(ps, Problem{Cause: deliveryRegressionCause(r.Key, r.Metric), Text: text, Rule: "delivery-regression", ProjectID: ciProject,
+		ps = append(ps, Problem{Cause: deliveryRegressionCause(r.Key, r.Metric), Text: deliveryRegressionText(r, current, base), Rule: "delivery-regression", ProjectID: ciProject,
 			Data: deliveryProblemData{r.Key, string(r.Metric), r.BaselineMs, r.CurrentMs, r.Links}})
 	}
 	if err := problemsSyncExcept(q, "delivery", ps, func(cause string) (*Problem, bool) {
