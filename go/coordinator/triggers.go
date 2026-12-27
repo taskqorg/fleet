@@ -40,6 +40,7 @@ func init() {
 	op("trigger_list", triggerList)
 	op("trigger_overview", triggerOverview)
 	op("trigger_save", triggerSaveOp)
+	op("trigger_revision_get", triggerRevisionGet)
 	op("trigger_delete", triggerDeleteOp)
 	op("trigger_run", triggerRunOp)
 	onStart(func(ctx context.Context, a *App) {
@@ -97,12 +98,12 @@ func triggerTargetOfRow(q *Request, t db.Trigger) (triggerTarget, error) {
 
 // manages checks the trigger target and the projects its change watch could read.
 func (t triggerTarget) manages(q *Request) error {
-	if q.agent != "" {
-		run, err := q.db().ExecutionByID(q.ctx(), strings.TrimPrefix(q.agent, "execution:"))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if byAgent(q) {
+		run, err := revisionWriteRun(q, deref(t.projectID))
+		if err != nil {
 			return err
 		}
-		if err != nil || (t.bot != nil && deref(run.BotID) != t.botID) || (t.bot == nil && deref(run.SessionID) != t.sessionID) {
+		if (t.bot != nil && deref(run.BotID) != t.botID) || (t.bot == nil && deref(run.SessionID) != t.sessionID) {
 			return fail(403, "Agent trigger settings require the calling conversation or its own bot")
 		}
 	}
@@ -434,11 +435,12 @@ func normalizeTriggerSettings(s *contract.TriggerSettings) error {
 
 // triggerSaveIn: one save, from trigger_save or session_command.
 type triggerSaveIn struct {
-	id           string
-	baseRevision int64
-	target       triggerTarget
-	presetID     string // create: the preset its absent fields come from
-	input        *contract.TriggerSettingsInput
+	id              string
+	baseRevision    int64
+	restoreRevision *int64
+	target          triggerTarget
+	presetID        string // create: the preset its absent fields come from
+	input           *contract.TriggerSettingsInput
 }
 
 // saveTrigger: create (baseRevision 0) or change one trigger. A change of when, the condition or enabling starts its
@@ -457,6 +459,15 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	}
 	var s contract.TriggerSettings
 	switch {
+	case in.restoreRevision != nil:
+		if !exists || in.input != nil || in.presetID != "" {
+			return none, fail(400, "Restore an existing trigger without settings or a preset")
+		}
+		revision, err := readTriggerRevision(q, current, *in.restoreRevision)
+		if err != nil {
+			return none, err
+		}
+		s = revision.Settings
 	case exists:
 		s = triggerSettingsOf(current)
 	case in.presetID != "":
@@ -486,6 +497,9 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		return none, fail(400, "Change kind problem wakes a bot only: a problem goes to the bot that owns it")
 	}
 	if w := s.DeliveryWatch; w != nil {
+		if byAgent(q) && w.ProjectId != deref(in.target.projectID) {
+			return none, fail(403, "An agent can watch deliveries only in its execution project")
+		}
 		if in.target.bot != nil && w.ProjectId != in.target.bot.ProjectId {
 			return none, fail(400, "Delivery watch project must match the bot project")
 		}
@@ -548,6 +562,23 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	if changed != 1 {
 		return none, fail(409, "Trigger changed. Reload before saving")
 	}
+	if exists {
+		// Keep the last pre-history revision before its settings leave the live row.
+		if err := q.db().TriggerRevisionInsert(q.ctx(), db.TriggerRevisionInsertParams{
+			TriggerID: in.id, Revision: current.Revision, Settings: jsonBytes(triggerSettingsOf(current)),
+		}); err != nil {
+			return none, err
+		}
+	}
+	provenance, err := revisionProvenance(q)
+	if err != nil {
+		return none, err
+	}
+	if err := q.db().TriggerRevisionInsert(q.ctx(), db.TriggerRevisionInsertParams{
+		TriggerID: in.id, Revision: int32(in.baseRevision + 1), Settings: jsonBytes(s), Provenance: provenance,
+	}); err != nil {
+		return none, err
+	}
 	if err := audit(q, "trigger:"+in.id, "revision", in.baseRevision, in.baseRevision+1, auditExtra{ProjectID: in.target.projectID}); err != nil {
 		return none, err
 	}
@@ -602,6 +633,45 @@ func triggerList(q *Request, r *contract.TriggerListRequest) (contract.TriggerLi
 	return out, nil
 }
 
+func triggerRevisionGet(q *Request, r *contract.TriggerRevisionGetRequest) (contract.TriggerRevisionGetReply, error) {
+	current, err := q.db().TriggerGet(q.ctx(), r.Id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errNotFound
+	}
+	if err != nil {
+		return contract.TriggerRevisionGetReply{}, err
+	}
+	target, err := triggerTargetOfRow(q, current)
+	if err != nil {
+		return contract.TriggerRevisionGetReply{}, err
+	}
+	if err := target.manages(q); err != nil {
+		return contract.TriggerRevisionGetReply{}, err
+	}
+	return readTriggerRevision(q, current, r.Revision)
+}
+
+func readTriggerRevision(q *Request, current db.Trigger, revision int64) (contract.TriggerRevisionGetReply, error) {
+	out := contract.TriggerRevisionGetReply{Id: current.ID, Revision: revision}
+	if revision < 1 || revision > int64(current.Revision) {
+		return out, errNotFound
+	}
+	row, err := q.db().TriggerRevisionGet(q.ctx(), db.TriggerRevisionGetParams{TriggerID: current.ID, Revision: int32(revision)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if revision == int64(current.Revision) {
+			out.Settings = triggerSettingsOf(current)
+			return out, nil
+		}
+		return out, errNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	out.Provenance = revisionProvenanceOf(row.Provenance)
+	err = json.Unmarshal(row.Settings, &out.Settings)
+	return out, err
+}
+
 func triggerSaveOp(q *Request, r *contract.TriggerSaveRequest) (contract.TriggerSaveReply, error) {
 	var out contract.TriggerSaveReply
 	if deref(r.PresetId) == youtrackPreset {
@@ -626,7 +696,7 @@ func triggerSaveOp(q *Request, r *contract.TriggerSaveRequest) (contract.Trigger
 	if err := t.writable(q); err != nil {
 		return out, err
 	}
-	saved, err := saveTrigger(q, triggerSaveIn{id: r.Id, baseRevision: r.BaseRevision, target: t, presetID: deref(r.PresetId), input: r.Settings})
+	saved, err := saveTrigger(q, triggerSaveIn{id: r.Id, baseRevision: r.BaseRevision, restoreRevision: r.RestoreRevision, target: t, presetID: deref(r.PresetId), input: r.Settings})
 	if err != nil {
 		return out, err
 	}
@@ -800,14 +870,26 @@ func triggerBusy(q *Request, t db.Trigger) (bool, error) {
 }
 
 type triggerAuthor struct {
-	person  *Person
-	project string
+	person       *Person
+	project      string
+	watchProject *string // nil keeps the conversation focus; an empty project scopes to private changes
 }
 
 // A stored trigger revision acts within the grants of the actor who configured it.
 func triggerSendAuthority(q *Request, t db.Trigger, target triggerTarget, manual bool) (triggerAuthor, bool, error) {
 	var author triggerAuthor
-	if target.session == nil || deref(target.session.BotID) != "" {
+	if target.session == nil {
+		return author, true, nil
+	}
+	saved, err := q.db().AuditTriggerAuthor(q.ctx(), db.AuditTriggerAuthorParams{TriggerID: t.ID, Revision: t.Revision, CreatedAt: tsOf(&t.CreatedAt)})
+	missing := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !missing {
+		return author, false, err
+	}
+	if saved.AgentSaved {
+		author.watchProject = &saved.ProjectID
+	}
+	if deref(target.session.BotID) != "" {
 		return author, true, nil
 	}
 	s, err := sessionByID(q, target.sessionID)
@@ -821,12 +903,8 @@ func triggerSendAuthority(q *Request, t db.Trigger, target triggerTarget, manual
 		author.person, author.project = q.person, q.agentRunProject
 		return author, true, nil // triggerManaged checked the caller's current grants.
 	}
-	saved, err := q.db().AuditTriggerAuthor(q.ctx(), db.AuditTriggerAuthorParams{TriggerID: t.ID, Revision: t.Revision, CreatedAt: tsOf(&t.CreatedAt)})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && saved.Author == "fleet" {
+	if missing || saved.Author == "fleet" {
 		return author, true, nil // Legacy and coordinator triggers were admitted as work of the target.
-	}
-	if err != nil {
-		return author, false, err
 	}
 	author.person, err = resolvePersonLive(q, saved.Author)
 	if err != nil {
@@ -893,7 +971,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var parts []threadPart
 	if len(t.IfChanged) > 0 {
 		var err error
-		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, now, manual); err != nil {
+		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, sender.watchProject, now, manual); err != nil {
 			return false, err
 		}
 	}
@@ -928,16 +1006,16 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var shared []db.Trigger
 	sharedScan := false
 	if len(t.IfChanged) > 0 {
-		// The message lists every change the target's change triggers watch, from the earliest of their cursors, so
-		// they all start after it: no change is reported twice or lost (fleet-triggers.md, Pass step 4).
-		all, sources, err := triggerTargetChanges(q, t, target)
+		// The message lists changes from the target's watches of this scope, from the earliest of their cursors.
+		// Each of those watches starts after the shared scan (fleet-triggers.md, Pass step 4).
+		all, sources, err := triggerTargetChanges(q, t, target, sender.watchProject)
 		if err != nil {
 			return false, err
 		}
 		if all.IfChanged != nil {
 			sharedScan = true
 			shared = sources[1:]
-			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, now, manual, sources...); err != nil {
+			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, sender.watchProject, now, manual, sources...); err != nil {
 				return false, err
 			}
 			if st.LimitsSignaled == nil {
@@ -995,9 +1073,9 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	return sent, commit(q, sent)
 }
 
-// triggerTargetChanges: t widened to every enabled change trigger of its target: the union of their kinds from the
-// earliest of their cursors. IfChanged stays nil when t is the target's only change trigger.
-func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Trigger, []db.Trigger, error) {
+// triggerTargetChanges shares the earliest cursor across enabled watches of the same target and scope.
+// IfChanged stays nil when no sibling shares the scan.
+func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget, watchProject *string) (db.Trigger, []db.Trigger, error) {
 	sessionID, botID := target.ref()
 	rows, err := q.db().TriggerList(q.ctx(), db.TriggerListParams{SessionID: sessionID, BotID: botID})
 	if err != nil {
@@ -1009,11 +1087,12 @@ func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Tr
 		if o.ID == t.ID || !o.Enabled || o.Shadow || len(o.IfChanged) == 0 {
 			continue
 		}
-		_, allowed, err := triggerSendAuthority(q, o, target, false)
+		author, allowed, err := triggerSendAuthority(q, o, target, false)
 		if err != nil {
 			return all, nil, err
 		}
-		if !allowed {
+		// A narrower scan must never advance a broader trigger's cursor or inherit its changes.
+		if !allowed || (watchProject == nil) != (author.watchProject == nil) || deref(watchProject) != deref(author.watchProject) {
 			continue
 		}
 		sources = append(sources, o)
@@ -1051,6 +1130,14 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		return triggerSendOne(q, t, target, slot, nil, "", now, manual)
 	}
 	keys, lines := threadGroups(all)
+	changes := map[string][]int64{}
+	if target.session != nil && !manual {
+		for _, part := range all {
+			if part.ChangeSeq != 0 {
+				changes[part.Thread] = append(changes[part.Thread], part.ChangeSeq)
+			}
+		}
+	}
 	if target.bot != nil && len(keys) > 1 && q.later != nil {
 		// A pass waking a bot on several subjects (48 problems after a duty) sends each in its own transaction after
 		// this one commits: one transaction for all held the bot's and every conversation's locks and a pool
@@ -1087,7 +1174,7 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		var ok bool
 		var err error
 		// A bot target: each subject's changes go to the bot's conversation for that subject, each its own turn.
-		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, now, manual)
+		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, now, manual, changes[k]...)
 		if err != nil {
 			return sent, err
 		}
@@ -1154,7 +1241,7 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 }
 
 // triggerSendOne: the trigger's message to its target for one thread ("" the main thread).
-func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, now time.Time, manual bool) (bool, error) {
+func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, now time.Time, manual bool, changeSeqs ...int64) (bool, error) {
 	var pmChange *pmChangeWake
 	if taskID, taskSubject := strings.CutPrefix(thread, "task:"); !manual && len(parts) > 0 && taskSubject && target.isPM(q) {
 		task, err := q.db().TaskGet(q.ctx(), taskID)
@@ -1234,6 +1321,11 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return false, logBlockedTrigger(q, agentSession{BotID: deref(target.session.BotID), ProjectID: deref(t.ProjectID)}, &t, legacyKey, cause, err)
 		}
+		if err == nil && len(changeSeqs) > 0 {
+			err = q.db().SessionTriggerChangesRecord(q.ctx(), db.SessionTriggerChangesRecordParams{
+				SessionID: target.sessionID, ChangeSeqs: changeSeqs, RequestID: rid,
+			})
+		}
 		return err == nil, err
 	}
 	b := target.bot
@@ -1311,7 +1403,7 @@ func triggerChangeText(project string, parts []string) string {
 
 // triggerChanges: the changes after the trigger's cursor that its condition names, classified by trigger_focus.go,
 // and the cursor and sent limits keys after them.
-func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, now time.Time, manual bool, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
+func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, watchProject *string, now time.Time, manual bool, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
 	var focus []string
 	var self, botID string
 	if target.bot != nil {
@@ -1390,7 +1482,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		}
 		if resync {
 			cursor = next
-			parts = append(parts, threadPart{"fleet", "change history after the last check was pruned; re-read your focus with task_page"})
+			parts = append(parts, threadPart{Thread: "fleet", Text: "change history after the last check was pruned; re-read your focus with task_page"})
 			shadow = append(shadow, triggerShadowMatch{Text: parts[0].Text})
 			break
 		}
@@ -1398,8 +1490,30 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
+		received := map[int64]bool{}
+		if self != "" && !manual && !t.Shadow && len(page) > 0 {
+			seqs := make([]int64, 0, len(page))
+			for _, c := range page {
+				seqs = append(seqs, c.Seq)
+			}
+			rows, err := q.db().SessionTriggerChangesReceived(q.ctx(), db.SessionTriggerChangesReceivedParams{
+				SessionID: self, ChangeSeqs: seqs,
+			})
+			if err != nil {
+				return nil, t.ChangeCursor, t.LimitsSignaled, err
+			}
+			for _, seq := range rows {
+				received[seq] = true
+			}
+		}
 		for _, c := range page {
+			if received[c.Seq] {
+				continue
+			}
 			p := deref(c.ProjectID)
+			if watchProject != nil && p != *watchProject {
+				continue
+			}
 			if c.Kind != "delivery" && subjectTasks != nil && (c.TaskId == nil || !subjectTasks[*c.TaskId]) {
 				continue
 			}
@@ -1453,7 +1567,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 				if c.Kind == "delivery" {
 					thread = "delivery:" + p + ":" + c.Id
 				}
-				parts = append(parts, threadPart{thread, s})
+				parts = append(parts, threadPart{Thread: thread, Text: s, ChangeSeq: c.Seq})
 				if t.Shadow {
 					shadow = append(shadow, triggerShadowMatch{Seq: c.Seq, At: formatTimeOpt(&c.At), Thread: thread, Text: s})
 				}
@@ -1498,7 +1612,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			log.Printf("trigger %s: limits: %v", t.ID, err) // a limits read problem never blocks the other changes
 		} else if len(signals) > 0 {
 			for _, s := range signals {
-				parts = append(parts, threadPart{"fleet:limits", s})
+				parts = append(parts, threadPart{Thread: "fleet:limits", Text: s})
 			}
 			keys = sent
 		}

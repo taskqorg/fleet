@@ -42,11 +42,12 @@
     "bot_get": {
       "read": true,
       "errors": [
+        403,
         404
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Read saved settings, scoped memory and runtime status by bot id. When editing bot.memory, use bot.memoryRevision as the baseRevision for bot_memory_save.",
+      "description": "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback.",
       "changes": [
         "bot",
         "execution",
@@ -60,23 +61,25 @@
       "read": false,
       "errors": [
         400,
+        403,
         404,
         409
       ],
       "auth": "project:projectId",
       "agent": "tool",
-      "description": "Save a new settings revision. A caller-generated botId and baseRevision 0 create a bot and its conversation without a subject. A bot's run does not save its own bot."
+      "description": "Save bot settings at baseRevision. A person creates a bot and its Home conversation with a new UUID and baseRevision 0. Instructions and SOUL are operator directives. A run may edit an existing bot in its execution project, subject to the configuration grant and the own-bot restriction. A profile, duty or host change returns an owner approval card. Retry the same save in the same conversation after approval."
     },
     "bot_memory_save": {
       "read": false,
       "errors": [
         400,
+        403,
         404,
         409
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Save the full project-scoped bot memory text. Set baseRevision to bot.memoryRevision from the bot_get response whose memory you edited. On 409 Bot memory changed. Reload before saving, call bot_get again, reconcile your edits with the latest bot.memory, then save the reconciled text using the latest bot.memoryRevision."
+      "description": "Save working memory using bot.memoryRevision as baseRevision. On 409, read bot_get and reconcile your edits with current bot.memory before retrying. A run can save only for the bot it works for in the bot project. Save historical text at the current baseRevision to restore it. Operator directives are stored independently in bot settings."
     },
     "bot_avatar_set": {
       "read": false,
@@ -520,16 +523,27 @@
         }
       }
     },
-    "BotGetRequest": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "botId"
-      ],
+    "RevisionProvenance": {
+      "type": "object", "additionalProperties": false, "required": ["actor"],
       "properties": {
-        "botId": {
-          "type": "string"
-        }
+        "actor": { "type": "string", "$comment": "human, bot:<id>, agent, or fleet" },
+        "executionId": { "type": "string" }
+      }
+    },
+    "BotSettingsRevision": {
+      "type": "object", "additionalProperties": false, "required": ["revision", "settings"],
+      "properties": { "revision": { "type": "integer" }, "settings": { "$ref": "#/$defs/BotSettings" }, "provenance": { "$ref": "#/$defs/RevisionProvenance" } }
+    },
+    "BotMemoryRevision": {
+      "type": "object", "additionalProperties": false, "required": ["revision", "memory"],
+      "properties": { "revision": { "type": "integer" }, "memory": { "type": "string" }, "provenance": { "$ref": "#/$defs/RevisionProvenance" } }
+    },
+    "BotGetRequest": {
+      "type": "object", "additionalProperties": false, "required": ["botId"],
+      "properties": {
+        "botId": { "type": "string" },
+        "settingsRevision": { "type": "integer", "minimum": 1 },
+        "memoryRevision": { "type": "integer", "minimum": 1 }
       }
     },
     "PausedBotRequests": {
@@ -549,6 +563,8 @@
         "bot"
       ],
       "properties": {
+        "settingsRevision": { "$ref": "#/$defs/BotSettingsRevision" },
+        "memoryRevision": { "$ref": "#/$defs/BotMemoryRevision" },
         "canEdit": { "type": "boolean" },
         "waiting": { "$ref": "#/$defs/PausedBotRequests" },
         "model": { "$ref": "#/$defs/BotModel", "$comment": "only for a profile that names a model line" },
@@ -601,6 +617,8 @@
         "bot"
       ],
       "properties": {
+        "approvalQuestionId": { "type": "string" },
+        "approvalState": { "$ref": "ops-sessions.schema.json#/$defs/ApprovalState" },
         "bot": {
           "$ref": "#/$defs/BotRecord"
         }

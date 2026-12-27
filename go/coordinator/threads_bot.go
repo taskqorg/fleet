@@ -39,6 +39,7 @@ func changeThread(c contract.Change) string {
 // threadPart: one change line and the thread it goes to.
 type threadPart struct {
 	Thread, Text string
+	ChangeSeq    int64
 }
 
 // threadGroups: the change lines grouped by thread in the order their threads first appear; several changes of one

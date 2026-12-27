@@ -1,3 +1,10 @@
+-- name: TriggerRevisionGet :one
+SELECT settings, provenance FROM trigger_revision WHERE trigger_id = $1 AND revision = $2;
+
+-- name: TriggerRevisionInsert :exec
+INSERT INTO trigger_revision(trigger_id, revision, settings, provenance) VALUES ($1, $2, $3, $4)
+ON CONFLICT (trigger_id, revision) DO NOTHING;
+
 -- Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
 
 -- name: TriggerGet :one
@@ -96,6 +103,21 @@ WHERE target.id = checked.id AND target.revision = checked.revision AND target.e
     JOIN change observed ON observed.seq = @change_cursor
     WHERE current.seq = target.change_cursor AND (current.xid, current.seq) > (observed.xid, observed.seq)
   );
+
+-- name: SessionTriggerChangesReceived :many
+-- A pending or cancelled queue item has no conversation message and has not covered the change.
+SELECT r.change_seq FROM session_trigger_change_receipt r
+WHERE r.session_id = $1 AND r.change_seq = ANY(sqlc.arg(change_seqs)::bigint[])
+  AND EXISTS (
+    SELECT 1 FROM message m
+    WHERE m.session_id = r.session_id AND m.request_id = r.request_id
+      AND m.source = 'trigger' AND m.tombstoned_at IS NULL
+  );
+
+-- name: SessionTriggerChangesRecord :exec
+INSERT INTO session_trigger_change_receipt(session_id, change_seq, request_id)
+SELECT @session_id, unnest(sqlc.arg(change_seqs)::bigint[]), @request_id
+ON CONFLICT (change_seq, session_id) DO UPDATE SET request_id = excluded.request_id;
 
 -- name: TriggerWakeQueued :one
 -- A trigger message still queued for the session: when it starts, the session reads its focus anyway, and the next

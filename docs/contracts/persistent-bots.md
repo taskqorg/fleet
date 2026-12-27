@@ -144,11 +144,23 @@ A run from before `works_for_bot_id` has its bot in `bot_id` or `spend_bot_id`.
 
 Two ways stay open. A shell on a host with a stored forge or site login can merge, close or deploy with that login's own command, and Fleet does not see it. A YouTrack issue that a bot creates becomes a Fleet task that no run created, so Fleet does not know that its worker works for the bot.
 
-One difference between the bot and the worker of a task: the worker keeps `pipeline_retry` and `job_retry`, because `publishing_rerun_failed` works on GitHub only and a GitLab worker has no other way to run a failed CI job again. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
+One difference between the bot and the worker of a task: the worker keeps `pipeline_retry` and `job_retry`, because `publishing_rerun_failed` works on GitHub only and a GitLab worker has no other way to run a failed CI job again. A bot still saves its own memory and manages its own triggers. The [settings and memory rules](#settings-authority-and-revision-history) apply to all runs.
 
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 
 Give a fresh native thread the memory body once in its instructions. A resumed Codex run with `bot_get` gets stable instructions pointing to that operation and the current memory revision after its request. Other resumed runs keep the body in their instructions.
+
+### Settings authority and revision history
+
+A run may save bot settings only for an existing bot in its execution project, with the director's configuration grant. The bot it works for remains closed to settings writes. An agent's change of profile, duty or execution hosts requires a Fleet owner approval card marked `humanOnly`. Fleet binds the card to the asking conversation, bot, base revision and exact proposed settings. `bot_settings_save` returns the approval state and question ID while the change waits. After approval, the same conversation retries the same proposed settings. A conflicting revision requires a fresh proposal. A person with the configuration grant creates bots. Duty changes by a person require Fleet owner authority.
+
+A run may save a trigger only within its execution project and for its own conversation or bot. The check applies to direct saves and conversation commands, including when the director administers Fleet. An agent-saved conversation trigger watches project changes only in the project recorded on that revision. It shares change scans only with triggers of the same watch scope.
+
+Each new settings, working memory and trigger revision records the actor and, for a run, its execution ID. Bot attribution follows the execution's recorded `works_for_bot_id` with its legacy fallbacks. Human, other agent and Fleet revisions retain their own actor kinds. Revisions that predate attribution may have no recorded actor. With the configuration grant, read past bot settings or memory through `bot_get` with `settingsRevision` or `memoryRevision`. Reapply those values with the corresponding save and current base revision. With the trigger management grant, read a past revision through `trigger_revision_get`. Restore it through `trigger_save` with `restoreRevision` and the current base revision. A restore creates a new revision and follows the same authority rules. Trigger settings from before Fleet started retaining snapshots are available only if Fleet still has that revision when it first records its history.
+
+### Operator directives and working memory
+
+**Operator directives** live in the existing Instructions field of bot settings. A signed-in person with the configuration grant owns those instructions and SOUL. Their settings revision advances independently of bot working memory. Automated wakes pin both revisions and receive the directives as developer instructions. Existing memory stays intact. Directors can still inspect and repair working memory. A run can write working memory only for the bot it works for, within that bot's project.
 
 Set `baseRevision` to the `bot.memoryRevision` read with the edited memory. Identical saves at the current or immediately preceding revision return current memory. Otherwise a stale base or intervening save returns `409 Bot memory changed. Reload before saving`.
 

@@ -95,9 +95,7 @@ func formatBotInstructions(base string, bc *botExecutionContext, resumed bool) s
 		header += ": " + strings.TrimSpace(bc.Purpose)
 	}
 	parts = append(parts, header)
-	if strings.TrimSpace(bc.Instructions) != "" {
-		parts = append(parts, "Bot instructions:\n"+strings.TrimSpace(bc.Instructions))
-	}
+	parts = append(parts, "Current operator directives:\n"+firstString(strings.TrimSpace(bc.Instructions), "None."))
 	if strings.TrimSpace(bc.Soul) != "" {
 		parts = append(parts, "Bot SOUL:\n"+strings.TrimSpace(bc.Soul))
 	}

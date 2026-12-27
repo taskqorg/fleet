@@ -73,6 +73,59 @@ func (q *Queries) NightlyCheck(ctx context.Context, arg NightlyCheckParams) (Nig
 	return i, err
 }
 
+const sessionTriggerChangesReceived = `-- name: SessionTriggerChangesReceived :many
+SELECT r.change_seq FROM session_trigger_change_receipt r
+WHERE r.session_id = $1 AND r.change_seq = ANY($2::bigint[])
+  AND EXISTS (
+    SELECT 1 FROM message m
+    WHERE m.session_id = r.session_id AND m.request_id = r.request_id
+      AND m.source = 'trigger' AND m.tombstoned_at IS NULL
+  )
+`
+
+type SessionTriggerChangesReceivedParams struct {
+	SessionID  string
+	ChangeSeqs []int64
+}
+
+// A pending or cancelled queue item has no conversation message and has not covered the change.
+func (q *Queries) SessionTriggerChangesReceived(ctx context.Context, arg SessionTriggerChangesReceivedParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, sessionTriggerChangesReceived, arg.SessionID, arg.ChangeSeqs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var change_seq int64
+		if err := rows.Scan(&change_seq); err != nil {
+			return nil, err
+		}
+		items = append(items, change_seq)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sessionTriggerChangesRecord = `-- name: SessionTriggerChangesRecord :exec
+INSERT INTO session_trigger_change_receipt(session_id, change_seq, request_id)
+SELECT $1, unnest($2::bigint[]), $3
+ON CONFLICT (change_seq, session_id) DO UPDATE SET request_id = excluded.request_id
+`
+
+type SessionTriggerChangesRecordParams struct {
+	SessionID  string
+	ChangeSeqs []int64
+	RequestID  string
+}
+
+func (q *Queries) SessionTriggerChangesRecord(ctx context.Context, arg SessionTriggerChangesRecordParams) error {
+	_, err := q.db.Exec(ctx, sessionTriggerChangesRecord, arg.SessionID, arg.ChangeSeqs, arg.RequestID)
+	return err
+}
+
 const triggerCreate = `-- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
                     daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by)
@@ -611,6 +664,49 @@ func (q *Queries) TriggerRecordScheduledFire(ctx context.Context, arg TriggerRec
 		arg.FiredAt,
 		arg.ID,
 		arg.EffectiveSince,
+	)
+	return err
+}
+
+const triggerRevisionGet = `-- name: TriggerRevisionGet :one
+SELECT settings, provenance FROM trigger_revision WHERE trigger_id = $1 AND revision = $2
+`
+
+type TriggerRevisionGetParams struct {
+	TriggerID string
+	Revision  int32
+}
+
+type TriggerRevisionGetRow struct {
+	Settings   []byte
+	Provenance []byte
+}
+
+func (q *Queries) TriggerRevisionGet(ctx context.Context, arg TriggerRevisionGetParams) (TriggerRevisionGetRow, error) {
+	row := q.db.QueryRow(ctx, triggerRevisionGet, arg.TriggerID, arg.Revision)
+	var i TriggerRevisionGetRow
+	err := row.Scan(&i.Settings, &i.Provenance)
+	return i, err
+}
+
+const triggerRevisionInsert = `-- name: TriggerRevisionInsert :exec
+INSERT INTO trigger_revision(trigger_id, revision, settings, provenance) VALUES ($1, $2, $3, $4)
+ON CONFLICT (trigger_id, revision) DO NOTHING
+`
+
+type TriggerRevisionInsertParams struct {
+	TriggerID  string
+	Revision   int32
+	Settings   []byte
+	Provenance []byte
+}
+
+func (q *Queries) TriggerRevisionInsert(ctx context.Context, arg TriggerRevisionInsertParams) error {
+	_, err := q.db.Exec(ctx, triggerRevisionInsert,
+		arg.TriggerID,
+		arg.Revision,
+		arg.Settings,
+		arg.Provenance,
 	)
 	return err
 }

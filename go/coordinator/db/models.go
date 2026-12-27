@@ -735,10 +735,11 @@ type BotAutomation struct {
 }
 
 type BotMemoryRevision struct {
-	BotID     string
-	Revision  int32
-	Memory    string
-	CreatedAt time.Time
+	BotID      string
+	Revision   int32
+	Memory     string
+	CreatedAt  time.Time
+	Provenance []byte
 }
 
 type BotRevision struct {
@@ -756,6 +757,7 @@ type BotRevision struct {
 	Duty           []byte
 	HomeHost       string
 	SpareHost      string
+	Provenance     []byte
 }
 
 type BotRun struct {
@@ -2394,6 +2396,12 @@ type SessionTransition struct {
 	TombstonedAt *time.Time
 }
 
+type SessionTriggerChangeReceipt struct {
+	SessionID string
+	ChangeSeq int64
+	RequestID string
+}
+
 type Store struct {
 	ID                    string
 	Kind                  string
@@ -2772,6 +2780,13 @@ type TriggerLog struct {
 	TriggerName     *string
 	TriggerRevision *int32
 	BotID           *string
+}
+
+type TriggerRevision struct {
+	TriggerID  string
+	Revision   int32
+	Settings   []byte
+	Provenance []byte
 }
 
 type Upload struct {

@@ -247,7 +247,8 @@ SELECT EXISTS(
 
 -- name: AuditTriggerAuthor :one
 -- Read the author of this trigger revision from its retained settings record.
-SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated
+SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated,
+       (actor LIKE 'execution:%')::boolean AS agent_saved, coalesce(project_id, '')::text AS project_id
 FROM audit_log
 WHERE target = 'trigger:' || @trigger_id::text AND field = 'revision' AND value = to_jsonb(@revision::int)
   AND at >= @created_at::timestamptz
