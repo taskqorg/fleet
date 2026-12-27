@@ -169,7 +169,14 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 
 func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext, cfg contract.Profile, ref *contract.DefinitionRef, tier contract.ModelClassDefinition, settings contract.PersonSettings, now int64, parentHarness string) ([]*candidate, error) {
 	var out []*candidate
+	effort, _ := jsonText(e.Effort)
 	for _, model := range orderedModelCandidates(tier, settings, now) {
+		if effort != "" {
+			if model.Harness != contract.ProfileHarnessCodex {
+				continue
+			}
+			model.Effort = &effort
+		}
 		harness := string(model.Harness)
 		cause := "placement:model-class:" + tier.Id + ":" + harness
 		if parentHarness != "" && harness != parentHarness {

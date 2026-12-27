@@ -203,12 +203,8 @@ var opLocks = map[string]func(b json.RawMessage) string{
 		}
 		return ""
 	},
-	"bot_stop": func(b json.RawMessage) string {
-		if id := jsonPathString(b, "botId"); id != "" {
-			return "bot:" + id
-		}
-		return ""
-	},
+	"bot_stop":     botStopLock,
+	"bot_stop_all": botStopLock,
 	"bot_avatar_set": func(b json.RawMessage) string {
 		if id := jsonPathString(b, "botId"); id != "" {
 			return "bot:" + id
@@ -393,6 +389,13 @@ func body(q *Request) any {
 		return struct{}{}
 	}
 	return b
+}
+
+func botStopLock(b json.RawMessage) string {
+	if id := jsonPathString(b, "botId"); id != "" {
+		return "bot:" + id
+	}
+	return ""
 }
 
 // reviewStartBody: a session_start that may run Fleet Review preflight. Non-review starts skip the quota pre-read;

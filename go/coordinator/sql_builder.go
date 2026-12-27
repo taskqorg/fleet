@@ -1085,7 +1085,7 @@ const sqlSessionSelect = `SELECT d.id, d.code, d.project_id, d.task_id, d.pipeli
  coalesce(ss.state,'idle') AS state, ss.harness,
  (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message,
  greatest(d.updated_at,ss.activity_at) AS activity_at, coalesce(ss.executions,0) AS executions, (SELECT count(*) FROM question oq WHERE oq.session_id=d.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::int AS open_questions
- FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id`
+ FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id WHERE d.tombstoned_at IS NULL`
 
 const sqlSessionBase = "WITH x AS (" + sqlSessionSelect + ")"
 
@@ -1093,7 +1093,7 @@ const sqlSessionBase = "WITH x AS (" + sqlSessionSelect + ")"
 const sqlSessionCountCols = `d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id, d.payload->'agentConfig'->>'id' AS profile_id,` + sessionModelCols + `, d.archived_at, d.actor`
 
 const sqlSessionCountSelect = `SELECT ` + sqlSessionCountCols + `, coalesce(ss.state,'idle') AS state
- FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id`
+ FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id WHERE d.tombstoned_at IS NULL`
 
 const sqlSessionCountBase = "WITH x AS (" + sqlSessionCountSelect + ")"
 

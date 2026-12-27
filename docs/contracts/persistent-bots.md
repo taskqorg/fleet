@@ -11,6 +11,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Function | How to cause it | Fleet record that proves it | Claude | Codex | Antigravity | Quick check, or other proof |
 |---|---|---|---|---|---|---|
 | **Someone reaches the bot** |   |   |   |   |   |   |
+| Direct conversation | `session_start {botId, effort?}` | A new subjectless bot conversation, titled from its first exchange. The optional effort applies to that conversation’s turns. | — | — | — | Quick check: new conversation |
 | Message | Write in the bot's conversation on the web, or `message_send`; wake `message` | `message` and the run that it started | — | — | Gets the bot's instructions inside the user message, not as system text (`go/executor/harness_acp.go`) | Quick check: hello |
 | Picture | Attach it to a message | `message` attachments and the run's start | Opens the file with `Read`, so its profile needs that tool (`go/executor/attachments.go`) | — (also given as image input) | Gets only the file's path (`go/executor/harness_acp.go`) | Quick check: hello |
 | File | Attach it to a message, or `artifact_save` then `message_send` | `message` attachments and the run's start | — | — | Gets only the file's path | Quick check: hello |
@@ -43,7 +44,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Swarm | Ask a general bot to lead a [Swarm](../designs/fleet-swarm.md#independent-verification) | Board plan, linked coordinator and child executions with actual harnesses, and verification posts | — | — | — | Separate on-demand [swarm check](../../config/skills/check-bots/SKILL.md#check-the-swarm) |
 | **Its life** |   |   |   |   |   |   |
 | Message during a run | Send with Steer while it works | `queued_message` state: `steered` reached the turn, `started` waited | No: waits for the next turn, no protocol session (`go/executor/harness_codex.go`) | Yes | No: waits for the next turn (`go/executor/harness_acp.go`) | Quick check: interrupt |
-| Stop | Stop the run, or `bot_stop` | `command` of kind `stop` and the run `cancelled` | — | — | — | Quick check: stop |
+| Stop | Stop one run with `bot_stop`, or request stops for all active turns with `bot_stop_all` | The normal stop outcome for each selected execution | — | — | — | Quick check: stop |
 | Pause and resume | Pause the bot, let a wake come, resume | `trigger_log` skip while paused, then one `bot-resume:` message | — | — | — | Quick check: pause |
 | New conversation | Run now, or start a conversation | A new conversation with its own native thread | — | — | — | Quick check: new conversation |
 | Same thread goes on | Write again in the conversation | The run's native session id | — | — | — | Quick check: answer |
@@ -67,6 +68,8 @@ A general bot's run is a run in its own project that works for it, a task's work
 Other bots keep their focus and their director's rights.
 
 ## Home and spare host
+
+Bot reads return up to 20 active turns newest first across the bot’s conversations, with the execution ID, session ID, subject, state and nullable start time. The nullable `conversationId` continues to identify the legacy subjectless destination. Stop all selects every visible active turn at the time of the request, including turns beyond the read limit. It uses the same authority and execution lifecycle as Stop.
 
 A turn of the bot's own conversation runs on `homeHost` (absent: the Fleet server, as `pds18-state.json` records it) or, when the home cannot take it, on `spareHost`, and on no other host. Both are settings of `bot_settings_save`, pinned to the turn with its other settings. An installation without that record and without a named host limits nothing.
 

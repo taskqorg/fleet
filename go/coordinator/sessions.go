@@ -356,6 +356,8 @@ type sessionPayload struct {
 	ReviewPending        bool                   `json:"reviewPending,omitempty"`
 	DeliveryID           string                 `json:"deliveryId,omitempty"`
 	AgentConfig          json.RawMessage        `json:"agentConfig,omitempty"`
+	Effort               string                 `json:"effort,omitempty"`
+	StartEffort          string                 `json:"startEffort,omitempty"`
 	StartRequest         string                 `json:"startRequest,omitempty"`
 	Role                 string                 `json:"role,omitempty"`
 	SiteTargetID         string                 `json:"siteTargetId,omitempty"`
@@ -564,6 +566,8 @@ func sessionPut(q *Request, s *agentSession) error {
 		AgentConfig:          s.AgentConfig,
 		ModelBinding:         s.ModelBinding,
 		StartRequest:         s.StartRequest,
+		Effort:               s.Effort,
+		StartEffort:          s.StartEffort,
 		Role:                 s.Role,
 		SiteTargetID:         s.SiteTargetID,
 		Preset:               s.Preset,

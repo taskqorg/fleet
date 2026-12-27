@@ -215,8 +215,7 @@ func verifyQueuedBotAuthority(q *Request, botID, projectID, directedBy string) e
 }
 
 // botConversation: the bot's conversation for a subject (fleet-conversations.md#rules), created when it has none and
-// opened again when archived. The empty subject is the bot's newest conversation without one: person messages and
-// direct runs.
+// opened again when archived. The empty subject resolves the legacy destination for bot-addressed messages and Run now.
 // botSubjectLock: the lock of the one conversation per (bot, subject); a caller waking several subjects in one
 // transaction takes them all before the first session lock (triggerSend).
 func botSubjectLock(botID, subject string) string { return "bot-subject:" + botID + ":" + subject }
@@ -1022,40 +1021,54 @@ func botResumeText(q *Request, b *botFull) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, error) {
-	out := contract.BotStopReply{BotId: r.BotId}
-	b, err := readBotFull(q, r.BotId)
+// stopBotRuns uses the standard execution stop lifecycle for a snapshot of the bot’s active turns.
+func stopBotRuns(q *Request, botID string, limit *int32) ([]contract.BotStopAllOutcome, error) {
+	b, err := readBot(q, botID)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	if err := botDirects(q, b.BotRecord); err != nil {
-		return out, err
+	if err := botDirects(q, b); err != nil {
+		return nil, err
 	}
 	if err := agentMayStopBot(q, b.Id); err != nil {
-		return out, err
+		return nil, err
 	}
-	execID, err := q.db().BotRunActive(q.ctx(), &b.Id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, nil
-	}
+	ids, err := q.db().BotRunsActive(q.ctx(), db.BotRunsActiveParams{BotID: &b.Id, Lim: limit})
 	if err != nil {
+		return nil, err
+	}
+	out := make([]contract.BotStopAllOutcome, 0, len(ids))
+	for _, id := range ids {
+		rep, err := requestExecutionStop(q, id, false)
+		if err != nil {
+			return nil, err
+		}
+		if err := settleBotRun(q, id); err != nil {
+			return nil, err
+		}
+		out = append(out, contract.BotStopAllOutcome{ExecutionId: id, Stop: rep.Stop})
+	}
+	return out, nil
+}
+
+func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, error) {
+	out := contract.BotStopReply{BotId: r.BotId}
+	stops, err := stopBotRuns(q, r.BotId, ptr(int32(1)))
+	if err != nil || len(stops) == 0 {
 		return out, err
 	}
-	stopRep, err := requestExecutionStop(q, execID, false)
-	if err != nil {
-		return out, err
-	}
-	if err := settleBotRun(q, execID); err != nil {
-		return out, err
-	}
-	out.Stopped = true
-	out.Stop = &stopRep.Stop
-	rec, err := readBotRun(q, execID)
+	out.Stopped, out.Stop = true, &stops[0].Stop
+	rec, err := readBotRun(q, stops[0].ExecutionId)
 	if err != nil {
 		return out, err
 	}
 	out.Run = &rec
 	return out, nil
+}
+
+func botStopAllOp(q *Request, r *contract.BotStopAllRequest) (contract.BotStopAllReply, error) {
+	stops, err := stopBotRuns(q, r.BotId, nil)
+	return contract.BotStopAllReply{BotId: r.BotId, Outcomes: stops}, err
 }
 
 // botRunsList reads BotRunsList walking execution_bot_run_created: sorting every bot run instead loads each run's

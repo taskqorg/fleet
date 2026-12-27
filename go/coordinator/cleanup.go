@@ -111,7 +111,7 @@ var referenceMap = []objectRef{
 	{table: "session", column: "created_by_execution_id", kind: "execution", mode: refKeep},
 	{table: "session", column: "created_by_session_id", kind: "session", mode: refKeep},
 	{table: "session", column: "source_session_id", kind: "session", mode: refKeep},
-	{table: "session", column: "bot_id", mode: refNone},
+	{table: "session", column: "bot_id", mode: refNone}, // Bot identity on direct and automated conversations.
 	{table: "message", column: "id", mode: refNone},
 	{table: "message", column: "project_id", kind: "project", mode: refOwn},
 	{table: "message", column: "execution_id", kind: "execution", mode: refNone},

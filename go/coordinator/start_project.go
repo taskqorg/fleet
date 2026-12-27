@@ -294,6 +294,15 @@ func sessionRunProfile(q *Request, s *agentSession) (runProfile, bool, error) {
 		r.Definitions = append(r.Definitions, classRef)
 		r.Harness, r.Model, r.Effort = "", "", nil
 	}
+	if s.Effort != "" && (r.Harness == "codex" || ac.ModelClass != "") {
+		r.Effort = jsonBytes(s.Effort)
+		if r.Harness == "codex" {
+			config := recOf(s.AgentConfig)
+			config["effort"] = r.Effort
+			r.AgentConfig = jsonBytes(config)
+			r.ProfileSha256 = frameHash(jsonValue(r.AgentConfig))
+		}
+	}
 	return r, true, nil
 }
 

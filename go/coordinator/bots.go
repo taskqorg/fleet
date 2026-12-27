@@ -27,6 +27,7 @@ func init() {
 	op("bot_run", botRunOp)
 	op("bot_pause", botPauseOp)
 	op("bot_stop", botStopOp)
+	op("bot_stop_all", botStopAllOp)
 	op("bot_runs", botRunsOp)
 	op("bot_tasks", botTasksOp)
 	op("bot_task_link", botTaskLinkOp)
@@ -86,6 +87,10 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 		return q.db().BotList(q.ctx(), db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
 	})
 	for _, row := range rows {
+		var active []contract.BotActiveRun
+		if err := json.Unmarshal(row.ActiveRuns, &active); err != nil {
+			return out, err
+		}
 		out.Bots = append(out.Bots, contract.BotListItem{
 			Id:             row.ID,
 			Code:           row.Code,
@@ -96,6 +101,7 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 			Paused:         row.Paused,
 			ConversationId: row.ConversationID,
 			ActiveRunId:    optStr(row.ActiveRunID),
+			ActiveRuns:     active,
 			LastRunState:   botListRunState(row.LastRunState),
 			LastRunAt:      formatTimePtr(nonEpoch(row.LastRunAt.Time)),
 			Avatar:         botAvatarOf(row.AvatarArtifactID, row.AvatarMediaType, row.AvatarStillArtifactID, row.AvatarGlow),
@@ -120,6 +126,10 @@ func readBotFull(q *Request, id string) (botFull, error) {
 	if row.Paused { // paused_by keeps the last pauser after a resume
 		pausedBy = row.PausedBy
 	}
+	var active []contract.BotActiveRun
+	if err := json.Unmarshal(row.ActiveRuns, &active); err != nil {
+		return botFull{}, err
+	}
 	rec := contract.BotRecord{
 		Id:             row.ID,
 		Code:           row.Code,
@@ -132,7 +142,8 @@ func readBotFull(q *Request, id string) (botFull, error) {
 		ConversationId: row.ConversationID,
 		PausedAt:       formatTimePtr(row.PausedAt),
 		PausedBy:       pausedBy,
-		ActiveRunId:    row.ActiveRunID,
+		ActiveRunId:    optStr(row.ActiveRunID),
+		ActiveRuns:     active,
 		LastRunAt:      formatTimePtr(firstTime(row.LastRunStartedAt, row.LastRunAt)),
 		LastRunState:   botRunStateOf(row.LastRunState),
 		Avatar:         botAvatarOf(row.AvatarArtifactID, row.AvatarMediaType, row.AvatarStillArtifactID, row.AvatarGlow),

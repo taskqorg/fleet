@@ -94,7 +94,7 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 		if *target.SessionId == sid {
 			out.Composer.Agent = &head.Agent
 		} else if ts, err := sessionByID(q, *target.SessionId); err == nil {
-			a := sessionAgentOf(ts.AgentConfig)
+			a := sessionAgentOf(&ts)
 			out.Composer.Agent = &a
 		}
 	}
@@ -187,7 +187,7 @@ func sessionViewHead(q *Request, s *agentSession, rows []db.SessionViewExecution
 	if s.CreatedAt != 0 {
 		h.CreatedAt = &s.CreatedAt
 	}
-	h.Agent = sessionAgentOf(s.AgentConfig)
+	h.Agent = sessionAgentOf(s)
 	st, err := q.db().SessionCodeAndState(q.ctx(), s.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return h, err
@@ -242,8 +242,8 @@ func sessionViewHead(q *Request, s *agentSession, rows []db.SessionViewExecution
 	return h, nil
 }
 
-// sessionAgentOf: the profile fields the composer chips show, from the session's stored agent configuration.
-func sessionAgentOf(raw json.RawMessage) contract.SessionAgent {
+// sessionAgentOf: the profile fields and effective effort the composer chips show.
+func sessionAgentOf(s *agentSession) contract.SessionAgent {
 	var cfg struct {
 		ID         string   `json:"id"`
 		Harness    string   `json:"harness"`
@@ -256,10 +256,10 @@ func sessionAgentOf(raw json.RawMessage) contract.SessionAgent {
 			Sandbox *bool  `json:"sandbox"`
 		} `json:"settings"`
 	}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &cfg)
+	if len(s.AgentConfig) > 0 {
+		_ = json.Unmarshal(s.AgentConfig, &cfg)
 	}
-	a := contract.SessionAgent{ProfileId: optStr(cfg.ID), Harness: optStr(cfg.Harness), Model: optStr(cfg.Model), Effort: optStr(cfg.Effort),
+	a := contract.SessionAgent{ProfileId: optStr(cfg.ID), Harness: optStr(cfg.Harness), Model: optStr(cfg.Model), Effort: optStr(firstString(s.Effort, cfg.Effort)),
 		Mode: optStr(cfg.Settings.Mode), Sandbox: cfg.Settings.Sandbox, Tools: []string{}, GitNetwork: cfg.GitNetwork}
 	for _, t := range cfg.Tools {
 		if t != "" {

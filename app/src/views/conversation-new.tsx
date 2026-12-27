@@ -33,7 +33,7 @@ export function NewConversation(props: { initialProject: string | null; initialR
   const alive = useAlive();
   const projects = useOp('project_list', {});
   // Recent: the projects of the latest conversations, newest first (sessions_list, latest activity first).
-  const recent = useOp('sessions_list', { group: 'none', sort: '-activity', limit: 50 }); // an ordering hint: sessions_list declares no changes, so it is read once
+  const recent = useOp('sessions_list', { group: 'none', sort: '-activity', limit: 50 }); // an ordering hint for the project picker
   const [project, setProject] = createSignal<string | null>(untrack(() => props.initialProject), { ownedWrite: true });
   const key = () => project() ?? '-';
   const presets = useOp('session_presets', () => {

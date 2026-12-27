@@ -234,6 +234,7 @@ type agentForkOf struct {
 type agentTransitionArgs struct {
 	SessionID        string          `json:"sessionId,omitempty"`
 	ProfileID        string          `json:"profileId,omitempty"`
+	Effort           *string         `json:"effort,omitempty"`
 	ProjectID        json.RawMessage `json:"projectId,omitempty"`
 	Account          json.RawMessage `json:"account,omitempty"`
 	WorkingDirectory *string         `json:"workingDirectory,omitempty"`
@@ -265,6 +266,8 @@ type agentSession struct {
 	ReviewBriefHash         string                 `json:"reviewBriefHash,omitempty"`
 	StartAliases            []string               `json:"startAliases,omitempty"`
 	ReviewPending           bool                   `json:"reviewPending,omitempty"`
+	Effort                  string                 `json:"effort,omitempty"`
+	StartEffort             string                 `json:"startEffort,omitempty"`
 	StartRequest            string                 `json:"startRequest,omitempty"`
 	Role                    string                 `json:"role,omitempty"`
 	SiteTargetID            string                 `json:"siteTargetId,omitempty"`
@@ -1254,7 +1257,7 @@ func init() {
 	op("project_readiness", projectReadiness)
 	op("session_transition", func(q *Request, r *contract.SessionTransitionRequest) (contract.SessionTransitionReply, error) {
 		given := bodyKeys(q)
-		args := agentTransitionArgs{SessionID: deref(r.SessionId), ProfileID: deref(r.ProfileId), CallerSessionID: deref(r.CallerSessionId)}
+		args := agentTransitionArgs{SessionID: deref(r.SessionId), ProfileID: deref(r.ProfileId), CallerSessionID: deref(r.CallerSessionId), Effort: r.Effort}
 		if given["projectId"] {
 			args.ProjectID = jsonBytes(r.ProjectId)
 		}

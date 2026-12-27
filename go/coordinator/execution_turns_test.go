@@ -1634,6 +1634,7 @@ func TestSQLRules(t *testing.T) {
 			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, nobody},
 			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
 			{"bot_stop", doc{"botId": other}, agents},
+			{"bot_stop_all", doc{"botId": other}, agents},
 			{"execution_stop", doc{"executionId": otherRun}, agents},
 			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, agents},
 			{"question_answer", doc{"questionId": budget, "answer": "approve"}, agents},
@@ -1932,6 +1933,135 @@ func TestSQLRules(t *testing.T) {
 			return err
 		}); err != nil || pinned != "invented-home invented-spare" {
 			t.Errorf("the hosts of the bot's turn: %q, %v", pinned, err)
+		}
+	})
+
+	// Direct conversations run in parallel. Their settings and titles stay independent of legacy routing,
+	// and a bulk stop must stop all of the requested bot’s turns without touching another bot's work.
+	t.Run("direct bot conversations", func(t *testing.T) {
+		headers := e.ownerHeaders()
+		bot, other := newID(), newID()
+		settings := doc{"name": "Invented bot", "purpose": "", "profileId": "bot-codex", "instructions": "", "soul": ""}
+		var home string
+		for _, id := range []string{bot, other} {
+			var reply contract.BotSettingsSaveReply
+			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": id, "baseRevision": 0, "settings": settings}, headers, &reply)
+			if id == bot {
+				home = deref(reply.Bot.ConversationId)
+			}
+		}
+		call := func(op string, input doc, want int) map[string]any {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/ops/"+op, input, headers)
+			if code != want {
+				t.Fatalf("%s: HTTP %d, want %d: %v", op, code, want, reply)
+			}
+			return reply
+		}
+		start := func(id, request, effort, message string) map[string]any {
+			t.Helper()
+			return call("session_start", doc{"botId": id, "requestId": request, "effort": effort, "text": message}, 200)
+		}
+		rid := newID()
+		first := start(bot, rid, "high", "Invented direct conversation")
+		second := start(bot, newID(), "low", "")
+		unrelated := start(other, newID(), "medium", "Invented unrelated conversation")
+		firstID, secondID := first["sessionId"], second["sessionId"]
+		if firstID == secondID || first["executionId"] == nil {
+			t.Fatalf("expected independent direct conversations: %v, %v", first, second)
+		}
+		if retry := start(bot, rid, "high", "Invented direct conversation"); retry["sessionId"] != firstID || retry["executionId"] != first["executionId"] || retry["existing"] != true {
+			t.Fatalf("retry did not return the original conversation and execution: %v", retry)
+		}
+		call("session_start", doc{"botId": bot, "requestId": rid, "effort": "low"}, 409)
+		call("session_start", doc{"botId": bot, "projectId": "fleet", "requestId": newID()}, 404)
+		var detail contract.BotGetReply
+		e.opInto(t, "bot_get", doc{"botId": bot}, headers, &detail)
+		if home == "" || deref(detail.Bot.ConversationId) != home || len(detail.Bot.ActiveRuns) != 1 || detail.Bot.ActiveRuns[0].SessionId != firstID {
+			t.Fatalf("unexpected bot detail before legacy routing: %+v", detail.Bot)
+		}
+
+		settings["name"] = "Renamed invented bot"
+		call("bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 1, "settings": settings}, 200)
+		var titleBy *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT title_by FROM session WHERE id = $1", firstID).Scan(&titleBy); err != nil || titleBy != nil {
+			t.Fatalf("bot rename changed automatic title eligibility: %v, %v", titleBy, err)
+		}
+
+		call("session_transition", doc{"sessionId": secondID, "effort": "high"}, 200)
+		var view contract.SessionViewReply
+		e.opInto(t, "session_view", doc{"sessionId": secondID}, headers, &view)
+		if deref(view.Head.Agent.Effort) != "high" {
+			t.Fatalf("session_view reported effort %q", deref(view.Head.Agent.Effort))
+		}
+		call("message_send", doc{"sessionId": secondID, "requestId": newID(), "text": "Invented follow-up"}, 200)
+		legacy := call("bot_run", doc{"botId": bot, "requestId": newID(), "text": "Invented Run now"}, 200)
+		legacyID := legacy["sessionId"]
+		if legacyID != home || legacyID == firstID || legacyID == secondID {
+			t.Fatalf("legacy Run now reused a direct conversation: %v", legacy)
+		}
+		for session, want := range map[any]string{firstID: "high", secondID: "high", legacyID: "medium"} {
+			context := call("session_context", doc{"sessionId": session}, 200)
+			if context["botId"] != bot {
+				t.Fatalf("session_context lost the bot association: %v", context)
+			}
+			var effort string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'effort' FROM execution WHERE session_id = $1 ORDER BY seq DESC LIMIT 1", session).Scan(&effort); err != nil || effort != want {
+				t.Fatalf("stored effort for %v = %q, %v, want %q", session, effort, err, want)
+			}
+		}
+
+		var listed contract.SessionsListReply
+		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}}, headers, &listed)
+		if len(listed.Sessions) != 3 {
+			t.Fatalf("bot filter returned %+v", listed.Sessions)
+		}
+		if changes := contract.Operations["sessions_list"].Changes; !slices.Equal(changes, []string{"session", "execution", "question", "bot"}) {
+			t.Fatalf("sessions_list invalidates on %v", changes)
+		}
+		var bots contract.BotListReply
+		e.opInto(t, "bot_list", doc{"projectId": "specq"}, headers, &bots)
+		item := slices.IndexFunc(bots.Bots, func(b contract.BotListItem) bool { return b.Id == bot })
+		if item < 0 || len(bots.Bots[item].ActiveRuns) != 3 || deref(bots.Bots[item].ConversationId) != legacyID {
+			t.Fatalf("bot list omitted the active conversations or legacy destination: %+v", bots.Bots)
+		}
+		var stopped contract.BotStopAllReply
+		e.opInto(t, "bot_stop_all", doc{"botId": bot}, headers, &stopped)
+		if len(stopped.Outcomes) != 3 {
+			t.Fatalf("bulk stop reported %+v", stopped)
+		}
+		for _, outcome := range stopped.Outcomes {
+			if outcome.Stop.State != "cancelled" || outcome.ExecutionId == unrelated["executionId"] {
+				t.Fatalf("unexpected stop outcome: %+v", outcome)
+			}
+		}
+		e.opInto(t, "bot_get", doc{"botId": other}, headers, &detail)
+		if len(detail.Bot.ActiveRuns) != 1 || detail.Bot.ActiveRuns[0].ExecutionId != unrelated["executionId"] {
+			t.Fatalf("bulk stop changed another bot's run: %+v", detail.Bot.ActiveRuns)
+		}
+
+		conn, err := pgx.Connect(e.ctx, testPGURL("fleet_app", e.dbName, e.sockDir, e.pgPort))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(e.ctx)
+		if _, err := conn.Exec(e.ctx, "SET fleet.project_ids='specq'"); err != nil {
+			t.Fatal(err)
+		}
+		order, err := sessionOrderOf(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, archived := range []bool{false, true} {
+			statement, args, err := sqlSessionPage(rowFilter{BotIDs: []string{bot}, Archived: archived}, order, nil, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan []byte
+			if err := conn.QueryRow(e.ctx, "EXPLAIN (FORMAT JSON, COSTS OFF) "+statement, args...).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("sessions_list archived=%t plan as fleet_app with fleet.project_ids=specq: %s", archived, plan)
 		}
 	})
 
