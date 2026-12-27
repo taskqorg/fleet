@@ -67,10 +67,11 @@ SELECT x.id, x.code, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x
  FROM experiment x WHERE x.id=$1;
 
 -- name: EntCardProjectCounts :one
+-- Project references need only the current code. Keep the aggregates inside CASE so even a generic plan skips them.
 SELECT coalesce((SELECT code FROM project_code WHERE project_id= @id::text AND current),'')::text AS code,
- (SELECT count(*) FROM task WHERE project_id= @id::text AND state IN ('queued','in_progress','waiting','paused'))::bigint AS open,
- (SELECT count(*) FROM execution WHERE project_id= @id::text AND state IN ('preparing','running'))::bigint AS running,
- (SELECT count(*) FROM question WHERE project_id= @id::text AND state='open' AND question_subject_live(id, task_id, data))::bigint AS questions;
+ (CASE WHEN @include_counts::boolean THEN (SELECT count(*) FROM task WHERE project_id= @id::text AND state IN ('queued','in_progress','waiting','paused')) ELSE 0 END)::bigint AS open,
+ (CASE WHEN @include_counts::boolean THEN (SELECT count(*) FROM execution WHERE project_id= @id::text AND state IN ('preparing','running')) ELSE 0 END)::bigint AS running,
+ (CASE WHEN @include_counts::boolean THEN (SELECT count(*) FROM question WHERE project_id= @id::text AND state='open' AND question_subject_live(id, task_id, data)) ELSE 0 END)::bigint AS questions;
 
 -- name: EntDeliveryPr :one
 -- A delivered pull request (delivery_history.go).

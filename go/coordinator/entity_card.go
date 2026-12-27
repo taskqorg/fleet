@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 type cardReader func(q *Request, id string) (*contract.EntityCardReply, error)
@@ -39,7 +40,7 @@ func init() {
 		if err != nil {
 			return contract.EntityCardReply{}, err
 		}
-		c, err := readCard(q, kind, id)
+		c, err := readCard(q, kind, id, true)
 		if err != nil {
 			return contract.EntityCardReply{}, err
 		}
@@ -91,7 +92,7 @@ func entityRefs(q *Request, r *contract.EntityRefsRequest) (contract.EntityRefsR
 		key := string(kind) + ":" + id
 		c, ok := seen[key]
 		if !ok {
-			if c, err = readCard(q, kind, id); err != nil && !isClientError(err) {
+			if c, err = readCard(q, kind, id, false); err != nil && !isClientError(err) {
 				return contract.EntityRefsReply{}, err
 			}
 			seen[key] = c
@@ -165,8 +166,12 @@ func cardTarget(q *Request, r *contract.EntityCardRequest, found map[string]cont
 }
 
 // readCard: one entity's card, nil when the caller may not see it.
-func readCard(q *Request, kind contract.EntityKind, id string) (*contract.EntityCardReply, error) {
-	c, err := cardReaders[kind](q, id)
+func readCard(q *Request, kind contract.EntityKind, id string, full bool) (*contract.EntityCardReply, error) {
+	reader := cardReaders[kind]
+	if kind == contract.EntityKindProject && !full {
+		reader = cardProjectReference
+	}
+	c, err := reader(q, id)
 	if c == nil || err != nil {
 		return nil, err
 	}
@@ -414,6 +419,14 @@ func projectName(content []byte) string {
 }
 
 func cardProject(q *Request, id string) (*contract.EntityCardReply, error) {
+	return readProjectCard(q, id, true)
+}
+
+func cardProjectReference(q *Request, id string) (*contract.EntityCardReply, error) {
+	return readProjectCard(q, id, false)
+}
+
+func readProjectCard(q *Request, id string, includeCounts bool) (*contract.EntityCardReply, error) {
 	if q.person != nil && !mayAccessProjectID(q.person, id) {
 		return nil, nil
 	}
@@ -421,7 +434,7 @@ func cardProject(q *Request, id string) (*contract.EntityCardReply, error) {
 	if err != nil || len(xs) == 0 {
 		return nil, err
 	}
-	r, err := q.db().EntCardProjectCounts(q.ctx(), id)
+	r, err := q.db().EntCardProjectCounts(q.ctx(), db.EntCardProjectCountsParams{ID: id, IncludeCounts: includeCounts})
 	if err != nil {
 		return nil, err
 	}

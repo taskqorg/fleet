@@ -47,6 +47,8 @@
 
 **Live state of many references.** `entity_refs {refs: [{kind, id} | {code} | {id}]}` (at most 200 per call) returns, in one read, `{items: [{ref, kind, id, code, state, title}]}` for the references the caller may see; a forbidden or unknown one is left out (the reference shows it as not visible). Its codes resolve in one query and each entity is read by its kind's card reader inside the one request, under the same grants as `entity_card`; the same entity twice is read once.
 
+Project references read the project title and current code. Only the full project card computes its open-task, running-execution and open-question counts.
+
 The app holds one live-state registry (`app/src/entity-cards.ts`):
 
 * Every rendered reference registers its entity when it mounts and releases it when it unmounts; references to the same entity share one entry (a count). A virtual list unmounts what scrolls away, so only what is rendered is held.
