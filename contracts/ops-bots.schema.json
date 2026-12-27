@@ -138,7 +138,9 @@
       "read": false,
       "errors": [
         400,
-        404
+        403,
+        404,
+        409
       ],
       "auth": "person",
       "agent": "tool",
@@ -995,6 +997,7 @@
         "botId": {
           "type": "string"
         },
+        "expectedExecutionId": {"type": "string", "$comment": "Stop only if this is still the currently selected active run."},
         "reason": {
           "type": "string"
         }

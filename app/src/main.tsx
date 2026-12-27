@@ -370,7 +370,7 @@ function App() {
     // A viewer may only read: its views are not kept (person_settings_set answers 403).
     if (st !== 'open' || !pr || !sectionOf(cur) || viewer() || wall()) return;
     const parsed = (VIEWS as string[]).includes(cur) ? parseView(l + (q ? '?' + q : '')) : null;
-    if (cur !== 'questions' || new URLSearchParams(q).get('scope') !== 'outside') noteView(cur, parsed ? formatView({ ...parsed, focus: undefined, sel: undefined }) : '/' + cur);
+    if (!parsed?.bot && (cur !== 'questions' || new URLSearchParams(q).get('scope') !== 'outside')) noteView(cur, parsed ? formatView({ ...parsed, focus: undefined, sel: undefined }) : '/' + cur);
     lastScreen.set(sectionOf(cur), cur);
     if (left && left !== cur) saveOnLeave(left, false);
     left = cur;

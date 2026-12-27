@@ -619,6 +619,7 @@ type rowFilter struct {
 	Search       *string
 	Archived     bool
 	BotIDs       []string
+	FoldQuiet    bool
 	Subjects     []string
 	Rooms        []string
 	Origins      []string
@@ -1135,18 +1136,21 @@ const sessionProjectIDs = `(CASE WHEN jsonb_typeof(d.payload->'focus'->'projectI
 
 // sessionOrigin: how a conversation began (contract SessionOrigin), first match: an agent step of a Lab trial (its
 // pipeline run has an experiment) or of a pipeline run; a fork (forkOf, session_fork); a bot's conversation, trigger
-// when it has a subject (a firing opens those, bots_runtime.go botConversation), bot without one; a start from a
+// when it has a subject (a firing opens those, bots_runtime.go botConversation), direct for session_start, else bot; a start from a
 // Telegram message (its start request is the update tg:<id>, telegram.go telegramDeliver); a start for a task by task
 // autostart, by an agent (created_by_session_id) or a delegation child; else a person's start.
 const sessionOrigin = `(CASE WHEN d.pipeline_run_id IS NOT NULL THEN CASE WHEN EXISTS (SELECT 1 FROM execution r WHERE r.id=d.pipeline_run_id AND r.experiment_id IS NOT NULL) THEN 'lab' ELSE 'pipeline' END
  WHEN jsonb_typeof(d.payload->'forkOf')='object' THEN 'fork'
- WHEN d.bot_id IS NOT NULL THEN CASE WHEN d.subject IS NULL THEN 'bot' ELSE 'trigger' END
+ WHEN d.bot_id IS NOT NULL THEN CASE
+   WHEN d.subject IS NOT NULL THEN 'trigger'
+   WHEN nullif(d.start_request,'') IS NOT NULL THEN 'direct'
+   ELSE 'bot' END
  WHEN d.payload->>'startRequest' LIKE '%:tg:%' THEN 'telegram'
  WHEN d.task_id IS NOT NULL AND (d.payload->>'startRequest' LIKE '%:autostart:%' OR d.created_by_session_id IS NOT NULL OR d.parent_execution_id IS NOT NULL) THEN 'task'
  ELSE 'person' END)`
 
 // sessionOrigins: the values of sessionOrigin (contract SessionOrigin), the origin filter's allowlist.
-var sessionOrigins = []string{"person", "trigger", "task", "telegram", "fork", "pipeline", "lab", "bot"}
+var sessionOrigins = []string{"person", "trigger", "task", "telegram", "fork", "pipeline", "lab", "bot", "direct"}
 
 // sessionAgent: the harness of the last execution, else the configured one (the row's harness mark and the agent group).
 const sessionAgent = "coalesce(x.harness,x.agent_harness)"
@@ -1155,12 +1159,15 @@ const sessionAgent = "coalesce(x.harness,x.agent_harness)"
 // (app/src/lists.ts compareKeys) places a live row where the server would. State groups follow attention order. The
 // project grouping puts the sessions waiting for an answer first, as one group with the empty key and the label
 // "waiting" (pages/conversations.md, owner 2026-11-25: Waiting for you first, then by project).
+const sessionAttentionGroup = `(CASE WHEN x.open_questions>0 THEN '1' WHEN x.state='failed' THEN '2' WHEN x.state IN ('preparing','running','waiting') THEN '3' ELSE '4' END)`
+
 var sessionGroups = map[string]string{
-	"none":    `left(x.id,0)`,
-	"project": `(CASE WHEN x.state='waiting' THEN '' ELSE coalesce(x.project_id,'~') END COLLATE "C")`,
-	"agent":   `(` + sessionLine + ` COLLATE "C")`,
-	"room":    `(coalesce('r:' || (` + sessionRoom + `),'~') COLLATE "C")`,
-	"state":   `(CASE x.state WHEN 'waiting' THEN '1' WHEN 'failed' THEN '2' WHEN 'running' THEN '3' WHEN 'preparing' THEN '4' WHEN 'idle' THEN '5' WHEN 'succeeded' THEN '6' ELSE '7' END)`,
+	"attention": sessionAttentionGroup,
+	"none":      `left(x.id,0)`,
+	"project":   `(CASE WHEN x.state='waiting' THEN '' ELSE coalesce(x.project_id,'~') END COLLATE "C")`,
+	"agent":     `(` + sessionLine + ` COLLATE "C")`,
+	"room":      `(coalesce('r:' || (` + sessionRoom + `),'~') COLLATE "C")`,
+	"state":     `(CASE x.state WHEN 'waiting' THEN '1' WHEN 'failed' THEN '2' WHEN 'running' THEN '3' WHEN 'preparing' THEN '4' WHEN 'idle' THEN '5' WHEN 'succeeded' THEN '6' ELSE '7' END)`,
 }
 var sessionGroupLabels = map[string]string{"project": "CASE WHEN x.state='waiting' THEN 'waiting' ELSE x.project_id END", "agent": sessionLineLabel, "room": sessionRoomLabel, "state": "x.state"}
 
@@ -1201,7 +1208,7 @@ func sessionOrderOf(group, sort *string) (sessionOrder, error) {
 	}
 	G, found := sessionGroups[g]
 	if !found {
-		return sessionOrder{}, fail(400, "group must be project, state, agent, room or none")
+		return sessionOrder{}, fail(400, "group must be project, state, agent, room, attention or none")
 	}
 	s := defaultSessionSort
 	if sort != nil {
@@ -1237,6 +1244,13 @@ func sessionScopeWhere(f rowFilter, p *[]any) []string {
 
 func sessionWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	c := sessionScopeWhere(f, p)
+	if f.FoldQuiet {
+		// Use the same stored verdict as bot_runs. Keep active, failed and questioning conversations visible.
+		c = append(c, `(`+sessionAttentionGroup+` <> '4' OR x.origin NOT IN ('bot','trigger') OR NOT coalesce((
+		 SELECT coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean)
+		 FROM execution e WHERE e.session_id=x.id AND e.bot_id=x.bot_id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+		 ORDER BY e.seq DESC LIMIT 1), false))`)
+	}
 	if f.PMProject != "" {
 		*p = append(*p, f.PMProject)
 		c = append(c, fmt.Sprintf("x.project_id=$%d AND x.profile_id='pm' AND x.bot_id IS NULL", len(*p)))
@@ -1367,7 +1381,7 @@ func sqlSessionOrigins(f rowFilter) (string, []any, error) {
 		return "", nil, err
 	}
 	base := sqlSessionBase
-	if f.Search == nil {
+	if f.Search == nil && !f.FoldQuiet {
 		base = sqlSessionCountBase
 	}
 	// One pass over every conversation the base gives: the shown ones by origin, then the hidden count.

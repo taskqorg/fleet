@@ -6,11 +6,11 @@ export type View = {
   view: ViewName; focus?: string; group?: string; preset?: string; project?: (string | null)[];
   q?: string; sel?: string[]; sort?: string; state?: string[]; archived?: boolean; triage?: 'unacknowledged'; changedSince?: string;
   /** Conversations: the hidden pipeline and Lab steps instead of the list (filter.listed false); how they began (filter.origin). */
-  steps?: boolean; origin?: string[]; extra?: Record<string, string | undefined>;
+  steps?: boolean; origin?: string[]; bot?: string; extra?: Record<string, string | undefined>;
   /** Not in the URL: projects the list leaves out (the person's ignored ones, OR-34; null is no project). Part of listKey and toPageParams. */
   exclude?: (string | null)[];
 };
-export type PageParams = { filter: { view?: string; pins?: boolean; state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; changedSince?: number; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
+export type PageParams = { filter: { view?: string; pins?: boolean; state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; changedSince?: number; archived?: boolean; listed?: boolean; origin?: SessionOrigin[]; botId?: string[] }; group?: string; sort?: string };
 
 // The one source of these lists is contracts/vocabulary.json; the coordinator reads the same file (go/contract Vocabulary).
 const L = vocabulary.lists;
@@ -18,7 +18,7 @@ export const TASK_STATES = L.tasks.states;
 export type TaskState = string;
 export const SESSION_STATES = L.conversations.states;
 /** How a conversation began (sessions_list origin, contract SessionOrigin). */
-export type SessionOrigin = 'person' | 'trigger' | 'task' | 'telegram' | 'fork' | 'pipeline' | 'lab' | 'bot';
+export type SessionOrigin = 'person' | 'trigger' | 'task' | 'telegram' | 'fork' | 'pipeline' | 'lab' | 'bot' | 'direct';
 export const SESSION_ORIGINS = L.conversations.origins as SessionOrigin[];
 export type SessionState = string;
 export const TASK_GROUPS = L.tasks.groups;
@@ -83,7 +83,7 @@ const choice = (field: 'group' | 'sort', allowed: readonly string[], def: string
   format: v => v[field] && v[field] !== def ? enc(v[field]!) : undefined,
   list: true,
 });
-const text = (field: 'q' | 'preset', list: boolean): Key => ({
+const text = (field: 'q' | 'preset' | 'bot', list: boolean): Key => ({
   parse: (v, raw) => { const x = dec(raw, true); if (x) v[field] = x; },
   format: v => v[field] ? enc(v[field]!) : undefined,
   list,
@@ -114,6 +114,7 @@ const TABLE: Record<ViewName, Record<string, Key>> = {
     sort: choice('sort', TASK_SORTS, DEFAULT_TASK_SORT),
   },
   conversations: {
+    bot: text('bot', true),
     archived: { parse: (v, raw) => { if (raw === '1') v.archived = true; }, format: v => v.archived ? '1' : undefined, list: true },
     steps: { parse: (v, raw) => { if (raw === '1') v.steps = true; }, format: v => v.steps ? '1' : undefined, list: true },
     origin: listKey_('origin', SESSION_ORIGINS),
@@ -159,7 +160,7 @@ export function viewProblem(v: unknown): string | null {
     else if (k === 'sort') { const ss = ORDER[name]!.sorts; if (!ss.includes(x as string)) return 'sort must be one of ' + ss.toSorted().join(', '); }
     else if (k === 'project') { if (!Array.isArray(x) || !x.every(i => i === null || (typeof i === 'string' && i !== ''))) return 'project must be a list of project ids or null'; }
     else if (k === 'sel') { if (!strs(x)) return 'sel must be a list of ids'; }
-    else if (k === 'q' || k === 'preset') { if (typeof x !== 'string') return k + ' must be a string'; }
+    else if (k === 'q' || k === 'preset' || k === 'bot') { if (typeof x !== 'string') return k + ' must be a string'; }
     else if (k === 'changedSince') { if (typeof x !== 'string' || !/^[1-9]\d{0,14}$/.test(x)) return 'changedSince must be an epoch time in milliseconds'; }
     else if (k === 'triage') { if (x !== 'unacknowledged') return 'triage must be unacknowledged'; }
     else if (k === 'archived' || k === 'steps') { if (typeof x !== 'boolean') return k + ' must be true or false'; }
@@ -217,7 +218,8 @@ export function listKey(v: View): string {
   return v.view + (q ? '?' + q : '') + (x ? '#exclude=' + x : '');
 }
 
-export function toPageParams(v: View): PageParams {
+/** resolvedBotId is the caller-scoped identity of the bot code in the URL. */
+export function toPageParams(v: View, resolvedBotId?: string): PageParams {
   const filter: PageParams['filter'] = {};
   // A state set equal to a Tasks system view travels by name: the coordinator resolves its states (counts-are-views). The
   // request follows the states alone, which the list key holds, so one key always sends one request.
@@ -235,6 +237,7 @@ export function toPageParams(v: View): PageParams {
   if (v.exclude?.length) filter.excludeProjectId = sortProjects(v.exclude);
   if (v.view === 'conversations') {
     filter.archived = !!v.archived;
+    if (v.bot && resolvedBotId) filter.botId = [resolvedBotId];
     if (v.steps) filter.listed = false;
     if (v.origin?.length) filter.origin = sorted(v.origin) as SessionOrigin[];
   }

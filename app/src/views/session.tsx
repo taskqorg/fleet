@@ -57,7 +57,7 @@ export function EffortChoice(p: { options?: string[]; value?: string; onChange: 
 
 export type SessionFrame = 'home' | 'conversations' | 'bot';
 
-type SessionProps = { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void; sourceBot?: string; message?: string };
+type SessionProps = { id: string; frame: SessionFrame; onClose?: () => void; onTitle?: (title: string) => void; sourceBot?: string; scopedBot?: string; message?: string };
 
 export function BotConversation(props: { session: string; bot: string }) {
   return <SessionView id={props.session} frame="bot" sourceBot={props.bot} />;
@@ -101,14 +101,14 @@ export function SessionView(props: SessionProps) {
         </article>
       </Match>
       <Match when={sessionId()} keyed>
-        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} message={props.message} routeItem={props.id} />}
+        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} scopedBot={props.scopedBot} message={props.message} routeItem={props.id} />}
       </Match>
     </Switch>
   );
 }
 
 /** How a conversation began (session_view head origin), in words. */
-const ORIGIN_WORDS: Record<string, string> = { person: 'a person', telegram: 'Telegram', trigger: 'a trigger', task: 'a task', bot: 'a bot', fork: 'a fork', pipeline: 'a pipeline', lab: 'Lab' };
+const ORIGIN_WORDS: Record<string, string> = { person: 'a person', telegram: 'Telegram', trigger: 'Automation', task: 'a task', bot: 'a bot', fork: 'a fork', pipeline: 'a pipeline', lab: 'Lab' };
 /** The subject as a link to its page where it has one (a task, a host), else its title. */
 function SubjectLink(props: { subject: string; title: string }) {
   const [, go] = useLocation();
@@ -137,10 +137,11 @@ function Session(props: SessionProps & { routeItem: string }) {
   const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true, omitCost: true }), { quiet: 1000 });
   const [verifiedTarget, setVerifiedTarget] = createSignal<string | null>(null, { ownedWrite: true });
   createEffect(() => [sDoc.data, sDoc.restored, props.id] as const, ([s, restored, id]) => { if (s && !restored) setVerifiedTarget(id); });
-  const s = () => sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;
+  const outsideBot = () => !!props.scopedBot && !!sDoc.data?.head && sDoc.data.head.botId !== props.scopedBot;
+  const s = () => outsideBot() || sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;
   useTalkContext(() => s() ? { project: s()?.projectId, bot: s()?.botId } : undefined);
-  const readFault = () => workFault('Conversation', sDoc.status);
-  const view = () => sDoc.data;
+  const readFault = () => workFault('Conversation', outsideBot() ? 404 : sDoc.status);
+  const view = () => s() ? sDoc.data : undefined;
   // The project's name for the head chip: project_list is one read every page shares.
   const projects = useOp('project_list', () => (s() ? {} : null));
   const project = createMemo(() => projects.data?.projects.find(p => rec(p).id === s()?.projectId));
@@ -244,7 +245,7 @@ function Session(props: SessionProps & { routeItem: string }) {
   // The URL a link to this session takes, in the frame it is open in.
   const here = (c: string) => `/${props.frame === 'home' ? 'home' : 'conversations'}/${encodeURIComponent(c)}`;
   createEffect(() => [s()?.code, sDoc.restored, props.routeItem] as const, ([code, restored, item]) => {
-    if (!code || restored || code === item || props.frame === 'bot') return;
+    if (!code || restored || code === item || props.frame === 'bot' || props.scopedBot) return;
     go(here(code) + (routeSearch() ? '?' + routeSearch() : '') + location.hash, { replace: true });
   });
   // Home keeps its frame. Another conversation from the Library bot thread opens in the standalone frame.
@@ -569,7 +570,11 @@ function Session(props: SessionProps & { routeItem: string }) {
             {/* How it began, what it is about, its projects (owner "ok" F1, 2026-11-26; fleet-conversations.md#entities). */}
             <Show when={s()?.origin}>
               <div class="sv-meta" data-ui="session-meta">
-                <span class="muted">Started by</span><span>{ORIGIN_WORDS[s()!.origin!] ?? s()!.origin}</span>
+                <Switch fallback={<><span class="muted">Started by</span><span>{ORIGIN_WORDS[s()!.origin!] ?? s()!.origin}</span></>}>
+                  <Match when={s()?.origin === 'trigger'}><span>Automation</span></Match>
+                  <Match when={s()?.origin === 'direct'}><span>Direct chat</span></Match>
+                  <Match when={s()?.origin === 'bot'}><span>Run</span></Match>
+                </Switch>
                 <Show when={s()?.subject}>
                   {sub => <><span class="muted">·</span><span class="muted">About</span><SubjectLink subject={sub()} title={s()?.subjectTitle || "Related work"} /></>}
                 </Show>
@@ -728,7 +733,7 @@ function Session(props: SessionProps & { routeItem: string }) {
         </article>
       }
     >
-      <Match when={sDoc.error && !s()}>
+      <Match when={(sDoc.error || outsideBot()) && !s()}>
         <article ref={el => { if (props.sourceBot) focusBotFrame(el); }} class="detail session-view" data-ui="detail" data-frame={props.sourceBot ? 'bot' : undefined} tabindex={-1} aria-label="Session">
           <div class="sv-main"><Show when={props.sourceBot}>{bot => <BotReturn bot={bot()} label={returnLabel()} />}</Show>
             <ErrorBanner text={readFault().text} onRetry={readFault().retry ? sDoc.reload : undefined} />

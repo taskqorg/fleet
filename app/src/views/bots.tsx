@@ -240,7 +240,7 @@ export function BotDetail(props: {
             <Show when={props.bot.conversationId}>
               {sid => <Button label="Talk to it" icon="messages-square" cls="bot-talk" onClick={() => openConversation(sid())} />}
             </Show>
-            <Button label={tab() === 'automations' ? 'Run bot now' : 'Run now'} icon="play" iconOnly={configurationTab()} kind="primary" busy={actionBusy()} onClick={() => void runAction('run')} />
+            <Button label={tab() === 'automations' ? 'Run bot' : 'Run'} icon="play" iconOnly={configurationTab()} kind="primary" busy={actionBusy()} onClick={() => void runAction('run')} />
             <Button label={(props.bot.paused ? 'Resume' : 'Pause') + (tab() === 'automations' ? ' bot' : '')} icon={props.bot.paused ? 'play' : 'pause'} iconOnly={configurationTab()} busy={actionBusy()} onClick={() => void runAction('pause')} />
             <Show when={props.bot.activeRunId}>
               <Button label="Stop" icon="circle-slash" iconOnly={configurationTab()} kind="danger" busy={actionBusy()} onClick={() => void runAction('stop')} />
@@ -393,7 +393,7 @@ function BotOverviewTab(props: {
 
 
       <Show when={failedOrUnconf().length > 0}>
-        <DetailSection title="Run problems & unconfirmed wakes" count={failedOrUnconf().length} href={props.tabHref('runs')} onOpen={() => props.onSelectTab('runs')}>
+        <DetailSection title="Run problems & unconfirmed runs" count={failedOrUnconf().length} href={props.tabHref('runs')} onOpen={() => props.onSelectTab('runs')}>
           <For each={failedOrUnconf().slice(0, 3)}>
             {r => (
               <ProblemRow
@@ -420,7 +420,7 @@ function BotOverviewTab(props: {
           <Switch>
             <Match when={props.runsRead.error}><ErrorBanner text="Run history unavailable." onRetry={props.runsRead.reload} /></Match>
             <Match when={!props.runsRead.data && props.runsRead.state === 'current'}><Skeleton rows={3} /></Match>
-            <Match when={true}><Empty text={currentRunHistory() ? 'No wake runs recorded yet.' : 'Current run history is unknown.'} /></Match>
+            <Match when={true}><Empty text={currentRunHistory() ? 'No runs recorded yet.' : 'Current run history is unknown.'} /></Match>
           </Switch>
         }>
           <BotRunsTable runs={props.runs.slice(0, 8)} projectNames={props.projectNames} lastObserved={!currentRunHistory()} />
@@ -496,7 +496,7 @@ function RunState(props: { run: BotRun; lastObserved?: boolean }) {
     <Show when={props.run.observation === 'unconfirmed' || !VALID_BOT_RUN_STATES.has(props.run.state)} fallback={
       <><StateBadge family="botRun" state={asBotRunState(props.run.state)} reason={reasonLabel(props.run.reason)} />
         <Show when={props.lastObserved}><span class="muted">Last observed</span></Show>
-        <Show when={props.run.quiet}><span class="muted">No action</span></Show></>
+        <Show when={props.run.quiet}><span class="muted">No action needed</span></Show></>
     }>
       <span class="badge t-attention bot-run-unknown"><Icon name="circle-dashed" /> Unknown outcome</span>
     </Show>
@@ -504,8 +504,8 @@ function RunState(props: { run: BotRun; lastObserved?: boolean }) {
 }
 
 function runEvidence(run: BotRun, fallback: string) {
-  return run.observation === 'unconfirmed' ? reasonLabel(run.reason) || 'Wake outcome could not be confirmed'
-    : runCause(run)?.text ?? (reasonLabel(run.reason) || (run.quiet ? 'No action' : sourceLabel(run.source) || fallback));
+  return run.observation === 'unconfirmed' ? reasonLabel(run.reason) || 'Run outcome could not be confirmed'
+    : runCause(run)?.text ?? (reasonLabel(run.reason) || (run.quiet ? 'No action needed' : sourceLabel(run.source) || fallback));
 }
 
 const runFilters = new Set<string>(['active', 'quiet', 'skipped', 'queued', 'failed', 'unconfirmed']);
@@ -533,20 +533,20 @@ function BotRunsTab(props: {
       { state: row.observation === 'unconfirmed' ? 'unconfirmed' : row.state, host: row.hostId, project: props.projectName }));
   });
   return (
-    <DetailSection title={props.automation ? props.automation + ' · Runs' : 'Wake and run history'} action={
+    <DetailSection title={props.automation ? props.automation + ' · Runs' : 'Run history'} action={
       <div class="row">
         <SearchField label="Search bot runs" value={query()} onInput={setQuery} onSearch={() => props.onSearch(query())} />
         <Show when={props.automation}><Button label="Automations" icon="arrow-left" iconOnly onClick={props.onCloseScope} /></Show>
       </div>
     }>
-      <p class="muted">{props.automation ? 'This automation' : 'All wakes'} · {props.botName} within {props.projectName}</p>
+      <p class="muted">{props.automation ? 'This automation' : 'All runs'} · {props.botName} within {props.projectName}</p>
       <Show when={props.read.data && !current() && !props.read.error}><p class="muted" role="status">Showing the last observed runs. Current outcomes are unknown.</p></Show>
       <Show when={props.read.error}>
         <ErrorBanner text={props.runs.length ? 'Current run history unavailable. Showing the last observed runs.' : 'Run history unavailable. Current outcomes are unknown.'} onRetry={props.read.reload} />
       </Show>
       <Show when={props.read.data} fallback={<Show when={!props.read.error}><Skeleton rows={4} /></Show>}>
         <Show when={filtered().length} fallback={<Show when={!props.read.error}>
-          <Empty text={!current() ? 'Current run history is unknown.' : props.runs.length ? 'No loaded runs match this search.' : 'No wake runs recorded for this scope.'} />
+          <Empty text={!current() ? 'Current run history is unknown.' : props.runs.length ? 'No loaded runs match this search.' : 'No runs recorded for this scope.'} />
         </Show>}>
           <ul class="bot-run-history" aria-label="Bot runs">
             <For each={filtered()} keyed={row => row.id}>{row =>

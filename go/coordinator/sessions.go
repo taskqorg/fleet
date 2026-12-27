@@ -250,6 +250,7 @@ func sessionsPageOf(q *Request, r *contract.SessionsListRequest, filter json.Raw
 	if err != nil {
 		return out, err
 	}
+	f.FoldQuiet = o.name == "attention" && len(f.BotIDs) == 1
 	limit := 100
 	if r.Limit != nil {
 		limit = pageLimit(float64(*r.Limit), 100)
