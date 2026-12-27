@@ -167,7 +167,8 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 }
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
-SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
+SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome,
+ execution_never_started(x)::boolean AS never_started FROM execution x
  WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND ($2::text IS NULL OR x.id = $2)
  AND ($3::text IS NULL OR x.session_id = $3)
@@ -207,6 +208,7 @@ type TaskAcceptanceExecutionRow struct {
 	ProfileID     string
 	AutomaticStop string
 	Outcome       string
+	NeverStarted  bool
 }
 
 // The task's latest primary run; with earlier, its latest run with a confirmed success. For acceptance, a run that
@@ -238,6 +240,7 @@ func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanc
 		&i.ProfileID,
 		&i.AutomaticStop,
 		&i.Outcome,
+		&i.NeverStarted,
 	)
 	return i, err
 }
@@ -1268,35 +1271,9 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 }
 
 const taskHasActiveLinkedExecutions = `-- name: TaskHasActiveLinkedExecutions :one
-WITH taskless AS MATERIALIZED (
- SELECT e.session_id,e.parent_execution_id,e.delegation IS NOT NULL AS delegated,e.data->>'pipelineRunId' AS pipeline_run_id
- FROM execution e
- WHERE e.task_id IS NULL
-   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
-   AND NOT (e.data ? 'receiptHistoryOnly')
-)
-SELECT EXISTS (
- SELECT 1
- FROM execution e
- WHERE e.task_id = $1
-   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
-   AND NOT (e.data ? 'receiptHistoryOnly')
- UNION ALL
- SELECT 1 FROM taskless e
- WHERE (
-  EXISTS (SELECT 1 FROM session s WHERE s.id = e.session_id AND s.task_id = $1)
-  OR EXISTS (
-   SELECT 1 FROM execution r LEFT JOIN session s ON s.id = r.session_id
-   WHERE r.id IN (CASE WHEN e.delegated THEN e.parent_execution_id END, e.pipeline_run_id)
-     AND ((e.delegated AND r.id = e.parent_execution_id) OR (r.kind = 'pipeline_run' AND r.id = e.pipeline_run_id))
-     AND coalesce(r.task_id,s.task_id) = $1
-  )
- )
-)::boolean
+SELECT task_has_active_linked_executions($1::text)::boolean
 `
 
-// Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
-// Resolve the JSON link before entering the parent lookup so it can use the primary key under RLS.
 func (q *Queries) TaskHasActiveLinkedExecutions(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasActiveLinkedExecutions, taskID)
 	var column_1 bool
@@ -1923,7 +1900,7 @@ func (q *Queries) TaskPausedRunStopCounts(ctx context.Context, taskID string) (T
 }
 
 const taskPendingWork = `-- name: TaskPendingWork :one
-SELECT (
+SELECT CASE WHEN (
  EXISTS (SELECT 1 FROM execution x WHERE x.task_id= $1
   AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
   AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
@@ -1943,19 +1920,22 @@ SELECT (
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
   AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1))
  OR ($2::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
-)::boolean
+) THEN true
+ WHEN $3::boolean THEN task_has_active_linked_executions($1)
+ ELSE false END::boolean
 `
 
 type TaskPendingWorkParams struct {
 	TaskID         *string
 	IncludeReplies bool
+	IncludeLinked  bool
 }
 
 // One EXISTS per way a run belongs to the task, each reached from the task through an index. Under row security the
 // enum state and kind conditions are not leakproof, so one EXISTS joining these ways with OR read every run in a
 // sequential scan (3.8 s on production, 2026-12-12, under the GLOBAL write lock; 5 ms this way).
 func (q *Queries) TaskPendingWork(ctx context.Context, arg TaskPendingWorkParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.IncludeReplies)
+	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.IncludeReplies, arg.IncludeLinked)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

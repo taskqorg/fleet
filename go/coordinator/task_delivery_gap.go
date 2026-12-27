@@ -524,7 +524,7 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return deliveredGap{}, err
 			}
-			_, offerErr := planTaskRecoveryOffer(q, t, latest, true)
+			_, offerErr := planTaskRecoveryOffer(q, t, latest, true, nil)
 			if errors.Is(offerErr, errRetainedResultReconciliation) {
 				req, err := taskAcceptancePolicy(t)
 				if err != nil {

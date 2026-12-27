@@ -861,30 +861,48 @@ func problemCode(seq int64) string { return "P-" + strconv.FormatInt(seq, 10) }
 // errNoOpenCause: a cause selector with no open Problem. Same 404 as errNotFound; the message lets run-gap rules tell it from an ID miss.
 var errNoOpenCause = fail(404, "No open problem for this cause")
 
-func problemFind(q *Request, id, cause string) (db.Problem, error) {
-	var p db.Problem
-	var err error
+func problemSelector(id, cause string) (db.ProblemDetailParams, error) {
 	switch {
 	case cause != "":
-		p, err = q.db().ProblemOpenGet(q.ctx(), cause)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return p, errNoOpenCause // an expected miss: the selector is a guess, not a fault
-		}
+		return db.ProblemDetailParams{Cause: &cause}, nil
 	case strings.HasPrefix(strings.ToUpper(id), "P-"):
-		n, perr := strconv.ParseInt(id[2:], 10, 64)
-		if perr != nil {
-			return p, fail(400, "Expected a problem code like P-12")
+		n, err := strconv.ParseInt(id[2:], 10, 64)
+		if err != nil {
+			return db.ProblemDetailParams{}, fail(400, "Expected a problem code like P-12")
 		}
-		p, err = q.db().ProblemBySeq(q.ctx(), n)
+		return db.ProblemDetailParams{Seq: &n}, nil
 	case id != "":
-		p, err = q.db().ProblemGet(q.ctx(), id)
+		return db.ProblemDetailParams{ID: &id}, nil
 	default:
-		return p, fail(400, "Expected id or cause")
+		return db.ProblemDetailParams{}, fail(400, "Expected id or cause")
 	}
+}
+
+func problemLookupError(err error, byCause bool) error {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return p, errNotFound
+		if byCause {
+			return errNoOpenCause // an expected miss: the selector is a guess, not a fault
+		}
+		return errNotFound
 	}
-	return p, err
+	return err
+}
+
+func problemFind(q *Request, id, cause string) (db.Problem, error) {
+	selector, err := problemSelector(id, cause)
+	if err != nil {
+		return db.Problem{}, err
+	}
+	var p db.Problem
+	switch {
+	case selector.Cause != nil:
+		p, err = q.db().ProblemOpenGet(q.ctx(), *selector.Cause)
+	case selector.Seq != nil:
+		p, err = q.db().ProblemBySeq(q.ctx(), *selector.Seq)
+	default:
+		p, err = q.db().ProblemGet(q.ctx(), *selector.ID)
+	}
+	return p, problemLookupError(err, selector.Cause != nil)
 }
 
 func problemOut(q *Request, p db.Problem) contract.ProblemRow {
@@ -1106,11 +1124,16 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 }
 
 func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGetReply, error) {
-	p, err := problemFind(q, deref(r.Id), deref(r.Cause))
+	selector, err := problemSelector(deref(r.Id), deref(r.Cause))
 	if err != nil {
 		return contract.ProblemGetReply{}, err
 	}
-	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
+	detail, err := q.db().ProblemDetail(q.ctx(), selector)
+	if err != nil {
+		return contract.ProblemGetReply{}, problemLookupError(err, selector.Cause != nil)
+	}
+	p := detail.Problem
+	out := contract.ProblemGetReply{Problem: problemOutNamed(q, p, detail.WaitsFor, map[string]db.ProblemOwnerInfoRow{}, true)}
 	// The paused-owner control uses its own operator check and shares identical
 	// reads with the recovery actions in this snapshot.
 	return memoReads(q, func(q *Request) (contract.ProblemGetReply, error) {

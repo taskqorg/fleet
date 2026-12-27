@@ -720,6 +720,79 @@ func (q *Queries) ProblemConnectionReader(ctx context.Context, arg ProblemConnec
 	return err
 }
 
+const problemDetail = `-- name: ProblemDetail :one
+SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until,
+ CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for
+FROM problem
+WHERE id = $1::text OR seq = $2::bigint
+ OR (cause = $3::text AND state = 'open')
+`
+
+type ProblemDetailParams struct {
+	ID    *string
+	Seq   *int64
+	Cause *string
+}
+
+type ProblemDetailRow struct {
+	Problem  Problem
+	WaitsFor string
+}
+
+func (q *Queries) ProblemDetail(ctx context.Context, arg ProblemDetailParams) (ProblemDetailRow, error) {
+	row := q.db.QueryRow(ctx, problemDetail, arg.ID, arg.Seq, arg.Cause)
+	var i ProblemDetailRow
+	err := row.Scan(
+		&i.Problem.ID,
+		&i.Problem.Seq,
+		&i.Problem.Cause,
+		&i.Problem.Source,
+		&i.Problem.Rule,
+		&i.Problem.ProjectID,
+		&i.Problem.Text,
+		&i.Problem.Data,
+		&i.Problem.State,
+		&i.Problem.Phase,
+		&i.Problem.OwnerBotID,
+		&i.Problem.Note,
+		&i.Problem.Work,
+		&i.Problem.QuestionID,
+		&i.Problem.Count,
+		&i.Problem.Misses,
+		&i.Problem.QuietWakes,
+		&i.Problem.Reopened,
+		&i.Problem.OpenedAt,
+		&i.Problem.SeenAt,
+		&i.Problem.PhaseAt,
+		&i.Problem.ClosedAt,
+		&i.Problem.CloseReason,
+		&i.Problem.TombstonedAt,
+		&i.Problem.WokenAt,
+		&i.Problem.WakeReason,
+		&i.Problem.StallSince,
+		&i.Problem.StallStage,
+		&i.Problem.StallDeadline,
+		&i.Problem.StallPassID,
+		&i.Problem.Severity,
+		&i.Problem.SnoozedUntil,
+		&i.Problem.WatchNoisyAt,
+		&i.Problem.SeenReadAt,
+		&i.Problem.NoteAt,
+		&i.Problem.HeldBy,
+		&i.Problem.HeldAt,
+		&i.Problem.HeldNeed,
+		&i.Problem.GivenTo,
+		&i.Problem.EmptyRunBy,
+		&i.Problem.Lifecycle,
+		&i.Problem.TargetKind,
+		&i.Problem.TargetID,
+		&i.Problem.DefectClass,
+		&i.Problem.DispositionUntil,
+		&i.WaitsFor,
+	)
+	return i, err
+}
+
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,

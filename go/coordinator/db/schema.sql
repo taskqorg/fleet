@@ -2512,6 +2512,7 @@ CREATE FUNCTION run_over(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT 
 CREATE FUNCTION task_derived_drift() RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_recompute(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_values(p_task text) RETURNS TABLE(project_id text, agent text, host text, started_at timestamp with time zone, open_questions integer, executions integer, last_agent text) LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION task_has_active_linked_executions(p_task text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_primary_attempt(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_deadline(r task_recovery) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_offer_retired(offer_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

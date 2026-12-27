@@ -636,6 +636,11 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		pendingWork = cache.pendingWork
 	} else {
 		pending, err := unscoped(q, func() (bool, error) {
+			if !lock && !txWrites(q.tx) && q.questionListTiming == nil {
+				return q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{
+					TaskID: &t.ID, IncludeReplies: true, IncludeLinked: true,
+				})
+			}
 			finishPending := q.startQuestionListGenericStall(questionListGenericStallPendingBeforeLinked)
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
 			finishPending()
@@ -1522,8 +1527,8 @@ type taskRecoveryOffer struct {
 	installedGap string
 }
 
-func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (taskRecoveryOffer, error) {
-	offer, err := planOrdinaryRecoveryOffer(q, t, latest, operator)
+func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool, acceptanceLatest *db.TaskAcceptanceExecutionRow) (taskRecoveryOffer, error) {
+	offer, err := planOrdinaryRecoveryOffer(q, t, latest, operator, acceptanceLatest)
 	var refusal *HTTPError
 	if !errors.As(err, &refusal) || refusal.Code >= 500 {
 		return offer, err
@@ -1538,7 +1543,7 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	return taskRecoveryOffer{delivery: &pr, installedGap: gap}, nil
 }
 
-func planOrdinaryRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (taskRecoveryOffer, error) {
+func planOrdinaryRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool, acceptanceLatest *db.TaskAcceptanceExecutionRow) (taskRecoveryOffer, error) {
 	var offer taskRecoveryOffer
 	existing, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
 	if err == nil {
@@ -1578,7 +1583,7 @@ func planOrdinaryRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceEx
 		return offer, nil
 	}
 	earlier := idleExecutionNeedsDecision(latest)
-	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
+	result, err := eligibleTaskResultWithLatest(q, t.ID, earlier, false, false, nil, acceptanceLatest)
 	if err != nil {
 		return offer, err
 	}
@@ -1605,7 +1610,7 @@ func planOrdinaryRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceEx
 }
 
 func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (*string, error) {
-	offer, err := planTaskRecoveryOffer(q, t, latest, operator)
+	offer, err := planTaskRecoveryOffer(q, t, latest, operator, nil)
 	if err != nil {
 		return nil, err
 	}

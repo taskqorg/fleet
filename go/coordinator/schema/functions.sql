@@ -2963,6 +2963,40 @@ CREATE OR REPLACE FUNCTION public.task_derived_values(p_task text)
 AS $function$ SELECT (SELECT t.project_id FROM task t WHERE t.id = p_task), (SELECT e.harness FROM execution e WHERE e.task_id = p_task AND e.state IN ('preparing', 'running') ORDER BY e.seq DESC LIMIT 1), (SELECT e.host_id FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1), (SELECT min(e.started_at) FROM execution e WHERE e.task_id = p_task), (SELECT count(*)::int FROM question q WHERE q.task_id = p_task AND q.state = 'open'), (SELECT count(*)::int FROM execution e WHERE e.task_id = p_task AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND NOT (e.data ? 'resumeReplacedBy')), (SELECT e.harness FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1) $function$;
 REVOKE ALL ON FUNCTION task_derived_values(p_task text) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION public.task_has_active_linked_executions(p_task text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+-- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+-- Resolve the JSON link before entering the parent lookup so it can use the primary key under RLS.
+WITH taskless AS MATERIALIZED (
+ SELECT e.session_id,e.parent_execution_id,e.delegation IS NOT NULL AS delegated,e.data->>'pipelineRunId' AS pipeline_run_id
+ FROM execution e
+ WHERE e.task_id IS NULL
+   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
+   AND NOT (e.data ? 'receiptHistoryOnly')
+)
+SELECT EXISTS (
+ SELECT 1
+ FROM execution e
+ WHERE e.task_id = p_task
+   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
+   AND NOT (e.data ? 'receiptHistoryOnly')
+ UNION ALL
+ SELECT 1 FROM taskless e
+ WHERE (
+  EXISTS (SELECT 1 FROM session s WHERE s.id = e.session_id AND s.task_id = p_task)
+  OR EXISTS (
+   SELECT 1 FROM execution r LEFT JOIN session s ON s.id = r.session_id
+   WHERE r.id IN (CASE WHEN e.delegated THEN e.parent_execution_id END, e.pipeline_run_id)
+     AND ((e.delegated AND r.id = e.parent_execution_id) OR (r.kind = 'pipeline_run' AND r.id = e.pipeline_run_id))
+     AND coalesce(r.task_id,s.task_id) = p_task
+  )
+ )
+)::boolean
+$function$;
+
 CREATE OR REPLACE FUNCTION public.task_primary_attempt(x execution)
  RETURNS boolean
  LANGUAGE sql
