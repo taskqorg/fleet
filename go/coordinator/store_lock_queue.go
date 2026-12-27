@@ -49,12 +49,20 @@ func queueEntryOf(ctx context.Context, now time.Time) queueEntry {
 }
 
 func (q *transactionQueue) enter(ctx context.Context, spanName string) (release func(), waited time.Duration, arrived time.Time, err error) {
+	return q.admit(ctx, spanName, false)
+}
+
+func (q *transactionQueue) admit(ctx context.Context, spanName string, try bool) (release func(), waited time.Duration, arrived time.Time, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, time.Time{}, err
 	}
 	w := &transactionWaiter{ready: make(chan struct{}), queueEntry: queueEntryOf(ctx, time.Now())}
 	arrived = w.since
 	q.mu.Lock()
+	if try && q.entries.Len() != 0 {
+		q.mu.Unlock()
+		return nil, 0, arrived, nil
+	}
 	entry := q.entries.PushBack(w)
 	first := entry.Prev() == nil
 	if !first {
