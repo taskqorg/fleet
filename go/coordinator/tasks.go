@@ -1828,7 +1828,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 	}
-	if t.AutoAccept && !proofMissing && !judge {
+	if t.AutoAccept && !selected.requireHuman && !proofMissing && !judge {
 		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
 	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing && !judge {

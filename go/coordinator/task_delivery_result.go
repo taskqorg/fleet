@@ -1785,6 +1785,12 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 			return reconciled, err
 		}
 	}
+	if allowLiveEvidence && latestEndedFailed(run) && run.Outcome == "" {
+		reported, ok, err := visualReportingContinuation(q, t, pr, run)
+		if err != nil || ok {
+			return reported, err
+		}
+	}
 	if allowLiveEvidence && (requireReport || needsDesignSelection(t)) && run.Outcome == "" && run.Kind == db.ExecutionKindAgentRun &&
 		run.State == db.ExecutionStateSucceeded && run.Observation == db.ObservationConfirmed {
 		liveEvidence, err = visualInstalledEvidence(q, t, pr, run)
@@ -1806,8 +1812,8 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	return result, err
 }
 
-// visualReportingContinuation: the turn that published the head ended without a work report (it waited for its review),
-// and a later turn of its conversation, admitted to the same design, reported success and published no other head.
+// visualReportingContinuation selects a later successful turn of the publisher's conversation.
+// A failed publisher can supply originals only for a verified, independently reviewed installation.
 // That turn supplies the result; the originals of the publisher and of the turns between stay part of it.
 func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, publisher db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, bool, error) {
 	var none taskAcceptanceResult
@@ -1819,6 +1825,13 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
 		publisher.SessionID == nil || deref(latest.SessionID) != *publisher.SessionID {
 		return none, false, nil
+	}
+	failedPublisher := publisher.State == db.ExecutionStateFailed
+	if failedPublisher {
+		ok, err := visualInstalledContinuation(q, t, pr, publisher, latest)
+		if err != nil || !ok {
+			return none, false, err
+		}
 	}
 	published, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: "github.com",
@@ -1850,7 +1863,49 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 		result.required = append(result.required, originals...)
 	}
 	result.delivery = &pr
+	result.requireHuman = failedPublisher
 	return result, true, nil
+}
+
+func visualInstalledContinuation(q *Request, t db.Task, pr deliveryMergedPR, publisher, latest db.TaskAcceptanceExecutionRow) (bool, error) {
+	requirement, err := taskLiveCheck(t)
+	_, installed := deliveryCheckInstallation(pr)
+	if err != nil || !installed || requirement == "" || t.HeldBy != nil {
+		return false, err
+	}
+	landed, _ := time.Parse(time.RFC3339, pr.DeliveredAt) // validated by deliveryCheckInstallation
+	if latest.StartedAt == nil || latest.StartedAt.Before(landed) || latest.EndedAt == nil || latest.EndedAt.Before(*latest.StartedAt) {
+		return false, nil
+	}
+	// This recovery requires the check of this exact installation. The proof
+	// can come from a turn before the current result.
+	verified, err := taskDeliveryMilestone(q, t, requirement, pr)
+	if err != nil || verified == nil {
+		return false, err
+	}
+	if err := guardDeliveredSelection(q, t, publisher.ID, pr); err != nil {
+		return false, err
+	}
+	reviewed, err := q.db().TaskDeliveryHasIndependentReview(q.ctx(), db.TaskDeliveryHasIndependentReviewParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: "github.com",
+		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *publisher.SessionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !reviewed {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if needsDesignSelection(t) {
+		if _, err := visualResultAdmissions(q, t, publisher.ID); err != nil {
+			return false, err
+		}
+	}
+	rejected, err := deliveryRejectedEarlier(q, t.ID, publisher.ID, pr)
+	if rejected {
+		return false, fail(409, "The delivered result was previously rejected.")
+	}
+	return !rejected, err
 }
 
 func abandonedVisualPublisher(t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) bool {
