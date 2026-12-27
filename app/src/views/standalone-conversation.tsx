@@ -1,6 +1,7 @@
 import { Match, Show, Switch, createMemo, createSignal, onSettled, useContext } from 'solid-js';
 import { Button, Composer, DetailHead, DetailSection, DropZone, ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
 import { AccessChanged, authorizedDraftScope, createDraftPersistence, online, prepareSending, sendingId, submissionKey, unknownOutcome, useAlive, writeOnce } from '../api.ts';
+import { botChangeDraft } from '../bot-conversation-route.ts';
 import { isCode } from '../codes.ts';
 import { RouteFrameContext, closeWork, useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
@@ -127,10 +128,22 @@ function SeparateBotChat(props: { id: string; project?: string; onClose: () => v
   const [open, setOpen] = createSignal(false);
   const [effort, setEffort] = createSignal<{ generation: number; profile: string; value?: string }>();
   const chosen = () => effort()?.generation === access.value.generation && effort()?.profile === target()?.settings.profileId ? effort()?.value : undefined;
-  const scope = () => authorizedDraftScope({ kind: 'project', id: props.id, roleId: 'new-chat-with-bot' });
+  const change = () => botChangeDraft(props.id);
+  const scope = () => authorizedDraftScope({ kind: 'project', id: props.id, roleId: 'new-chat-with-bot' }, change()?.source);
   const draft = createMemo(() => access.value.identity ? createDraftPersistence(scope()) : undefined);
+  const fill = createMemo(() => {
+    const persistence = draft(), request = change();
+    if (!target() || !request || !persistence) return;
+    try {
+      return { text: persistence.read() || request.text, seq: access.value.generation };
+    } catch {
+      // The shared composer reports a draft read failure. Do not overwrite an unread draft.
+      return undefined;
+    }
+  });
   const reason = () => !online.value ? 'Offline'
     : read.error ? 'Bot unavailable' : !target() ? 'Checking the bot'
+    : read.data?.canEdit === false ? 'This account can only read this bot'
     : props.project && props.project !== target()?.projectId ? 'The bot is outside the selected project' : undefined;
   let panelRoot: HTMLElement | undefined;
   const close = () => {
@@ -180,7 +193,7 @@ function SeparateBotChat(props: { id: string; project?: string; onClose: () => v
             <Button label="Apply" kind="primary" onClick={close} />
           </DetailSection>}
         </Show>
-        <Composer placeholder="Message" disabledReason={reason()} draftPersistence={draft()} onSend={send}
+        <Composer placeholder="Message" disabledReason={reason()} draftPersistence={draft()} fill={fill()} onSend={send}
           onAttach={files.add} attachments={files.items} onRemoveAttachment={files.remove}
           chips={target() ? [{ key: 'model', icon: 'bot', label: chosen() ? `${effortName(chosen()!)} effort override` : target()!.settings.profileId,
             tip: 'Switch profile, model or effort', onClick: () => setOpen(v => !v) }] : []} />

@@ -1,4 +1,5 @@
-import { currentUrl, navigate } from './router.ts';
+import { access } from './access.ts';
+import { navigate } from './router.ts';
 
 const decode = (segment: string) => {
   try { return decodeURIComponent(segment); } catch { return segment; }
@@ -13,14 +14,6 @@ export type BotReturnView = { detail: number; tree: number; work: number; standa
 
 export function botReturnView(): BotReturnView | undefined {
   return history.state?.botReturnView;
-}
-
-export function openBotConversation(session: string, view: BotReturnView, bot?: string) {
-  const canonical = `/conversations/${encodeURIComponent(session)}`;
-  history.replaceState({ ...history.state, botReturnView: view }, '');
-  navigate(bot ? `${canonical}/from/${encodeURIComponent(bot)}` : canonical, {
-    state: { botConversationOrigin: currentUrl(), botReturnView: view },
-  });
 }
 
 export function botConversationOrigin() {
@@ -41,4 +34,16 @@ export function openStandaloneFromBotConversation(session: string) {
 export function returnToBot(bot: string) {
   if (botConversationOrigin()) history.back();
   else navigate('/library/bots/' + encodeURIComponent(bot), { replace: true, state: { focusTalkToBot: true } });
+}
+
+
+export function botChangeComposer(botId: string, source: string, text: string) {
+  return { botChange: { botId, source, text, identity: access.value.identity } };
+}
+
+export function botChangeDraft(botId: string): { source: string; text: string } | undefined {
+  const draft = history.state?.botChange;
+  if (draft?.botId === botId && typeof draft.source === 'string' && typeof draft.text === 'string'
+    && draft.identity?.identityKey === access.value.identity?.identityKey && draft.identity?.grantsVersion === access.value.identity?.grantsVersion
+    && access.value.identity) return draft;
 }

@@ -4,7 +4,7 @@
 
 **App routes:**
 * `/conversations/C-FLT-12`: opened from Conversations, from a project's Sessions facet, from a link or from Spotlight; the rail highlights Conversations.
-* `/conversations/C-FLT-12/from/B-FLT-1`: opened from **Talk to it** in a Library bot's detail; the rail and shell title identify Library.
+* `/conversations/C-FLT-12/from/B-FLT-1`: a historical Library conversation link; the rail and shell title identify Library.
 * `/conversations/<uuid>` (the current route) redirects to the code URL ([OR-38](../owner-rules.md), UR-69).
 
 These URLs render the same session view in their respective [frames](#frames). Library entry uses the conversation code when available and accepts the session id when the code has yet to load.
@@ -48,10 +48,10 @@ From top to bottom, then the context panel on the right:
 | Opened from | URL | Frame |
 |---|---|---|
 | Conversations, a project's Sessions facet, a link, Spotlight | `/conversations/C-…` | The work area of Conversations, the session list stays in the control column with the row selected ([OR-24](../owner-rules.md), [OR-47](../owner-rules.md)). |
-| Library › Bots › Talk to it | `/conversations/C-…/from/B-…` | Full width with a labelled return arrow and a Library return action in the menu. Browser Back and the return action restore the bot's tab, opener focus and scroll for an in-app visit. A direct link can return to the bot's Overview. The menu can open the standalone conversation. |
+| Historical Library bot link | `/conversations/C-…/from/B-…` | Full width with a labelled return arrow and a Library return action in the menu. Browser Back and the return action restore the bot's tab, opener focus and scroll when an in-app origin is present. A direct link can return to the bot's Overview. The menu can open the standalone conversation. |
 | A phone (390 px) | any session frame | The view fills the screen above the bottom bar. The context panel is a sheet opened from the Context toggle in the shell header ([OR-60](../owner-rules.md)). |
 
-The Library frame applies to the conversation opened from **Talk to it**. Opening another conversation from its thread uses that conversation’s standalone frame.
+New chat from Library opens the canonical standalone conversation and keeps the Library return. Existing Library-framed links still open their historical conversation.
 
 ## States
 

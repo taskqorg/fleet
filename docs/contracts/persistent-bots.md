@@ -15,7 +15,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Message | Write in the bot's conversation on the web, or `message_send`; wake `message` | `message` and the run that it started | — | — | Gets the bot's instructions inside the user message, not as system text (`go/executor/harness_acp.go`) | Quick check: hello |
 | Picture | Attach it to a message | `message` attachments and the run's start | Opens the file with `Read`, so its profile needs that tool (`go/executor/attachments.go`) | — (also given as image input) | Gets only the file's path (`go/executor/harness_acp.go`) | Quick check: hello |
 | File | Attach it to a message, or `artifact_save` then `message_send` | `message` attachments and the run's start | — | — | Gets only the file's path | Quick check: hello |
-| Run now | Press Run now, or `bot_run`; wake `manual` | Run history: cause `manual` | — | — | — | Quick check: new conversation |
+| Run now | Press Run now on a named automation, or call `bot_run`; wake `manual` | Run history: cause `manual` | — | — | — | Quick check: new conversation |
 | Talk about a Problem | Open the Problem and talk to the bot, or `problem_talk`; wake `manual` | Run history and the Problem's conversation | — | — | — | Not in it: same path as Run now |
 | Message from another bot or agent | `message_send` to the bot's conversation | `message` with the sending run | — | — | — | Quick check: pause |
 | Mention in a room | `board_post` that names the bot | `board_message` mentions, then a `board-wake:` message | — | — | — | Quick check: helpers |
@@ -46,7 +46,7 @@ A new wake cause needs a row here that names it as ``wake `<cause>` `` ([design 
 | Message during a run | Send with Steer while it works | `queued_message` state: `steered` reached the turn, `started` waited | No: waits for the next turn, no protocol session (`go/executor/harness_codex.go`) | Yes | No: waits for the next turn (`go/executor/harness_acp.go`) | Quick check: interrupt |
 | Stop | Stop one run with `bot_stop`, or request stops for all active turns with `bot_stop_all` | The normal stop outcome for each selected execution | — | — | — | Quick check: stop |
 | Pause and resume | Pause the bot, let a wake come, resume | `trigger_log` skip while paused, then one `bot-resume:` message | — | — | — | Quick check: pause |
-| New conversation | Run now, or start a conversation | A new conversation with its own native thread | — | — | — | Quick check: new conversation |
+| New conversation | New chat, or `session_start {botId}` | A new conversation with its own native thread | — | — | — | Quick check: new conversation |
 | Same thread goes on | Write again in the conversation | The run's native session id | — | — | — | Quick check: answer |
 | Branch a conversation | `session_fork` | Fork record | — | — | No native branch: gets a summary (`go/coordinator/agent_context.go`) | Not in it: by hand |
 | Long conversation: fresh thread | PM profile only, after 100 turns | Handoff with strategy `pm_rollover` | not built for other profiles | not built for other profiles | not built for other profiles | Not in it: [PM rollover](../execution-continuity.md#pm-rollover) |
@@ -162,6 +162,14 @@ A run may save bot settings only for an existing bot in its execution project, w
 A run may save a trigger only within its execution project and for its own conversation or bot. The check applies to direct saves and conversation commands, including when the director administers Fleet. An agent-saved conversation trigger watches project changes only in the project recorded on that revision. It shares change scans only with triggers of the same watch scope.
 
 Each new settings, working memory and trigger revision records the actor and, for a run, its execution ID. Bot attribution follows the execution's recorded `works_for_bot_id` with its legacy fallbacks. Human, other agent and Fleet revisions retain their own actor kinds. Revisions that predate attribution may have no recorded actor. With the configuration grant, read past bot settings or memory through `bot_get` with `settingsRevision` or `memoryRevision`. Reapply those values with the corresponding save and current base revision. With the trigger management grant, read a past revision through `trigger_revision_get`. Restore it through `trigger_save` with `restoreRevision` and the current base revision. A restore creates a new revision and follows the same authority rules. Trigger settings from before Fleet started retaining snapshots are available only if Fleet still has that revision when it first records its history.
+
+### Library bot configuration
+
+The bot header opens the bot’s filtered Conversations workspace and starts a separate conversation with `session_start {botId}`. The named automation row is the Library’s Run now entry point. It sends the automation ID with the bot ID and retains scoped run history.
+
+Configuration shows Purpose, the saved profile’s standing instructions, Persona (bot SOUL), each named automation’s prompt, operator directives and working memory as distinct sources. Each shows the available revision and recorded author. Bot readers can request the assigned profile’s standing instructions with `bot_get`; profile definitions retain their own access rules. Revision history can identify older authors by kind alone. Inherited defaults fold below the saved values. An unavailable or stale source says so. **Instruct bot to change…** opens an editable proposal request for the observed source and revision. Sending starts a separate conversation. The conversation does not grant configuration authority. The existing settings, memory and trigger editors retain their rules.
+
+Saving settings creates or advances the bot definition without creating a conversation. Explicit chats and wakes create or reuse conversations through their own operations. Historical conversation links and saved bot and conversation pins retain their independent identities.
 
 ### Operator directives and working memory
 

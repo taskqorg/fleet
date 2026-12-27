@@ -10,7 +10,8 @@ import type { SessionRow } from '../../../contracts/generated/ops.ts';
 import { online, op, useAlive, writeOnce } from '../api.ts';
 import { botAvatarState, botColor, botPicture } from '../bot-view.ts';
 import { useOpPages } from '../op-pages.ts';
-import { useLocation } from '../router.ts';
+import { hasWorkOrigin, useLocation, workParent } from '../router.ts';
+import { WorkReturn } from '../work-return.tsx';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
 
@@ -21,12 +22,13 @@ export function BotConversations(props: { code: string; view: View }) {
   const bots = useOp('bot_list', {});
   const bot = createMemo(() => bots.status === 403 || bots.status === 404
     ? undefined : bots.data?.bots.find(b => b.code?.toUpperCase() === props.code.toUpperCase() || b.id === props.code));
-  return <Show when={bot()?.id} keyed fallback={<article class="detail">
+  return <><Show when={hasWorkOrigin() && workParent('').startsWith('/library/bots/')}><WorkReturn parent="/library/bots" close={false} /></Show>
+  <Show when={bot()?.id} keyed fallback={<article class="detail">
     <Show when={bots.data || bots.error} fallback={<Skeleton rows={5} />}>
       <ErrorBanner text={bots.error ? 'Could not load the bot.' : 'Bot unavailable.'} onRetry={bots.error ? bots.reload : undefined} />
     </Show>
   </article>}>{id => <BotWorkspace botId={id} bot={bot()!} view={props.view}
-    writable={bots.state === 'current' && !bots.stale && !bots.error} reloadBot={bots.reload} />}</Show>;
+    writable={bots.state === 'current' && !bots.stale && !bots.error} reloadBot={bots.reload} />}</Show></>;
 }
 
 function BotWorkspace(props: { botId: string; bot: BotListItem; view: View; writable: boolean; reloadBot: () => void }) {

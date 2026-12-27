@@ -47,14 +47,15 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback.",
+      "description": "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback. With standingInstructions, include the saved profile instructions for this bot.",
       "changes": [
         "bot",
         "execution",
         "setting-change",
         "question",
         "task",
-        "problem"
+        "problem",
+        "definition"
       ]
     },
     "bot_settings_save": {
@@ -540,6 +541,7 @@
       "type": "object", "additionalProperties": false, "required": ["actor"],
       "properties": {
         "actor": { "type": "string", "$comment": "human, bot:<id>, agent, or fleet" },
+        "authorName": { "type": "string" },
         "executionId": { "type": "string" }
       }
     },
@@ -556,7 +558,8 @@
       "properties": {
         "botId": { "type": "string" },
         "settingsRevision": { "type": "integer", "minimum": 1 },
-        "memoryRevision": { "type": "integer", "minimum": 1 }
+        "memoryRevision": { "type": "integer", "minimum": 1 },
+        "standingInstructions": { "type": "boolean" }
       }
     },
     "PausedBotRequests": {
@@ -579,11 +582,20 @@
         "settingsRevision": { "$ref": "#/$defs/BotSettingsRevision" },
         "memoryRevision": { "$ref": "#/$defs/BotMemoryRevision" },
         "canEdit": { "type": "boolean" },
+        "standingInstructions": { "$ref": "#/$defs/BotStandingInstructions" },
         "waiting": { "$ref": "#/$defs/PausedBotRequests" },
         "model": { "$ref": "#/$defs/BotModel", "$comment": "only for a profile that names a model line" },
         "bot": {
           "$ref": "#/$defs/BotRecord"
         }
+      }
+    },
+    "BotStandingInstructions": {
+      "type": "object", "additionalProperties": false, "required": ["text", "revision"],
+      "properties": {
+        "text": { "type": "string" },
+        "revision": { "type": "integer" },
+        "author": { "type": "string" }
       }
     },
     "BotModel": {

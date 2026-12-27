@@ -769,3 +769,7 @@ The owner chose option B from the designer's pictures for [T-FLT-1257](https://f
 ## 2026-12-27: Live summarizes Problems by impact
 
 For [T-FLT-1518](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1518), Fleet follows the owner's selection of the designer's pictures, [Q-FLT-2300](https://fleet.ufobe.com/questions/Q-FLT-2300). [Live Problems](pages/live.md#problems) records the C layout and the evidence required for each impact. The stall indicator opens the complete scoped task list.
+
+### 2026-12-27 · Bot Configuration read-through
+
+The owner selected the designer’s read-through pictures (Q-FLT-2372). Configuration shows the sources and provenance in order, with inherited defaults folded. The source index required a selection for each source. The read-through keeps comparison available while scrolling on a phone. See [Library](pages/library.md).

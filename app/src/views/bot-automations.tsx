@@ -182,39 +182,46 @@ export function BotAutomations(props: {
             </Show>
             <Show when={read.data?.triggers.length}
               fallback={<Empty text={current() ? 'No automations yet.' : 'Current automation list unavailable.'} />}>
-              <For each={read.data?.triggers}>{automation => (<Show when={settingsOf(automation)} keyed>{set => (
-                <DetailSection title={set.name} action={
+              <For each={read.data?.triggers} keyed={automation => automation.id}>{item => {
+                const runs = useOp('bot_runs', () => ({ botId: props.bot.id, automationId: item().id, limit: 50 }));
+                const set = createMemo(() => settingsOf(item()));
+                const nextAt = () => item().nextAt;
+                const everyMs = () => item().settings.everyMs ?? 0;
+                return <DetailSection title={set().name} action={
                   <Show when={read.data?.canManage}>
-                    <Button label={'Edit ' + set.name} icon="pencil" iconOnly disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey={'automation-edit-' + automation.id}
-                      onClick={e => props.onEdit(automation.id, e.currentTarget as HTMLElement)} />
+                    <Button label="Run now" name={'Run ' + set().name + ' now'} icon="play" busy={busy() === item().id}
+                      disabledReason={!current() ? 'Automation observation is stale' : busy() ? 'An automation action is pending' : undefined}
+                      onClick={() => void act(item(), 'run').then(() => runs.reload())} />
                   </Show>
                 }>
-                  <Show when={current() && automationReadback(props.bot.id)?.id === automation.id && automationReadback(props.bot.id)?.revision === automation.revision}>
+                  <Show when={current() && automationReadback(props.bot.id)?.id === item().id && automationReadback(props.bot.id)?.revision === item().revision}>
                     <p role="status" class="t-success">Confirmed readback. Saved value and revision match.</p>
                   </Show>
                   <ConfigurationFacts rows={[
-                    ...(set.kind === 'schedule' ? [
-                      { label: 'Daily time', value: `${set.scheduleTime} · ${set.scheduleZone}` },
-                      ...(automation.nextAt ? [{
+                    ...(set().kind === 'schedule' ? [
+                      { label: 'Daily time', value: `${set().scheduleTime} · ${set().scheduleZone}` },
+                      ...(nextAt() ? [{
                         label: 'Calculated next wake',
                         value: <Show when={current()} fallback="Current next wake unknown">
-                          <time datetime={automation.nextAt}>{zonedTime(Date.parse(automation.nextAt), set.scheduleZone)}</time>
+                          <Show when={nextAt()}>{at => <time datetime={at()}>{zonedTime(Date.parse(at()), set().scheduleZone)}</time>}</Show>
                         </Show>,
                       }] : []),
                     ] : []),
                     { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
-                    { label: current() ? 'Revision' : 'Last observed revision', value: String(automation.revision) },
-                    { label: 'Trigger', value: automation.settings.when === 'every' && automation.settings.everyMs
-                      ? `Every ${duration(automation.settings.everyMs / 1000).text}`
-                      : triggerOptions.find(t => t.id === set.kind)?.label },
-                    ...(automation.settings.ifChanged.length ? [{
-                      label: 'Events', value: automation.settings.ifChanged.join(', '),
+                    { label: current() ? 'Revision' : 'Last observed revision', value: String(item().revision) },
+                    { label: 'Trigger', value: item().settings.when === 'every' && everyMs()
+                      ? `Every ${duration(everyMs() / 1000).text}`
+                      : triggerOptions.find(t => t.id === set().kind)?.label },
+                    ...(item().settings.ifChanged.length ? [{
+                      label: 'Events', value: item().settings.ifChanged.join(', '),
                     }] : []),
-                    { label: 'Status', value: !current() ? 'Current status unknown' : !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
+                    { label: 'Status', value: !current() ? 'Current status unknown' : !set().enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
+                    { label: 'Recorded runs', value: runs.data && runs.state === 'current' && !runs.stale && !runs.error
+                      ? runs.data.runs.length + (runs.data.hasMore ? '+' : '') : 'Unknown' },
                   ]} />
                   <KvRow icon="clock" label="Last outcome" value={
                     <Show when={current()} fallback={<span class="muted">Current outcome unknown · observation is stale</span>}>
-                    <Show when={automation.lastRun} keyed fallback={<span class="muted">No runs yet</span>}>{run => {
+                    <Show when={item().lastRun} keyed fallback={<span class="muted">No outcome observed</span>}>{run => {
                       const state = run.state;
                       return (
                         <span class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
@@ -228,33 +235,32 @@ export function BotAutomations(props: {
                     </Show>
                   } />
                   <div class="row" style={{ 'flex-wrap': 'wrap', gap: 'var(--space-2)' }}>
-                    <Button label="Automation definition" icon="file-text" returnKey={'automation-source-' + automation.id}
-                      onClick={e => props.onSource(automation.id, e.currentTarget as HTMLElement)} />
-                    <Button label="Run history" icon="history" kind="quiet" returnKey={'automation-history-' + automation.id}
-                      onClick={e => props.onHistory(automation.id, e.currentTarget as HTMLElement)} />
+                    <Button label="Automation definition" icon="file-text" returnKey={'automation-source-' + item().id}
+                      onClick={e => props.onSource(item().id, e.currentTarget as HTMLElement)} />
+                    <Button label="Run history" icon="history" kind="quiet" returnKey={'automation-history-' + item().id}
+                      onClick={e => props.onHistory(item().id, e.currentTarget as HTMLElement)} />
                     <Show when={read.data?.canManage}>
-                      <Button label={automation.settings.enabled ? 'Pause automation' : 'Enable automation'}
-                        tip={automation.settings.enabled ? 'Pause future automatic wakes' : 'Enable future automatic wakes'}
-                        busy={busy() === automation.id} disabledReason={!current() ? 'Automation observation is stale' : busy() ? 'An automation action is pending' : undefined}
-                        onClick={() => void act(automation, automation.settings.enabled ? 'pause' : 'enable')} />
-                      <Button label="Run now" icon="play" busy={busy() === automation.id}
-                        disabledReason={!current() ? 'Automation observation is stale' : busy() ? 'An automation action is pending' : undefined}
-                        onClick={() => void act(automation, 'run')} />
+                      <Button label={item().settings.enabled ? 'Pause automation' : 'Enable automation'}
+                        tip={item().settings.enabled ? 'Pause future automatic wakes' : 'Enable future automatic wakes'}
+                        busy={busy() === item().id} disabledReason={!current() ? 'Automation observation is stale' : busy() ? 'An automation action is pending' : undefined}
+                        onClick={() => void act(item(), item().settings.enabled ? 'pause' : 'enable')} />
+                      <Button label={'Edit ' + set().name} icon="pencil" iconOnly disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey={'automation-edit-' + item().id}
+                        onClick={e => props.onEdit(item().id, e.currentTarget as HTMLElement)} />
                     </Show>
                   </div>
                   <PolicyObservation onRefresh={current() ? undefined : read.reload}>
                     <Show when={current()} fallback={<p class="muted">Scheduler observation is stale.</p>}>
-                      <Show when={set.kind === 'schedule' && set.enabled && !props.bot.paused} fallback={
-                        <p class="muted">{!set.enabled || props.bot.paused ? 'Wakes are paused.' : 'No daily schedule for this trigger.'}</p>
+                      <Show when={set().kind === 'schedule' && set().enabled && !props.bot.paused} fallback={
+                        <p class="muted">{!set().enabled || props.bot.paused ? 'Wakes are paused.' : 'No daily schedule for this trigger.'}</p>
                       }>
-                        <Show when={automation.observedScheduleDay} fallback={<p class="muted">Saved · schedule application unconfirmed.</p>}>
+                        <Show when={item().observedScheduleDay} fallback={<p class="muted">Saved · schedule application unconfirmed.</p>}>
                           {day => <KvRow label="Last scheduled day processed" value={<time datetime={day()}>{day()}</time>} />}
                         </Show>
                       </Show>
                     </Show>
                   </PolicyObservation>
-                </DetailSection>
-              )}</Show>)}</For>
+                </DetailSection>;
+              }}</For>
             </Show>
           </Match>
         </Switch>
