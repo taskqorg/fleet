@@ -35,13 +35,14 @@ func (p taskAcceptancePolicyView) autoAccept(pr deliveryMergedPR) bool {
 type installedTaskDisposition struct {
 	delivery deliveryMergedPR
 	policy   taskAcceptancePolicyView
+	project  deliveryProjectPolicy
 	blocked  string
 }
 
 // evaluateInstalledDisposition is read-only. Controls apply their changes under
 // TaskLifecycleLock and evaluate the same retained installation again.
 func evaluateInstalledDisposition(q *Request, t db.Task, cache *recoveryReadinessCache, now time.Time) (installedTaskDisposition, error) {
-	d := installedTaskDisposition{policy: acceptancePolicyView(t)}
+	d := installedTaskDisposition{policy: acceptancePolicyView(t), project: deliveryPolicyForProject(q, deref(t.ProjectID))}
 	_, pr, installed, err := retainedTaskInstallation(q, t, cache)
 	if err != nil || !installed || t.AcceptedAt != nil {
 		return d, err
@@ -56,6 +57,10 @@ func evaluateInstalledDisposition(q *Request, t db.Task, cache *recoveryReadines
 		return d, err
 	}
 	return d, nil
+}
+
+func (d installedTaskDisposition) autoAccept(explicit bool) bool {
+	return d.blocked == "" && d.project.autoAccept && (!explicit || d.project.autoAcceptConfigured) && d.policy.autoAccept(d.delivery)
 }
 
 func (d installedTaskDisposition) ready() error {
@@ -86,9 +91,6 @@ func installedHumanOffer(q *Request, t db.Task, pending bool) (deliveryMergedPR,
 		return none, "", err
 	}
 	pr := d.delivery
-	if !d.policy.visual && !d.policy.minorUI && !d.policy.human {
-		return none, "", nil
-	}
 	if err := d.ready(); err != nil {
 		return none, "", err
 	}
@@ -111,12 +113,18 @@ func installedHumanOffer(q *Request, t db.Task, pending bool) (deliveryMergedPR,
 	if err := experimentRefusal(q, t.ID, nil); err != nil {
 		return none, "", err
 	}
-	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
-	if d.policy.err != nil || !deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, d.policy.requirements, pr, policy) {
+	if d.policy.err != nil || !deliveryRepositoryAllowed(d.project, pr) || !taskSelectsRetainedDelivery(t, d.policy.requirements, pr, d.project) {
 		return none, "", fail(409, installedChangeLabel(pr)+" Correct the task's acceptance requirements or linked change.")
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, "", err
+	}
+	if !d.policy.visual && !d.policy.minorUI && !d.policy.human &&
+		latest.Observation == db.ObservationConfirmed && deref(latest.Problem) != "unknown:abandoned" {
+		return none, "", nil
+	}
+	if err := checkInstalledGapPrerequisites(q, t, pr, latest.ID); err != nil {
 		return none, "", err
 	}
 	publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
@@ -163,6 +171,10 @@ func installedHumanOffer(q *Request, t db.Task, pending bool) (deliveryMergedPR,
 	}
 	record := func(err error) error {
 		var refusal *HTTPError
+		if errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) ||
+			errors.Is(err, errUnstoredPublisherOriginal) {
+			return err
+		}
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			gaps = append(gaps, refusal.Msg)
 			return nil
@@ -193,6 +205,45 @@ func installedHumanOffer(q *Request, t db.Task, pending bool) (deliveryMergedPR,
 		return none, "", nil
 	}
 	return pr, strings.Join(gaps, " "), nil
+}
+
+func checkInstalledGapPrerequisites(q *Request, t db.Task, pr deliveryMergedPR, latestID string) error {
+	if needsDesignSelection(t) {
+		choice, err := designSelection(q, t)
+		if err != nil {
+			return err
+		}
+		if !hasDesignSelection(choice) {
+			return fail(409, "The Fleet owner must select a design before acceptance.")
+		}
+	}
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: urlHost(pr.URL),
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if needsDesignSelection(t) && publisher.ExecutionID != "" {
+		if _, err := visualResultAdmissions(q, t, publisher.ExecutionID); err != nil {
+			return err
+		}
+	}
+	for _, id := range []string{publisher.ExecutionID, latestID} {
+		if id == "" {
+			continue
+		}
+		deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+			ExecutionID: &id, TaskID: &t.ID, ProjectID: t.ProjectID,
+		})
+		if err != nil {
+			return err
+		}
+		if deleted {
+			return errPurgedOriginal
+		}
+	}
+	return nil
 }
 
 func retainInstalledHumanOffer(q *Request, t db.Task, pr deliveryMergedPR, gap, by string) error {

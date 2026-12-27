@@ -1553,10 +1553,7 @@ func planOrdinaryRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceEx
 			return offer, err
 		}
 		pr := *result.delivery
-		offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, t.Title, summary)
-		if pr.Release != "" {
-			offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, pr.Release, t.Title, summary)
-		}
+		offerText := installedChangeLabel(pr) + " Review the result of " + t.Title + ". The live check reported: " + summary
 		offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, FailedCheckExecutionID: latest.ID, FailedCheckSummary: summary}
 		offer.result = result
 		offer.delivery = result.delivery

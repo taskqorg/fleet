@@ -23,7 +23,7 @@ const spark = (xs: number[]) => xs;
 const CAUSE: Record<string, { text: string; tone: 'danger' | 'attention' }> = {
   preparing: { text: 'No host accepts the start', tone: 'danger' },
   recovery_exhausted: { text: 'Recovery lease expired without a result', tone: 'danger' },
-  delivery_proof: { text: 'Waiting for delivery proof', tone: 'danger' },
+  delivery_proof: { text: 'Waiting for change checks', tone: 'danger' },
   review_replan: { text: 'Replan awaits an owner decision, question not open', tone: 'danger' },
   unrecorded: { text: 'Stalled, cause not recorded', tone: 'danger' },
 };

@@ -443,12 +443,11 @@ var (
 )
 
 func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, error) {
-	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
-	view := acceptancePolicyView(t)
-	if !policy.autoAccept || !policy.autoAcceptConfigured || !view.autoAccept(deliveryMergedPR{}) {
-		return false, nil, nil
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil || !d.autoAccept(true) {
+		return false, nil, err
 	}
-	delivery, err := requestedAcceptanceDelivery(q, t, view.requirements, policy)
+	delivery, err := requestedAcceptanceDelivery(q, t, d.policy.requirements, d.project)
 	return err == nil, delivery, err
 }
 
@@ -2722,8 +2721,11 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if err != nil {
 		return false, err
 	}
-	if !earlier && !selected.requireHuman && !proofMissing && acceptancePolicyView(t).autoAccept(pr) &&
-		deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept {
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil {
+		return false, err
+	}
+	if !earlier && !selected.requireHuman && !proofMissing && d.autoAccept(false) {
 		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
 		if err != nil {
 			return false, err

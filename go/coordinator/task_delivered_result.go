@@ -161,7 +161,15 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool {
+	if data.HumanOnly && data.Delivery != nil {
+		// A gap offer identifies the installed change, not an execution.
+		if rejected, err := deliveryRejectedEarlier(q, taskID, "", *data.Delivery); err != nil || rejected {
+			if err != nil {
+				return err
+			}
+			return fail(409, "This installed change was previously reopened.")
+		}
+	} else if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool {
 		return matchesRejectedResult(r, executionID, data.ArtifactIds)
 	}) {
 		return fail(409, "The selected result was previously reopened")

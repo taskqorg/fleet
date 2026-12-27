@@ -268,7 +268,21 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			executionID: plan.result.id, policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
 		})
 	}
-	if plan.autoAccept {
+	autoAccept := gapAutoAcceptance(q, t, plan.delivery)
+	if taskDeliveryInstalled(plan.delivery) {
+		d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := d.ready(); err != nil {
+			return err
+		}
+		autoAccept = d.autoAccept(false)
+		if d.delivery.URL == "" || !sameDeliveryRef(&d.delivery, &plan.delivery) {
+			return errAcceptanceDeliveryProof
+		}
+	}
+	if plan.autoAccept && autoAccept {
 		// This is the existing automatic acceptance path. The ordinary result
 		// selection and acceptance policy have already qualified this result.
 		if _, err := settleTask(q, t.ID, ""); err != nil {
@@ -282,7 +296,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		return recordDeliveredGap(q, t, plan)
 	}
-	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t, plan.delivery) {
+	if t.State == db.TaskStateFailed || autoAccept {
 		if plan.kind == gapRequiredOriginal {
 			plan.detail += " The task is complete. If the originals are still needed, track the missing evidence in a follow-up for this head."
 		}
@@ -291,7 +305,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		// A task that Fleet may accept by itself records that here, or the tasks after it never start. A change closed
 		// without a merge delivered nothing.
-		if plan.kind != gapChangeClosed && gapAutoAcceptance(q, t, plan.delivery) {
+		if plan.kind != gapChangeClosed && autoAccept {
 			missing, err := taskSiteProofMissing(q, t, "")
 			if err != nil {
 				return err
@@ -1121,15 +1135,28 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	installation := fmt.Sprintf("PR #%d was installed in %s.", pr.Number, pr.Release)
+	installation := installedChangeLabel(pr)
 	if plan.kind == gapChangeClosed {
 		installation = fmt.Sprintf("PR #%d was closed without a merge.", pr.Number)
 	} else if pr.GitLab != nil {
-		installation = fmt.Sprintf("MR !%d was installed by pipeline %d.", pr.Number, pr.GitLab.Pipeline)
+		installation += fmt.Sprintf(" Pipeline %d installed it.", pr.GitLab.Pipeline)
 	}
 	gap := plan.check
 	if gap == "" {
-		gap = plan.kind
+		switch plan.kind {
+		case "human_acceptance":
+			gap = "a person accepted with unverified items"
+		case gapRequiredOriginal:
+			gap = "required originals are missing"
+		case gapRecoveryLease:
+			gap = "the recovery window ended"
+		case gapHistoricalFailure:
+			gap = "installation was confirmed after the task failed"
+		case gapChangeClosed:
+			gap = "the change closed before installation"
+		default:
+			gap = "verification is incomplete"
+		}
 	}
 	problemID, err := problemRaiseID(q, deliveryGapSource, Problem{
 		Cause: deliveryGapCause(t.ID), ProjectID: deref(t.ProjectID), RefreshText: true,

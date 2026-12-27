@@ -33,7 +33,7 @@ const WORDS: Record<string, string> = {
   idle: 'No recent activity',
   question: 'Answer overdue',
   recovery_exhausted: 'Recovery lease expired without a result',
-  delivery_proof: 'Waiting for delivery proof',
+  delivery_proof: 'Waiting for change checks',
   review_replan: 'Replan awaits an owner decision, question not open',
 };
 
