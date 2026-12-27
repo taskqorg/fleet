@@ -1611,14 +1611,10 @@ func agentCommandReceipt(q *Request, c *agentCommand, e *agentExecution, status 
 		case "completed":
 			m.State = "steered"
 		case "failed":
+			m.State, m.SteerCommandID = "queued", ""
 			if isTrue(e.StopRequested) && e.AutomaticStop != nativeInactivity {
-				m.SteerCommandID = ""
 				return cancelWithStop(q, &m)
 			}
-			if e.terminal() {
-				return nil // retain the exact command for sender withdrawal after the turn ends
-			}
-			m.State, m.SteerCommandID = "queued", ""
 		case "unknown":
 			m.State = "steer_unknown"
 		}
