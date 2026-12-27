@@ -152,6 +152,8 @@ The runner requires an absolute `TMPDIR` on a recognized disk filesystem and at 
 
 Run one heavy check in the foreground of its Fleet shell call. Cancel the owned call with its process-group control, or stop that specific Fleet execution and wait for its cleanup result. Sending TERM to the `go test` PID alone can leave compiler processes running.
 
+Use [placement admission](../work-allocation.md#host-overload) for new starts. During an active check, follow that check's explicit stop instructions and resource guards. When stopping, record the instruction or guard that fired and the observed signal.
+
 If you supervise the command from a shell, start it in a dedicated group with `setsid` and record the group's identity when it starts. Verify the leader and group with `ps -o pid=,pgid=,sid=,lstart=,comm= -p "$leader"` before using `kill -TERM -- "-$pgid"`. After waiting for the command, check the recorded group with `ps -eo pid=,ppid=,pgid=,stat=,comm= | awk -v group="$pgid" '$3 == group && $4 !~ /^Z/'`. Expect no live members, including reparented compilers. Check the runner's PostgreSQL stop result separately, since the postmaster starts its own session. If group ownership or cleanup is uncertain, use the specific Fleet execution's stop and cleanup result.
 
 ### 9. Retention: releases and session directories
