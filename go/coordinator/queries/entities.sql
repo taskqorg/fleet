@@ -36,10 +36,13 @@ SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.
 
 -- name: EntCardConversation :one
 -- One session with the sessions_list columns (sessions.go sessionBase), read for this session only.
+-- Keep the history lookups inside CASE so even a generic plan skips them for a reference.
 SELECT d.id, d.code, d.project_id, coalesce(d.payload->'agentConfig'->>'id','')::text AS profile, t.code AS task_code,
  (SELECT state FROM fleet_conversation_state(d.id))::text AS state, coalesce(last.harness,d.payload->'agentConfig'->>'harness','')::text AS harness,
  coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')::text AS first_message,
- greatest(d.updated_at,(SELECT max(a.updated_at) FROM message a WHERE a.session_id=d.id),(SELECT max(a.updated_at) FROM event a WHERE a.session_id=d.id AND NOT a.delta),ex.last_at)::timestamptz AS activity_at,
+ (CASE WHEN @include_activity::boolean THEN greatest(d.updated_at,
+  (SELECT max(a.updated_at) FROM message a WHERE a.session_id=d.id),
+  (SELECT max(a.updated_at) FROM event a WHERE a.session_id=d.id AND NOT a.delta),ex.last_at) END)::timestamptz AS activity_at,
  ex.n::bigint AS runs, (SELECT count(*) FROM question x WHERE x.session_id=d.id AND x.state='open' AND question_subject_live(x.id, x.task_id, x.data))::bigint AS open_questions
  FROM session d LEFT JOIN task t ON t.id=d.task_id
  LEFT JOIN LATERAL (SELECT e.harness FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1) last ON true

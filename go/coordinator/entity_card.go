@@ -168,8 +168,13 @@ func cardTarget(q *Request, r *contract.EntityCardRequest, found map[string]cont
 // readCard: one entity's card, nil when the caller may not see it.
 func readCard(q *Request, kind contract.EntityKind, id string, full bool) (*contract.EntityCardReply, error) {
 	reader := cardReaders[kind]
-	if kind == contract.EntityKindProject && !full {
-		reader = cardProjectReference
+	if !full {
+		switch kind {
+		case contract.EntityKindProject:
+			reader = cardProjectReference
+		case contract.EntityKindConversation:
+			reader = cardConversationReference
+		}
 	}
 	c, err := reader(q, id)
 	if c == nil || err != nil {
@@ -268,7 +273,15 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 
 // cardConversation: one session with the sessions_list columns, read for this session only (sessionBase reads all).
 func cardConversation(q *Request, id string) (*contract.EntityCardReply, error) {
-	r, err := cardRow(q.db().EntCardConversation(q.ctx(), id))
+	return readConversationCard(q, id, true)
+}
+
+func cardConversationReference(q *Request, id string) (*contract.EntityCardReply, error) {
+	return readConversationCard(q, id, false)
+}
+
+func readConversationCard(q *Request, id string, includeActivity bool) (*contract.EntityCardReply, error) {
+	r, err := cardRow(q.db().EntCardConversation(q.ctx(), db.EntCardConversationParams{ID: id, IncludeActivity: includeActivity}))
 	if r == nil || err != nil {
 		return nil, err
 	}
