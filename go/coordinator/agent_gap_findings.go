@@ -123,14 +123,15 @@ func gapProblemText(c contract.AgentGapClass, days int, prefix string) string {
 }
 
 type gapProblemData struct {
-	Class      string   `json:"class"`
-	Count      int64    `json:"count"`
-	Executions []string `json:"executions"`
+	Class          string                  `json:"class"`
+	Count          int64                   `json:"count"`
+	Executions     []string                `json:"executions"`
+	MeasuredRepeat *contract.ProblemRepeat `json:"measuredRepeat,omitempty"`
 }
 
 // gapProblem raises the finding's problem (its text refreshed: a still-failing verdict reopens it with both rates)
 // and returns its id.
-func gapProblem(q *Request, c contract.AgentGapClass, text string) (*string, error) {
+func gapProblem(q *Request, c contract.AgentGapClass, text string, days int) (*string, error) {
 	ex := []string{}
 	for _, e := range c.Examples {
 		ex = append(ex, e.ExecutionId)
@@ -142,8 +143,12 @@ func gapProblem(q *Request, c contract.AgentGapClass, text string) (*string, err
 		}
 	}
 	cause := gapCause(c.Class)
+	var repeat *contract.ProblemRepeat
+	if c.Count > 1 {
+		repeat = &contract.ProblemRepeat{Count: c.Count, Unit: "failures", Window: fmt.Sprintf("%dd", days)}
+	}
 	p := Problem{Cause: cause, Text: text, Rule: "agent-gap", RefreshText: true,
-		Data: gapProblemData{c.Class, c.Count, ex}, Count: max(c.Count, 1), SeenAt: last}
+		Data: gapProblemData{c.Class, c.Count, ex, repeat}, Count: max(c.Count, 1), SeenAt: last}
 	if gapFamilyOf(c.Class) == "fleet-read" {
 		if err := acquireTxLock(q, "problems:"+cause); err != nil {
 			return nil, err
@@ -231,14 +236,14 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 				if open, err := q.db().ProblemIsOpen(q.ctx(), gapCause(c.Class)); err != nil {
 					return err
 				} else if open {
-					if _, err := gapProblem(q, c, gapProblemText(c, fr.Days, "")); err != nil {
+					if _, err := gapProblem(q, c, gapProblemText(c, fr.Days, ""), fr.Days); err != nil {
 						return err
 					}
 				}
 			}
 			continue
 		}
-		pid, err := gapProblem(q, c, gapProblemText(c, fr.Days, prefix))
+		pid, err := gapProblem(q, c, gapProblemText(c, fr.Days, prefix), fr.Days)
 		if err != nil {
 			return err
 		}
@@ -479,11 +484,13 @@ func gapVerdict(q *Request, rules *gapRules, f gapFinding, c contract.AgentGapCl
 		_, err := agentGapFindingTransition(q, f, "fixed")
 		return err
 	}
+	days := fr.Days
 	if c.Class == "" {
+		days = fr.WatchDays
 		c = contract.AgentGapClass{Class: f.Class, Title: rules.Families[gapFamilyOf(f.Class)].Title, Setting: rules.Families[gapFamilyOf(f.Class)].Setting, Count: int64(ac), Executions: int64(ar)}
 	}
 	text := fmt.Sprintf("Still failing after #%d (on every host since %s): %d failures in %d runs before, %d in %d runs after. ", deref64(f.Pr), at.Format("2006-01-02 15:04 MST"), bc, br, ac, ar)
-	pid, err := gapProblem(q, c, text+gapProblemText(c, rules.Finding.Days, ""))
+	pid, err := gapProblem(q, c, text+gapProblemText(c, days, ""), days)
 	if err != nil {
 		return err
 	}

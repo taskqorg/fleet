@@ -2503,26 +2503,30 @@ func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpire
 const problemsList = `-- name: ProblemsList :many
 SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
  w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
- CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run
+ CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run,
+ (CASE WHEN $2::bool AND problem.question_id IS NOT NULL THEN EXISTS (
+   SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state <> 'open' AND q.tombstoned_at IS NULL
+ ) ELSE false END)::boolean AS linked_question_closed
 FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN $1::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
-WHERE ($2::text IS NULL OR state = $2::text)
- AND ($3::text IS NULL OR phase = $3::text)
- AND (coalesce($4::bool, true) OR phase <> 'snoozed')
- AND CASE $5::text
+WHERE ($3::text IS NULL OR state = $3::text)
+ AND ($4::text IS NULL OR phase = $4::text)
+ AND (coalesce($5::bool, true) OR phase <> 'snoozed')
+ AND CASE $6::text
   WHEN 'critical' THEN severity = 'critical'
   WHEN 'normal' THEN severity IN ('normal', 'critical')
   ELSE true END
- AND ($6::text IS NULL OR owner_bot_id = $6::text)
- AND ($7::text IS NULL OR project_id = $7::text)
- AND (cardinality($8::text[])=0 OR coalesce(project_id,'-')=ANY($8::text[]))
- AND NOT (coalesce(project_id,'-')=ANY($9::text[]))
- AND ($10::bigint IS NULL OR seq < $10::bigint)
+ AND ($7::text IS NULL OR owner_bot_id = $7::text)
+ AND ($8::text IS NULL OR project_id = $8::text)
+ AND (cardinality($9::text[])=0 OR coalesce(project_id,'-')=ANY($9::text[]))
+ AND NOT (coalesce(project_id,'-')=ANY($10::text[]))
+ AND ($11::bigint IS NULL OR seq < $11::bigint)
  AND (NOT $1::bool OR w.since IS NOT NULL)
-ORDER BY seq DESC LIMIT NULLIF($11::int, 0)
+ORDER BY seq DESC LIMIT NULLIF($12::int, 0)
 `
 
 type ProblemsListParams struct {
 	Waiting        bool
+	IncludeImpact  bool
 	State          *string
 	Phase          *string
 	IncludeSnoozed *bool
@@ -2536,11 +2540,12 @@ type ProblemsListParams struct {
 }
 
 type ProblemsListRow struct {
-	Problem      Problem
-	WaitsFor     string
-	WaitingSince pgtype.Timestamptz
-	PausedTask   string
-	LostRun      string
+	Problem              Problem
+	WaitsFor             string
+	WaitingSince         pgtype.Timestamptz
+	PausedTask           string
+	LostRun              string
+	LinkedQuestionClosed bool
 }
 
 // What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
@@ -2548,6 +2553,7 @@ type ProblemsListRow struct {
 func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]ProblemsListRow, error) {
 	rows, err := q.db.Query(ctx, problemsList,
 		arg.Waiting,
+		arg.IncludeImpact,
 		arg.State,
 		arg.Phase,
 		arg.IncludeSnoozed,
@@ -2616,6 +2622,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 			&i.WaitingSince,
 			&i.PausedTask,
 			&i.LostRun,
+			&i.LinkedQuestionClosed,
 		); err != nil {
 			return nil, err
 		}

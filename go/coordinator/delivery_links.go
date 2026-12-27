@@ -141,6 +141,48 @@ func linkDeliveryItems(q *Request, items []contract.DeliveryItem) error {
 	return nil
 }
 
+// linkParkedDeliveryTasks enriches the Live projection after repository visibility and focus are applied.
+func linkParkedDeliveryTasks(q *Request, items []contract.DeliveryItem, repositories map[string]*deliveryRepo, may func(string) bool) error {
+	if q.tx == nil {
+		return nil
+	}
+	type revision struct {
+		Ordinal  int      `json:"ordinal"`
+		Projects []string `json:"projects"`
+		Provider string   `json:"provider"`
+		Host     string   `json:"host"`
+		Repo     string   `json:"repo"`
+		Number   int64    `json:"number"`
+		Branch   string   `json:"branch"`
+		Head     string   `json:"head"`
+	}
+	var revisions []revision
+	for index, item := range items {
+		if !openRecoveryDeliveryStage(item.Stage) || !validCommitSHA(deref(item.HeadSha)) || deref(item.Branch) == "" {
+			continue
+		}
+		provider, host := deref(item.Provider), deref(item.Host)
+		key := (deliveryBlocker{Provider: provider, Host: host, Repo: item.Repo}).repositoryKey()
+		repo := repositories[key]
+		if repo == nil || repo.problem != "" {
+			continue
+		}
+		projects := slices.DeleteFunc(slices.Clone(repo.projects), func(project string) bool { return !may(project) })
+		revisions = append(revisions, revision{index, projects, provider, host, item.Repo, item.Number, deref(item.Branch), deref(item.HeadSha)})
+	}
+	if len(revisions) == 0 {
+		return nil
+	}
+	rows, err := q.db().DeliveryParkedTasks(q.ctx(), jsonBytes(revisions))
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		items[row.ObservedOrdinal].ParkedTaskState = ptr(contract.TaskState(row.State))
+	}
+	return nil
+}
+
 // taskDeliveryStages: for each of the given tasks with a pull request delivery still holds, the stage of its first one
 // (the lowest number; a repository's own numbers, so the first repository by name on a tie across repositories). The
 // stage follows publishing_status: a host receipt preserves installed evidence for the exact merged head. A record's

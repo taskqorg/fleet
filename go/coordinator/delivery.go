@@ -135,8 +135,12 @@ func deliveryStatus(q *Request, r *contract.DeliveryStatusRequest) (contract.Del
 	}
 	// The focus works like access: a repository shows when a focused project that is not left out (excludeProjectIds, the
 	// person's ignored projects) lists it; items carry only its first project.
-	out := deliveryReply(last, func(p string) bool { return (full || mayAccessProjectID(q.person, p)) && in(p) })
-	return out, linkDeliveryItems(q, out.Items)
+	may := func(p string) bool { return (full || mayAccessProjectID(q.person, p)) && in(p) }
+	out := deliveryReply(last, may)
+	if err := linkDeliveryItems(q, out.Items); err != nil {
+		return out, err
+	}
+	return out, linkParkedDeliveryTasks(q, out.Items, last.repos, may)
 }
 
 // deliveryReply: the part of the last pass a caller may see. A repository (its items, landing count, error and
@@ -169,6 +173,9 @@ func deliveryReplyWithSources(last deliveryState, may func(project string) bool,
 				}
 				if !may(it.ProjectId) {
 					it.ProjectId = p
+				}
+				if r.problem != "" {
+					it.StoppedCiSince = nil
 				}
 				out.Items = append(out.Items, it)
 			}
@@ -972,7 +979,9 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 		if r, ok := prRun[p.Head.SHA]; ok {
 			out = append(out, item(p, contract.DeliveryStagePrCi, r.at))
 		} else if at, ok := failedAt[p.Head.SHA]; ok {
-			out = append(out, item(p, contract.DeliveryStagePrFailed, at))
+			it := item(p, contract.DeliveryStagePrFailed, at)
+			it.StoppedCiSince = &at
+			out = append(out, it)
 		} else if at, ok := queueFailedAt[p.Number]; ok && p.AutoMerge == nil && headFrom[p.Head.SHA] < queueFailedFrom[p.Number] {
 			// Removed from the queue and not set to enter it again, and its head is no newer: it waits on a person.
 			out = append(out, item(p, contract.DeliveryStageMqFailed, at))
@@ -1231,13 +1240,15 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			}
 		case "failed", "canceled":
 			st = contract.DeliveryStagePrFailed
-			if pSince != "" {
-				since = pSince
-			}
+			since = deliveryTimestamp(pSince)
 		default:
 			if m.MergeWhenPipelineSucceeds {
 				st = contract.DeliveryStageMqWait
 			}
+		}
+		var stoppedCI *string
+		if (pStatus == "failed" || pStatus == "canceled") && validCommitSHA(m.SHA) {
+			stoppedCI = optStr(deliveryTimestamp(pSince))
 		}
 		if gitLabNeedsRebase(m.DetailedMergeStatus) && !contract.GitLabQueueWaits(slices.Contains(m.Labels, contract.GitLabMergeQueueLabel), m.DetailedMergeStatus, m.HasConflicts) {
 			st = contract.DeliveryStagePrFailed
@@ -1251,7 +1262,9 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			obs := forgeBaseState("gitlab", "", m.DetailedMergeStatus, m.HasConflicts, m.SHA, readAt)
 			recordDeliveryBaseObservation(project, "gitlab", host, repo, m.IID, m.SourceBranch, m.TargetBranch, obs)
 		}
-		items = append(items, mkItem(m, st, since))
+		it := mkItem(m, st, since)
+		it.StoppedCiSince = stoppedCI
+		items = append(items, it)
 	}
 	for _, m := range g.merged {
 		mergedAt := deliveryTimestamp(deref(m.MergedAt))

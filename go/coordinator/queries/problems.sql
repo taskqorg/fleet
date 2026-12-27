@@ -226,7 +226,10 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 -- waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
 SELECT sqlc.embed(problem), CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
  w.since::timestamptz AS waiting_since, CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
- CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run
+ CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run,
+ (CASE WHEN @include_impact::bool AND problem.question_id IS NOT NULL THEN EXISTS (
+   SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state <> 'open' AND q.tombstoned_at IS NULL
+ ) ELSE false END)::boolean AS linked_question_closed
 FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN @waiting::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(phase)::text IS NULL OR phase = sqlc.narg(phase)::text)
