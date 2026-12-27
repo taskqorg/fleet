@@ -49,8 +49,8 @@ UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pa
 -- name: TaskCancelLinkedExecutions :many
 -- The open runs of a task (its own, those of its sessions, delegated children and pipeline steps of its runs), runs
 -- first, locked.
--- Each way a run is linked is one branch reached through an index, as in TaskHasActiveLinkedExecutions: with the ways
--- joined by OR this read every run without a task, or every run, under the GLOBAL and DISPATCH locks (FLT-114 A11).
+-- Keep each link in a separate branch so this lookup can use task, session and live-run indexes under GLOBAL
+-- and DISPATCH (FLT-114 A11).
 -- task_id is asked again beside the lock, so a delegated child or pipeline step that another transaction bound to a task
 -- while this one waited for its row stays out.
 WITH roots AS (
@@ -58,6 +58,11 @@ WITH roots AS (
  UNION ALL
  SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
  WHERE s.task_id= sqlc.narg(task_id) AND r.task_id IS NULL
+), live_pipeline_children AS MATERIALIZED (
+ -- The JSON pipeline binding cannot drive an index under RLS. Walk the live index first.
+ SELECT e.id,e.data->>'pipelineRunId' AS pipeline_run_id FROM execution e
+ WHERE e.task_id IS NULL AND e.state IN ('preparing','running','waiting')
+ ORDER BY e.seq
 ), linked AS MATERIALIZED (
  SELECT l.id,bool_or(l.root) AS root FROM (
   SELECT r.id,true AS root FROM roots r
@@ -65,9 +70,8 @@ WITH roots AS (
   SELECT e.id,false FROM roots r JOIN execution e ON e.parent_execution_id=r.id
   WHERE e.task_id IS NULL AND e.delegation IS NOT NULL
   UNION ALL
-  SELECT e.id,false FROM execution e WHERE EXISTS (SELECT 1 FROM roots r WHERE r.kind='pipeline_run')
-   AND e.task_id IS NULL AND e.state IN ('preparing','running','waiting')
-   AND e.data->>'pipelineRunId' IN (SELECT r.id FROM roots r WHERE r.kind='pipeline_run')
+  SELECT e.id,false FROM live_pipeline_children e WHERE EXISTS (SELECT 1 FROM roots r WHERE r.kind='pipeline_run')
+   AND e.pipeline_run_id IN (SELECT r.id FROM roots r WHERE r.kind='pipeline_run')
  ) l GROUP BY l.id
 )
 SELECT e.id,e.kind FROM linked l JOIN execution e ON e.id=l.id
@@ -82,26 +86,26 @@ ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE OF e;
 
 -- name: TaskHasActiveLinkedExecutions :one
 -- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
--- One EXISTS per way a run is linked to the task, each reached through an index, as in TaskPendingWork: with the ways
--- joined by OR the planner could read every execution instead (4 to 6 s on production, T-FLT-1199). Only a pipeline
--- run's children have no usable index under row security; they are looked for only when the task has a pipeline run.
-WITH roots AS (
- SELECT r.id,r.kind FROM execution r WHERE r.task_id= @task_id
- UNION ALL
- SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
- WHERE s.task_id= @task_id AND r.task_id IS NULL
+-- Read from the live partial index before matching any linkage, as in TaskActiveLinkedExecutionCount.
+-- Ordering by seq lets the planner use execution_active_seq even when RLS obscures the live-state estimate.
+WITH live AS MATERIALIZED (
+ SELECT e.task_id,e.session_id,e.parent_execution_id,e.delegation IS NOT NULL AS delegated,e.data->>'pipelineRunId' AS pipeline_run_id
+ FROM execution e
+ WHERE e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job')
+   AND NOT (e.data ? 'receiptHistoryOnly')
+ ORDER BY e.seq
 )
-SELECT (
- EXISTS (SELECT 1 FROM execution e WHERE e.task_id= @task_id
-  AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly'))
- OR EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id WHERE s.task_id= @task_id AND e.task_id IS NULL
-  AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly'))
- OR EXISTS (SELECT 1 FROM roots r JOIN execution e ON e.parent_execution_id=r.id WHERE e.task_id IS NULL AND e.delegation IS NOT NULL
-  AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly'))
- OR (EXISTS (SELECT 1 FROM roots r WHERE r.kind='pipeline_run')
-  AND EXISTS (SELECT 1 FROM execution e WHERE e.task_id IS NULL
-   AND e.data->>'pipelineRunId' IN (SELECT r.id FROM roots r WHERE r.kind='pipeline_run')
-   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly')))
+SELECT EXISTS (
+ SELECT 1 FROM live e
+ WHERE e.task_id = @task_id OR (e.task_id IS NULL AND (
+  EXISTS (SELECT 1 FROM session s WHERE s.id = e.session_id AND s.task_id = @task_id)
+  OR EXISTS (
+   SELECT 1 FROM execution r LEFT JOIN session s ON s.id = r.session_id
+   WHERE r.id IN (CASE WHEN e.delegated THEN e.parent_execution_id END, e.pipeline_run_id)
+     AND ((e.delegated AND r.id = e.parent_execution_id) OR (r.kind = 'pipeline_run' AND r.id = e.pipeline_run_id))
+     AND coalesce(r.task_id,s.task_id) = @task_id
+  )
+ ))
 )::boolean;
 
 -- name: TaskActiveLinkedExecutionCount :one

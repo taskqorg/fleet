@@ -178,7 +178,7 @@ A question whose sole pending action is launching work on one task uses `taskLau
 
 Before continuing a task session, [reconcile](../designs/fleet-system-management.md#post-release-verification) missing results against eligible deliveries, answers and pending work.
 
-The work-stall sweep discovers candidates in a read transaction. Its single-task rechecks still read current facts under the existing locks before recovery. Delivery replay reads the retained repository observations and finds candidate sessions through both their direct task binding and their executions' task bindings. The audit retains delivery correlations and schedules their wakes in the same write transaction.
+The work-stall sweep discovers candidates in a read transaction. Its single-task rechecks still read current facts under the existing locks before recovery. Linked-execution checks start from live executions and resolve direct task, session, delegation and pipeline bindings in that transaction. Delivery replay reads the retained repository observations and finds candidate sessions through both their direct task binding and their executions' task bindings. The audit retains delivery correlations and schedules their wakes in the same write transaction.
 
 Delivery polling follows the task's exact linked pull request after the worker exits. For Fleet pull requests outside the recent forge window, reconcile retained merge and release history with verified commit ancestry and current installation evidence. Store the proof and schedule result reconciliation together. On startup, replay the last durable delivery snapshot and requeue idle waiting tasks with retained verified delivery, including when an earlier wake already finished.
 

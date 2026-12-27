@@ -195,15 +195,26 @@ SELECT coalesce((
 
 -- name: PublishedChangeTask :one
 -- The task whose execution made the newest receipt of a change, found by number or, without one, by branch.
+-- Separate the number branch so generic plans can use the full publishing identity index. Extract the source
+-- before the join so RLS allows an indexed lookup on execution.id.
+WITH receipts AS MATERIALIZED (
+ SELECT a.seq, a.value->>'sourceExecutionId' AS source_id
+ FROM (
+  SELECT seq, field, value FROM audit_log
+  WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
+    AND @number::text <> '' AND publishing_number = @number::text
+  UNION ALL
+  SELECT seq, field, value FROM audit_log
+  WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
+    AND @number::text = '' AND value->>'branch' = @branch::text
+ ) a
+ WHERE a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
+   AND coalesce(a.value->>'error', '') = ''
+)
 SELECT coalesce(e.task_id, s.task_id)::text AS task_id
-FROM audit_log a JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+FROM receipts a JOIN execution e ON e.id = a.source_id
 LEFT JOIN session s ON s.id = e.session_id
-WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
-  AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
-  AND coalesce(a.value->>'error', '') = ''
-  AND CASE WHEN @number::text <> '' THEN a.publishing_number = @number::text
-      ELSE a.value->>'branch' = @branch::text END
-  AND coalesce(e.task_id, s.task_id) IS NOT NULL
+WHERE coalesce(e.task_id, s.task_id) IS NOT NULL
 ORDER BY a.seq DESC LIMIT 1;
 
 -- name: ChangeMergeStop :one
