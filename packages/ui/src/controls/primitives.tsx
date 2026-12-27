@@ -31,6 +31,8 @@ type ButtonProps = {
   returnKey?: string;
   expanded?: boolean;
   controls?: string;
+  /** Keep an informational tooltip available on activation and touch. */
+  activateTip?: boolean;
   onClick?: (event: MouseEvent) => void;
 };
 export function Button(p: ButtonProps) {
@@ -45,6 +47,7 @@ export function Button(p: ButtonProps) {
       aria-label={p.iconOnly ? p.label : p.name}
       aria-busy={p.busy ? 'true' : undefined}
       data-tip={p.disabledReason ?? p.tip ?? (p.iconOnly ? p.label : undefined)}
+      data-tip-activate={p.activateTip ? '' : undefined}
       data-return-key={p.returnKey}
       aria-pressed={p.pressed === undefined ? undefined : p.pressed ? 'true' : 'false'}
       aria-expanded={p.expanded === undefined ? undefined : p.expanded ? 'true' : 'false'}

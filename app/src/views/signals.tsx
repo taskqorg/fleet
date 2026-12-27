@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { ProblemRow } from '../../../contracts/generated/ops.ts';
-import { AgeChip, Disclosure, Icon } from '../../../packages/ui/src/index.ts';
+import { AgeChip, Disclosure, Icon, StateDot } from '../../../packages/ui/src/index.ts';
 import { useLocation } from '../router.ts';
 import { problemPath } from './problem-signals.ts';
 
@@ -10,7 +10,6 @@ const phaseLabel = {
   working: 'Working', review: 'In review', watching: 'Watching', snoozed: 'Snoozed',
 } satisfies Record<ProblemRow['phase'], string>;
 const foreground = ['stuck', 'escalated', 'new'] as const;
-const followUp = ['working', 'watching', 'review', 'snoozed'] as const;
 const otherImpact = ['unknown', 'Other'] as const;
 const impacts = [
   ['regression', 'Regression'],
@@ -22,6 +21,7 @@ const impacts = [
 type Impact = typeof impacts[number][0];
 type Signal = { problem: ProblemRow; taskId?: string; task?: { code: string; title: string }; impact?: ProblemRow['impact'] };
 type ImpactGroup = { key: string; kind: Impact; label: string; rows: Signal[] };
+type Decision = { eligibility: string; code?: string };
 type DisclosureMemory = { expanded: ReadonlySet<string>; onToggle: (key: string, open: boolean) => void };
 
 function SignalLink(p: { href: string; returnKey?: string; children: JSX.Element }) {
@@ -33,7 +33,7 @@ function SignalLink(p: { href: string; returnKey?: string; children: JSX.Element
   }}>{p.children}</a>;
 }
 
-function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: number }) {
+function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: number; decisions?: ReadonlyMap<string, Decision> }) {
   return <div class="live-signal-rows">
     <For each={p.rows} keyed={row => row.problem.id}>{row => {
       const problem = () => row().problem;
@@ -42,12 +42,15 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
       return <Disclosure open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
         summary={<span class="live-signal-grid">
         <code>{problem().code}</code>
-        <span>{[row().task?.code ?? subject(), row().impact?.symptom].filter(Boolean).join(' · ') || 'Details'}</span>
+        <span>{[row().task?.code ?? subject(), row().impact?.symptom].filter(Boolean).join(' · ') || problem().text.split('\n')[0]}</span>
         <span data-phase={problem().phase}>{phaseLabel[problem().phase]}</span>
         <span><AgeChip t={Date.parse(problem().openedAt) - p.offset} /></span>
       </span>}>
         <div class="live-signal-detail">
           <div class="live-signal-facts">
+            <Show when={problem().questionId && p.decisions?.get(problem().questionId!)?.code} keyed>{code =>
+              <SignalLink href={'/questions/' + encodeURIComponent(code)} returnKey={key() + ':decision'}>Open decision</SignalLink>
+            }</Show>
             <span>{problem().ownerName ?? (problem().ownerBotId ? 'Owner unavailable' : 'No owner assigned')}</span>
             <Show when={row().task} keyed>{task =>
               <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key() + ':task'}>{task.title === task.code ? task.code : `${task.code} · ${task.title}`}</SignalLink>
@@ -68,16 +71,23 @@ function SignalRows(p: DisclosureMemory & { rows: readonly Signal[]; offset: num
 
 export function Signals(p: DisclosureMemory & {
   rows: readonly ProblemRow[];
+  outsideRows?: readonly ProblemRow[];
+  decisions?: ReadonlyMap<string, Decision>;
   tasks: ReadonlyMap<string, { code: string; title: string }>;
   loaded: boolean;
   kept: boolean;
   failed: boolean;
   partial: boolean;
   offset: number;
+  groupOpen: (key: string) => boolean;
+  onGroupToggle: (key: string, open: boolean) => void;
 }) {
+  const bucket = (row: ProblemRow) => row.phase !== 'snoozed' && row.questionId && p.decisions?.get(row.questionId)?.eligibility === 'eligible'
+    ? 'needs' : row.phase === 'stuck' || row.phase === 'new' && row.impact?.kind === 'regression' ? 'failing' : 'tracking';
   const groups = createMemo(() => {
     const active: Signal[] = [];
     const background: Signal[] = [];
+    const needs: Signal[] = [];
     const seen = new Set<string>();
     for (const problem of p.rows) {
       if (seen.has(problem.id)) continue;
@@ -87,7 +97,8 @@ export function Signals(p: DisclosureMemory & {
       const taskId = resolved && typeof reportedId === 'string' && reportedId ? reportedId : undefined;
       const task = resolved ? (taskId ? p.tasks.get(taskId) : undefined) ?? { code: resolved, title: resolved } : undefined;
       const row = { problem, taskId, task, impact: problem.impact };
-      if (followUp.some(phase => phase === problem.phase)) {
+      if (bucket(problem) === 'needs') { needs.push(row); continue; }
+      if (bucket(problem) === 'tracking') {
         background.push(row);
         continue;
       }
@@ -107,23 +118,58 @@ export function Signals(p: DisclosureMemory & {
     }
     const phaseIndex = (row: Signal) => foreground.findIndex(phase => phase === row.problem.phase);
     for (const group of impact.values()) group.rows.sort((a, b) => phaseIndex(a) - phaseIndex(b));
-    const kindIndex = (group: ImpactGroup) => impacts.findIndex(([kind]) => kind === group.kind);
-    return { impact: [...impact.values()].sort((a, b) => kindIndex(a) - kindIndex(b)), background, count: seen.size };
+    const kindIndex = (group: ImpactGroup) => group.kind === 'unknown' ? -1 : impacts.findIndex(([kind]) => kind === group.kind);
+    return { impact: [...impact.values()].sort((a, b) => kindIndex(a) - kindIndex(b)), background, needs, count: seen.size };
   });
   const status = () => p.kept ? (p.partial ? 'Last known problems · stale · partial' : 'Last known problems · stale')
     : p.failed ? 'Problems unavailable' : !p.loaded ? 'Loading problems…'
     : p.partial ? 'Partial list' : undefined;
 
+  const confirmed = () => p.loaded && !p.kept && !p.partial && !p.failed;
+  const groupPanel = (id: 'needs' | 'failing' | 'tracking', label: string, count: () => number, children: () => JSX.Element) => {
+    const key = 'live-problems-' + id;
+    const linkedQuestions = () => p.rows.flatMap(row => row.questionId && row.phase !== 'snoozed' ? [row.questionId] : []);
+    const eligibilityKnown = () => linkedQuestions().length > 0 && linkedQuestions().every(id => {
+      const state = p.decisions?.get(id)?.eligibility;
+      return state && !['unknown', 'unavailable'].includes(state);
+    });
+    const known = () => confirmed() && (id !== 'needs' || eligibilityKnown());
+    const outside = () => p.outsideRows?.filter(row => bucket(row) === id).length;
+    const lead = () => p.rows.find(row => bucket(row) === id);
+    const tone = () => known() && count() > 0 && id !== 'tracking' ? id === 'needs' ? 'attention' : 'danger' : undefined;
+    return <Disclosure open={p.groupOpen(key)} onToggle={open => p.onGroupToggle(key, open)}
+      summary={<span class="live-signal-bucket" data-tone={tone()}>
+        <span class="live-signal-label">
+          <Show when={tone()}><span aria-hidden="true"><StateDot state={id === 'needs' ? 'waiting' : 'failed'} bare /></span></Show>
+          <span>{label}</span><b class="mono" aria-label={known() ? undefined : 'Total unconfirmed'}>{known() ? count() : '–'}</b>
+        </span>
+        <Show when={id !== 'tracking' && lead()} keyed>{row =>
+          <span class="live-signal-example"><span class="live-signal-preview">{row.impact?.symptom ?? row.text.split('\n')[0]}</span>
+            <Show when={row.count > 1}><small class="muted mono">×{row.count}</small></Show>
+          </span>}
+        </Show>
+        <Show when={id === 'tracking' && confirmed()}>
+          <span class="live-signal-preview muted">Working {groups().background.filter(row => row.problem.phase === 'working').length}
+            {' · '}Watching {groups().background.filter(row => row.problem.phase === 'watching').length}</span>
+        </Show>
+        <Show when={known() && outside()}><span class="muted">{outside()} outside</span></Show>
+      </span>}>
+      <Show when={count()} fallback={<p class="muted">{known() ? 'No open Problems in this group.' : 'Total unconfirmed.'}</p>}>
+        {children()}
+      </Show>
+    </Disclosure>;
+  };
+
   return <section class="live-signals" aria-label="Problems">
     <div class="live-signals-head">
-      <h2><SignalLink href="/system/problems">Problems <Show when={p.loaded && !p.kept && !p.partial}>
-        <b class="mono">{groups().count}</b>
-      </Show> <Icon name="external-link" /></SignalLink></h2>
-      <span role="status">{status() ?? (groups().count ?
-        `${groups().count - groups().background.length} flagged · ${groups().background.length} in follow-up` : 'No open problems in scope')}</span>
+      <h2><SignalLink href="/system/problems">Problems <Icon name="external-link" /></SignalLink></h2>
+      <Show when={status()}><span role="status">{status()}</span></Show>
     </div>
-    <Show when={groups().count}>
-      <div class="live-signals-list">
+    <div class="live-signals-list">
+      {groupPanel('needs', 'Needs you', () => groups().needs.length, () =>
+        <SignalRows rows={groups().needs} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} decisions={p.decisions} />)}
+      {groupPanel('failing', 'Stuck / Failing', () => groups().count - groups().background.length - groups().needs.length, () =>
+        <div>
         <For each={groups().impact} keyed={group => group.key}>{group => {
           const rows = () => group().rows;
           const subjects = createMemo(() => new Map(rows().flatMap(row => row.task
@@ -131,37 +177,46 @@ export function Signals(p: DisclosureMemory & {
             : row.impact?.subject ? [[row.impact.subject, row.impact.subject] as const] : [])));
           const fact = createMemo(() => {
             const kind = group().kind;
-            if (kind === 'unknown') {
-              const counts = foreground.map(phase => ({ phase, n: rows().filter(row => row.problem.phase === phase).length }))
-                .filter(({ n }) => n > 0);
-              return counts.map(({ phase, n }) => counts.length === 1 ? phaseLabel[phase] : `${n} ${phaseLabel[phase].toLowerCase()}`).join(' · ');
-            }
             const symptoms = new Set(rows().flatMap(row => row.impact?.kind === kind ? [row.impact.symptom] : []));
             return symptoms.size === 1 ? symptoms.values().next().value : kind === 'unverified' ? 'Proof missing' : 'See recorded symptoms';
           });
           const key = () => 'impact:' + group().key;
-          return <Disclosure open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
-            summary={<span class="live-signal-grid live-signal-impact" data-impact={group().kind}>
+          const details = () => <SignalRows rows={rows()} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />;
+          return <Show when={group().kind !== 'unknown'} fallback={
+            <ul class="live-signal-direct">
+              <For each={rows()} keyed={row => row.problem.id}>{row => {
+                const problem = () => row().problem;
+                return <li>
+                  <div class="live-signal-direct-title">
+                    <code title={phaseLabel[problem().phase]}>{problem().code}</code>
+                    <SignalLink href={problemPath(problem().code)} returnKey={'signal:' + problem().code + ':problem'}>
+                      {problem().text.split('\n')[0] || problem().code}
+                    </SignalLink>
+                  </div>
+                  <div class="live-signal-direct-facts">
+                    <span>{problem().source}</span>
+                    <Show when={problem().ownerName}><span>{problem().ownerName}</span></Show>
+                    <Show when={problem().count > 1}><span class="mono">×{problem().count}</span></Show>
+                    <AgeChip t={Date.parse(problem().openedAt) - p.offset} />
+                  </div>
+                </li>;
+              }}</For>
+            </ul>
+          }>
+            <Disclosure open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
+              summary={<span class="live-signal-grid live-signal-impact" data-impact={group().kind}>
               <span>{group().label}</span>
               <span>{subjects().size === 1 ? subjects().values().next().value : subjects().size > 1 ? `${subjects().size} affected objects` : '—'}</span>
               <span>{fact()}</span>
               <span class="mono">{rows().length}</span>
             </span>}>
-            <SignalRows rows={rows()} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />
-          </Disclosure>;
+              {details()}
+            </Disclosure>
+          </Show>;
         }}</For>
-        <Show when={groups().background.length}>
-          <Disclosure open={p.expanded.has('impact:background')} onToggle={open => p.onToggle('impact:background', open)}
-            summary={<span class="live-signal-followup">
-            <For each={followUp}>{item => {
-              const n = () => groups().background.filter(row => row.problem.phase === item).length;
-              return <Show when={n()}><span>{phaseLabel[item]} <b class="mono">{n()}</b></span></Show>;
-            }}</For>
-          </span>}>
-            <SignalRows rows={groups().background} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />
-          </Disclosure>
-        </Show>
-      </div>
-    </Show>
+        </div>)}
+      {groupPanel('tracking', 'Tracking', () => groups().background.length, () =>
+        <SignalRows rows={groups().background} offset={p.offset} expanded={p.expanded} onToggle={p.onToggle} />)}
+    </div>
   </section>;
 }

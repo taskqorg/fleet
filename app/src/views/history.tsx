@@ -5,7 +5,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, harnesses, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, harnesses, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
@@ -87,7 +87,7 @@ const dayLabel = (t: number, now: number) => t >= dayStart(now) ? 'Today' : t >=
 
 /** The rows of a history list: state icon, sentence, actor and ×N, age rightmost; with days, a heading where the day
  *  changes; still (Live's wall) opens nothing. */
-export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
+export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; compactLive?: boolean; relatedTaskId?: string; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
   const [, go] = useLocation();
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
@@ -97,15 +97,32 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
       const code = p.experimentCode(e.experimentId);
       return code ? `/lab/${encodeURIComponent(code)}` : null;
     };
+    const open = to() && !p.still ? () => { const href = to(); if (href) go(href); } : undefined;
+    const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
+    const attempts = e.verb === 'trials' ? 1 : e.n;
+    if (p.compactLive) {
+      const actor = e.actor && !(e.actor in harnesses) ? shortActor(e.actor) : undefined;
+      const sentence = p.groupedFinished ? e.title : historyText(e);
+      const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
+      const simple = e.title && sentence === e.title + ' ' + verb;
+      const subject = simple ? e.title : sentence;
+      const code = subject.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
+      const action = simple ? verb.replaceAll('_', ' ') : undefined;
+      return <LiveRow kind="event" layout="work" related={!!p.relatedTaskId && e.taskId === p.relatedTaskId} state={LIFE[e.outcome]}
+        code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
+        workStatus={[action && action[0].toUpperCase() + action.slice(1), actor].filter(Boolean).join(' · ')}
+        returnKey={returnKey} onOpen={open}
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} time={<AgeChip t={e.at} />} />} />;
+    }
     const prev = i() > 0 ? p.entries[i() - 1] : null;
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e)} returnKey={p.trackReturns ? `history:${e.seq}` : undefined} onOpen={to() && !p.still ? () => { const href = to(); if (href) go(href); } : undefined}
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e)} returnKey={returnKey} onOpen={open}
         facts={<>
           {/* A harness shows as its mark in the work facts; a person, bot or system actor as a quiet name. */}
           <Show when={e.actor && !(e.actor in harnesses)}><span class="lr-fact muted">{shortActor(e.actor!)}</span></Show>
-          <WorkFacts attempts={e.verb === 'trials' ? 1 : e.n} attemptsFence={fence()} agent={e.actor} />
+          <WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} />
         </>} />
     </>;
   }}</For>;

@@ -1,6 +1,7 @@
 // Figure tile: one headline figure on Live with its recent trend (controls/figure-tile.md), and its sparkline.
 import { createMemo, For, Show } from 'solid-js';
 import { type Measured, type Kind } from '../format.ts';
+import type { JSX } from '@solidjs/web';
 import { Num } from './primitives.tsx';
 
 /**
@@ -17,7 +18,7 @@ export function Sparkline(p: { values: readonly (number | null)[]; label: string
         {(v, i) => (
           <i
             data-tone={p.toneFor?.(i())}
-            class={{ gap: v === null, alert: p.alertFrom !== undefined && i() >= p.alertFrom, after: p.changeAt !== undefined && i() >= p.changeAt, mark: p.changeAt === i(), clip: v !== null && p.ceiling !== undefined && v > p.ceiling }}
+            class={{ gap: v === null, zero: v === 0, alert: p.alertFrom !== undefined && i() >= p.alertFrom, after: p.changeAt !== undefined && i() >= p.changeAt, mark: p.changeAt === i(), clip: v !== null && p.ceiling !== undefined && v > p.ceiling }}
             style={{ height: v === null ? undefined : `${Math.min(100, Math.max(8, v / max() * 100))}%` }}
           />
         )}
@@ -38,7 +39,7 @@ export function FigureTile(p: {
   noteLabel?: string;
   /** One line under the value; in alert it names the cause. */
   sub?: string;
-  trend: readonly (number | null)[]; trendLabel: string;
+  trend: readonly (number | null)[]; trendLabel: string; history?: JSX.Element;
   /** The figure means trouble: the value and the latest bars turn danger. */
   alert?: boolean;
   /** How many of the latest bars are part of the trouble (default 3). */
@@ -72,7 +73,7 @@ export function FigureTile(p: {
         </span>
         <Show when={p.value.value === null && p.value.reason} fallback={<Show when={p.sub}><span class={['ft-sub', { 'ft-sub-wrap': !!p.suffix }]}>{p.sub}</span></Show>}><span class="ft-sub ft-sub-wrap ft-reason">{p.value.reason}</span></Show>
       </span>
-      <Sparkline values={p.trend} label={p.trendLabel} alertFrom={p.alert ? p.trend.length - (p.alertBars ?? 3) : undefined} />
+      {p.history ?? <Sparkline values={p.trend} label={p.trendLabel} alertFrom={p.alert ? p.trend.length - (p.alertBars ?? 3) : undefined} />}
     </>
   );
   return (

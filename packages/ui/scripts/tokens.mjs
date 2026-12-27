@@ -29,7 +29,7 @@ export const IDENTITY = JSON.parse(readFileSync(new URL('../../../contracts/voca
 // Text-on-background pairs the controls use.
 export const PAIRS = [['fg', 'surface'], ['fg-muted', 'surface'], ['fg-muted', 'bg'], ['fg-muted', 'hover'], ['fg-muted', 'neutral-bg'], ['fg', 'selected'], ['accent', 'surface'], ['accent', 'bg'], ['on-accent', 'accent'],
   ['attention-fg', 'attention-bg'], ['attention-fg', 'attention-soft'], ['fg', 'attention-soft'], ['fg-muted', 'attention-soft'], ['danger-fg', 'danger-bg'], ['fg-muted', 'danger-bg'], ['fg', 'danger-bg'], ['danger-fg', 'surface'], ['danger-fg', 'attention-soft'], ['running-fg', 'running-bg'],
-  ['success-fg', 'success-bg'], ['success-fg', 'surface'], ['neutral-fg', 'neutral-bg'], ['estimated-fg', 'surface'], ['fg', 'float'],
+  ['success-fg', 'success-bg'], ['success-fg', 'surface'], ['related-fg', 'surface'], ['neutral-fg', 'neutral-bg'], ['estimated-fg', 'surface'], ['fg', 'float'],
   ['data-1-ink', 'data-1'], ['data-2-ink', 'data-2'], ['data-3-ink', 'data-3'], ['data-4-ink', 'data-4'],
   // Identity colours (project tile code, bot letter): text on the page and on surfaces.
   ...IDENTITY.flatMap(c => [[`id-${c}`, 'bg'], [`id-${c}`, 'surface']])];
