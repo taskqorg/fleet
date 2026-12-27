@@ -72,6 +72,9 @@ func personSettings(q *Request, email string) (contract.PersonSettings, error) {
 			ps.Order = contract.DispatchOrderList
 		}
 	}
+	if ps.TranscriptDepth == nil || !ps.TranscriptDepth.Valid() {
+		ps.TranscriptDepth = ptr(contract.TranscriptDepthQuiet)
+	}
 	ps.Pins = orEmpty(ps.Pins)
 	ps.Focus = orEmpty(ps.Focus)
 	ps.Ignored = orEmpty(ps.Ignored)
@@ -110,6 +113,7 @@ func personSettings(q *Request, email string) (contract.PersonSettings, error) {
 // personSettingPayload: the person-setting row's payload, the settings fields under their record names (email is the
 // row's column).
 type personSettingPayload struct {
+	TranscriptDepth    *contract.TranscriptDepth                    `json:"transcriptDepth,omitempty"`
 	HarnessPreferences map[string]contract.BalancePreferenceSetting `json:"harnessPreferences,omitempty"`
 	ModelPreferences   map[string]contract.BalancePreferenceSetting `json:"modelPreferences,omitempty"`
 	Order              contract.DispatchOrder                       `json:"order"`
@@ -132,7 +136,7 @@ type personSettingPayload struct {
 
 // putPersonSettings writes under the caller's person lock and unscoped transaction.
 func putPersonSettings(q *Request, ps contract.PersonSettings) error {
-	payload := personSettingPayload{Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
+	payload := personSettingPayload{TranscriptDepth: ps.TranscriptDepth, Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
 		Ignored: ps.Ignored, Widths: ps.Widths, RowPins: ps.RowPins, NavCollapsed: ps.NavCollapsed, RailPinned: ps.RailPinned,
 		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, Timezone: ps.Timezone,
 		TelegramNotify: ps.TelegramNotify, HarnessPreferences: ps.HarnessPreferences, ModelPreferences: ps.ModelPreferences}
@@ -215,6 +219,12 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		}
 	}
 	next := prev
+	if r.TranscriptDepth != nil {
+		if !slices.Contains(contract.TranscriptDepthValues, *r.TranscriptDepth) {
+			return contract.PersonSettings{}, fail(400, "transcriptDepth: quiet, steps or full")
+		}
+		next.TranscriptDepth = r.TranscriptDepth
+	}
 	if r.TelegramNotify != nil {
 		if err := checkTelegramNotify(q, prev.TelegramNotify, r.TelegramNotify); err != nil {
 			return contract.PersonSettings{}, err
@@ -416,7 +426,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 			name            string
 			previous, value any
 		}{{"pins", prev.Pins, next.Pins}, {"views", prev.Views, next.Views}, {"focus", prev.Focus, next.Focus},
-			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"navCounters", prev.NavCounters, next.NavCounters}, {"timezone", prev.Timezone, next.Timezone}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
+			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"navCounters", prev.NavCounters, next.NavCounters}, {"transcriptDepth", prev.TranscriptDepth, next.TranscriptDepth}, {"timezone", prev.Timezone, next.Timezone}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
 			// lastViews is where the person was and listGroups which groups they folded, not settings: they change as the person
 			// moves around a list and are not audited.
 			a, _ := json.Marshal(f.previous)

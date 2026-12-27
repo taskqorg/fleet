@@ -10,7 +10,8 @@ WITH attached AS (SELECT s.id AS session_id FROM session s WHERE s.task_id= @tas
  first_task AS (SELECT DISTINCT ON (x.session_id) x.session_id, x.task_id FROM execution x WHERE x.task_id IS NOT NULL
   AND x.session_id IN (SELECT y.session_id FROM execution y WHERE y.task_id= @task_id::text) ORDER BY x.session_id, x.seq)
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending,
+ CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(e.problem, r.data->>'error', r.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND (e.task_id= @task_id::text OR (e.task_id IS NULL AND (e.session_id IN (SELECT f.session_id FROM first_task f WHERE f.task_id= @task_id::text)
  OR e.session_id IN (SELECT a.session_id FROM attached a)))) ORDER BY e.seq;
 
@@ -18,14 +19,16 @@ FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET
 -- live_only: the confirmed runs that have not ended, all the composer target needs; loading every run's data of a long
 -- conversation to find them was most of a second.
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending,
+ CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(e.problem, r.data->>'error', r.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id= @session_id
  AND (NOT @live_only::boolean OR (e.state NOT IN ('succeeded','failed','cancelled') AND e.observation = 'confirmed')) ORDER BY e.seq;
 
 -- name: ThreadMemberOf :many
 -- One execution as a thread member (its reply text), of any kind.
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+ e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending,
+ CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(e.problem, e.data->>'error', e.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e WHERE e.id=$1;
 
 -- name: ThreadComposerSessions :many

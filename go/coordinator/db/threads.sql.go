@@ -104,7 +104,8 @@ func (q *Queries) ThreadEventRows(ctx context.Context, id string) ([]ThreadEvent
 
 const threadMemberOf = `-- name: ThreadMemberOf :many
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+ e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending,
+ CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(e.problem, e.data->>'error', e.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e WHERE e.id=$1
 `
 
@@ -124,6 +125,7 @@ type ThreadMemberOfRow struct {
 	WaitDetail    string
 	ReviewNote    string
 	ReviewPending bool
+	Failure       string
 }
 
 // One execution as a thread member (its reply text), of any kind.
@@ -152,6 +154,7 @@ func (q *Queries) ThreadMemberOf(ctx context.Context, id string) ([]ThreadMember
 			&i.WaitDetail,
 			&i.ReviewNote,
 			&i.ReviewPending,
+			&i.Failure,
 		); err != nil {
 			return nil, err
 		}
@@ -165,7 +168,8 @@ func (q *Queries) ThreadMemberOf(ctx context.Context, id string) ([]ThreadMember
 
 const threadMembersOfSession = `-- name: ThreadMembersOfSession :many
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending,
+ CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(e.problem, r.data->>'error', r.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id= $1
  AND (NOT $2::boolean OR (e.state NOT IN ('succeeded','failed','cancelled') AND e.observation = 'confirmed')) ORDER BY e.seq
 `
@@ -191,6 +195,7 @@ type ThreadMembersOfSessionRow struct {
 	WaitDetail    string
 	ReviewNote    string
 	ReviewPending bool
+	Failure       string
 }
 
 // live_only: the confirmed runs that have not ended, all the composer target needs; loading every run's data of a long
@@ -220,6 +225,7 @@ func (q *Queries) ThreadMembersOfSession(ctx context.Context, arg ThreadMembersO
 			&i.WaitDetail,
 			&i.ReviewNote,
 			&i.ReviewPending,
+			&i.Failure,
 		); err != nil {
 			return nil, err
 		}
@@ -237,7 +243,8 @@ WITH attached AS (SELECT s.id AS session_id FROM session s WHERE s.task_id= $1::
  first_task AS (SELECT DISTINCT ON (x.session_id) x.session_id, x.task_id FROM execution x WHERE x.task_id IS NOT NULL
   AND x.session_id IN (SELECT y.session_id FROM execution y WHERE y.task_id= $1::text) ORDER BY x.session_id, x.seq)
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending,
+ CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(e.problem, r.data->>'error', r.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND (e.task_id= $1::text OR (e.task_id IS NULL AND (e.session_id IN (SELECT f.session_id FROM first_task f WHERE f.task_id= $1::text)
  OR e.session_id IN (SELECT a.session_id FROM attached a)))) ORDER BY e.seq
 `
@@ -258,6 +265,7 @@ type ThreadMembersOfTaskRow struct {
 	WaitDetail    string
 	ReviewNote    string
 	ReviewPending bool
+	Failure       string
 }
 
 // Conversation threads (threads.go, docs/designs/fleet-conversations.md): a thread is the agent runs of a task (or of a
@@ -291,6 +299,7 @@ func (q *Queries) ThreadMembersOfTask(ctx context.Context, taskID string) ([]Thr
 			&i.WaitDetail,
 			&i.ReviewNote,
 			&i.ReviewPending,
+			&i.Failure,
 		); err != nil {
 			return nil, err
 		}

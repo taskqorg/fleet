@@ -101,6 +101,14 @@ Checked against the [product map](../product-map.md) rows for one conversation.
 * **Change:** decision blocks become the question card above the transcript; tool rows fold into one line per run of tools.
 * **Drop:** the metrics header and the inline resource summary (cost and tokens are not the question here, [OR-54](../owner-rules.md); they stay one click away in Details); per-boundary resource rows in the transcript (same reason); repeated attachments, heartbeats and internal notices ([OR-52](../owner-rules.md)).
 
+## Transcript depth
+
+[Transcript depth and effort scene](../../../packages/ui/book/scenes/pages/conversations/transcript-depth).
+
+A header chip shows the active depth and opens an inline choice. Quiet is the default and groups tool activity by kind. Steps shows each call with its state, target and timing. Full opens each call's bounded input and output previews as its row enters the viewport. Quiet and Steps also let the operator open an individual call. All three keep the open question card, results, operator messages, final replies and failed run boundaries visible.
+
+The person setting `transcriptDepth` follows the person across every SessionView frame and device. A depth change keeps the transcript anchor and the pinned question. SessionView requests `thread_entries` and `thread_blocks` with `full: false` at every depth. Only an open call intersecting the active virtual scrollport may load `tool_output`. The coordinator caps each returned input or output at 16 KiB of JSON bytes and flags a clipped value. Missing output has its own label.
+
 ## Tool lines
 
 Decided in [FLT-46](https://youtrack.ufobe.com/issue/FLT-46): one folded tool line holds the tool and system blocks between two messages. A text block (a person's or an agent's), a question or a result ends the line, and so does the start of another execution. A long turn that talks between its tool calls shows several lines, each next to the words it explains; a turn that only works shows one.

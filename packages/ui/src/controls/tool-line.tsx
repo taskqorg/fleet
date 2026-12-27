@@ -1,7 +1,7 @@
 // Tool line: consecutive tool calls and system events between two messages as one quiet line of chips, one chip per
 // kind of call (controls/tool-line.md, OR-52; Conversations v2, owner pick c2). It is the folded form of the thread's
 // tool rows in the one session view.
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import { duration } from '../format.ts';
 import { Icon, useTick } from './primitives.tsx';
 import { displayToolText, toolChips, type ToolKind } from './tool-fold.ts';
@@ -13,7 +13,45 @@ export type ToolCall = {
   /** The call's id for tool_output: input and output load when the call opens. */
   callId?: string;
 };
-export type ToolCallIO = { input: unknown; output: unknown };
+export type ToolCallIO = { input: unknown; output: unknown; inputTruncated?: boolean; outputTruncated?: boolean };
+export type LoadToolCall = (callId: string, signal: AbortSignal) => Promise<ToolCallIO>;
+
+export function ViewportToolIO(p: { callId: string; load: LoadToolCall }) {
+  let el!: HTMLDivElement;
+  const [visible, setVisible] = createSignal(false);
+  const [reply, setReply] = createSignal<ToolCallIO>();
+  const [failed, setFailed] = createSignal(false);
+  onSettled(() => {
+    const observer = new IntersectionObserver(([entry]) => {
+      const active = entry.isIntersecting && entry.intersectionRatio > 0 && !el.closest('[inert]');
+      setVisible(active);
+    }, { root: el.closest('.vl-row')?.closest('.vl') ?? null });
+    observer.observe(el.closest('.vl-row') ?? el);
+    return () => observer.disconnect();
+  });
+  createEffect(() => ({ id: p.callId, wanted: visible() }), ({ id, wanted }) => {
+    if (!wanted || reply()) return;
+    const controller = new AbortController();
+    setFailed(false);
+    void p.load(id, controller.signal).then(result => {
+      if (!controller.signal.aborted) setReply(result);
+    }, () => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  });
+  return <div ref={el} class="tool-call-io" aria-busy={visible() && !reply() && !failed() ? 'true' : undefined}>
+    <Show when={failed()}><span class="tool-call-error">Tool details unavailable</span></Show>
+    <Show when={visible() && !reply() && !failed()}><span class="label">Loading…</span></Show>
+    <Show when={reply()}>{data => <>
+      <Show when={data().input != null}>
+        <span class="label">{data().inputTruncated ? 'Input (truncated)' : 'Input'}</span><pre>{displayToolText(raw(data().input))}</pre>
+      </Show>
+      <span class="label">{data().outputTruncated ? 'Output (truncated)' : data().output == null ? 'Output unavailable' : 'Output'}</span>
+      <Show when={data().output != null}><pre>{displayToolText(raw(data().output))}</pre></Show>
+    </>}</Show>
+  </div>;
+}
 
 const raw = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v, null, 1) ?? '';
 
@@ -30,7 +68,7 @@ export function ToolLine(p: {
   /** Starts with a chip open: the failed kind, else the first (the book, a deep link to a call). */
   open?: boolean; onToggle?: (open: boolean) => void;
   /** Loads an opened call's input and output by its callId (tool_output) when the line carries summaries only. */
-  loadCall?: (callId: string) => Promise<ToolCallIO>;
+  loadCall?: LoadToolCall;
 }) {
   const chips = createMemo(() => toolChips(p.calls));
   const first = untrack(() => !p.open ? null : (chips().find(c => c.failed)?.kind ?? chips()[0]?.kind ?? null));
@@ -45,17 +83,6 @@ export function ToolLine(p: {
     if (was !== (next !== null)) p.onToggle?.(next !== null); // switching chips keeps the line open
   };
   const shown = createMemo(() => chips().find(c => c.kind === openKind()));
-  // Loaded input and output per callId; an error shows in place of them.
-  const [io, setIO] = createSignal<Record<string, ToolCallIO | { error: string } | 'loading'>>({});
-  const openOne = (call: ToolCall) => {
-    const next = openCall() === call ? null : call;
-    setOpenCall(next);
-    const id = next?.callId;
-    const had = id ? io()[id] : undefined; // a failed load is tried again on the next open
-    if (!next || !id || next.input != null || next.output != null || !p.loadCall || (had && (had === 'loading' || !('error' in had)))) return;
-    setIO(m => ({ ...m, [id]: 'loading' }));
-    p.loadCall(id).then(r => setIO(m => ({ ...m, [id]: r })), e => setIO(m => ({ ...m, [id]: { error: e instanceof Error ? e.message : String(e) } })));
-  };
   return (
     <div class={['tool-line', p.state ?? 'done', { open: !!shown() }]} data-ui="tool-line" role="group" aria-label={`${displayToolText(p.words)}, ${time().long}`}>
       <div class="tool-line-head">
@@ -102,23 +129,21 @@ export function ToolLine(p: {
                 {call => {
                   const isOpen = () => openCall() === call;
                   const hasIO = call.input != null || call.output != null || (!!call.callId && !!p.loadCall);
-                  const got = () => { const x = call.callId ? io()[call.callId] : undefined; return x && x !== 'loading' && !('error' in x) ? x : { input: call.input, output: call.output }; };
-                  const state = () => (call.callId ? io()[call.callId] : undefined);
                   return (
                     <li class={['tool-call', { failed: !!call.failed, open: isOpen() }]}>
-                      <button type="button" class="tool-call-row" disabled={!hasIO} aria-expanded={hasIO ? (isOpen() ? 'true' : 'false') : undefined} onClick={() => openOne(call)}>
+                      <button type="button" class="tool-call-row" disabled={!hasIO} aria-expanded={hasIO ? (isOpen() ? 'true' : 'false') : undefined} onClick={() => setOpenCall(isOpen() ? null : call)}>
                         <span class="tool-call-name">{displayToolText(call.name)}</span>
                         <span class="tool-call-target">{displayToolText(call.target)}{call.n && call.n > 1 ? ` ×${call.n}` : ''}</span>
                         <Show when={call.error}>{error => <span class="tool-call-error">{displayToolText(error())}</span>}</Show>
                         <span class="num">{duration(call.secs).text}</span>
                       </button>
                       <Show when={isOpen()}>
-                        <div class="tool-call-io" aria-busy={state() === 'loading' ? 'true' : undefined}>
-                          <Show when={state() === 'loading'}><span class="label">Loading…</span></Show>
-                          <Show when={(() => { const x = state(); return x && x !== 'loading' && 'error' in x ? x.error : null; })()}>{e => <span class="tool-call-error">Not loaded: {displayToolText(e())}</span>}</Show>
-                          <Show when={got().input != null}><span class="label">Input</span><pre>{displayToolText(raw(got().input))}</pre></Show>
-                          <Show when={got().output != null}><span class="label">Output</span><pre>{displayToolText(raw(got().output))}</pre></Show>
-                        </div>
+                        <Show when={call.input == null && call.output == null && p.loadCall && call.callId} keyed fallback={
+                          <div class="tool-call-io">
+                            <Show when={call.input != null}><span class="label">Input</span><pre>{displayToolText(raw(call.input))}</pre></Show>
+                            <Show when={call.output != null}><span class="label">Output</span><pre>{displayToolText(raw(call.output))}</pre></Show>
+                          </div>
+                        }>{id => <ViewportToolIO callId={id} load={p.loadCall!} />}</Show>
                       </Show>
                     </li>
                   );

@@ -100,6 +100,23 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 	}
 	if target.Active != nil {
 		out.Composer.ActiveExecutionId = &target.Active.Id
+		if target.Active.State == "running" && contract.HarnessSteers(deref(target.Active.Harness)) {
+			run, err := getExecution(q, target.Active.Id)
+			if err != nil {
+				return out, err
+			}
+			canSteer, err := executionCanSteer(q, run)
+			if err != nil {
+				return out, err
+			}
+			if canSteer && q.person != nil {
+				canSteer, err = mayDirectIssuedRun(q, q.person, run)
+				if err != nil {
+					return out, err
+				}
+			}
+			out.Composer.CanSteer = ptr(canSteer)
+		}
 	}
 	if target.SessionId == nil {
 		out.Composer.Reason = optStr("No session can receive messages")

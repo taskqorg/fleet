@@ -767,7 +767,18 @@ func init() {
 	opGates["project_resource_items"] = resourceGate
 	op("profiles_list", func(q *Request, _ *contract.ProfilesListRequest) (contract.ProfilesListReply, error) {
 		ps, err := listProfiles(q)
-		return contract.ProfilesListReply{Profiles: recsOf(ps)}, err
+		out := contract.ProfilesListReply{Profiles: recsOf(ps)}
+		if err != nil {
+			return out, err
+		}
+		out.ProfileEfforts = map[string][]string{}
+		for _, raw := range ps {
+			profile := agentView[agentProfile](raw)
+			if validateSessionEffort(q, profile, reasoningEfforts[0]) == nil {
+				out.ProfileEfforts[profile.ID] = reasoningEfforts
+			}
+		}
+		return out, nil
 	})
 	op("project_list", func(q *Request, _ *contract.ProjectListRequest) (contract.ProjectListReply, error) {
 		out := []rawObject{}

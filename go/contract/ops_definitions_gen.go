@@ -1801,7 +1801,8 @@ func (v *Problem) Validate() error {
 }
 
 type ProfilesListReply struct {
-	Profiles []map[string]json.RawMessage `json:"profiles"`
+	ProfileEfforts map[string][]string          `json:"profileEfforts,omitempty"`
+	Profiles       []map[string]json.RawMessage `json:"profiles"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

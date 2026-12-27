@@ -7,7 +7,7 @@ import { currentUrl, useLocation, useSearch, useTalkContext } from '../router.ts
 import { openStandaloneFromBotConversation, returnToBot } from '../bot-conversation-route.ts';
 import {
   Avatar, ProjectChip, StateDot, QuestionCard, OpenQuestion, Thread, ContextPanel, SidePanel, Composer, TimerChip, CommandPreview,
-  Button, Icon, ActionMenu, SearchField, ProjectSetMenu, ErrorBanner, Skeleton, DropZone, InlineForm, TextField, DetailSection, Disclosure, KvRow,
+  Button, Choice, Icon, ActionMenu, SearchField, ProjectSetMenu, ErrorBanner, Skeleton, DropZone, InlineForm, TextField, DetailSection, Disclosure, KvRow,
   EntityCode, EntityPicker, useReferencedCode, agentLabel, harnesses, writeClip, zone, life as lifeIn, statesOf, timeOf, plural, clock,
   type VirtualListHandle, type CatalogueTreeNode, type IconName, type Harness, type ComposerChip, type Life, type AvatarMark,
   type Timer, type Member, type PlanStep, type Automation, type RelatedTask,
@@ -19,11 +19,11 @@ import { workFault } from '../work-return.tsx';
 import { access } from '../access.ts';
 import { useAttachments } from '../uploads.ts';
 import { useOp, useView } from '../store.ts';
-import type { SessionAgent, SessionGetReply } from '../../../contracts/generated/ops.ts';
+import type { SessionAgent, SessionGetReply, TranscriptDepth } from '../../../contracts/generated/ops.ts';
 import { ExecutionHealth } from './host-health.tsx';
 import { nextUrl } from '../url.ts';
 import { uniqueThreadAttachments, useThread, type ThreadKey } from '../threads.ts';
-import { usePins } from '../prefs.ts';
+import { prefs, savePrefs, usePins } from '../prefs.ts';
 import { PIN_LISTS } from '../rail-pinned.ts';
 import { botAvatarState, botPicture, botColor } from '../bot-view.ts';
 import { click, all, drag, inside, range, textBounds, type Selection } from '../selection.ts';
@@ -40,6 +40,23 @@ const titleUUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
 export const isSessionCode = (s: string) => /^C-[A-Z0-9]+-\d+$/i.test(s);
 const lifeOfSession = (s: string): Life => lifeIn('session', s);
 const ACTIVE: string[] = statesOf('session', ['working', 'waiting']);
+const depths = [
+  { id: 'quiet', label: 'Quiet', hint: 'Group tool activity by kind.' },
+  { id: 'steps', label: 'Steps', hint: 'Show each tool step and its state.' },
+  { id: 'full', label: 'Full', hint: 'Show input and output previews as steps enter view.' },
+] satisfies { id: TranscriptDepth; label: string; hint: string }[];
+
+type TurnSettings = { profile?: string; effort?: string };
+const switchLabel = 'Switch profile, model or effort';
+export const effortName = (value: string) => value === 'xhigh' ? 'Extra high' : value[0]?.toUpperCase() + value.slice(1);
+export function EffortChoice(p: { options?: string[]; value?: string; onChange: (value?: string) => void }) {
+  return <div class="sv-setting-field">
+    <span class="muted">Effort for next turn</span>
+    <Choice wrapLabels label="Effort for next turn" options={[
+      { id: '', label: 'Profile default' }, ...(p.options ?? []).map(id => ({ id, label: effortName(id) })),
+    ]} value={p.value ?? ''} onChange={id => p.onChange(id || undefined)} />
+  </div>;
+}
 
 export type SessionFrame = 'home' | 'conversations' | 'bot';
 
@@ -137,6 +154,13 @@ function Session(props: SessionProps & { routeItem: string }) {
   const thread = useThread(() => openThread() ? { session: props.id } : null, messageKey);
   const key = createMemo<ThreadKey>(() => thread.win?.key ?? { session: props.id });
   const answers = useAnswers(sDoc.reload);
+  const depth = () => depths.find(d => d.id === prefs.value.transcriptDepth) ?? depths[0];
+  const [depthOpen, setDepthOpen] = createSignal(false);
+  let depthButton: HTMLSpanElement | undefined;
+  const setDepth = (id: string) => {
+    const next = depths.find(d => d.id === id)?.id;
+    if (next && online.value && next !== depth().id) savePrefs(() => ({ transcriptDepth: next }), { transcriptDepth: next });
+  };
   const execStates = createMemo(() => new Map((view()?.executions.rows ?? []).map(e => [e.id, e.state])));
   // An answer given here shows in its place in the transcript at once (UR-58).
   const blocks = createMemo(() => {
@@ -166,9 +190,15 @@ function Session(props: SessionProps & { routeItem: string }) {
   const composer = () => view()?.composer;
   const active = createMemo(() => composer()?.activeExecutionId ?? undefined);
   const targetID = createMemo(() => composer()?.sessionId ?? undefined);
-  // What Enter does while a run works, from the harness's own statement (contracts/vocabulary.json steer).
-  const placeholder = () => !active() ? 'Message'
-    : harnesses[view()?.executions.rows.find(e => e.id === active())?.harness ?? s()?.agent.harness ?? 'codex']?.steer ? 'Steer' : 'Message · waits for the next turn';
+  const [turnDraft, setTurnDraft] = createSignal<{ target: string; generation: typeof access.value.generation; profileAtSelection?: string | null; settings: TurnSettings }>();
+  const turnSettings = () => {
+    const v = turnDraft();
+    return v?.target === targetID() && v?.generation === access.value.generation &&
+      v?.profileAtSelection === composer()?.agent?.profileId ? v?.settings : undefined;
+  };
+  const canSteer = () => !!active() && composer()?.canSteer === true && !files.items.length && !turnSettings()?.effort && !turnSettings()?.profile;
+  const delivery = () => !active() ? 'Will send to this conversation'
+    : canSteer() ? `Will steer the current run (${s()?.subjectTitle || title()})` : 'Will queue until this run finishes';
   const composerReason = () => {
     if (off()) return 'offline';
     if (sDoc.error && !view()) return 'Session target unavailable';
@@ -270,7 +300,7 @@ function Session(props: SessionProps & { routeItem: string }) {
   const copyThread = () => copySel(all()!);
 
   // Panels that open in place under the head (OR-14): rename, start fresh, switch or hand off, details, swarm board.
-  const [panel, setPanel] = createSignal<'rename' | 'fresh' | 'details' | 'swarm' | { sessionId: string; profileId: string | null; handoff: boolean } | null>(null);
+  const [panel, setPanel] = createSignal<'rename' | 'fresh' | 'details' | 'swarm' | { sessionId: string; profileId: string | null; handoff: boolean; composer?: boolean } | null>(null);
   const switchPanel = createMemo(() => { const p = panel(); return p && typeof p === 'object' && 'sessionId' in p ? p : null; });
   // Details (session_get: forks, handoffs, the resource rollup) is read only while the panel is open.
   const detailsDoc = useOp('session_get', () => (panel() === 'details' ? { sessionId: props.id } : null));
@@ -401,16 +431,28 @@ function Session(props: SessionProps & { routeItem: string }) {
   const taskUpload = createMemo(() => { const k = thread.win?.key; return !!k && 'task' in k; });
   const uploadTarget = createMemo(() => (taskUpload() ? { projectId: s()?.projectId ?? undefined } : { sessionId: props.id }));
   const files = useAttachments(uploadTarget);
+  let composerRoot: HTMLElement | undefined;
+  const closeSwitch = () => {
+    setPanel(null);
+    queueMicrotask(() => composerRoot?.querySelector<HTMLElement>('[data-fact="model"]')?.focus({ preventScroll: true }));
+  };
+  const separateChat = () => {
+    const params = new URLSearchParams();
+    params.set('in', s()?.projectId ?? '-');
+    if (s()?.botId) { params.set('bot', s()!.botId!); params.set('separate', '1'); }
+    go('/conversations/new?' + params, { retainSource: true });
+  };
   const chips = createMemo<ComposerChip[]>(() => {
     const a = composer()?.agent, sid = targetID();
     const running = view()?.executions.rows.find(e => e.id === active());
-    return a && sid ? composerChips(a, running ? { harness: running.harness ?? undefined, model: running.model ?? undefined } : undefined, () => setPanel({ sessionId: sid, profileId: a.profileId, handoff: false })) : [];
+    return a && sid ? composerChips(a, running ? { harness: running.harness ?? undefined, model: running.model ?? undefined } : undefined, turnSettings()?.effort, () => setPanel(p => p && typeof p === 'object' && p.sessionId === sid ? null : { sessionId: sid, profileId: a.profileId, handoff: false, composer: true })) : [];
   });
   // The draft belongs to the person and the session from the first keystroke, before the target is verified (sending
   // waits for that): a reload or remount restores it, and the mirror-to-server swap never resets the box.
   const draftPersistence = createMemo(() => (access.value.identity ? createDraftPersistence(authorizedDraftScope({ kind: 'session', id: props.id })) : undefined));
   const send = async (text: string) => {
     const sid = untrack(targetID), executionId = untrack(active) ?? null;
+    const configured = untrack(turnSettings), steer = untrack(canSteer);
     if (!sid || untrack(composerReason)) throw Error('Session target unavailable');
     // Files still uploading finish first; a failed one fails the send and stays on its chip.
     let attachments: string[];
@@ -418,13 +460,20 @@ function Session(props: SessionProps & { routeItem: string }) {
     // One requestId per draft text and files until it is sent (prepareSending): a resend after a failure or a reload is the
     // same write. A message with files is queued while the agent runs; without files it steers the run.
     const dScope = authorizedDraftScope({ kind: 'session', id: props.id });
-    const body = { sessionId: sid, text, composer: { conversationId: props.id, executionId }, ...(attachments.length ? { attachments } : executionId ? { delivery: 'steer' } : {}) };
+    if (sid !== untrack(targetID) || executionId !== (untrack(active) ?? null) || configured !== untrack(turnSettings) || untrack(composerReason)) {
+      throw Error('Composer target or settings changed. Review them and send again.');
+    }
+    const body = { sessionId: sid, text, composer: { conversationId: props.id, executionId },
+      ...(attachments.length ? { attachments } : steer ? { delivery: 'steer' } : {}),
+      effort: configured?.effort, turnProfileId: configured?.profile,
+    };
     const request = await prepareSending(dScope, 'message_send', body), sKey = submissionKey(body);
     setFailure(null);
     try {
       await writeOnce('message_send', request, unknown, { signal: alive });
       sendingId(dScope, null, sKey);
       files.clear(attachments);
+      if (configured && untrack(turnSettings) === configured && request.effort === configured.effort && request.turnProfileId === configured.profile) setTurnDraft(undefined);
     } catch (e) {
       if (!(e instanceof AccessChanged) && !(e instanceof OpError && e.message === 'aborted')) {
         if (!unknownOutcome(e)) sendingId(dScope, null, sKey);
@@ -443,7 +492,11 @@ function Session(props: SessionProps & { routeItem: string }) {
       if (!page || page.closest('[inert]')) return;
       const t = e.target as HTMLElement;
       // Escape in an open panel closes it; the sheet closes itself (PanelSheet).
-      if (e.key === 'Escape' && untrack(panel) && !t?.closest?.('dialog')) { setPanel(null); return; }
+      if (e.key === 'Escape' && !e.defaultPrevented && !t?.closest?.('dialog,[role=listbox],[role=combobox]')) {
+        if (untrack(switchPanel)) { closeSwitch(); return; }
+        if (untrack(panel)) { setPanel(null); return; }
+        if (untrack(depthOpen)) { setDepthOpen(false); depthButton?.querySelector('button')?.focus({ preventScroll: true }); return; }
+      }
       // Only inside the session (or with nothing focused); code, not key, so other keyboard layouts work too.
       if (!(e.metaKey || e.ctrlKey) || t?.closest?.('input,textarea,[contenteditable]') || !(page.contains(t) || t === document.body)) return;
       const cur = untrack(sel);
@@ -483,8 +536,12 @@ function Session(props: SessionProps & { routeItem: string }) {
                 )}
               </Show>
               <Show when={stop()} keyed>{st => <Button label="Stop" icon="square" iconOnly kind="quiet" disabledReason={off() ? 'offline' : undefined} onClick={st} />}</Show>
-              <Button label={pins.has(props.id) ? 'Unpin' : 'Pin to navigation'} icon="pin" iconOnly kind="quiet" pressed={pins.has(props.id)} onClick={() => pins.toggle(props.id)} />
+              <Button label={pins.has(props.id) ? 'Unpin' : 'Pin to navigation'} icon="pin" iconOnly kind="quiet" cls="sv-header-pin" pressed={pins.has(props.id)} onClick={() => pins.toggle(props.id)} />
               <Button label="Fork" icon="git-merge" iconOnly kind="quiet" busy={forking()} disabledReason={off() ? 'offline' : undefined} onClick={() => fork()} />
+              <span ref={el => { depthButton = el; }}>
+                <Button label={depth().label} name={`Transcript depth: ${depth().label}`} icon="layers-2" kind="quiet"
+                  disabledReason={off() ? 'Offline' : undefined} expanded={depthOpen()} onClick={() => setDepthOpen(v => !v)} />
+              </span>
               <ActionMenu
                 label="Actions"
                 disabledReason={off() ? 'offline' : undefined}
@@ -557,10 +614,6 @@ function Session(props: SessionProps & { routeItem: string }) {
                 </InlineForm>
               </DetailSection>
             </Show>
-            <Show when={switchPanel()} keyed>
-              {a => <SwitchPanel sessionId={a.sessionId} handoff={a.handoff} current={a.profileId ?? undefined} onDone={note => { setPanel(null); if (note) setFailure(null); }} run={run} />}
-            </Show>
-
             {/* The open question, pinned above the transcript (OR-53); a failed run asks to retry (UR-63). */}
             {/* Keyed by question: a live reread updates the card in place (its typed answer and focus stay). */}
             <div class="sv-questions" tabindex={0} aria-label="Questions">
@@ -583,11 +636,24 @@ function Session(props: SessionProps & { routeItem: string }) {
             </div>
 
             <DropZone onFiles={files.add} disabledReason={composerReason()}>
-              <Show when={panel() === 'swarm'} fallback={
+              <Show when={panel() === 'swarm'} fallback={<>
+                <Show when={depthOpen()}>
+                  <div class="sv-depth" onKeyDown={e => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation(); setDepthOpen(false);
+                      depthButton?.querySelector('button')?.focus({ preventScroll: true });
+                    }
+                  }}>
+                    <span class="muted">Transcript depth</span>
+                    <Choice label="Transcript depth" options={depths} value={depth().id} onChange={setDepth} />
+                    <Show when={!switchPanel()}><span class="muted sv-depth-hint">{depth().hint}</span></Show>
+                  </div>
+                </Show>
                 <div class="sv-transcript">
                   <Show when={!!thread.win} fallback={<Skeleton rows={6} />}>
                     <Thread
                       quiet
+                      depth={depth().id}
                       executions={execStates()}
                       blocks={blocks()}
                       label="Transcript"
@@ -605,7 +671,7 @@ function Session(props: SessionProps & { routeItem: string }) {
                       canonicalResults
                       onOpenResult={(r, opener) => go('/results/' + encodeURIComponent(r), { retainSource: true, opener })}
                       resultSrc={r => '/api/results/' + encodeURIComponent(r)}
-                      loadToolCall={callId => op('tool_output', { callId }, { signal: alive })}
+                      loadToolCall={(callId, signal) => op('tool_output', { callId }, { signal: AbortSignal.any([signal, alive]) })}
                       handle={handle}
                       onStart={thread.older}
                       onEnd={thread.newer}
@@ -616,7 +682,7 @@ function Session(props: SessionProps & { routeItem: string }) {
                     />
                   </Show>
                 </div>
-              }>
+              </>}>
                 <section class="sv-transcript related-work" aria-label="Swarm board" tabindex={0}>
                   <SwarmPanel scopeKind="session" scopeId={props.id} board={board} />
                 </section>
@@ -624,10 +690,26 @@ function Session(props: SessionProps & { routeItem: string }) {
               <Show when={targetID() !== props.id && targetID()}>{id =>
                 <p class="muted type-sm">Reply to <EntityCode kind="conversation" id={id()} form="full" /></p>
               }</Show>
+              <div class="sv-composer" ref={el => { composerRoot = el; }}>
+              <Show when={switchPanel()} keyed>{a =>
+                <SwitchPanel sessionId={a.sessionId} handoff={a.handoff} current={a.profileId ?? undefined}
+                  settings={a.sessionId === targetID() ? turnSettings() : undefined}
+                  stage={a.composer && a.sessionId === targetID() ? settings => {
+                    setTurnDraft({ target: a.sessionId, generation: access.value.generation, profileAtSelection: composer()?.agent?.profileId, settings });
+                    closeSwitch();
+                  } : undefined}
+                  onDone={closeSwitch} run={run} />
+              }</Show>
+              <Show when={!composerReason() && !isCommand()}>
+                <div class="sv-delivery">
+                  <span role="status">{delivery()}</span>
+                  <Show when={active()}><Button label="Start separate chat" kind="quiet" icon="plus" onClick={separateChat} /></Show>
+                </div>
+              </Show>
               <Composer
                 draftPersistence={draftPersistence()}
                 disabledReason={composerReason()}
-                placeholder={placeholder()}
+                placeholder="Message"
                 onAttach={files.add}
                 attachments={files.items}
                 onRemoveAttachment={files.remove}
@@ -640,6 +722,7 @@ function Session(props: SessionProps & { routeItem: string }) {
                 above={commandAbove()}
                 command={isCommand() ? { label: 'Apply' } : undefined}
               />
+              </div>
             </DropZone>
           </div>
           <SidePanel setting="session-context" name="context" label="Session context" onLayout={keepRow} reveal={reveal()}>{contextPanel}</SidePanel>
@@ -679,10 +762,10 @@ const scheduleOf = (t: { when: string; everyMs?: number; dailyTime?: string; dai
  * The composer's facts (controls/composer.md): the agent profile with its model and effort (a click opens Switch profile
  * or model), and the permissions the profile grants, shown only.
  */
-function composerChips(a: SessionAgent, active: { harness?: string; model?: string; effort?: string } | undefined, onSwitch: () => void): ComposerChip[] {
+function composerChips(a: SessionAgent, active: { harness?: string; model?: string; effort?: string } | undefined, effort: string | undefined, onSwitch: () => void): ComposerChip[] {
   const harness: string | null = a.harness ?? active?.harness ?? null;
   const mark = agentLabel(active?.model ?? a.model ?? undefined, active?.effort ?? a.effort ?? undefined);
-  const chips: ComposerChip[] = [{ harness, icon: 'bot', label: mark || a.profileId || 'Agent', tip: `${a.profileId ? `Profile ${a.profileId}` : 'No profile'} · switch profile or model`, onClick: onSwitch }];
+  const chips: ComposerChip[] = [{ key: 'model', harness, icon: 'bot', label: effort ? `${effortName(effort)} effort override` : mark || a.profileId || 'Agent', tip: switchLabel, onClick: onSwitch }];
   const tools = a.tools, network = a.gitNetwork === true, mode = a.mode ?? null;
   chips.push({
     icon: 'shield',
@@ -788,23 +871,48 @@ function RenamePanel(props: { sessionId: string; current: string; onDone: () => 
  * Switch profile or model, or hand off to another agent: session_transition decides reuse, a model switch in the session,
  * or a new session with a context handoff. An inline panel, never a floating form (OR-14).
  */
-function SwitchPanel(props: { sessionId: string; handoff: boolean; current?: string; onDone: (note?: string) => void; run: (fn: () => Promise<unknown>) => Promise<void> }) {
+function SwitchPanel(props: {
+  sessionId: string; handoff: boolean; current?: string; settings?: TurnSettings;
+  stage?: (settings: TurnSettings) => void;
+  onDone: (note?: string) => void; run: (fn: () => Promise<unknown>) => Promise<void>;
+}) {
   const profilesDoc = useOp('profiles_list', {});
   const accountsDoc = useOp('account_list', () => (props.handoff ? {} : null));
-  const [profile, setProfile] = createSignal<string | null>(null);
+  const [profile, setProfile] = createSignal<string | null>(props.settings?.profile ?? null);
+  const [effort, setEffort] = createSignal(props.settings?.effort);
   const [account, setAccount] = createSignal<string | null>(null);
+  const [preview, setPreview] = createSignal<{ key: string; transition?: string; error?: string }>();
+  const chosenProfile = () => profile() ?? props.current;
+  const options = () => profilesDoc.data?.profileEfforts?.[chosenProfile() ?? ''] ?? [];
+  const pickKey = () => JSON.stringify([profile(), account()]);
+  const observed = () => preview()?.key === pickKey() ? preview() : undefined;
+  createEffect(() => ({ key: pickKey(), profileId: profile(), account: account() }), ({ key, profileId, account }) => {
+    if (!profileId) return;
+    const ctl = new AbortController();
+    void op('session_transition', { sessionId: props.sessionId, profileId, account: account ?? undefined, preview: true }, { signal: ctl.signal }).then(
+      r => { if (!ctl.signal.aborted) setPreview({ key, transition: r.transition }); },
+      e => { if (!ctl.signal.aborted) setPreview({ key, error: errText(e) }); },
+    );
+    return () => ctl.abort();
+  });
   const [done, setDone] = createSignal<string | null>(null);
   const [next, setNext] = createSignal<string | null>(null);
   const [, nav] = useLocation();
   const list = createMemo(() => (profilesDoc.data?.profiles ?? []).flatMap(p => (typeof p.id === 'string' ? [{ id: p.id, harness: str(p.harness), model: str(p.model) }] : [])));
   const selectedProfile = createMemo(() => list().find(p => p.id === profile()));
   const named = createMemo(() => { const sp = selectedProfile(); return (accountsDoc.data?.accounts ?? []).filter(a => a.intake === 'all' && sp && a.harness === (sp.harness ?? 'codex')); });
-  const submit = () => props.run(async () => {
-    const prof = untrack(profile), acct = untrack(account);
-    const r = await op('session_transition', { sessionId: props.sessionId, profileId: prof ?? undefined, ...(acct ? { account: acct } : {}) });
-    setDone(r.transition);
-    setNext(r.sessionId && r.sessionId !== props.sessionId ? r.sessionId : null);
-  });
+  const submit = () => {
+    if (props.stage) {
+      props.stage({ profile: profile() ?? undefined, effort: effort() });
+      return;
+    }
+    return props.run(async () => {
+      const prof = untrack(profile), acct = untrack(account);
+      const r = await op('session_transition', { sessionId: props.sessionId, profileId: prof ?? undefined, ...(acct ? { account: acct } : {}) });
+      setDone(r.transition);
+      setNext(r.sessionId && r.sessionId !== props.sessionId ? r.sessionId : null);
+    });
+  };
   const profileNodes = createMemo<CatalogueTreeNode[]>(() => list().map(p => ({
     id: p.id, label: p.id, sub: [p.harness ?? 'codex', p.model].filter(Boolean).join(' · '),
     icon: (isHarness(p.harness) ? harnesses[p.harness].icon : 'bot') as IconName,
@@ -816,15 +924,24 @@ function SwitchPanel(props: { sessionId: string; handoff: boolean; current?: str
   })));
   const openNext = (nx: string) => { props.onDone(done() ?? undefined); nav(`/conversations/${encodeURIComponent(nx)}`); };
   return (
-    <DetailSection title={props.handoff ? 'Hand off to another agent' : 'Switch profile or model'}>
+    <DetailSection title={props.handoff ? 'Hand off to another agent' : switchLabel}>
       <div class="stack">
-        <EntityPicker label="Profile" nodes={profileNodes()} value={profile()} placeholder="Pick a profile" searchPlaceholder="Find profile" loading={!profilesDoc.data} onChange={v => { setProfile(v); setAccount(null); }} />
+        <EntityPicker label="Profile" nodes={profileNodes()} value={profile()} placeholder="Pick a profile" searchPlaceholder="Find profile" loading={!profilesDoc.data} onChange={v => { setProfile(v); setAccount(null); setEffort(undefined); }} />
         <Show when={props.handoff}>
           <EntityPicker label="Account" nodes={accountNodes()} value={account()} placeholder={profile() ? 'Auto account' : 'Pick a profile first'} searchPlaceholder="Find account" loading={!accountsDoc.data} disabledReason={profile() ? undefined : 'Pick a profile first'} onChange={setAccount} />
         </Show>
+        <Show when={props.stage && options().length}>
+          <EffortChoice options={options()} value={effort()} onChange={setEffort} />
+        </Show>
+        <Show when={observed()?.transition === 'create_with_handoff'}>
+          <span role="status">{[selectedProfile()?.harness, selectedProfile()?.model].filter(Boolean).join(' · ') || 'The selected profile'} will continue with a conversation summary.</span>
+        </Show>
+        <Show when={observed()?.error}>{error => <ErrorBanner text={error()} />}</Show>
         <div class="answers">
-          <Button label={props.handoff ? 'Hand off' : 'Switch'} kind="primary" disabledReason={profile() ? undefined : 'pick a profile'} onClick={submit} />
-          <Button label="Close" kind="quiet" onClick={() => props.onDone(done() ?? undefined)} />
+          <Button label={props.handoff ? 'Hand off' : 'Apply'} kind="primary"
+            disabledReason={profile() && !observed()?.transition ? 'Waiting for the transition preview' : !props.stage && !profile() ? 'Pick a profile' : undefined}
+            onClick={submit} />
+          <Button label="Cancel" kind="quiet" onClick={() => props.onDone(done() ?? undefined)} />
           <Show when={done()}>{d => <span class="muted" role="status">{d()}</span>}</Show>
           <Show when={next()} keyed>{nx => <Button label="Open the new conversation" kind="quiet" onClick={() => openNext(nx)} />}</Show>
         </div>

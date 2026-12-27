@@ -184,10 +184,20 @@ func toolOutput(q *Request, r *contract.ToolOutputRequest) (contract.ToolOutputR
 		return out, errNotFound
 	}
 	if b := blocks[k.index]; len(b.Input) > 0 {
-		out.Input = b.Input
+		out.Input, out.InputTruncated = boundedToolValue(b.Input)
 	}
 	if b := blocks[k.index]; len(b.Output) > 0 {
-		out.Output = b.Output
+		out.Output, out.OutputTruncated = boundedToolValue(b.Output)
 	}
 	return out, nil
+}
+
+// Return a valid JSON string when the original JSON cannot fit, keeping the encoded value within the cap.
+func boundedToolValue(raw json.RawMessage) (json.RawMessage, *bool) {
+	const limit = 16 * 1024
+	if len(raw) <= limit {
+		return raw, nil
+	}
+	// A byte can expand to six JSON bytes when escaped. A prefix of this size always fits after encoding.
+	return jsonBytes(strings.ToValidUTF8(string(raw[:(limit-2)/6]), "")), ptr(true)
 }

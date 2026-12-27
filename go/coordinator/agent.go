@@ -232,6 +232,7 @@ type agentForkOf struct {
 // agentTransitionArgs: a session_transition request, and a transition queued behind an active execution
 // (pendingTransition). projectId and account are kept as sent: present (even null) selects or clears.
 type agentTransitionArgs struct {
+	Preview          bool            `json:"-"`
 	SessionID        string          `json:"sessionId,omitempty"`
 	ProfileID        string          `json:"profileId,omitempty"`
 	Effort           *string         `json:"effort,omitempty"`
@@ -268,6 +269,7 @@ type agentSession struct {
 	ReviewPending           bool                   `json:"reviewPending,omitempty"`
 	Effort                  string                 `json:"effort,omitempty"`
 	StartEffort             string                 `json:"startEffort,omitempty"`
+	StartEffortOnce         bool                   `json:"startEffortOnce,omitempty"`
 	StartRequest            string                 `json:"startRequest,omitempty"`
 	Role                    string                 `json:"role,omitempty"`
 	SiteTargetID            string                 `json:"siteTargetId,omitempty"`
@@ -463,6 +465,8 @@ func (c agentCommand) MarshalJSON() ([]byte, error) {
 
 // agentMessage: a sent message row (message columns + payload).
 type agentMessage struct {
+	TurnEffort        string          `json:"turnEffort,omitempty"`
+	TurnProfileID     string          `json:"turnProfileId,omitempty"`
 	ID                string          `json:"id"`
 	SessionID         string          `json:"sessionId,omitempty"`
 	ExecutionID       string          `json:"executionId,omitempty"`
@@ -492,6 +496,8 @@ func (m agentMessage) MarshalJSON() ([]byte, error) {
 
 // agentQueued: a queued message row (queued_message columns + payload): waiting, steering or started.
 type agentQueued struct {
+	TurnEffort        string          `json:"turnEffort,omitempty"`
+	TurnProfileID     string          `json:"turnProfileId,omitempty"`
 	ID                string          `json:"id"`
 	SessionID         string          `json:"sessionId,omitempty"`
 	ProjectID         string          `json:"projectId,omitempty"`
@@ -664,6 +670,8 @@ type sessionQueues struct {
 }
 
 type queuedMessagePayload struct {
+	TurnEffort        string          `json:"turnEffort,omitempty"`
+	TurnProfileID     string          `json:"turnProfileId,omitempty"`
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
 	StartedBy         starter         `json:"startedBy,omitempty"`
@@ -780,6 +788,7 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		m.Traceparent, m.TraceActor = originTrace(q), actor(q, "fleet")
 	}
 	p := queuedMessagePayload{
+		TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID,
 		Traceparent:       m.Traceparent,
 		TraceActor:        m.TraceActor,
 		StartedBy:         m.StartedBy,
@@ -1258,7 +1267,7 @@ func init() {
 	op("project_readiness", projectReadiness)
 	op("session_transition", func(q *Request, r *contract.SessionTransitionRequest) (contract.SessionTransitionReply, error) {
 		given := bodyKeys(q)
-		args := agentTransitionArgs{SessionID: deref(r.SessionId), ProfileID: deref(r.ProfileId), CallerSessionID: deref(r.CallerSessionId), Effort: r.Effort}
+		args := agentTransitionArgs{SessionID: deref(r.SessionId), ProfileID: deref(r.ProfileId), CallerSessionID: deref(r.CallerSessionId), Effort: r.Effort, Preview: isTrue(r.Preview)}
 		if given["projectId"] {
 			args.ProjectID = jsonBytes(r.ProjectId)
 		}
