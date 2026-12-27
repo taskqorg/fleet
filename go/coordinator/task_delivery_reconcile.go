@@ -261,7 +261,7 @@ func deliveryReconcileReady(q *Request, t db.Task, verdict string) error {
 		return err
 	}
 	action := reconcileDeliveryProof
-	if verdict == "accepted_with_gap" && d.policy.autoAccept(d.delivery) {
+	if verdict == "accepted_with_gap" && d.autoAccept(false) {
 		if err := installedDispositionReady(q, t); err != nil {
 			return err
 		}
@@ -279,7 +279,11 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 			return fail(409, fmt.Sprintf("%s The forge shows %s with head %s and merge %s.",
 				installedChangeLabel(old), pr.Stage, pr.HeadSHA, pr.MergeSHA))
 		}
-		if !acceptancePolicyView(t).autoAccept(old) {
+		d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+		if err != nil {
+			return err
+		}
+		if !d.autoAccept(false) {
 			if !q.person.Owner || !mayAcceptInstalledGap(q, t, old) {
 				return fail(403, "Only the Fleet owner may waive missing evidence here. Request an offer to review the installed change.")
 			}

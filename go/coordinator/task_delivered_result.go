@@ -242,6 +242,12 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		if _, err := taskTransition(q, t.ID, "blocked", awaitingRecovery); err != nil {
 			return empty, err
 		}
+		if offer.HumanOnly && offer.Delivery != nil {
+			reason := installedChangeLabel(*offer.Delivery) + " A person reopened the result. Retry from a fresh branch if the previous turn cannot be continued."
+			if err := taskRecoveryProblem(q, t, "", "", reason, "delivery"); err != nil {
+				return empty, err
+			}
+		}
 		return taskDetail(q, t.ID)
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -224,7 +226,10 @@ func checkInstalledGapPrerequisites(q *Request, t db.Task, pr deliveryMergedPR, 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if needsDesignSelection(t) && publisher.ExecutionID != "" {
+	if needsDesignSelection(t) {
+		if publisher.ExecutionID == "" {
+			return fail(409, "Fleet has no publishing receipt for the exact installed visual change.")
+		}
 		if _, err := visualResultAdmissions(q, t, publisher.ExecutionID); err != nil {
 			return err
 		}
@@ -296,4 +301,60 @@ func mayAcceptInstalledGap(q *Request, t db.Task, pr deliveryMergedPR) bool {
 	// Only the owner may waive screenshot evidence when UI scope is known
 	// to include UI or could not be established.
 	return !minorUITask(t) || backendOnlyInstalledChange(pr) || q.person.Owner
+}
+
+// A reopened, rejected installation stays rejected. When the old turn cannot
+// be continued, use the managed fresh-writer admission and its publishing fence.
+func planReopenedInstalledWork(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operatorRetry bool) (*deliveryMergedPR, error) {
+	if !operatorRetry || !taskAwaitingRecovery(t) || !answersInPerson(q) ||
+		latest.Observation == db.ObservationConfirmed || deref(t.DirectedBy) != q.person.Email {
+		return nil, nil
+	}
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil || d.delivery.URL == "" {
+		return nil, err
+	}
+	rejections, err := q.db().TaskDeliveryRejections(q.ctx(), t.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rejections {
+		var data questionData
+		if json.Unmarshal(r.Data, &data) == nil && data.HumanOnly && data.Delivery != nil && sameDeliveryRef(data.Delivery, &d.delivery) {
+			if err := d.ready(); err != nil {
+				return nil, err
+			}
+			worker := presetSettingsOf(projectSettingsOf(q, deref(t.ProjectID))).Roles["worker"]
+			if worker == "" || roleProfile(q, worker) == nil {
+				return nil, fail(409, "Configure the project's worker role before retrying the reopened task.")
+			}
+			return &d.delivery, nil
+		}
+	}
+	return nil, nil
+}
+
+func startReopenedInstalledWork(q *Request, t db.Task, p db.Problem, pr deliveryMergedPR, reason string) (*string, error) {
+	req := contract.SessionStartRequest{
+		ProjectId: t.ProjectID, TaskId: &t.ID, Role: ptr("worker"), Access: ptr(contract.SessionAccess("write")),
+		Branch: ptr(true), StartFresh: ptr(true),
+		RequestId: ptr(fmt.Sprintf("reopen-installed:%s:%d", p.ID, p.Reopened)),
+		Text: ptr(installedChangeLabel(pr) + " A person reopened this result: " + reason +
+			" Work from the current base on the new managed branch. Preserve the earlier installation and its records."),
+	}
+	sub := *q
+	sub.body = jsonBytes(req)
+	start, err := sessionStart(&sub, &req)
+	if err != nil {
+		return nil, err
+	}
+	var executionID string
+	if err := json.Unmarshal(start.ExecutionId, &executionID); err != nil || executionID == "" {
+		return nil, fail(409, "Fleet could not start the fresh worker turn.")
+	}
+	if err := audit(q, "task:"+t.ID, "reopen_work", pr, executionID,
+		auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
+		return nil, err
+	}
+	return &executionID, nil
 }

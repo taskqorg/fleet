@@ -164,6 +164,15 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	switch action {
 	case "retry":
+		fresh, freshErr := planReopenedInstalledWork(q, t, latest, operatorRetry)
+		if freshErr != nil {
+			return out, freshErr
+		}
+		if fresh != nil {
+			out.ExecutionId, err = startReopenedInstalledWork(q, t, p, *fresh, reason)
+			auditNote = "Reopened work on a fresh branch"
+			break
+		}
 		var operatorRequestID string
 		if operatorRetry {
 			operatorRequestID = fmt.Sprintf("recover:operator:%s:%d", p.ID, p.Reopened)
