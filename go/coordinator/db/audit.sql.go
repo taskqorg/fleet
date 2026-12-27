@@ -1027,15 +1027,24 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 }
 
 const publishedChangeTask = `-- name: PublishedChangeTask :one
+WITH receipts AS MATERIALIZED (
+ SELECT a.seq, a.value->>'sourceExecutionId' AS source_id
+ FROM (
+  SELECT seq, field, value FROM audit_log
+  WHERE project_id = $1::text AND publishing_target = lower($2::text)
+    AND $3::text <> '' AND publishing_number = $3::text
+  UNION ALL
+  SELECT seq, field, value FROM audit_log
+  WHERE project_id = $1::text AND publishing_target = lower($2::text)
+    AND $3::text = '' AND value->>'branch' = $4::text
+ ) a
+ WHERE a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
+   AND coalesce(a.value->>'error', '') = ''
+)
 SELECT coalesce(e.task_id, s.task_id)::text AS task_id
-FROM audit_log a JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+FROM receipts a JOIN execution e ON e.id = a.source_id
 LEFT JOIN session s ON s.id = e.session_id
-WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)
-  AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
-  AND coalesce(a.value->>'error', '') = ''
-  AND CASE WHEN $3::text <> '' THEN a.publishing_number = $3::text
-      ELSE a.value->>'branch' = $4::text END
-  AND coalesce(e.task_id, s.task_id) IS NOT NULL
+WHERE coalesce(e.task_id, s.task_id) IS NOT NULL
 ORDER BY a.seq DESC LIMIT 1
 `
 
@@ -1047,6 +1056,8 @@ type PublishedChangeTaskParams struct {
 }
 
 // The task whose execution made the newest receipt of a change, found by number or, without one, by branch.
+// Separate the number branch so generic plans can use the full publishing identity index. Extract the source
+// before the join so RLS allows an indexed lookup on execution.id.
 func (q *Queries) PublishedChangeTask(ctx context.Context, arg PublishedChangeTaskParams) (string, error) {
 	row := q.db.QueryRow(ctx, publishedChangeTask,
 		arg.ProjectID,
