@@ -201,8 +201,13 @@ func externalCaptureRefusal(a db.TaskLiveCheckAttestation, s liveCheckSubject, r
 		if f.GitLab != nil || f.DeliveryAt != pr.DeliveredAt || fleetAttestationTag(a.InstalledVersion) != fleetAttestationTag(f.InstalledVersion) {
 			return "The reported version does not match the original Fleet installation observation."
 		}
-		if !uiOnlyRelease(pr.Release) && (!f.LinuxExecutor || f.ExecutorGap != "") {
-			return firstString(f.ExecutorGap, "The original observation did not verify an eligible Linux executor.")
+		if !uiOnlyRelease(pr.Release) {
+			if !f.LinuxExecutor || f.ExecutorGap != "" {
+				return firstString(f.ExecutorGap, "The original observation did not verify an eligible Linux executor.")
+			}
+			if fleetAttestationTag(f.ExecutorVersion) != fleetAttestationTag(f.InstalledVersion) {
+				return "The Linux executor version at capture did not match the verified Fleet installation."
+			}
 		}
 	}
 	installed, err := time.Parse(time.RFC3339Nano, f.DeliveryAt)
