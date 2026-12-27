@@ -184,7 +184,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
 - A declared target can set `explicitSessionOnly: true`. The default and task inheritance skip it.
   An active run keeps access only if its session named the target and the run did not inherit it from
-  the task. The setting controls selection independently of the site's credential and capture policy.
+  the task. Clearing the restriction or removing the target requires an authorized person.
+  Agent edits must retain the restricted target ID and its flag. The setting controls selection
+  independently of the site's credential and capture policy.
 - Task site target. A task stores one optional `siteTargetId` (`task_create`, `task_update`; an empty string clears
   it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field
   or nested in `completionRequirements` is checked against the project's declared targets and the `worker` role, in
@@ -194,8 +196,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   restored session), and frozen on the run: the task's target when it lists the run's role (never a reviewer), else
   the target the session's own start request named, else the project default or sole eligible target as selected by
   the run's frozen project revision. Session records are never rewritten; a task update binds only later runs. A
-  settings-only project revision never moves or revokes a frozen binding. Capture requires the
-  session's explicit selection, independent of any task default.
+  change to defaults does not move a frozen binding. The current explicit-session restriction and
+  the current site grant still apply. Capture requires the session's explicit selection, independent
+  of any task default.
 - `session_start` for a task that names a target and with a `siteTargetId` naming another one (reviewers exempt) is
   refused with 409. The check runs after the idempotent replay lookup, so replaying the original request returns the
   existing session.
