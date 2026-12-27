@@ -28,6 +28,7 @@ var hubFleetOps = []string{
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_ask", "question_answer", "problem_recover",
 	"session_start",
+	agentPreferenceGet, agentPreferenceSet,
 }
 
 var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId", "role", "requestId", "text", "access", "branch"}

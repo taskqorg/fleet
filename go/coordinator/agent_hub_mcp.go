@@ -810,7 +810,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		auditCtx = context.WithoutCancel(ctx)
 	}
 	// Successful Fleet writes already recorded their attribution with the mutation.
-	if !fleet || op.Read || callErr != nil {
+	if !fleet || operationRead(tool, op.Read, rawArgs) || callErr != nil {
 		auditSpanCtx, auditSpan := obs.Start(auditCtx, "mcp.tool.audit", obs.KindInternal)
 		err := a.recordHubToolRun(auditSpanCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs)
 		auditSpan.End(err)

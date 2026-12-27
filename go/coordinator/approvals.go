@@ -36,17 +36,20 @@ const approvalYes, approvalNo = "Approve", "Not now"
 
 // approvalScope: what the card shows and what an answer approves; a different scope is a different card.
 type approvalScope struct {
-	RequestID string `json:"requestId"`
-	Action    string `json:"action"`
-	Risk      string `json:"risk"`
-	What      string `json:"what"`
-	Where     string `json:"where"`
-	Version   string `json:"version,omitempty"`
-	Rollback  string `json:"rollback,omitempty"`
+	RequestID string                  `json:"requestId"`
+	Action    string                  `json:"action"`
+	Risk      string                  `json:"risk"`
+	What      string                  `json:"what"`
+	Where     string                  `json:"where"`
+	Version   string                  `json:"version,omitempty"`
+	Rollback  string                  `json:"rollback,omitempty"`
+	Harness   contract.ProfileHarness `json:"harness,omitempty"`
+	Until     *int64                  `json:"until,omitempty"`
 }
 
 func (a approvalScope) same(b approvalScope) bool {
-	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback
+	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback &&
+		a.Harness == b.Harness && (a.Until == b.Until || a.Until != nil && b.Until != nil && *a.Until == *b.Until)
 }
 
 // approvalSettings: settings.risks {action: free|reversible|radical} and settings.approvals {action: [emails]}.
@@ -85,7 +88,7 @@ func approvers(q *Request, projectID, action string) []*Person {
 		switch {
 		case p.Owner:
 			out = append(out, p)
-		case action == serviceGrantApproval || action == botSettingsApproval:
+		case action == serviceGrantApproval || humanOnlyApproval(action):
 		case hasNamed && slices.Contains(named, p.Email):
 			out = append(out, p)
 		case hasNamed || slices.Contains(approvalOwnerOnly, action):
@@ -138,6 +141,9 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	out := contract.ApprovalAskReply{WaitingFor: []string{}}
 	if string(r.Action) == botSettingsApproval {
 		return out, fail(400, "Use bot_settings_save to request this approval")
+	}
+	if string(r.Action) == agentPreferenceApproval {
+		return out, fail(400, "Use balance_agent_preference_set to request this approval")
 	}
 	if r.RequestId == "" || strings.TrimSpace(r.What) == "" || strings.TrimSpace(r.Where) == "" {
 		return out, fail(400, "Expected requestId, what and where")
@@ -197,11 +203,11 @@ func requestApproval(q *Request, e agentExecution, project string, scope approva
 			}
 		}
 	}
-	id := newID()
 	asked := "execution:" + e.ID
-	if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "agent_question", Text: approvalText(scope, out.WaitingFor), ProjectID: project,
+	id, err := openApproval(q, questionAsk{ProjectID: project,
 		TaskID: e.TaskID, ExecutionID: &e.ID, SessionID: &e.SessionID, AskedBy: &asked,
-		Options: jsonBytes([]string{approvalYes, approvalNo}), Data: jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: scope.Action == botSettingsApproval})}); err != nil {
+	}, scope, out.WaitingFor)
+	if err != nil {
 		return out, err
 	}
 	out.QuestionId, out.State = &id, contract.ApprovalStateOpen
@@ -211,6 +217,21 @@ func requestApproval(q *Request, e agentExecution, project string, scope approva
 type approvalQuestionData struct {
 	Approval  approvalScope `json:"approval"`
 	HumanOnly bool          `json:"humanOnly,omitempty"`
+}
+
+func humanOnlyApproval(action string) bool {
+	return action == botSettingsApproval || action == agentPreferenceApproval
+}
+
+func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []string) (string, error) {
+	display := scope
+	if scope.Action == agentPreferenceApproval {
+		display.Version = ""
+	}
+	ask.Kind, ask.Text = "agent_question", approvalText(display, waiting)
+	ask.Options = jsonBytes([]string{approvalYes, approvalNo})
+	ask.Data = jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: humanOnlyApproval(scope.Action)})
+	return askQuestionAs(q, ask)
 }
 
 // approvalMayAnswer checks the grant or setting for the underlying approval action.
@@ -227,6 +248,12 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	if scope.Action == botSettingsApproval {
 		if !personRequests(q) || byAgent(q) || !q.person.Owner {
 			return fail(403, "Bot settings approval requires the Fleet owner in person")
+		}
+		return nil
+	}
+	if scope.Action == agentPreferenceApproval {
+		if !personRequests(q) || !answersInPerson(q) || !q.person.Owner {
+			return fail(403, "Agent-type preference approval requires the Fleet owner in person")
 		}
 		return nil
 	}
