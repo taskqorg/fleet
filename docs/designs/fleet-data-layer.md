@@ -25,6 +25,8 @@ It drifted back because every guarantee lived in prose or in a per-view choice. 
 
 Dispatch uses the active execution states to find candidates for registration problems. Active queue reads include the partial index's state predicate so prepared plans can skip settled messages. Recent Results pages, navigation counts and spend window counts use timestamp ranges. Bot visibility and spend refresh read the deleted project set once per scan.
 
+The work board reads its roster executions through a partial session and sequence index for agent runs, host jobs and child agents. The read keeps each execution and its totals and spend subject to row-level security.
+
 Artifact lists and state counts plan with the supplied filters so PostgreSQL can use the project, execution or task key. The project index orders live listable artifacts by sequence and carries their state for counts. Both reads run under the artifact visibility policies.
 
 ## What keeps it from drifting
