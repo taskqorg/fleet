@@ -22,3 +22,8 @@ VALUES (@host_id, sqlc.narg(holder), @version, @update_state, @reason, @at, @pay
 SELECT seq, version, update_state, reason, at, payload FROM host_update
 WHERE host_id= @host_id::text AND (@before::bigint = 0 OR seq < @before::bigint)
 ORDER BY seq DESC LIMIT @lim::int;
+
+-- name: HostUpdateAt :one
+SELECT version, update_state FROM host_update
+WHERE host_id = @host_id AND at <= @checked_at::timestamptz
+ORDER BY at DESC, seq DESC LIMIT 1;

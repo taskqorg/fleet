@@ -2077,6 +2077,7 @@ CREATE TABLE task_live_check_attestation (
   "recorded_by" text NOT NULL,
   "recorded_at" timestamp with time zone NOT NULL,
   "delivery_key" text NOT NULL,
+  "evidence_artifact_id" text NOT NULL,
   "version_target" text NOT NULL,
   "version_refusal" text NOT NULL
 );

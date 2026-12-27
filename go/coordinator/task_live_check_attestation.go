@@ -60,6 +60,8 @@ func liveCheckAttestationRefusal(a db.TaskLiveCheckAttestation, s liveCheckSubje
 		return "The check belongs to a different installation or live-check requirement."
 	case a.VersionRefusal != "":
 		return a.VersionRefusal
+	case a.EvidenceArtifactID == "":
+		return "The check has no original evidence report."
 	case !validCommitSHA(a.VersionTarget):
 		return "The installed revision was not verified."
 	}
@@ -103,6 +105,71 @@ func externalReleaseMatchesDelivery(tag string, release contract.DeliveryRelease
 		(tag != pr.Release || release.Target == pr.ReleaseTarget)
 }
 
+func externalGitLabVersion(s liveCheckSubject, a db.TaskLiveCheckAttestation) (string, string) {
+	pr := s.delivery
+	key := gitLabDeliveryRepoKey(urlHost(pr.URL), pr.Repo)
+	deliveryMu.Lock()
+	repo := deliveryLast.repos[key]
+	deliveryMu.Unlock()
+	if repo == nil || repo.problem != "" || repo.checkedAt.Before(*a.CheckedAt) {
+		return "", "Fleet has no GitLab deployment observation covering the check time."
+	}
+	// The delivery observer qualified the jobs, health and ancestry for this merge and project.
+	install := repo.gitLabInstalls[s.projectID][pr.MergeSHA]
+	if install == nil || install.Policy != pr.GitLab.Policy || install.Branch != pr.GitLab.Branch {
+		return "", "Fleet has no verified current deployment for the delivered merge."
+	}
+	at, err := time.Parse(time.RFC3339Nano, install.At)
+	if err != nil || at.Before(s.installedAt) || at.After(*a.CheckedAt) || !validCommitSHA(install.SHA) || a.InstalledVersion != install.SHA {
+		return "", "The reported SHA does not match the verified GitLab deployment at the check time."
+	}
+	return install.SHA, ""
+}
+
+func releaseExecutorInstalledAt(release contract.DeliveryRelease, host string, at time.Time) bool {
+	published, _ := time.Parse(time.RFC3339Nano, release.Published) // checked before this call
+	installed, err := time.Parse(time.RFC3339Nano, release.Installed[host])
+	return release.InstalledVersions[host] == releaseVersionOf(release.Tag) && err == nil &&
+		!installed.Before(published) && !installed.After(at)
+}
+
+func attestationExecutorInstalled(q *Request, pr deliveryMergedPR, release contract.DeliveryRelease, at time.Time, browser bool) (bool, error) {
+	expected := releaseVersionOf(release.Tag)
+	for _, host := range pr.InstalledOn {
+		if host.Target == "coordinator" || host.Target == "site" || !releaseExecutorInstalledAt(release, host.Target, at) {
+			continue
+		}
+		update, err := q.db().HostUpdateAt(q.ctx(), db.HostUpdateAtParams{HostID: host.Target, CheckedAt: pgtype.Timestamptz{Time: at, Valid: true}})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if update.Version != expected || update.UpdateState != string(contract.UpdateStateOk) {
+			continue
+		}
+		if !browser {
+			return true, nil
+		}
+		observation, err := q.db().HostObservationOf(q.ctx(), host.Target)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		var seen hostSeen
+		if err := json.Unmarshal(observation.Payload, &seen); err != nil {
+			return false, err
+		}
+		if seen.Platform == string(contract.PlatformLinux) && fleetCaptureHostCapable(seen.Capabilities) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type attestationCoverageNeeded struct{ binding, project, merge, target string }
 
 func (*attestationCoverageNeeded) Error() string {
@@ -117,14 +184,12 @@ type attestationCoverage struct {
 
 // Version qualification uses retained release history and the ordered site sightings,
 // which distinguish what was installed at check time from what a newer release made available.
-func qualifyAttestationVersion(q *Request, a db.TaskLiveCheckAttestation, s liveCheckSubject) (target, refusal string, err error) {
+func qualifyAttestationVersion(q *Request, a db.TaskLiveCheckAttestation, s liveCheckSubject, browser bool) (target, refusal string, err error) {
 	pr := s.delivery
 	const wrongVersion = "The reported version does not match an installed release for this delivery."
 	if pr.GitLab != nil {
-		if a.InstalledVersion == pr.GitLab.SHA {
-			return pr.GitLab.SHA, "", nil
-		}
-		return "", wrongVersion, nil
+		target, refusal := externalGitLabVersion(s, a)
+		return target, refusal, nil
 	}
 	tag := fleetAttestationTag(a.InstalledVersion)
 	if !deliveryReleaseTag(tag) || !releaseVersionRe.MatchString(releaseVersionOf(tag)) {
@@ -155,8 +220,17 @@ func qualifyAttestationVersion(q *Request, a db.TaskLiveCheckAttestation, s live
 	if uiOnlyRelease(pr.Release) {
 		installedVersion = site.UiVersion
 	}
-	if installedVersion != releaseVersionOf(tag) {
+	if installedVersion != releaseVersionOf(tag) || browser && site.UiVersion != installedVersion {
 		return "", wrongVersion, nil
+	}
+	if !uiOnlyRelease(pr.Release) {
+		installed, err := attestationExecutorInstalled(q, pr, release, *a.CheckedAt, browser)
+		if err != nil {
+			return "", "", err
+		}
+		if !installed {
+			return "", "Fleet has no matching installation of that release on an eligible executor at the check time.", nil
+		}
 	}
 	if release.Target == pr.ReleaseTarget || release.Target == pr.MergeSHA {
 		return release.Target, "", nil
@@ -235,7 +309,7 @@ func taskLiveCheckAttestationFacts(q *Request, t db.Task) ([]contract.TaskLiveCh
 		f := contract.TaskLiveCheckAttestation{
 			Id: a.ID, RecordedBy: a.RecordedBy, RecordedAt: a.RecordedAt.Format(time.RFC3339Nano),
 			Observed: a.Observed, InstalledVersion: a.InstalledVersion, Outcome: a.Outcome, Complete: a.Complete,
-			Counted: reason == "", RefusalReason: optStr(reason),
+			Counted: reason == "", RefusalReason: optStr(reason), EvidenceArtifactId: optStr(a.EvidenceArtifactID),
 		}
 		if a.CheckedAt != nil {
 			f.CheckedAt = strPtr(a.CheckedAt.Format(time.RFC3339Nano))
@@ -247,6 +321,61 @@ func taskLiveCheckAttestationFacts(q *Request, t db.Task) ([]contract.TaskLiveCh
 
 func init() {
 	op("task_live_check_attach", taskLiveCheckAttach)
+}
+
+func externalReportMatches(original db.Artifact, id string, s liveCheckSubject, at time.Time) bool {
+	report := strings.HasPrefix(original.MediaType, "text/") || strings.HasPrefix(original.MediaType, "application/json")
+	return original.ID == id && deref(original.TaskID) == s.taskID && deref(original.ProjectID) == s.projectID &&
+		original.State == "stored" && original.Role == "original" && original.DerivedFromArtifactID == nil &&
+		report && original.ExecutionID != nil && !at.After(original.CreatedAt)
+}
+
+// Bind to a retained original and its producer. The attacher supplies the
+// observation, while Fleet supplies the artifact's task, project and time.
+func externalCheckOriginal(q *Request, t db.Task, a *db.TaskLiveCheckAttestation, r *contract.TaskLiveCheckAttachRequest, s liveCheckSubject) (browser bool, refusal string, err error) {
+	if deref(r.ExpectedMergeSha) != s.delivery.MergeSHA {
+		return false, "The expected merge is missing or does not match the current delivery.", nil
+	}
+	evidence := deref(r.EvidenceArtifactId)
+	if evidence == "" {
+		return false, "A stored original report of this check is required.", nil
+	}
+	original, err := q.db().ArtByID(q.ctx(), evidence)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", err
+	}
+	if !externalReportMatches(original, evidence, s, *a.CheckedAt) {
+		return false, "The original report is missing, belongs to different work, or predates the check.", nil
+	}
+	run, err := getExecution(q, *original.ExecutionID)
+	if err != nil && !errors.Is(err, errNotFound) {
+		return false, "", err
+	}
+	if run.TaskID != t.ID || run.ProjectID != s.projectID {
+		return false, "The report's producing execution is not bound to this task and project.", nil
+	}
+	browser = contract.FleetProductionCaptureTarget(run.ProjectID, run.SiteTargetID, contract.ProductionBrowserOrigin)
+	if browser {
+		start, _ := jsonAs[*int64](run.StartedAt)
+		end, _ := jsonAs[*int64](run.FinishedAt)
+		started, ended := msTimeOf(start), msTimeOf(end)
+		if started == nil || ended == nil || run.State != "succeeded" || run.Observation != "confirmed" ||
+			a.CheckedAt.Before(*started) || a.CheckedAt.After(*ended) {
+			return false, "The check is outside the confirmed managed-browser execution.", nil
+		}
+	}
+	edited, err := q.db().TaskLiveCheckEditedAfter(q.ctx(), db.TaskLiveCheckEditedAfterParams{
+		TaskID: t.ID, ProjectID: t.ProjectID, CheckedAt: pgtype.Timestamptz{Time: *a.CheckedAt, Valid: true},
+		BriefCheck: strings.TrimSpace(rawText(recOf(t.CompletionRequirements)["liveCheck"])) == "",
+	})
+	if err != nil {
+		return false, "", err
+	}
+	if edited {
+		return false, "The live-check criterion changed after this observation.", nil
+	}
+	a.EvidenceArtifactID = original.ID
+	return browser, "", nil
 }
 
 func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (contract.TaskDetail, error) {
@@ -288,15 +417,28 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if err != nil {
 		return none, err
 	}
-	for _, row := range prior {
-		if sameLiveCheckObservation(row, a) && liveCheckAttestationRefusal(row, s) == "" {
-			return taskDetail(q, t.ID)
-		}
-	}
 	if reason := liveCheckEvidenceRefusal(a, s); reason == "" {
-		a.VersionTarget, a.VersionRefusal, err = qualifyAttestationVersion(q, a, s)
+		var browser bool
+		browser, a.VersionRefusal, err = externalCheckOriginal(q, t, &a, r, s)
 		if err != nil {
 			return none, err
+		}
+		if a.VersionRefusal == "" {
+			for _, row := range prior {
+				if row.EvidenceArtifactID == a.EvidenceArtifactID && validCommitSHA(row.VersionTarget) {
+					if sameLiveCheckObservation(row, a) {
+						return taskDetail(q, t.ID)
+					}
+					a.VersionRefusal = "This original report already qualified another observation."
+					break
+				}
+			}
+		}
+		if a.VersionRefusal == "" {
+			a.VersionTarget, a.VersionRefusal, err = qualifyAttestationVersion(q, a, s, browser)
+			if err != nil {
+				return none, err
+			}
 		}
 	} else {
 		a.VersionRefusal = reason
@@ -309,7 +451,7 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if err := q.db().TaskLiveCheckAttestationInsert(q.ctx(), db.TaskLiveCheckAttestationInsertParams{
 		ID: a.ID, TaskID: a.TaskID, ProjectID: a.ProjectID, Outcome: a.Outcome, Complete: a.Complete,
 		Observed: a.Observed, InstalledVersion: a.InstalledVersion, CheckedAt: a.CheckedAt, RecordedBy: a.RecordedBy,
-		DeliveryKey: a.DeliveryKey, VersionTarget: a.VersionTarget, VersionRefusal: a.VersionRefusal,
+		DeliveryKey: a.DeliveryKey, EvidenceArtifactID: a.EvidenceArtifactID, VersionTarget: a.VersionTarget, VersionRefusal: a.VersionRefusal,
 	}); err != nil {
 		return none, err
 	}
@@ -324,10 +466,12 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 		Counted          bool       `json:"counted"`
 		RefusalReason    string     `json:"refusalReason,omitempty"`
 		VersionTarget    string     `json:"versionTarget,omitempty"`
+		EvidenceArtifact string     `json:"evidenceArtifactId,omitempty"`
 	}{
 		Outcome: a.Outcome, Complete: a.Complete, Observed: truncateRunes(a.Observed, 500),
 		InstalledVersion: truncateRunes(a.InstalledVersion, 120), CheckedAt: a.CheckedAt,
 		RecordedBy: truncateRunes(a.RecordedBy, 120), Counted: reason == "", RefusalReason: reason, VersionTarget: a.VersionTarget,
+		EvidenceArtifact: a.EvidenceArtifactID,
 	}
 	if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 		return none, err
@@ -341,6 +485,7 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 func sameLiveCheckObservation(a, b db.TaskLiveCheckAttestation) bool {
 	return a.TaskID == b.TaskID && deref(a.ProjectID) == deref(b.ProjectID) &&
 		a.CheckedAt != nil && b.CheckedAt != nil && a.CheckedAt.Equal(*b.CheckedAt) &&
+		a.EvidenceArtifactID == b.EvidenceArtifactID &&
 		a.DeliveryKey == b.DeliveryKey && a.Outcome == b.Outcome && a.Complete == b.Complete &&
 		fleetAttestationTag(a.InstalledVersion) == fleetAttestationTag(b.InstalledVersion) && a.Observed == b.Observed
 }
