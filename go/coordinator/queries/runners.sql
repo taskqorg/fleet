@@ -7,7 +7,7 @@
 -- attempt: the run's place among its task's executions (execution_task_seq), 0 without a task (work facts' ×N).
 -- The candidates come from indexes RLS can use (migration 114): started or ended in the last day, or not ended.
 WITH pick AS MATERIALIZED (
- SELECT e.id,e.kind,e.state,e.host_id,e.harness,e.task_id,e.session_id,e.parent_execution_id,e.problem,e.seq,
+ SELECT e.id,e.kind,e.state,e.host_id,e.harness,e.project_id,e.task_id,e.session_id,e.parent_execution_id,e.problem,e.seq,
   e.ended_at,e.last_seen_at,e.data,e.model,e.account_id,e.started_at
  FROM execution e
  WHERE (e.started_at > now()-interval '24 hours' OR e.ended_at > now()-interval '24 hours' OR e.ended_at IS NULL)
@@ -17,7 +17,7 @@ WITH pick AS MATERIALIZED (
   AND NOT (e.kind='host_job' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.payload->'payload'->>'routeTest' IS NOT NULL))
  ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC LIMIT 500
 )
-SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
+SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.project_id,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
  (SELECT count(*) FROM execution a WHERE e.task_id IS NOT NULL AND a.task_id=e.task_id AND a.seq<=e.seq AND NOT (a.data ? 'resumeReplacedBy'))::bigint AS attempt,
  e.ended_at,e.last_seen_at,x.wall_ms,x.cpu_ms,x.peak_memory_bytes,
  coalesce(x.model,e.model) AS model,

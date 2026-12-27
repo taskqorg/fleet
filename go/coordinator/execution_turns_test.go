@@ -56,6 +56,71 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
+	// Live must scope work on a shared host by the execution, including work without a task.
+	t.Run("runner project attribution", func(t *testing.T) {
+		const project, other, host = "invented-runners-a", "invented-runners-b", "invented-runners-host"
+		session := newID()
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES($1,$2,$3)", session, project, testOwnerEmail)
+		runs := []struct {
+			id            string
+			body          doc
+			project       any
+			visibleScoped bool
+		}{
+			{newID(), doc{"sessionId": session}, project, true},
+			{newID(), doc{"actor": "program-worker", "projectId": project}, project, true},
+			{newID(), doc{"projectId": other}, other, false},
+			{newID(), doc{}, nil, true},
+		}
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			for _, run := range runs {
+				run.body["id"], run.body["hostId"] = run.id, host
+				run.body["startedAt"], run.body["directedBy"] = now.UnixMilli(), testOwnerEmail
+				if err := executionStart(q, starter{testOwnerEmail}, &run.body); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, scoped := range []bool{false, true} {
+			person := &Person{Email: testOwnerEmail, Owner: true}
+			if scoped {
+				person.ProjectScope = []string{project}
+			}
+			var reply contract.ExecutionsRunnersReply
+			if err := e.app.store.Read(e.ctx, scopedRequest(e.ctx, e.app, person), func(q *Request) (err error) {
+				reply, err = executionsRunners(q, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wire := make(map[string]map[string]any)
+			for _, row := range reply.Runs {
+				if deref(row.HostId) == host {
+					var fields map[string]any
+					if err := json.Unmarshal(jsonBytes(row), &fields); err != nil {
+						t.Fatal(err)
+					}
+					wire[row.Id] = fields
+				}
+			}
+			for _, run := range runs {
+				fields, visible := wire[run.id]
+				if scoped && !run.visibleScoped {
+					if visible {
+						t.Errorf("restricted runner read exposed %v", fields)
+					}
+					continue
+				}
+				if projectID, present := fields["projectId"]; !present || projectID != run.project || fields["taskId"] != nil {
+					t.Errorf("runner %s under scoped=%v: got %v, want taskless row with projectId %v", run.id, scoped, fields, run.project)
+				}
+			}
+		}
+	})
+
 	// An owner's apply must use the approved plan, retain a provider-confirmed audit and enqueue fresh evidence.
 	t.Run("forge hygiene apply", func(t *testing.T) {
 		const project, host = "invented-hygiene", "invented-hygiene-host"

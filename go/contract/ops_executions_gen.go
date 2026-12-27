@@ -3967,6 +3967,7 @@ type RunnerRun struct {
 	ParentExecutionId *string        `json:"parentExecutionId,omitempty"`
 	PeakMemoryBytes   *float64       `json:"peakMemoryBytes"`
 	Problem           *string        `json:"problem"`
+	ProjectId         *string        `json:"projectId"`
 	SessionCode       *string        `json:"sessionCode,omitempty"`
 	SessionId         *string        `json:"sessionId"`
 	SessionTitle      *string        `json:"sessionTitle,omitempty"`

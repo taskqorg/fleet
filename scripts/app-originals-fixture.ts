@@ -215,12 +215,12 @@ const closedTasks = ([
 type Run = Ops['executions_runners']['reply']['runs'][number];
 const usd = (value: number) => ({ value, currency: 'USD', basis: 'estimated' as const });
 const liveRun = (id: string, hostId: string, startedAt: number, endedAt: number | null, tokens: number, extra: Partial<Run> = {}): Run => ({
-  id, kind: 'agent_run', state: endedAt ? 'succeeded' : 'running', hostId, harness: 'claude', model: 'fixture-model', taskId: null, taskTitle: null,
+  id, kind: 'agent_run', state: endedAt ? 'succeeded' : 'running', hostId, harness: 'claude', model: 'fixture-model', projectId: null, taskId: null, taskTitle: null,
   sessionId: null, problem: null, startedAt, endedAt, lastSeenAt: endedAt ?? clock, wallMs: (endedAt ?? clock) - startedAt,
   cpuMs: null, peakMemoryBytes: null, tokens, cost: [usd(tokens / 250_000)], ...extra });
 const activeRuns = working.map(([hostId, projectId, n, title, minutes, tokens], i) =>
   liveRun(uuid('e', i + 1), hostId, clock - minutes * minute, null, tokens,
-    { taskId: taskId(projectId, n), taskCode: taskCode(projectId, n), taskTitle: title }));
+    { projectId, taskId: taskId(projectId, n), taskCode: taskCode(projectId, n), taskTitle: title }));
 const hostIds = ['owner-mac', 'windows', 'pds18-native'];
 const pastRuns = Array.from({ length: 21 }, (_, i) => {
   const startedAt = midnight - (i + 2) * hour + (i * 7 % 30) * minute, failed = i === 3;

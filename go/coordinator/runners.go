@@ -16,14 +16,14 @@ import (
 
 // runnerRow: one execution as the Runners screen reads it (queries/runners.sql), or a group of tool calls.
 type runnerRow struct {
-	taskCode, sessionCode                                                      *string
-	id, kind, state                                                            string
-	hostID, harness, taskID, title, sessionTitle, sessionID, parentID, problem *string
-	model                                                                      *string
-	started, ended, seen, wallMs, cpuMs, peakMemoryBytes, tokens               *float64
-	attempt                                                                    *int64 // the run's place among its task's executions (work facts)
-	calls, failedCalls                                                         *int64
-	cost                                                                       []contract.CostFigure
+	taskCode, sessionCode                                                                 *string
+	id, kind, state                                                                       string
+	hostID, harness, projectID, taskID, title, sessionTitle, sessionID, parentID, problem *string
+	model                                                                                 *string
+	started, ended, seen, wallMs, cpuMs, peakMemoryBytes, tokens                          *float64
+	attempt                                                                               *int64 // the run's place among its task's executions (work facts)
+	calls, failedCalls                                                                    *int64
+	cost                                                                                  []contract.CostFigure
 }
 
 // runnerMs: a time as Unix milliseconds, rounded as PostgreSQL rounds (extract(epoch)*1000)::bigint.
@@ -109,7 +109,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		if r.Attempt > 0 {
 			attempt = ptr(r.Attempt)
 		}
-		runs = append(runs, runnerRow{attempt: attempt, id: r.ID, kind: r.Kind, state: r.State, hostID: r.HostID, harness: r.Harness, taskID: r.TaskID, taskCode: r.TaskCode, sessionCode: r.SessionCode, title: optStr(r.Title), sessionTitle: nonEmpty(r.SessionTitle),
+		runs = append(runs, runnerRow{attempt: attempt, id: r.ID, kind: r.Kind, state: r.State, hostID: r.HostID, harness: r.Harness, projectID: r.ProjectID, taskID: r.TaskID, taskCode: r.TaskCode, sessionCode: r.SessionCode, title: optStr(r.Title), sessionTitle: nonEmpty(r.SessionTitle),
 			sessionID: r.SessionID, parentID: r.ParentExecutionID, problem: r.Problem, started: runnerMs(r.At), ended: runnerMs(r.EndedAt), seen: runnerMs(r.LastSeenAt),
 			wallMs: runnerF(r.WallMs), cpuMs: runnerF(r.CpuMs), peakMemoryBytes: runnerF(r.PeakMemoryBytes), tokens: runnerTokens(r.TokensInput, r.TokensOutput, r.TokensCacheRead, r.TokensCacheWrite),
 			model: r.Model, cost: callGroupCost(r.Costs)})
@@ -152,7 +152,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 	for i := range runs {
 		r := &runs[i]
 		out.Runs = append(out.Runs, contract.RunnerRun{Id: r.id, Kind: r.kind, State: contract.ExecutionState(r.state), HostId: r.hostID, Harness: r.harness, Model: r.model,
-			TaskId: r.taskID, TaskCode: r.taskCode, SessionCode: r.sessionCode, TaskTitle: r.title, SessionTitle: r.sessionTitle, SessionId: r.sessionID, Problem: r.problem, StartedAt: r.started, EndedAt: r.ended, LastSeenAt: r.seen,
+			ProjectId: r.projectID, TaskId: r.taskID, TaskCode: r.taskCode, SessionCode: r.sessionCode, TaskTitle: r.title, SessionTitle: r.sessionTitle, SessionId: r.sessionID, Problem: r.problem, StartedAt: r.started, EndedAt: r.ended, LastSeenAt: r.seen,
 			WallMs: r.wallMs, CpuMs: r.cpuMs, PeakMemoryBytes: r.peakMemoryBytes, Tokens: r.tokens, Calls: r.calls, FailedCalls: r.failedCalls,
 			ParentExecutionId: r.parentID, Attempt: r.attempt, Cost: r.cost})
 	}
