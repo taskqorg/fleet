@@ -748,7 +748,24 @@
       "required": ["runTmpBytes"],
       "properties": {
         "runTmpBytes": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
-        "sharedBaseBytes": { "$comment": "Subset of each project's baseCheckouts used by more than one project", "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+        "sharedBaseBytes": { "$comment": "Subset of each project's baseCheckouts used by more than one project", "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "workspaceLinks": { "type": "array", "items": {"$ref": "#/$defs/InventoryWorkspaceLinks"} }
+      }
+    },
+    "InventoryWorkspaceLinks": {
+      "type": "object",
+      "required": ["bytes", "workspaces"],
+      "properties": {
+        "bytes": { "type": "integer", "minimum": 0 },
+        "workspaces": { "$comment": "The first workspace was charged for these blocks by the legacy census.", "type": "array", "items": {"$ref": "#/$defs/InventoryWorkspaceRef"} }
+      }
+    },
+    "InventoryWorkspaceRef": {
+      "type": "object",
+      "required": ["sessionIndex", "directory"],
+      "properties": {
+        "sessionIndex": { "$comment": "Zero-based index in the inventory request's sessions.", "type": "integer", "minimum": 0 },
+        "directory": { "$comment": "Workspace directory digest or empty for the direct worktree.", "type": "string" }
       }
     },
     "HostInventorySession": {

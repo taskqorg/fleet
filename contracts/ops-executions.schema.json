@@ -162,12 +162,14 @@
     "HostsDiskReply": {"type": "object", "required": ["hostId", "coverage", "projects"], "properties": {
       "hostId": {"type": "string"}, "at": {"type": "integer", "$comment": "Saved inventory time in Unix milliseconds"},
       "coverage": {"type": "string", "enum": ["unknown", "partial", "complete"]},
+      "coverageReason": {"$ref": "#/$defs/HostDiskCoverageReason"},
       "budgetBytes": {"type": "integer", "minimum": 1},
       "allocatedBytes": {"type": "integer", "minimum": 0},
       "host": {"$ref": "#/$defs/DiskFootprintBytes"}, "shared": {"$ref": "#/$defs/DiskFootprintBytes"},
       "unassigned": {"$ref": "#/$defs/DiskFootprintBytes"},
       "projects": {"type": "object", "additionalProperties": {"$ref": "#/$defs/DiskFootprintBytes"}}
     }},
+    "HostDiskCoverageReason": {"type": "string", "enum": ["no_observation", "removed", "offline", "stale", "not_reported", "invalid_observation", "incomplete_census", "incomplete_attribution"]},
     "DiskFootprintBytes": {"type": "object", "required": ["baselineBytes", "activeBytes", "idleBytes", "retainedBytes", "unclassifiedBytes"], "properties": {
       "baselineBytes": {"type": "integer", "minimum": 0}, "activeBytes": {"type": "integer", "minimum": 0},
       "idleBytes": {"type": "integer", "minimum": 0}, "retainedBytes": {"type": "integer", "minimum": 0},

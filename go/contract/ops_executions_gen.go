@@ -1889,6 +1889,32 @@ func (v *HostDiskCapacityPoint) Validate() error {
 	return nil
 }
 
+type HostDiskCoverageReason string
+
+const (
+	HostDiskCoverageReasonNoObservation         HostDiskCoverageReason = "no_observation"
+	HostDiskCoverageReasonRemoved               HostDiskCoverageReason = "removed"
+	HostDiskCoverageReasonOffline               HostDiskCoverageReason = "offline"
+	HostDiskCoverageReasonStale                 HostDiskCoverageReason = "stale"
+	HostDiskCoverageReasonNotReported           HostDiskCoverageReason = "not_reported"
+	HostDiskCoverageReasonInvalidObservation    HostDiskCoverageReason = "invalid_observation"
+	HostDiskCoverageReasonIncompleteCensus      HostDiskCoverageReason = "incomplete_census"
+	HostDiskCoverageReasonIncompleteAttribution HostDiskCoverageReason = "incomplete_attribution"
+)
+
+// HostDiskCoverageReasonValues lists every HostDiskCoverageReason in schema order.
+var HostDiskCoverageReasonValues = []HostDiskCoverageReason{HostDiskCoverageReasonNoObservation, HostDiskCoverageReasonRemoved, HostDiskCoverageReasonOffline, HostDiskCoverageReasonStale, HostDiskCoverageReasonNotReported, HostDiskCoverageReasonInvalidObservation, HostDiskCoverageReasonIncompleteCensus, HostDiskCoverageReasonIncompleteAttribution}
+
+// Valid: v is one of the schema's values.
+func (v HostDiskCoverageReason) Valid() bool {
+	for _, x := range HostDiskCoverageReasonValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type HostDiskProject struct {
 	Bytes     float64 `json:"bytes"`
 	ProjectId string  `json:"projectId"`
@@ -2428,6 +2454,7 @@ type HostsDiskReply struct {
 	At             *int64                        `json:"at,omitempty"`
 	BudgetBytes    *int64                        `json:"budgetBytes,omitempty"`
 	Coverage       string                        `json:"coverage"`
+	CoverageReason *HostDiskCoverageReason       `json:"coverageReason,omitempty"`
 	Host           *DiskFootprintBytes           `json:"host,omitempty"`
 	HostId         string                        `json:"hostId"`
 	Projects       map[string]DiskFootprintBytes `json:"projects"`
@@ -2437,6 +2464,11 @@ type HostsDiskReply struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostsDiskReply) Validate() error {
+	if v.CoverageReason != nil {
+		if err := Check(v.CoverageReason, "coverageReason"); err != nil {
+			return err
+		}
+	}
 	if v.Host != nil {
 		if err := Check(v.Host, "host"); err != nil {
 			return err

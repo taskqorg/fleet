@@ -2121,14 +2121,20 @@ func (v *HostEvents) Validate() error {
 }
 
 type HostInventoryFootprint struct {
-	RunTmpBytes     map[string]int64 `json:"runTmpBytes"`
-	SharedBaseBytes map[string]int64 `json:"sharedBaseBytes,omitempty"`
+	RunTmpBytes     map[string]int64          `json:"runTmpBytes"`
+	SharedBaseBytes map[string]int64          `json:"sharedBaseBytes,omitempty"`
+	WorkspaceLinks  []InventoryWorkspaceLinks `json:"workspaceLinks,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostInventoryFootprint) Validate() error {
 	if v.RunTmpBytes == nil {
 		return Missing("runTmpBytes")
+	}
+	for i := range v.WorkspaceLinks {
+		if err := Check(&v.WorkspaceLinks[i], "workspaceLinks"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -2538,6 +2544,34 @@ func (v InventoryRoot) Valid() bool {
 		}
 	}
 	return false
+}
+
+type InventoryWorkspaceLinks struct {
+	Bytes      int64                   `json:"bytes"`
+	Workspaces []InventoryWorkspaceRef `json:"workspaces"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryWorkspaceLinks) Validate() error {
+	if v.Workspaces == nil {
+		return Missing("workspaces")
+	}
+	for i := range v.Workspaces {
+		if err := Check(&v.Workspaces[i], "workspaces"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type InventoryWorkspaceRef struct {
+	Directory    string `json:"directory"`
+	SessionIndex int64  `json:"sessionIndex"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *InventoryWorkspaceRef) Validate() error {
+	return nil
 }
 
 // Item: A completed native item (codex), agentMessage renamed agent_message.

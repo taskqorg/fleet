@@ -60,8 +60,10 @@ func worktreesIn(p string) []string {
 
 // takeInventory walks the sessions roots once: the directories that hold a worktree (measured each) and the disk use
 // of the others.
-func takeInventory(roots []string, scan diskFileScan) ([]inventoryEntry, contract.HostDisk, map[string]int64) {
+func takeInventory(roots []string, scan diskFileScan) ([]inventoryEntry, contract.HostDisk, map[string]int64, []contract.InventoryWorkspaceLinks) {
 	otherSessions := map[string]int64{}
+	links := workspaceLinkCensus{}
+	refs := map[workspaceLinkPath]contract.InventoryWorkspaceRef{}
 	var entries []inventoryEntry
 	var worktreeBytes, otherBytes float64
 	var worktreeCount, otherCount, oldNoWorktree int64
@@ -90,7 +92,18 @@ func takeInventory(roots []string, scan diskFileScan) ([]inventoryEntry, contrac
 				continue
 			}
 			var local sessionDiskBuckets
-			size, measured := scan.measure(p, local.add)
+			linkDirs := map[string]string{}
+			size, measured := scan.measureLinked(p, local.add, false, func(path string, inode diskFileKey, n int64, first bool) {
+				dir, ok := inventoryWorktreePath(strings.Split(filepath.ToSlash(path), "/"))
+				if ok {
+					name, exists := linkDirs[dir]
+					if !exists {
+						name = strings.Clone(dir)
+						linkDirs[name] = name
+					}
+					links.observe(inode, workspaceLinkPath{p, name}, n, first)
+				}
+			})
 			buckets.cache += local.cache
 			buckets.logs += local.logs
 			buckets.work += local.work
@@ -115,6 +128,7 @@ func takeInventory(roots []string, scan diskFileScan) ([]inventoryEntry, contrac
 			only, read := false, true
 			for _, w := range ws {
 				dir := inventoryWorkspaceDirectory(w, filepath.Join(p, "worktree"))
+				refs[workspaceLinkPath{p, dir}] = contract.InventoryWorkspaceRef{SessionIndex: int64(len(entries)), Directory: dir}
 				if n := local.workspaces[dir]; n > 0 {
 					if e.workspaceBytes == nil {
 						e.workspaceBytes = map[string]int64{}
@@ -151,7 +165,7 @@ func takeInventory(roots []string, scan diskFileScan) ([]inventoryEntry, contrac
 		d.SessionsGoCache, d.SessionsLogs = &buckets.cache, &buckets.logs
 		d.SessionsWorktreeFiles, d.SessionsEgm, d.SessionsInput = &buckets.work, &buckets.egm, &buckets.input
 	}
-	return entries, d, otherSessions
+	return entries, d, otherSessions, links.groups(refs)
 }
 
 type sessionDiskBuckets struct {
@@ -162,9 +176,13 @@ type sessionDiskBuckets struct {
 
 func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 	parts := strings.Split(filepath.ToSlash(path), "/")
-	var workspace string
+	if workspace, worktree := inventoryWorktreePath(parts); !dir && worktree && size > 0 {
+		if b.workspaces == nil {
+			b.workspaces = map[string]int64{}
+		}
+		b.workspaces[workspace] += size
+	}
 	if len(parts) >= 3 && parts[0] == "workspaces" {
-		workspace = parts[1]
 		parts = parts[2:]
 	}
 	if dir {
@@ -172,12 +190,6 @@ func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 			b.cacheDirs++
 		}
 		return
-	}
-	if len(parts) > 1 && parts[0] == "worktree" && size > 0 {
-		if b.workspaces == nil {
-			b.workspaces = map[string]int64{}
-		}
-		b.workspaces[workspace] += size
 	}
 	bytes := float64(size)
 	switch {
@@ -195,6 +207,61 @@ func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 	case strings.HasPrefix(parts[0], "worktree"):
 		b.work += bytes
 	}
+}
+
+func inventoryWorktreePath(parts []string) (string, bool) {
+	if len(parts) >= 4 && parts[0] == "workspaces" && parts[2] == "worktree" {
+		return parts[1], true
+	}
+	return "", len(parts) > 1 && parts[0] == "worktree"
+}
+
+type workspaceLinkPath struct{ session, directory string }
+
+type workspaceInodeLinks struct {
+	first   workspaceLinkPath
+	aliases []workspaceLinkPath
+	bytes   int64
+}
+
+type workspaceLinkCensus map[diskFileKey]workspaceInodeLinks
+
+func (c workspaceLinkCensus) observe(inode diskFileKey, path workspaceLinkPath, n int64, first bool) {
+	if first && n > 0 {
+		c[inode] = workspaceInodeLinks{first: path, bytes: n}
+	} else if link, ok := c[inode]; ok && path != link.first && !slices.Contains(link.aliases, path) {
+		link.aliases = append(link.aliases, path)
+		c[inode] = link
+	}
+}
+
+func (c workspaceLinkCensus) groups(refs map[workspaceLinkPath]contract.InventoryWorkspaceRef) []contract.InventoryWorkspaceLinks {
+	groups := map[string]contract.InventoryWorkspaceLinks{}
+	for _, link := range c {
+		first, known := refs[link.first]
+		if !known || len(link.aliases) == 0 {
+			continue
+		}
+		workspaces := []contract.InventoryWorkspaceRef{first}
+		for _, alias := range link.aliases {
+			if ref, ok := refs[alias]; ok {
+				workspaces = append(workspaces, ref)
+			}
+		}
+		if len(workspaces) < 2 {
+			continue
+		}
+		key := string(enc(workspaces))
+		g := groups[key]
+		g.Workspaces = workspaces
+		g.Bytes += link.bytes
+		groups[key] = g
+	}
+	out := make([]contract.InventoryWorkspaceLinks, 0, len(groups))
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		out = append(out, groups[key])
+	}
+	return out
 }
 
 // measureData: the executor's own data directory and releases root, added to a disk reading.
@@ -319,9 +386,9 @@ func snake(s string) string {
 func (e *executor) inventoryPass(roots []string, tmpOwned bool, repos []knownRepository, swept bool) (cleanupLedger, int64) {
 	startedAt := nowMs()
 	scan := make(diskFileScan)
-	entries, disk, otherSessions := takeInventory(roots, scan)
+	entries, disk, otherSessions, links := takeInventory(roots, scan)
 	projects, sharedBases, baseBytes, basesComplete := e.measureCheckoutAllocation(repos, scan)
-	footprint := &contract.HostInventoryFootprint{RunTmpBytes: map[string]int64{}, SharedBaseBytes: sharedBases}
+	footprint := &contract.HostInventoryFootprint{RunTmpBytes: map[string]int64{}, SharedBaseBytes: sharedBases, WorkspaceLinks: links}
 	complete := measureData(&disk, e.root, tmpOwned, scan, projects, footprint.RunTmpBytes) && basesComplete
 	diskSpan(disk)
 	if e.url == "" {
