@@ -508,6 +508,8 @@ async function paused(sessionId,event) {
   if(!allowed.has(origin) || (ownerTab && origin!==ownerTab.origin) ||
       ((cfg.production?.managed || damOrigin) && production !== productionContext))
     return blocked();
+  if (production && cfg.production.fleetReadOnly && !['GET','HEAD'].includes(request.method) &&
+      cfg.requestOutcomeOps[diagnosticOperation(request)] !== true) return blocked();
   if (ownerTab?.destination) {
     if (sessionId!==ownerTab.session || event.resourceType!=='Document' ||
         event.responseStatusCode || event.responseErrorReason) return blocked();
@@ -1045,6 +1047,7 @@ function requirePreview(current, beforeCapture = false, allowSite = false) {
   if (activeScene) return false;
   const url = current.url();
   if (allowSite && cfg.production?.capture === true && !damOrigin &&
+      (!cfg.production.fleetReadOnly || cfg.checkGeneration === true) &&
       requestOrigin(url) === cfg.production.origin) return true;
   if (usedProduction || !loopbackPreview(url)) throw new BrowserProblem('deniedCapture', beforeCapture);
   return false;
@@ -1096,6 +1099,13 @@ async function screenshot(current, args, signal, checkpoint, assert) {
     // Playwright waits for fonts in the captured frame and settles CSS/Web Animations for the PNG.
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
     const png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
+    if (possiblePersonalData && cfg.production.fleetReadOnly) {
+      const authorized = await checkGenericProduction(cfg.production).catch(() => false);
+      if (!authorized) {
+        failClosed('authority');
+        throw new BrowserProblem('authority');
+      }
+    }
     if (possiblePersonalData) await requireGeneration();
     if (requirePreview(current, false, allowSite) !== possiblePersonalData || navigated) {
       throw Error('page navigated during capture');

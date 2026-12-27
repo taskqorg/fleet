@@ -18,6 +18,178 @@ import (
 	"fleet/obs"
 )
 
+func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
+	const project, host = contract.ProductionBrowserProject, "fleet-browser-host"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `UPDATE host SET holder=$2 WHERE host_id=$1`, host, testOwnerEmail)
+	settings := doc{"id": project, "name": "Fleet browser fixture", "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker"},
+		"execution": doc{"tools": []string{"browser"}}, "environments": []doc{{"hostId": host, "checkoutPath": "/invented/checkout"}}}
+	content := doc{"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}
+	var created struct{ Revision int }
+	e.opInto(t, "project_create", doc{"id": project, "requestId": "fleet-browser-capture", "content": content}, e.ownerHeaders(), &created)
+	root := t.TempDir()
+	t.Setenv("FLEET_SECRET_DIR", root)
+	dir := filepath.Join(root, "project-browser")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(dir, "site-agents.json")
+	install := func(secret string) {
+		t.Helper()
+		if err := os.WriteFile(token, jsonBytes(doc{"clientId": "invented-fleet-id", "clientSecret": secret}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("invented-active-key")
+	var task struct{ ID string }
+	e.opInto(t, "task_create", doc{"title": "Invented Fleet Live verification", "projectId": project,
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
+	start := func(id, target, taskID string) (int, string) {
+		t.Helper()
+		body := doc{"projectId": project, "requestId": id, "role": "worker", "access": "read", "branch": false, "text": "Invented verification turn"}
+		if target != "" {
+			body["siteTargetId"] = target
+		}
+		if taskID != "" {
+			body["taskId"] = taskID
+		}
+		status, out := e.callJSON(t, "POST", "/api/ops/session_start", body, e.ownerHeaders())
+		run, _ := out["executionId"].(string)
+		if status == 200 {
+			if run == "" {
+				t.Fatal("managed session did not queue a run")
+			}
+			// Stand in for placement. The session, task and frozen binding must all come from session_start.
+			lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+		}
+		return status, run
+	}
+	if code, _ := start("unlinked", "web", ""); code != 403 {
+		t.Fatalf("expected a taskless Fleet capture to be denied, got %d", code)
+	}
+	ask := func(run, target string, generation *string) contract.BrowserAccessReply {
+		t.Helper()
+		code, raw := e.callJSON(t, "POST", contract.RouteBrowserAccess.Path, contract.BrowserAccessRequest{
+			ProjectId: project, Managed: new(true), ExecutionId: optStr(run), TargetId: optStr(target), Generation: generation,
+		}, headers)
+		if code != 200 {
+			t.Fatalf("browser access returned %d", code)
+		}
+		return agentView[contract.BrowserAccessReply](raw)
+	}
+	if code, run := start("implicit", "", task.ID); code != 200 || isTrue(ask(run, "", nil).Capture) {
+		t.Fatal("an implicit Fleet session must keep the legacy browser")
+	}
+	status, run := start("explicit", "web", task.ID)
+	if status != 200 {
+		t.Fatalf("explicit Fleet verification start returned %d", status)
+	}
+	if reply := ask(run, "", nil); !isTrue(reply.Managed) || reply.Production != nil {
+		t.Fatal("a host without the capture-capable adapter received a verification grant")
+	}
+	capability := string(contract.CapabilityFleetProductionCaptureV1)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,payload) VALUES ($1,jsonb_build_object('capabilities',jsonb_build_array($2::text)))
+		ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, host, capability)
+	grant := ask(run, "web", nil)
+	if !isTrue(grant.Capture) || grant.Production == nil || grant.Generation == nil ||
+		grant.Production.Origin != contract.ProductionBrowserOrigin ||
+		deref(grant.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity {
+		t.Fatal("the authorized run did not receive the exact managed site-agents capture binding")
+	}
+	config := (siteAccessProject{}).sessionSiteAccess(project, "web", "worker")
+	declared := config.Targets[0]
+	if by, _, err := siteAccessOffer(project, declared); err != nil || by != "fleet" {
+		t.Fatalf("ordinary declared Fleet web approval cannot use site-agents: %v", err)
+	}
+	unrelated := declared
+	unrelated.Origin = "https://elsewhere.invalid"
+	if _, missing := siteAccessToken(root, project, unrelated); missing == "" {
+		t.Fatal("altered origin received the site-agents credential")
+	}
+	// The link alone cannot take the caller as far as the store, even for a large artifact.
+	link := e.app.hubFileLink(&hubAuthContext{person: &Person{Email: testOwnerEmail, Owner: true}, connID: "invented-connection"},
+		project, &Artifact{ID: "invented-image", ProjectID: ptr(project), MediaType: contract.SiteScreenshotMediaType})
+	req := httptest.NewRequest(http.MethodGet, link.URL, nil)
+	response := httptest.NewRecorder()
+	e.app.agentHubFile(response, req, req.URL.Query().Get("file"))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("sensitive file link without an outside bearer returned %d", response.Code)
+	}
+	pngID := newID()
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+		VALUES($1,$2,'prod','h',1,$3,'marked.png',$4,$5,'stored')`, pngID, project, contract.SiteScreenshotMediaType, run, task.ID)
+	for _, person := range []*Person{
+		{Email: "member@trial.test", Grants: []personGrant{{Kind: "project", ID: project}}},
+		{Email: testOwnerEmail, Owner: true},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/api/results/"+pngID, nil)
+		request.SetPathValue("id", pngID)
+		err := e.app.store.Read(e.ctx, &Request{app: e.app, r: request, person: person}, func(q *Request) error {
+			_, err := resultBytes(q)
+			return err
+		})
+		code, _, _ := errorAnswer(err)
+		if !person.Owner && code != 404 || person.Owner && code != 503 {
+			t.Fatalf("ordinary result authorization owner=%v returned %d (owner reaches missing-copy check): %v", person.Owner, code, err)
+		}
+	}
+	if other := ask(run, "other", nil); other.Production != nil || isTrue(other.Capture) {
+		t.Fatal("the grant crossed targets")
+	}
+	if check := ask(run, "web", grant.Generation); !isTrue(check.Capture) || check.Production != nil {
+		t.Fatal("current capture generation did not revalidate without credentials")
+	}
+	install("invented-rotated-key")
+	if check := ask(run, "web", grant.Generation); check.Generation != nil || isTrue(check.Capture) {
+		t.Fatal("credential rotation left the old capture grant active")
+	}
+
+	config.DefaultTargetId = ptr(declared.Id)
+	settings["agentSiteAccess"] = config
+	e.opInto(t, "project_update", doc{"projectId": project, "requestId": "fleet-browser-declared",
+		"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &doc{})
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
+		VALUES ('fleet-browser-web','problem:invented:fleet-browser-web','direct','fleet','Invented','{}')`)
+	var approval struct{ QuestionId string }
+	e.opInto(t, "problem_escalate", doc{"id": "fleet-browser-web", "kind": "authority", "text": "Invented reason",
+		"siteAccessTargets": []string{"fleet/web"}}, e.ownerHeaders(), &approval)
+	e.opInto(t, "question_answer", doc{"questionId": approval.QuestionId, "answer": approveSiteAccess}, e.ownerHeaders(), &doc{})
+	if code, _ := start("declared-unlinked", "web", ""); code != 403 {
+		t.Fatalf("declared Fleet verification accepted an unlinked session: %d", code)
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/task_create", doc{"title": "Invented task with capture default",
+		"projectId": project, "completionRequirements": doc{"visualImpact": "nonvisual", "siteTargetId": "web"}}, e.ownerHeaders()); code != 409 {
+		t.Fatalf("declared Fleet verification accepted a task default: %d", code)
+	}
+	if code, _ := e.callJSON(t, "POST", contract.RouteBrowserAccess.Path, contract.BrowserAccessRequest{
+		ProjectId: project, Managed: new(true), TargetId: ptr("web"), Pass: new(true),
+	}, headers); code != 403 {
+		t.Fatalf("declared Fleet verification accepted a standalone site pass: %d", code)
+	}
+	status, run = start("declared-explicit", "web", task.ID)
+	if status != 200 {
+		t.Fatalf("explicit declared Fleet verification start returned %d", status)
+	}
+	grant = ask(run, "web", nil)
+	if !isTrue(grant.Capture) || grant.Production == nil || grant.Generation == nil {
+		t.Fatal("approved declared target did not issue the managed capture grant")
+	}
+	status, run = start("declared-implicit", "", task.ID)
+	if status != 200 {
+		t.Fatalf("ordinary Fleet session start returned %d", status)
+	}
+	if reply := ask(run, "", nil); !isTrue(reply.Managed) || reply.Production != nil {
+		t.Fatal("the declared default handed site-agents to an implicit session")
+	}
+	// A run queued before implicit selection was fenced may already hold this binding.
+	lifecycleSQL(t, e, `UPDATE execution SET data = data || $2::jsonb WHERE id=$1`, run, jsonBytes(doc{
+		"siteTargetId": declared.Id, "siteBinding": runSiteBinding{Target: &declared, Generation: *grant.Generation},
+	}))
+	if reply := ask(run, "web", nil); reply.Production != nil || reply.Generation != nil {
+		t.Fatal("an older implicit binding bypassed the run authority check")
+	}
+}
+
 // sitePassKeepsTheKey: a host gets a site's session and never its key, the key reaches the declared origin only, and a
 // session is signed in to again before it ends and as soon as its grant changes.
 func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {

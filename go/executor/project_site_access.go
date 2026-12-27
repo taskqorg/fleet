@@ -35,12 +35,13 @@ type siteBrowserFence struct {
 	Coordinator string                        `json:"coordinator"`
 	Token       string                        `json:"token"`
 	Request     contract.BrowserAccessRequest `json:"request"`
+	Capture     bool                          `json:"capture,omitempty"`
 }
 
 func (f *siteBrowserFence) current() bool {
 	reply, status := requestBrowserAccess(context.Background(), f.Coordinator, f.Token, f.Request)
 	return status == http.StatusOK && siteManaged(reply.Managed) &&
-		reply.Generation != nil && *reply.Generation == str0(f.Request.Generation)
+		reply.Generation != nil && *reply.Generation == str0(f.Request.Generation) && (!f.Capture || siteManaged(reply.Capture))
 }
 
 func siteManaged(b *bool) bool { return b != nil && *b }
@@ -247,7 +248,7 @@ func (e *executor) prepareExecutionBrowser(payload any, execution, home string, 
 			reason = managedSiteProbeReason(browserProbe(authority.Config, home, authority))
 			if reason == "verified" {
 				request.Generation, request.TargetId = reply.Generation, reply.TargetId
-				fence := &siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request}
+				fence := &siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request, Capture: siteManaged(reply.Capture)}
 				if fence.current() {
 					e.recordSiteProbe(project, execution, reply, reason, time.Since(started))
 					authority.Fence = fence

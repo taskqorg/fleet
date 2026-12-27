@@ -137,15 +137,19 @@ func siteAccessOffer(project string, target contract.AgentSiteTarget) (by, line 
 	case contract.AgentSiteAuthKindVerificationHeader:
 		return "owner", "", nil
 	case contract.AgentSiteAuthKindCloudflareAccess:
-		token, missing := siteAccessToken(secretDir(), project, target.Id)
+		token, missing := siteAccessToken(secretDir(), project, target)
 		if missing != "" {
 			return "", "", fail(409, "Site access for "+ref+" cannot be approved yet. "+missing+".")
 		}
 		if missing := siteTokenShared(secretDir(), project, target.Id, token.ClientId); missing != "" {
 			return "", "", fail(409, "Site access for "+ref+" cannot be approved yet. "+missing+".")
 		}
-		as = fmt.Sprintf("They sign in with this site's own Access token (client ID %s), and the site must answer %s = %q.",
-			token.ClientId, deref(target.Probe.IdentityField), deref(target.ExpectedIdentity))
+		if fleetCaptureSite(project, target) {
+			as = "They sign in as site-agents using Fleet's existing private grant."
+		} else {
+			as = fmt.Sprintf("They sign in with this site's own Access token (client ID %s), and the site must answer %s = %q.",
+				token.ClientId, deref(target.Probe.IdentityField), deref(target.ExpectedIdentity))
+		}
 	}
 	return "fleet", fmt.Sprintf("- %s (%s): %s runs %s. %s", target.Origin, ref,
 		strings.Join(slices.Sorted(slices.Values(target.Roles)), " and "), may, as), nil

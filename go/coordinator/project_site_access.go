@@ -121,8 +121,7 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	eligible := make([]*contract.AgentSiteTarget, 0, len(config.Targets))
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		// A session reaches the capture target only by naming it (decision 1B).
-		if slices.Contains(target.Roles, role) && !captureTarget(projectID, *target) &&
+		if slices.Contains(target.Roles, role) && !explicitCaptureTarget(projectID, *target) &&
 			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
 			eligible = append(eligible, target)
 		}
@@ -166,7 +165,39 @@ func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject
 // captureTarget is the screenshot opt-in of owner decision 1B (T-FLT-1110): only the exact
 // cs dev-next target at its opted-in origin. Only an explicit request reaches it.
 func captureTarget(projectID string, target contract.AgentSiteTarget) bool {
-	return contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
+	return projectID == contract.CyprusBrowserProject && contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
+}
+
+func explicitCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
+	return captureTarget(projectID, target) || fleetCaptureSite(projectID, target)
+}
+
+// sessionSiteAccess adds the built-in Fleet target for explicit selection only.
+func (p siteAccessProject) sessionSiteAccess(projectID, targetID, role string) *contract.AgentSiteAccess {
+	if p.Config != nil || !contract.FleetProductionCaptureTarget(projectID, targetID, contract.ProductionBrowserOrigin) ||
+		legacySiteRetired(secretDir(), projectID) {
+		return p.Config
+	}
+	probe := fleetSiteProbe()
+	return &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: []contract.AgentSiteTarget{{
+		Id: targetID, Origin: contract.ProductionBrowserOrigin, Roles: []string{role},
+		AuthKind: contract.AgentSiteAuthKindCloudflareAccess, Scope: contract.AgentSiteAccessScopeVerifyReadOnly,
+		ExpectedIdentity: probe.ExpectedIdentity, Probe: contract.AgentSiteProbe{
+			Path: probe.Path, Method: contract.AgentSiteProbeMethod(probe.Method), ExpectedStatus: *probe.Status, IdentityField: probe.IdentityField,
+		},
+	}}}
+}
+
+func fleetCaptureSession(taskID, access string, branch bool, p *Person) bool {
+	// The existing site-agents principal can see the whole Fleet installation.
+	return taskID != "" && access == "read" && !branch && p != nil && fullAccess(p) && !isViewer(p)
+}
+
+func fleetCaptureSite(projectID string, target contract.AgentSiteTarget) bool {
+	return contract.FleetProductionCaptureTarget(projectID, target.Id, target.Origin) &&
+		target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly &&
+		target.AuthKind == contract.AgentSiteAuthKindCloudflareAccess &&
+		deref(target.ExpectedIdentity) == contract.ProductionBrowserIdentity
 }
 
 // siteTargetReasonText explains the refusal of an explicit siteTargetId, not only its code.

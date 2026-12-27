@@ -258,6 +258,45 @@ func TestWhatARunMayHold(t *testing.T) {
 				t.Errorf("%+v: got target %q", c, got)
 			}
 		}
+		project := siteAccessProject{Roles: roles}
+		for _, c := range []struct {
+			project, target, role, profile string
+			want                           bool
+		}{
+			{"fleet", "web", "worker", "coding-worker", true},
+			{"fleet", "", "worker", "coding-worker", false},
+			{"fleet", "elsewhere", "worker", "coding-worker", false},
+			{"other", "web", "worker", "coding-worker", false},
+			{"fleet", "web", "worker", "pm", false},
+		} {
+			config := project.sessionSiteAccess(c.project, c.target, c.role)
+			got, _ := selectSiteTarget(config, roles, c.project, c.role, c.profile, "read", c.target)
+			if (got != nil) != c.want {
+				t.Errorf("built-in Fleet web selection: %+v returned %v", c, got)
+			}
+		}
+		worker := &Person{Email: "worker@example.invalid", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: "fleet"}}}
+		owner := &Person{Email: "owner@example.invalid", Owner: true}
+		valid := recOf(jsonBytes(doc{"projectId": "fleet", "siteTargetId": "web", "role": "worker", "taskId": "invented-task",
+			"requestId": "capture", "text": "Read Fleet Live", "access": "read", "branch": false}))
+		if !hubFleetVerificationAllowed(owner, valid) || hubFleetVerificationAllowed(worker, valid) {
+			t.Fatal("outside start must follow the authority of the site-agents principal")
+		}
+		for key, value := range map[string]any{
+			"projectId": "other", "siteTargetId": "other", "taskId": "", "role": "reviewer",
+			"access": "write", "branch": true, "hostId": "arbitrary",
+		} {
+			body := recOf(jsonBytes(valid))
+			body[key] = jsonBytes(value)
+			if hubFleetVerificationAllowed(owner, body) {
+				t.Errorf("outside agent can change %s to %v", key, value)
+			}
+		}
+		for _, origin := range []string{"http://fleet.ufobe.com", "https://fleet.ufobe.com:444", "https://fleet.ufobe.com.invalid", site} {
+			if contract.SiteCaptureTarget("fleet", "web", origin) {
+				t.Errorf("capture opted in for %s", origin)
+			}
+		}
 		grant := siteAccessGrant{Target: config.Targets[0], Profiles: map[string]string{"worker": "coding-worker"}}
 		if siteGrantMatches(grant, config.Targets[0], roles) {
 			t.Error("a read-only target passed without the site's own read-only policy")

@@ -300,6 +300,7 @@ func TestHostReceiptsUnderLocks(t *testing.T) {
 		{"stale lock plan", checkReceiptRejectsStaleLockPlan},
 		{"dispatch while a terminal receipt waits", checkDispatchWakeBurstDuringTerminalReceipt},
 		{"site pass", sitePassKeepsTheKey},
+		{"Fleet browser capture grant", fleetBrowserCaptureGrant},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
 	}

@@ -130,7 +130,7 @@ func siteAccessGrantOf(q *Request, projectID string, target contract.AgentSiteTa
 	if target.AuthKind != contract.AgentSiteAuthKindCloudflareAccess {
 		return siteGrantReady(target, nil, row.ID, nil, nil)
 	}
-	token, missing := siteAccessToken(secretDir(), projectID, target.Id)
+	token, missing := siteAccessToken(secretDir(), projectID, target)
 	if missing != "" {
 		return siteGrantStatus{reason: "credential_unavailable"}
 	}
@@ -139,9 +139,16 @@ func siteAccessGrantOf(q *Request, projectID string, target contract.AgentSiteTa
 }
 
 // siteAccessToken reads the Access service token that belongs to one site. missing says in words what the owner must
-// provide. The account that opens Fleet itself is never a site's token.
-func siteAccessToken(root, projectID, targetID string) (token contract.BrowserAccessReply, missing string) {
-	name := projectID + "." + targetID + ".access.json"
+// provide. The Fleet account is reserved for the exact Fleet verification target.
+func siteAccessToken(root, projectID string, target contract.AgentSiteTarget) (token contract.BrowserAccessReply, missing string) {
+	if fleetCaptureSite(projectID, target) {
+		token, err := readProductionBrowserAccess(root)
+		if err != nil {
+			return token, "Fleet's site-agents grant is unavailable in the private browser store"
+		}
+		return token, ""
+	}
+	name := projectID + "." + target.Id + ".access.json"
 	token, err := readBrowserToken(root, name)
 	if err != nil {
 		return token, "It needs its own Cloudflare Access service token: a private file (mode 0600) in the coordinator's store that holds clientId and clientSecret, project-browser/" + name
@@ -286,6 +293,14 @@ func (p siteAccessProject) target(id string) *contract.AgentSiteTarget {
 	return nil
 }
 
+func (p siteAccessProject) runGrant(q *Request, projectID string, target contract.AgentSiteTarget, now int64) siteGrantStatus {
+	if p.Config == nil && contract.FleetProductionCaptureTarget(projectID, target.Id, target.Origin) &&
+		!legacySiteRetired(secretDir(), projectID) {
+		return fleetSiteGrant()
+	}
+	return siteAccessGrantOf(q, projectID, target, p.Roles, now)
+}
+
 func managedSiteHolder(q *Request, email string) bool {
 	holder := q.peopleSnapshot().person(email)
 	return holder != nil && holder.Owner
@@ -299,27 +314,27 @@ func frozenSiteProject(q *Request, snapshot json.RawMessage) siteAccessProject {
 	return agentView[siteAccessProject](withResolvedRoles(q, recOf(snap.Settings)))
 }
 
-func siteTargetForRun(q *Request, label string, project siteAccessProject, e agentExecution) (*contract.AgentSiteTarget, string, string) {
+func siteTargetForRun(q *Request, label string, project siteAccessProject, e agentExecution) (*contract.AgentSiteTarget, string, string, bool) {
 	if e.ProjectID != label || e.SessionID == "" || e.terminal() || isTrue(e.StopRequested) ||
 		isTrue(e.TaskStopRequested) || deref(e.HostID) == "" {
-		return nil, "", "run_not_active"
+		return nil, "", "run_not_active", false
 	}
 	s, err := sessionByID(q, e.SessionID)
 	if err != nil || s.ProjectID != label || s.DirectorAccessRevokedAt != nil {
-		return nil, "", "run_not_eligible"
+		return nil, "", "run_not_eligible", false
 	}
 	people := q.peopleSnapshot()
 	dir := people.person(firstString(e.DirectedBy, s.DirectedBy))
 	requester := people.person(firstString(e.TakenFrom, e.DirectedBy, s.DirectedBy))
 	if dir == nil || requester == nil || isViewer(requester) || !mayAccessProjectID(requester, label) {
-		return nil, s.Role, "director_not_eligible"
+		return nil, s.Role, "director_not_eligible", false
 	}
 	profile, ok := profileOf(e.AgentConfig)
 	if !ok || !project.profileEligible(profile.ID) {
-		return nil, s.Role, "profile_not_eligible"
+		return nil, s.Role, "profile_not_eligible", false
 	}
 	if _, err := readTrustedProfile(q, profile.ID); err != nil {
-		return nil, s.Role, "profile_not_eligible"
+		return nil, s.Role, "profile_not_eligible", false
 	}
 	access := "read"
 	if e.Dispatch != nil && deref(e.Dispatch.Access) == "write" && s.Access == "write" {
@@ -333,35 +348,52 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 		if old != nil {
 			targetID = old.Id
 		} else if targetID == "" {
-			return nil, s.Role, "run_has_no_site_target"
+			return nil, s.Role, "run_has_no_site_target", false
 		}
 	} else {
 		// Older runs retain their recorded selection or resolve it against their start snapshot.
 		targetID = firstString(targetID, s.SiteTargetID)
 		var reason string
-		old, reason = selectSiteTarget(frozen.Config, frozen.Roles, label, s.Role, profile.ID, access, targetID)
+		old, reason = selectSiteTarget(frozen.sessionSiteAccess(label, s.SiteTargetID, s.Role), frozen.Roles, label, s.Role, profile.ID, access, targetID)
 		if targetID == "" {
 			if old == nil {
-				return nil, s.Role, reason
+				return nil, s.Role, reason, false
 			}
 			targetID = old.Id
 		}
 	}
-	target, reason := selectRequestedSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, targetID)
+	target, reason := selectRequestedSiteTarget(project.sessionSiteAccess(label, s.SiteTargetID, s.Role), project.Roles, label, s.Role, profile.ID, access, targetID)
 	if target == nil {
-		return nil, s.Role, reason
+		return nil, s.Role, reason, false
 	}
 	if captureTarget(label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
-		return nil, s.Role, "scope_not_eligible"
+		return nil, s.Role, "scope_not_eligible", false
+	}
+	capture := fleetCaptureRun(q, e, s, *target, dir, requester)
+	// The site-agents credential of this target is for the verification run only.
+	if (fleetCaptureSite(label, *target) || e.SiteBinding != nil && e.SiteBinding.Capture) && !capture {
+		return nil, s.Role, "scope_not_eligible", false
 	}
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
 		rawText(frozen.Roles[s.Role]) != profile.ID || !frozen.profileEligible(profile.ID) {
-		return nil, s.Role, "run_binding_changed"
+		return nil, s.Role, "run_binding_changed", false
 	}
 	if !project.hostEligible(deref(e.HostID)) || !frozen.hostEligible(deref(e.HostID)) {
-		return nil, s.Role, "host_not_eligible"
+		return nil, s.Role, "host_not_eligible", false
 	}
-	return target, s.Role, ""
+	return target, s.Role, "", capture
+}
+
+func fleetCaptureRun(q *Request, e agentExecution, s agentSession, target contract.AgentSiteTarget, dir, requester *Person) bool {
+	if !fleetCaptureSite(e.ProjectID, target) || s.SiteTargetID != target.Id || e.SiteTargetFromTask ||
+		e.SiteBinding == nil || !e.SiteBinding.Capture ||
+		s.Role == "reviewer" || s.ReviewChoice != "" || e.TaskID != s.TaskID ||
+		e.Dispatch == nil || deref(e.Dispatch.Access) != "read" || s.Branch == nil || *s.Branch ||
+		!fleetCaptureSession(s.TaskID, s.Access, false, dir) || !fleetCaptureSession(s.TaskID, s.Access, false, requester) {
+		return false
+	}
+	_, err := taskFor(q, e.TaskID, e.ProjectID, true)
+	return err == nil
 }
 
 // A new run holds one grant generation. A valid replacement is still a different grant.
@@ -409,12 +441,14 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		}
 		p := agentView[siteAccessProject](settings)
 		out.Managed = ptr(p.Config != nil || legacySiteRetired(secretDir(), r.ProjectId))
-		if !isTrue(out.Managed) || p.Config == nil || p.Config.Mode != contract.AgentSiteAccessModeWeb ||
+		builtin := !isTrue(out.Managed) && r.ProjectId == contract.ProductionBrowserProject && r.ExecutionId != nil
+		if (!builtin && (p.Config == nil || p.Config.Mode != contract.AgentSiteAccessModeWeb)) ||
 			!managedSiteHolder(q, q.host.Holder) || !p.hostEligible(q.hostID()) {
 			return nil
 		}
 		var target *contract.AgentSiteTarget
 		var execution *agentExecution
+		var capture bool
 		if r.ExecutionId == nil && r.Generation == nil {
 			target = p.target(deref(r.TargetId))
 		} else if r.ExecutionId != nil {
@@ -422,8 +456,15 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			if err != nil || deref(e.HostID) != q.hostID() {
 				return nil
 			}
+			if builtin {
+				if e.SiteTargetID != contract.ProductionBrowserTarget || e.SiteTargetFromTask {
+					return nil
+				}
+				// An explicit built-in verification must never fall back to the legacy browser.
+				out.Managed = ptr(true)
+			}
 			execution = &e
-			target, _, _ = siteTargetForRun(q, r.ProjectId, p, e)
+			target, _, _, capture = siteTargetForRun(q, r.ProjectId, p, e)
 			if target != nil && r.TargetId != nil && *r.TargetId != target.Id {
 				target = nil
 			}
@@ -431,8 +472,15 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		if target == nil {
 			return nil
 		}
+		if capture {
+			supported, err := q.db().ObservationHasCapability(q.ctx(), db.ObservationHasCapabilityParams{
+				HostID: q.hostID(), Capability: string(contract.CapabilityFleetProductionCaptureV1)})
+			if err != nil || !supported {
+				return err
+			}
+		}
 		at := nowMs()
-		grant := siteAccessGrantOf(q, r.ProjectId, *target, p.Roles, at)
+		grant := p.runGrant(q, r.ProjectId, *target, at)
 		if execution != nil {
 			grant = siteGrantForRun(*execution, grant)
 		}
@@ -443,12 +491,18 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return nil
 		}
 		out.Generation, out.TargetId, out.IssuedAt = &grant.generation, &target.Id, &at
+		if capture {
+			out.Capture = ptr(true)
+		}
 		switch {
 		case r.Generation != nil:
 		case execution == nil && target.AuthKind != contract.AgentSiteAuthKindNone:
 			check, kind = grant.production, target.AuthKind
 		default:
 			out.Production = grant.production
+			if capture {
+				out.Production.ReadinessProbe = fleetSiteProbe()
+			}
 		}
 		if len(jsonBytes(out)) > contract.BrowserAccessBytes {
 			return fail(503, "Site browser grant exceeds the private transport size")

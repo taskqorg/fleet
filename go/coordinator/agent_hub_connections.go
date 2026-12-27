@@ -386,11 +386,11 @@ func hubConnectionFailure(line contract.CallLine) error {
 	return fail(int(max(line.Status, 400)), "Connection call failed: "+msg)
 }
 
-// hubFile: what a download link serves: one artifact, to whoever holds the link, while its person keeps the project
-// and its agent connection stands.
+// hubFile binds a download to an artifact and a live project grant. Sensitive links also require the original connection.
 type hubFile struct {
 	artifact, project, person, conn string
 	until                           time.Time
+	fleetScreenshot                 bool
 }
 
 type hubFileReply struct {
@@ -434,7 +434,8 @@ func (a *App) hubFileLink(auth *hubAuthContext, project string, x *Artifact) hub
 			delete(h.files, k)
 		}
 	}
-	h.files[sha256hex([]byte(token))] = hubFile{artifact: x.ID, project: project, person: auth.person.Email, conn: auth.connID, until: until}
+	h.files[sha256hex([]byte(token))] = hubFile{artifact: x.ID, project: project, person: auth.person.Email, conn: auth.connID, until: until,
+		fleetScreenshot: fleetScreenshot(x)}
 	h.mu.Unlock()
 	return hubFileReply{ArtifactID: x.ID, Name: x.Name, MediaType: x.MediaType, Size: x.Size, Sha256: x.ContentHash,
 		URL: a.hubOrigin() + "/mcp?file=" + token, ValidUntil: until.UTC().Format(time.RFC3339)}
@@ -455,6 +456,16 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		gone()
 		return
 	}
+	if f.fleetScreenshot {
+		auth, ok := a.authenticateHubBearer(w, r)
+		if !ok {
+			return
+		}
+		if auth.connID != f.conn || auth.person.Email != f.person || !fleetScreenshotReader(auth.person) {
+			gone()
+			return
+		}
+	}
 	p, err := a.resolveAccess(r.Context(), f.person)
 	if err == nil {
 		_, err = a.verifyHubProjectAccess(r.Context(), p, f.project)
@@ -468,13 +479,17 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 			return err
 		})
 	}
-	if err != nil {
+	if err != nil || f.fleetScreenshot && !fleetScreenshotReader(p) {
 		gone()
 		return
 	}
-	x, open, err := artifactRead(r.Context(), a, f.artifact, nil)
+	x, open, err := artifactRead(fleetScreenshotReadContext(r.Context(), f.fleetScreenshot), a, f.artifact, nil)
 	if err != nil {
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)
+		return
+	}
+	if deref(x.ProjectID) != f.project || fleetScreenshot(x) != f.fleetScreenshot {
+		gone()
 		return
 	}
 	body, err := open()

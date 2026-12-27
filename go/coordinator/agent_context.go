@@ -1966,9 +1966,15 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if !idPattern.MatchString(deref(r.SiteTargetId)) {
 			return none, fail(400, "Expected site target id")
 		}
-		target, reason := selectSiteTarget(p.Config, p.Roles, pid, role, profileID, access, deref(r.SiteTargetId))
+		config := p.sessionSiteAccess(pid, deref(r.SiteTargetId), role)
+		target, reason := selectRequestedSiteTarget(config, p.Roles, pid, role, profileID, access, deref(r.SiteTargetId))
 		if target == nil {
 			return none, fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
+		}
+		if (fleetCaptureSite(pid, *target) || q.hubFleet != nil) &&
+			(!fleetCaptureSite(pid, *target) || !given["taskId"] || reviewSession ||
+				!fleetCaptureSession(taskID, access, branch, q.peopleSnapshot().person(directedBy))) {
+			return none, fail(403, "Fleet web capture needs an authorized task-linked read-only session")
 		}
 		if reviewer != reviewAuto && (profileID == "" || profile == nil) {
 			return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")

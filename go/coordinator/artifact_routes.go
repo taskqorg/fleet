@@ -50,7 +50,7 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return artifactView(q.ctx(), q.app, x.ID, q.hostID())
+		return artifactView(fleetScreenshotReadContext(q.ctx(), fleetScreenshot(x)), q.app, x.ID, q.hostID())
 	}))
 	hostRoute(contract.RouteArtifactsRead, func(q *Request, b *contract.HostArtifactGetRequest) (any, error) {
 		x, err := hostMayRead(q, b)
@@ -60,7 +60,7 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		_, open, err := artifactRead(q.ctx(), q.app, x.ID, nil)
+		_, open, err := artifactRead(fleetScreenshotReadContext(q.ctx(), fleetScreenshot(x)), q.app, x.ID, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +114,7 @@ func init() {
 
 	op("artifact_list", opArtifactList)
 	op("artifact_get", func(q *Request, r *contract.ArtifactGetRequest) (contract.ArtifactView, error) {
-		v, err := artifactView(withTx(q), q.app, truncate(r.ArtifactId, 200), "")
+		v, err := artifactView(fleetScreenshotReadContext(withTx(q), fleetScreenshotReader(q.person)), q.app, truncate(r.ArtifactId, 200), "")
 		if err != nil || v.TaskId == nil {
 			return v, err
 		}
@@ -353,6 +353,20 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 		}
 		if e.HostID != hostID {
 			return nil, fail(403, "Execution rejected")
+		}
+		if fleetScreenshot(x) {
+			var run agentExecution
+			if err := a.store.Read(ctx, q, func(read *Request) error {
+				var err error
+				run, err = getExecution(read, e.ID)
+				return err
+			}); err != nil || run.ProjectID != contract.ProductionBrowserProject {
+				return nil, errNotFound
+			}
+			person, err := a.resolveAccess(ctx, firstString(run.TakenFrom, run.DirectedBy))
+			if err != nil || !fleetScreenshotReader(person) {
+				return nil, errNotFound
+			}
 		}
 		if x.ExecutionID != nil && *x.ExecutionID == e.ID || e.ProjectID != nil && x.ProjectID != nil && *e.ProjectID == *x.ProjectID {
 			return x, nil
@@ -593,6 +607,9 @@ func stored(q *Request) (*Artifact, error) {
 	if x.State != "stored" {
 		return nil, fail(404, "Not found")
 	}
+	if fleetScreenshot(x) && !fleetScreenshotReader(q.person) {
+		return nil, errNotFound
+	}
 	return x, nil
 }
 
@@ -613,6 +630,9 @@ func resultBytes(q *Request) (any, error) {
 	head := func(h http.Header) {
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'")
 		h.Set("Accept-Ranges", "bytes")
+		if fleetScreenshot(x) {
+			h.Set("Cache-Control", "private, no-store")
+		}
 		if !viewable {
 			h.Set("Content-Disposition", `attachment; filename="`+regexp.MustCompile(`[^\w.-]+`).ReplaceAllString(x.Name, "_")+`"`)
 		}
@@ -639,7 +659,7 @@ func resultBytes(q *Request) (any, error) {
 		rng = []int64{start, end}
 	}
 	selectDone := startReadPhase(ctx, "result.copy-selection")
-	_, open, err := artifactRead(ctx, a, x.ID, rng)
+	_, open, err := artifactRead(fleetScreenshotReadContext(ctx, fleetScreenshotReader(q.person)), a, x.ID, rng)
 	selectDone(err)
 	if err != nil {
 		return nil, err
@@ -718,7 +738,7 @@ func resultPreview(q *Request) (any, error) {
 			}
 		}
 		f := byPath[strings.Join(parts, "/")]
-		if f == nil || !resourceType.MatchString(f.MediaType) {
+		if f == nil || fleetScreenshot(f) || !resourceType.MatchString(f.MediaType) {
 			continue
 		}
 		b, err := artifactBytes(ctx, a, f.ID, f.Size)
