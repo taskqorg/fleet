@@ -34,4 +34,6 @@ On an already authorized disposable Windows WSL2 environment, run the installed 
 fleet-update replay-executor disposable '<vTAG>' '<full-commit>' win32 > executor-replay.json
 ```
 
+Use `startup` for an authorized isolated environment whose systemd user bus is unavailable or where pressure is outside the grant. It runs the verified executable with a private user bus address, serves no work commands and returns `startup_verified` after the startup signal and matching command poll.
+
 Use `verify-artifact` instead of `disposable` for signature, digest and revision readback alone. This mode executes no archived binary and returns `artifact_verified`. Only `passed` from the disposable run establishes the scope observations. Retain the JSON even on failure.

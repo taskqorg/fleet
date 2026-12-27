@@ -96,7 +96,7 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "replay-executor" {
 		return replayExecutor(args[1:])
 	}
-	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|disposable> <vTAG> <commit> <linux|win32>"
+	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>"
 	if len(args) > 1 && args[0] == "idle" {
 		home, _ := os.UserHomeDir()
 		release, err := updatedrain.Begin(home, "executor", false) // the lease an update restart holds

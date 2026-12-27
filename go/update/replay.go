@@ -43,9 +43,9 @@ type replayPoll struct {
 }
 
 func replayExecutor(args []string) (err error) {
-	if len(args) != 4 || !slices.Contains([]string{"verify-artifact", "disposable"}, args[0]) ||
+	if len(args) != 4 || !slices.Contains([]string{"verify-artifact", "startup", "disposable"}, args[0]) ||
 		!slices.Contains([]string{"linux", "win32"}, args[3]) {
-		return errors.New("usage: fleet-update replay-executor <verify-artifact|disposable> <vTAG> <commit> <linux|win32>")
+		return errors.New("usage: fleet-update replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>")
 	}
 	mode, tag, commit, platform := args[0], args[1], args[2], args[3]
 	record := replayRecord{Release: tag, Commit: commit, Platform: platform, Mode: mode,
@@ -114,32 +114,39 @@ func replayExecutor(args []string) (err error) {
 		record.Outcome = "artifact_verified"
 		return nil
 	}
-	return record.runScopeReplay(root, release, ver)
+	return record.runReplay(root, release, ver)
 }
 
-func (r *replayRecord) runScopeReplay(root, release, ver string) error {
-	if os.Getuid() == 0 || os.Getenv("FLEET_INPUT_DIR") != "" || os.Getenv("FLEET_EXECUTION_ID") != "" {
-		return errors.New("runtime authorization unavailable: use an authorized disposable VM outside an active Fleet run as a non-root user")
-	}
+func (r *replayRecord) runReplay(root, release, ver string) error {
+	pressure := r.Mode == "disposable"
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	runtimeDir := fmt.Sprintf("/run/user/%d", os.Getuid())
+	// Startup-only replay supplies no commands and cannot contact the real user manager.
+	runtimeDir := root
+	if pressure {
+		if os.Getuid() == 0 || os.Getenv("FLEET_INPUT_DIR") != "" || os.Getenv("FLEET_EXECUTION_ID") != "" {
+			return errors.New("runtime authorization unavailable: use an authorized disposable VM outside an active Fleet run as a non-root user")
+		}
+		runtimeDir = fmt.Sprintf("/run/user/%d", os.Getuid())
+	}
 	bus := "DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtimeDir + "/bus"
-	systemd := obs.CommandContext(ctx, "/usr/bin/systemctl", "--user", "show", "--property=Version", "--value")
-	systemd.Env = []string{"XDG_RUNTIME_DIR=" + runtimeDir, bus}
-	if out, err := systemd.CombinedOutput(); err != nil {
-		return fmt.Errorf("runtime unavailable: systemd user manager: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
-		return fmt.Errorf("runtime unavailable: cgroup v2: %w", err)
-	}
-	if _, err := os.Stat("/usr/bin/python3"); err != nil {
-		return fmt.Errorf("runtime unavailable: fixture interpreter: %w", err)
-	}
-	var err error
-	r.SwapBefore, err = replaySwap()
-	if err != nil {
-		return fmt.Errorf("host swap before unavailable: %w", err)
+	if pressure {
+		systemd := obs.CommandContext(ctx, "/usr/bin/systemctl", "--user", "show", "--property=Version", "--value")
+		systemd.Env = []string{"XDG_RUNTIME_DIR=" + runtimeDir, bus}
+		if out, err := systemd.CombinedOutput(); err != nil {
+			return fmt.Errorf("runtime unavailable: systemd user manager: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
+			return fmt.Errorf("runtime unavailable: cgroup v2: %w", err)
+		}
+		if _, err := os.Stat("/usr/bin/python3"); err != nil {
+			return fmt.Errorf("runtime unavailable: fixture interpreter: %w", err)
+		}
+		var err error
+		r.SwapBefore, err = replaySwap()
+		if err != nil {
+			return fmt.Errorf("host swap before unavailable: %w", err)
+		}
 	}
 
 	token := rand.Text() + rand.Text()
@@ -152,6 +159,10 @@ func (r *replayRecord) runScopeReplay(root, release, ver string) error {
 		Payload: &contract.ScriptPayload{Command: replayPressure, TimeoutMs: new(int64(15000))},
 	}}
 	receipts := make(chan contract.Receipt, 1)
+	var startupOnly chan struct{}
+	if !pressure {
+		startupOnly = make(chan struct{})
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -198,9 +209,12 @@ func (r *replayRecord) runScopeReplay(root, release, ver string) error {
 					return
 				}
 				r.Poll, r.Startup = &replayPoll{p.HostId, *p.Version, p.Platform, time.Now().UTC()}, &signal
+				if startupOnly != nil {
+					close(startupOnly)
+				}
 			}
 			commands := []contract.Command{}
-			if req.URL.Query().Get("report") == "" {
+			if pressure && req.URL.Query().Get("report") == "" {
 				commands = append(commands, command)
 			}
 			_ = json.NewEncoder(w).Encode(contract.PollReply{Commands: commands})
@@ -226,7 +240,7 @@ func (r *replayRecord) runScopeReplay(root, release, ver string) error {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})}
-	err = r.driveReplay(ctx, root, release, runtimeDir, bus, server, listener, receipts)
+	err = r.driveReplay(ctx, root, release, runtimeDir, bus, server, listener, receipts, startupOnly)
 	mu.Lock()
 	closed = true
 	mu.Unlock()
@@ -289,7 +303,7 @@ PY
 `
 
 func (r *replayRecord) driveReplay(ctx context.Context, root, release, runtimeDir, bus string, server *http.Server,
-	listener net.Listener, receipts <-chan contract.Receipt) (err error) {
+	listener net.Listener, receipts <-chan contract.Receipt, startupOnly <-chan struct{}) (err error) {
 	errtrack.Go("replay.loopback", func() { _ = server.Serve(listener) })
 
 	placement := "linux-server"
@@ -314,6 +328,21 @@ func (r *replayRecord) driveReplay(ctx context.Context, root, release, runtimeDi
 	}
 	exit := make(chan error, 1)
 	errtrack.Go("replay.executor", func() { exit <- cmd.Wait() })
+	if startupOnly != nil {
+		select {
+		case <-startupOnly:
+			_ = cmd.Process.Kill()
+			<-exit
+			r.Outcome = "startup_verified"
+			return nil
+		case exitErr := <-exit:
+			return fmt.Errorf("verified executor exited before startup evidence: %v", exitErr)
+		case <-ctx.Done():
+			_ = cmd.Process.Kill()
+			<-exit
+			return errors.New("no matching startup signal and command poll before replay deadline")
+		}
+	}
 	defer func() {
 		// The detached worker can outlive the poller. Stop only the unit named by this private run directory.
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
