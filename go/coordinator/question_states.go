@@ -75,6 +75,9 @@ type committedRefusal struct{ reason string }
 func (e *committedRefusal) Error() string { return e.reason }
 
 func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
+	if reason, err := staleAgentPreferenceApproval(q, row); reason != "" || err != nil {
+		return reason, err
+	}
 	if problemDecisionOf(row) != nil {
 		return staleScopedProblemDecision(q, row)
 	}

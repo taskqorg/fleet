@@ -36,17 +36,20 @@ const approvalYes, approvalNo = "Approve", "Not now"
 
 // approvalScope: what the card shows and what an answer approves; a different scope is a different card.
 type approvalScope struct {
-	RequestID string `json:"requestId"`
-	Action    string `json:"action"`
-	Risk      string `json:"risk"`
-	What      string `json:"what"`
-	Where     string `json:"where"`
-	Version   string `json:"version,omitempty"`
-	Rollback  string `json:"rollback,omitempty"`
+	RequestID string                  `json:"requestId"`
+	Action    string                  `json:"action"`
+	Risk      string                  `json:"risk"`
+	What      string                  `json:"what"`
+	Where     string                  `json:"where"`
+	Version   string                  `json:"version,omitempty"`
+	Rollback  string                  `json:"rollback,omitempty"`
+	Harness   contract.ProfileHarness `json:"harness,omitempty"`
+	Until     *int64                  `json:"until,omitempty"`
 }
 
 func (a approvalScope) same(b approvalScope) bool {
-	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback
+	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback &&
+		a.Harness == b.Harness && (a.Until == b.Until || a.Until != nil && b.Until != nil && *a.Until == *b.Until)
 }
 
 // approvalSettings: settings.risks {action: free|reversible|radical} and settings.approvals {action: [emails]}.

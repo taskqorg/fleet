@@ -71,6 +71,9 @@ func balanceAgentPreferenceSet(q *Request, r *contract.BalanceAgentPreferenceSet
 	}
 	dry := isTrue(r.DryRun)
 	if !dry {
+		if q.botHome != "" {
+			return out, fail(403, "This bot changes nothing outside project "+q.botHome)
+		}
 		if strings.TrimSpace(deref(r.RequestId)) == "" {
 			return out, fail(400, "Supply a stable requestId for the approval")
 		}
@@ -132,6 +135,12 @@ func balanceAgentPreferenceSet(q *Request, r *contract.BalanceAgentPreferenceSet
 		return out, nil
 	}
 	if err := checkAgentPreferenceBase(r, current, now); err != nil {
+		if row.State == db.QuestionStateOpen && row.TombstonedAt == nil {
+			if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, err.Error()); err != nil {
+				return out, err
+			}
+			return out, &committedRefusal{reason: err.Error()}
+		}
 		return out, err
 	}
 	switch {
@@ -178,8 +187,7 @@ func agentPreferenceRequest(q *Request, r *contract.BalanceAgentPreferenceSetReq
 		if run.SessionID == "" {
 			return ask, scope, fail(403, "A Fleet conversation is required")
 		}
-		ask.ProjectID, ask.TaskID = run.ProjectID, run.TaskID
-		ask.SessionID, ask.ExecutionID = &run.SessionID, &run.ID
+		ask.ProjectID, ask.SessionID = run.ProjectID, &run.SessionID
 		caller = "session:" + run.SessionID
 	}
 	// Scope request IDs to the authenticated principal and its connection or conversation.
@@ -195,8 +203,30 @@ func agentPreferenceRequest(q *Request, r *contract.BalanceAgentPreferenceSetReq
 		What:    fmt.Sprintf("Set the %s agent type to %s %s, requested by an agent acting for %s", r.Harness, r.Value, until, q.person.Email),
 		Where:   "Fleet installation",
 		Version: r.ExpectedRevision,
+		Harness: r.Harness,
+		Until:   r.Until,
 	}
 	return ask, scope, nil
+}
+
+func staleAgentPreferenceApproval(q *Request, row db.Question) (string, error) {
+	var scope approvalScope
+	data := recOf(row.Data)
+	if !jsonGiven(data["approval"]) {
+		return "", nil
+	}
+	if err := json.Unmarshal(data["approval"], &scope); err != nil || scope.Action != agentPreferenceApproval {
+		return "", nil
+	}
+	now := nowMs()
+	_, current, err := loadAgentPreference(q, scope.Harness, now)
+	if err != nil {
+		return "", err
+	}
+	if err := checkAgentPreferenceBase(&contract.BalanceAgentPreferenceSetRequest{ExpectedRevision: scope.Version, Until: scope.Until}, current, now); err != nil {
+		return err.Error(), nil
+	}
+	return "", nil
 }
 
 func proposedAgentPreference(r *contract.BalanceAgentPreferenceSetRequest, target balancePreferenceTarget, by string, now int64) *contract.BalancePreferenceSetting {

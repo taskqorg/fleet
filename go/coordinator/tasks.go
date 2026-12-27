@@ -1971,6 +1971,9 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 		}
 		return "", err
 	}
+	if reason, err := staleAgentPreferenceApproval(q, row); reason != "" || err != nil {
+		return "unavailable", err
+	}
 	data, err := taskBlockerDataOf(row)
 	if err != nil {
 		return "", err
