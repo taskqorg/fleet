@@ -18,21 +18,57 @@ const (
 func init() { op(liveHostHistoryOperation, liveHostHistory) }
 
 func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract.LiveHostHistoryReply, error) {
+	var snapshot liveHostSnapshot
+	ctx := withDBPoolOperation(q.ctx(), liveHostHistoryOperation)
+	err := q.app.store.Read(ctx, q, func(q *Request) error {
+		accessDone := startReadPhase(q.ctx(), "request.operation-access")
+		err := authorizeOp(q, liveHostHistoryOperation)
+		accessDone(err)
+		if err != nil {
+			return err
+		}
+		snapshot, err = readLiveHostSnapshot(q, req)
+		return err
+	})
+	if err != nil || len(snapshot.args.Hosts) == 0 {
+		return snapshot.reply, err
+	}
+
+	// Resource history uses the scoped snapshot after its read slot is free.
+	points := liveHostResources(ctx, fullAccess(q.person), &snapshot.reply, snapshot.args)
+	aggregateDone := startReadPhase(ctx, "host-history.aggregate")
+	if snapshot.reply.Hourly != nil {
+		applyLiveHostResources(snapshot.reply.Hourly, points)
+	} else {
+		applyLiveHostBuckets(snapshot.byHost, snapshot.reply.FromMs, points)
+	}
+	aggregateDone(nil)
+	return snapshot.reply, nil
+}
+
+type liveHostSnapshot struct {
+	reply  contract.LiveHostHistoryReply
+	args   db.LiveHostStartsParams
+	byHost map[string][]contract.LiveHostBucket
+}
+
+func readLiveHostSnapshot(q *Request, req *contract.LiveHostHistoryRequest) (liveHostSnapshot, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	until := now.Truncate(time.Minute)
 	from := until.Add(-liveHostBuckets * liveHostBucket)
-	reply := contract.LiveHostHistoryReply{
+	out := liveHostSnapshot{reply: contract.LiveHostHistoryReply{
 		FromMs: from.UnixMilli(), BucketMs: liveHostBucket.Milliseconds(), Hosts: []contract.LiveHostHistory{},
-	}
+	}}
+	reply := &out.reply
 	hourly := req.Hours != nil || req.ToMs != nil || req.HostId != nil
 	if hourly {
 		if strings.TrimSpace(valueOr(req.HostId)) == "" {
-			return reply, fail(400, "Specify hostId for hourly history")
+			return out, fail(400, "Specify hostId for hourly history")
 		}
 		var err error
 		from, until, err = liveSeriesBounds(valueOr(req.Hours), valueOr(req.ToMs), now, req.ToMs != nil)
 		if err != nil {
-			return reply, err
+			return out, err
 		}
 		reply.FromMs, reply.BucketMs = from.UnixMilli(), time.Hour.Milliseconds()
 	}
@@ -40,15 +76,15 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 	useSavedFocus := !hourly && !byAgent(q) && !bodyKeys(q)["projectIds"]
 	scope, err := resolveAnalyticsFocusScope(q, req.ProjectIds, req.ExcludeProjectIds, useSavedFocus)
 	if err != nil {
-		return reply, err
+		return out, err
 	}
 	records, err := hostRecords(q)
 	if err != nil {
-		return reply, err
+		return out, err
 	}
 	observations, err := hostObservations(q)
 	if err != nil {
-		return reply, err
+		return out, err
 	}
 	visible := make(map[string]bool, len(records)+len(observations))
 	for _, h := range observations {
@@ -60,7 +96,7 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 	var ids []string
 	if hourly {
 		if !visible[*req.HostId] {
-			return reply, fail(404, "Unknown host")
+			return out, fail(404, "Unknown host")
 		}
 		ids = []string{*req.HostId}
 	} else {
@@ -72,23 +108,25 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 		slices.Sort(ids)
 	}
 	if len(ids) == 0 {
-		return reply, nil
+		return out, nil
 	}
 	focused := len(scope.ProjectIds) > 0 || useSavedFocus && scope.ProjectIds != nil
 	var focus []string
 	if focused {
 		focus = scope.ProjectIds
 	}
-	args := db.LiveHostStartsParams{
+	out.args = db.LiveHostStartsParams{
 		Hosts: ids, FromAt: tstz(from), UntilAt: tstz(until), BucketSeconds: int32(reply.BucketMs / 1000),
 		Focus: focus, Ignored: scope.ExcludeProjectIds, AgentProjects: q.seriesProjects,
 	}
 	if hourly {
+		args := &out.args
 		args.CurrentFrom, args.RecentFrom, args.AsOf = tstz(now.Truncate(time.Hour)), tstz(now.Add(-15*time.Minute)), tstz(now)
-		return liveHostHourly(q, reply, args, focused, records, observations)
+		reply.Hourly, err = liveHostHourly(q, *args, focused, records, observations)
+		return out, err
 	}
 
-	byHost := make(map[string][]contract.LiveHostBucket, len(ids))
+	out.byHost = make(map[string][]contract.LiveHostBucket, len(ids))
 	for _, id := range ids {
 		buckets := make([]contract.LiveHostBucket, liveHostBuckets)
 		if focused {
@@ -97,34 +135,33 @@ func liveHostHistory(q *Request, req *contract.LiveHostHistoryRequest) (contract
 			}
 		}
 		reply.Hosts = append(reply.Hosts, contract.LiveHostHistory{HostId: id, Buckets: buckets})
-		byHost[id] = buckets
+		out.byHost[id] = buckets
 	}
-	rows, err := q.db().LiveHostStarts(q.ctx(), args)
+	rows, err := q.db().LiveHostStarts(q.ctx(), out.args)
 	if err != nil {
-		return reply, err
+		return out, err
 	}
 	for _, row := range rows {
-		buckets := byHost[row.HostID]
+		buckets := out.byHost[row.HostID]
 		index := int(row.Bucket.Time.Sub(from) / liveHostBucket)
 		buckets[index].Starts += row.Starts
 		if focused {
 			*buckets[index].OutsideStarts += row.Outside
 		}
 	}
+	return out, nil
+}
 
-	points := liveHostResources(q, &reply, args)
-	aggregateDone := startReadPhase(q.ctx(), "host-history.aggregate")
+func applyLiveHostBuckets(byHost map[string][]contract.LiveHostBucket, fromMs int64, points []liveHostPoint) {
 	swapFirst := map[string]float64{} // by host, the first reading of the hour
 	for _, p := range points {
 		buckets := byHost[p.Host]
-		index := (p.Stamp - from.UnixMilli()) / liveHostBucket.Milliseconds()
-		if p.Stamp >= from.UnixMilli() && index < int64(len(buckets)) {
+		index := (p.Stamp - fromMs) / liveHostBucket.Milliseconds()
+		if p.Stamp >= fromMs && index < int64(len(buckets)) {
 			recordLiveHostPoint(&buckets[index], p)
 			recordLiveSwap(&buckets[index], p, swapFirst)
 		}
 	}
-	aggregateDone(nil)
-	return reply, nil
 }
 
 func validLiveReading(v *float64) bool {

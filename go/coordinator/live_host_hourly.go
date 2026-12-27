@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"math/bits"
 	"slices"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"fleet/coordinator/db"
 )
 
-func liveHostHourly(q *Request, reply contract.LiveHostHistoryReply, args db.LiveHostStartsParams, focused bool, records []hostRecord, observations []hostObservation) (contract.LiveHostHistoryReply, error) {
+func liveHostHourly(q *Request, args db.LiveHostStartsParams, focused bool, records []hostRecord, observations []hostObservation) (*contract.LiveHostHourly, error) {
 	host := args.Hosts[0]
 	asOf := args.AsOf.Time
 	first, end := args.FromAt.Time, args.UntilAt.Time
@@ -20,14 +21,13 @@ func liveHostHourly(q *Request, reply contract.LiveHostHistoryReply, args db.Liv
 		Current:   liveHostInterval(args.CurrentFrom.Time, asOf, focused),
 		Recent15m: liveHostInterval(args.RecentFrom.Time, asOf, focused),
 	}
-	reply.Hourly = hourly
 	for i := range hourly.Points {
 		from := first.Add(time.Duration(i) * time.Hour)
 		hourly.Points[i] = liveHostInterval(from, from.Add(time.Hour), focused)
 	}
 	rows, err := q.db().LiveHostStarts(q.ctx(), args)
 	if err != nil {
-		return reply, err
+		return nil, err
 	}
 	for _, row := range rows {
 		var interval *contract.LiveHostInterval
@@ -53,14 +53,10 @@ func liveHostHourly(q *Request, reply contract.LiveHostHistoryReply, args db.Liv
 	if fullAccess(q.person) {
 		hourly.Capacity, err = liveHostCapacity(q, host, asOf.UnixMilli(), records, observations)
 		if err != nil {
-			return reply, err
+			return nil, err
 		}
 	}
-	points := liveHostResources(q, &reply, args)
-	aggregateDone := startReadPhase(q.ctx(), "host-history.aggregate")
-	applyLiveHostResources(hourly, points)
-	aggregateDone(nil)
-	return reply, nil
+	return hourly, nil
 }
 
 func liveHostInterval(from, to time.Time, focused bool) contract.LiveHostInterval {
@@ -76,8 +72,8 @@ func liveHostInterval(from, to time.Time, focused bool) contract.LiveHostInterva
 	return out
 }
 
-func liveHostResources(q *Request, reply *contract.LiveHostHistoryReply, args db.LiveHostStartsParams) []liveHostPoint {
-	if !fullAccess(q.person) {
+func liveHostResources(ctx context.Context, canReadResources bool, reply *contract.LiveHostHistoryReply, args db.LiveHostStartsParams) []liveHostPoint {
+	if !canReadResources {
 		reply.ResourceError = ptr("Resource history requires full access")
 		return nil
 	}
@@ -87,7 +83,7 @@ func liveHostResources(q *Request, reply *contract.LiveHostHistoryReply, args db
 		liveUntil = args.AsOf.Time.UnixMilli()
 	}
 	if spanStore != nil {
-		points, err := readLiveHostPoints(q.ctx(), args.Hosts, args.FromAt.Time.UnixMilli(), args.UntilAt.Time.UnixMilli(), liveFrom, liveUntil)
+		points, err := readLiveHostPoints(ctx, args.Hosts, args.FromAt.Time.UnixMilli(), args.UntilAt.Time.UnixMilli(), liveFrom, liveUntil)
 		if err == nil {
 			return points
 		}
