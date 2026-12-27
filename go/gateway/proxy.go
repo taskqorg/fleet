@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"cmp"
 	"context"
@@ -15,6 +16,7 @@ import (
 	"maps"
 	"math"
 	randv2 "math/rand/v2"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -32,6 +34,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"fleet/cidiagnostics"
 	"fleet/contract"
 	"fleet/githubapp"
 )
@@ -71,6 +74,7 @@ type body struct {
 	uncertainOnServerError bool
 	ciLog                  *deliveryCILog
 	ciArtifact             *deliveryCIArtifact
+	githubArtifact         bool
 	// A file body: its reader, length and content type. stall bounds each read of it, answer the wait for the response
 	// headers after its last byte.
 	open          func() io.Reader
@@ -223,6 +227,9 @@ func (g *gateway) send(caller context.Context, method, url, keyHeader, value str
 		return nil, nil, err
 	}
 	defer response.Body.Close()
+	if b.githubArtifact && response.StatusCode == http.StatusFound {
+		return response, nil, nil
+	}
 	timer.Reset(g.config.requestTimeout)
 	if response.ContentLength > providerBytes {
 		return response, nil, errBody{errors.New("too large")}
@@ -542,6 +549,17 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			continue
 		}
 		status := response.StatusCode
+		if b.githubArtifact && status == http.StatusFound {
+			_, limit, _, _ := limits(c)
+			a := g.downloadGitHubArtifact(ctx, response.Header.Values("Location"), limit, value, rejectedAppToken)
+			a.key, a.attemptedAt = id, attemptedAt
+			return a
+		}
+		if b.githubArtifact && status >= 200 && status < 300 {
+			a := refusal(502, "error", "artifact-response", "GitHub did not return a signed artifact redirect")
+			a.key, a.attemptedAt = id, attemptedAt
+			return a
+		}
 		if status >= 300 && status <= 399 {
 			// Not followed; whether the provider acted before redirecting is not known.
 			a := refusal(502, "unknown", "provider-redirect", fmt.Sprintf("the provider answered HTTP %d; the redirect is not followed", status))
@@ -664,6 +682,71 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		return refusal(503, "error", "no-usable-key", "no active key could be loaded")
 	}
 	return refusal(502, "error", "provider-unreachable", "no key reached the provider; last failure: "+lastFailure)
+}
+
+// downloadGitHubArtifact makes a fresh request so no API headers reach signed storage.
+func (g *gateway) downloadGitHubArtifact(ctx context.Context, locations []string, limit int64, key, rejectedKey string) *answer {
+	badRedirect := func() *answer {
+		return refusal(502, "error", "provider-redirect", "GitHub did not return an allowed artifact storage URL")
+	}
+	if len(locations) != 1 {
+		return badRedirect()
+	}
+	location, err := url.Parse(locations[0])
+	if err != nil || strings.EqualFold(location.Hostname(), "github.com") || !cidiagnostics.SignedDownloadAllowed(location, "github.com") {
+		return badRedirect()
+	}
+	ctx, cancel := context.WithTimeout(ctx, g.config.requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, location.String(), nil)
+	if err != nil {
+		return badRedirect()
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return refusal(502, "error", "artifact-storage", "the artifact storage request failed")
+	}
+	defer resp.Body.Close()
+	// The gateway client refuses redirects. Only a complete 200 can supply the archive.
+	if resp.StatusCode != http.StatusOK {
+		return refusal(502, "error", "artifact-storage", fmt.Sprintf("artifact storage answered HTTP %d", resp.StatusCode))
+	}
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	encoding := resp.Header.Get("Content-Encoding")
+	if err != nil || (mediaType != "application/zip" && mediaType != "application/octet-stream") ||
+		(encoding != "" && !strings.EqualFold(encoding, "identity")) {
+		return refusal(502, "error", "artifact-content-type", "artifact storage did not return ZIP or octet-stream content")
+	}
+	const maxBytes = providerBytes / 2 // Leave room for base64 and metadata in the JSON reply.
+	if limit <= 0 || limit > maxBytes {
+		limit = maxBytes
+	}
+	tooLarge := func() *answer {
+		return refusal(413, "error", "artifact-too-large", "the ZIP exceeds the artifact download limit")
+	}
+	if resp.ContentLength > limit {
+		return tooLarge()
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(raw)) > limit {
+		return tooLarge()
+	}
+	if err != nil {
+		return refusal(502, "error", "artifact-storage", "the artifact storage reply was interrupted")
+	}
+	if _, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw))); err != nil {
+		return refusal(502, "error", "artifact-invalid-zip", "artifact storage did not return a valid ZIP directory")
+	}
+	if bytes.Contains(raw, []byte(key)) || (rejectedKey != "" && bytes.Contains(raw, []byte(rejectedKey))) {
+		return refusal(502, "error", "artifact-credential", "the ZIP contains a connection credential")
+	}
+	data, _ := json.Marshal(struct {
+		ZIP    []byte `json:"zip"`
+		Bytes  int    `json:"bytes"`
+		SHA256 string `json:"sha256"`
+	}{raw, len(raw), fmt.Sprintf("%x", sha256.Sum256(raw))})
+	return &answer{status: http.StatusOK, outcome: "ok", body: data}
 }
 
 func githubReadRetry(c connection, t tool, response *http.Response) bool {
@@ -928,7 +1011,10 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		return g.serveDownload(w, r, q, path, sent)
 	}
-	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: singleWrite, ciLog: ciLog, ciArtifact: ciArtifact})
+	return g.call(r.Context(), q.connection, c, q.p, t, path, body{
+		data: sent, uncertainOnServerError: singleWrite, ciLog: ciLog, ciArtifact: ciArtifact,
+		githubArtifact: c.Provider == "github" && q.tool == "artifact_download",
+	})
 }
 
 // line is the spool record of an answered call.

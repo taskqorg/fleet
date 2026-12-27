@@ -1267,6 +1267,26 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo", "run_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "run_id": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$"}
    },
+   "run_artifacts": {
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
+    "unit": "requests",
+    "charge": "free", "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "description": "List up to 100 artifacts for a workflow run, including their IDs, sizes and expiration.",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "run_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "run_id": {"type": "string"}}},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[1-9][0-9]{0,18}$"}
+   },
+   "artifact_download": {
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip",
+    "unit": "requests",
+    "charge": "free", "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "description": "Read an Actions artifact up to 8 MiB. Returns the base64 ZIP (zip), byte count (bytes) and SHA-256 (sha256).",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "artifact_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "artifact_id": {"type": "string"}}},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "artifact_id": "^[1-9][0-9]{0,18}$"}
+   },
    "delivery_ci_artifact": {
     "method": "GET",
     "path": "/repos/taskqorg/fleet/actions/runs/{run_id}/attempts/{attempt}?job={job_id}&kind={kind}",
