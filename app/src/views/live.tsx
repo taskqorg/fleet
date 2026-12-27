@@ -956,7 +956,8 @@ export function Live(props: { wall: boolean }) {
         : null;
       let scroll = returning.scroll;
       let rowScroll: (() => number) | undefined;
-      if (scroller && opener && returnKeyOf(opener)) {
+      // Restore the saved scroll independently of focus on a Run history mark.
+      if (!returnMarkHost && scroller && opener && returnKeyOf(opener)) {
         const position = () => opener.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
         const rowTop = returning.rowTop ?? scroller.scrollTop + position() - returning.scroll;
         rowScroll = () => {
