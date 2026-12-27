@@ -76,6 +76,12 @@ function BotWorkspace(props: { botId: string; bot: BotListItem; view: View; writ
     });
     return () => cancelAnimationFrame(frame);
   });
+  createEffect(() => listOnly() ? undefined : selected(), (id, previous) => {
+    if (!id || id === previous || !routeChat()) return;
+    const frame = requestAnimationFrame(() =>
+      workspace?.querySelector<HTMLElement>('.bot-detail')?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  });
   const settings = () => '/library/bots/' + encodeURIComponent(props.bot.code || props.botId);
   const active = () => props.bot.activeRuns;
   const avatarState = () => props.bot.paused ? 'paused' : active().length ? 'working' : botAvatarState(props.bot);
@@ -133,7 +139,7 @@ function BotWorkspace(props: { botId: string; bot: BotListItem; view: View; writ
   };
   const rows = () => sessions.pages.rows;
   const attention = (row: SessionRow) => row.sortKey[0] !== '4';
-  const automated = (row: SessionRow) => row.origin === 'trigger';
+  const automated = (row: SessionRow) => row.origin === 'trigger' || row.origin === 'bot';
   const bucket = (name: string, items: SessionRow[], tail?: JSX.Element) =>
     <Show when={items.length || tail}><section class="bot-bucket" aria-label={name}>
       <h2>{name}</h2>
@@ -215,11 +221,7 @@ function BotWorkspace(props: { botId: string; bot: BotListItem; view: View; writ
         </Show></> : undefined)}
         <ListEnd pages={sessions.pages} what="Conversations" />
       </>}
-      detail={<Show when={selected()} keyed>{id => <div class="bot-detail" tabindex={-1} ref={el => {
-        if (routeChat() && !listOnly()) requestAnimationFrame(() => {
-          if (el.isConnected && !listOnly()) el.focus({ preventScroll: true });
-        });
-      }}>
+      detail={<Show when={selected()} keyed>{id => <div class="bot-detail" tabindex={-1}>
         <div class="bot-return">
           <Button label="Bot conversations" name="Return to bot conversations" icon="arrow-left" iconOnly kind="quiet" onClick={close} />
           <span>{props.bot.name}</span>

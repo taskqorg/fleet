@@ -18,7 +18,7 @@ export const TASK_STATES = L.tasks.states;
 export type TaskState = string;
 export const SESSION_STATES = L.conversations.states;
 /** How a conversation began (sessions_list origin, contract SessionOrigin). */
-export type SessionOrigin = 'person' | 'trigger' | 'task' | 'telegram' | 'fork' | 'pipeline' | 'lab' | 'bot';
+export type SessionOrigin = 'person' | 'trigger' | 'task' | 'telegram' | 'fork' | 'pipeline' | 'lab' | 'bot' | 'direct';
 export const SESSION_ORIGINS = L.conversations.origins as SessionOrigin[];
 export type SessionState = string;
 export const TASK_GROUPS = L.tasks.groups;

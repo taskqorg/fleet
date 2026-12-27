@@ -29,7 +29,7 @@ const TERMINAL: readonly string[] = finishedStates.session;
 const WAITING = statesOf('session', ['waiting']) as string[];
 const titleOf = (s: SessionRow) => s.title ?? 'New conversation';
 /** How a conversation began, in words (Started by, owner "ok" F1, 2026-11-26). */
-const ORIGIN_LABEL: Record<SessionOrigin, string> = { person: 'Person', telegram: 'Telegram', trigger: 'Automation', task: 'Task', bot: 'Direct chat', fork: 'Fork', pipeline: 'Pipeline', lab: 'Lab' };
+const ORIGIN_LABEL: Record<SessionOrigin, string> = { person: 'Person', telegram: 'Telegram', trigger: 'Automation', task: 'Task', bot: 'Run', direct: 'Direct chat', fork: 'Fork', pipeline: 'Pipeline', lab: 'Lab' };
 /** A subject's kind as the row shows it (host, task, pr, ...); the head names it in full. */
 const subjectKind = (s: string | null | undefined) => (s ? s.slice(0, Math.max(0, s.indexOf(':'))) || s : '');
 

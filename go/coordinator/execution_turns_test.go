@@ -2091,7 +2091,7 @@ func TestSQLRules(t *testing.T) {
 			t.Fatalf("bot filter returned %+v", listed.Sessions)
 		}
 		for _, row := range listed.Sessions {
-			want := contract.SessionOrigin("person")
+			want := contract.SessionOrigin("direct")
 			if row.Id == home {
 				want = "bot"
 			}
@@ -2122,6 +2122,32 @@ func TestSQLRules(t *testing.T) {
 		e.opInto(t, "bot_get", doc{"botId": other}, headers, &detail)
 		if len(detail.Bot.ActiveRuns) != 1 || detail.Bot.ActiveRuns[0].ExecutionId != unrelated["executionId"] {
 			t.Fatalf("bulk stop changed another bot's run: %+v", detail.Bot.ActiveRuns)
+		}
+
+		// Finish a new bot run through the execution state machine so it records the quiet verdict as production does.
+		var routine contract.BotRunReply
+		e.opInto(t, "bot_run", doc{"botId": bot, "requestId": newID()}, headers, &routine)
+		if routine.Run == nil || routine.Run.ExecutionId == nil || routine.SessionId != home {
+			t.Fatalf("expected another run in the bot conversation: %+v", routine)
+		}
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			_, err := executionTransition(q, *routine.Run.ExecutionId, executionEvent{To: "succeeded", Observation: "confirmed"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var checks contract.BotRunsReply
+		e.opInto(t, "bot_runs", doc{"botId": bot, "quiet": true}, headers, &checks)
+		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id {
+			t.Fatalf("quiet history did not include the completed run: %+v", checks.Runs)
+		}
+		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}, "group": "attention", "limit": 1}, headers, &listed)
+		if listed.Total != 2 || len(listed.Sessions) != 1 || listed.Sessions[0].Id == home {
+			t.Fatalf("the routine conversation was not folded before paging: %+v", listed)
+		}
+		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}, "origin": []string{"direct"}}}, headers, &listed)
+		if len(listed.Sessions) != 2 || slices.ContainsFunc(listed.Sessions, func(row contract.SessionRow) bool { return row.Id == home }) {
+			t.Fatalf("the Direct chat filter included a run or lost a chat: %+v", listed.Sessions)
 		}
 
 		conn, err := pgx.Connect(e.ctx, testPGURL("fleet_app", e.dbName, e.sockDir, e.pgPort))

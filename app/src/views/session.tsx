@@ -101,7 +101,7 @@ export function SessionView(props: SessionProps) {
         </article>
       </Match>
       <Match when={sessionId()} keyed>
-        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} message={props.message} routeItem={props.id} />}
+        {id => <Session id={id} frame={props.frame} onClose={props.onClose} onTitle={props.onTitle} sourceBot={props.sourceBot} scopedBot={props.scopedBot} message={props.message} routeItem={props.id} />}
       </Match>
     </Switch>
   );
@@ -141,7 +141,7 @@ function Session(props: SessionProps & { routeItem: string }) {
   const s = () => outsideBot() || sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;
   useTalkContext(() => s() ? { project: s()?.projectId, bot: s()?.botId } : undefined);
   const readFault = () => workFault('Conversation', outsideBot() ? 404 : sDoc.status);
-  const view = () => sDoc.data;
+  const view = () => s() ? sDoc.data : undefined;
   // The project's name for the head chip: project_list is one read every page shares.
   const projects = useOp('project_list', () => (s() ? {} : null));
   const project = createMemo(() => projects.data?.projects.find(p => rec(p).id === s()?.projectId));
@@ -572,7 +572,8 @@ function Session(props: SessionProps & { routeItem: string }) {
               <div class="sv-meta" data-ui="session-meta">
                 <Switch fallback={<><span class="muted">Started by</span><span>{ORIGIN_WORDS[s()!.origin!] ?? s()!.origin}</span></>}>
                   <Match when={s()?.origin === 'trigger'}><span>Automation</span></Match>
-                  <Match when={s()?.botId && (s()?.origin === 'person' || s()?.origin === 'bot')}><span>Direct chat</span></Match>
+                  <Match when={s()?.origin === 'direct'}><span>Direct chat</span></Match>
+                  <Match when={s()?.origin === 'bot'}><span>Run</span></Match>
                 </Switch>
                 <Show when={s()?.subject}>
                   {sub => <><span class="muted">·</span><span class="muted">About</span><SubjectLink subject={sub()} title={s()?.subjectTitle || "Related work"} /></>}

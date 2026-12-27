@@ -741,7 +741,7 @@ func (v *ScopedResourceRollup) Validate() error {
 	return nil
 }
 
-// SessionOrigin: How a conversation began, derived from its columns (sql_builder.go sessionOrigin; fleet-conversations.md#entities): lab and pipeline for agent steps of a trial or a pipeline run, fork for session_fork, trigger for a bot's subject conversation (a firing opens it), bot for a bot's conversation without a subject, telegram for a start from a Telegram message, task for a start by task autostart or by an agent for a task, person otherwise.
+// SessionOrigin: How a conversation began, derived from its columns (sql_builder.go sessionOrigin; fleet-conversations.md#entities): lab and pipeline for agent steps of a trial or a pipeline run, fork for session_fork, trigger for a bot's subject conversation (a firing opens it), direct for a separate chat started with botId, bot for a bot's subjectless run conversation, telegram for a start from a Telegram message, task for a start by task autostart or by an agent for a task, person otherwise.
 type SessionOrigin string
 
 const (
@@ -753,10 +753,11 @@ const (
 	SessionOriginPipeline SessionOrigin = "pipeline"
 	SessionOriginLab      SessionOrigin = "lab"
 	SessionOriginBot      SessionOrigin = "bot"
+	SessionOriginDirect   SessionOrigin = "direct"
 )
 
 // SessionOriginValues lists every SessionOrigin in schema order.
-var SessionOriginValues = []SessionOrigin{SessionOriginPerson, SessionOriginTrigger, SessionOriginTask, SessionOriginTelegram, SessionOriginFork, SessionOriginPipeline, SessionOriginLab, SessionOriginBot}
+var SessionOriginValues = []SessionOrigin{SessionOriginPerson, SessionOriginTrigger, SessionOriginTask, SessionOriginTelegram, SessionOriginFork, SessionOriginPipeline, SessionOriginLab, SessionOriginBot, SessionOriginDirect}
 
 // Valid: v is one of the schema's values.
 func (v SessionOrigin) Valid() bool {
