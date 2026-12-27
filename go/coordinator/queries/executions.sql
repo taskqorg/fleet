@@ -147,7 +147,7 @@ WHERE next.id = @execution_id::text AND next.session_id = @session_id::text
 
 -- name: ExecutionStateOf :one
 -- An execution's state and observation, both empty when there is none.
-SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation
+SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation, e.started_at
 FROM (VALUES (1)) AS single(n) LEFT JOIN execution e ON e.id=$1;
 
 -- name: ExecutionSessionHasOtherRun :one

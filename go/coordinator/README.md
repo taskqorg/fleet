@@ -227,6 +227,10 @@ Task cancellation and the lifecycle audit withdraw [task launch questions and un
 
 `lab_launch.go` stages trial metadata and selected evidence for script checks. `pipeline_plan.go` retains command-bound process proof for ordinary pipeline reruns. See [conditional plans](../../docs/designs/fleet-lab.md#conditional-plans).
 
+## Agreement outcomes
+
+`fplan.go` owns agreement revisions, release admission and the evidence projection. Fleet exposes the same operations to project PMs, workers, reviewers and scoped Hub callers. `fplan_tracker_work.go` is the single YouTrack writer for each enrolled plan. Its send intent is independent of the ordinary issue correlation. See the [agreement outcome contract](../../docs/contracts/task-lifecycle.md#agreement-outcomes).
+
 ## YouTrack project handoff
 
 `youtrack_project_connect` provisions the bound PM bot and event trigger under the Fleet project's current `youtrack` grant. Use `preview: true` to check the connection and reviewer mapping and resolve readable `issueKeys` to immutable IDs. Use the same `bindingId` when applying. A narrow selector is appropriate when the YouTrack project serves multiple Fleet projects. To carry over work tracked by a previous poll, supply the selected `existingTasks` entry with its YouTrack issue and managed Fleet task code. The preset refuses overlap and a conflicting correlation. Once the workflow is live, `pollingTriggerId` and `pollingTriggerRevision` optionally disable the superseded schedule. The bound trigger can be paused with `trigger_save`. Use the returned binding revision as `baseRevision` to rotate the bearer verifier or change the reviewer, the selector or `agentHandoff`. `youtrack_project_disconnect` revokes ingress and reconciliation while retaining existing correlations.

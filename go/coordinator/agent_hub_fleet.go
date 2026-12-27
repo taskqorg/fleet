@@ -25,8 +25,8 @@ var hubUnboundOps = []string{"project_list", "project_create"}
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask",
-	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
-	"questions_list", "question_answer", "problem_recover",
+	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
+	"questions_list", "question_ask", "question_answer", "problem_recover",
 	"session_start",
 }
 
@@ -98,11 +98,18 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if !slices.Contains(required, "projectId") {
 			required = append(required, "projectId")
 		}
+		if name == "question_ask" {
+			props["fplanRound"] = json.RawMessage(`{"type":"boolean","const":true}`)
+			required = append(required, "fplanRound", "taskId")
+		}
 		schema["required"], schema["properties"] = jsonBytes(required), jsonBytes(props)
 		schema["additionalProperties"] = json.RawMessage("false")
 		description := op.Description
 		if name == "task_create" {
 			description += " Use task_release to start work."
+		}
+		if name == "question_ask" {
+			description = "Record an agreement round on the fplan anchor (projectId, taskId, fplanRound: true, requestId and text)."
 		}
 		tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: jsonBytes(schema)})
 	}
@@ -124,6 +131,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	}
 	if err := refuseUnknownFields(name, args, "projectId"); err != nil {
 		return hubToolOutcome{}, err
+	}
+	if name == "question_ask" && string(body["fplanRound"]) != "true" {
+		return hubToolOutcome{}, fail(400, "Outside agents use question_ask for agreement rounds")
 	}
 	project := body.text("projectId")
 	if slices.Contains(hubUnboundOps, name) {
@@ -164,7 +174,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
-	case "project_update", "project_readiness", "access_grant_ask": // their own input names the project
+	case "project_update", "project_readiness", "access_grant_ask", "question_ask": // their own input names the project
 	default:
 		delete(body, "projectId")
 	}
@@ -232,6 +242,8 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		out.taskID = strPtr(v.Id)
 	case contract.SessionStartReply:
 		out.taskID = optStr(jsonPathString(q.body, "taskId"))
+	case contract.FplanApplyReply:
+		out.taskID = optStr(jsonPathString(v.Plan, "taskId"))
 	case contract.QuestionAnswerReply:
 		out.taskID = optStr(firstString(jsonPathString(jsonBytes(v), "taskId"), jsonPathString(jsonBytes(v), "task_id")))
 	case contract.ProblemRecoverReply:

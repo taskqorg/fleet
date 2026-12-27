@@ -1452,6 +1452,32 @@ type ForgeRetirement struct {
 	KeepBranch           bool
 }
 
+type FplanRevision struct {
+	TaskID     string
+	ProjectID  string
+	Revision   int32
+	RequestID  string
+	Request    []byte
+	Snapshot   []byte
+	RecordedBy string
+	RecordedAt time.Time
+}
+
+type FplanTracker struct {
+	TaskID        string
+	ProjectID     string
+	BindingID     *string
+	IssueID       *string
+	IssueKey      *string
+	CreatedIssue  bool
+	SendHash      *string
+	SyncedHash    *string
+	SentAt        *time.Time
+	Attempts      int32
+	NextAttemptAt time.Time
+	LastError     *string
+}
+
 type Handoff struct {
 	ID           string
 	SessionID    string

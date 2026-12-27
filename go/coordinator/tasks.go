@@ -380,6 +380,13 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			return "", fail(409, "Task has an open blocking dependency")
 		}
 	}
+	if (trigger == "release" || trigger == "resume") && deref(t.HoldReason) == holdReasonFplan {
+		if _, err := q.db().FplanLatest(q.ctx(), id); errors.Is(err, pgx.ErrNoRows) {
+			return "", fail(409, "Record the accepted agreement with fplan_apply implement before release")
+		} else if err != nil {
+			return "", err
+		}
+	}
 	if trigger == "release" && deref(t.PauseReason) != "held" {
 		return "", fail(409, "Paused by a person: resume it")
 	}
@@ -440,6 +447,11 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	}
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
+	}
+	if trigger == "cancel" || trigger == "first_execution" {
+		if err := wakeFplanTaskChange(q, t); err != nil {
+			return "", err
+		}
 	}
 	if trigger == "release" || trigger == "resume" || trigger == "given_back" {
 		if err := letsTaskGo(q, id, t.ProjectID, trigger); err != nil {
@@ -530,7 +542,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 // taskHolder: who holds a task now and the name to show for it (fleet-pm-agent.md §4): the calling agent execution
 // (its bot's name, else its profile, else its harness), else the request person; nil for the coordinator. Any other
 // transition clears both with pause_reason (TaskSetState).
-// holdReasonFplan: the named hold gate for the agreement round; released like any other hold (fleet-pm-agent.md §4).
+// holdReasonFplan: the named hold gate for the agreement round (task-lifecycle.md#agreement-outcomes).
 const holdReasonFplan = "fplan"
 
 func taskHolder(q *Request) (*string, *string, error) {

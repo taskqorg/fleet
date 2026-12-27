@@ -1002,6 +1002,30 @@ CREATE TABLE forge_retirement (
   "deleted_at" timestamp with time zone,
   "keep_branch" boolean NOT NULL
 );
+CREATE TABLE fplan_revision (
+  "task_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "revision" integer NOT NULL,
+  "request_id" text NOT NULL,
+  "request" jsonb NOT NULL,
+  "snapshot" jsonb NOT NULL,
+  "recorded_by" text NOT NULL,
+  "recorded_at" timestamp with time zone NOT NULL
+);
+CREATE TABLE fplan_tracker (
+  "task_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "binding_id" text,
+  "issue_id" text,
+  "issue_key" text,
+  "created_issue" boolean NOT NULL,
+  "send_hash" text,
+  "synced_hash" text,
+  "sent_at" timestamp with time zone,
+  "attempts" integer NOT NULL,
+  "next_attempt_at" timestamp with time zone NOT NULL,
+  "last_error" text
+);
 CREATE TABLE handoff (
   "id" text NOT NULL,
   "session_id" text NOT NULL,

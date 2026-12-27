@@ -63,6 +63,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "executions_list",
   "executions_runners",
   "flow_receipt_rates",
+  "fplan_get",
   "gitlab_ci_jobs",
   "harness_models",
   "history_view",

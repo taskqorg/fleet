@@ -1,0 +1,300 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const fplanTrackerQueue = "fplan-tracker"
+
+func init() {
+	kitRegister(&kitQueue{
+		Name: fplanTrackerQueue, Period: time.Second, Workers: 4, Limit: 16,
+		Due: fplanTrackerDue, Step: fplanTrackerStep,
+		Retry: kitRetry{Table: "fplan_tracker", Key: "task_id", Guard: "fplan_tracker.attempts=$5::int",
+			Class: fplanTrackerError, OnFail: fplanTrackerFailed},
+	})
+}
+
+type fplanSyncError string
+
+func (e fplanSyncError) Error() string { return string(e) }
+
+type fplanTrackerRefusal struct {
+	reason string
+	sentAt *time.Time
+}
+
+func (e *fplanTrackerRefusal) Error() string { return e.reason }
+
+func fplanTrackerError(err error) string {
+	var public fplanSyncError
+	var refusal *fplanTrackerRefusal
+	switch {
+	case errors.As(err, &refusal):
+		return refusal.Error()
+	case errors.As(err, &public):
+		return public.Error()
+	default:
+		return "summary-sync-unavailable"
+	}
+}
+
+func fplanTrackerFailed(q *Request, c *kitClaim, err error) error {
+	var refusal *fplanTrackerRefusal
+	if !errors.As(err, &refusal) || refusal.sentAt == nil {
+		return nil
+	}
+	return q.db().FplanTrackerClearIntent(q.ctx(), db.FplanTrackerClearIntentParams{TaskID: c.Key, SentAt: refusal.sentAt})
+}
+
+func queueFplanTracker(q *Request, task db.Task, plan fplanSnapshot) error {
+	project := deref(task.ProjectID)
+	if !fplanSummaryNeeded(fplanSummaryMode(q, project), plan) {
+		return nil
+	}
+	if err := scheduleFplanTracker(q, task.ID, project); err != nil {
+		return err
+	}
+	return kitNotify(q, fplanTrackerQueue)
+}
+
+func scheduleFplanTracker(q *Request, taskID, projectID string) error {
+	if err := q.db().FplanTrackerQueue(q.ctx(), db.FplanTrackerQueueParams{TaskID: taskID, ProjectID: projectID}); err != nil {
+		return err
+	}
+	return kitSchedule(q, fplanTrackerQueue, taskID, time.Now())
+}
+
+func scheduleProjectFplanTrackers(q *Request, projectID string) error {
+	ids, err := q.db().FplanAnchorsForProject(q.ctx(), projectID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := scheduleFplanTracker(q, id, projectID); err != nil {
+			return err
+		}
+	}
+	return kitNotify(q, fplanTrackerQueue)
+}
+
+var fplanIdleUntil = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+func fplanTrackerDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
+	rows, err := q.db().FplanTrackerDue(q.ctx(), db.FplanTrackerDueParams{
+		Now: pgtype.Timestamptz{Time: now, Valid: true}, MaxRows: int32(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	claims := make([]*kitClaim, 0, len(rows))
+	for _, row := range rows {
+		claims = append(claims, &kitClaim{Key: row.TaskID, Attempts: int(row.Attempts), DueAt: row.NextAttemptAt, Guard: []any{row.Attempts}})
+	}
+	return claims, nil
+}
+
+type fplanTrackerResult struct {
+	Issue   youtrackIssue
+	Created bool
+	Sent    bool
+	NotSent bool
+	Err     error
+}
+
+func fplanTrackerStep(q *Request, now time.Time, c *kitClaim) error {
+	if err := kitLock(q, "task:"+c.Key); err != nil {
+		return err
+	}
+	row, err := q.db().FplanTrackerGet(q.ctx(), c.Key)
+	if err != nil {
+		return err
+	}
+	if result, ok := c.Result.(fplanTrackerResult); ok {
+		switch {
+		case result.Issue.ID != "":
+			return q.db().FplanTrackerTarget(q.ctx(), db.FplanTrackerTargetParams{
+				TaskID: row.TaskID, BindingID: row.BindingID, IssueID: &result.Issue.ID, IssueKey: &result.Issue.Key, CreatedIssue: result.Created,
+			})
+		case result.Sent:
+			return q.db().FplanTrackerConfirmed(q.ctx(), row.TaskID)
+		case result.NotSent:
+			return &fplanTrackerRefusal{reason: result.Err.Error(), sentAt: row.SentAt}
+		default:
+			return result.Err
+		}
+	}
+	task, err := fplanTask(q, row.TaskID)
+	if errors.Is(err, errNotFound) {
+		return kitSchedule(q, fplanTrackerQueue, row.TaskID, fplanIdleUntil)
+	}
+	if err != nil {
+		return err
+	}
+	latest, err := q.db().FplanLatest(q.ctx(), task.ID)
+	if err != nil {
+		return err
+	}
+	var plan fplanSnapshot
+	if err := json.Unmarshal(latest.Snapshot, &plan); err != nil {
+		return err
+	}
+	if !fplanSummaryNeeded(fplanSummaryMode(q, row.ProjectID), plan) {
+		return kitSchedule(q, fplanTrackerQueue, row.TaskID, fplanIdleUntil)
+	}
+	if err := fplanProjectStatus(q, &plan); err != nil {
+		return err
+	}
+	binding, err := fplanTrackerBinding(q, row, plan.SummaryIssue)
+	if err != nil {
+		return err
+	}
+	if row.IssueID != nil && plan.SummaryIssue != "" && !strings.EqualFold(plan.SummaryIssue, deref(row.IssueKey)) {
+		return fplanSyncError("summary-target-changed")
+	}
+	marker := fplanTrackerMarker(task.ID)
+	text := fplanSummaryText(task, plan)
+	hash := sha256hex([]byte(text))
+	if row.SentAt == nil && row.IssueID != nil && deref(row.SyncedHash) == hash {
+		return kitSchedule(q, fplanTrackerQueue, row.TaskID, fplanIdleUntil)
+	}
+	selected := plan.SummaryIssue
+	intent := hash
+	if row.IssueID == nil {
+		intent = "create"
+	}
+	send := row.SentAt == nil && (row.IssueID != nil || selected == "")
+	if row.SentAt == nil {
+		// While resolving an existing issue, persist the binding but no mutation intent.
+		var sentAt *time.Time
+		var sendHash *string
+		if send {
+			at := now.Truncate(time.Microsecond)
+			sentAt, sendHash = &at, &intent
+		}
+		if err := q.db().FplanTrackerIntent(q.ctx(), db.FplanTrackerIntentParams{
+			TaskID: task.ID, BindingID: &binding.ID, SentAt: sentAt, SendHash: sendHash,
+		}); err != nil {
+			return err
+		}
+		row.SentAt, row.SendHash = sentAt, sendHash
+	}
+	c.Call = func(ctx context.Context) any {
+		return fplanTrackerCall(ctx, q.app, binding, row, selected, marker, text, send)
+	}
+	return nil
+}
+
+func fplanTrackerBinding(q *Request, row db.FplanTracker, issue string) (db.YoutrackBinding, error) {
+	bindings, err := q.db().YoutrackBindingsActive(q.ctx(), &row.ProjectID)
+	if err != nil {
+		return db.YoutrackBinding{}, err
+	}
+	var found []db.YoutrackBinding
+	for _, entry := range bindings {
+		b := entry.YoutrackBinding
+		if row.BindingID != nil && *row.BindingID != b.ID ||
+			issue != "" && !strings.HasPrefix(strings.ToUpper(issue), strings.ToUpper(b.RemoteProjectKey)+"-") ||
+			issue == "" && row.BindingID == nil && len(b.IssueIds) != 0 {
+			continue
+		}
+		found = append(found, b)
+	}
+	if len(found) != 1 {
+		return db.YoutrackBinding{}, fplanSyncError("summary-needs-one-active-youtrack-binding")
+	}
+	return found[0], nil
+}
+
+func fplanTrackerCall(ctx context.Context, app *App, b db.YoutrackBinding, row db.FplanTracker, selected, marker, text string, send bool) fplanTrackerResult {
+	retry := fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-connection-or-grant-unavailable")}
+	if err := youtrackLiveCommentGrant(ctx, app, b); err != nil {
+		return retry
+	}
+	call, closeCall, err := youtrackBoundOpen(ctx, app, b)
+	if err != nil {
+		return retry
+	}
+	defer closeCall()
+	if row.IssueID == nil {
+		return fplanTrackerIssue(ctx, call, b, selected, marker, row.SentAt != nil, send)
+	}
+	issue, err := youtrackReadIssue(ctx, call, b, *row.IssueID)
+	if err != nil || issue.Resolved != nil {
+		return fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-issue-not-open-in-binding")}
+	}
+	work := db.YoutrackCommentWork{ID: youtrackCommentID(b, issue.ID, row.TaskID+":"+deref(row.SendHash)),
+		IssueID: issue.ID, SentAt: row.SentAt, Kind: "fplan"}
+	if !send {
+		receipt := youtrackCommentLookup(ctx, app, b, work)
+		return fplanTrackerResult{Sent: receipt.Err == nil && receipt.Post.valid(), Err: receipt.Err}
+	}
+	// This project endpoint checks membership and visibility in the same transaction as the comment.
+	line := call(ctx, "outside_comment_add", map[string]string{
+		"boundProject": b.RemoteProjectID, "issue": issue.Key, "text": text + "\n\n" + youtrackCommentMarker(work),
+	})
+	if post, ok := jsonAs[youtrackPosted](line.Output); line.Outcome == contract.CallOutcomeOk && ok && post.valid() {
+		return fplanTrackerResult{Sent: true}
+	}
+	return fplanTrackerResult{NotSent: youtrackDefiniteRefusal(line), Err: fplanSyncError("summary-comment-outcome-unconfirmed")}
+}
+
+func fplanTrackerIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, selected, marker string, pending, send bool) fplanTrackerResult {
+	if !pending && selected != "" {
+		issue, err := youtrackResolveIssue(ctx, call, b, selected)
+		if err != nil || issue.Resolved != nil || !youtrackScopeContains(b, issue.ID) {
+			return fplanTrackerResult{Err: fplanSyncError("summary-issue-not-open-in-binding")}
+		}
+		return fplanTrackerResult{Issue: issue}
+	}
+	unknown := fplanTrackerResult{Err: fplanSyncError("summary-create-outcome-unconfirmed")}
+	found, err := youtrackRead[[]struct {
+		youtrackIssue
+		Summary string `json:"summary"`
+	}](ctx, call, "outside_issues_search", map[string]string{"query": "project: " + b.RemoteProjectKey + " " + marker, "skip": "0"})
+	if err != nil || len(b.IssueIds) != 0 {
+		return fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-create-search-or-grant-unavailable")}
+	}
+	var match youtrackIssue
+	for _, candidate := range found {
+		if candidate.Summary != marker || candidate.Project.ID != b.RemoteProjectID {
+			continue
+		}
+		if match.ID != "" {
+			return fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-marker-is-ambiguous")}
+		}
+		match = candidate.youtrackIssue
+	}
+	if match.ID != "" {
+		verified, err := youtrackReadIssue(ctx, call, b, match.ID)
+		if err != nil || verified.Reporter.ID != b.BotUserID {
+			return fplanTrackerResult{NotSent: send, Err: fplanSyncError("summary-marker-owner-unconfirmed")}
+		}
+		return fplanTrackerResult{Issue: verified, Created: true}
+	}
+	if !send {
+		return unknown
+	}
+	line := call(ctx, "outside_issue_create", map[string]string{
+		"boundProject": b.RemoteProjectID, "summary": marker, "description": "Managed Fleet agreement summary. Current outcomes are posted in the comments.",
+	})
+	if issue, ok := jsonAs[youtrackIssue](line.Output); line.Outcome == contract.CallOutcomeOk && ok &&
+		youtrackEntityID.MatchString(issue.ID) && youtrackIssueKey.MatchString(issue.Key) && issue.Project.ID == b.RemoteProjectID {
+		return fplanTrackerResult{Issue: issue, Created: true}
+	}
+	unknown.NotSent = youtrackDefiniteRefusal(line)
+	return unknown
+}
+
+func fplanTrackerMarker(taskID string) string {
+	return "Fleet fplan " + sha256hex([]byte(taskID))
+}

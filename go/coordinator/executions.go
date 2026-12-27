@@ -690,6 +690,13 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 			return err
 		}
 	}
+	started := nullTime(e.val("startedAt"))
+	if kind == "agent_run" && task != "" && started != nil &&
+		(previous.StartedAt == nil || !previous.StartedAt.Equal(*started)) {
+		if err := wakeFplanTaskChange(q, db.Task{ID: task, ProjectID: strPtr(project)}); err != nil {
+			return err
+		}
+	}
 	if e.has("definitions") {
 		if err := q.db().ExecutionDefinitions(q.ctx(), db.ExecutionDefinitionsParams{ID: id, Definitions: e["definitions"], ProfileID: strPtr(profileID),
 			ProfileRevision: nullInt(profileRev), PipelineID: strPtr(pipelineID), PipelineRevision: nullInt(pipelineRev)}); err != nil {
