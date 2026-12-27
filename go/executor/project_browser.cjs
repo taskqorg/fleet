@@ -1099,6 +1099,13 @@ async function screenshot(current, args, signal, checkpoint, assert) {
     // Playwright waits for fonts in the captured frame and settles CSS/Web Animations for the PNG.
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
     const png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
+    if (possiblePersonalData && cfg.production.fleetReadOnly) {
+      const authorized = await checkGenericProduction(cfg.production).catch(() => false);
+      if (!authorized) {
+        failClosed('authority');
+        throw new BrowserProblem('authority');
+      }
+    }
     if (possiblePersonalData) await requireGeneration();
     if (requirePreview(current, false, allowSite) !== possiblePersonalData || navigated) {
       throw Error('page navigated during capture');

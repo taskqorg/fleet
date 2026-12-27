@@ -2087,6 +2087,23 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 	return contract.OkReply{Ok: true}, nil
 }
 
+type fleetScreenshotReadKey struct{}
+
+func fleetScreenshot(x *Artifact) bool {
+	return deref(x.ProjectID) == contract.ProductionBrowserProject && x.MediaType == contract.SiteScreenshotMediaType
+}
+
+func fleetScreenshotReader(person *Person) bool {
+	return person != nil && fullAccess(person) && !isViewer(person)
+}
+
+func fleetScreenshotReadContext(ctx context.Context, permitted bool) context.Context {
+	if permitted {
+		return context.WithValue(ctx, fleetScreenshotReadKey{}, true)
+	}
+	return ctx
+}
+
 // artifactRead streams the bytes of a stored artifact from a verified copy.
 func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifact, func() (readCloser, error), error) {
 	x, err := artifactRow(ctx, a, id)
@@ -2095,6 +2112,9 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 	}
 	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
 		return nil, nil, err
+	}
+	if fleetScreenshot(x) && ctx.Value(fleetScreenshotReadKey{}) != true {
+		return nil, nil, errNotFound
 	}
 	if x.State != "stored" {
 		return nil, nil, fail(409, "Artifact not stored")
@@ -2149,6 +2169,9 @@ func artifactView(ctx context.Context, a *App, id, hostID string) (contract.Arti
 	}
 	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
 		return contract.ArtifactView{}, err
+	}
+	if fleetScreenshot(x) && ctx.Value(fleetScreenshotReadKey{}) != true {
+		return contract.ArtifactView{}, errNotFound
 	}
 	cs, err := connDB(ctx, a).ArtCopyStates(ctx, x.ID)
 	if err != nil {

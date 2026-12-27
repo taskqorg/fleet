@@ -95,6 +95,42 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		deref(grant.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity {
 		t.Fatal("the authorized run did not receive the exact managed site-agents capture binding")
 	}
+	config := (siteAccessProject{}).sessionSiteAccess(project, "web", "worker")
+	declared := config.Targets[0]
+	if by, _, err := siteAccessOffer(project, declared); err != nil || by != "fleet" {
+		t.Fatalf("ordinary declared Fleet web approval cannot use site-agents: %v", err)
+	}
+	declared.Origin = "https://elsewhere.invalid"
+	if _, missing := siteAccessToken(root, project, declared); missing == "" {
+		t.Fatal("altered origin received the site-agents credential")
+	}
+	// The link alone cannot take the caller as far as the store, even for a large artifact.
+	link := e.app.hubFileLink(&hubAuthContext{person: &Person{Email: testOwnerEmail, Owner: true}, connID: "invented-connection"},
+		project, &Artifact{ID: "invented-image", ProjectID: ptr(project), MediaType: contract.SiteScreenshotMediaType})
+	req := httptest.NewRequest(http.MethodGet, link.URL, nil)
+	response := httptest.NewRecorder()
+	e.app.agentHubFile(response, req, req.URL.Query().Get("file"))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("sensitive file link without an outside bearer returned %d", response.Code)
+	}
+	pngID := newID()
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+		VALUES($1,$2,'prod','h',1,$3,'marked.png',$4,$5,'stored')`, pngID, project, contract.SiteScreenshotMediaType, run, task.ID)
+	for _, person := range []*Person{
+		{Email: "member@trial.test", Grants: []personGrant{{Kind: "project", ID: project}}},
+		{Email: testOwnerEmail, Owner: true},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/api/results/"+pngID, nil)
+		request.SetPathValue("id", pngID)
+		err := e.app.store.Read(e.ctx, &Request{app: e.app, r: request, person: person}, func(q *Request) error {
+			_, err := resultBytes(q)
+			return err
+		})
+		code, _, _ := errorAnswer(err)
+		if !person.Owner && code != 404 || person.Owner && code != 503 {
+			t.Fatalf("ordinary result authorization owner=%v returned %d (owner reaches missing-copy check): %v", person.Owner, code, err)
+		}
+	}
 	if other := ask(run, "other", nil); other.Production != nil || isTrue(other.Capture) {
 		t.Fatal("the grant crossed targets")
 	}

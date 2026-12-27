@@ -130,7 +130,7 @@ func siteAccessGrantOf(q *Request, projectID string, target contract.AgentSiteTa
 	if target.AuthKind != contract.AgentSiteAuthKindCloudflareAccess {
 		return siteGrantReady(target, nil, row.ID, nil, nil)
 	}
-	token, missing := siteAccessToken(secretDir(), projectID, target.Id)
+	token, missing := siteAccessToken(secretDir(), projectID, target)
 	if missing != "" {
 		return siteGrantStatus{reason: "credential_unavailable"}
 	}
@@ -139,9 +139,16 @@ func siteAccessGrantOf(q *Request, projectID string, target contract.AgentSiteTa
 }
 
 // siteAccessToken reads the Access service token that belongs to one site. missing says in words what the owner must
-// provide. The account that opens Fleet itself is never a site's token.
-func siteAccessToken(root, projectID, targetID string) (token contract.BrowserAccessReply, missing string) {
-	name := projectID + "." + targetID + ".access.json"
+// provide. The Fleet account is reserved for the exact Fleet verification target.
+func siteAccessToken(root, projectID string, target contract.AgentSiteTarget) (token contract.BrowserAccessReply, missing string) {
+	if fleetCaptureSite(projectID, target) {
+		token, err := readProductionBrowserAccess(root)
+		if err != nil {
+			return token, "Fleet's site-agents grant is unavailable in the private browser store"
+		}
+		return token, ""
+	}
+	name := projectID + "." + target.Id + ".access.json"
 	token, err := readBrowserToken(root, name)
 	if err != nil {
 		return token, "It needs its own Cloudflare Access service token: a private file (mode 0600) in the coordinator's store that holds clientId and clientSecret, project-browser/" + name

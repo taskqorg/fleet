@@ -366,6 +366,12 @@ page.goto = async url => {
   refuses(await paused(cfg.previewOrigins[0]));
 };
 page.screenshot = async () => Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001080600000000000000','hex');
+global.fetch = async (url, options) => {
+  assert.equal(url.href, origin+'/site/verification');
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.headers.get('x-dam-verification-token'), token);
+  return {url:url.href, status:cfg.expiredProviderToken ? 403 : 200, json:async()=>({email:'site-agents'})};
+};
 `, enc(M{"fleet": M{"previewOrigins": []string{browserTestPreview}}}))
 	payload := M{"projectId": contract.ProductionBrowserProject}
 	cfg, err := browserConfig(payload, origin, contract.ProductionBrowserTarget)
@@ -438,18 +444,21 @@ page.screenshot = async () => Buffer.from('89504e470d0a1a0a0000000d4948445200000
 	}
 	loaded := `{"result":null,"url":"https://fleet.ufobe.com/","title":"[redacted]"}`
 	check("current grant", loaded)
-	cmd := browserCommand(cfg, dir, false)
-	pipe, err := browserPipe(access)
-	noErr(t, err)
-	defer pipe.Close()
-	cmd.ExtraFiles = []*os.File{pipe}
-	cmd.Stdin = strings.NewReader(
-		enc(M{"id": 1, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": origin + "/live"}}}) + "\n" +
-			enc(M{"id": 2, "method": "tools/call", "params": M{"name": "screenshot", "arguments": M{}}}))
-	out, err := cmd.CombinedOutput()
-	noErr(t, err)
-	if !strings.Contains(string(out), "possiblePersonalData") {
-		t.Fatalf("missing sensitive capture receipt: %s", out)
+	for _, expired := range []bool{false, true} {
+		cfg["expiredProviderToken"] = expired
+		cmd := browserCommand(cfg, dir, false)
+		pipe, err := browserPipe(access)
+		noErr(t, err)
+		cmd.ExtraFiles = []*os.File{pipe}
+		cmd.Stdin = strings.NewReader(
+			enc(M{"id": 1, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": origin + "/live"}}}) + "\n" +
+				enc(M{"id": 2, "method": "tools/call", "params": M{"name": "screenshot", "arguments": M{}}}))
+		out, err := cmd.CombinedOutput()
+		pipe.Close()
+		noErr(t, err)
+		if strings.Contains(string(out), "possiblePersonalData") == expired {
+			t.Fatalf("unexpected capture receipt with provider token expired=%v: %s", expired, out)
+		}
 	}
 	pictures, err := filepath.Glob(filepath.Join(dir, "browser-capture-*", "*.png"))
 	noErr(t, err)

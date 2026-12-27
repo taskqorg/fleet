@@ -594,7 +594,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "artifact_get",
-				Description: "Read one stored artifact of a granted project by artifact UUID or R-code, returning metadata and contents (inline UTF-8 text or base64 for binary, up to 1 MiB; a larger one as a link you can download with an ordinary GET for 15 minutes).",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Contents up to 1 MiB are inline UTF-8 or base64 for binary. Larger files use a download URL valid for 15 minutes. Fleet production screenshots require this connection's OAuth bearer on the download GET.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "artifactId"},
@@ -1471,8 +1471,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		if deref(x.ProjectID) != pid {
 			return fail(404, "Unknown artifact")
 		}
-		if pid == contract.ProductionBrowserProject && x.MediaType == contract.SiteScreenshotMediaType &&
-			(!fullAccess(auth.person) || isViewer(auth.person)) {
+		if fleetScreenshot(x) && !fleetScreenshotReader(auth.person) {
 			return fail(404, "Unknown artifact")
 		}
 		if err := checkCaptureTransportRead(txCtx, a, x); err != nil {
@@ -1485,7 +1484,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			art = x // answered as a download link
 			return nil
 		}
-		_, fn, err := artifactRead(txCtx, a, x.ID, nil)
+		_, fn, err := artifactRead(fleetScreenshotReadContext(txCtx, fleetScreenshot(x)), a, x.ID, nil)
 		if err != nil {
 			return err
 		}

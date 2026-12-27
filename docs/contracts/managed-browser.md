@@ -157,7 +157,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   director authorized for the full scope of the `site-agents` principal. The task and session must
   still belong to Fleet. Only the managed run receives the capture binding. It uses the built-in
   `web` grant where Fleet has no site declaration, or the matching current declared grant with
-  the same identity. The adapter checks identity and generation and allows only read requests
+  the same identity. The approved declared target reuses Fleet's existing private site-agents token.
+  Before saving a production PNG the adapter rechecks the provider identity with that token and
+  revalidates the grant generation. The adapter allows only read requests
   on production during verification. The host must advertise `fleet-production-capture-v1`.
   Implicit site access grants no Fleet production capture.
 - The outside Agent Access Hub exposes a restricted `session_start` to callers with full Fleet access
@@ -167,7 +169,10 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Check `site-agents` before the scenario and close the browser after it. Save the original PNG using
   `artifact_save` in that run. From the same granted outside connection, call
   `artifact_get {projectId: "fleet", artifactId}` for the original bytes and compare their SHA-256 with the
-  stored hash. Record the viewport, installed release, capture time and restricted artifact IDs on
+  stored hash. For a download URL returned for a larger PNG, send the same Hub connection's OAuth
+  bearer with the GET. Fleet checks the downloading connection and its current authorization.
+  Ordinary result reads likewise require full Fleet access for these PNGs. Record the viewport,
+  installed release, capture time and restricted artifact IDs on
   the task. Keep image bytes out of PRs and logs.
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
