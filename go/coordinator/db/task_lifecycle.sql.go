@@ -1091,27 +1091,36 @@ func (q *Queries) TaskDeliveryVerificationSuperseded(ctx context.Context, arg Ta
 }
 
 const taskDeliveryVerifiedAt = `-- name: TaskDeliveryVerifiedAt :one
-SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
- WHERE e.task_id=$1 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+SELECT e.ended_at AS verified_at,
+ coalesce((SELECT max(v.attempt) FROM task_delivery_verification v WHERE v.execution_id=e.id
+   AND v.task_id=t.id AND v.project_id IS NOT DISTINCT FROM t.project_id
+   AND v.verification_key=$1::text),0)::int AS attempt
+FROM execution e JOIN task t ON t.id=e.task_id
+ WHERE e.task_id=$2 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
  AND e.data->'report'->>'outcome'='succeeded'
- AND e.data->'report'->>'liveCheck'=$2::text
+ AND e.data->'report'->>'liveCheck'=$1::text
  AND e.ended_at>=$3::timestamptz
  ORDER BY e.ended_at LIMIT 1
 `
 
 type TaskDeliveryVerifiedAtParams struct {
-	TaskID          *string
 	VerificationKey string
+	TaskID          *string
 	DeliveredAt     pgtype.Timestamptz
 }
 
-func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVerifiedAtParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt, arg.TaskID, arg.VerificationKey, arg.DeliveredAt)
-	var verified_at *time.Time
-	err := row.Scan(&verified_at)
-	return verified_at, err
+type TaskDeliveryVerifiedAtRow struct {
+	VerifiedAt *time.Time
+	Attempt    int32
+}
+
+func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVerifiedAtParams) (TaskDeliveryVerifiedAtRow, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt, arg.VerificationKey, arg.TaskID, arg.DeliveredAt)
+	var i TaskDeliveryVerifiedAtRow
+	err := row.Scan(&i.VerifiedAt, &i.Attempt)
+	return i, err
 }
 
 const taskDependencyCyclePath = `-- name: TaskDependencyCyclePath :one
@@ -2576,7 +2585,6 @@ func (q *Queries) TaskSessionContinuesPublisher(ctx context.Context, arg TaskSes
 const taskStallNextAction = `-- name: TaskStallNextAction :one
 SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='task-recovery'
  AND target_kind='task' AND target_id=$1::text AND tombstoned_at IS NULL AND stall_since IS NOT NULL
- AND data->>'stallKind' IN ('delivery_proof','recovery_exhausted')
  ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1
 `
 

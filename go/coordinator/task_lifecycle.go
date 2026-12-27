@@ -2812,6 +2812,26 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	makeAction := func(kind contract.TaskNextActionKind, owner, ref, release string) *contract.TaskNextAction {
 		return &contract.TaskNextAction{Kind: kind, Owner: owner, Reference: ref, ReleaseCondition: release}
 	}
+	problemAction := func(seq int64, bot *string, reason string, data []byte) *contract.TaskNextAction {
+		owner := "coordinator"
+		if bot != nil {
+			owner = "bot:" + *bot
+		}
+		action := makeAction(contract.TaskNextActionKindReconcile, owner, problemCode(seq), reason)
+		action.ReasonCode = strPtr(jsonPathString(data, "reasonCode"))
+		action.GapRefusalReason = strPtr(jsonPathString(data, "gapRefusalReason"))
+		return action
+	}
+	if t.State == db.TaskStateFailed {
+		problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, "delivery"))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && jsonPathString(problem.Data, "gapRefusalReason") != "" {
+			return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
+		}
+		return nil, nil
+	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
 	if !openTask[string(t.State)] || deref(t.WaitReason) == deliveredResult {
 		return nil, nil
@@ -2906,16 +2926,6 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	problemAction := func(seq int64, bot *string, reason string, data []byte) *contract.TaskNextAction {
-		owner := "coordinator"
-		if bot != nil {
-			owner = "bot:" + *bot
-		}
-		action := makeAction(contract.TaskNextActionKindReconcile, owner, problemCode(seq), reason)
-		action.ReasonCode = strPtr(jsonPathString(data, "reasonCode"))
-		action.GapRefusalReason = strPtr(jsonPathString(data, "gapRefusalReason"))
-		return action
-	}
 	stall, stallErr := q.db().TaskStallNextAction(q.ctx(), t.ID)
 	if stallErr != nil && !errors.Is(stallErr, pgx.ErrNoRows) {
 		return nil, stallErr
@@ -2923,13 +2933,15 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if stallErr == nil && jsonPathString(stall.Data, "stallKind") == recoveryExhaustedStall {
 		return problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data), nil
 	}
-	if problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID); err == nil {
-		return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+	problem, problemErr := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID)
+	if problemErr != nil && !errors.Is(problemErr, pgx.ErrNoRows) {
+		return nil, problemErr
 	}
-	if stallErr == nil {
+	if stallErr == nil && (problemErr != nil || stall.Seq > problem.Seq) {
 		return problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data), nil
+	}
+	if problemErr == nil {
+		return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
 	}
 	wake, wakeErr := q.db().TaskWakeForAction(q.ctx(), &t.ID)
 	if wakeErr != nil && !errors.Is(wakeErr, pgx.ErrNoRows) {

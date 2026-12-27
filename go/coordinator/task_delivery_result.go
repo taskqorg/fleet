@@ -643,44 +643,57 @@ func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 }
 
 func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, error) {
+	verified, _, err := taskDeliveryVerification(q, t, requirement, pr)
+	return verified, err
+}
+
+func taskDeliveryVerification(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, string, error) {
 	if pr.Delivered {
 		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
-			return false, err
+			return false, "", err
 		}
 	}
 	if requirement == "" {
-		return pr.Delivered, nil
+		return pr.Delivered, "not_required", nil
 	}
-	at, err := taskDeliveryMilestone(q, t, requirement, pr)
-	if err != nil || at != nil {
-		return at != nil, err
+	milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+	if err != nil {
+		return false, "", err
 	}
-	if requirement == "" {
-		return false, nil
+	if milestone.VerifiedAt != nil {
+		if milestone.Attempt == 0 {
+			return true, "unadmitted", nil
+		}
+		return true, deliveryVerifyAttempt(int(milestone.Attempt)), nil
 	}
 	external, err := externalLiveChecks(q, t)
-	return len(external) > 0, err
+	return len(external) > 0, "external", err
 }
 
 // taskDeliveryMilestone returns the required delivery or live verification time.
 func taskDeliveryMilestone(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (*time.Time, error) {
+	milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+	return milestone.VerifiedAt, err
+}
+
+func taskDeliveryMilestoneRecord(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (db.TaskDeliveryVerifiedAtRow, error) {
 	if !pr.Delivered {
-		return nil, nil
+		return db.TaskDeliveryVerifiedAtRow{}, nil
 	}
 	at, err := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if err != nil {
-		return nil, nil
+		return db.TaskDeliveryVerifiedAtRow{}, nil
 	}
 	if requirement == "" {
-		return &at, nil
+		return db.TaskDeliveryVerifiedAtRow{VerifiedAt: &at}, nil
 	}
-	verifiedAt, err := q.db().TaskDeliveryVerifiedAt(q.ctx(), db.TaskDeliveryVerifiedAtParams{
+	verified, err := q.db().TaskDeliveryVerifiedAt(q.ctx(), db.TaskDeliveryVerifiedAtParams{
 		TaskID: &t.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: at, Valid: true},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return db.TaskDeliveryVerifiedAtRow{}, nil
 	}
-	return verifiedAt, err
+	return verified, err
 }
 
 func taskDeliveryInstalled(pr deliveryMergedPR) bool {
@@ -2194,7 +2207,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if needsDesignSelection(t) && proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
-	verified, err := taskDeliveryVerified(q, t, requirement, pr)
+	verified, attempt, err := taskDeliveryVerification(q, t, requirement, pr)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -2203,9 +2216,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	}
 	span := deliveryWakeSpan(q)
 	span.Set("fleet.delivery_verify.gap", "none")
-	if requirement == "" {
-		span.Set("fleet.delivery_verify.attempt", "not_required")
-	}
+	span.Set("fleet.delivery_verify.attempt", attempt)
 	span.Set("fleet.delivery_verify.decision", "verified")
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
