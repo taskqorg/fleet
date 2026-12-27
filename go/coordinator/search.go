@@ -197,7 +197,7 @@ func searchQuestions(q *Request, s searchQuery, limit int) ([]contract.Found, er
 	}
 	t := s.terms()
 	named, none := projectsOut(s.ignored)
-	rs, err := q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{Words: t.words, Project: t.project, State: t.state,
+	rs, err := q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{ExcludeProblemDecisions: delegatedProblemDecisionRead(q), Words: t.words, Project: t.project, State: t.state,
 		Ignored: named, IgnoreNone: none, Focus: s.focusOf(), Lim: int32(limit)})
 	return questionHits(rs), err
 }
@@ -341,7 +341,7 @@ func searchCodes(q *Request, s searchQuery, limit int) ([]contract.Found, error)
 	}
 	var qs []db.EntSearchQuestionsRow
 	if len(questions) > 0 {
-		if qs, err = q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{Ids: questions, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil {
+		if qs, err = q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{ExcludeProblemDecisions: delegatedProblemDecisionRead(q), Ids: questions, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil {
 			return nil, err
 		}
 	}

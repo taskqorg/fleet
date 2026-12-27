@@ -38,6 +38,7 @@ type telegramDecisionData struct {
 	Access                 json.RawMessage                        `json:"access"`
 	SiteAccessKeys         []string                               `json:"siteAccessKeys"`
 	BudgetAsk              json.RawMessage                        `json:"budgetAsk"`
+	ProblemDecision        *contract.ProblemDecision              `json:"problemDecision"`
 	Escalation             string                                 `json:"escalation"`
 	SuppressTelegram       bool                                   `json:"suppressTelegram,omitempty"`
 	ArtifactIDs            []string                               `json:"artifactIds"`
@@ -64,7 +65,7 @@ func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecis
 }
 
 func telegramOnlyAct(kind string, options []byte, data telegramDecisionData) bool {
-	return kind == "secret" || data.Approval == nil &&
+	return kind == "secret" || data.ProblemDecision != nil || data.Approval == nil &&
 		(data.Access != nil || len(data.SiteAccessKeys) > 0 || data.BudgetAsk != nil || data.Escalation == "only-you" && len(tgChoices(options)) == 0)
 }
 
@@ -114,7 +115,7 @@ func (d *telegramDecisionData) readAnswerEligibility(q *Request, id string, p *P
 }
 
 func (d telegramDecisionData) answerButtons() bool {
-	return d.answerEligibility == "" || d.answerEligibility == "eligible" || d.answerEligibility == "rework-only"
+	return d.ProblemDecision == nil && (d.answerEligibility == "" || d.answerEligibility == "eligible" || d.answerEligibility == "rework-only")
 }
 
 func (d telegramDecisionData) blocksAnswer(kind, answer string) bool {
@@ -410,6 +411,9 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 			question, details = telegramApprovalCopy(q, row.Project, *data.Approval, lang)
 		}
 		wait = say(lang, "decisionWaitAuthority", "")
+		if data.ProblemDecision != nil {
+			wait = say(lang, "decisionWaitAct", "")
+		}
 	case kind == "acceptance":
 		details = ""
 		var err error

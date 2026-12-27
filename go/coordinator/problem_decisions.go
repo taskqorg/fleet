@@ -35,21 +35,21 @@ func problemDecisionReceipt(p db.Problem, row db.Question) *contract.ProblemDeci
 		QuestionId: row.ID, QuestionCode: deref(row.Code), Status: string(row.State), Answer: row.Answer,
 	}
 	d := problemDecisionOf(row)
-	if d == nil {
-		out.Status = "legacy"
-		return out
-	}
-	out.Scope = &d.Scope
-	if i := slices.IndexFunc(d.Choices, func(c contract.ProblemDecisionChoice) bool { return c.Label == deref(row.Answer) }); i >= 0 {
-		out.Selected = &d.Choices[i]
-	}
 	cycle, _ := jsonAs[struct {
 		Cycle *int32 `json:"notifyCycle"`
 	}](row.Data)
 	if cycle.Cycle == nil || *cycle.Cycle != p.Reopened || p.State != "open" {
 		out.Status = "historical"
+	} else if d == nil {
+		out.Status = "legacy"
 	} else if status := jsonPathString(row.Data, "problemDecisionStatus"); status != "" {
 		out.Status = status
+	}
+	if d != nil {
+		out.Scope = &d.Scope
+		if i := slices.IndexFunc(d.Choices, func(c contract.ProblemDecisionChoice) bool { return c.Label == deref(row.Answer) }); i >= 0 {
+			out.Selected = &d.Choices[i]
+		}
 	}
 	return out
 }

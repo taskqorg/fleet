@@ -101,9 +101,19 @@ func handOffDueProblem(q *Request, p db.Problem) error {
 		} else if linked {
 			rung = "question"
 		} else if ownerAlert(p) != "" {
-			rung = "owner"
-			if err := askProblemOwnerDeadline(q, p); err != nil {
+			previous, err := latestProblemDecision(q, p)
+			if err != nil {
 				return err
+			}
+			receipt := problemDecisionReceipt(p, previous)
+			if receipt != nil && receipt.Selected != nil && (receipt.Status == "answered" || receipt.Status == "applied") &&
+				!questionNeedsCriticalNotification(p, previous.Data) {
+				rung = "answered"
+			} else {
+				rung = "owner"
+				if err := askProblemOwnerDeadline(q, p); err != nil {
+					return err
+				}
 			}
 		}
 	}
