@@ -1611,10 +1611,14 @@ func agentCommandReceipt(q *Request, c *agentCommand, e *agentExecution, status 
 		case "completed":
 			m.State = "steered"
 		case "failed":
-			m.State, m.SteerCommandID = "queued", ""
 			if isTrue(e.StopRequested) && e.AutomaticStop != nativeInactivity {
+				m.SteerCommandID = ""
 				return cancelWithStop(q, &m)
 			}
+			if e.terminal() {
+				return nil // retain the exact command for sender withdrawal after the turn ends
+			}
+			m.State, m.SteerCommandID = "queued", ""
 		case "unknown":
 			m.State = "steer_unknown"
 		}
@@ -2414,7 +2418,25 @@ func agentReconcile(q *Request) (contract.ReconcileReply, error) {
 	if err != nil {
 		return nil, err
 	}
+	sessionLocks := make([]string, 0, len(steering))
 	for _, m := range steering {
+		if m.SessionID != "" {
+			sessionLocks = append(sessionLocks, "session:"+m.SessionID)
+		}
+	}
+	if err := acquireTxLock(q, sessionLocks...); err != nil {
+		return nil, err
+	}
+	// Match withdrawal and receipts. In particular, never put back a row
+	// withdrawn while this reconciliation was waiting on its session.
+	steering, err = queuedMessages(q, db.QueuedMessagesParams{State: ptr("steering")})
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range steering {
+		if !txHasLock(q.tx, "session:"+m.SessionID) {
+			continue
+		}
 		c, err := commandGet(q, m.SteerCommandID)
 		if err != nil {
 			return nil, err
@@ -2432,15 +2454,33 @@ func agentReconcile(q *Request) (contract.ReconcileReply, error) {
 			}
 			continue
 		}
-		if e.terminal() && c.Status == "pending" {
+		if e.terminal() && !e.unconfirmed() && c.Status == "pending" {
+			// Fence an overlapping unknown receipt, which does not take
+			// the session lock. A stopped command cannot be handed out.
+			status, err := commandStatus(q, c.ID)
+			if err != nil {
+				return nil, err
+			}
+			if status != "pending" {
+				continue
+			}
+			c, err = commandGet(q, c.ID)
+			if err != nil {
+				return nil, err
+			}
+			if c.HandedOut == nil || *c.HandedOut {
+				continue
+			}
 			if isTrue(e.StopRequested) {
+				if err := commandTransition(q, c.ID, "stopped", nil); err != nil {
+					return nil, err
+				}
 				if err := cancelWithStop(q, &m); err != nil {
 					return nil, err
 				}
 				continue
 			}
-			m.State, m.SteerCommandID = "queued", ""
-			if err := queuedMessagePut(q, &m); err != nil {
+			if err := settleInactivitySteer(q, &m); err != nil {
 				return nil, err
 			}
 			items = append(items, agentSteerRequeued{"steer_requeued", m.ID})

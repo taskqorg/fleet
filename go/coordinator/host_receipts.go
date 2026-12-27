@@ -603,6 +603,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if err != nil {
 		return nil, "", err
 	}
+	if wasFinal && kind == "steer" {
+		// The receipt belongs to the command. Keep the ended run's record and
+		// use the actual steering result even if the execution failed.
+		return contract.ReceiptReply{Ok: true}, "", agentCommandReceipt(q, &c, &e, status)
+	}
 	if restore {
 		if locked.StartedAt != nil {
 			e.StartedAt = jsonBytes(locked.StartedAt.UnixMilli())
