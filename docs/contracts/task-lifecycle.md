@@ -123,16 +123,17 @@ This producer has no counting or acceptance effect. The subsequent eligibility c
 
 `task_live_check_attach` lets an actor with current project write access (excluding viewers) attach a live check made outside Fleet to a task that has an installed delivery. It records an **attestation**: who attached it (`recordedBy`, from the authenticated actor), `checkedAt` (RFC 3339 instant of the check), `observed` (what was seen), `installedVersion`, `outcome` (`affirmative`, `partial`, or `failed`), and `complete`. Fleet stores the row as raw evidence and never edits it; an unparseable `checkedAt` is stored as `NULL` and never counted.
 
-**Eligibility predicate (the only definition).** One function (`liveCheckAttestationCounts`) computes at read time whether a stored attestation counts for the task's currently selected delivery. It counts when all hold:
+**Eligibility predicate (the only definition).** One function computes at read time whether a stored attestation counts for the task's currently selected delivery. It counts when all hold:
 
 1. `outcome` is `affirmative`.
 2. `complete` is true and the required evidence fields are non-blank: who (`recordedBy`), when (`checkedAt`), `observed`, and `installedVersion`.
 3. `checkedAt` is a valid instant that is not in the future at evaluation time.
-4. `checkedAt` is at or after the installation time of the currently selected delivery.
+4. The attestation belongs to the same task and project and is bound to the current retained installation and live-check key. Rows predating this binding remain in history with their raw evidence.
+5. `checkedAt` is at or after installation. For Fleet, use the published release tag or bare native version. Fleet matches the check time to a retained sighting of the exact installed coordinator version (or the served UI version for a UI-only delivery) and the release target in delivery history. A newer release must include the exact merge, as confirmed by the forge, and must install the relevant part of the product. For a GitLab deployment use the retained deployed commit SHA and deployment time.
 
-Every consumer calls that one predicate: the read-time `counted` flag on task detail, `outcome.proof`, and offer and acceptance (`task_request_acceptance`, `task_accept`, `problem_recover`, and delivery reconciliation). Attached checks, their actor, and their counted state appear on the task detail and in task history. External live-check proof never bypasses visual evidence, required originals, or human acceptance.
+Every consumer calls that one predicate: the read-time `counted` flag on task detail, `outcome.proof`, and offer and acceptance (`task_request_acceptance`, `task_accept`, `problem_recover`, and delivery reconciliation). Task detail reports why an attestation does not count. Exact repeats of the same bound observation retain one row. Attached checks, their actor, and their eligibility at recording appear in task history. External live-check proof never bypasses visual evidence, required originals, or human acceptance. The restricted outside Hub starts the read-only capture and reads the authorized originals. Its capture session has no verifier admission. Evidence can enter this reconciliation through the existing project-write attestation operation.
 
-Not yet built in this slice: window-end waiting without a Problem, verification-gap closure, verified-at milestone and retained-key matching.
+Not yet built in this slice: window-end waiting without a Problem and direct closure of a historical verification-gap Problem.
 
 Use the first applicable outcome. Addressed decisions and open Problems remain visible through their existing paths for every outcome.
 

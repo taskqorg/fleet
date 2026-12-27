@@ -186,12 +186,17 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if retained.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return pending, nil
 	}
-	observations, err := taskCheckObservations(q, t, retained.VerificationKey, installed)
+	return latestInstalledTaskProof(q, t, pr, retained.VerificationKey, installed)
+}
+
+func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key string, installed time.Time) (taskProofObservation, error) {
+	pending := taskProofObservation{verdict: "not_yet_proven", reason: "Waiting for the required live check"}
+	observations, err := taskCheckObservations(q, t, pr, key, installed)
 	if err != nil {
 		return pending, err
 	}
 	gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: retained.VerificationKey,
+		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key,
 		InstalledAt: pgtype.Timestamptz{Time: installed, Valid: true},
 	})
 	if err != nil {
@@ -207,7 +212,7 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 }
 
 // taskCheckObservations reads the recognized execution and external checks for an installation.
-func taskCheckObservations(q *Request, t db.Task, key string, installed time.Time) ([]taskProofObservation, error) {
+func taskCheckObservations(q *Request, t db.Task, pr deliveryMergedPR, key string, installed time.Time) ([]taskProofObservation, error) {
 	checks, err := q.db().TaskOutcomeChecks(q.ctx(), db.TaskOutcomeChecksParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key,
 		InstalledAt: pgtype.Timestamptz{Time: installed, Valid: true},
@@ -215,7 +220,7 @@ func taskCheckObservations(q *Request, t db.Task, key string, installed time.Tim
 	if err != nil {
 		return nil, err
 	}
-	external, err := externalLiveChecks(q, t)
+	external, err := externalLiveChecks(q, t, pr, key)
 	if err != nil {
 		return nil, err
 	}

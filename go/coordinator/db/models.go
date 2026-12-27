@@ -2620,6 +2620,9 @@ type TaskLiveCheckAttestation struct {
 	CheckedAt        *time.Time
 	RecordedBy       string
 	RecordedAt       time.Time
+	DeliveryKey      string
+	VersionTarget    string
+	VersionRefusal   string
 }
 
 type TaskRecovery struct {

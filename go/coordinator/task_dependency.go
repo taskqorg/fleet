@@ -196,7 +196,7 @@ func checkDependencyRecovery(q *Request, blocker string) error {
 	if err != nil {
 		return fail(409, "The predecessor has no verified installation time")
 	}
-	observations, err := taskCheckObservations(q, t, proof.VerificationKey, landed)
+	observations, err := taskCheckObservations(q, t, pr, proof.VerificationKey, landed)
 	if err != nil {
 		return err
 	}

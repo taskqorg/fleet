@@ -1871,8 +1871,10 @@ func (q *Queries) TaskLinkedGitLabMRs(ctx context.Context, arg TaskLinkedGitLabM
 }
 
 const taskLiveCheckAttestationInsert = `-- name: TaskLiveCheckAttestationInsert :exec
-INSERT INTO task_live_check_attestation (id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO task_live_check_attestation (id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by,
+  delivery_key, version_target, version_refusal)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+  $10, $11, $12)
 `
 
 type TaskLiveCheckAttestationInsertParams struct {
@@ -1885,6 +1887,9 @@ type TaskLiveCheckAttestationInsertParams struct {
 	InstalledVersion string
 	CheckedAt        *time.Time
 	RecordedBy       string
+	DeliveryKey      string
+	VersionTarget    string
+	VersionRefusal   string
 }
 
 func (q *Queries) TaskLiveCheckAttestationInsert(ctx context.Context, arg TaskLiveCheckAttestationInsertParams) error {
@@ -1898,12 +1903,15 @@ func (q *Queries) TaskLiveCheckAttestationInsert(ctx context.Context, arg TaskLi
 		arg.InstalledVersion,
 		arg.CheckedAt,
 		arg.RecordedBy,
+		arg.DeliveryKey,
+		arg.VersionTarget,
+		arg.VersionRefusal,
 	)
 	return err
 }
 
 const taskLiveCheckAttestations = `-- name: TaskLiveCheckAttestations :many
-SELECT id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by, recorded_at FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id
+SELECT id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by, recorded_at, delivery_key, version_target, version_refusal FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id
 `
 
 func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) ([]TaskLiveCheckAttestation, error) {
@@ -1926,6 +1934,9 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 			&i.CheckedAt,
 			&i.RecordedBy,
 			&i.RecordedAt,
+			&i.DeliveryKey,
+			&i.VersionTarget,
+			&i.VersionRefusal,
 		); err != nil {
 			return nil, err
 		}

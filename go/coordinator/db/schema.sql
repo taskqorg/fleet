@@ -2075,7 +2075,10 @@ CREATE TABLE task_live_check_attestation (
   "installed_version" text NOT NULL,
   "checked_at" timestamp with time zone,
   "recorded_by" text NOT NULL,
-  "recorded_at" timestamp with time zone NOT NULL
+  "recorded_at" timestamp with time zone NOT NULL,
+  "delivery_key" text NOT NULL,
+  "version_target" text NOT NULL,
+  "version_refusal" text NOT NULL
 );
 CREATE TABLE task_recovery (
   "task_id" text NOT NULL,

@@ -4316,6 +4316,7 @@ type TaskLiveCheckAttestation struct {
 	Outcome          string  `json:"outcome"`
 	RecordedAt       string  `json:"recordedAt"`
 	RecordedBy       string  `json:"recordedBy"`
+	RefusalReason    *string `json:"refusalReason,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
