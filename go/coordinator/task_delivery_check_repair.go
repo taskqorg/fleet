@@ -99,13 +99,8 @@ func refuseUnavailableDeliveryRetry(q *Request, latestID, key string, attempts [
 	if err != nil || gap == nil {
 		return err
 	}
-	if len(attempts) >= deliveryCheckMaxAttempts {
-		return deliveryRefusal(deliveryCheckBudgetSpent, deliveryCheckNoAttempts)
-	}
 	return deliveryRefusal("unavailable_evidence", deliveryUnavailableReason(gap))
 }
-
-const deliveryCheckNoAttempts = "The delivery verification retry budget is exhausted."
 
 type deliveryCheckPlacement struct {
 	Platform contract.Platform `json:"platform,omitempty"`
@@ -286,7 +281,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	if len(attempts) >= deliveryCheckMaxAttempts {
 		reasonCode = deliveryCheckBudgetSpent
 		span.Set("fleet.delivery_verify.reason", reasonCode)
-		return stop(deliveryCheckNoAttempts, time.Time{})
+		return stop("The delivery verification retry budget is exhausted.", time.Time{})
 	}
 	if recoveryBlocked == "" {
 		blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(gap.SessionID))

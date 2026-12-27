@@ -208,7 +208,7 @@ For the first check of an installed delivery, clear an older reply-ownership Pro
 - `missing_fixture` or `expired_observation_window`: a rare event that cannot be caused on purpose was not seen. An eligible task closes at once with the gap "Delivered, not observed" and the reason on the task. A task that waits for a person's acceptance records the verification gap and stays open.
 - A failure without a gap always blocks, also one from a retried check; a later gap report does not override it. A rejected result stays rejected.
 
-A corrected check can open a fresh verification window within the existing attempt limit. Once both attempts for the verification key are spent, an unavailable-evidence wake records `budget_exhausted` before placement can queue account inspections. The wake retains the original evidence gap.
+A corrected check can open a fresh verification window within the existing attempt limit. When the attempt limit blocks a correction, the wake records `budget_exhausted` before placement can queue account inspections. The wake retains the original evidence gap.
 
 Delivery recovery Problems retain the underlying `rootReason`. A work stall renders that reason with the stall start and blocked task codes, preserving the existing stall key and start when refreshing the same episode. The audit strips repeated delivery-stall headings from legacy reasons and leaves an unchanged Problem unwritten.
 
