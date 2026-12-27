@@ -2156,7 +2156,7 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if cur.State != db.QuestionStateWithdrawn {
 		return cur, nil
 	}
-	if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal ||
+	if problemDecisionOf(cur) != nil || jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal ||
 		jsonPathString(cur.Data, "reviewConvergence.replanProblemId") != "" {
 		return cur, nil
 	}
@@ -2186,7 +2186,7 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if err != nil {
 		return db.Question{}, err
 	}
-	if jsonPathString(current.Data, "reviewConvergence.replanProblemId") != "" ||
+	if problemDecisionOf(current) != nil || jsonPathString(current.Data, "reviewConvergence.replanProblemId") != "" ||
 		!sameDeliveryAuthorityTerms(cur.Data, current.Data) {
 		return cur, nil
 	}
@@ -2295,6 +2295,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		return nil, err
 	} else if wait.Reason != "" {
 		return nil, fail(409, wait.Reason)
+	}
+	if d := problemDecisionOf(cur); d != nil && !slices.ContainsFunc(d.Choices, func(c contract.ProblemDecisionChoice) bool { return c.Label == answer }) {
+		return nil, fail(400, "Choose one of the listed Problem decisions")
 	}
 	if answer == coverageWaitOption && coverageResetExpired(stall.CoverageResetAt, nowMs()) {
 		return nil, fail(409, coverageResetPassed)
@@ -2599,6 +2602,7 @@ func readQuestionListRows(q *Request, p db.TaskQuestionsParams, projects, exclud
 	p.Projects, p.ProjectsNull = projectSplit(projects)
 	p.Excluded, p.ExcludeNull = projectSplit(exclude)
 	p.IncludeEligibility = includeEligibility
+	p.ExcludeProblemDecisions = delegatedProblemDecisionRead(q)
 	if q.hubFleet != nil {
 		p.OutsideProject = &q.hubProject
 		p.Projects = nil

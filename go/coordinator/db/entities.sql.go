@@ -185,8 +185,13 @@ func (q *Queries) EntCardProjectCounts(ctx context.Context, arg EntCardProjectCo
 
 const entCardQuestion = `-- name: EntCardQuestion :one
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code, s.code AS session_code
- FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id=$1
+ FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id = $1::text AND (NOT $2::boolean OR NOT (x.data ? 'problemDecision'))
 `
+
+type EntCardQuestionParams struct {
+	ID                      string
+	ExcludeProblemDecisions bool
+}
 
 type EntCardQuestionRow struct {
 	ID          string
@@ -204,8 +209,8 @@ type EntCardQuestionRow struct {
 	SessionCode *string
 }
 
-func (q *Queries) EntCardQuestion(ctx context.Context, id string) (EntCardQuestionRow, error) {
-	row := q.db.QueryRow(ctx, entCardQuestion, id)
+func (q *Queries) EntCardQuestion(ctx context.Context, arg EntCardQuestionParams) (EntCardQuestionRow, error) {
+	row := q.db.QueryRow(ctx, entCardQuestion, arg.ID, arg.ExcludeProblemDecisions)
 	var i EntCardQuestionRow
 	err := row.Scan(
 		&i.ID,

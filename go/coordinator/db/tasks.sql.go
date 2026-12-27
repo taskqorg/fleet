@@ -2232,47 +2232,49 @@ SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,option
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
 FROM question
 WHERE ($2::text IS NULL OR id = $2)
- AND ($3::text IS NULL OR task_id = $3)
- AND ($4::text IS NULL
-  OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = $4 AND s.tombstoned_at IS NULL)
-  OR execution_id IN (SELECT e.id FROM execution e WHERE e.bot_id = $4)
-  OR EXISTS (SELECT 1 FROM execution e WHERE e.bot_id = $4 AND question.asked_by = 'execution:' || e.id)
-  OR task_id IN (SELECT bt.task_id FROM bot_task bt WHERE bt.bot_id = $4 AND bt.tombstoned_at IS NULL))
+ AND (NOT $3::boolean OR NOT (data ? 'problemDecision'))
+ AND ($4::text IS NULL OR task_id = $4)
+ AND ($5::text IS NULL
+  OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = $5 AND s.tombstoned_at IS NULL)
+  OR execution_id IN (SELECT e.id FROM execution e WHERE e.bot_id = $5)
+  OR EXISTS (SELECT 1 FROM execution e WHERE e.bot_id = $5 AND question.asked_by = 'execution:' || e.id)
+  OR task_id IN (SELECT bt.task_id FROM bot_task bt WHERE bt.bot_id = $5 AND bt.tombstoned_at IS NULL))
  -- Keep the literal open predicate available for the partial index under RLS.
- AND ($5::text IS DISTINCT FROM 'open' OR state = 'open')
- AND ($5::text IS NULL OR $5::text = 'open' OR state::text = $5)
+ AND ($6::text IS DISTINCT FROM 'open' OR state = 'open')
+ AND ($6::text IS NULL OR $6::text = 'open' OR state::text = $6)
  -- An open question shows only while its task and problem are live (an id lookup still finds it).
  AND ($2::text IS NOT NULL OR state <> 'open' OR question_subject_live(id, task_id, data))
- AND ($6::text IS NULL OR kind::text = $6)
- AND ($7::text IS NULL OR (
+ AND ($7::text IS NULL OR kind::text = $7)
+ AND ($8::text IS NULL OR (
   kind <> 'secret' AND coalesce(project_id,
    (SELECT t.project_id FROM task t WHERE t.id=question.task_id),
-   (SELECT s.project_id FROM session s WHERE s.id=question.session_id)) = $7))
- AND ($8::text[] IS NULL OR project_id = ANY($8::text[]) OR ($9::boolean AND project_id IS NULL))
- AND NOT coalesce(project_id = ANY($10::text[]), false) AND (NOT $11::boolean OR project_id IS NOT NULL)
- AND (NOT $12::boolean OR (
+   (SELECT s.project_id FROM session s WHERE s.id=question.session_id)) = $8))
+ AND ($9::text[] IS NULL OR project_id = ANY($9::text[]) OR ($10::boolean AND project_id IS NULL))
+ AND NOT coalesce(project_id = ANY($11::text[]), false) AND (NOT $12::boolean OR project_id IS NOT NULL)
+ AND (NOT $13::boolean OR (
   question_asks_person(question)
-  AND ($13::boolean OR NOT (data ? 'taskFailureTriage'))
+  AND ($14::boolean OR NOT (data ? 'taskFailureTriage'))
  ))
 ORDER BY seq
-LIMIT $14::bigint
+LIMIT $15::bigint
 `
 
 type TaskQuestionsParams struct {
-	IncludeEligibility   bool
-	ID                   *string
-	TaskID               *string
-	BotID                *string
-	State                *string
-	Kind                 *string
-	OutsideProject       *string
-	Projects             []string
-	ProjectsNull         bool
-	Excluded             []string
-	ExcludeNull          bool
-	PeopleOnly           bool
-	IncludeFailureTriage bool
-	Lim                  *int64
+	IncludeEligibility      bool
+	ID                      *string
+	ExcludeProblemDecisions bool
+	TaskID                  *string
+	BotID                   *string
+	State                   *string
+	Kind                    *string
+	OutsideProject          *string
+	Projects                []string
+	ProjectsNull            bool
+	Excluded                []string
+	ExcludeNull             bool
+	PeopleOnly              bool
+	IncludeFailureTriage    bool
+	Lim                     *int64
 }
 
 type TaskQuestionsRow struct {
@@ -2308,6 +2310,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 	rows, err := q.db.Query(ctx, taskQuestions,
 		arg.IncludeEligibility,
 		arg.ID,
+		arg.ExcludeProblemDecisions,
 		arg.TaskID,
 		arg.BotID,
 		arg.State,

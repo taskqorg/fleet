@@ -163,6 +163,9 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if isViewer(q.person) || !mayAccessProjectID(q.person, project) {
 		return fail(403, "Answering a question requires project access with write permission")
 	}
+	if problemDecisionOf(row) != nil && (!answersInPerson(q) || !q.person.Owner) {
+		return fail(403, "Only the Fleet owner in person can answer this Problem decision")
+	}
 	data := recOf(row.Data)
 	if err := agentMayAnswer(q, data); err != nil {
 		return err

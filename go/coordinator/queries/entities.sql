@@ -32,7 +32,7 @@ SELECT t.id, t.code, t.title, (CASE WHEN t.state='paused' AND t.pause_reason='he
 
 -- name: EntCardQuestion :one
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_by, x.asked_at, x.answered_by, x.answer, t.code AS task_code, s.code AS session_code
- FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id=$1;
+ FROM question x LEFT JOIN task t ON t.id=x.task_id LEFT JOIN session s ON s.id=x.session_id WHERE x.id = sqlc.arg(id)::text AND (NOT @exclude_problem_decisions::boolean OR NOT (x.data ? 'problemDecision'));
 
 -- name: EntCardConversation :one
 -- One session with the sessions_list columns (sessions.go sessionBase), read for this session only.

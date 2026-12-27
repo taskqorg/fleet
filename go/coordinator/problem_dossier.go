@@ -28,6 +28,16 @@ func problemDossiers(q *Request, ids []string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	decisions, err := q.db().ProblemDecisionQuestions(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	decisionCodes := make(map[string]string, len(decisions))
+	for _, row := range decisions {
+		if row.Code != nil && row.State == db.QuestionStateAnswered {
+			decisionCodes[jsonPathString(row.Data, "problemId")] = *row.Code
+		}
+	}
 	out := make(map[string]string, len(rows))
 	for _, d := range rows {
 		var b strings.Builder
@@ -50,6 +60,9 @@ func problemDossiers(q *Request, ids []string) (map[string]string, error) {
 		line("evidence", named("", d.Url), named("run", d.Run), named("trace", d.Trace), named("task", d.Task))
 		line("tried", named("", d.Tried), named("note:", d.Note), named("last run:", d.LastReturn), named("", d.StartedRun))
 		line("open", d.WaitsFor, named("work", d.Work))
+		if code := decisionCodes[d.ID]; code != "" {
+			line("retained owner decision", code, "read problem_get for the answer and scope")
+		}
 		out[d.ID] = b.String()
 	}
 	return out, nil

@@ -1141,6 +1141,13 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	}
 	p := detail.Problem
 	out := contract.ProblemGetReply{Problem: problemOutNamed(q, p, detail.WaitsFor, map[string]db.ProblemOwnerInfoRow{}, true)}
+	if problemDecisionReader(q, p) {
+		row, err := latestProblemDecision(q, p)
+		if err != nil {
+			return contract.ProblemGetReply{}, err
+		}
+		out.Decision = problemDecisionReceipt(p, row)
+	}
 	// The paused-owner control uses its own operator check and shares identical
 	// reads with the recovery actions in this snapshot.
 	return memoReads(q, func(q *Request) (contract.ProblemGetReply, error) {
@@ -1249,6 +1256,14 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	if p.State != "open" {
 		return contract.ProblemUpdateReply{}, fail(409, "The problem is closed")
+	}
+	if r.DecisionSettlement != nil {
+		if !problemDecisionReader(q, p) {
+			return contract.ProblemUpdateReply{}, fail(403, "Only the current Problem holder can record its decision outcome")
+		}
+		if err := settleProblemDecision(q, p, *r.DecisionSettlement, deref(r.Note)); err != nil {
+			return contract.ProblemUpdateReply{}, err
+		}
 	}
 	if r.Close != nil && p.StallStage != nil {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
@@ -1518,13 +1533,18 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	if p.Source == readerWatchSource {
 		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
 	}
+	if r.Decision != nil && (r.Kind == contract.ProblemEscalationKindCoordinator ||
+		r.DeliveryAuthority != nil || r.SiteAccessTargets != nil || len(r.Options) > 0 ||
+		p.Source == loginCoverageSource || p.Source == publishingBlockerSource || p.StallStage != nil) {
+		return contract.ProblemEscalateReply{}, fail(400, "Use decision only for an ordinary owner escalation and omit options and specialized authority fields")
+	}
 	if r.Kind == contract.ProblemEscalationKindCoordinator {
 		return handUpProblem(q, p, r, bot)
 	}
 	if r.SiteAccessTargets != nil {
 		return askProblemSiteAccess(q, p, r, session)
 	}
-	if (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
+	if r.Decision == nil && (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
 		if covered, err := problemSiteAccessDecision(q, p, nil); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		} else if covered.ID != "" {
@@ -1621,6 +1641,21 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
 		TaskID: task.ID, ProjectID: firstString(deref(p.ProjectID), deref(task.ProjectID)),
 		SessionID: optStr(session), Data: jsonBytes(data)}
+	if r.Decision != nil {
+		if !problemDecisionReader(q, p) {
+			return contract.ProblemEscalateReply{}, fail(403, "Only the current Problem holder can ask for its scoped decision")
+		}
+		return askScopedProblemDecision(q, p, r, ask)
+	}
+	if p.StallStage == nil && p.Source != loginCoverageSource {
+		previous, err := latestProblemDecision(q, p)
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		if previous.ID != "" && (problemDecisionOf(previous) != nil || bot != "") {
+			return contract.ProblemEscalateReply{}, escalationConflict(previous.ID, "Use the retained decision or submit a new exact scope with decision")
+		}
+	}
 	var holder string
 	if data.StallEscalation || task.ID != "" {
 		holder = ownerEmail(q)
@@ -1812,6 +1847,9 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			return contract.ProblemEscalateReply{}, err
 		}
 		if err == nil {
+			if problemDecisionOf(existing) != nil {
+				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open Problem decision has exact scope")
+			}
 			if !sameQuestionOptions(existing.Options, ask.Options) {
 				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open escalation has different answer options")
 			}
@@ -1850,6 +1888,9 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			}
 			if len(openRows) > 0 {
 				kept := openRows[0]
+				if problemDecisionOf(kept) != nil {
+					return contract.ProblemEscalateReply{}, escalationConflict(kept.ID, "The open Problem decision has exact scope")
+				}
 				if !sameQuestionOptions(kept.Options, ask.Options) {
 					return contract.ProblemEscalateReply{}, escalationConflict(kept.ID, "The open escalation has different answer options")
 				}
@@ -1900,7 +1941,11 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
-	dm, _ := recordMap(data)
+	return insertProblemDecision(q, p, ask, holder, notified)
+}
+
+func insertProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string, notified bool) (contract.ProblemEscalateReply, error) {
+	dm, _ := recordMap(ask.Data)
 	if dm == nil {
 		dm = map[string]json.RawMessage{}
 	}
@@ -1909,7 +1954,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	}
 	dm["notifyCycle"] = jsonBytes(p.Reopened)
 	dm["notifySeverity"] = jsonBytes(p.Severity)
-	dm["notifyRiseSeq"] = jsonBytes(riseSeq)
+	dm["notifyRiseSeq"] = jsonBytes(problemCriticalRiseSeq(p.Data))
 	if notified {
 		dm["suppressTelegram"] = jsonBytes(true)
 	}
@@ -2216,7 +2261,7 @@ func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bo
 }
 
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
-// the answer itself reaches the bot in the conversation that asked.
+// the decision remains on the answered question, independent of the active wait.
 func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool, answer string) error {
 	var d workStallDecision
 	if json.Unmarshal(data, &d) != nil || d.ProblemID == "" {
@@ -2241,7 +2286,7 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	// Active duty bots are still woken to act on the owner's answer.
 	keepAnswered := p.OwnerBotID == nil || p.Severity == string(contract.ProblemSeverityCritical)
 	activeOwner := false
-	if p.OwnerBotID != nil {
+	if p.OwnerBotID != nil && p.HeldAt == nil {
 		ok, err := botUnpaused(q, *p.OwnerBotID)
 		if err != nil {
 			return err

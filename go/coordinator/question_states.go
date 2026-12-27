@@ -75,6 +75,9 @@ type committedRefusal struct{ reason string }
 func (e *committedRefusal) Error() string { return e.reason }
 
 func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
+	if problemDecisionOf(row) != nil {
+		return staleScopedProblemDecision(q, row)
+	}
 	if row.TaskID == nil {
 		return "", nil
 	}

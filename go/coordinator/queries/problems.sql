@@ -1054,3 +1054,20 @@ SELECT EXISTS (
 ) AND NOT EXISTS (
  SELECT 1 FROM route_health AS r WHERE r.host_id = sqlc.arg(route_host)::text AND r.state <> 'healthy'
 ) AS recovered;
+
+-- name: ProblemDecisionQuestions :many
+-- A scoped card, including a withdrawal, supersedes older cards. Legacy answers are
+-- evidence only. Question visibility is still applied by RLS.
+SELECT q.* FROM problem p
+CROSS JOIN LATERAL (
+ SELECT qu.* FROM question qu
+ WHERE qu.data->>'problemId' = p.id AND qu.project_id IS NOT DISTINCT FROM p.project_id
+  AND qu.tombstoned_at IS NULL
+  AND (qu.data ? 'problemDecision' OR (qu.state = 'answered' AND NOT (qu.data ? 'ownerDeadline')))
+ ORDER BY (qu.data ? 'problemDecision') DESC, qu.seq DESC LIMIT 1
+) q
+WHERE p.id = ANY(@ids::text[]);
+
+-- name: ProblemDecisionSettle :exec
+UPDATE question SET data = jsonb_set(data, '{problemDecisionStatus}', to_jsonb(@status::text))
+WHERE id = @id AND state = 'answered' AND data ? 'problemDecision';
