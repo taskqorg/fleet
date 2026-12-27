@@ -2396,6 +2396,11 @@ type SessionTransition struct {
 	TombstonedAt *time.Time
 }
 
+type SessionTriggerChangeReceipt struct {
+	SessionID string
+	ChangeSeq int64
+}
+
 type Store struct {
 	ID                    string
 	Kind                  string

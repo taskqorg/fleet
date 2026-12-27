@@ -1749,13 +1749,13 @@ func TestSQLRules(t *testing.T) {
 			call("", "focus_set", doc{"sessionId": watchSession, "projectIds": []string{"specq", "desiign"}}, 200)
 			agentWatch, humanWatch := newID(), newID()
 			watchInput := doc{"name": "Invented watch", "when": "every", "everyMs": 3600000,
-				"ifChanged": []string{"task"}, "shadow": true, "enabled": true}
+				"ifChanged": []string{"task"}, "enabled": true}
 			call(watcher, "trigger_save", doc{"id": agentWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
 			call("", "trigger_save", doc{"id": humanWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
 			inProject := call("", "task_create", doc{"projectId": "specq", "title": "Invented local change", "held": true}, 200).(taskCreateReply).Id
 			outsideProject := call("", "task_create", doc{"projectId": "desiign", "title": "Invented foreign change", "held": true}, 200).(taskCreateReply).Id
 			for _, id := range []string{agentWatch, humanWatch} {
-				if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					watch, err := q.db().TriggerGet(q.ctx(), id)
 					if err != nil {
 						return err
@@ -1771,14 +1771,18 @@ func TestSQLRules(t *testing.T) {
 				}
 				var local, foreign bool
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-					coalesce(bool_or(cause::jsonb @> jsonb_build_array(jsonb_build_object('thread','task:' || $2::text))), false),
-					coalesce(bool_or(cause::jsonb @> jsonb_build_array(jsonb_build_object('thread','task:' || $3::text))), false)
-					FROM trigger_log WHERE trigger_id=$1 AND reason='shadow'`, id, inProject, outsideProject).Scan(&local, &foreign); err != nil {
+					coalesce(bool_or(strpos(text, 'task ' || $2::text || ' now held') > 0), false),
+					coalesce(bool_or(strpos(text, 'task ' || $3::text || ' now held') > 0), false)
+					FROM queued_message WHERE session_id=$4 AND source='trigger' AND payload->>'triggerId'=$1`,
+					id, inProject, outsideProject, watchSession).Scan(&local, &foreign); err != nil {
 					t.Fatal(err)
 				}
-				if !local || foreign != (id == humanWatch) {
-					t.Errorf("shadow watch (agent=%v): local=%v foreign=%v", id == agentWatch, local, foreign)
+				agent := id == agentWatch
+				if local != agent || foreign == agent {
+					t.Errorf("admitted watch (agent=%v): local=%v foreign=%v", agent, local, foreign)
 				}
+				// The second watch runs after the first wake leaves the queue, as it can on a later pass.
+				lifecycleSQL(t, e, `UPDATE queued_message SET state='started' WHERE session_id=$1 AND payload->>'triggerId'=$2`, watchSession, id)
 			}
 		})
 		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.

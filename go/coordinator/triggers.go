@@ -1006,8 +1006,8 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var shared []db.Trigger
 	sharedScan := false
 	if len(t.IfChanged) > 0 {
-		// The message lists every change the target's change triggers watch, from the earliest of their cursors, so
-		// they all start after it: no change is reported twice or lost (fleet-triggers.md, Pass step 4).
+		// The message lists changes from the target's watches of this scope, from the earliest of their cursors.
+		// Each of those watches starts after the shared scan (fleet-triggers.md, Pass step 4).
 		all, sources, err := triggerTargetChanges(q, t, target, sender.watchProject)
 		if err != nil {
 			return false, err
@@ -1073,8 +1073,8 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	return sent, commit(q, sent)
 }
 
-// triggerTargetChanges: t widened to every enabled change trigger of its target: the union of their kinds from the
-// earliest of their cursors. IfChanged stays nil when t is the target's only change trigger.
+// triggerTargetChanges shares the earliest cursor across enabled watches of the same target and scope.
+// IfChanged stays nil when no sibling shares the scan.
 func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget, watchProject *string) (db.Trigger, []db.Trigger, error) {
 	sessionID, botID := target.ref()
 	rows, err := q.db().TriggerList(q.ctx(), db.TriggerListParams{SessionID: sessionID, BotID: botID})
@@ -1130,6 +1130,14 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		return triggerSendOne(q, t, target, slot, nil, "", now, manual)
 	}
 	keys, lines := threadGroups(all)
+	changes := map[string][]int64{}
+	if target.session != nil && !manual {
+		for _, part := range all {
+			if part.ChangeSeq != 0 {
+				changes[part.Thread] = append(changes[part.Thread], part.ChangeSeq)
+			}
+		}
+	}
 	if target.bot != nil && len(keys) > 1 && q.later != nil {
 		// A pass waking a bot on several subjects (48 problems after a duty) sends each in its own transaction after
 		// this one commits: one transaction for all held the bot's and every conversation's locks and a pool
@@ -1169,6 +1177,13 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, now, manual)
 		if err != nil {
 			return sent, err
+		}
+		if seqs := changes[k]; ok && len(seqs) > 0 {
+			if err := q.db().SessionTriggerChangesRecord(q.ctx(), db.SessionTriggerChangesRecordParams{
+				SessionID: target.sessionID, ChangeSeqs: seqs,
+			}); err != nil {
+				return sent, err
+			}
 		}
 		sent = sent || ok
 	}
@@ -1469,7 +1484,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		}
 		if resync {
 			cursor = next
-			parts = append(parts, threadPart{"fleet", "change history after the last check was pruned; re-read your focus with task_page"})
+			parts = append(parts, threadPart{Thread: "fleet", Text: "change history after the last check was pruned; re-read your focus with task_page"})
 			shadow = append(shadow, triggerShadowMatch{Text: parts[0].Text})
 			break
 		}
@@ -1477,7 +1492,26 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
+		received := map[int64]bool{}
+		if self != "" && !manual && !t.Shadow && len(page) > 0 {
+			seqs := make([]int64, 0, len(page))
+			for _, c := range page {
+				seqs = append(seqs, c.Seq)
+			}
+			rows, err := q.db().SessionTriggerChangesReceived(q.ctx(), db.SessionTriggerChangesReceivedParams{
+				SessionID: self, ChangeSeqs: seqs,
+			})
+			if err != nil {
+				return nil, t.ChangeCursor, t.LimitsSignaled, err
+			}
+			for _, seq := range rows {
+				received[seq] = true
+			}
+		}
 		for _, c := range page {
+			if received[c.Seq] {
+				continue
+			}
 			p := deref(c.ProjectID)
 			if watchProject != nil && p != *watchProject {
 				continue
@@ -1535,7 +1569,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 				if c.Kind == "delivery" {
 					thread = "delivery:" + p + ":" + c.Id
 				}
-				parts = append(parts, threadPart{thread, s})
+				parts = append(parts, threadPart{Thread: thread, Text: s, ChangeSeq: c.Seq})
 				if t.Shadow {
 					shadow = append(shadow, triggerShadowMatch{Seq: c.Seq, At: formatTimeOpt(&c.At), Thread: thread, Text: s})
 				}
@@ -1580,7 +1614,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			log.Printf("trigger %s: limits: %v", t.ID, err) // a limits read problem never blocks the other changes
 		} else if len(signals) > 0 {
 			for _, s := range signals {
-				parts = append(parts, threadPart{"fleet:limits", s})
+				parts = append(parts, threadPart{Thread: "fleet:limits", Text: s})
 			}
 			keys = sent
 		}

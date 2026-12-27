@@ -73,6 +73,52 @@ func (q *Queries) NightlyCheck(ctx context.Context, arg NightlyCheckParams) (Nig
 	return i, err
 }
 
+const sessionTriggerChangesReceived = `-- name: SessionTriggerChangesReceived :many
+SELECT change_seq FROM session_trigger_change_receipt
+WHERE session_id = $1 AND change_seq = ANY($2::bigint[])
+`
+
+type SessionTriggerChangesReceivedParams struct {
+	SessionID  string
+	ChangeSeqs []int64
+}
+
+func (q *Queries) SessionTriggerChangesReceived(ctx context.Context, arg SessionTriggerChangesReceivedParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, sessionTriggerChangesReceived, arg.SessionID, arg.ChangeSeqs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var change_seq int64
+		if err := rows.Scan(&change_seq); err != nil {
+			return nil, err
+		}
+		items = append(items, change_seq)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sessionTriggerChangesRecord = `-- name: SessionTriggerChangesRecord :exec
+INSERT INTO session_trigger_change_receipt(session_id, change_seq)
+SELECT $1, unnest($2::bigint[])
+ON CONFLICT DO NOTHING
+`
+
+type SessionTriggerChangesRecordParams struct {
+	SessionID  string
+	ChangeSeqs []int64
+}
+
+func (q *Queries) SessionTriggerChangesRecord(ctx context.Context, arg SessionTriggerChangesRecordParams) error {
+	_, err := q.db.Exec(ctx, sessionTriggerChangesRecord, arg.SessionID, arg.ChangeSeqs)
+	return err
+}
+
 const triggerCreate = `-- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
                     daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by)

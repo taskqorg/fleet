@@ -1870,6 +1870,10 @@ CREATE TABLE session_transition (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE session_trigger_change_receipt (
+  "session_id" text NOT NULL,
+  "change_seq" bigint NOT NULL
+);
 CREATE TABLE store (
   "id" text NOT NULL,
   "kind" text NOT NULL,

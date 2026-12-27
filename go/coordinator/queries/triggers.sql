@@ -104,6 +104,15 @@ WHERE target.id = checked.id AND target.revision = checked.revision AND target.e
     WHERE current.seq = target.change_cursor AND (current.xid, current.seq) > (observed.xid, observed.seq)
   );
 
+-- name: SessionTriggerChangesReceived :many
+SELECT change_seq FROM session_trigger_change_receipt
+WHERE session_id = $1 AND change_seq = ANY(sqlc.arg(change_seqs)::bigint[]);
+
+-- name: SessionTriggerChangesRecord :exec
+INSERT INTO session_trigger_change_receipt(session_id, change_seq)
+SELECT @session_id, unnest(sqlc.arg(change_seqs)::bigint[])
+ON CONFLICT DO NOTHING;
+
 -- name: TriggerWakeQueued :one
 -- A trigger message still queued for the session: when it starts, the session reads its focus anyway, and the next
 -- fire after it lists every change since.
