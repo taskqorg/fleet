@@ -370,7 +370,8 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 		return nil, s.Role, "scope_not_eligible", false
 	}
 	capture := fleetCaptureRun(q, e, s, *target, dir, requester)
-	if (project.Config == nil || e.SiteBinding != nil && e.SiteBinding.Capture) && !capture {
+	// The site-agents credential of this target is for the verification run only.
+	if (fleetCaptureSite(label, *target) || e.SiteBinding != nil && e.SiteBinding.Capture) && !capture {
 		return nil, s.Role, "scope_not_eligible", false
 	}
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
@@ -384,7 +385,7 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 }
 
 func fleetCaptureRun(q *Request, e agentExecution, s agentSession, target contract.AgentSiteTarget, dir, requester *Person) bool {
-	if !fleetCaptureSite(e.ProjectID, target) || s.SiteTargetID != target.Id ||
+	if !fleetCaptureSite(e.ProjectID, target) || s.SiteTargetID != target.Id || e.SiteTargetFromTask ||
 		e.SiteBinding == nil || !e.SiteBinding.Capture ||
 		s.Role == "reviewer" || s.ReviewChoice != "" || e.TaskID != s.TaskID ||
 		e.Dispatch == nil || deref(e.Dispatch.Access) != "read" || s.Branch == nil || *s.Branch ||

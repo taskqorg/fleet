@@ -161,7 +161,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Before saving a production PNG the adapter rechecks the provider identity with that token and
   revalidates the grant generation. The adapter allows only read requests
   on production during verification. The host must advertise `fleet-production-capture-v1`.
-  Implicit site access grants no Fleet production capture.
+  The declared verification target uses that credential only in an eligible managed verification
+  session. It is excluded from automatic selection, task defaults and standalone site passes.
 - The outside Agent Access Hub exposes a restricted `session_start` to callers with full Fleet access
   and an existing grant for project `fleet`. Pass `projectId: "fleet"`, `siteTargetId: "web"`,
   `access: "read"`, `branch: false`, the verification task UUID, a mapped browser role such as `worker`,
@@ -184,7 +185,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field
   or nested in `completionRequirements` is checked against the project's declared targets and the `worker` role, in
   the project the task resolves to (for a bot task, the bot's project), and refused with 409 and the causes of an
-  explicit session target. The explicit-only `cs/dev-next` target is refused.
+  explicit session target. Explicit-only capture targets are refused.
 - Run binding. A run's target is resolved once, when the run is queued (first start, recovery, continuation, a
   restored session), and frozen on the run: the task's target when it lists the run's role (never a reviewer), else
   the target the session's own start request named, else the project default or sole eligible target as selected by

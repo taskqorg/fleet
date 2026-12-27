@@ -337,6 +337,10 @@ func sitePassGrant(q *Request, projectID, id string, refuse func(code int, cause
 		}
 		return none, refuse(404, "the project declares no such site; it declares "+strings.Join(declared, ", "), "use one of these")
 	}
+	if fleetCaptureSite(projectID, *target) {
+		return none, refuse(403, "Fleet web verification does not issue standalone site passes",
+			"open it with project-browser in an authorized task-linked verification session")
+	}
 	switch target.AuthKind {
 	case contract.AgentSiteAuthKindNone:
 		return none, refuse(409, target.Origin+" needs no sign-in", "open it without a pass")

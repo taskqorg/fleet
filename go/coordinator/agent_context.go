@@ -1971,7 +1971,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if target == nil {
 			return none, fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
 		}
-		if (p.Config == nil || q.hubFleet != nil) &&
+		if (fleetCaptureSite(pid, *target) || q.hubFleet != nil) &&
 			(!fleetCaptureSite(pid, *target) || !given["taskId"] || reviewSession ||
 				!fleetCaptureSession(taskID, access, branch, q.peopleSnapshot().person(directedBy))) {
 			return none, fail(403, "Fleet web capture needs an authorized task-linked read-only session")

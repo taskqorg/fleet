@@ -121,8 +121,7 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	eligible := make([]*contract.AgentSiteTarget, 0, len(config.Targets))
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		// A session reaches the capture target only by naming it (decision 1B).
-		if slices.Contains(target.Roles, role) && !captureTarget(projectID, *target) &&
+		if slices.Contains(target.Roles, role) && !explicitCaptureTarget(projectID, *target) &&
 			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
 			eligible = append(eligible, target)
 		}
@@ -167,6 +166,10 @@ func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject
 // cs dev-next target at its opted-in origin. Only an explicit request reaches it.
 func captureTarget(projectID string, target contract.AgentSiteTarget) bool {
 	return projectID == contract.CyprusBrowserProject && contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
+}
+
+func explicitCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
+	return captureTarget(projectID, target) || fleetCaptureSite(projectID, target)
 }
 
 // sessionSiteAccess adds the built-in Fleet target for explicit selection only.
