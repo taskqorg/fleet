@@ -254,6 +254,8 @@ FROM session
 WHERE id = ANY(@session_ids::text[]);
 
 -- name: BoardRosterSessionExecutions :many
+-- Keep each session lookup separate so generic plans can use the roster index
+-- without scanning the global runner index.
 SELECT
  e.id,
  e.session_id,
@@ -273,11 +275,16 @@ SELECT
  sp.cost_value,
  COALESCE(sp.cost_unpriced, 0)::bigint AS cost_unpriced,
  sp.payload AS spend_payload
-FROM execution e
+FROM (SELECT DISTINCT session_id FROM unnest(@session_ids::text[]) AS member(session_id)) roster
+CROSS JOIN LATERAL (
+ SELECT id, session_id, state, harness, model, host_id, started_at, ended_at, seq
+ FROM execution
+ WHERE session_id = roster.session_id
+   AND kind IN ('agent_run', 'host_job', 'child_agent')
+ OFFSET 0
+) e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
-WHERE e.session_id = ANY(@session_ids::text[])
-  AND e.kind IN ('agent_run', 'host_job', 'child_agent')
 ORDER BY e.session_id, e.seq DESC;
 
 -- name: BoardRosterExecutionsByIDs :many
