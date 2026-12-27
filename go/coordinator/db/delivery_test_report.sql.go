@@ -8,37 +8,9 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
-
-const deliveryTestAttempts = `-- name: DeliveryTestAttempts :many
-SELECT run_id, attempt, state FROM delivery_test_report WHERE completed_at >= $1
-`
-
-type DeliveryTestAttemptsRow struct {
-	RunID   int64
-	Attempt int64
-	State   string
-}
-
-func (q *Queries) DeliveryTestAttempts(ctx context.Context, completedAt time.Time) ([]DeliveryTestAttemptsRow, error) {
-	rows, err := q.db.Query(ctx, deliveryTestAttempts, completedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DeliveryTestAttemptsRow
-	for rows.Next() {
-		var i DeliveryTestAttemptsRow
-		if err := rows.Scan(&i.RunID, &i.Attempt, &i.State); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
 
 const deliveryTestBaseline = `-- name: DeliveryTestBaseline :many
 SELECT summary FROM delivery_test_report
@@ -197,4 +169,226 @@ func (q *Queries) DeliveryTestRead(ctx context.Context, arg DeliveryTestReadPara
 		&i.Details,
 	)
 	return i, err
+}
+
+const deliveryTestScanAdvance = `-- name: DeliveryTestScanAdvance :exec
+UPDATE delivery_test_scan
+SET page = $1,
+ checked_at = CASE WHEN $1 > $2 THEN checked_at ELSE $3 END
+WHERE day = $4 AND event = $5 AND page = $2
+`
+
+type DeliveryTestScanAdvanceParams struct {
+	NextPage     int32
+	PreviousPage interface{}
+	ObservedAt   *time.Time
+	ScanDay      time.Time
+	ScanEvent    string
+}
+
+func (q *Queries) DeliveryTestScanAdvance(ctx context.Context, arg DeliveryTestScanAdvanceParams) error {
+	_, err := q.db.Exec(ctx, deliveryTestScanAdvance,
+		arg.NextPage,
+		arg.PreviousPage,
+		arg.ObservedAt,
+		arg.ScanDay,
+		arg.ScanEvent,
+	)
+	return err
+}
+
+const deliveryTestScanBatch = `-- name: DeliveryTestScanBatch :many
+SELECT day, event, page FROM delivery_test_scan
+WHERE day >= $1 AND day <= $2
+ORDER BY coalesce(checked_at, day), day, event
+LIMIT $3
+`
+
+type DeliveryTestScanBatchParams struct {
+	FirstDay  time.Time
+	LastDay   time.Time
+	BatchSize int32
+}
+
+type DeliveryTestScanBatchRow struct {
+	Day   time.Time
+	Event string
+	Page  int32
+}
+
+func (q *Queries) DeliveryTestScanBatch(ctx context.Context, arg DeliveryTestScanBatchParams) ([]DeliveryTestScanBatchRow, error) {
+	rows, err := q.db.Query(ctx, deliveryTestScanBatch, arg.FirstDay, arg.LastDay, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryTestScanBatchRow
+	for rows.Next() {
+		var i DeliveryTestScanBatchRow
+		if err := rows.Scan(&i.Day, &i.Event, &i.Page); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deliveryTestScanExpire = `-- name: DeliveryTestScanExpire :exec
+DELETE FROM delivery_test_scan WHERE day < $1
+`
+
+func (q *Queries) DeliveryTestScanExpire(ctx context.Context, day time.Time) error {
+	_, err := q.db.Exec(ctx, deliveryTestScanExpire, day)
+	return err
+}
+
+const deliveryTestScanSeed = `-- name: DeliveryTestScanSeed :exec
+INSERT INTO delivery_test_scan (day, event)
+SELECT day, unnest($1::text[])
+FROM generate_series($2::timestamptz, $3::timestamptz, interval '24 hours') AS day
+ON CONFLICT DO NOTHING
+`
+
+type DeliveryTestScanSeedParams struct {
+	Events   []string
+	FirstDay pgtype.Timestamptz
+	Today    pgtype.Timestamptz
+}
+
+func (q *Queries) DeliveryTestScanSeed(ctx context.Context, arg DeliveryTestScanSeedParams) error {
+	_, err := q.db.Exec(ctx, deliveryTestScanSeed, arg.Events, arg.FirstDay, arg.Today)
+	return err
+}
+
+const deliveryTestWorkAdd = `-- name: DeliveryTestWorkAdd :exec
+INSERT INTO delivery_test_work (key, day, observed_at, run, attempt, pr_number, next_attempt_at)
+SELECT $1, $2, $3, $4, $5, $6, $3
+WHERE NOT EXISTS (
+ SELECT 1 FROM delivery_test_report
+ WHERE run_id = $7 AND attempt = $5 AND state NOT IN ('missing', 'partial')
+)
+ON CONFLICT DO NOTHING
+`
+
+type DeliveryTestWorkAddParams struct {
+	Key        string
+	Day        time.Time
+	ObservedAt time.Time
+	Run        []byte
+	Attempt    int64
+	PrNumber   *int64
+	RunID      int64
+}
+
+func (q *Queries) DeliveryTestWorkAdd(ctx context.Context, arg DeliveryTestWorkAddParams) error {
+	_, err := q.db.Exec(ctx, deliveryTestWorkAdd,
+		arg.Key,
+		arg.Day,
+		arg.ObservedAt,
+		arg.Run,
+		arg.Attempt,
+		arg.PrNumber,
+		arg.RunID,
+	)
+	return err
+}
+
+const deliveryTestWorkDue = `-- name: DeliveryTestWorkDue :many
+SELECT key, attempts FROM delivery_test_work
+WHERE next_attempt_at <= $1
+ AND (day >= $2) = $3::boolean
+ORDER BY next_attempt_at, key LIMIT $4
+`
+
+type DeliveryTestWorkDueParams struct {
+	DueAt     *time.Time
+	RecentDay time.Time
+	Recent    bool
+	BatchSize int32
+}
+
+type DeliveryTestWorkDueRow struct {
+	Key      string
+	Attempts int32
+}
+
+func (q *Queries) DeliveryTestWorkDue(ctx context.Context, arg DeliveryTestWorkDueParams) ([]DeliveryTestWorkDueRow, error) {
+	rows, err := q.db.Query(ctx, deliveryTestWorkDue,
+		arg.DueAt,
+		arg.RecentDay,
+		arg.Recent,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryTestWorkDueRow
+	for rows.Next() {
+		var i DeliveryTestWorkDueRow
+		if err := rows.Scan(&i.Key, &i.Attempts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deliveryTestWorkExpire = `-- name: DeliveryTestWorkExpire :exec
+DELETE FROM delivery_test_work
+WHERE day < $1 AND observed_at < $2
+`
+
+type DeliveryTestWorkExpireParams struct {
+	FirstDay       time.Time
+	ObservedBefore time.Time
+}
+
+func (q *Queries) DeliveryTestWorkExpire(ctx context.Context, arg DeliveryTestWorkExpireParams) error {
+	_, err := q.db.Exec(ctx, deliveryTestWorkExpire, arg.FirstDay, arg.ObservedBefore)
+	return err
+}
+
+const deliveryTestWorkGet = `-- name: DeliveryTestWorkGet :one
+SELECT run, attempt, pr_number, attempts FROM delivery_test_work
+WHERE key = $1 AND next_attempt_at <= $2 FOR UPDATE
+`
+
+type DeliveryTestWorkGetParams struct {
+	Key   string
+	DueAt *time.Time
+}
+
+type DeliveryTestWorkGetRow struct {
+	Run      []byte
+	Attempt  int64
+	PrNumber *int64
+	Attempts int32
+}
+
+func (q *Queries) DeliveryTestWorkGet(ctx context.Context, arg DeliveryTestWorkGetParams) (DeliveryTestWorkGetRow, error) {
+	row := q.db.QueryRow(ctx, deliveryTestWorkGet, arg.Key, arg.DueAt)
+	var i DeliveryTestWorkGetRow
+	err := row.Scan(
+		&i.Run,
+		&i.Attempt,
+		&i.PrNumber,
+		&i.Attempts,
+	)
+	return i, err
+}
+
+const deliveryTestWorkSettle = `-- name: DeliveryTestWorkSettle :exec
+UPDATE delivery_test_work SET next_attempt_at = NULL, last_error = NULL, attempts = 0 WHERE key = $1
+`
+
+func (q *Queries) DeliveryTestWorkSettle(ctx context.Context, key string) error {
+	_, err := q.db.Exec(ctx, deliveryTestWorkSettle, key)
+	return err
 }
