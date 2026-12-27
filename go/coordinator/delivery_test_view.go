@@ -134,12 +134,15 @@ func ciTestGroupSamples(report ciTestReport, shard, group string) []contract.Del
 		if stream.Shard != shard {
 			continue
 		}
+		included := make(map[int]bool)
+		// The report validates that each parent precedes its children.
 		for _, sample := range slices.Concat(stream.Tests, stream.Subtests) {
-			if sample.Group != group {
+			if sample.Group != group && (sample.Parent == nil || !included[*sample.Parent]) {
 				continue
 			}
+			included[sample.ID] = true
 			row := contract.DeliveryTestGroupSample{
-				Id: int64(sample.ID), Repeat: int64(sample.Repeat), Outcome: sample.Outcome,
+				Id: int64(sample.ID), Group: sample.Group, Repeat: int64(sample.Repeat), Outcome: sample.Outcome,
 				Start: stamp(sample.Start), End: stamp(sample.End), Elapsed: sample.Elapsed,
 			}
 			if sample.Name != "" {
