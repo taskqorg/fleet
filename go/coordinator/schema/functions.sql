@@ -1910,9 +1910,17 @@ WITH RECURSIVE
   WHERE nullif(s.task_id, '') IS NULL
  ),
  del_seed AS (
-  SELECT e.id, e.session_id, (e.delegation IS NOT NULL) AS follow_session
-  FROM own_execs p JOIN execution e ON e.parent_execution_id = p.id
-  WHERE e.kind = 'child_agent' OR e.delegation IS NOT NULL
+  -- Resolve children by parent before filtering. An unrestricted join can
+  -- scan the broad runner and delegation indexes for every requested task.
+  SELECT e.id, e.session_id, e.has_delegation AS follow_session
+  FROM own_execs p
+  CROSS JOIN LATERAL (
+   SELECT id, session_id, kind, delegation IS NOT NULL AS has_delegation
+   FROM execution
+   WHERE parent_execution_id = p.id
+   OFFSET 0
+  ) e
+  WHERE e.kind = 'child_agent' OR e.has_delegation
   UNION
   SELECT e.id, e.session_id, true
   FROM own_execs p JOIN execution e ON e.delegation->>'parentExecutionId' = p.id WHERE e.delegation IS NOT NULL
