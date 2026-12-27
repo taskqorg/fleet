@@ -877,6 +877,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if text == "" && len(ids) == 0 {
 		return none, fail(400, "Expected text")
 	}
+	if isTrue(r.ReceiptOnly) && (r.Composer == nil || len(r.Setup) > 0) {
+		return none, fail(400, "Receipt lookup requires a composer and no setup")
+	}
 	if len(r.Setup) > 0 {
 		setup, _ := jsonText(r.Setup)
 		if setup != "run" && setup != "skip" {
@@ -928,6 +931,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 		v, err := queueView(q, queued[0])
 		return agentSubmitted{queued: &queued[0], view: v}, err
+	}
+	if isTrue(r.ReceiptOnly) {
+		return none, fail(409, "The original message has no receipt. Edit the draft to send a new message with the current settings.")
 	}
 	if r.Composer != nil {
 		target, err := composerTarget(q, &conversation)

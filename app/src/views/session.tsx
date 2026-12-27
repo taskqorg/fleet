@@ -465,21 +465,17 @@ function Session(props: SessionProps & { routeItem: string }) {
       effort: configured?.effort, turnProfileId: configured?.profile,
     };
     const request = await prepareSending(dScope, 'message_send', body), sKey = submissionKey(body);
-    if (request.sessionId !== body.sessionId || request.composer?.executionId !== (body.composer?.executionId ?? null) ||
-        request.delivery !== body.delivery || request.effort !== body.effort || request.turnProfileId !== body.turnProfileId) {
-      const error = Error('This draft has an unresolved send with different settings. Restore those settings to retry.');
-      setFailure({ text: error.message });
-      throw error;
-    }
+    const receiptOnly = request.sessionId !== body.sessionId || request.composer?.executionId !== body.composer?.executionId ||
+      request.delivery !== body.delivery || request.effort !== body.effort || request.turnProfileId !== body.turnProfileId;
     setFailure(null);
     try {
-      await writeOnce('message_send', request, unknown, { signal: alive });
+      await writeOnce('message_send', receiptOnly ? { ...request, receiptOnly: true } : request, unknown, { signal: alive });
       sendingId(dScope, null, sKey);
       files.clear(attachments);
-      if (configured && untrack(turnSettings) === configured && request.effort === configured.effort && request.turnProfileId === configured.profile) setTurnDraft(undefined);
+      if (!receiptOnly && configured && untrack(turnSettings) === configured && request.effort === configured.effort && request.turnProfileId === configured.profile) setTurnDraft(undefined);
     } catch (e) {
       if (!(e instanceof AccessChanged) && !(e instanceof OpError && e.message === 'aborted')) {
-        if (!unknownOutcome(e)) sendingId(dScope, null, sKey);
+        if (!receiptOnly && !unknownOutcome(e)) sendingId(dScope, null, sKey);
         if (e instanceof OpError && e.status === 409) sDoc.reload();
         setFailure({ text: errText(e) });
       }
