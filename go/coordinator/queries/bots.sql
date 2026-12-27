@@ -362,26 +362,40 @@ WHERE b.id = $1;
 
 -- name: BotTasksList :many
 -- Pick the page before aggregating related rows under the caller's RLS.
-WITH page AS MATERIALIZED (
-  SELECT bt.bot_id, br.name AS bot_name, bt.task_id, bt.project_id, bt.session_id, bt.execution_id,
+WITH current_bot AS MATERIALIZED (
+  SELECT b.id, br.name
+  FROM bot b
+  JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+  WHERE b.id = @bot_id::text AND b.tombstoned_at IS NULL
+), ordered_links AS (
+  SELECT bt.bot_id, bt.task_id, bt.project_id, bt.session_id, bt.execution_id,
+         bt.link_kind, bt.created_by, bt.created_at, bt.seq
+  FROM bot_task bt
+  WHERE bt.bot_id = @bot_id::text
+    AND bt.tombstoned_at IS NULL
+    AND (sqlc.narg(after_seq)::bigint IS NULL OR (bt.seq, bt.task_id) < (sqlc.narg(after_seq)::bigint, sqlc.narg(after_task_id)::text))
+  ORDER BY bt.seq DESC, bt.task_id DESC
+), page AS MATERIALIZED (
+  SELECT bt.bot_id, bt.task_id, bt.project_id, bt.session_id, bt.execution_id,
          bt.link_kind, bt.created_by, bt.created_at, bt.seq,
          t.code AS task_code, t.title, t.state::text AS state,
          t.wait_reason, t.pause_reason, t.priority, t.accepted_at, t.accepted_by, t.updated_at
-  FROM bot_task bt
-  JOIN bot b ON b.id = bt.bot_id AND b.tombstoned_at IS NULL
-  JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-  JOIN task t ON t.id = bt.task_id AND t.tombstoned_at IS NULL
-  WHERE bt.bot_id = @bot_id::text
-    AND bt.tombstoned_at IS NULL
-    AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END) = sqlc.narg(state))
-    AND (sqlc.narg(after_seq)::bigint IS NULL OR (bt.seq, bt.task_id) < (sqlc.narg(after_seq)::bigint, sqlc.narg(after_task_id)::text))
+  FROM ordered_links bt
+  JOIN LATERAL (
+    SELECT t.code, t.title, t.state, t.wait_reason, t.pause_reason, t.priority, t.accepted_at, t.accepted_by, t.updated_at
+    FROM task t
+    WHERE t.id = bt.task_id AND t.tombstoned_at IS NULL
+      AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END) = sqlc.narg(state))
+    OFFSET 0 -- Keep this lookup on the ordered link path so LIMIT can stop it.
+  ) t ON true
   ORDER BY bt.seq DESC, bt.task_id DESC
   LIMIT sqlc.arg(lim)::int
 )
-SELECT p.*,
+SELECT p.*, b.name AS bot_name,
        (SELECT count(*) FROM question q WHERE q.task_id = p.task_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
        x.execution_count, x.executions_by_state
-FROM page p
+FROM current_bot b
+JOIN page p ON p.bot_id = b.id
 CROSS JOIN LATERAL (
   SELECT coalesce(sum(s.n), 0)::bigint AS execution_count,
          coalesce(jsonb_object_agg(s.state, s.n), '{}')::jsonb AS executions_by_state
