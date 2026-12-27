@@ -708,6 +708,61 @@ func antigravityProbeStage(stage int32) string {
 	}
 }
 
+func antigravityProbeJSONType(object any, field string) string {
+	if !has(object, field) {
+		return "missing"
+	}
+	switch jAt(object, field).(type) {
+	case M:
+		return "object"
+	case []any:
+		return "array"
+	case string:
+		return "string"
+	case bool:
+		return "boolean"
+	case json.Number, float64:
+		return "number"
+	default:
+		return "null"
+	}
+}
+
+// Project the original decoded reply: typed mode fields lose missing and wrong-type distinctions.
+func antigravityProbeModeDetail(result jsonValue, primaryID string) string {
+	options := typed[acpResult](result).configOptions()
+	index := acpSelectIndex(options, "mode", "", primaryID)
+	var primary any
+	if index >= 0 {
+		primary = jArr(result.V, "configOptions")[index]
+	}
+	optionsHaveAuto := func(entries []any, field string) bool {
+		return slices.ContainsFunc(entries, func(entry any) bool { return jAt(entry, field) == "auto" })
+	}
+	entries := jArr(primary, "options")
+	groupType := "missing"
+	groupedAuto := false
+	for _, entry := range entries {
+		if !has(entry, "options") {
+			continue
+		}
+		entryType := antigravityProbeJSONType(entry, "options")
+		if groupType == "missing" {
+			groupType = entryType
+		} else if groupType != entryType {
+			groupType = "mixed"
+		}
+		groupedAuto = groupedAuto || optionsHaveAuto(jArr(entry, "options"), "value")
+	}
+	modes := jAt(result.V, "modes")
+	return fmt.Sprintf(" (primaryModeSelect=%t configOptionsType=%s currentValueAuto=%t currentValueType=%s flatOptionsAuto=%t optionsType=%s groupedOptionsAuto=%t groupedOptionsType=%s modesType=%s availableModesPresent=%t availableModesAuto=%t availableModesType=%s)",
+		index >= 0, antigravityProbeJSONType(result.V, "configOptions"),
+		jAt(primary, "currentValue") == "auto", antigravityProbeJSONType(primary, "currentValue"),
+		optionsHaveAuto(entries, "value"), antigravityProbeJSONType(primary, "options"), groupedAuto, groupType,
+		antigravityProbeJSONType(result.V, "modes"), has(modes, "availableModes"),
+		optionsHaveAuto(jArr(modes, "availableModes"), "id"), antigravityProbeJSONType(modes, "availableModes"))
+}
+
 func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSession, sendPrompt func(context.Context, func() error) error) error {
 	var stage atomic.Int32 // The RPC reader can outlive the wait when the deadline expires.
 	diagnostic := func(stage int32, class string) antigravityProbeUnavailable {
@@ -733,7 +788,11 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 			}
 			var protocolError acpProtocolError
 			if errors.As(err, &protocolError) {
-				return nil, false, diagnostic(currentStage, protocolError.class)
+				class := protocolError.class
+				if protocolError == acpModeUnavailable {
+					class += antigravityProbeModeDetail(response.Result, session.primaryModeID)
+				}
+				return nil, false, diagnostic(currentStage, class)
 			}
 			return nil, false, diagnostic(currentStage, "invalid-response")
 		}
