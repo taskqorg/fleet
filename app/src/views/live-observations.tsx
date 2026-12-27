@@ -83,7 +83,11 @@ export function LiveHostResources(p: {
       const samples = () => p.hourly?.points.map(point => {
         const sample = selectedValue(name, point);
         const reading = name === 'Disk' ? diskUsed(point) : sample?.value;
-        return { value: reading ?? null, reason: sample ? `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes` : undefined };
+        return {
+          value: reading ?? null,
+          unplotted: name === 'Disk' && reading == null && sample ? bytes(sample.value).text + ' free · disk use unavailable' : undefined,
+          reason: sample ? `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes` : undefined,
+        };
       });
       const warning = () => name === 'Disk' ? p.host.diskCapacity?.stale ? undefined :
         p.host.diskCapacity?.warning === 'failure' ? 'danger' : p.host.diskCapacity?.warning === 'warning' ? 'attention' : undefined

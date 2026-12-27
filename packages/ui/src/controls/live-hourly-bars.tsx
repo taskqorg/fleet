@@ -14,6 +14,7 @@ export type LiveHourCursor = {
 
 export type LiveBarSample = {
   value: number | null;
+  unplotted?: string;
   partial?: boolean;
   reason?: string;
   related?: boolean;
@@ -54,7 +55,7 @@ export function LiveHourlyBars(p: {
     (p.cursor.toMs - p.cursor.hours * HOUR)) / HOUR);
   const dateAt = (i: number) => p.cursor.toMs - (p.cursor.hours - i) * HOUR;
   const active = () => index() >= 0 && index() < p.cursor.hours;
-  const samples = () => p.samples?.length === p.cursor.hours && p.samples.some(sample => sample.value != null)
+  const samples = () => p.samples?.length === p.cursor.hours && p.samples.some(sample => sample.value != null || sample.unplotted != null)
     ? p.samples : undefined;
   const scale = createMemo<Scale>(() => {
     if (p.scale) return p.scale;
@@ -63,7 +64,7 @@ export function LiveHourlyBars(p: {
   });
   const describe = (i: number) => {
     const s = samples()?.[i];
-    const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : 'Unavailable';
+    const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : s?.unplotted ?? 'Unavailable';
     const qualifier = s?.value == null ? undefined : s.value > scale()[1] ? 'Above the chart scale'
       : p.markResourcePeaks && scale()[0] < scale()[1] && s.value > scale()[0] ? 'Logarithmic extension' : undefined;
     return [utcClock(dateAt(i)), measured, s?.reason, qualifier, s?.related ? 'Related to the selected task' : undefined].filter(Boolean).join(' · ');
