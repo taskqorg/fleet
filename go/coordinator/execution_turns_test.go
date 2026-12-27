@@ -4734,6 +4734,7 @@ func TestSQLRules(t *testing.T) {
 			{name: "acceptance by a person", requirements: `"acceptance":"human"`, wait: deliveredResult, summary: said, person: true},
 			{name: "result only", requirements: `"resultOnly":true`},
 			{name: "live check", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "visual live check", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck, person: true},
 			{name: "own change closed", change: "closed", wait: deliveredResult, summary: said},
 			{name: "own change open", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "own change open, the text names report-only", outcome: "The report-only pattern is not widened.", change: "pr_open", wait: awaitingDeliveryProof},
@@ -4758,6 +4759,10 @@ func TestSQLRules(t *testing.T) {
 			requirements := `{"visualImpact":"nonvisual"`
 			if c.requirements != "" {
 				requirements += "," + c.requirements
+			}
+			visual := c.name == "visual live check"
+			if visual {
+				requirements = strings.Replace(requirements, "nonvisual", "visual", 1)
 			}
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome,result_destination,completion_requirements) VALUES($1,$2,$3,'in_progress',$4,coalesce(nullif($7,''),'Fix the guard.'),nullif($5,''),$6::text::jsonb)",
 				task, project, c.name, testOwnerEmail, c.destination, requirements+"}", c.outcome)
@@ -4992,6 +4997,22 @@ func TestSQLRules(t *testing.T) {
 			// What the card says and what the operation does are one answer, here for the coordinator's machine login.
 			may := false
 			err := write(machine, func(q *Request) error {
+				if visual {
+					id, err := askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: task, ProjectID: project,
+						ExecutionID: &run, AskedBy: &offer.OfferedBy, Text: offer.Summary, Data: jsonBytes(offer.questionData)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					eligibility, err := exactQuestionEligibility(q, id, nil)
+					if err != nil || eligibility != "read-only" {
+						t.Errorf("legacy visual no-change offer eligibility: %q, %v", eligibility, err)
+					}
+					_, err = answerQuestion(q, id, "accepted", machine.Email, nil)
+					var denied *HTTPError
+					if !errors.As(err, &denied) || denied.Code != 403 {
+						t.Errorf("legacy visual no-change offer acceptance: %v", err)
+					}
+				}
 				may = deliveredTaskResultFor(q, current).CanSettle
 				_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, c.reopen)
 				return err
@@ -5029,6 +5050,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		call(t, "project_create", doc{"id": project, "requestId": "silent-publisher", "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker"}, "integration": doc{"mode": "pr", "autoMerge": true, "autoAccept": true},
+			"agentSiteAccess": doc{"mode": "web", "targets": []doc{{"id": "visual-site", "origin": "https://visual.example.invalid",
+				"scope": "verify_read_only", "roles": []string{"worker"}, "authKind": "none",
+				"probe": doc{"path": "/health", "method": "GET", "expectedStatus": 200}}}},
 			"repos": []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}}}}}, 200)
 		for i, c := range []struct {
 			name, impact, destination string
@@ -5038,6 +5062,7 @@ func TestSQLRules(t *testing.T) {
 			{"machine-directed unconfirmed work restarts on fresh branch", "nonvisual", "PR and a separate implementation report", nil, false, false},
 			{"unconfirmed nonvisual work with replacement PR", "nonvisual", "PR and a separate implementation report", nil, false, false},
 			{"previously supported later report", "visual", "Owner's design choice recorded on this task", nil, true, false},
+			{"missing site proof", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"explicit human acceptance", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
 			{"contradiction followed by readback", "visual", "merged pull request in taskqorg/fleet", nil, false, true},
@@ -5047,7 +5072,7 @@ func TestSQLRules(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				sid, publisher, later := newID(), newID(), newID()
-				head, number := strings.Repeat(fmt.Sprint(i+1), 40), 2726+i
+				head, number := fmt.Sprintf("%040x", i+1), 2726+i
 				link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 				check := ""
 				director := testOwnerEmail
@@ -5080,8 +5105,12 @@ func TestSQLRules(t *testing.T) {
 				if human {
 					requirements["acceptance"] = "human"
 				}
-				created := call(t, "task_create", doc{"title": c.name, "projectId": project,
-					"completionRequirements": requirements, "resultDestination": c.destination}, 200)
+				body := doc{"title": c.name, "projectId": project, "completionRequirements": requirements, "resultDestination": c.destination}
+				missingSite := c.name == "missing site proof"
+				if missingSite {
+					body["expectedOutcome"] = "Verify https://visual.example.invalid/orders in the browser."
+				}
+				created := call(t, "task_create", body, 200)
 				task, _ := created["id"].(string)
 				if task == "" {
 					t.Fatalf("task_create did not return an ID: %v", created)
@@ -5232,8 +5261,8 @@ func TestSQLRules(t *testing.T) {
 						hub    bool
 						allow  bool
 					}{
-						{"site-agents", machine, "", false, !human && !offer.HumanOnly},
-						{"authorized Hub", owner, "", true, !human && !offer.HumanOnly},
+						{"site-agents", machine, "", false, !human && !offer.HumanOnly && !missingSite},
+						{"authorized Hub", owner, "", true, !human && !offer.HumanOnly && !missingSite},
 						{"task publisher", owner, "execution:" + publisher, false, false},
 						{"project viewer", viewer, "", false, false},
 					} {

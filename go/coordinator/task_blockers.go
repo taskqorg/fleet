@@ -230,7 +230,7 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 		if json.Unmarshal(row.Data, &offer) != nil {
 			offer = questionData{}
 		}
-		if err := checkVisualGapAuthority(q, t, offer); err != nil {
+		if err := checkVisualGapAuthority(q, t, deref(row.ExecutionID), offer); err != nil {
 			return err
 		}
 		return checkHumanAcceptance(q, t, actor(q, "operator"), offer.FailedCheckExecutionID != "")
