@@ -3,6 +3,10 @@
 WITH conversation AS (
   SELECT cs.id FROM session cs WHERE cs.bot_id = $1 AND cs.subject IS NULL AND cs.start_request IS NULL AND cs.tombstoned_at IS NULL
   ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1
+), active_execution AS MATERIALIZED (
+  -- Read the active-state index before filtering by bot and kind. An idle bot can otherwise scan terminal history.
+  SELECT id, session_id, state, started_at, seq, bot_id, kind, tombstoned_at
+  FROM execution WHERE state IN ('preparing', 'running', 'waiting') ORDER BY seq DESC
 ), active_run AS (
   SELECT coalesce(jsonb_agg(jsonb_build_object(
     'executionId', r.id, 'sessionId', r.session_id, 'subject', r.subject,
@@ -11,18 +15,21 @@ WITH conversation AS (
   FROM (
     SELECT e.id, e.session_id, e.state, e.started_at, e.seq,
            (SELECT rs.subject FROM session rs WHERE rs.id = e.session_id) AS subject
-    FROM execution e
+    FROM active_execution e
     WHERE e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-      AND e.state IN ('preparing', 'running', 'waiting')
       AND e.bot_id = (SELECT rs.bot_id FROM session rs WHERE rs.id = e.session_id AND rs.tombstoned_at IS NULL)
     ORDER BY e.seq DESC LIMIT 20
   ) r
 ), latest_run AS (
-  -- Resolve visible conversations once so the latest-run lookup does not recheck session RLS for each run.
-  SELECT e.started_at, e.updated_at, e.state FROM execution e
-  WHERE e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-    AND e.session_id = ANY(ARRAY(SELECT rs.id FROM session rs WHERE rs.bot_id = $1))
-  ORDER BY e.seq DESC LIMIT 1
+  -- Take one run per visible conversation using execution_session_agent_run before sorting across conversations.
+  SELECT r.started_at, r.updated_at, r.state FROM session rs
+  CROSS JOIN LATERAL (
+    SELECT e.started_at, e.updated_at, e.state, e.seq FROM execution e
+    WHERE e.session_id = rs.id AND e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+    ORDER BY e.seq DESC LIMIT 1
+  ) r
+  WHERE rs.bot_id = $1
+  ORDER BY r.seq DESC LIMIT 1
 )
 SELECT b.id, b.code, b.project_id, b.director, b.revision, b.memory_revision,
        cv.id AS conversation_id,

@@ -69,7 +69,7 @@ Other bots keep their focus and their director's rights.
 
 ## Home and spare host
 
-Bot detail reports the visible agent turn with the highest execution sequence as the latest run. Both the turn and its conversation must belong to the bot.
+Bot detail reports the visible agent turn with the highest execution sequence as the latest run. Both the turn and its conversation must belong to the bot. The lookup takes the newest eligible turn from each visible conversation, then takes the newest of those turns.
 
 Bot reads return up to 20 active turns newest first across the bot’s conversations, with the execution ID, session ID, subject, state and nullable start time. The nullable `conversationId` continues to identify the legacy subjectless destination. Stop all selects every visible active turn at the time of the request, including turns beyond the read limit. It uses the same authority and execution lifecycle as Stop.
 
