@@ -340,6 +340,8 @@ Version 1 exports only provider labels and provider-local subscription numbers f
 
 All numeric timestamps ending in `Ms` are Unix milliseconds, including the generation, reading and reset times. Percentages are percent used. The 24-hour and 7-day histories each contain 22 equal chronological buckets ending at the snapshot time. Each bucket uses its latest measured percentage. A bucket with no percentage is null.
 
+The history read uses the stored update time to select unarchived readings and hourly rollups for its range.
+
 Each subscription has two UTC calendar rollups, current month first. USD is the recorded subscription list-price estimate from `execution_spend`, and tokens are input and output totals. Null denotes missing spend or token evidence. The partial flag indicates incomplete measurements in the recorded rows. Estimated resets count window resets evidenced by an advancing reset deadline after the previous deadline passes. The reset estimate is null if the month has no observed reset deadlines or inferred resets.
 
 ### 9. Budgets
