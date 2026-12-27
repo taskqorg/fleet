@@ -543,12 +543,20 @@ func spanScope(p *Person, params map[string]string) string {
 	return "project_id IN {scope:Array(String)}"
 }
 
-// spanFilter is spanScope of the request's person; an outside agent also keeps to the projects the hub allows it.
+const exclusiveDiskProjectAttribute = "fleet.disk.project_scope"
+
+// spanFilter keeps span queries to the caller's projects and the hub's grant.
+// Only full-system readers can read the legacy disk spans, whose project ID
+// could be the first owner charged for shared bytes.
 func (q *Request) spanFilter(params map[string]string) string {
 	where := spanScope(q.person, params)
 	if q.hubSpanProjects != nil {
 		params["hub"] = clickhouseStrings(q.hubSpanProjects)
 		where = "(" + where + ") AND (project_id IS NULL OR project_id IN {hub:Array(String)})"
+	}
+	if !fullHostDiskAccess(q) {
+		where = "(" + where + ") AND (name NOT IN ('host.disk', 'host.disk.allocation') OR " +
+			"(name = 'host.disk' AND project_id IS NOT NULL AND attrs['" + exclusiveDiskProjectAttribute + "'] = 'exclusive'))"
 	}
 	return where
 }

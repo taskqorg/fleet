@@ -713,6 +713,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 	}
 	online, onlineErr := publishingOnlineHosts(q) // route rows read the publisher's state, not the host's own
 	now := nowMs()
+	fullDisk := fullHostDiskAccess(q)
 	out := make([]contract.HostRow, 0, len(ids))
 	for _, id := range ids {
 		o := obsByID[id]
@@ -802,12 +803,12 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 				}
 			}
 		}
-		if o != nil && o.Inventory != nil {
+		if fullDisk && o != nil && o.Inventory != nil {
 			d := o.Inventory.HostDiskReading
 			h.Disk = &d
 		}
 		coverage := "unknown"
-		if o != nil && o.Inventory != nil && h.RemovedAt == nil && h.LastSeenAt != nil &&
+		if fullDisk && o != nil && o.Inventory != nil && h.RemovedAt == nil && h.LastSeenAt != nil &&
 			now-int64(*h.LastSeenAt) < onlineMs && o.Inventory.AllocationReported {
 			if o.Inventory.freshAllocation(now) {
 				coverage = "complete"

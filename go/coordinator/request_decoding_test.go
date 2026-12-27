@@ -236,10 +236,16 @@ func TestRequestDecoding(t *testing.T) {
 		if err != nil || len(out.Spans) != 1 || !out.Truncated || out.Narrow == nil {
 			t.Fatalf("a cut reply: %+v, %v", out, err)
 		}
-		for _, want := range []string{"start < {to:", "addMicroseconds(start, intDiv(duration_ns, 1000)) >= {from:", "project_id IN {scope:", "project_id IN {hub:"} {
+		for _, want := range []string{"start < {to:", "addMicroseconds(start, intDiv(duration_ns, 1000)) >= {from:", "project_id IN {scope:", "project_id IN {hub:", "attrs['fleet.disk.project_scope'] = 'exclusive'"} {
 			if !strings.Contains(sql, want) {
 				t.Errorf("a range question lacks %q: %s", want, sql)
 			}
+		}
+		var trace contract.TelemetryTraceReply
+		reader := &Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Grants: []personGrant{{"project", "mine"}}}}
+		if err := readTraceSpans(reader, &trace, "name = 'host.disk'", map[string]string{}, 1); err != nil ||
+			!strings.Contains(sql, "attrs['fleet.disk.project_scope'] = 'exclusive'") {
+			t.Errorf("a scoped trace read was missing the exclusive disk filter: %v: %s", err, sql)
 		}
 		if _, err := ask(contract.TelemetryQueryRequest{At: &from}); err != nil || !strings.Contains(sql, "start <= {at:") {
 			t.Errorf("a moment: %v: %s", err, sql)

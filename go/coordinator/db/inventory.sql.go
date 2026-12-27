@@ -28,6 +28,92 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 	return result.RowsAffected(), nil
 }
 
+const inventoryDiskRuns = `-- name: InventoryDiskRuns :many
+WITH runs AS (
+  SELECT e.id, e.session_id, e.project_id, e.state, e.kind FROM execution e
+  WHERE e.host_id = $1::text AND e.session_id = ANY($2::text[])
+    AND e.kind IN ('agent_run', 'host_job') AND e.state IN ('preparing', 'running', 'waiting')
+  UNION
+  SELECT e.id, e.session_id, e.project_id, e.state, e.kind FROM execution e
+  WHERE e.host_id = $1::text AND e.id = ANY($3::text[])
+)
+SELECT r.id, coalesce(r.session_id, '')::text AS session_id, coalesce(r.project_id, '')::text AS project_id,
+       coalesce(w.workspace_key, '')::text AS workspace_key,
+       (r.state IN ('preparing', 'running', 'waiting'))::bool AS live,
+       (r.kind IN ('agent_run', 'host_job') AND r.state IN ('preparing', 'running', 'waiting'))::bool AS leases_workspace
+FROM runs r LEFT JOIN execution_workspace w ON w.execution_id = r.id
+`
+
+type InventoryDiskRunsParams struct {
+	Host     string
+	Sessions []string
+	TempRuns []string
+}
+
+type InventoryDiskRunsRow struct {
+	ID              string
+	SessionID       string
+	ProjectID       string
+	WorkspaceKey    string
+	Live            bool
+	LeasesWorkspace bool
+}
+
+// Only the reporting host's live workspaces and the runs whose temporary files it measured.
+func (q *Queries) InventoryDiskRuns(ctx context.Context, arg InventoryDiskRunsParams) ([]InventoryDiskRunsRow, error) {
+	rows, err := q.db.Query(ctx, inventoryDiskRuns, arg.Host, arg.Sessions, arg.TempRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InventoryDiskRunsRow
+	for rows.Next() {
+		var i InventoryDiskRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.WorkspaceKey,
+			&i.Live,
+			&i.LeasesWorkspace,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const inventoryDiskVisibleProjects = `-- name: InventoryDiskVisibleProjects :many
+SELECT id FROM definition
+WHERE kind = 'project' AND head > 0 AND retired_at IS NULL AND deleted_at IS NULL
+  AND id = ANY($1::text[])
+`
+
+// Read only the live definition IDs from this census, under the caller's project RLS.
+func (q *Queries) InventoryDiskVisibleProjects(ctx context.Context, projects []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, inventoryDiskVisibleProjects, projects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const inventoryExpiredWorktreeSnapshots = `-- name: InventoryExpiredWorktreeSnapshots :many
 SELECT DISTINCT s.id::text
 FROM session s

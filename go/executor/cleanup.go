@@ -241,6 +241,10 @@ func (seen diskFileScan) measure(d string, observe func(string, int64, bool)) (i
 }
 
 func (seen diskFileScan) measureFiles(d string, observe func(string, int64, bool), lastLinkOnly bool) (int64, bool) {
+	return seen.measureLinked(d, observe, lastLinkOnly, nil)
+}
+
+func (seen diskFileScan) measureLinked(d string, observe func(string, int64, bool), lastLinkOnly bool, link func(string, diskFileKey, int64, bool)) (int64, bool) {
 	var n int64
 	complete := true
 	_ = filepath.WalkDir(d, func(path string, e fs.DirEntry, err error) error {
@@ -266,11 +270,15 @@ func (seen diskFileScan) measureFiles(d string, observe func(string, int64, bool
 				return nil
 			}
 			key := diskFileKey{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}
-			if _, counted := seen[key]; counted {
+			_, counted := seen[key]
+			size := stat.Blocks * 512
+			if link != nil && stat.Nlink > 1 {
+				link(strings.TrimPrefix(path, d+string(filepath.Separator)), key, size, !counted)
+			}
+			if counted {
 				return nil
 			}
 			seen[key] = struct{}{}
-			size := stat.Blocks * 512
 			n += size
 			if observe != nil {
 				observe(strings.TrimPrefix(path, d+string(filepath.Separator)), size, false)

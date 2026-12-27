@@ -24,6 +24,8 @@ func init() {
 	hostRoute(contract.RouteInventory, hostInventory)
 }
 
+const maxInventorySessions = 5000
+
 // inventorySummary: the host's latest inventory as hosts_list shows it (HostDiskReading) plus the ids the leftovers
 // rule compares between two inventories.
 type inventorySummary struct {
@@ -32,6 +34,7 @@ type inventorySummary struct {
 	AllocatedBytes       *int64              `json:"allocatedBytes,omitempty"`
 	BudgetSwept          bool                `json:"budgetSwept,omitempty"`
 	IdleBytes            int64               `json:"idleBytes,omitempty"`
+	Footprint            *diskFootprint      `json:"footprint,omitempty"`
 	Leftovers            []string            `json:"leftovers,omitempty"` // teardown or unknown in this inventory
 	Repeated             int64               `json:"repeated"`            // of them, also leftovers in the previous inventory
 	Kept                 int64               `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
@@ -84,7 +87,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	branchScans := map[string]*contract.InventoryBranchScan{}
 	measuredAll := b.RetentionTeardown != nil && *b.RetentionTeardown && b.Disk != nil && b.Disk.SessionGoCacheCount != nil
 	for _, s := range b.Sessions {
-		if s.Id == "" || len(ids) >= 5000 {
+		if s.Id == "" || len(ids) >= maxInventorySessions {
 			measuredAll = false
 			continue
 		}
@@ -128,8 +131,13 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
 		out.BudgetSweepBytes = nil
 		summary.IdleBytes = 0
+		summary.Footprint = nil
 		attribution = make(map[string]contract.DiskProjectAllocation, len(b.DiskProjects))
 		for id, value := range b.DiskProjects {
+			if b.Footprint != nil && value.BaseCheckouts != nil {
+				shared := b.Footprint.SharedBaseBytes[id]
+				value.BaseCheckouts = new(*value.BaseCheckouts - min(max(0, shared), *value.BaseCheckouts))
+			}
 			attribution[id] = value
 		}
 		if outputKeys != nil {
@@ -169,6 +177,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			return err
 		}
 		projects := map[string]*contract.HostDiskProject{}
+		footprint, err := inventoryFootprint(q, host, b, ids[:len(bytes)])
+		if err != nil {
+			return err
+		}
 		var terminalKeep, outputOnlyLeftovers int64
 		outputOnlyComplete := measuredAll
 		closedComplete := measuredAll
@@ -176,7 +188,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		for _, r := range rows {
 			rowStarted, freshBefore := time.Now(), timing.fresh.elapsed
 			if _, reported := bytes[r.ID]; !reported {
-				_, err := inventoryTeardownOf(q, host, r, nil, false, nil)
+				_, err := inventoryTeardownOf(q, host, r, nil, false, nil, nil)
 				timing.recordRow(false, rowStarted, freshBefore)
 				if err != nil {
 					return err
@@ -203,10 +215,17 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 					closedComplete = false
 				}
 			}
-			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID])
+			var queued map[string]bool
+			if footprint != nil {
+				queued = map[string]bool{}
+			}
+			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID], queued)
 			if err != nil {
 				timing.recordRow(true, rowStarted, freshBefore)
 				return err
+			}
+			if footprint != nil {
+				footprint.addSession(r, verdict, queued)
 			}
 			if verdict == inventoryKeep && r.AllTerminal {
 				terminalKeep++
@@ -239,18 +258,24 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		}
 		if len(b.DiskSessionBytes) > 0 {
 			otherIDs := slices.Sorted(maps.Keys(b.DiskSessionBytes))
-			if len(otherIDs) > 5000 {
-				otherIDs = otherIDs[:5000]
+			if len(otherIDs) > maxInventorySessions {
+				otherIDs = otherIDs[:maxInventorySessions]
 			}
 			otherRows, err := q.db().InventorySessions(q.ctx(), otherIDs)
 			if err != nil {
 				return err
 			}
 			for _, r := range otherRows {
+				if footprint != nil {
+					footprint.addOtherSession(r, b.DiskSessionBytes[r.ID])
+				}
 				value := attribution[r.ProjectID]
 				value.Sessions = new(deref64(value.Sessions) + b.DiskSessionBytes[r.ID])
 				attribution[r.ProjectID] = value
 			}
+		}
+		if footprint != nil {
+			summary.Footprint = footprint.finish(b, attribution)
 		}
 		phaseStarted = time.Now()
 		if measuredAll {
@@ -464,7 +489,7 @@ func (s personalOutputScan) record(host string, at int64) {
 
 // inventoryTeardownOf uses the most recent launch for each workspace the
 // reporting host still holds. The delivery path visits the same launch set.
-func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan) (inventoryVerdict, error) {
+func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan, queuedWorkspaces map[string]bool) (inventoryVerdict, error) {
 	verdict := classifyInventory(r)
 	dehydrate := (verdict == inventoryRetained || verdict == inventoryDeferred && !r.Busy && !r.Uploading) &&
 		host != "" && !r.Bot && !r.Taskless && !r.Review && !r.Pipeline && !r.Archived && !r.TaskTerminal && !r.Accepted &&
@@ -595,6 +620,13 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		}
 		if _, queued := cmd.(agentCommand); queued && !dehydrate {
 			verdict = inventoryTeardown
+			if queuedWorkspaces != nil {
+				dir := ""
+				if last.Dispatch != nil {
+					dir = contract.WorkspaceDirectory(deref(last.Dispatch.WorkspaceKey))
+				}
+				queuedWorkspaces[dir] = true
+			}
 		}
 	}
 	return verdict, nil
@@ -650,6 +682,9 @@ func recordDiskAllocation(host string, at int64, summary inventorySummary, proje
 		_, span := obs.Start(obs.WithRun(context.Background(), obs.Run{ProjectID: project}), "host.disk", obs.KindCheck)
 		span.HostID = host
 		span.Set("fleet.disk.scope", "project")
+		if summary.Footprint != nil && !summary.Footprint.AttributionPartial {
+			span.Set(exclusiveDiskProjectAttribute, "exclusive")
+		}
 		if summary.AllocatedBytes == nil {
 			span.Set("fleet.disk.coverage", "partial")
 		}

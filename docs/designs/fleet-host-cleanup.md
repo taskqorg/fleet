@@ -265,6 +265,23 @@ The file census counts allocated 512-byte blocks once per device and inode acros
 
 `hosts_list` shows the latest reading as `disk`. `telemetry_disk {host?, project?, days}` returns the daily maximum per attribute from ClickHouse for trends. The artifact store keeps its own store readings.
 
+#### Current Fleet footprint
+
+`hosts_disk {hostId}` serves the coordinator's latest saved hourly inventory, in allocated bytes (512-byte inode blocks, deduplicated by device and inode). The legacy Disk chart adds session and host-service categories and shows project Go caches separately. The extended allocation also includes those caches and the measured Git base checkouts. Daily maxima are independent by attribute. Only the saved inventory can reconcile the current categories. The scope is the scanned Fleet roots, which can span volumes. Physical headroom and Garage/S3 usage are separate measurements. On copy-on-write filesystems, distinct inodes can still share extents.
+
+The footprint partitions the same census:
+
+- **Clean baseline:** releases, harnesses, configured base checkouts and reusable project Go caches. Baseline identifies roots kept between runs. It measures their current size and does not assert Git cleanliness.
+- **Active leased:** worktree bytes with a live execution on this host for that workspace, plus run temporary bytes with a live execution on this host.
+- **Idle/reclaimable:** worktree bytes of workspaces with queued teardown and run temporary bytes of known terminal executions on this host. A queued workspace does not make its siblings or other session files eligible. Orphan bytes without a coordinator lease or teardown decision are unclassified until the host reports removal. Actual freed space depends on cleanup guards and remaining links or extents.
+- **Retained:** other identified session and host service bytes, including the journal and spools. **Unclassified:** measured bytes without enough evidence to assign a lifecycle category. Retained and unclassified bytes remain visible so neither becomes a residual estimate of the clean baseline or idle overhead.
+
+The read follows existing host visibility. The full-system reply contains the measured host partition, host-shared components, project rows and bytes whose ownership could not be resolved. A base checkout used by several projects belongs to shared once. An inode charged to a worktree counts once across all observed workspace links. It is active while any of those workspaces has a lease and reclaimable when all have queued teardown. Cross-project workspace links are shared. An inode first charged outside worktrees keeps its original root category. Scoped callers get only authorized project rows and no host totals, shared or unassigned sums, or hidden-project counts. Legacy host-wide disk inventory, allocation counters and legacy disk spans require full-system visibility. Scoped telemetry reads, including trends, span queries and traces, use inventories that published exclusive project bytes. The free-space readings remain available through the headroom fields.
+
+The reply distinguishes a measured zero from missing coverage. An incomplete census or truncated session attribution yields partial coverage. Partial readings carry the bytes observed so far and can omit data. Only a complete allocation and complete attribution pass expose the authoritative total. An absent or stale report, removed or offline host, or executor without the footprint extension yields unknown. `coverageReason` gives the cause for an unknown or partial reading. Project rows are for measured roots or sessions and need no ClickHouse history. A missing project row has no measurement. `budgetBytes` is the current optional registration setting, independent of the census.
+
+The host protocol extension is additive. Install the coordinator first, then let the executors update and send their next inventory. Until that report arrives, the footprint is unknown and full-system consumers can still read the legacy fields. Older coordinators ignore the optional extension. The inventory retains the existing request bound and can omit the extension when a report has no room for it. The read uses the saved observation and performs no filesystem walk.
+
 ### Fleet disk budget
 
 A host can set `fleetMaxBytes` to a positive byte count through `hosts_register` or `hosts_update`. Null removes the budget. Fresh complete allocated-byte readings at or above this budget delay ordinary work on Linux. On Darwin the inode allocation budget is advisory because clones may share extents across inodes. Critical physical headroom delays ordinary work on every host. The wait reason is `disk_budget`; duty bots, cleanup, publishing and recovery remain admissible.
