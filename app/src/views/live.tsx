@@ -100,7 +100,7 @@ export function Live(props: { wall: boolean }) {
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   // Runs change many times a second (gateway calls): a timer only, as Runners reads them.
-  const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true });
+  const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true, revalidate: true });
   const failuresOp = useOp('executions_list', { needsYou: true }, { quiet: 30_000, every: 30_000 });
   const liveTasks = useView('live_tasks', () => prefsRead.value ? {...scopeIds(), timezone: zone()} : null, {quiet: 15_000, revalidate: true});
   const projectsOp = useOp('project_list', {});
@@ -399,19 +399,30 @@ export function Live(props: { wall: boolean }) {
   });
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
-  const scopedHostRuns = () => {
+  const hostScopeReady = () => prefsRead.value && runnersOp.state === 'current' &&
+    !runnersOp.awaitingReply && !runnersOp.stale && !runnersOp.error && !!runnersOp.data;
+  const hostExecutions = createMemo(() => runs().filter(run => run.kind !== 'tool_run'));
+  const scopedHostRuns = createMemo(() => {
     if (!prefsRead.value) return [];
-    if (!restricted()) return runs();
-    if (liveTasks.state !== 'current' || liveTasks.awaitingReply || liveTasks.stale || liveTasks.error) return [];
-    return runs().filter(run => run.taskId && taskById().has(run.taskId));
-  };
+    if (!restricted()) return hostExecutions();
+    if (!hostScopeReady()) return [];
+    const { projectIds, excludeProjectIds } = scopeIds();
+    return hostExecutions().filter(run => {
+      // Null is the released No project value. An older reply without the field proves no membership.
+      if (run.projectId === undefined) return false;
+      const project = run.projectId ?? '-';
+      return (!projectIds || projectIds.includes(project)) && !excludeProjectIds?.includes(project);
+    });
+  });
+  const hostScopePartial = () => restricted() && (!hostScopeReady() || hostExecutions().some(run => run.projectId === undefined));
   const runsRecordedFrom = () => {
     const data = runnersOp.data;
-    if (!data || runnersOp.error) return chartEnd();
-    if (!runsCapped() && !restricted()) return Math.ceil((data.serverNow - DAY) / HOUR) * HOUR;
-    const retained = scopedHostRuns().filter(run => run.kind !== 'tool_run' && run.endedAt != null);
+    if (!data || runnersOp.error || hostScopePartial()) return chartEnd();
+    const from = Math.ceil((data.serverNow - DAY) / HOUR) * HOUR;
+    if (!runsCapped()) return from;
+    const retained = hostExecutions().filter(run => run.endedAt != null);
     const first = Math.min(chartEnd(), ...retained.map(run => run.endedAt!));
-    return Math.max(Math.ceil((data.serverNow - DAY) / HOUR) * HOUR, Math.ceil(first / HOUR) * HOUR);
+    return Math.max(from, Math.ceil(first / HOUR) * HOUR);
   };
   const failures = createMemo(() => new Map((failuresOp.data?.executions ?? []).filter(e => e.failure).map(e => [e.id, e])));
   const taskById = createMemo(() => new Map([...(liveTasks.data?.open ?? []), ...(liveTasks.data?.completed ?? [])].map(t => [t.id, t])));
@@ -603,7 +614,7 @@ export function Live(props: { wall: boolean }) {
   // A figure that cannot be known says why, never 0 or "?": the run read failed or is loading, or a price is missing.
   const runsGone = () => runnersOp.data ? undefined : runnersOp.error ? 'Run data could not be read. Retrying.' : 'Loading run data…';
   // executions_runners sends the newest 500 runs (tool calls apart): the 6 h count is whole only when they reach back past 6 h.
-  const runsCapped = createMemo(() => runs().filter(r => r.kind !== 'tool_run').length >= 500);
+  const runsCapped = createMemo(() => hostExecutions().length >= 500);
   const failedCapped = createMemo(() => {
     const own = runs().filter(r => r.kind !== 'tool_run');
     return own.length >= 500 && !own.some(r => (r.startedAt ?? r.endedAt ?? Infinity) <= now() - 6 * HOUR);
@@ -1087,7 +1098,7 @@ export function Live(props: { wall: boolean }) {
                   history={hostHistory.data} hourly={hostHourly} fresh={fresh} now={now()} cursor={hourCursor}
                   stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)} passive={props.wall}
                   opened={selectedHost()} onOpened={selectHost}
-                  names={hostNames} runs={scopedHostRuns()} partial={restricted() || runsCapped() || !runnersOp.data || !!runnersOp.error}
+                  names={hostNames} runs={scopedHostRuns()} partial={hostScopePartial() || runsCapped() || !runnersOp.data || !!runnersOp.error}
                   recordedFrom={runsRecordedFrom()} stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
                   resources={(host, hourly, info) => <LiveHostResources host={host()} now={now()} hourly={hourly()}
                     legacy={hostHistory.data?.hosts.find(point => point.hostId === host().id)?.buckets.at(-1)}

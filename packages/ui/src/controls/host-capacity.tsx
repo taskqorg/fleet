@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { HostRow, LiveHostHistoryReply, LiveHostHourly, RunnerRun } from '../../../../contracts/generated/ops.ts';
 import { LiveChevron } from './live-chevron.tsx';
@@ -71,7 +71,8 @@ export function HostCapacity(p: {
       const expanded = () => !p.passive && p.opened === id;
       const hourly = p.hourly(id);
       const ownRuns = () => p.runs.filter(run => run.hostId === id && run.kind !== 'tool_run');
-      const allowedRuns = () => new Set(ownRuns().map(run => run.id));
+      const allowedRuns = createMemo(() => new Set(ownRuns().map(run => run.id)));
+      const currentRuns = () => host().runs?.filter(run => !p.focused || allowedRuns().has(run.id));
       const selected = () => hourly()?.points.find(point => point.fromMs === p.cursor.selected);
       const starts = () => p.cursor.selected == null ? p.historyStale ? undefined : startsLastHour(id) : selected()?.starts;
       const related = () => p.relatedTask && ownRuns().some(run => run.taskCode === p.relatedTask);
@@ -111,7 +112,7 @@ export function HostCapacity(p: {
               {p.resources(host, hourly, true)}
             </div>
             <Show when={!p.passive}>
-              <HostTimeline host={online(host()) ? host() : undefined}
+              <HostTimeline host={online(host()) ? host() : undefined} currentRuns={currentRuns()} scoped={p.focused}
                 slots={band()?.slots?.filter(slot => slot.state !== 'idle' &&
                   (!p.focused || slot.state !== 'busy' || !!slot.returnKey && allowedRuns().has(slot.returnKey.slice(`slot:${id}:`.length)))) ?? []}
                 runs={ownRuns()} jobsCeiling={jobsCeiling()} partial={p.partial} recordedFrom={p.recordedFrom} now={p.now}

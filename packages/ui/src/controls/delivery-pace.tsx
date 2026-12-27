@@ -58,10 +58,15 @@ export function DeliveryPace(p: {
   const clearFromPage = (mount: HTMLElement) => {
     const page = mount.parentElement;
     const scroller = page?.closest<HTMLElement>('.shell-main');
-    const bottom = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
+    const bounds = scroller?.getBoundingClientRect();
+    const visible = bounds && document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const anchor = visible && page?.contains(visible) && !mount.contains(visible) ? visible : mount.nextElementSibling;
+    const top = anchor?.getBoundingClientRect().top;
     clearSelection();
     requestAnimationFrame(() => {
-      if (scroller?.isConnected) scroller.scrollTop = scroller.scrollHeight - bottom;
+      if (scroller?.isConnected && anchor?.isConnected && top !== undefined) {
+        scroller.scrollTop += anchor.getBoundingClientRect().top - top;
+      }
       page?.focus({ preventScroll: true });
     });
   };

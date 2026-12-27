@@ -15,6 +15,7 @@ type TrackPoint = { trackId: string; time: number; runId?: string; bin?: number;
 
 export function HostTimeline(p: {
   slots: readonly WorkerSlotProps[]; host?: HostRow; runs: readonly RunnerRun[];
+  currentRuns: HostRow['runs']; scoped?: boolean;
   partial: boolean; recordedFrom: number; now: number; cursor: LiveHourCursor; jobsCeiling: number;
   relatedTask?: string; onRelatedTask?: (code?: string) => void;
 }) {
@@ -121,7 +122,7 @@ export function HostTimeline(p: {
     return plot().spans.filter(span => span.kind === 'job' && span.from >= from && span.from < from + hostActivityBucket);
   };
   const concurrent = () => plot().spans.filter(span => span.kind !== 'job' && span.from <= (time() ?? 0) && span.until >= (time() ?? 0));
-  const phases = createMemo(() => (p.host?.runs ?? []).reduce((counts, run) => {
+  const phases = createMemo(() => (p.host ? p.currentRuns ?? [] : []).reduce((counts, run) => {
     const phase = run.phase ?? run.state;
     if (phase === 'running') counts.running++;
     if (phase === 'preparing') counts.preparing++;
@@ -155,10 +156,10 @@ export function HostTimeline(p: {
 
   return <section ref={chart} tabindex="-1" class="slot-past host-time" aria-label="Run history">
     <div class="ht-info">
-      <Show when={p.host}><span data-ink="task">{phases().running} running</span>
+      <Show when={p.host}><span data-ink="task">{p.scoped && p.partial ? '≥' : ''}{phases().running} running</span>
         <Show when={phases().preparing}><span data-ink="prep">{phases().preparing} preparing</span></Show>
         <Show when={phases().finishing}><span>{phases().finishing} finishing</span></Show>
-        <Show when={p.host!.running > phases().running + phases().preparing + phases().finishing}>
+        <Show when={!p.scoped && p.host!.running > phases().running + phases().preparing + phases().finishing}>
           <span>Some phases unavailable</span>
         </Show></Show>
       <Show when={p.host?.slotLimit != null}><span>{Math.max(0, p.host!.slotLimit! - p.host!.running)} free</span></Show>
