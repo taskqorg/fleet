@@ -198,21 +198,29 @@ func (s *acpSession) prompt() M {
 
 // ACP v1 peers may expose the model and mode through select options instead of the legacy fields.
 func acpSelect(result acpResult, category, value, pinnedID string) *acpConfigOption {
-	for _, opt := range result.configOptions() {
+	options := result.configOptions()
+	if i := acpSelectIndex(options, category, value, pinnedID); i >= 0 {
+		return &options[i]
+	}
+	return nil
+}
+
+func acpSelectIndex(options []acpConfigOption, category, value, pinnedID string) int {
+	for i, opt := range options {
 		id, kind := opt.ID, opt.Category
 		if (kind != category && (kind != "" || id != category)) || opt.Type != "select" ||
 			id == "" || pinnedID != "" && id != pinnedID {
 			continue
 		}
 		if value == "" || opt.CurrentValue == value || acpSelectHas(opt, value) {
-			return &opt
+			return i
 		}
 		// Only the primary mode can establish the session's access policy.
 		if category == "mode" {
 			break
 		}
 	}
-	return nil
+	return -1
 }
 
 func acpValuesHave(values []acpOptionValue, value string) bool {
