@@ -78,6 +78,7 @@ type deliveryMergedPR struct {
 	Release           string                  `json:"release,omitempty"`
 	DeliveredAt       string                  `json:"deliveredAt,omitempty"`
 	Delivered         bool                    `json:"-"`
+	ChangedFiles      []installedChangedFile  `json:"changedFiles,omitempty"`
 	ReleaseTarget     string                  `json:"releaseTarget,omitempty"`
 	ObservedOn        []taskDeliveryHostProof `json:"-"`
 	RollbackConfirmed bool                    `json:"rollbackConfirmed,omitempty"`
@@ -203,24 +204,25 @@ type ghPullHead struct {
 	} `json:"repo"`
 }
 type ghPull struct {
-	Number     int64      `json:"number"`
-	NodeID     string     `json:"node_id"`
-	Title      string     `json:"title"`
-	Body       string     `json:"body"`
-	URL        string     `json:"html_url"`
-	Draft      bool       `json:"draft"`
-	Mergeable  *bool      `json:"mergeable"`
-	MergeState string     `json:"mergeable_state"`
-	State      string     `json:"state"`
-	Commits    int        `json:"commits"`
-	CreatedAt  string     `json:"created_at"`
-	UpdatedAt  string     `json:"updated_at"`
-	ClosedAt   string     `json:"closed_at"`
-	MergedAt   *string    `json:"merged_at"`
-	MergeSHA   string     `json:"merge_commit_sha"`
-	AutoMerge  any        `json:"auto_merge"`
-	Head       ghPullHead `json:"head"`
-	Base       ghPullHead `json:"base"`
+	Number       int64      `json:"number"`
+	NodeID       string     `json:"node_id"`
+	Title        string     `json:"title"`
+	Body         string     `json:"body"`
+	URL          string     `json:"html_url"`
+	Draft        bool       `json:"draft"`
+	Mergeable    *bool      `json:"mergeable"`
+	MergeState   string     `json:"mergeable_state"`
+	State        string     `json:"state"`
+	Commits      int        `json:"commits"`
+	ChangedFiles *int       `json:"changed_files"`
+	CreatedAt    string     `json:"created_at"`
+	UpdatedAt    string     `json:"updated_at"`
+	ClosedAt     string     `json:"closed_at"`
+	MergedAt     *string    `json:"merged_at"`
+	MergeSHA     string     `json:"merge_commit_sha"`
+	AutoMerge    any        `json:"auto_merge"`
+	Head         ghPullHead `json:"head"`
+	Base         ghPullHead `json:"base"`
 }
 
 func ghPullAutoMergeMethod(v any) string {
@@ -760,6 +762,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 				if err := fleetInstallationFromVersions(pollCtx, a, project, pr, rollout, releases); err != nil {
 					log.Printf("delivery %s task installation for PR %d: %v", name, pr.Number, err)
 				}
+			}
+		}
+		if strings.EqualFold(name, githubPublicRepo) {
+			if err := observeMinorUIInstalledFiles(pollCtx, a, merged); err != nil {
+				log.Printf("delivery %s installed PR files: %v", name, err)
 			}
 		}
 		facts := githubDeliveryFacts(g, observedAt)

@@ -205,3 +205,88 @@ func fleetInstallationFromVersions(ctx context.Context, a *App, project string, 
 	pr.Delivered, pr.ReleaseCovered, pr.InstalledOn = true, true, hosts
 	return nil
 }
+
+// The PR file endpoint returns at most 100 paths. A short or truncated
+// response leaves file scope unknown. Recheck the merged change's identity
+// and count after reading the file list.
+func installedGitHubFiles(ctx context.Context, read gitLabDeliveryRead, pr deliveryMergedPR) ([]installedChangedFile, error) {
+	args := map[string]string{"number": strconv.FormatInt(pr.Number, 10)}
+	var files []installedChangedFile
+	if err := readGitLabDelivery(ctx, read, "pull_files", args, &files); err != nil {
+		return nil, err
+	}
+	var pull ghPull
+	if err := readGitLabDelivery(ctx, read, "pull_get", args, &pull); err != nil {
+		return nil, err
+	}
+	if pull.URL != pr.URL || pull.Head.SHA != pr.HeadSHA || pull.MergeSHA != pr.MergeSHA ||
+		pull.MergedAt == nil || pull.ChangedFiles == nil || *pull.ChangedFiles != len(files) {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(files))
+	for _, file := range files {
+		if file.Path == "" || seen[file.Path] {
+			return nil, nil
+		}
+		seen[file.Path] = true
+	}
+	return files, nil
+}
+
+func observeMinorUIInstalledFiles(ctx context.Context, a *App, prs []deliveryMergedPR) error {
+	projects := map[string]string{}
+	retained := map[string][]installedChangedFile{}
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		matches, err := findTaskDeliveryMatches(q, prs)
+		if err != nil {
+			return err
+		}
+		for _, match := range matches {
+			if match.projectID != "fleet" || !taskDeliveryInstalled(match.pr) {
+				continue
+			}
+			t, err := taskLoad(q, match.taskID)
+			if err != nil {
+				return err
+			}
+			if !minorUITask(t) {
+				continue
+			}
+			projects[match.pr.URL] = match.projectID
+			_, old, _, err := retainedTaskInstallation(q, t, nil)
+			if err != nil {
+				return err
+			}
+			if old.URL == match.pr.URL && old.HeadSHA == match.pr.HeadSHA && old.MergeSHA == match.pr.MergeSHA {
+				retained[old.URL] = old.ChangedFiles
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	var failures error
+	for i := range prs {
+		pr := &prs[i]
+		project := projects[pr.URL]
+		if project == "" {
+			continue
+		}
+		if files := retained[pr.URL]; len(files) > 0 {
+			pr.ChangedFiles = files
+			continue
+		}
+		owner, repo, _ := strings.Cut(pr.Repo, "/")
+		files, err := installedGitHubFiles(ctx, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+			args["owner"], args["repo"] = owner, repo
+			raw, _, err := githubRead(ctx, a, project, tool, args)
+			return raw, err
+		}, *pr)
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("PR %d: %w", pr.Number, err))
+			continue
+		}
+		pr.ChangedFiles = files
+	}
+	return failures
+}

@@ -1868,6 +1868,8 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
+	HumanOnly              bool               `json:"humanOnly,omitempty"`
+	InstalledGap           string             `json:"installedGap,omitempty"`
 	TaskFailureTriage      *taskFailureTriage `json:"taskFailureTriage,omitempty"`
 	BlockerBot             string             `json:"blockerBot,omitempty"`
 	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
@@ -1890,10 +1892,14 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 }
 
 func checkHumanAcceptance(q *Request, t db.Task, by string, forceHuman bool) error {
-	if forceHuman && !taskRequiresHuman(t) && (by == deliveryActor || !mayDecideTask(q, t.ID)) {
+	view := acceptancePolicyView(t)
+	if view.visual && !answersInPerson(q) {
+		return fail(403, "An independent person must accept the visual result.")
+	}
+	if forceHuman && !view.human && (by == deliveryActor || !mayDecideTask(q, t.ID)) {
 		return fail(403, "This result needs a decision of somebody other than the task's own run")
 	}
-	if taskRequiresHuman(t) {
+	if view.human {
 		if q.hubFleet != nil {
 			return fail(403, "This result requires human acceptance")
 		}
@@ -1910,6 +1916,15 @@ func checkHumanAcceptance(q *Request, t db.Task, by string, forceHuman bool) err
 
 // answerableOffer checks the current result and authority for both decision display and submission.
 func answerableOffer(q *Request, row db.Question, data questionData) (taskAcceptanceResult, error) {
+	if data.HumanOnly {
+		t, err := taskLoad(q, deref(row.TaskID))
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		if data.Delivery == nil || !mayAcceptInstalledGap(q, t, *data.Delivery) {
+			return taskAcceptanceResult{}, fail(403, "An independent project operator must decide this offer. Only the Fleet owner can waive minor-UI evidence.")
+		}
+	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), row.TaskID)
 	if err != nil {
 		return taskAcceptanceResult{}, err
@@ -4066,11 +4081,24 @@ func init() {
 		var delivery *deliveryMergedPR
 		if q.hubFleet != nil || q.agent != "" {
 			offer.AutoAccept, delivery, err = requestedAutoAcceptance(q, t)
-			if err != nil {
-				return none, err
+		}
+		if err == nil {
+			_, err = requestAcceptanceWithDelivery(q, offer, r.ArtifactIds, r.Text, actor(q, "operator"), delivery)
+		}
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 && r.ArtifactIds == nil {
+			pending, readErr := q.db().TaskHasPendingWork(q.ctx(), &id)
+			if readErr != nil {
+				return none, readErr
+			}
+			pr, gap, readErr := installedHumanOffer(q, t, pending)
+			if readErr != nil {
+				return none, readErr
+			}
+			if gap != "" {
+				err = retainInstalledHumanOffer(q, t, pr, gap, actor(q, "operator"))
 			}
 		}
-		_, err = requestAcceptanceWithDelivery(q, offer, r.ArtifactIds, r.Text, actor(q, "operator"), delivery)
 		if err != nil {
 			return none, err
 		}

@@ -187,7 +187,8 @@ func deliveryProofReconcile(q *Request, req *contract.DeliveryProofReconcileRequ
 		verdict := deliveryReconcileVerdict{Verdict: string(*req.Verdict), Reason: reason, Anomaly: anomaly, Provider: live.pr, ReadAt: live.at}
 		verdict.ProblemID, err = problemRaiseID(sub, "delivery-proof-reconcile", Problem{
 			Cause: "delivery-proof-reconcile:" + t.ID + ":" + fingerprint, ProjectID: req.ProjectId,
-			Text: fmt.Sprintf("%s delivery proof settled as %s. %s Reason: %s", firstString(deref(t.Code), t.Title), verdict.Verdict, anomaly.Message, reason),
+			Text: fmt.Sprintf("%s. %s. %s Reason: %s", firstString(deref(t.Code), t.Title),
+				deliveryVerdictLabel(verdict.Verdict), anomaly.Message, reason),
 			Data: struct {
 				TaskID string `json:"taskId"`
 				deliveryReconcileVerdict
@@ -242,16 +243,17 @@ func deliveryReconcileTask(q *Request, project, id string) (db.Task, error) {
 func reconcileProofSubject(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, fingerprint string) (forgeChange, error) {
 	if proof.TaskID == "" || deliveryProofFingerprint(pr) != fingerprint ||
 		!deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) {
-		return forgeChange{}, fail(409, "The scoped retained proof no longer matches this fingerprint")
+		return forgeChange{}, fail(409, "The linked change has new evidence. Refresh the installation details before deciding.")
 	}
 	return proofForgeChange(proof, pr), nil
 }
 
 func deliveryReconcileReady(q *Request, t db.Task, verdict string) error {
-	if taskRequiresHuman(t) || needsDesignSelection(t) || minorUITask(t) {
-		return fail(409, "The task requires the ordinary human or visual acceptance path")
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil {
+		return err
 	}
-	if err := installedDispositionReady(q, t); err != nil {
+	if err := d.ready(); err != nil {
 		return err
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
@@ -259,7 +261,10 @@ func deliveryReconcileReady(q *Request, t db.Task, verdict string) error {
 		return err
 	}
 	action := reconcileDeliveryProof
-	if verdict == "accepted_with_gap" {
+	if verdict == "accepted_with_gap" && d.policy.autoAccept(d.delivery) {
+		if err := installedDispositionReady(q, t); err != nil {
+			return err
+		}
 		action = "complete_with_gap"
 	}
 	return recoveryControlReady(q, t, latest, "delivery", action, false, false)
@@ -271,7 +276,27 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 	case "accepted_with_gap":
 		if pr.Stage != "merged" || pr.HeadSHA != old.HeadSHA || !validCommitSHA(pr.MergeSHA) ||
 			pr.MergeSHA != old.MergeSHA || pr.MergedAt != old.MergedAt || !taskDeliveryInstalled(old) {
-			return fail(409, "The provider must confirm the exact retained installed merge")
+			return fail(409, fmt.Sprintf("%s The forge shows %s with head %s and merge %s.",
+				installedChangeLabel(old), pr.Stage, pr.HeadSHA, pr.MergeSHA))
+		}
+		if !acceptancePolicyView(t).autoAccept(old) {
+			if !q.person.Owner || !mayAcceptInstalledGap(q, t, old) {
+				return fail(403, "Only the Fleet owner may waive missing evidence here. Request an offer to review the installed change.")
+			}
+			current, gap, err := installedHumanOffer(q, t, false)
+			if err != nil {
+				return err
+			}
+			if gap == "" || !sameDeliveryRef(&current, &old) {
+				return fail(409, installedChangeLabel(old)+" No missing evidence was found for a waiver. Request ordinary acceptance.")
+			}
+			detail := gap + " Owner's reason: " + reason
+			if err := acceptTaskResult(q, t.ID, actor(q, "operator"), nil, acceptanceBasis{
+				delivery: &current, gap: true, gapDetail: detail,
+			}); err != nil {
+				return err
+			}
+			return recordDeliveredGap(q, t, deliveredGap{delivery: current, kind: "human_acceptance", detail: detail})
 		}
 		plan, err := planRecoveryDeliveredGapFor(q, t, nil)
 		if err != nil {
@@ -382,7 +407,21 @@ func inspectDeliveryProof(q *Request, t db.Task, snapshot deliveryState) (contra
 	if errors.Is(err, errAcceptancePolicy) {
 		out.Predicate, out.Message, err = "other_refusal", err.Error(), nil
 	}
+	if err == nil && taskDeliveryInstalled(pr) {
+		out.Message = installedChangeLabel(pr) + " " + out.Message
+	}
 	return out, proof, pr, err
+}
+
+func deliveryVerdictLabel(verdict string) string {
+	switch verdict {
+	case "accepted_with_gap":
+		return "Installed change accepted with missing evidence"
+	case "superseded":
+		return "A new head replaced the previous head on the same open change"
+	default:
+		return "The forge confirmed the change closed without merging"
+	}
 }
 
 func deliveryProofBlocker(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (string, string, error) {

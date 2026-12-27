@@ -137,13 +137,12 @@ func evaluateDeliveryGapAttempts(q *Request, t db.Task, key string, attempts []d
 }
 
 func installedDispositionReady(q *Request, t db.Task) error {
-	if t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return fail(409, "The task is paused or Held")
-	}
-	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+	d, err := evaluateInstalledDisposition(q, t, nil, time.Now())
+	if err != nil {
 		return err
-	} else if wait.Reason != "" {
-		return fail(409, wait.Reason)
+	}
+	if err := d.ready(); err != nil {
+		return err
 	}
 	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil {
@@ -283,7 +282,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		return recordDeliveredGap(q, t, plan)
 	}
-	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
+	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t, plan.delivery) {
 		if plan.kind == gapRequiredOriginal {
 			plan.detail += " The task is complete. If the originals are still needed, track the missing evidence in a follow-up for this head."
 		}
@@ -292,7 +291,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		// A task that Fleet may accept by itself records that here, or the tasks after it never start. A change closed
 		// without a merge delivered nothing.
-		if plan.kind != gapChangeClosed && gapAutoAcceptance(q, t) {
+		if plan.kind != gapChangeClosed && gapAutoAcceptance(q, t, plan.delivery) {
 			missing, err := taskSiteProofMissing(q, t, "")
 			if err != nil {
 				return err
@@ -355,7 +354,7 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (installe
 		}
 		return installedNoDecision, err
 	}
-	if gapAutoAcceptance(q, current) && (plan.kind == gapRequiredOriginal || plan.kind == gapRecoveryLease) {
+	if gapAutoAcceptance(q, current, plan.delivery) && (plan.kind == gapRequiredOriginal || plan.kind == gapRecoveryLease) {
 		if err := checkInstalledOriginalUpload(q, current, plan.delivery); err != nil {
 			return installedNoDecision, err
 		}
@@ -419,14 +418,8 @@ func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMerged
 	return nil
 }
 
-func gapAutoAcceptance(q *Request, t db.Task) bool {
-	req, err := taskAcceptancePolicy(t)
-	return err == nil && gapAutoAcceptanceAllowed(t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
-}
-
-func gapAutoAcceptanceAllowed(t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) bool {
-	return !taskRequiresHuman(t) && designImpactOf(t.CompletionRequirements) != "visual" &&
-		policy.autoAccept && (req.AutoAccept == nil || *req.AutoAccept)
+func gapAutoAcceptance(q *Request, t db.Task, pr deliveryMergedPR) bool {
+	return acceptancePolicyView(t).autoAccept(pr) && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept
 }
 
 func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification) (bool, string, error) {
@@ -909,7 +902,7 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	if err != nil {
 		return none, err
 	}
-	autoAccept := gapAutoAcceptanceAllowed(t, req, policy)
+	autoAccept := acceptancePolicyView(t).autoAccept(pr) && policy.autoAccept
 	if allowUnadmitted && !autoAccept {
 		return none, fail(409, "This result requires human acceptance")
 	}

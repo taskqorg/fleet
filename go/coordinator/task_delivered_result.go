@@ -44,7 +44,10 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}, ResultId: strPtr(b.resultID)}
 	if b.delivery != nil {
 		p := b.delivery
-		fact := fmt.Sprintf("delivery proof for %s #%d (%s)", p.Repo, p.Number, p.Stage)
+		fact := fmt.Sprintf("%s change #%d, %s", p.Repo, p.Number, p.Stage)
+		if p.Stage == string(contract.DeliveryStageInstalled) {
+			fact = installedChangeLabel(*p)
+		}
 		if p.Release != "" {
 			fact += ", release " + p.Release
 		}
@@ -126,14 +129,18 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	if !ok || (deref(t.WaitReason) != deliveredResult && (t.State != db.TaskStatePaused || offer.PausedProof == "")) {
 		return nil
 	}
-	canSettle := maySettleDeliveredResult(q, t, true)
+	canSettle := maySettleDeliveredResult(q, t, true) && (!offer.HumanOnly || offer.Delivery != nil && mayAcceptInstalledGap(q, t, *offer.Delivery))
 	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
 		canSettle = mayJudgeNoChange(q, t)
 	}
 	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == ""
+	var humanOnly *bool
+	if offer.HumanOnly {
+		humanOnly = ptr(true)
+	}
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
-		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: canSettle,
+		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: canSettle, HumanOnly: humanOnly,
 	}
 }
 
@@ -147,7 +154,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 		return err
 	}
 	before, exists := deliveredTaskResultOf(t)
-	if exists && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
+	if exists && !data.HumanOnly && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
 		return nil
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
@@ -214,6 +221,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
+	if offer.HumanOnly && !reopen && (offer.Delivery == nil || !mayAcceptInstalledGap(q, t, *offer.Delivery)) {
+		return empty, fail(403, "An independent project operator must decide this offer. Only the Fleet owner can waive minor-UI evidence.")
+	}
 	if reopen {
 		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return empty, err
@@ -247,15 +257,27 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 			return empty, fail(409, "Acceptance must select offered originals and retain required artifacts")
 		}
 	}
-	basis, err := checkedAcceptanceBasis(q, t, offer.Delivery, "", offer.FailedCheckExecutionID != "")
+	delivery := offer.Delivery
+	if offer.HumanOnly {
+		delivery = selected.delivery
+	}
+	basis, err := checkedAcceptanceBasis(q, t, delivery, "", offer.FailedCheckExecutionID != "" || offer.HumanOnly)
 	if err != nil {
 		return empty, err
 	}
 	basis.resultID = offer.ResultID
 	basis.failedCheck(offer.FailedCheckExecutionID, offer.Summary)
 	basis.executionID = selected.id
+	if offer.HumanOnly {
+		basis.gap, basis.gapDetail = true, offer.InstalledGap
+	}
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
+	}
+	if offer.HumanOnly {
+		if err := recordDeliveredGap(q, t, deliveredGap{delivery: *selected.delivery, kind: "human_acceptance", detail: offer.InstalledGap}); err != nil {
+			return empty, err
+		}
 	}
 	return taskDetail(q, t.ID)
 }
