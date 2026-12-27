@@ -159,7 +159,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `web` grant where Fleet has no site declaration, or the matching current declared grant with
   the same identity. The approved declared target reuses Fleet's existing private site-agents token.
   Before saving a production PNG the adapter rechecks the provider identity with that token and
-  revalidates the grant generation. The adapter allows only read requests
+  revalidates the grant generation. The private POST to Fleet's read-only `/api/ops/me` sends the
+  exact granted origin as its `Origin` header and refuses redirects. The adapter allows only read requests
   on production during verification. The host must advertise `fleet-production-capture-v1`.
   The declared verification target uses that credential only in an eligible managed verification
   session. It is excluded from automatic selection, task defaults and standalone site passes.

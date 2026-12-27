@@ -1317,6 +1317,10 @@ function fetchProduction(url, method, signal) {
   for (const {name,value} of authority.values()) headers.set(name,value);
   const options = {method,headers,mode:'same-origin',redirect:'error',cache:'no-store',signal};
   if (method === 'POST') {
+    // Node fetch does not supply the Origin that Fleet requires for its read-only identity POST.
+    if (cfg.production?.fleetReadOnly && url.href === `${cfg.production.origin}/api/ops/me`) {
+      headers.set('Origin', url.origin);
+    }
     headers.set('Content-Type','application/json');
     options.body = '{}';
   }
