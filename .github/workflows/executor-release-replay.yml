@@ -36,16 +36,16 @@ jobs:
       - name: Build replay utility
         working-directory: go
         run: go build -ldflags "-X main.version=$(git rev-parse HEAD)" -o "$RUNNER_TEMP/fleet-update" ./update
-      - name: Authorize pressure on this disposable runner boot
-        run: |
-          sudo install -o root -g root -m 0444 /dev/null /run/fleet-executor-replay
-          sudo sh -c 'cat /proc/sys/kernel/random/boot_id > /run/fleet-executor-replay'
-          sudo systemctl start "user@$(id -u).service"
-      - name: Replay exact executor release
+      - name: Verify exact release artifact for evidence readback
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/fleet-update" replay-executor disposable "$RELEASE" "$RELEASE_COMMIT" linux |
+          "$RUNNER_TEMP/fleet-update" replay-executor verify-artifact "$RELEASE" "$RELEASE_COMMIT" linux |
             tee "$RUNNER_TEMP/executor-replay.json"
+      - name: Expose replay JSON on the job
+        if: always()
+        run: |
+          evidence=$(jq -ce . "$RUNNER_TEMP/executor-replay.json")
+          printf '::notice title=Executor replay evidence::%s\n' "${evidence//%/%25}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

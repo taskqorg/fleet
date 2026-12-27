@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +35,7 @@ type replayRecord struct {
 	Receipt                                                                                  *contract.Receipt      `json:",omitempty"`
 	Scope                                                                                    json.RawMessage        `json:",omitempty"`
 	SwapBefore, SwapAfter                                                                    []string               `json:",omitempty"`
+	SwapUsedBeforeKiB, SwapUsedAfterKiB                                                      *map[string]uint64     `json:",omitempty"`
 	StartupAt                                                                                *time.Time             `json:",omitempty"`
 }
 
@@ -147,7 +149,7 @@ func (r *replayRecord) runReplay(root, release, ver string) error {
 			return fmt.Errorf("runtime unavailable: fixture interpreter: %w", err)
 		}
 		var err error
-		r.SwapBefore, err = replaySwap()
+		r.SwapBefore, r.SwapUsedBeforeKiB, err = replaySwap()
 		if err != nil {
 			return fmt.Errorf("host swap before unavailable: %w", err)
 		}
@@ -277,27 +279,35 @@ func authorizeReplayPressure(bootID string) error {
 	return nil
 }
 
-func replaySwap() ([]string, error) {
+func replaySwap() ([]string, *map[string]uint64, error) {
 	swaps, err := os.ReadFile("/proc/swaps")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	swappiness, err := os.ReadFile("/proc/sys/vm/swappiness")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	config := []string{"vm.swappiness=" + strings.TrimSpace(string(swappiness))}
+	usedKiB := map[string]uint64{}
 	lines := strings.Split(strings.TrimSpace(string(swaps)), "\n")
+	if !slices.Equal(strings.Fields(lines[0]), []string{"Filename", "Type", "Size", "Used", "Priority"}) {
+		return nil, nil, errors.New("malformed /proc/swaps header")
+	}
 	for _, line := range lines[1:] {
 		fields := strings.Fields(line)
 		if len(fields) != 5 {
-			return nil, errors.New("malformed /proc/swaps")
+			return nil, nil, errors.New("malformed /proc/swaps row")
 		}
-		// Used capacity may change on its own. Compare devices, type, size and priority.
+		used, err := strconv.ParseUint(fields[3], 10, 64)
+		if err != nil {
+			return nil, nil, fmt.Errorf("malformed /proc/swaps Used value: %w", err)
+		}
+		usedKiB[fields[0]] = used
 		config = append(config, strings.Join([]string{fields[0], fields[1], fields[2], fields[4]}, "\t"))
 	}
 	slices.Sort(config)
-	return config, nil
+	return config, &usedKiB, nil
 }
 
 // The fixed command checks the actual child cgroup before touching any memory.
@@ -315,13 +325,17 @@ controls = {name: (group / name).read_text().strip() for name in
             ("memory.max", "memory.swap.max", "memory.oom.group")}
 if controls != {"memory.max": "67108864", "memory.swap.max": "0", "memory.oom.group": "1"}:
     raise SystemExit("missing replay worker memory controls")
-(Path(os.environ["FLEET_OUTPUT_DIR"]) / "scope.json").write_text(json.dumps({"cgroup": str(group), **controls}))
 blocks = []
-for _ in range(6):
+for index in range(6):
     block = bytearray(16 * 1024 * 1024)
     for offset in range(0, len(block), 4096):
         block[offset] = 1
     blocks.append(block)
+    if index == 0:
+        used = int((group / "memory.swap.current").read_text())
+        (Path(os.environ["FLEET_OUTPUT_DIR"]) / "scope.json").write_text(json.dumps({
+            "cgroup": str(group), **controls, "memory.swap.current": used,
+        }))
 raise SystemExit("pressure finished without a scope OOM")
 PY
 `
@@ -379,7 +393,7 @@ func (r *replayRecord) driveReplay(ctx context.Context, root, release, runtimeDi
 			err = errors.Join(err, fmt.Errorf("replay scope cleanup: %v: %s", stopErr, strings.TrimSpace(string(out))))
 		}
 		var stopErr error
-		r.SwapAfter, stopErr = replaySwap()
+		r.SwapAfter, r.SwapUsedAfterKiB, stopErr = replaySwap()
 		if stopErr != nil {
 			err = errors.Join(err, fmt.Errorf("host swap after unavailable: %w", stopErr))
 		} else if !slices.Equal(r.SwapBefore, r.SwapAfter) {
