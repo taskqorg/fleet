@@ -17,3 +17,21 @@ How executor files are built in CI, published and fetched by a host. Language an
 ## Fetch and update
 
 Every host updates itself with `fleet-update` ([self-update](fleet-self-update.md)); the first install downloads a release by hand ([deploy runbook](../../deploy/README.md#first-install-pds18-the-owners-mac-wsl)).
+
+## Exact-release replay
+
+Problems duty can use retained replay evidence from its authorized execution or from the project's executor release replay workflow. Pin the installed release tag and full commit from the delivery observation. Replay verifies the published platform archive with the updater's signature and digest checks and requires its signed release metadata to match both pins. The evidence names the actual replay environment separately from the executor that originally installed the release.
+
+Run scope checks only in a project-authorized disposable Linux VM or disposable Windows VM running WSL2, with a non-root systemd user manager and cgroup v2 memory controls. Windows uses the Linux archive, but its evidence must come from the WSL environment and report Fleet's `win32` placement. The replay uses a fresh home and state directory, an authenticated loopback coordinator, a fixed script and a bounded worker allocation. It never registers the replay host with Fleet or changes a service installation or swap setting. On WSL the swap observation is from the WSL kernel.
+
+Retain the replay record with the task, including the independently observed installation it refers to. A passing scope replay includes a successful startup poll and matching update signal, the exact release and platform in the command poll, the script's observed scope controls and the executor's failed receipt with reason `out of memory`, plus matching before and after swap configuration from the same kernel. This exercises the executor's scope-local classification through its normal script worker path. The coordinator's agent-run retry policy is outside the replay. Missing provenance, permission, platform or observations stay explicit gaps. A replay does not establish historical startup on the production executor.
+
+For Linux, dispatch **Executor release replay** in the Fleet repository with those pins. GitHub Actions stores the JSON as `executor-release-replay-linux`. When both the workflow run and the task are relevant, link the run and store its JSON on the task. A workflow run proves only the platform it exercised.
+
+On an already authorized disposable Windows WSL2 environment, run the installed verifier as the disposable user with a working systemd user manager:
+
+```sh
+fleet-update replay-executor disposable '<vTAG>' '<full-commit>' win32 > executor-replay.json
+```
+
+Use `verify-artifact` instead of `disposable` for signature, digest and revision readback alone. This mode executes no archived binary and returns `artifact_verified`. Only `passed` from the disposable run establishes the scope observations. Retain the JSON even on failure.

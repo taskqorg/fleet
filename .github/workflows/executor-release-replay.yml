@@ -1,0 +1,50 @@
+name: Executor release replay
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/executor-release-replay.yml
+      - go/update/replay.go
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Installed release tag to replay
+        required: true
+        type: string
+      commit:
+        description: Full commit of that installed release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      RELEASE: ${{ inputs.release || 'v1.261226.38' }}
+      RELEASE_COMMIT: ${{ inputs.commit || '702ff230ec4f2d64bc7ea686fd6cfa5615050859' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - name: Build replay utility
+        working-directory: go
+        run: go build -ldflags "-X main.version=$(git rev-parse HEAD)" -o "$RUNNER_TEMP/fleet-update" ./update
+      - name: Enable scope manager on the disposable runner
+        run: sudo systemctl start "user@$(id -u).service"
+      - name: Replay exact executor release
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/fleet-update" replay-executor disposable "$RELEASE" "$RELEASE_COMMIT" linux |
+            tee "$RUNNER_TEMP/executor-replay.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: executor-release-replay-linux
+          path: ${{ runner.temp }}/executor-replay.json

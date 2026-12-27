@@ -273,6 +273,11 @@ func (u *updater) fetch(p *part, ver string) (string, error) {
 		}
 		return dir, nil // staged and verified earlier (PDS18 coordinator side or draining retry)
 	}
+	path, _, err := u.fetchUncached(p, ver, dir)
+	return path, err
+}
+
+func (u *updater) fetchUncached(p *part, ver, dir string) (string, string, error) {
 	partDir := dir + ".part"
 	os.RemoveAll(partDir)
 	defer os.RemoveAll(partDir)
@@ -286,43 +291,43 @@ func (u *updater) fetch(p *part, ver string) (string, error) {
 	}
 	want, err := u.signedArchiveDigest(at, file)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	tgz := partDir + ".tgz"
 	defer os.Remove(tgz)
 	for try := 0; ; try++ {
 		got, err := u.download(at+file, tgz)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if got == want {
 			break
 		}
 		if try == 1 { // one fresh download first: a truncated transfer is transient
-			return "", fmt.Errorf("%w: %s digest %s, SHA256SUMS %s", refusal("checksum"), file, got, want)
+			return "", "", fmt.Errorf("%w: %s digest %s, SHA256SUMS %s", refusal("checksum"), file, got, want)
 		}
 	}
 	if err := unpack(tgz, partDir); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if v := releaseVersion(partDir); v != ver {
-		return "", fmt.Errorf("%w: release.json version %q", refusal("checksum"), v)
+		return "", "", fmt.Errorf("%w: release.json version %q", refusal("checksum"), v)
 	}
 	if p.uiBackend != "" {
 		if err := validateUI(partDir, ver, p.uiBackend); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	for _, b := range p.bins {
 		if out, err := obs.Command(filepath.Join(partDir, b), "selftest").CombinedOutput(); err != nil {
-			return "", fmt.Errorf("%w: %s: %v %s", refusal("selftest"), b, err, bytes.TrimSpace(out))
+			return "", "", fmt.Errorf("%w: %s: %v %s", refusal("selftest"), b, err, bytes.TrimSpace(out))
 		}
 	}
 	os.RemoveAll(dir)
 	if err := os.Rename(partDir, dir); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return dir, nil
+	return dir, want, nil
 }
 
 func (u *updater) signedArchiveDigest(at, file string) (string, error) {
