@@ -142,6 +142,9 @@ jobs:
         env:
           EVIDENCE: ${{ needs.reuse.outputs.evidence }}
         run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Reuse source ${{ needs.reuse.outputs.evidence }}
+        if: needs.reuse.outputs.evidence != ''
+        run: ':'
       # Two commits: design rule S12 compares tests/limits.txt with HEAD^1 (go/coordinator/design_rules_test.go).
       - uses: actions/checkout@v4
         if: needs.reuse.outputs.evidence == ''
@@ -169,8 +172,30 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         env:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
+          FLEET_GO_TEST_REPORT: 1
           FLEET_REQUIRE_CODE_MODE: 1 # a sandbox that does not start fails its tests instead of skipping them
         run: scripts/check.sh go-test
+      - name: Collect go-test telemetry
+        if: always() && needs.reuse.outputs.evidence == ''
+        continue-on-error: true
+        env:
+          RUNNER_TYPE: ${{ runner.environment }}
+          BUILD_CACHE: ${{ steps.go.outputs.build-outcome == 'failure' && 'restore-failed' || steps.go.outputs.build-matched != '' && 'restored' || 'miss' }}
+          TEST_OUT: ${{ runner.temp }}/go-test
+        run: |
+          if [ -s "$TEST_OUT/timing.tsv" ]; then
+            node scripts/go-test-report.ts "$TEST_OUT" "$RUNNER_TYPE" "$BUILD_CACHE"
+          fi
+      - name: Upload go-test telemetry
+        if: always() && needs.reuse.outputs.evidence == ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-go-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/go-test/go-tests-v1.json.gz
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: ignore
       - uses: ./.github/actions/go-cache-save
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
         continue-on-error: true
