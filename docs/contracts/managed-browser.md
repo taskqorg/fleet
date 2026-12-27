@@ -147,11 +147,17 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   in project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
   The owner's opt-in of 2026-12-27 (T-FLT-1586) also covers exactly project `fleet`, target
   `web` and origin `https://fleet.ufobe.com` as `site-agents`.
-  The owner decision is installed with Fleet's browser policy. An active site grant is still required.
+  The installed project settings in [site-screenshots.json](../../go/contract/site-screenshots.json)
+  carry these opt-ins. Each names the exact target and origin and specifies capture, storage and
+  read separately. Changing the declaration does not grant a site credential or transfer its
+  approval to another target. An active site grant is still required.
   The active page must be on the opted-in origin throughout capture. Earlier HTTPS activity does
   not affect that opt-in. `https://cyprus.bz` has no opt-in.
   Stored screenshots from the opted-in origin are marked as possibly containing personal data
-  and are confined to the source project. Loopback preview and matrix capture retain their existing rules.
+  and are confined to the source project. Task-scoped storage also checks the execution's frozen
+  capture binding against the configured target and origin. For retained originals, including older
+  records without target metadata, read policy follows the artifact's stored source project.
+  Loopback preview and matrix capture retain their existing rules.
 - Fleet production capture uses a task-linked, branchless, read-only `session_start` on project
   `fleet` with explicit `siteTargetId: "web"`, a mapped role eligible for project-browser, and a
   director authorized for the full scope of the `site-agents` principal. The task and session must

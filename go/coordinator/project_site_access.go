@@ -162,10 +162,9 @@ func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject
 	return target, ""
 }
 
-// captureTarget is the screenshot opt-in of owner decision 1B (T-FLT-1110): only the exact
-// cs dev-next target at its opted-in origin. Only an explicit request reaches it.
+// Only an explicit request reaches a legacy screenshot opt-in.
 func captureTarget(projectID string, target contract.AgentSiteTarget) bool {
-	return projectID == contract.CyprusBrowserProject && contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
+	return contract.SiteCaptureMode(projectID, target.Id, target.Origin) == "legacy"
 }
 
 func explicitSessionSiteTarget(projectID string, target contract.AgentSiteTarget) bool {

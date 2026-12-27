@@ -4383,7 +4383,8 @@ func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string
 }
 
 func captureSessionTarget(projectID, siteTargetID string) bool {
-	return projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID
+	policy := contract.SiteScreenshotSettings(projectID)
+	return policy.Capture == "legacy" && siteTargetID == policy.Target
 }
 
 // browserProfileMissing: the project's execution settings do not give profileID the project-browser tool

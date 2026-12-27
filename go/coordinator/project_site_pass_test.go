@@ -77,7 +77,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		}
 		return agentView[contract.BrowserAccessReply](raw)
 	}
-	if code, run := start("implicit", "", task.ID); code != 200 || isTrue(ask(run, "", nil).Capture) {
+	code, implicitRun := start("implicit", "", task.ID)
+	if code != 200 || isTrue(ask(implicitRun, "", nil).Capture) {
 		t.Fatal("an implicit Fleet session must keep the legacy browser")
 	}
 	status, run := start("explicit", "web", task.ID)
@@ -95,6 +96,20 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		grant.Production.Origin != contract.ProductionBrowserOrigin ||
 		deref(grant.Production.ReadinessProbe.ExpectedIdentity) != contract.ProductionBrowserIdentity {
 		t.Fatal("the authorized run did not receive the exact managed site-agents capture binding")
+	}
+	reserve := func(executionID string) (int, doc) {
+		t.Helper()
+		return e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, contract.ArtifactReserveRequest{
+			ExecutionId: executionID, HostId: host, Name: "invented.png",
+			MediaType: contract.SiteScreenshotMediaType, Sha256: sha256Text("invented"), Size: 8,
+		}, headers)
+	}
+	if code, reply := reserve(implicitRun); code != http.StatusForbidden {
+		t.Fatalf("the ordinary run reserved a protected screenshot: %d %v", code, reply)
+	}
+	if code, reply := reserve(run); code != http.StatusOK &&
+		(code != http.StatusConflict || reply["message"] != "No reachable store in the project locations") {
+		t.Fatalf("the explicit run failed before storage selection: %d %v", code, reply)
 	}
 	config := (siteAccessProject{}).sessionSiteAccess(project, "web", "worker")
 	declared := config.Targets[0]

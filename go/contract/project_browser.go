@@ -1,6 +1,8 @@
 package contract
 
 import (
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/netip"
@@ -27,10 +29,45 @@ const (
 	SiteScreenshotMediaType   = "image/png; fleet-personal-data=possible"
 )
 
-// SiteCaptureTarget identifies the exact targets with owner opt-in. Fleet also requires a run-level capture grant.
+// The installed policies preserve the existing owner opt-ins. They are separate
+// from browser identity and grant generation, which are checked on every run.
+//
+//go:embed site-screenshots.json
+var siteScreenshotSettings []byte
+
+type SiteScreenshotPolicy struct {
+	Target  string `json:"target"`
+	Origin  string `json:"origin"`
+	Capture string `json:"capture"`
+	Storage string `json:"storage"`
+	Read    string `json:"read"`
+}
+
+var siteScreenshotPolicies = func() map[string]SiteScreenshotPolicy {
+	var policies map[string]SiteScreenshotPolicy
+	if err := json.Unmarshal(siteScreenshotSettings, &policies); err != nil {
+		panic(err)
+	}
+	return policies
+}()
+
+// SiteScreenshotSettings gives the policy for tagged artifacts, including those
+// already stored without target metadata. Their project is immutable.
+func SiteScreenshotSettings(projectID string) SiteScreenshotPolicy {
+	return siteScreenshotPolicies[projectID]
+}
+
+func SiteCaptureMode(projectID, targetID, origin string) string {
+	policy := SiteScreenshotSettings(projectID)
+	if targetID != policy.Target || origin != policy.Origin {
+		return ""
+	}
+	return policy.Capture
+}
+
+// SiteCaptureTarget identifies the exact target with owner opt-in.
 func SiteCaptureTarget(projectID, targetID, origin string) bool {
-	return projectID == CyprusBrowserProject && targetID == CyprusCaptureTargetID && origin == CyprusCaptureOrigin ||
-		FleetProductionCaptureTarget(projectID, targetID, origin)
+	return SiteCaptureMode(projectID, targetID, origin) != ""
 }
 
 func FleetProductionCaptureTarget(projectID, targetID, origin string) bool {

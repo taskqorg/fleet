@@ -435,7 +435,8 @@ func (q *Queries) ArtDesignCaptureBase(ctx context.Context, arg ArtDesignCapture
 const artExecution = `-- name: ArtExecution :one
 SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experiment_id,
  coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts,
- coalesce(data->'refusedArtifacts','[]'::jsonb)::jsonb AS refused_artifacts
+ coalesce(data->'refusedArtifacts','[]'::jsonb)::jsonb AS refused_artifacts,
+ coalesce(data->'siteBinding','null'::jsonb)::jsonb AS site_binding
 FROM execution WHERE id=$1
 `
 
@@ -447,6 +448,7 @@ type ArtExecutionRow struct {
 	ExperimentID      *string
 	RequiredArtifacts []byte
 	RefusedArtifacts  []byte
+	SiteBinding       []byte
 }
 
 // The execution an artifact belongs to: its host, project, task, experiment and declared required names.
@@ -461,6 +463,7 @@ func (q *Queries) ArtExecution(ctx context.Context, id string) (ArtExecutionRow,
 		&i.ExperimentID,
 		&i.RequiredArtifacts,
 		&i.RefusedArtifacts,
+		&i.SiteBinding,
 	)
 	return i, err
 }

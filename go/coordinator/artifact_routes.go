@@ -360,7 +360,7 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 				var err error
 				run, err = getExecution(read, e.ID)
 				return err
-			}); err != nil || run.ProjectID != contract.ProductionBrowserProject {
+			}); err != nil || run.ProjectID != deref(x.ProjectID) {
 				return nil, errNotFound
 			}
 			person, err := a.resolveAccess(ctx, firstString(run.TakenFrom, run.DirectedBy))

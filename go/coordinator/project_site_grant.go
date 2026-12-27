@@ -392,7 +392,8 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 }
 
 func fleetCaptureRun(q *Request, e agentExecution, s agentSession, target contract.AgentSiteTarget, dir, requester *Person) bool {
-	if !fleetCaptureSite(e.ProjectID, target) || s.SiteTargetID != target.Id || e.SiteTargetFromTask ||
+	if contract.SiteCaptureMode(e.ProjectID, target.Id, target.Origin) != "managed-task" ||
+		!fleetCaptureSite(e.ProjectID, target) || s.SiteTargetID != target.Id || e.SiteTargetFromTask ||
 		e.SiteBinding == nil || !e.SiteBinding.Capture ||
 		s.Role == "reviewer" || s.ReviewChoice != "" || e.TaskID != s.TaskID ||
 		e.Dispatch == nil || deref(e.Dispatch.Access) != "read" || s.Branch == nil || *s.Branch ||

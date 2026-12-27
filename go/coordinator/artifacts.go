@@ -518,6 +518,7 @@ type execInfo struct {
 	ProjectID, TaskID, Experiment *string
 	Required                      []string          // the names an agent declared required (artifactDeclare)
 	Refused                       []artifactFailure // reservations the coordinator refused (artifactRefused)
+	SiteBinding                   json.RawMessage
 }
 
 func execGet(ctx context.Context, a *App, id string) (*execInfo, error) {
@@ -531,7 +532,7 @@ func execGet(ctx context.Context, a *App, id string) (*execInfo, error) {
 	var refused []artifactFailure
 	json.Unmarshal(r.RefusedArtifacts, &refused)
 	return &execInfo{ID: r.ID, HostID: r.HostID, ProjectID: r.ProjectID, TaskID: r.TaskID, Experiment: r.ExperimentID, Required: jsonStrings(r.RequiredArtifacts),
-		Refused: refused}, nil
+		Refused: refused, SiteBinding: r.SiteBinding}, nil
 }
 
 // jsonStrings: the strings of a JSON list (other items and other values are left out).
@@ -997,11 +998,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, fai
 		return nil, err
 	}
 	if b.MediaType == contract.SiteScreenshotMediaType {
-		switch deref(e.ProjectID) {
-		case contract.CyprusBrowserProject:
-		case contract.ProductionBrowserProject:
-			if deref(e.TaskID) == "" {
-				return nil, fail(403, "Fleet site screenshot needs a task-linked execution")
+		switch contract.SiteScreenshotSettings(deref(e.ProjectID)).Storage {
+		case "project":
+		case "task":
+			binding := agentView[runSiteBinding](e.SiteBinding)
+			if deref(e.TaskID) == "" || !binding.Capture || binding.Target == nil ||
+				contract.SiteCaptureMode(deref(e.ProjectID), binding.Target.Id, binding.Target.Origin) != "managed-task" {
+				return nil, fail(403, "Site screenshot needs a task-linked capture binding for its source target")
 			}
 		default:
 			return nil, fail(403, "Site screenshot must stay in its source project")
@@ -2090,7 +2093,8 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 type fleetScreenshotReadKey struct{}
 
 func fleetScreenshot(x *Artifact) bool {
-	return deref(x.ProjectID) == contract.ProductionBrowserProject && x.MediaType == contract.SiteScreenshotMediaType
+	return x.MediaType == contract.SiteScreenshotMediaType &&
+		contract.SiteScreenshotSettings(deref(x.ProjectID)).Read != "project"
 }
 
 func fleetScreenshotReader(person *Person) bool {
