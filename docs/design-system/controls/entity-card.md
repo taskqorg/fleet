@@ -45,11 +45,11 @@
 
 **Card.** `entity_card {code}` or `{kind, id}` returns `kind, id, code, uuid, hash, title, state, projectId, harness, at, atLabel, facts[], preview, path, url` (contract `EntityCardReply` in `contracts/ops-tasks.schema.json`); `preview` is `{resultId, view}` (`view` image, pdf or video) of the bytes to show, read from `/api/results/<id>`. Grants: row-level security and each kind's own gates (definitions and Lab for architects, as their lists), so an unknown and a forbidden entity both answer 404. The app keeps each card as a store doc (`entity-card:<kind>:<id>`, memory and IndexedDB) and reads it again when the change feed touches that entity.
 
-**Live state of many references.** `entity_refs {refs: [{kind, id} | {code} | {id}]}` (at most 200 per call) returns, in one read, `{items: [{ref, kind, id, code, state, title}]}` for the references the caller may see; a forbidden or unknown one is left out (the reference shows it as not visible). Its codes resolve in one query and each entity is read by its kind's card reader inside the one request, under the same grants as `entity_card`; the same entity twice is read once.
+**Live state of many references.** `entity_refs {refs: [{kind, id} | {code} | {id}]}` (at most 200 per call) returns, in one read, `{items: [{ref, kind, id, code, state, title}]}` for the references the caller may see. Forbidden and unknown references are left out (the reference shows them as not visible). Codes resolve in one query. Each kind reads within the same request and under the same grants as `entity_card`. Repeated entities are read once.
 
 Project references read the project title and current code. Only the full project card computes its open-task, running-execution and open-question counts.
 
-Conversation references use the same title and state as their card. Only the full card reads message and event history to calculate the activity timestamp.
+Conversation references read code, title and state together for all requested conversations. They use the card's title and state rules. The full card also reads the activity timestamp and card details.
 
 The app holds one live-state registry (`app/src/entity-cards.ts`):
 
