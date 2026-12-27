@@ -11,10 +11,9 @@ SELECT (e.data || jsonb_build_object('state', e.state, 'observation', e.observat
  AND e.data->>'accountId'=i.account_id AND e.project_id IS NOT DISTINCT FROM i.project_id;
 
 -- name: LimitReadingsSince :many
--- Every limit_reading since a time, per subscription, oldest first. The window's reads are chosen first
--- (event_limit_reading: one walk of the limit reads with a timestamp filter, both leakproof under row level security), then their runs by
--- primary key; the planner otherwise started from every run that has a subscription and looked up its events (0.4 s
--- on 200k runs, 2026-11-26).
+-- Read unarchived events in the requested time range using event_limit_reading_unarchived_at, then join their runs.
+-- Combine them with hourly rollups, keeping all readings from the last 72 hours and the latest per older UTC hour,
+-- account and period. Return the combined history oldest first.
 WITH w AS MATERIALIZED (
  SELECT d.execution_id, d.payload->'data'->'readings' AS readings, d.updated_at, d.seq FROM event d
  WHERE NOT d.delta AND d.type = 'limit_reading' AND d.updated_at >= @since::pg_catalog.timestamptz AND d.archive_sha256 IS NULL

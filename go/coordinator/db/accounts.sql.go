@@ -1075,10 +1075,9 @@ type LimitReadingsSinceRow struct {
 	UpdatedAt time.Time
 }
 
-// Every limit_reading since a time, per subscription, oldest first. The window's reads are chosen first
-// (event_limit_reading: one walk of the limit reads with a timestamp filter, both leakproof under row level security), then their runs by
-// primary key; the planner otherwise started from every run that has a subscription and looked up its events (0.4 s
-// on 200k runs, 2026-11-26).
+// Read unarchived events in the requested time range using event_limit_reading_unarchived_at, then join their runs.
+// Combine them with hourly rollups, keeping all readings from the last 72 hours and the latest per older UTC hour,
+// account and period. Return the combined history oldest first.
 func (q *Queries) LimitReadingsSince(ctx context.Context, arg LimitReadingsSinceParams) ([]LimitReadingsSinceRow, error) {
 	rows, err := q.db.Query(ctx, limitReadingsSince, arg.Since, arg.VerifiedAccounts)
 	if err != nil {
