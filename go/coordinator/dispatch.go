@@ -501,6 +501,7 @@ type dispatchHost struct {
 	FleetMaxBytes      *int64
 	ClaudeBestUsesOpus bool
 	Platform           string
+	Version            string
 	Harnesses          map[string]struct {
 		Allowed *bool `json:"allowed"`
 	}
@@ -640,7 +641,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			k.readiness[r.ID] = o.Readiness
 		}
 		if h, ok := k.hosts[r.ID]; ok {
-			h.Platform = o.Platform
+			h.Platform, h.Version = o.Platform, deref(o.Version)
 			h.ClaudeBestUsesOpus = slices.ContainsFunc(o.HarnessVersions, func(v contract.HarnessVersion) bool {
 				return v.Harness == "claude" && deref(v.Observed) == v.Expected && harnessrelease.ClaudeBestUsesOpus(v.Expected)
 			})
@@ -1007,7 +1008,8 @@ func subOf(a *dispatchAccountRec) *candidateSubscription {
 
 // dispatchSpec: an execution's dispatch record (enqueue): where and how it starts.
 type dispatchSpec struct {
-	VerifyCheckoutOrigin bool `json:"verifyCheckoutOrigin,omitempty"`
+	DeliveryCheck        *deliveryCheckPlacement `json:"deliveryCheckPlacement,omitempty"`
+	VerifyCheckoutOrigin bool                    `json:"verifyCheckoutOrigin,omitempty"`
 
 	EffortOverride   string                 `json:"effortOverride,omitempty"`
 	Reviewer         string                 `json:"reviewer,omitempty"`
@@ -1687,6 +1689,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if !ok {
 				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
 				continue
+			}
+			if x.DeliveryCheck != nil {
+				if code, reason, cause := x.DeliveryCheck.refusal(hv, k.caps[id]); code != "" {
+					skip(code, reason, cause)
+					continue
+				}
 			}
 			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
 				skip(code, reason, cause)

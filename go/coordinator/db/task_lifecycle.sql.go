@@ -632,6 +632,115 @@ func (q *Queries) TaskDeferredProblemWakes(ctx context.Context, taskID string) (
 	return items, nil
 }
 
+const taskDeliveryCheckBreaker = `-- name: TaskDeliveryCheckBreaker :one
+SELECT task_id, project_id, signature, verification_key, execution_id, window_started_at, resumed_by, repair_task_id FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2
+`
+
+type TaskDeliveryCheckBreakerParams struct {
+	TaskID    string
+	Signature string
+}
+
+func (q *Queries) TaskDeliveryCheckBreaker(ctx context.Context, arg TaskDeliveryCheckBreakerParams) (TaskDeliveryCheckBreaker, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryCheckBreaker, arg.TaskID, arg.Signature)
+	var i TaskDeliveryCheckBreaker
+	err := row.Scan(
+		&i.TaskID,
+		&i.ProjectID,
+		&i.Signature,
+		&i.VerificationKey,
+		&i.ExecutionID,
+		&i.WindowStartedAt,
+		&i.ResumedBy,
+		&i.RepairTaskID,
+	)
+	return i, err
+}
+
+const taskDeliveryCheckBreakerArm = `-- name: TaskDeliveryCheckBreakerArm :exec
+UPDATE task_delivery_check_breaker SET window_started_at=$3
+WHERE task_id=$1 AND signature=$2 AND window_started_at IS NULL
+`
+
+type TaskDeliveryCheckBreakerArmParams struct {
+	TaskID          string
+	Signature       string
+	WindowStartedAt *time.Time
+}
+
+func (q *Queries) TaskDeliveryCheckBreakerArm(ctx context.Context, arg TaskDeliveryCheckBreakerArmParams) error {
+	_, err := q.db.Exec(ctx, taskDeliveryCheckBreakerArm, arg.TaskID, arg.Signature, arg.WindowStartedAt)
+	return err
+}
+
+const taskDeliveryCheckBreakerOpen = `-- name: TaskDeliveryCheckBreakerOpen :exec
+INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
+VALUES ($1,$2,$3,$4,$5) ON CONFLICT (task_id,signature) DO NOTHING
+`
+
+type TaskDeliveryCheckBreakerOpenParams struct {
+	TaskID          string
+	ProjectID       *string
+	Signature       string
+	VerificationKey string
+	ExecutionID     string
+}
+
+func (q *Queries) TaskDeliveryCheckBreakerOpen(ctx context.Context, arg TaskDeliveryCheckBreakerOpenParams) error {
+	_, err := q.db.Exec(ctx, taskDeliveryCheckBreakerOpen,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Signature,
+		arg.VerificationKey,
+		arg.ExecutionID,
+	)
+	return err
+}
+
+const taskDeliveryCheckBreakerResume = `-- name: TaskDeliveryCheckBreakerResume :exec
+UPDATE task_delivery_check_breaker SET resumed_by=$3, repair_task_id=$4
+WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL
+`
+
+type TaskDeliveryCheckBreakerResumeParams struct {
+	TaskID       string
+	Signature    string
+	ResumedBy    *string
+	RepairTaskID *string
+}
+
+func (q *Queries) TaskDeliveryCheckBreakerResume(ctx context.Context, arg TaskDeliveryCheckBreakerResumeParams) error {
+	_, err := q.db.Exec(ctx, taskDeliveryCheckBreakerResume,
+		arg.TaskID,
+		arg.Signature,
+		arg.ResumedBy,
+		arg.RepairTaskID,
+	)
+	return err
+}
+
+const taskDeliveryCheckFailedRepair = `-- name: TaskDeliveryCheckFailedRepair :one
+SELECT coalesce(b.code,'the linked repair')::text AS repair,
+ (CASE WHEN b.project_id IS NOT DISTINCT FROM d.project_id THEN b.state::text ELSE 'became unavailable' END)::text AS state
+FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
+WHERE d.task_id=$1 AND d.kind='blocks' AND b.state IN ('failed','cancelled')
+ AND EXISTS (SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
+  WHERE c.task_id=d.task_id AND c.verification_key=p.verification_key AND c.resumed_by IS NULL)
+ORDER BY b.id LIMIT 1
+`
+
+type TaskDeliveryCheckFailedRepairRow struct {
+	Repair string
+	State  string
+}
+
+func (q *Queries) TaskDeliveryCheckFailedRepair(ctx context.Context, taskID string) (TaskDeliveryCheckFailedRepairRow, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryCheckFailedRepair, taskID)
+	var i TaskDeliveryCheckFailedRepairRow
+	err := row.Scan(&i.Repair, &i.State)
+	return i, err
+}
+
 const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
 SELECT EXISTS (
  SELECT 1 FROM execution x
@@ -3243,7 +3352,11 @@ func (q *Queries) TaskWakeBlocker(ctx context.Context, id string) error {
 }
 
 const taskWakeDependents = `-- name: TaskWakeDependents :many
-SELECT d.task_id FROM task_dependency d
+SELECT d.task_id, (coalesce(b.state='completed',false) AND EXISTS (
+ SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
+ WHERE c.task_id=d.task_id AND c.verification_key=p.verification_key AND c.resumed_by IS NULL
+))::boolean AS stagger
+FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.depends_on_task_id=$2::text AND d.kind='blocks'
  AND d.task_id>$3::text
 ORDER BY d.task_id LIMIT $1
@@ -3255,19 +3368,24 @@ type TaskWakeDependentsParams struct {
 	AfterID string
 }
 
-func (q *Queries) TaskWakeDependents(ctx context.Context, arg TaskWakeDependentsParams) ([]string, error) {
+type TaskWakeDependentsRow struct {
+	TaskID  string
+	Stagger bool
+}
+
+func (q *Queries) TaskWakeDependents(ctx context.Context, arg TaskWakeDependentsParams) ([]TaskWakeDependentsRow, error) {
 	rows, err := q.db.Query(ctx, taskWakeDependents, arg.Limit, arg.Blocker, arg.AfterID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []TaskWakeDependentsRow
 	for rows.Next() {
-		var task_id string
-		if err := rows.Scan(&task_id); err != nil {
+		var i TaskWakeDependentsRow
+		if err := rows.Scan(&i.TaskID, &i.Stagger); err != nil {
 			return nil, err
 		}
-		items = append(items, task_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

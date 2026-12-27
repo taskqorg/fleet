@@ -569,6 +569,11 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		// Scheduled start (task-lifecycle.md): no recovery turn before notBefore; task_update moves the time.
 		return fail(409, "Task is "+scheduledUntil(*t.NotBefore)+"; change notBefore with task_update to start it earlier")
 	}
+	if action == "retry" && latest.ID != "" {
+		if err := recoveryUnavailableEvidence(q, t, latest.ID, cache); err != nil {
+			return err
+		}
+	}
 	// A stored original with no delivery proof completes the task whatever its wait reason,
 	// once no run, queued work or answer continuation is live (checked below).
 	storedGap := false
@@ -1238,12 +1243,9 @@ func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorDelivery
 	if err != nil || !pr.Delivered {
 		return err
 	}
-	if operatorDeliveryRetry {
-		return nil
-	}
 	_, installed := deliveryCheckInstallation(pr)
 	requirement, err := taskLiveCheck(t)
-	if !installed || err != nil || requirement == "" || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
+	if err != nil || requirement == "" || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return nil
 	}
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
@@ -1256,6 +1258,12 @@ func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorDelivery
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
 	if err != nil {
 		return err
+	}
+	if err := refuseUnavailableDeliveryRetry(q, latestID, proof.VerificationKey, attempts); err != nil {
+		return err
+	}
+	if operatorDeliveryRetry || !installed {
+		return nil
 	}
 	_, exhausted := deliveryCheckBudget(time.Now(), installed, attempts)
 	if !exhausted && !deliveryCheckRetryUnavailable(installed, attempts, latestID) {

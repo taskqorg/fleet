@@ -117,7 +117,11 @@ UPDATE queued_message m SET state='cancelled' FROM seen
 WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued';
 
 -- name: TaskWakeDependents :many
-SELECT d.task_id FROM task_dependency d
+SELECT d.task_id, (coalesce(b.state='completed',false) AND EXISTS (
+ SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
+ WHERE c.task_id=d.task_id AND c.verification_key=p.verification_key AND c.resumed_by IS NULL
+))::boolean AS stagger
+FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.depends_on_task_id=sqlc.arg(blocker)::text AND d.kind='blocks'
  AND d.task_id>sqlc.arg(after_id)::text
 ORDER BY d.task_id LIMIT $1;
@@ -467,6 +471,30 @@ SELECT v.* FROM task_delivery_verification v WHERE v.verification_key=$1
  AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.id=v.execution_id
   AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
 ORDER BY v.attempt;
+
+-- name: TaskDeliveryCheckBreakerOpen :exec
+INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
+VALUES ($1,$2,$3,$4,$5) ON CONFLICT (task_id,signature) DO NOTHING;
+
+-- name: TaskDeliveryCheckBreaker :one
+SELECT * FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2;
+
+-- name: TaskDeliveryCheckBreakerArm :exec
+UPDATE task_delivery_check_breaker SET window_started_at=$3
+WHERE task_id=$1 AND signature=$2 AND window_started_at IS NULL;
+
+-- name: TaskDeliveryCheckBreakerResume :exec
+UPDATE task_delivery_check_breaker SET resumed_by=$3, repair_task_id=$4
+WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL;
+
+-- name: TaskDeliveryCheckFailedRepair :one
+SELECT coalesce(b.code,'the linked repair')::text AS repair,
+ (CASE WHEN b.project_id IS NOT DISTINCT FROM d.project_id THEN b.state::text ELSE 'became unavailable' END)::text AS state
+FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
+WHERE d.task_id=$1 AND d.kind='blocks' AND b.state IN ('failed','cancelled')
+ AND EXISTS (SELECT 1 FROM task_delivery_check_breaker c JOIN task_delivery_result p ON p.task_id=c.task_id
+  WHERE c.task_id=d.task_id AND c.verification_key=p.verification_key AND c.resumed_by IS NULL)
+ORDER BY b.id LIMIT 1;
 
 -- name: TaskDeliveryVerificationSuperseded :one
 SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id

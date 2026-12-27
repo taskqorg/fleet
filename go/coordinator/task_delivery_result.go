@@ -238,6 +238,10 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 	if n == 0 {
 		return nil
 	}
+	if t.State == db.TaskStateCompleted && pr.Delivered && taskDeliveryInstalled(pr) &&
+		(!old.Delivered || !taskDeliveryInstalled(old) || old.Release != pr.Release) {
+		return wakeBlocker(q, t.ID)
+	}
 	return wakeTask(q, t.ID)
 }
 
@@ -2378,15 +2382,16 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		sessionID = strPtr(e.SessionID)
 		latestID = e.ID
 	}
-	// A gap report settles at once: the same check is not run a second time (docs/contracts/task-lifecycle.md, Evidence gaps).
+	unavailable, err := deliveryUnavailableCheck(q, e, key, attempts)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if unavailable != nil {
+		return reconcileUnavailableDeliveryCheck(q, now, t, unavailable, key, requirement, deliveryCheckInput(t, pr, requirement, key), attempts, recoveryBlocked)
+	}
+	// The other evidence gaps settle immediately under the acceptance policy.
 	if e != nil && e.terminal() && hasDeliveryGapReport(e, key) {
 		span.Set("fleet.delivery_verify.gap", string(*e.Report.LiveCheckGap))
-		if *e.Report.LiveCheckGap == contract.LiveCheckGapUnavailableEvidence {
-			gapRefusal = "unavailable_evidence"
-			traceDeliveryGapRefusal(q, gapRefusal)
-			return recover("The delivery check had no access or no tool. Missing: "+truncateRunes(strings.TrimRight(strings.TrimSpace(*e.Report.Summary), "."), 500)+
-				". Repair it, then a task operator retries to run the check again", "unavailable_evidence")
-		}
 		completed, refusal, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
 		gapRefusal = refusal
 		if err != nil || completed {
@@ -2488,7 +2493,7 @@ func deliveryVerifyAttempt(count int) string {
 func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string) string {
 	input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed.",
 		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
-	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap."
+	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing. For an OS mismatch put Required platform: linux, win32, or darwin on its own line in the summary. For a missing capability put Missing capability: followed by its stable name on its own line. Use tool:<name> for a host tool. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap."
 }
 
 func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string) (*agentExecution, error) {
