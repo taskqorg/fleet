@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -179,14 +181,16 @@ func checkDependencyRecovery(q *Request, blocker string) error {
 	if !installed {
 		return fail(409, "The predecessor must be closed or have verified installation")
 	}
-	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
-		return err
+	landed, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
+	if err != nil {
+		return fail(409, "The predecessor has no verified installation time")
 	}
-	regressed, err := q.db().TaskDeliveryCheckRegressed(q.ctx(), db.TaskDeliveryCheckRegressedParams{TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: proof.VerificationKey})
+	observations, err := taskCheckObservations(q, t, proof.VerificationKey, landed)
 	if err != nil {
 		return err
 	}
-	if regressed {
+	decisive := slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
+	if latest := latestTaskProof(decisive); !latest.at.IsZero() && latest.verdict == "not_yet_proven" {
 		return fail(409, "A confirmed live check reported a regression for the installed predecessor")
 	}
 	return nil

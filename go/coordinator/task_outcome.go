@@ -186,27 +186,40 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if retained.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return pending, nil
 	}
-	at := pgtype.Timestamptz{Time: installed, Valid: true}
-	checks, err := q.db().TaskOutcomeChecks(q.ctx(), db.TaskOutcomeChecksParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: retained.VerificationKey, InstalledAt: at,
-	})
+	observations, err := taskCheckObservations(q, t, retained.VerificationKey, installed)
 	if err != nil {
 		return pending, err
 	}
 	gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: retained.VerificationKey, InstalledAt: at,
+		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: retained.VerificationKey,
+		InstalledAt: pgtype.Timestamptz{Time: installed, Valid: true},
 	})
 	if err != nil {
 		return pending, err
 	}
-	external, err := externalLiveChecks(q, t)
-	if err != nil {
-		return pending, err
+	for _, gap := range gaps {
+		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})
 	}
-	if len(checks) == 0 && len(gaps) == 0 && len(external) == 0 {
+	if len(observations) == 0 {
 		return pending, nil
 	}
-	observations := make([]taskProofObservation, 0, len(checks)+len(gaps)+len(external))
+	return latestTaskProof(observations), nil
+}
+
+// taskCheckObservations reads the recognized execution and external checks for an installation.
+func taskCheckObservations(q *Request, t db.Task, key string, installed time.Time) ([]taskProofObservation, error) {
+	checks, err := q.db().TaskOutcomeChecks(q.ctx(), db.TaskOutcomeChecksParams{
+		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key,
+		InstalledAt: pgtype.Timestamptz{Time: installed, Valid: true},
+	})
+	if err != nil {
+		return nil, err
+	}
+	external, err := externalLiveChecks(q, t)
+	if err != nil {
+		return nil, err
+	}
+	observations := make([]taskProofObservation, 0, len(checks)+len(external))
 	for _, check := range checks {
 		observation := taskProofObservation{id: check.ID, at: *check.ObservedAt, verdict: check.Verdict}
 		switch check.Verdict {
@@ -220,8 +233,5 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	for _, a := range external {
 		observations = append(observations, taskProofObservation{id: a.ID, at: *a.CheckedAt, verdict: "proven"})
 	}
-	for _, gap := range gaps {
-		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})
-	}
-	return latestTaskProof(observations), nil
+	return observations, nil
 }

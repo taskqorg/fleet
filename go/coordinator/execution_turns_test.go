@@ -2160,8 +2160,32 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		waive("Invented decision", 409)
-		installed.HeadSHA = strings.Repeat("c", 40)
-		retain(installed) // the failed report still belongs to the old installation
+		// A later successful keyed retry needs no admission. An unrelated
+		// implementation failure after it does not invalidate the installation.
+		for _, outcome := range []string{"succeeded", "failed"} {
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,directed_by)
+				VALUES($1,'agent_run',$2::execution_state,'confirmed','dep-a','desiign',$3)`, id, outcome, testOwnerEmail)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				result, err := executionGetAs[agentExecution](q, id)
+				if err != nil {
+					return err
+				}
+				timestamp := now.Add(time.Second).UnixMilli()
+				result.StartedAt, result.FinishedAt = jsonBytes(timestamp), jsonBytes(timestamp)
+				result.Report = &contract.WorkerReport{Outcome: outcome, Summary: ptr("Invented report")}
+				if outcome == "succeeded" {
+					proof, err := q.db().TaskDeliveryProof(q.ctx(), "dep-a")
+					if err != nil {
+						return err
+					}
+					result.Report.LiveCheck = &proof.VerificationKey
+				}
+				return executionPut(q, &result)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		pm := newID()
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,started_at)
@@ -2192,27 +2216,31 @@ func TestSQLRules(t *testing.T) {
 		// A rewire rolls back on a cycle, then coalesces an existing new link and wakes a cross-project dependent.
 		lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id='dep-c'")
 		lifecycleSQL(t, e, "UPDATE task_dependency SET project_id='specq' WHERE task_id='dep-c'")
-		rewire := func() (ids []string, err error) {
-			err = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				ids, err = rewireSupersededDependencies(q, "dep-b", "dep-a", "Invented duplicate")
-				return err
+		rewire := func() error {
+			return e.app.store.Write(e.ctx, &Request{person: &Person{Email: testOwnerEmail, Owner: true}, botHome: "desiign"}, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				visible, err := q.db().TaskDependencyDownstream(q.ctx(), "dep-b")
+				if err != nil {
+					return err
+				}
+				if len(visible) != 0 {
+					return fmt.Errorf("cross-project dependent exposed to scoped caller: %v", visible)
+				}
+				return rewireSupersededDependencies(q, "dep-b", "dep-a", "Invented duplicate")
 			})
-			return ids, err
 		}
 		if code, body := link("dep-a", "dep-c"); code != 200 {
 			t.Fatalf("cycle setup: %d %v", code, body)
 		}
-		if _, err := rewire(); !errors.As(err, &conflict) || conflict.Code != 409 {
-			t.Fatalf("rewire cycle: %v", err)
+		if err := rewire(); !errors.As(err, &conflict) || conflict.Code != 409 || strings.Contains(conflict.Msg, "dep-c") {
+			t.Fatalf("rewire cycle must omit the hidden dependent: %v", err)
 		}
 		lifecycleSQL(t, e, "DELETE FROM task_dependency WHERE task_id='dep-a' AND depends_on_task_id='dep-c'")
 		if code, body := link("dep-c", "dep-a"); code != 200 {
 			t.Fatalf("existing replacement setup: %d %v", code, body)
 		}
 
-		ids, err := rewire()
-		if err != nil || !slices.Equal(ids, []string{"dep-c"}) {
-			t.Fatalf("rewired: %v, %v", ids, err)
+		if err := rewire(); err != nil {
+			t.Fatalf("rewire: %v", err)
 		}
 		var edges []string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT array_agg(depends_on_task_id ORDER BY depends_on_task_id)
