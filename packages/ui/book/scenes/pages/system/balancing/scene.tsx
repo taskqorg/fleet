@@ -17,6 +17,7 @@ const panel = { padding: 'var(--space-3)', border: '1px solid var(--line)', 'bor
 const stamp = (at: number) => zonedTime(at, 'UTC');
 type Row = { id: string; name: string; value: string; until?: number | null; reset?: number | null };
 type Edit = { kind: RowKind; row: Row; value: string; opener?: HTMLElement | null; pane?: HTMLElement; top: number };
+type WriteResult = { warning?: string | null; unconfirmed?: true };
 
 export function BalancingFrame(p: { openSpend: (opener: HTMLElement) => void; children: JSX.Element }) {
   return <article class="detail live" data-ui="balancing" aria-label="Balancing" style={{ ...column, gap: 'var(--space-2)' }}>
@@ -33,8 +34,8 @@ export function BalancingStageOne(p: {
   /** The server's current time; the scene's fixed clock when absent. */
   now?: () => number | Promise<number>;
   preview: (change: Change) => Promise<string>;
-  apply: (change: Change) => Promise<string | void>;
-  undo: () => Promise<void>;
+  apply: (change: Change) => Promise<WriteResult | void>;
+  undo: () => Promise<WriteResult | void>;
   amounts?: AmountActions;
   startPreset?: boolean;
   startComputers?: boolean;
@@ -57,19 +58,20 @@ export function BalancingStageOne(p: {
     if (p.startComputers) computers?.scrollIntoView({ block: 'start' });
     if (p.startAccounts) accounts?.scrollIntoView({ block: 'start' });
   });
-  const timedAgentPreference = () => edit()?.kind === 'agents' && edit()?.value !== 'default';
-  const availablePresets = () => presets.filter(x =>
-    (x.id !== 'manual' || !timedAgentPreference()) && (x.id !== 'reset' || (edit()?.row.reset ?? 0) > p.clock));
+  const availablePresets = () => presets.filter(x => x.id !== 'reset' || (edit()?.row.reset ?? 0) > p.clock);
 
   function begin(kind: RowKind, row: Row, value: string, group?: HTMLElement) {
-    if (busy() || value === row.value) return;
+    const replaceTimedPrefer = kind === 'agents' && value === 'prefer' && !!row.until;
+    if (busy() || (value === row.value && !replaceTimedPrefer)) return;
     const active = document.activeElement;
     const opener = active instanceof HTMLElement && group?.contains(active) ? active : group?.querySelector('button');
     let pane = group?.parentElement ?? undefined;
-    while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement ?? undefined;
+    while (pane && (pane.scrollHeight <= pane.clientHeight || !/auto|scroll/.test(getComputedStyle(pane).overflowY))) {
+      pane = pane.parentElement ?? undefined;
+    }
     setError('');
     setReview(undefined);
-    setPreset(kind === 'agents' && value !== 'default' ? 'hour' : 'manual');
+    setPreset(kind === 'agents' && value === 'avoid' ? 'hour' : 'manual');
     setEdit({ kind, row, value, opener, pane, top: pane?.scrollTop ?? 0 });
     requestAnimationFrame(() => editor?.focus());
   }
@@ -95,6 +97,12 @@ export function BalancingStageOne(p: {
     finally { setBusy(false); }
   }
 
+  function showUnconfirmed() {
+    setUndoRow(undefined);
+    setAppliedWarning('');
+    setError('The result could not be confirmed. Review the saved setting before making another change.');
+  }
+
   const returnTime = (at = p.clock) => {
     if (preset() === 'hour') return at + hour;
     if (preset() === 'reset') return edit()?.row.reset ?? null;
@@ -105,22 +113,27 @@ export function BalancingStageOne(p: {
     return null;
   };
 
-  function switchFor(kind: RowKind, row: Row) {
+  function switchFor(kind: RowKind, row: () => Row) {
     let group: HTMLDivElement | undefined;
     return <div ref={el => { group = el; }}>
       <Show when={kind !== 'agents' || p.data.installationEditable !== false}
-        fallback={<span>{options[kind].find(option => option.id === row.value)?.label}</span>}>
-        <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
+        fallback={<span>{options[kind].find(option => option.id === row().value)?.label}</span>}>
+        <Choice label={row().name + ' setting'} options={options[kind]} value={row().value} onChange={value => begin(kind, row(), value, group)} />
       </Show>
-      <Show when={row.until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
-      <Show when={undoRow() === row.id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
-        await p.undo();
+      <Show when={row().until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
+      <Show when={undoRow() === row().id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
+        const result = await p.undo();
+        if (result?.unconfirmed) {
+          showUnconfirmed();
+          requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
+          return;
+        }
         setUndoRow(undefined);
         setAppliedWarning('');
         setNotice('Previous setting and return time restored.');
         requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
       })} /></Show>
-      <Show when={undoRow() === row.id && appliedWarning()}>{warning => <p class="t-attention">{warning()}</p>}</Show>
+      <Show when={undoRow() === row().id && appliedWarning()}>{warning => <p class="t-attention">{warning()}</p>}</Show>
     </div>;
   }
 
@@ -134,30 +147,41 @@ export function BalancingStageOne(p: {
       : first;
   }
 
-  function editorFor(kind: RowKind, row: Row) {
-    return <Show when={edit()?.kind === kind && edit()?.row.id === row.id && edit()}>{draft =>
+  function editorFor(kind: RowKind, id: string) {
+    const showDuration = () => kind !== 'agents' || edit()?.value !== 'default';
+    const shownReturn = () => {
+      const preview = review();
+      return preview ? preview.change.until : returnTime();
+    };
+    return <Show when={edit()?.kind === kind && edit()?.row.id === id && edit()}>{draft =>
       <section class="bal-review" aria-label="Review change" aria-describedby={kind === 'agents' ? codingEffectId : undefined} tabindex={-1} ref={el => { editor = el; }} style={{ ...panel, ...column }}>
         <strong>{draft().row.name} · {options[kind].find(x => x.id === draft().value)?.label}</strong>
         <Show when={kind === 'agents'}>
-          <p id={codingEffectId} style={{ margin: 0 }}>{codingEffect(row.id, draft().value)}</p>
+          <p id={codingEffectId} style={{ margin: 0 }}>{codingEffect(id, draft().value)}</p>
         </Show>
-        <Show when={!review() && (kind !== 'agents' || timedAgentPreference())}>
-          <div class="muted">Return to the previous setting</div>
-          <Choice label="Return time" options={availablePresets()} value={preset()} onChange={setPreset} />
+        <Show when={!review() && showDuration()}>
+          <div class="muted">{kind === 'agents' ? 'Duration' : 'Return to the previous setting'}</div>
+          <Choice label={kind === 'agents' ? 'Duration' : 'Return time'} options={availablePresets()} value={preset()} onChange={value => { if (!busy()) setPreset(value); }} />
         </Show>
-        <Show when={kind !== 'agents' || timedAgentPreference()}><div>{(review()?.change.until ?? returnTime()) ? 'Returns ' + stamp((review()?.change.until ?? returnTime())!) : 'Stays until you change it'}</div></Show>
+        <Show when={showDuration() && (kind !== 'agents' || preset() !== 'manual' || review())}><div>{shownReturn() ? 'Returns ' + stamp(shownReturn()!) : 'Stays until you change it'}</div></Show>
         <Show when={review()}>{r => <p role="status" style={{ margin: 0 }}>{r().result}</p>}</Show>
         <Show when={error()}>{msg => <ErrorBanner text={msg()} />}</Show>
         <div style={cluster}>
           <Show when={review()} fallback={<Button label="Preview" kind="primary" busy={busy()} onClick={() => run(async () => {
-            const change = { kind, id: row.id, value: draft().value, until: returnTime(p.now && (preset() === 'hour' || preset() === 'evening') ? await p.now() : p.clock) };
+            const change = { kind, id, value: draft().value, until: returnTime(p.now && (preset() === 'hour' || preset() === 'evening') ? await p.now() : p.clock) };
             setReview({ change, result: await p.preview(change) });
             requestAnimationFrame(() => editor?.querySelector<HTMLElement>('[data-bal-apply] button')?.focus({ preventScroll: true }));
           })} />}>{r => <span data-bal-apply><Button label="Apply" kind="primary" busy={busy()} onClick={() => run(async () => {
-            const warning = await p.apply(r().change);
-            setUndoRow(row.id);
+            const result = await p.apply(r().change);
+            if (result?.unconfirmed) {
+              close(true);
+              showUnconfirmed();
+              return;
+            }
+            const warning = result?.warning;
+            setUndoRow(id);
             setAppliedWarning(warning || '');
-            setNotice(warning || ('Change applied to ' + row.name + '.'));
+            setNotice(warning || ('Change applied to ' + draft().row.name + '.'));
             close(true);
           })} /></span>}</Show>
           <Button label="Cancel" kind="quiet" disabledReason={busy() ? 'Change in progress' : undefined} onClick={() => close()} />
@@ -186,17 +210,20 @@ export function BalancingStageOne(p: {
     <Show when={!edit() && error()}>{msg => <ErrorBanner text={msg()} />}</Show>
     <DetailSection title={sectionTitles.agents}>
       <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>
-        Temporary preferences apply to new conversations until the return time.{' '}
+        Preferences apply to new conversations.{' '}
         <Show when={p.data.installationEditable === false}>Owner access is required to edit.</Show>
       </p>
-      <ul class="bal-list"><For each={p.data.agents}>{a => <li><div class="bal-row">
-        <strong>{a.name}</strong><div>
-          <div>Can start now · {a.availability}</div>
-          <Show when={a.preference?.source === 'own'}>
-            <div class="muted">Your preference · {options.agents.find(option => option.id === a.preference?.value)?.label}</div>
-          </Show>
-        </div>{switchFor('agents', a)}
-      </div>{editorFor('agents', a)}</li>}</For></ul>
+      <ul class="bal-list"><For each={p.data.agents.map(agent => agent.id)}>{id => {
+        const agent = () => p.data.agents.find(a => a.id === id)!;
+        return <li><div class="bal-row">
+          <strong>{agent().name}</strong><div>
+            <div>Can start now · {agent().availability}</div>
+            <Show when={agent().preference?.source === 'own'}>
+              <div class="muted">Your preference · {options.agents.find(option => option.id === agent().preference?.value)?.label}</div>
+            </Show>
+          </div>{switchFor('agents', agent)}
+        </div>{editorFor('agents', id)}</li>;
+      }}</For></ul>
     </DetailSection>
     <div ref={el => { accounts = el; }} data-bal-accounts><DetailSection title={sectionTitles.accounts}>{scope()}
       <ul class="bal-list"><For each={p.data.accounts.map(account => account.id)}>{id => {
@@ -213,16 +240,16 @@ export function BalancingStageOne(p: {
             <div class="bal-login"><div>Signed in · {account().ready.join(', ') || 'None'}</div>
               <Show when={account().unfinished.length}><div class="muted">Sign-in unfinished · {account().unfinished.join(', ')}</div></Show>
             </div>{runs(account().running)}
-          </div>{switchFor('accounts', account())}
-        </div>{editorFor('accounts', account())}</li>;
+          </div>{switchFor('accounts', account)}
+        </div>{editorFor('accounts', id)}</li>;
       }}</For></ul>
     </DetailSection>
     </div>
     <div ref={el => { computers = el; }} data-bal-computers><DetailSection title={sectionTitles.computers}>{scope()}
       <ul class="bal-list"><For each={p.data.computers}>{c => <li><div class="bal-row">
         <strong>{c.name}</strong><span style={cluster}><Icon name="activity" label="Running" /> <span class="mono">{c.running} / {c.slots}</span> slots</span>
-        {switchFor('computers', c)}
-      </div>{editorFor('computers', c)}</li>}</For></ul>
+        {switchFor('computers', () => c)}
+      </div>{editorFor('computers', c.id)}</li>}</For></ul>
     </DetailSection>
     </div>
   </div>;
