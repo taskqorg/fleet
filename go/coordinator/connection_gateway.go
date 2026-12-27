@@ -369,7 +369,7 @@ func connSync(q *Request) error {
 				continue
 			}
 			nc := apiConnection{ID: "connection:" + name, Name: name, Provider: name, Holder: owner, Access: connAccess{Projects: []string{"*"}}.stored(),
-				Intake: "all", Tools: toolNames(name), Comment: "", CreatedAt: jsonBytes(nowMs())}
+				Intake: "all", Tools: defaultConnectionTools(name), Comment: "", CreatedAt: jsonBytes(nowMs())}
 			if err := apiConnectionPut(q, nc); err != nil {
 				return err
 			}

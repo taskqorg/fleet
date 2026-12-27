@@ -165,6 +165,12 @@ Create the dedicated connection in System › Access and use `connections_key_re
 *   The gateway spool is the accounting record; an agent-authored local call file is not accounting authority.
 *   **Built-in web** stays off unless the profile says `web_route: builtin` (fleet-lab.md R3.4).
 
+#### GitLab project merge settings
+
+`gitlab.project_settings_update` requires an explicit tool grant on the connection and GitLab permission to edit the project. Pass a numeric project ID or a URL-encoded namespace and project path as `project_id`. Supply at least one of `only_allow_merge_if_pipeline_succeeds`, `allow_merge_on_skipped_pipeline` or `remove_source_branch_after_merge` as a JSON boolean. Invalid project IDs, other fields and non-boolean settings return HTTP 400 before GitLab is called.
+
+Fleet sends one project update and reports the outcome without forwarding the GitLab project body, which can contain runner tokens. Run project readiness separately to confirm the finding cleared. Grant the tool after the validating gateway is deployed. [GitLab project settings API](https://docs.gitlab.com/api/projects/#edit-a-project)
+
 #### GitHub read recovery
 
 The gateway can repeat an idempotent GitHub or GitHub Pins GET once, using the same key, after a complete upstream HTTP 500, 502 or 504 reply. It waits 200–400 ms and uses only the time left in the gateway request timeout measured from the start of the call. Cancellation ends the wait or the request. A configured status failover, a `Retry-After` header or exhausted GitHub quota takes precedence. Transport errors and incomplete replies follow the existing gateway rules.
