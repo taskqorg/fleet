@@ -46,10 +46,12 @@ SELECT * FROM event WHERE execution_id=$1 ORDER BY seq;
 SELECT * FROM event WHERE id=$1;
 
 -- name: QuestionAnswerReadResults :many
-SELECT (payload#>'{data,item,result}')::jsonb AS result FROM event
-WHERE execution_id = @execution_id::text AND type='item.completed' AND NOT delta AND tombstoned_at IS NULL
- AND payload#>>'{data,item,server}'='fleet' AND payload#>>'{data,item,tool}'='ask'
- AND payload#>>'{data,item,status}'='completed' AND payload#>>'{data,item,arguments,resume}' = @question_id::text;
+SELECT (tool->'output')::jsonb AS result FROM event
+CROSS JOIN LATERAL jsonb_path_query(payload#>'{data,fleetNormalized,blocks}', '$[*] ? (@.kind == "tool" && @.state == "completed")') tool
+WHERE execution_id = @execution_id::text AND NOT delta AND tombstoned_at IS NULL
+ AND tool#>>'{input,resume}' = @question_id::text
+ AND (tool->>'name' IN ('mcp__fleet__ask','mcp_fleet_ask','Run mcp_fleet_ask')
+  OR (tool->>'name'='ask' AND payload#>>'{data,item,server}'='fleet'));
 
 -- name: LegacyDraftRequestMatches :one
 -- Old pack reservations have no request ID. Reuse only when the producing
