@@ -906,6 +906,10 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		Reopened: int64(p.Reopened), Lifecycle: &p.Lifecycle, TargetKind: &p.TargetKind, TargetId: &p.TargetID,
 		DefectClass: &p.DefectClass, RecurrenceCount: ptr(int64(p.Reopened)), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
+	if p.Source == gapSource {
+		evidence, _ := jsonAs[gapProblemData](p.Data)
+		out.MeasuredRepeat = evidence.MeasuredRepeat
+	}
 	if p.Rule == indexCoverageRule && !fullAccess(q.person) {
 		out.Data = nil
 		if data, err := openObject(p.Data); err == nil {

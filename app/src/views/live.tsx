@@ -735,16 +735,33 @@ export function Live(props: { wall: boolean }) {
     !outsideDelivery.error && !outsideDelivery.stale && !outsideDelivery.data?.error && hasFocus()
     ? outsideDelivery.data?.items.filter(item => outsideFocus(item.projectId) &&
       !scopedChanges().has(`${item.repo}#${item.number}`)) : undefined;
-  const deliveryKnown = () => !!deliveryOp.data && !deliveryOp.data.error && !deliveryOp.error && !kept(deliveryOp) && !deliveryOp.stale;
-  const oldFailure = (item: DeliveryItem) => {
-    const since = timeOf(item.since);
-    return since != null && (item.stage === 'pr_failed' || item.stage === 'mq_failed') && now() - since > 7 * DAY;
+  const deliveryKnown = () => !!deliveryOp.data && deliveryOp.data.source !== 'none' && !deliveryOp.data.error && !deliveryOp.error && !kept(deliveryOp) && !deliveryOp.stale;
+  const staleDeliveryReason = (item: DeliveryItem) => {
+    if (item.parkedTaskState === 'failed') return 'Task failed';
+    if (item.parkedTaskState === 'cancelled') return 'Task cancelled';
+    if (item.stage !== 'pr_failed' && item.stage !== 'mq_failed') return;
+    const since = timeOf(item.stoppedCiSince ?? item.since);
+    if (since != null && now() - since > 7 * DAY) {
+      return item.stoppedCiSince ? 'CI stopped · >7d' : 'Failed · >7d';
+    }
   };
-  const activeDelivery = () => delivery().filter(item => item.stage !== 'pr_open' && !oldFailure(item));
-  const openDelivery = () => delivery().filter(item => item.stage === 'pr_open');
-  const staleDelivery = () => delivery().filter(oldFailure);
-  const outsideOpen = () => outsideChanges()?.filter(item => item.stage === 'pr_open').length;
-  const outsideStale = () => outsideChanges()?.filter(oldFailure).length;
+  const deliveryGroups = (items: readonly DeliveryItem[]) => {
+    const groups = { active: [] as DeliveryItem[], open: [] as DeliveryItem[], stale: [] as DeliveryItem[] };
+    for (const item of items) {
+      groups[staleDeliveryReason(item) ? 'stale' : item.stage === 'pr_open' ? 'open' : 'active'].push(item);
+    }
+    return groups;
+  };
+  const deliveryInScope = createMemo(() => deliveryGroups(delivery()));
+  const deliveryOutside = createMemo(() => {
+    const items = outsideChanges();
+    return items && deliveryGroups(items);
+  });
+  const activeDelivery = () => deliveryInScope().active;
+  const openDelivery = () => deliveryInScope().open;
+  const staleDelivery = () => deliveryInScope().stale;
+  const outsideOpen = () => deliveryOutside()?.open.length;
+  const outsideStale = () => deliveryOutside()?.stale.length;
   const deliveryRows = (rows: () => readonly DeliveryItem[], quiet = false) => (
     <ul class="live-list">
     <For each={rows()} keyed={d => `${d.repo}#${d.number}`}>{d => {
@@ -752,7 +769,8 @@ export function Live(props: { wall: boolean }) {
       const opened = () => !props.wall && deliveryOpen() === key();
       const path = () => `/delivery/${encodeURIComponent(`${d().repo.replace('/', '~')}~${d().number}`)}`;
       const stopped = () => d().stage === 'pr_failed' && d().provider === 'gitlab';
-      const started = () => timeOf(d().since);
+      const since = () => quiet && staleDeliveryReason(d()) === 'CI stopped · >7d' ? d().stoppedCiSince : d().since;
+      const started = () => timeOf(since());
       const age = () => started() === null ? '–' : duration(Math.max(0, now() - started()!) / 1000).text;
       return <LiveRow kind="delivery" expanded={props.wall ? undefined : opened()} stageInFacts
         returnKey={key()} tone={quiet ? 'neutral' : (states.delivery[d().stage]?.tone ?? 'neutral') as Tone}
@@ -767,7 +785,7 @@ export function Live(props: { wall: boolean }) {
           setDeliveryOpen(next);
         }}
         facts={<span class="dp-stage">
-          <span>{quiet ? 'Failed · >7d' : stopped() ? 'CI stopped' : states.delivery[d().stage]?.label ?? d().stage}</span>
+          <span>{quiet ? staleDeliveryReason(d()) : stopped() ? 'CI stopped' : states.delivery[d().stage]?.label ?? d().stage}</span>
           <b class="mono">{age()}</b>
         </span>}
         details={<Show when={opened() && !stale() && !kept(deliveryOp)}>
@@ -778,7 +796,7 @@ export function Live(props: { wall: boolean }) {
                 : d().branch ? `From ${d().branch}` : `To ${d().baseBranch}`}</span>
             </Show>
             <Show when={started() !== null}>
-              <time datetime={d().since}>{new Date(started()!).toISOString().slice(0, 16).replace('T', ' ')} UTC</time>
+              <time datetime={since()}>{new Date(started()!).toISOString().slice(0, 16).replace('T', ' ')} UTC</time>
             </Show>
             <div class="dp-links">
               <Button kind="quiet" label="Open delivery" returnKey={`${key()}:open`} onClick={event =>
@@ -1251,13 +1269,13 @@ export function Live(props: { wall: boolean }) {
                 </div>
                 <div class="live-delivery-group">
                   <Disclosure open={panelOpen('live-delivery-stale', true)} onToggle={open => savePanel('live-delivery-stale', open, true)}
-                    summary={<><LiveChevron /> Stale <span class="mono">{deliveryKnown() ? staleDelivery().length : '–'}</span>
+                    summary={<><LiveChevron /> Stale / Parked <span class="mono">{deliveryKnown() ? staleDelivery().length : '–'}</span>
                       <Show when={deliveryKnown() && outsideStale()}><span class="muted">{outsideStale()} outside</span></Show></>}>
                     {deliveryRows(staleDelivery, true)}
                   </Disclosure>
                 </div>
               </>}>
-                {deliveryRows(() => feed(delivery()))}
+                {deliveryRows(() => feed([...activeDelivery(), ...openDelivery()]))}
               </Show>
               <Show when={(deliveryHistory.error && deliveryHistory.status !== 404) || history()?.problem || (deliveryHistory.data && !history())}>
                 <ErrorBanner text="Delivery history could not be confirmed." onRetry={props.wall ? undefined : deliveryHistory.reload} />

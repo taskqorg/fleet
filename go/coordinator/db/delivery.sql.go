@@ -245,6 +245,58 @@ func (q *Queries) DeliveryHostsSeen(ctx context.Context) ([]DeliveryHostsSeenRow
 	return items, nil
 }
 
+const deliveryParkedTasks = `-- name: DeliveryParkedTasks :many
+WITH revisions AS (
+  SELECT (v->>'ordinal')::integer AS ordinal, v->>'project' AS project, v->>'provider' AS provider,
+    v->>'host' AS host, v->>'repo' AS repo, v->>'number' AS number, v->>'branch' AS branch, v->>'head' AS head
+  FROM jsonb_array_elements($1::jsonb) AS changes(v)
+)
+SELECT observed.ordinal::integer, t.state
+FROM revisions observed
+JOIN LATERAL (
+  SELECT a.value FROM audit_log a
+  WHERE a.project_id = observed.project
+    AND a.publishing_target = lower('publishing:' || observed.repo)
+    AND a.publishing_number = observed.number
+    AND a.value->>'provider' = observed.provider AND lower(a.value->>'host') = lower(observed.host)
+    AND a.field IN ('publish_draft', 'republish_draft')
+    AND coalesce(a.value->>'outcome', 'completed') = 'completed'
+    AND coalesce(a.value->>'error', '') = ''
+  ORDER BY a.at DESC, a.seq DESC LIMIT 1
+) published ON published.value->>'headSha' = observed.head AND published.value->>'branch' = observed.branch
+JOIN execution e ON e.id = published.value->>'sourceExecutionId' AND e.project_id = observed.project
+LEFT JOIN session s ON s.id = e.session_id AND s.project_id = observed.project
+JOIN task t ON t.id = coalesce(e.task_id, s.task_id) AND t.project_id = observed.project
+WHERE t.tombstoned_at IS NULL AND t.state IN ('failed', 'cancelled')
+`
+
+type DeliveryParkedTasksRow struct {
+	ObservedOrdinal int32
+	State           TaskState
+}
+
+// Use the latest successful publication for the exact observed change. A newer
+// publication to another head, even by the same task, invalidates the older link.
+func (q *Queries) DeliveryParkedTasks(ctx context.Context, changes []byte) ([]DeliveryParkedTasksRow, error) {
+	rows, err := q.db.Query(ctx, deliveryParkedTasks, changes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryParkedTasksRow
+	for rows.Next() {
+		var i DeliveryParkedTasksRow
+		if err := rows.Scan(&i.ObservedOrdinal, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliveryPrPayloads = `-- name: DeliveryPrPayloads :many
 SELECT payload FROM delivery_pr WHERE project_id = $1 ORDER BY id
 `

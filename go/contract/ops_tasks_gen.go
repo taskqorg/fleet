@@ -854,6 +854,18 @@ func (v *ProblemRecoveryEligibility) Validate() error {
 	return nil
 }
 
+// ProblemRepeat: Repeat count with its producer-recorded unit and time window.
+type ProblemRepeat struct {
+	Count  int64  `json:"count"`
+	Unit   string `json:"unit"`
+	Window string `json:"window"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemRepeat) Validate() error {
+	return nil
+}
+
 // ProblemRow: One problem (problems.go); docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner.
 type ProblemRow struct {
 	Cause           string          `json:"cause"`
@@ -868,6 +880,7 @@ type ProblemRow struct {
 	Id              string          `json:"id"`
 	Impact          *ProblemImpact  `json:"impact,omitempty"`
 	Lifecycle       *string         `json:"lifecycle,omitempty"`
+	MeasuredRepeat  *ProblemRepeat  `json:"measuredRepeat,omitempty"`
 	Note            string          `json:"note"`
 	OpenedAt        string          `json:"openedAt"`
 	OwnerBotId      *string         `json:"ownerBotId"`
@@ -904,6 +917,11 @@ func (v *ProblemRow) Validate() error {
 	}
 	if v.Impact != nil {
 		if err := Check(v.Impact, "impact"); err != nil {
+			return err
+		}
+	}
+	if v.MeasuredRepeat != nil {
+		if err := Check(v.MeasuredRepeat, "measuredRepeat"); err != nil {
 			return err
 		}
 	}

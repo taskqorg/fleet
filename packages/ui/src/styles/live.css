@@ -1395,7 +1395,7 @@
   font-size: var(--live-body);
 }
 .live-signal-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.live-signal-bucket .live-signal-preview.muted { justify-self: end; }
+.live-signal-bucket .live-signal-preview.muted { text-align: end; }
 .live-signals .disclosure > summary:has(.live-signal-bucket) { min-block-size: 2.5rem; }
 .live :is(.li-head h2, .li-quantile) { font-size: var(--live-body); font-weight: var(--font-weight-medium); }
 .live :is(.host-capacity thead th, .dkey) { font-size: var(--live-caption); }
@@ -1519,4 +1519,15 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 @container fleet-table (width >= 29rem) {
   .live .live-side .host-capacity tr:not(:has(.runlist)) { grid-template-columns: minmax(6.2rem,1.75fr) 2.8rem repeat(3,1.3rem) minmax(3rem,1fr) minmax(0,3fr); gap: .1875rem; }
   .live .host-capacity :is(.metrics-head,.live-resources) { gap: .1875rem; padding-inline-start: 0; }
+}
+
+@container live-signals (width < 28rem) {
+  .live-signal-example small { display: none; }
+  .live-signal-bucket:has(> .live-signal-preview.muted + .muted) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .live-signal-bucket > .live-signal-preview.muted:has(+ .muted) {
+    grid-area: 2 / 1 / 3 / -1;
+    text-align: start;
+  }
 }
