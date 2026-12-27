@@ -592,6 +592,15 @@ func toolNames(provider string) []string {
 	return names
 }
 
+// defaultConnectionTools is the initial grant. GitLab project edits require an explicit grant.
+func defaultConnectionTools(provider string) []string {
+	tools := toolNames(provider)
+	if provider == "gitlab" {
+		tools = slices.DeleteFunc(tools, func(name string) bool { return name == "project_settings_update" })
+	}
+	return tools
+}
+
 // idList: the ids once each, in order; an id longer than 320 is refused.
 func idList(l []string, field string) ([]string, error) {
 	seen, out := map[string]bool{}, []string{}

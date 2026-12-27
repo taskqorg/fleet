@@ -156,7 +156,7 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 		comment = comment[:2000]
 	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: provider, Holder: holder, Access: connAccess{}.stored(),
-		Intake: "all", Tools: toolNames(provider), Comment: comment, CreatedAt: jsonBytes(nowMs()), HTTP: r.Http}
+		Intake: "all", Tools: defaultConnectionTools(provider), Comment: comment, CreatedAt: jsonBytes(nowMs()), HTTP: r.Http}
 	if err := apiConnectionPut(q, c); err != nil {
 		return nil, err
 	}
