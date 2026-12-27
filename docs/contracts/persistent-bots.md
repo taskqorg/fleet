@@ -69,6 +69,8 @@ Other bots keep their focus and their director's rights.
 
 ## Home and spare host
 
+Bot detail reports the visible agent turn with the highest execution sequence as the latest run. Both the turn and its conversation must belong to the bot.
+
 Bot reads return up to 20 active turns newest first across the bot’s conversations, with the execution ID, session ID, subject, state and nullable start time. The nullable `conversationId` continues to identify the legacy subjectless destination. Stop all selects every visible active turn at the time of the request, including turns beyond the read limit. It uses the same authority and execution lifecycle as Stop.
 
 A turn of the bot's own conversation runs on `homeHost` (absent: the Fleet server, as `pds18-state.json` records it) or, when the home cannot take it, on `spareHost`, and on no other host. Both are settings of `bot_settings_save`, pinned to the turn with its other settings. An installation without that record and without a named host limits nothing.
