@@ -49,6 +49,8 @@
 
 Project references read the project title and current code. Only the full project card computes its open-task, running-execution and open-question counts.
 
+Conversation references use the same title and state as their card. Only the full card reads message and event history to calculate the activity timestamp.
+
 The app holds one live-state registry (`app/src/entity-cards.ts`):
 
 * Every rendered reference registers its entity when it mounts and releases it when it unmounts; references to the same entity share one entry (a count). A virtual list unmounts what scrolls away, so only what is rendered is held.
