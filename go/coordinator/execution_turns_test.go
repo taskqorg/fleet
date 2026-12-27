@@ -1744,45 +1744,68 @@ func TestSQLRules(t *testing.T) {
 				t.Fatalf("trigger rollback failed: %+v", restored)
 			}
 
-			watcher := seed("", "", "", "")
-			watchSession := sessionOf(watcher)
-			call("", "focus_set", doc{"sessionId": watchSession, "projectIds": []string{"specq", "desiign"}}, 200)
-			agentWatch, humanWatch := newID(), newID()
-			watchInput := doc{"name": "Invented watch", "when": "every", "everyMs": 3600000,
-				"ifChanged": []string{"task"}, "enabled": true}
-			call(watcher, "trigger_save", doc{"id": agentWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
-			call("", "trigger_save", doc{"id": humanWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
-			inProject := call("", "task_create", doc{"projectId": "specq", "title": "Invented local change", "held": true}, 200).(taskCreateReply).Id
-			outsideProject := call("", "task_create", doc{"projectId": "desiign", "title": "Invented foreign change", "held": true}, 200).(taskCreateReply).Id
-			for _, id := range []string{agentWatch, humanWatch} {
-				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					watch, err := q.db().TriggerGet(q.ctx(), id)
-					if err != nil {
+			for _, queueOutcome := range []string{"started", "cancelled"} {
+				watcher := seed("", "", "", "")
+				watchSession := sessionOf(watcher)
+				call("", "focus_set", doc{"sessionId": watchSession, "projectIds": []string{"specq", "desiign"}}, 200)
+				agentWatch, humanWatch := newID(), newID()
+				watchInput := doc{"name": "Invented watch", "when": "every", "everyMs": 3600000,
+					"ifChanged": []string{"task"}, "enabled": true}
+				call(watcher, "trigger_save", doc{"id": agentWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
+				call("", "trigger_save", doc{"id": humanWatch, "sessionId": watchSession, "baseRevision": 0, "settings": watchInput}, 200)
+				inProject := call("", "task_create", doc{"projectId": "specq", "title": "Invented local change", "held": true}, 200).(taskCreateReply).Id
+				outsideProject := call("", "task_create", doc{"projectId": "desiign", "title": "Invented foreign change", "held": true}, 200).(taskCreateReply).Id
+				fire := func(id string) {
+					t.Helper()
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						watch, err := q.db().TriggerGet(q.ctx(), id)
+						if err != nil {
+							return err
+						}
+						target, err := triggerTargetOfRow(q, watch)
+						if err != nil {
+							return err
+						}
+						_, err = triggerCheck(q, watch, target, time.Now(), false)
 						return err
+					}); err != nil {
+						t.Fatal(err)
 					}
-					target, err := triggerTargetOfRow(q, watch)
-					if err != nil {
-						return err
-					}
-					_, err = triggerCheck(q, watch, target, time.Now(), false)
-					return err
-				}); err != nil {
+				}
+				fire(agentWatch)
+				var state, text string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, text FROM queued_message
+					WHERE session_id=$1 AND source='trigger' AND payload->>'triggerId'=$2`,
+					watchSession, agentWatch).Scan(&state, &text); err != nil || state != "queued" ||
+					!strings.Contains(text, inProject) || strings.Contains(text, outsideProject) {
+					t.Fatalf("scoped agent wake: state=%q text=%q err=%v", state, text, err)
+				}
+				if queueOutcome == "cancelled" {
+					call("", "trigger_save", doc{"id": agentWatch, "baseRevision": 1, "settings": doc{"enabled": false}}, 200)
+				}
+				lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1`, watcher)
+				if err := in(watchSession, func(q *Request) error { return agentPromoteOnly(q, watchSession) })(as("")); err != nil {
 					t.Fatal(err)
 				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM queued_message
+					WHERE session_id=$1 AND payload->>'triggerId'=$2`, watchSession, agentWatch).Scan(&state); err != nil || state != queueOutcome {
+					t.Fatalf("agent wake should be %s, got %s (%v)", queueOutcome, state, err)
+				}
+				fire(humanWatch)
 				var local, foreign bool
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 					coalesce(bool_or(strpos(text, 'task ' || $2::text || ' now held') > 0), false),
 					coalesce(bool_or(strpos(text, 'task ' || $3::text || ' now held') > 0), false)
-					FROM queued_message WHERE session_id=$4 AND source='trigger' AND payload->>'triggerId'=$1`,
-					id, inProject, outsideProject, watchSession).Scan(&local, &foreign); err != nil {
+					FROM (
+						SELECT text FROM queued_message WHERE session_id=$4 AND source='trigger' AND payload->>'triggerId'=$1
+						UNION ALL
+						SELECT text FROM message WHERE session_id=$4 AND source='trigger' AND payload->>'triggerId'=$1
+					) wakes`, humanWatch, inProject, outsideProject, watchSession).Scan(&local, &foreign); err != nil {
 					t.Fatal(err)
 				}
-				agent := id == agentWatch
-				if local != agent || foreign == agent {
-					t.Errorf("admitted watch (agent=%v): local=%v foreign=%v", agent, local, foreign)
+				if local != (queueOutcome == "cancelled") || !foreign {
+					t.Errorf("human watch after agent wake %s: local=%v foreign=%v", queueOutcome, local, foreign)
 				}
-				// The second watch runs after the first wake leaves the queue, as it can on a later pass.
-				lifecycleSQL(t, e, `UPDATE queued_message SET state='started' WHERE session_id=$1 AND payload->>'triggerId'=$2`, watchSession, id)
 			}
 		})
 		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.

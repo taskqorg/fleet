@@ -2399,6 +2399,7 @@ type SessionTransition struct {
 type SessionTriggerChangeReceipt struct {
 	SessionID string
 	ChangeSeq int64
+	RequestID string
 }
 
 type Store struct {

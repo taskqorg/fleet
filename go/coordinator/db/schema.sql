@@ -1872,7 +1872,8 @@ CREATE TABLE session_transition (
 );
 CREATE TABLE session_trigger_change_receipt (
   "session_id" text NOT NULL,
-  "change_seq" bigint NOT NULL
+  "change_seq" bigint NOT NULL,
+  "request_id" text NOT NULL
 );
 CREATE TABLE store (
   "id" text NOT NULL,

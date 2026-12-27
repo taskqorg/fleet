@@ -74,8 +74,13 @@ func (q *Queries) NightlyCheck(ctx context.Context, arg NightlyCheckParams) (Nig
 }
 
 const sessionTriggerChangesReceived = `-- name: SessionTriggerChangesReceived :many
-SELECT change_seq FROM session_trigger_change_receipt
-WHERE session_id = $1 AND change_seq = ANY($2::bigint[])
+SELECT r.change_seq FROM session_trigger_change_receipt r
+WHERE r.session_id = $1 AND r.change_seq = ANY($2::bigint[])
+  AND EXISTS (
+    SELECT 1 FROM message m
+    WHERE m.session_id = r.session_id AND m.request_id = r.request_id
+      AND m.source = 'trigger' AND m.tombstoned_at IS NULL
+  )
 `
 
 type SessionTriggerChangesReceivedParams struct {
@@ -83,6 +88,7 @@ type SessionTriggerChangesReceivedParams struct {
 	ChangeSeqs []int64
 }
 
+// A pending or cancelled queue item has no conversation message and has not covered the change.
 func (q *Queries) SessionTriggerChangesReceived(ctx context.Context, arg SessionTriggerChangesReceivedParams) ([]int64, error) {
 	rows, err := q.db.Query(ctx, sessionTriggerChangesReceived, arg.SessionID, arg.ChangeSeqs)
 	if err != nil {
@@ -104,18 +110,19 @@ func (q *Queries) SessionTriggerChangesReceived(ctx context.Context, arg Session
 }
 
 const sessionTriggerChangesRecord = `-- name: SessionTriggerChangesRecord :exec
-INSERT INTO session_trigger_change_receipt(session_id, change_seq)
-SELECT $1, unnest($2::bigint[])
-ON CONFLICT DO NOTHING
+INSERT INTO session_trigger_change_receipt(session_id, change_seq, request_id)
+SELECT $1, unnest($2::bigint[]), $3
+ON CONFLICT (change_seq, session_id) DO UPDATE SET request_id = excluded.request_id
 `
 
 type SessionTriggerChangesRecordParams struct {
 	SessionID  string
 	ChangeSeqs []int64
+	RequestID  string
 }
 
 func (q *Queries) SessionTriggerChangesRecord(ctx context.Context, arg SessionTriggerChangesRecordParams) error {
-	_, err := q.db.Exec(ctx, sessionTriggerChangesRecord, arg.SessionID, arg.ChangeSeqs)
+	_, err := q.db.Exec(ctx, sessionTriggerChangesRecord, arg.SessionID, arg.ChangeSeqs, arg.RequestID)
 	return err
 }
 

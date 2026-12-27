@@ -105,13 +105,19 @@ WHERE target.id = checked.id AND target.revision = checked.revision AND target.e
   );
 
 -- name: SessionTriggerChangesReceived :many
-SELECT change_seq FROM session_trigger_change_receipt
-WHERE session_id = $1 AND change_seq = ANY(sqlc.arg(change_seqs)::bigint[]);
+-- A pending or cancelled queue item has no conversation message and has not covered the change.
+SELECT r.change_seq FROM session_trigger_change_receipt r
+WHERE r.session_id = $1 AND r.change_seq = ANY(sqlc.arg(change_seqs)::bigint[])
+  AND EXISTS (
+    SELECT 1 FROM message m
+    WHERE m.session_id = r.session_id AND m.request_id = r.request_id
+      AND m.source = 'trigger' AND m.tombstoned_at IS NULL
+  );
 
 -- name: SessionTriggerChangesRecord :exec
-INSERT INTO session_trigger_change_receipt(session_id, change_seq)
-SELECT @session_id, unnest(sqlc.arg(change_seqs)::bigint[])
-ON CONFLICT DO NOTHING;
+INSERT INTO session_trigger_change_receipt(session_id, change_seq, request_id)
+SELECT @session_id, unnest(sqlc.arg(change_seqs)::bigint[]), @request_id
+ON CONFLICT (change_seq, session_id) DO UPDATE SET request_id = excluded.request_id;
 
 -- name: TriggerWakeQueued :one
 -- A trigger message still queued for the session: when it starts, the session reads its focus anyway, and the next

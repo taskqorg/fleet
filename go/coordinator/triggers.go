@@ -1174,16 +1174,9 @@ func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, al
 		var ok bool
 		var err error
 		// A bot target: each subject's changes go to the bot's conversation for that subject, each its own turn.
-		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, now, manual)
+		ok, err = triggerSendOne(q, t, target, slot, lines[k], k, now, manual, changes[k]...)
 		if err != nil {
 			return sent, err
-		}
-		if seqs := changes[k]; ok && len(seqs) > 0 {
-			if err := q.db().SessionTriggerChangesRecord(q.ctx(), db.SessionTriggerChangesRecordParams{
-				SessionID: target.sessionID, ChangeSeqs: seqs,
-			}); err != nil {
-				return sent, err
-			}
 		}
 		sent = sent || ok
 	}
@@ -1248,7 +1241,7 @@ func sendLaterWakes(ctx context.Context, a *App, lock string, later laterPass) e
 }
 
 // triggerSendOne: the trigger's message to its target for one thread ("" the main thread).
-func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, now time.Time, manual bool) (bool, error) {
+func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string, parts []string, thread string, now time.Time, manual bool, changeSeqs ...int64) (bool, error) {
 	var pmChange *pmChangeWake
 	if taskID, taskSubject := strings.CutPrefix(thread, "task:"); !manual && len(parts) > 0 && taskSubject && target.isPM(q) {
 		task, err := q.db().TaskGet(q.ctx(), taskID)
@@ -1327,6 +1320,11 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		}
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return false, logBlockedTrigger(q, agentSession{BotID: deref(target.session.BotID), ProjectID: deref(t.ProjectID)}, &t, legacyKey, cause, err)
+		}
+		if err == nil && len(changeSeqs) > 0 {
+			err = q.db().SessionTriggerChangesRecord(q.ctx(), db.SessionTriggerChangesRecordParams{
+				SessionID: target.sessionID, ChangeSeqs: changeSeqs, RequestID: rid,
+			})
 		}
 		return err == nil, err
 	}

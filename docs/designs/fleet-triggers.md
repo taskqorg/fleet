@@ -63,7 +63,7 @@ One single-flight pass runs every `FLEET_TRIGGER_TICK_MS` (default 15000; a sett
 
 `every` schedules `nextAt = now + everyMs` and is due from half a pass before it, so a trigger every pass checks on each pass. `daily` fires once per local date at or after its time, as bot automations do today (a time that a clock change removes is skipped that day). `manual` fires only through `trigger_run`.
 
-Conversation watches with different project scopes scan independently. Fleet records each change sequence for its conversation in the same transaction that admits the automatic wake. A later watch skips sequences already admitted to that conversation, and still reports eligible changes the earlier watch could not see. Change retention removes the matching receipts.
+Conversation watches with different project scopes scan independently. Fleet links each change sequence to its automatic wake in the admission transaction. A later watch skips the sequence once the wake has produced a conversation message. A wake cancelled in the queue leaves the sequence eligible for another watch. A later watch still reports eligible changes outside the earlier watch’s scope. Change retention removes the matching receipts.
 
 A task change records its state at creation and when its state, pause reason or wait reason changes. Each reported transition follows the target's cursor. Title, dependency and derived updates still refresh views. For older rows, only the first change for the task in its latest state transaction can carry that state. A retained trigger message reporting the state to the same target since that transition counts as delivery.
 
