@@ -290,32 +290,36 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return reject("native_identity_conflict", "Reported native session differs from the captured one.")
 		}
 	}
-	if b.LiveCheckGap != nil {
-		key := deref(b.LiveCheck)
-		if outcome != "failed" || strings.TrimSpace(deref(summary)) == "" || !validDigest(key) {
-			return reject("invalid_live_check", "A live-check gap needs a failed outcome, an evidence summary and the exact check key.")
+	if b.LiveCheckGap != nil && (outcome != "failed" || strings.TrimSpace(deref(summary)) == "" || !validDigest(deref(b.LiveCheck))) {
+		return reject("invalid_live_check", "A live-check gap needs a failed outcome, an evidence summary and the exact check key.")
+	}
+	if b.LiveCheckGap == nil && b.LiveCheck != nil && (outcome != "succeeded" || strings.TrimSpace(deref(summary)) == "" || !validDigest(*b.LiveCheck)) {
+		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")
+	}
+	if b.LiveCheck != nil {
+		key := *b.LiveCheck
+		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
+		if err != nil {
+			return none, err
 		}
 		attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
 		if err != nil {
 			return none, err
 		}
-		issued := slices.ContainsFunc(attempts, func(attempt db.TaskDeliveryVerification) bool { return attempt.ExecutionID == eid })
-		if !issued { // a retried check gets the task's current key without an admission
-			link, err := q.db().AgentExecutionLink(q.ctx(), eid)
+		taskID, projectID := deref(link.TaskID), deref(link.ProjectID)
+		issued := slices.ContainsFunc(attempts, func(attempt db.TaskDeliveryVerification) bool {
+			return attempt.ExecutionID == eid && attempt.TaskID == taskID && deref(attempt.ProjectID) == projectID
+		})
+		if !issued && taskID != "" { // a retried check gets the task's current key without an admission
+			proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return none, err
 			}
-			proof, err := q.db().TaskDeliveryProof(q.ctx(), deref(link.TaskID))
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return none, err
-			}
-			issued = proof.VerificationKey == key
+			issued = proof.VerificationKey == key && deref(proof.ProjectID) == projectID
 		}
 		if !issued {
-			return reject("invalid_live_check", "The live-check key was not issued to this execution.")
+			return reject("invalid_live_check", "This key matches neither this execution's live-check admission nor its task's current delivery. Use the key issued for the authorized verification run.")
 		}
-	} else if b.LiveCheck != nil && (outcome != "succeeded" || deref(summary) == "" || !validDigest(*b.LiveCheck)) {
-		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")
 	}
 	if outcome == "succeeded" {
 		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
