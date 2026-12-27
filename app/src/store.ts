@@ -32,7 +32,7 @@ type Entry = {
   reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
 };
 type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean; reply?: number; settled?: number };
-type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; cursor?: number; restoring?: Promise<void>; dirty: boolean; dirtySeq: number; name?: OpName; request?: unknown };
+type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; cursor?: number; restoring?: Promise<void>; dirty: boolean; dirtySeq: number; staleSeq: number; name?: OpName; request?: unknown };
 
 // The legacy age window remains for reads outside the operator work surfaces.
 const LEGACY_FRESH_MS = 30_000;
@@ -499,7 +499,7 @@ const liveRestrictedRead = (key: string) => liveIndicesRead(key) || /^(gitlab_ci
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
   if (!e) {
-    const made: DocEntry = e = { signal: cell<Doc | null>(null), fetchedAt: 0, startedAt: 0, dirty: false, dirtySeq: 0 };
+    const made: DocEntry = e = { signal: cell<Doc | null>(null), fetchedAt: 0, startedAt: 0, dirty: false, dirtySeq: 0, staleSeq: 0 };
     docs.set(name, made); evictDocs();
     if (!liveRestrictedRead(name)) restoreDoc(name, made);
   }
@@ -532,12 +532,15 @@ export const readResyncEpoch = cell(0);
 function invalidateDoc(entry: DocEntry, showStale = true) {
   entry.dirty = true;
   entry.dirtySeq++;
+  if (showStale) entry.staleSeq++;
   const cached = entry.signal.peek();
   if (showStale && cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
 }
-async function startDoc(name: string, f: DocFlight, awaitResult = false, live = false) {
+type RefreshOptions = { allowQueuedChanges?: boolean };
+async function startDoc(name: string, f: DocFlight, live: boolean, refresh?: RefreshOptions) {
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
+  const staleAtStart = entry.staleSeq;
   const cleared = f.cleared;
   const newest = () => flights.get(name) === f && (!reader.afterCurrent || f.readers.size > 0) && read > f.shown && isAccessCurrent(generation);
   f.active++;
@@ -554,7 +557,9 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       // Patch, not replace: parts equal to what is on screen keep their objects (share.ts), so a live reread never
       // remounts the rows, cards and inputs it did not change.
       const revision = reader.revalidate ? ++revalidationRevision : undefined;
-      const stale = entry.dirtySeq !== dirtyAtStart && (!reader.afterCurrent || s.peek()?.stale);
+      // Serialized views queue a follow-up for ordinary feed changes. Only an invalidation that
+      // marks the snapshot stale can invalidate this reply, independently of the old snapshot's flag.
+      const stale = reader.afterCurrent ? entry.staleSeq !== staleAtStart : entry.dirtySeq !== dirtyAtStart;
       s.value = { data: share(s.value?.data ?? d, d), error: f.failed > read ? s.value?.error ?? null : null,
         ...(stale ? { stale: true } : {}),
         ...(revision !== undefined ? { reply: revision, settled: revision } : {}) };
@@ -563,10 +568,11 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
     }
-    if (awaitResult) {
+    if (refresh) {
       assertAccessGeneration(generation);
       const latest = s.peek();
-      if (flights.get(name) !== f || read < f.failed || latest?.stale || latest?.restored || latest?.error || !online.peek()) {
+      const dirtyReadback = reader.afterCurrent && entry.dirty && !refresh.allowQueuedChanges;
+      if (flights.get(name) !== f || !f.readers.size || f.cleared !== cleared || read < f.failed || dirtyReadback || latest?.stale || latest?.restored || latest?.error || !online.peek()) {
         throw new Error('A fresh readback is unavailable. Review the saved value before retrying.');
       }
       if (read < f.shown) return latest?.data;
@@ -583,7 +589,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       s.value = { ...s.value, data: denied ? null : s.value?.data ?? null, error: errMsg(e), status,
         ...(reader.revalidate ? { settled: ++revalidationRevision } : {}) };
     }
-    if (awaitResult) throw e;
+    if (refresh) throw e;
   } finally {
     if (f.cleared === cleared && --f.active === 0) {
       if (f.serialActive) {
@@ -611,7 +617,7 @@ export function readDoc(name: string, live = false, afterCurrent = false) {
   }
   f.scheduled = true;
   f.live = live;
-  queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, false, f.live); });
+  queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, !!f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
 export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; onMountRead?: () => void }) {
@@ -1063,7 +1069,7 @@ export type OpRead<T> = {
   status: number | null;
   state: Freshness;
   reload: () => void;
-  refresh: () => Promise<T>;
+  refresh: (opts?: RefreshOptions) => Promise<T>;
 };
 
 /**
@@ -1146,11 +1152,13 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     },
     reload: () => reloadFn(),
     // A write's readback must start after its receipt, even when a previous read is still in flight.
-    refresh: async () => {
+    refresh: async (opts = {}) => {
       const k = key(), flight = k ? flights.get(k) : undefined;
       if (!k || !flight?.readers.size) throw new Error('Read is unavailable.');
       invalidateDoc(docEntry(k));
-      return await startDoc(k, flight, true) as Ops[K]['reply'];
+      const result = await startDoc(k, flight, false, opts) as Ops[K]['reply'];
+      if (key() !== k) throw new Error('Read is unavailable.');
+      return result;
     },
   };
 }

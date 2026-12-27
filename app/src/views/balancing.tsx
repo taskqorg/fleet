@@ -3,7 +3,7 @@ import { ErrorBanner, Skeleton, type AmountChange, harnesses, kinds, type Weight
 import { BalancingFrame, BalancingStageOne } from '../../../packages/ui/book/scenes/pages/system/balancing/scene.tsx';
 import { clock, type Change, type Overview } from '../../../packages/ui/book/scenes/pages/system/balancing/fixture.ts';
 import { roleChangeMessage, WhoWorks } from '../../../packages/ui/book/scenes/pages/system/balancing/who-works.tsx';
-import { op } from '../api.ts';
+import { op, unknownOutcome } from '../api.ts';
 import type { ModelClassDefinition } from '../../../contracts/generated/ops-definitions.ts';
 import type { BalanceSetRequest } from '../../../contracts/generated/ops-people.ts';
 import { hasWorkOrigin, RouteFrameContext, useLocation, useSearch } from '../router.ts';
@@ -17,7 +17,7 @@ export function Balancing() {
   const [, go] = useLocation();
   const search = useSearch();
   const request = () => ({ project: new URLSearchParams(search()).get('project') || undefined });
-  // Executions change many times a second and a reading can take seconds: one read at a time (P-5130).
+  // Executions change many times a second and a reading can take seconds: serialize background reads (P-5130).
   // Retained behind Spend or a task, the page asks nothing and keeps its last reading.
   const route = useContext(RouteFrameContext);
   const active = () => route?.active() ?? true;
@@ -47,8 +47,12 @@ export function Balancing() {
       }),
     };
   };
-  // The end time of a zero share is the server's clock plus the duration: read it fresh, a cached snapshot may be old.
-  const serverNow = async () => (await read.refresh()).serverNow;
+  // Relative durations use the server's clock. Manual changes and existing reset times need no clock read.
+  const serverNow = async () => {
+    const { serverNow: now } = await read.refresh({ allowQueuedChanges: true });
+    if (!Number.isFinite(now)) throw new Error('The server time is unavailable.');
+    return now;
+  };
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
@@ -56,6 +60,19 @@ export function Balancing() {
     field: change.kind === 'agents' ? 'preference' : 'intake',
     value: change.value as BalanceSetRequest['value'], until: change.until ?? undefined, dryRun,
   });
+  const confirmWrite = async (write: () => Promise<string | null | undefined>) => {
+    try {
+      const warning = await write();
+      // The mutation already has a receipt. A readback failure can only request another read.
+      await read.refresh().catch(read.reload);
+      return { warning };
+    } catch (error) {
+      if (!unknownOutcome(error)) throw error;
+      receipt = undefined;
+      await read.refresh().catch(read.reload);
+      return { unconfirmed: true as const };
+    }
+  };
   const amountMutation = async (change: AmountChange, dryRun: boolean) => {
     const { field, value } = change;
     return op('balance_set', {
@@ -115,13 +132,16 @@ export function Balancing() {
             const r = await mutate(c, true);
             return r.warning ?? (r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.');
           }}
-          apply={async c => {
+          apply={c => confirmWrite(async () => {
             const result = await mutate(c, false);
             receipt = result.changeId ?? undefined;
-            await read.reload();
             return result.warning;
-          }}
-          undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await read.reload(); }} />
+          })}
+          undo={() => confirmWrite(async () => {
+            if (receipt) await op('balance_undo', { change: receipt });
+            receipt = undefined;
+            return undefined;
+          })} />
       </Show>
     </BalancingFrame>
   </>;
