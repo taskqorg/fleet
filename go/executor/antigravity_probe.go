@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -334,6 +335,10 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 			// A timeout keeps the previous proof and retries on the existing schedule.
 			if isAntigravityProbeTimeout(err) {
 				detail := "Antigravity did not answer the sandbox probe before its deadline"
+				var diagnostic antigravityProbeUnavailable
+				if errors.As(err, &diagnostic) {
+					detail = diagnostic.Error()
+				}
 				if c.proof == nil {
 					c.unavailable = &detail
 				} else {
@@ -385,7 +390,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	state := contract.ReadinessProbeStateNotMeasured
 	detail := c.unavailable
 	switch {
-	case c.legacyFailure:
+	case c.legacyFailure && c.unavailable == nil:
 		reason := contract.AntigravityLegacySandboxFailure
 		detail = &reason
 	case quotaDeferred:
@@ -396,7 +401,12 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 		state = contract.ReadinessProbeStateUnknown
 	}
 	since := c.measuringSince.UnixMilli()
-	return &contract.AntigravitySandboxProbe{State: &state, Since: &since, Detail: detail}
+	report := &contract.AntigravitySandboxProbe{State: &state, Since: &since, Detail: detail}
+	if c.unavailable != nil && !quotaDeferred {
+		checkedAt := c.checked.UnixMilli()
+		report.CheckedAt = &checkedAt
+	}
+	return report
 }
 
 func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *contract.AntigravitySandboxProbe {
@@ -679,8 +689,29 @@ func antigravityProbeGit(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// These are the protocol stages reachable by a new probe session using the default model.
+func antigravityProbeStage(stage int32) string {
+	switch stage {
+	case 0:
+		return "initialize"
+	case 1:
+		return "session/new"
+	case 3:
+		return "set-mode"
+	case 5:
+		return "session/prompt"
+	default:
+		return "exchange"
+	}
+}
+
 func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSession, sendPrompt func(context.Context, func() error) error) error {
+	var stage atomic.Int32 // The RPC reader can outlive the wait when the deadline expires.
+	diagnostic := func(stage int32, class string) antigravityProbeUnavailable {
+		return antigravityProbeUnavailable("ACP sandbox probe " + antigravityProbeStage(stage) + ": " + class)
+	}
 	_, err := rpcConversation(ctx, cmd, []M{session.Initialize()}, func(frame M) ([]M, bool, error) {
+		currentStage := int32(session.stage)
 		next, event, done, err := session.Receive(frame)
 		if err != nil {
 			var quota antigravityQuotaError
@@ -693,10 +724,15 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 			response := typed[rpcFrame](frame)
 			if response.Error.Set {
 				if code, parseErr := strconv.Atoi(response.errorCode()); parseErr == nil {
-					return nil, false, antigravityProbeUnavailable(fmt.Sprintf("ACP sandbox probe request failed (code %d)", code))
+					return nil, false, diagnostic(currentStage, fmt.Sprintf("rpc-error (code %d)", code))
 				}
+				return nil, false, diagnostic(currentStage, "rpc-error")
 			}
-			return nil, false, antigravityProbeUnavailable("ACP sandbox probe request failed")
+			var protocolError acpProtocolError
+			if errors.As(err, &protocolError) {
+				return nil, false, diagnostic(currentStage, protocolError.class)
+			}
+			return nil, false, diagnostic(currentStage, "invalid-response")
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
@@ -709,6 +745,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		if done && event["type"] != "turn.completed" {
 			return nil, false, antigravityProbeUnavailable("Antigravity did not complete the sandbox probe turn")
 		}
+		stage.Store(int32(session.stage))
 		return next, done, nil
 	}, sendPrompt)
 	switch err.(type) {
@@ -716,13 +753,13 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		return err
 	}
 	if isAntigravityProbeTimeout(err) {
-		return err
+		return diagnostic(stage.Load(), "timed out")
 	}
 	// Transport errors can include local paths. Report only fixed diagnostics.
 	if contract.ValidAccountAuthCause(err.Error()) {
 		return antigravityProbeUnavailable(err.Error())
 	}
-	return antigravityProbeUnavailable("could not complete the ACP exchange for the sandbox probe")
+	return diagnostic(stage.Load(), "transport-error")
 }
 
 // Failed tool output may contain arbitrary text. The host Problem keeps the known diagnostic or a fixed failure

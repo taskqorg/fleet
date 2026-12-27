@@ -315,6 +315,9 @@ func sandboxProbeWait(host string, p *contract.AntigravitySandboxProbe) string {
 	if since := p.SinceMs(); since > 0 {
 		text += " since " + time.UnixMilli(since).UTC().Format("2 January 15:04") + " UTC"
 	}
+	if attempt := p.CheckedAtMs(); attempt > 0 {
+		text += ", last attempt " + time.UnixMilli(attempt).UTC().Format("2 January 15:04") + " UTC"
+	}
 	if detail := compactProblemDetail(deref(p.Detail), 400); detail != "" {
 		text += ": " + detail
 	}
