@@ -838,8 +838,8 @@ func dailySummaryCleanLine(s string) string {
 	s = dailySummarySHARe.ReplaceAllString(s, "")
 	s = strings.Join(strings.Fields(s), " ")
 	s = strings.TrimRight(s, ".:;,- ")
-	if len(s) > 160 {
-		s = strings.TrimSpace(s[:157]) + "…"
+	if r := []rune(s); len(r) > 160 {
+		s = strings.TrimSpace(string(r[:157])) + "…"
 	}
 	return s
 }
