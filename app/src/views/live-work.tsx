@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { QuestionRow, TaskRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import {
-  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, states, timeOf,
+  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, stamp, states, timeOf,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { isStartStall, liveStallCause } from '../live-stall.ts';
@@ -78,10 +78,6 @@ function waitingLabel(task: WorkTask): string {
   if (task.outcome?.state === 'delivered' && task.outcome.proof !== 'proven') return 'Awaiting delivery proof';
   return taskWait(task)?.label ?? 'Waiting';
 }
-
-/** Date and clock in the viewer's zone, as `29 Dec 14:35`. */
-const dueText = (at: number) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
-  .format(at).replace(',', '');
 
 function formatStallAge(ms: number) {
   const secs = Math.max(0, Math.floor(ms / 1000));
@@ -319,7 +315,7 @@ export function LiveWorkSection(p: {
                   <span class={['fact', 'iwdue', time().late ? 'late' : '']}>
                     <Show when={time().late}><Icon name="clock" /></Show>
                     <time class="chip-age mono" datetime={new Date(time().at).toISOString()}>
-                      {time().late ? `${formatStallAge(p.now - p.offset - time().at)} late` : dueText(time().at)}</time>
+                      {time().late ? `${formatStallAge(p.now - p.offset - time().at)} late` : stamp(time().at, p.now - p.offset)}</time>
                   </span>}</Show>}>
                   <span class="iwchip ask iwanswer-space" aria-hidden="true">{answerFace()}</span>
                 </Show>
