@@ -5,6 +5,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -238,6 +239,13 @@ func botDirectiveAsk(q *Request, run db.Execution, bot contract.BotRecord, curre
 	}
 	if len(rows) > 0 {
 		row := rows[0]
+		// Only the card openApproval made for this key holds the owner's decision: ask stores a caller's requestId too,
+		// and approval_ask refuses this action.
+		var data approvalQuestionData
+		_ = json.Unmarshal(row.Data, &data)
+		if data.Approval.Action != botDirectiveApproval || data.Approval.RequestID != key {
+			return no, "", fail(409, "This request id already names another question. Propose the change with another text or expiry")
+		}
 		switch {
 		case row.TombstonedAt != nil || row.State == db.QuestionStateWithdrawn:
 			return row, contract.ApprovalStateWithdrawn, nil
