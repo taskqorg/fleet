@@ -92,9 +92,11 @@ type config struct {
 	StateDir              string `json:"state_dir"`
 	RequestTimeoutMs      uint64 `json:"request_timeout_ms"`
 	DrainTimeoutMs        uint64 `json:"drain_timeout_ms"`
+	HandoffDrainTimeoutMs uint64 `json:"handoff_drain_timeout_ms"`
 	MaxConcurrentSQLReads int64  `json:"max_concurrent_sql_reads"`
 	requestTimeout        time.Duration
 	drainTimeout          time.Duration
+	handoffDrainTimeout   time.Duration
 	refreshEvery          time.Duration // snapshot poll; tests shorten it
 }
 
@@ -103,7 +105,9 @@ func loadConfig(path string) (*config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
-	c := &config{RequestTimeoutMs: 30_000, DrainTimeoutMs: 35_000}
+	// ponytail: 10 minutes covers every bounded operation deadline; an upload that still progresses then is cut and reads
+	// unknown. Raise it with TimeoutStopSec in deploy/infrastructure/fleet-gateway-handoff.conf.
+	c := &config{RequestTimeoutMs: 30_000, DrainTimeoutMs: 35_000, HandoffDrainTimeoutMs: 600_000}
 	if err := json.Unmarshal(data, c); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -114,6 +118,7 @@ func loadConfig(path string) (*config, error) {
 	}
 	c.requestTimeout = time.Duration(c.RequestTimeoutMs) * time.Millisecond
 	c.drainTimeout = time.Duration(c.DrainTimeoutMs) * time.Millisecond
+	c.handoffDrainTimeout = time.Duration(c.HandoffDrainTimeoutMs) * time.Millisecond
 	c.refreshEvery = time.Second
 	return c, nil
 }
@@ -165,7 +170,6 @@ type gateway struct {
 	sqlReads        atomic.Int64 // admitted SQL reads through the response write
 	stagingLock     sync.Mutex
 	staging         map[string]func()
-	uploadLocks     sync.Map
 	uploadSpaceLock sync.Mutex
 	uploadReserved  uint64
 }
@@ -537,19 +541,31 @@ func serve(c *config, listener net.Listener, stop <-chan struct{}) error {
 	served := make(chan error, 1)
 	errtrack.Go("gateway.serve", func() { served <- server.Serve(listener) })
 	fmt.Printf("fleet-gateway: serving on %s\n", listener.Addr())
+	notifyReady()
 	select {
 	case err := <-served:
 		return err
 	case <-stop:
 	}
-	// Uploads still staging answer draining at once (nothing reached the provider); posts in flight finish within the drain.
-	g.stagingLock.Lock()
-	g.draining.Store(true)
-	for _, cancel := range g.staging {
-		cancel()
+	// Stop accepting first. When another gateway then answers on the address (an update's handoff), it takes every new
+	// call, and the accepted ones, staging uploads included, finish here within the longer drain.
+	server.SetKeepAlivesEnabled(false) // an open connection carries no further call
+	listener.Close()
+	<-served // Serve dropped the listener, so Shutdown does not close it again and report that as a failed drain
+	timeout := c.drainTimeout
+	if g.handling.Load() > 0 && served200(listener.Addr().String()) {
+		timeout = c.handoffDrainTimeout
+		fmt.Printf("fleet-gateway: another gateway serves; finishing %d accepted call(s)\n", g.handling.Load())
+	} else {
+		// Uploads still staging answer draining at once (nothing reached the provider); posts in flight finish within the drain.
+		g.stagingLock.Lock()
+		g.draining.Store(true)
+		for _, cancel := range g.staging {
+			cancel()
+		}
+		g.stagingLock.Unlock()
 	}
-	g.stagingLock.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), c.drainTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if server.Shutdown(ctx) != nil {
 		logf("drain timed out; remaining calls are cut")
@@ -561,4 +577,32 @@ func serve(c *config, listener net.Listener, stop <-chan struct{}) error {
 	}
 	fmt.Printf("fleet-gateway: drained, lost spool lines: %d\n", g.spool.lost.Load())
 	return nil
+}
+
+// served200: a gateway answers /healthz on address. The caller's own listener is closed, so the answer is a sibling's.
+func served200(address string) bool {
+	client := obs.Client("sibling", &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}})
+	response, err := client.Get("http://" + address + "/healthz")
+	if err != nil {
+		return false
+	}
+	response.Body.Close()
+	return response.StatusCode == http.StatusOK
+}
+
+// notifyReady tells systemd (Type=notify, fleet-gateway-next.service) that the snapshot and spool are loaded and the
+// socket is served. A no-op without NOTIFY_SOCKET.
+func notifyReady() {
+	socket := os.Getenv("NOTIFY_SOCKET")
+	if socket == "" {
+		return
+	}
+	connection, err := net.Dial("unixgram", socket)
+	if err == nil {
+		_, err = connection.Write([]byte("READY=1"))
+		connection.Close()
+	}
+	if err != nil {
+		logf("readiness not reported: %v", err)
+	}
 }
