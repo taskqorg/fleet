@@ -591,6 +591,8 @@
   .cat-label, .cat-link { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-medium); color: var(--fg); text-decoration: none; }
   .cat-row.folder :is(.cat-label, .cat-link) { font-size: var(--font-size-sm); }
   .cat-sub { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--font-size-xs); color: var(--fg-muted); }
+  /* Host rows: the name keeps its width; the status text takes what is left and truncates first. */
+  .cat-row[data-node-id^="host:"] > .cat-sub { flex: 1 1 0; }
   .cat-right { margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-2); flex: none; font-size: var(--font-size-sm); color: var(--fg-muted); }
   .cat-count { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--font-size-xs); color: var(--fg-muted); }
 
