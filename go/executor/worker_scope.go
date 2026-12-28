@@ -111,9 +111,168 @@ func memoryBytes(value string) uint64 {
 }
 
 type workerScopeMemory struct {
-	Peak        uint64 `json:"peakBytes,omitempty"`
-	Limit       uint64 `json:"limitBytes,omitempty"`
-	SampledPeak uint64 `json:"sampledPeakBytes,omitempty"`
+	Peak        uint64                  `json:"peakBytes,omitempty"`
+	Limit       uint64                  `json:"limitBytes,omitempty"`
+	SampledPeak uint64                  `json:"sampledPeakBytes,omitempty"`
+	ParentLimit uint64                  `json:"parentLimitBytes,omitempty"`
+	OOMCause    contract.WorkerOOMCause `json:"oomCause,omitempty"`
+}
+
+func (m workerScopeMemory) contract() *contract.WorkerScopeMemory {
+	if m.Peak == 0 && m.Limit == 0 && m.SampledPeak == 0 && m.ParentLimit == 0 && m.OOMCause == "" {
+		return nil
+	}
+	out := &contract.WorkerScopeMemory{}
+	if m.Peak > 0 {
+		v := int64(m.Peak)
+		out.PeakBytes = &v
+	}
+	if m.SampledPeak > 0 {
+		v := int64(m.SampledPeak)
+		out.SampledPeakBytes = &v
+	}
+	if m.Limit > 0 {
+		v := int64(m.Limit)
+		out.LimitBytes = &v
+	}
+	if m.ParentLimit > 0 {
+		v := int64(m.ParentLimit)
+		out.ParentLimitBytes = &v
+	}
+	if m.OOMCause != "" {
+		cause := m.OOMCause
+		out.OomCause = &cause
+	}
+	return out
+}
+
+type cgroupOOMEvents struct {
+	oom     uint64
+	oomKill uint64
+}
+
+func readCgroupOOMEvents(group string) (cgroupOOMEvents, bool) {
+	b, err := os.ReadFile(filepath.Join(group, "memory.events.local"))
+	if err != nil {
+		return cgroupOOMEvents{}, false
+	}
+	var ev cgroupOOMEvents
+	var hasOOM, hasKill bool
+	for line := range strings.SplitSeq(string(b), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "oom":
+			ev.oom, hasOOM = n, true
+		case "oom_kill":
+			ev.oomKill, hasKill = n, true
+		}
+	}
+	return ev, hasOOM && hasKill
+}
+
+type ancestorOOMSnapshot struct {
+	oom      map[string]uint64
+	complete bool
+}
+
+func snapshotAncestorOOM(slicePath string) ancestorOOMSnapshot {
+	return snapshotAncestorOOMUnder("/sys/fs/cgroup", slicePath)
+}
+
+func snapshotAncestorOOMUnder(cgroupRoot, slicePath string) ancestorOOMSnapshot {
+	snap := ancestorOOMSnapshot{oom: map[string]uint64{}}
+	if slicePath == "" || cgroupRoot == "" {
+		return snap
+	}
+	root := filepath.Clean(cgroupRoot)
+	dir := filepath.Clean(slicePath)
+	prefix := root + string(filepath.Separator)
+	if !strings.HasPrefix(dir, prefix) {
+		return snap
+	}
+	complete := true
+	for dir != root && strings.HasPrefix(dir, prefix) {
+		ev, ok := readCgroupOOMEvents(dir)
+		if !ok {
+			complete = false
+		} else {
+			snap.oom[dir] = ev.oom
+		}
+		next := filepath.Dir(dir)
+		if next == dir {
+			break
+		}
+		dir = next
+	}
+	snap.complete = complete && len(snap.oom) > 0
+	return snap
+}
+
+func detectAncestorOOM(slicePath string, before ancestorOOMSnapshot) (triggered bool, parentLimit uint64, complete bool) {
+	return detectAncestorOOMUnder("/sys/fs/cgroup", slicePath, before)
+}
+
+func detectAncestorOOMUnder(cgroupRoot, slicePath string, before ancestorOOMSnapshot) (triggered bool, parentLimit uint64, complete bool) {
+	if slicePath == "" || len(before.oom) == 0 {
+		return false, 0, false
+	}
+	after := snapshotAncestorOOMUnder(cgroupRoot, slicePath)
+	root := filepath.Clean(cgroupRoot)
+	dir := filepath.Clean(slicePath)
+	prefix := root + string(filepath.Separator)
+	for dir != root && strings.HasPrefix(dir, prefix) {
+		prev, hadPrev := before.oom[dir]
+		curr, hasCurr := after.oom[dir]
+		if hadPrev && hasCurr && curr > prev {
+			triggered = true
+			if parentLimit == 0 {
+				parentLimit = memoryBytes(cgroupValue(dir, "memory.max"))
+			}
+		}
+		next := filepath.Dir(dir)
+		if next == dir {
+			break
+		}
+		dir = next
+	}
+	complete = before.complete && after.complete
+	return triggered, parentLimit, complete
+}
+
+func classifyWorkerOOM(scopeOOM uint64, scopeKillWithoutLocalOOM, limitUnlimited, ancestorOOM, ancestorsComplete bool) contract.WorkerOOMCause {
+	if scopeOOM > 0 {
+		return contract.WorkerOOMCauseScopeLimit
+	}
+	if scopeKillWithoutLocalOOM || limitUnlimited {
+		if ancestorOOM {
+			return contract.WorkerOOMCauseParentLimit
+		}
+		if ancestorsComplete {
+			return contract.WorkerOOMCauseHostPressure
+		}
+	}
+	return contract.WorkerOOMCauseUnknown
+}
+
+func sampleWorkerScope(l *live, slicePath string) {
+	if !l.worker.scoped || slicePath == "" {
+		return
+	}
+	scope := filepath.Join(slicePath, workerScope(l.worker.dir))
+	l.worker.scopePeak = max(l.worker.scopePeak, memoryBytes(cgroupValue(scope, "memory.peak")))
+	if ev, ok := readCgroupOOMEvents(scope); ok {
+		l.worker.scopeOOM = max(l.worker.scopeOOM, ev.oom)
+		if ev.oomKill > 0 && ev.oom == 0 {
+			l.worker.scopeKillNoOOM = true
+		}
+	}
 }
 
 func workerGoProcs() string {
@@ -192,10 +351,10 @@ func stopWorkerScope(ctx context.Context, dir string) error {
 // Systemd checks OOM counters before it marks an empty scope inactive or failed.
 // Only read the result after that transition. A dead worker can leave descendants
 // in the scope, so ask systemd to stop an active scope without waiting on its job.
-func workerScopeExit(ctx context.Context, dir string) (pending, oom, settled bool, memory workerScopeMemory) {
+func workerScopeExit(ctx context.Context, dir string) (pending, oom, settled, limitUnlimited bool, memory workerScopeMemory) {
 	out, err := workerSystemctl(ctx, dir, "show", "--property=ActiveState,Result,MemoryPeak,MemoryMax")
 	if err != nil {
-		return false, false, false, memory
+		return false, false, false, false, memory
 	}
 	var state, result string
 	for _, line := range strings.Split(out, "\n") {
@@ -208,21 +367,25 @@ func workerScopeExit(ctx context.Context, dir string) (pending, oom, settled boo
 		case "MemoryPeak":
 			memory.Peak = memoryBytes(value)
 		case "MemoryMax":
-			memory.Limit = memoryBytes(value)
+			if value == "infinity" {
+				limitUnlimited = true
+			} else {
+				memory.Limit = memoryBytes(value)
+			}
 		}
 	}
 	switch state {
 	case "failed":
 		oom := result == "oom-kill"
-		return false, oom, oom, memory
+		return false, oom, oom, limitUnlimited, memory
 	case "inactive":
-		return false, false, result == "success", memory
+		return false, false, result == "success", limitUnlimited, memory
 	case "deactivating":
-		return true, false, false, memory
+		return true, false, false, limitUnlimited, memory
 	case "active", "activating":
-		return stopWorkerScope(ctx, dir) == nil, false, false, memory
+		return stopWorkerScope(ctx, dir) == nil, false, false, limitUnlimited, memory
 	default:
-		return false, false, false, memory
+		return false, false, false, limitUnlimited, memory
 	}
 }
 

@@ -2361,6 +2361,7 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		StalledProblem:       stalledProblem,
 		ReadinessExecutionId: optStr(e.ReadinessExecutionID),
 		Activity:             &activity,
+		ScopeMemory:          e.ScopeMemory,
 	}
 	if isTrue(e.StopRequested) {
 		stop, err := agentStopOutcome(q, &e)

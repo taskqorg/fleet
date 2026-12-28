@@ -3214,6 +3214,7 @@ type ProcessClosed struct {
 	ReceiptJournalEpoch             *string                   `json:"receiptJournalEpoch,omitempty"`
 	ReceiptJournalPosition          *int64                    `json:"receiptJournalPosition,omitempty"`
 	Resources                       *ExecutionResourceSummary `json:"resources,omitempty"`
+	ScopeMemory                     *WorkerScopeMemory        `json:"scopeMemory,omitempty"`
 	StderrTail                      *string                   `json:"stderrTail,omitempty"`
 	StdoutClosed                    bool                      `json:"stdoutClosed"`
 	TurnCompleted                   *bool                     `json:"turnCompleted,omitempty"`
@@ -3224,6 +3225,11 @@ type ProcessClosed struct {
 func (v *ProcessClosed) Validate() error {
 	if v.Resources != nil {
 		if err := Check(v.Resources, "resources"); err != nil {
+			return err
+		}
+	}
+	if v.ScopeMemory != nil {
+		if err := Check(v.ScopeMemory, "scopeMemory"); err != nil {
 			return err
 		}
 	}
@@ -4929,6 +4935,46 @@ func (v UpdateState) Valid() bool {
 		}
 	}
 	return false
+}
+
+type WorkerOOMCause string
+
+const (
+	WorkerOOMCauseScopeLimit   WorkerOOMCause = "scope_limit"
+	WorkerOOMCauseParentLimit  WorkerOOMCause = "parent_limit"
+	WorkerOOMCauseHostPressure WorkerOOMCause = "host_pressure"
+	WorkerOOMCauseUnknown      WorkerOOMCause = "unknown"
+)
+
+// WorkerOOMCauseValues lists every WorkerOOMCause in schema order.
+var WorkerOOMCauseValues = []WorkerOOMCause{WorkerOOMCauseScopeLimit, WorkerOOMCauseParentLimit, WorkerOOMCauseHostPressure, WorkerOOMCauseUnknown}
+
+// Valid: v is one of the schema's values.
+func (v WorkerOOMCause) Valid() bool {
+	for _, x := range WorkerOOMCauseValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type WorkerScopeMemory struct {
+	LimitBytes       *int64          `json:"limitBytes,omitempty"`
+	OomCause         *WorkerOOMCause `json:"oomCause,omitempty"`
+	ParentLimitBytes *int64          `json:"parentLimitBytes,omitempty"`
+	PeakBytes        *int64          `json:"peakBytes,omitempty"`
+	SampledPeakBytes *int64          `json:"sampledPeakBytes,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkerScopeMemory) Validate() error {
+	if v.OomCause != nil {
+		if err := Check(v.OomCause, "oomCause"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type WorktreeObservation struct {
