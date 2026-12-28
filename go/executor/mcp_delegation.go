@@ -833,6 +833,16 @@ func mcpRun(args []string) error {
 		if err != nil {
 			return err
 		}
+		// The executor passes the run token, gateway URL, Access file path and the run's work and input folders in a
+		// private run file (argument 3), never in the harness environment; they become this server's own environment.
+		if f, err := arg(3, "run file"); err == nil {
+			if err := loadRunFile(f); err != nil {
+				return err
+			}
+		}
+		// Start watching the owner before fetching the spec from the gateway so a parent that exits during startup is
+		// never missed.
+		exitWithOwner()
 		// Without a spec (a local agent's settings, docs/designs/fleet-connections.md#13-local-agents) the spec comes
 		// from the gateway for this process's token, so the settings never hold stale tools.
 		var spec any
@@ -842,13 +852,6 @@ func mcpRun(args []string) error {
 			}
 		} else if spec, err = specOf(context.Background(), conn); err != nil {
 			return err
-		}
-		// The executor passes the run token, gateway URL, Access file path and the run's work and input folders in a
-		// private run file (argument 3), never in the harness environment; they become this server's own environment.
-		if f, err := arg(3, "run file"); err == nil {
-			if err := loadRunFile(f); err != nil {
-				return err
-			}
 		}
 		return connectionMCP(conn, spec, os.Stdin, os.Stdout)
 	default:

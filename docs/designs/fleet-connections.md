@@ -405,7 +405,9 @@ run its connections (§4), whatever the host's own harness settings say.
     one `permissions.allow` rule `mcp(<server>/*)` per Fleet server in `~/.gemini/antigravity-cli/settings.json`
     (owner, 2026-11-26: only Fleet's servers; nothing else in its permissions changes).
     Servers it did not register are left alone; a server of a connection the token no longer names is removed. Without
-    a spec argument `mcp connection` reads its spec from the gateway at start, so a server never holds stale tools.
+    a spec argument `mcp connection` reads its spec from the gateway at start, so a server never holds stale tools;
+    it stays alive across Fleet release rotations while its parent harness and stdin stay open, while new sessions start
+    from `~/releases/current/fleet-executor` ([`mcp connection` lifetime](fleet-host-cleanup.md#4-mcp-connection-lifetime)).
     Tool names are the runs' own: `mcp__<connection>__<tool>` (`mcp__fleet-postgres__sql_query`). The command ends
     with one real call per connection of a read tool that takes no arguments (`projects`, `sql_schema`), where the
     connection has one, and prints what answered; a connection without one shows its first real call in the report.

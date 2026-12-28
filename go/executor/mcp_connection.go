@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fleet/contract"
@@ -387,20 +388,41 @@ func connectionCommand(args []string, stdin io.Reader, stdout io.Writer) (bool, 
 	return line.Outcome == contract.CallOutcomeOk, nil
 }
 
+// ownerCheckInterval is how often exitWithOwner checks whether its owner is gone.
+var (
+	ownerCheckInterval = time.Minute
+	startParentPID     = os.Getppid()
+	ownerWatchOnce     sync.Once
+)
+
 // exitWithOwner: a connection server outlives nothing it serves. Once a minute it exits when its parent changed (the
-// harness that started it is gone and it was reparented) or its executable was removed (its release was replaced)
-// (docs/designs/fleet-host-cleanup.md#4-mcp-connection-lifetime).
+// harness that started it is gone and it was reparented). A managed run's server (started with a run file or run
+// marker) also exits when its executable was removed; a local agent's server stays alive across release rotations
+// while its parent harness and stdin remain open (docs/designs/fleet-host-cleanup.md#4-mcp-connection-lifetime).
 func exitWithOwner() {
-	parent, path := os.Getppid(), exe()
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real // through releases/current: the release this server runs from
-	}
-	errtrack.Go("connection.owner", func() {
-		for {
-			time.Sleep(time.Minute)
-			if _, err := os.Stat(path); os.Getppid() != parent || err != nil {
-				os.Exit(0)
+	ownerWatchOnce.Do(func() {
+		parent := startParentPID
+		checkBinary := runFilePath != "" || os.Getenv(runMarkerKey) != ""
+		path := ""
+		if checkBinary {
+			path = exe()
+			if real, err := filepath.EvalSymlinks(path); err == nil {
+				path = real // through releases/current: the release this server runs from
 			}
 		}
+		interval := ownerCheckInterval
+		errtrack.Go("connection.owner", func() {
+			for {
+				time.Sleep(interval)
+				if os.Getppid() != parent {
+					os.Exit(0)
+				}
+				if checkBinary {
+					if _, err := os.Stat(path); err != nil {
+						os.Exit(0)
+					}
+				}
+			}
+		})
 	})
 }
