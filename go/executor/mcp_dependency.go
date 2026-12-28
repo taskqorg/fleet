@@ -361,15 +361,20 @@ func validPrivateOwnedDir(path string) error {
 }
 
 // validOwnedBrowserArgs checks that args match project_browser.cjs's Chromium launch flags and returns its profile dir.
-func validOwnedBrowserArgs(args []string) (string, error) {
+func validOwnedBrowserArgs(dependency string, args []string) (string, error) {
 	if len(args) < len(chromiumOwnedFlags) || !slices.Equal(args[:len(chromiumOwnedFlags)], chromiumOwnedFlags) {
 		return "", errors.New("owned browser launch flags invalid")
 	}
 	profileDir := ""
+	hasResolver, hasNoProxy := false, false
 	for _, arg := range args[len(chromiumOwnedFlags):] {
 		switch {
 		case arg == "--remote-debugging-port=0", arg == "--remote-debugging-address=127.0.0.1",
 			arg == "--disable-partial-raster", arg == "about:blank":
+		case dependency == zoomChromium && arg == zoomLoopbackHostResolverFlag:
+			hasResolver = true
+		case dependency == zoomChromium && arg == "--no-proxy-server":
+			hasNoProxy = true
 		case strings.HasPrefix(arg, "--user-data-dir="):
 			if profileDir != "" {
 				return "", errors.New("duplicate browser profile directory")
@@ -385,6 +390,9 @@ func validOwnedBrowserArgs(args []string) (string, error) {
 	}
 	if profileDir == "" {
 		return "", errors.New("owned browser profile directory missing")
+	}
+	if dependency == zoomChromium && (!hasResolver || !hasNoProxy) {
+		return "", errors.New("zoom browser loopback isolation flags missing")
 	}
 	return profileDir, nil
 }
@@ -501,7 +509,7 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		}
 	}
 	if err == nil {
-		profileDir, err = validOwnedBrowserArgs(request.Args)
+		profileDir, err = validOwnedBrowserArgs(request.Dependency, request.Args)
 	}
 	if err == nil {
 		err = validOwnedBrowserProfileDir(profileDir, o.browserDataDir, o.execution)

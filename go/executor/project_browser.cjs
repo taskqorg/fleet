@@ -463,6 +463,7 @@ async function close() {
     requestOutcomeFrame=undefined;
     pageZoom=100;
     zoomedBrowser=false;
+    productionContext=false;
     if (requestOutcomes) {
       requestOutcomes.incomplete += requestOutcomes.pending.size;
       requestOutcomes.pending.clear();
@@ -515,7 +516,8 @@ async function paused(sessionId,event) {
   const production = origin === cfg.production?.origin;
   const blocked = () => targetSend(sessionId,'Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'});
   if(!allowed.has(origin) || (ownerTab && origin!==ownerTab.origin) ||
-      ((cfg.production?.managed || damOrigin) && production !== productionContext))
+      ((cfg.production?.managed || damOrigin) && production !== productionContext) ||
+      ((zoomedBrowser || pageZoom !== 100) && (production || !loopbackPreview(request.url))))
     return blocked();
   if (production && cfg.production.fleetReadOnly && !['GET','HEAD'].includes(request.method) &&
       cfg.requestOutcomeOps[diagnosticOperation(request)] !== true) return blocked();
@@ -687,9 +689,10 @@ async function open(production = false) {
   const executable=owned ? cfg.ownedExecutor : (useZoomBrowser ? zoomExecutable : cfg.executable);
   if(!executable)throw Error('browser-owned-dependency-unready');
   zoomedBrowser = useZoomBrowser;
+  const zoomFlags = useZoomBrowser ? ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', '--no-proxy-server'] : [];
   starting='no DevTools endpoint before timeout';
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
-  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:dependency}:{})});
+  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,...zoomFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:dependency}:{})});
   launched.on('error',()=>failClosed('launch'));
   stderrChunks=[];stderrSize=0;launchDir=profileDir;
   launched.stderr?.on('data',collectStderr);
@@ -1801,10 +1804,11 @@ async function call(req, signal, progress = {}) {
     return openScene(a,signal);
   }
   if(name==='close') {
+    const damClose = damOrigin && (productionContext || !previews.size);
     requestOutcomes=undefined;
     emulation=undefined;
     await close();
-    if (damOrigin && (productionContext || !previews.size)) return textResult({closed:true});
+    if (damClose) return textResult({closed:true});
     return {content:[{type:'text',text:'Browser closed'}]};
   }
   if(name==='navigate' && !(activeScene ? isSceneURL(a.url) : permitted(a.url))) throw new BrowserProblem('deniedOrigin', true);

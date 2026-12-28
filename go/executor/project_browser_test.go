@@ -197,6 +197,42 @@ module.exports={chromium:{}};
 	if exists(marker) {
 		t.Error("a refused zoom-mode call started the browser")
 	}
+	// Verify F1 (interceptor blocks production redirect/subrequest in zoomed mode), F2 (loopback resolver/no-proxy flags),
+	// and F3 (closing production resets productionContext so zoom -> emulate -> navigate(loopback) succeeds).
+	mixedOpenDir := browserFixture(t, browserSiteFixture+browserInteractionFixture+`
+page.setViewportSize = async () => {};
+page.emulateMedia = async () => {};
+let lastSpawnArgs = [];
+const origSpawn = require('node:child_process').spawn;
+require('node:child_process').spawn = (exe, args, opts) => { lastSpawnArgs = args; return origSpawn(exe, args, opts); };
+const origGoto = page.goto;
+const origURL = page.url;
+let zoomURL = '';
+page.url = () => zoomURL || origURL();
+page.goto = async url => {
+  if (url.startsWith('http://127.0.0.1:4173')) {
+    assert(lastSpawnArgs.includes('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'));
+    assert(lastSpawnArgs.includes('--no-proxy-server'));
+    refuses(await paused('https://dam.invalid/redirect'));
+    sends(await paused(url), {});
+    zoomURL = url.endsWith('/') ? url : url + '/';
+    return {ok:()=>true,status:()=>200,url:()=>zoomURL};
+  }
+  zoomURL = '';
+  return origGoto(url);
+};`, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	mixedOpen, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	noErr(t, err)
+	mixedOpen["zoomExecutable"], mixedOpen["timeoutMs"] = mixedOpen["executable"], 3000
+	browserReplies(t, mixedOpen, mixedOpenDir, browserTestAccess(browserTestOrigin), []browserStep{
+		{"navigate", M{"url": browserTestOrigin}, `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`},
+		{"close", M{}, "Browser closed"},
+		{"zoom", M{"percent": 125}, `{"status":"configured","percent":125}`},
+		{"emulate", M{"viewport": "desktop", "colorScheme": "light"}, `{"width":1440,"height":900,"colorScheme":"light","deviceScaleFactor":1}`},
+		{"navigate", M{"url": browserTestOrigin}, ""},
+		{"navigate", M{"url": browserTestPreview}, `{"result":null,"url":"http://127.0.0.1:4173/","title":"[redacted]"}`},
+		{"close", M{}, "Browser closed"},
+	})
 }
 
 // This smoke uses the normal adapter and its launcher. CI gives it a real Chromium
@@ -329,7 +365,8 @@ func browserInteractionSmoke(t *testing.T) {
 		}
 		browserReplies(t, zcfg, dir, nil, []browserStep{
 			zoom(125), {"navigate", M{"url": outside.URL + "/"}, ""},
-			emulate, navFor(fixture.URL, "Browser smoke"), metricsFor(fixture.URL, "Browser smoke", 125), closeBrowser,
+			emulate, navFor(fixture.URL, "Browser smoke"), metricsFor(fixture.URL, "Browser smoke", 125),
+			{"navigate", M{"url": fixture.URL + "/redirect"}, ""}, closeBrowser,
 			zoom(200), emulate, navFor(fixture2.URL, "Candidate build"), metricsFor(fixture2.URL, "Candidate build", 200), closeBrowser,
 			emulate, navFor(fixture2.URL, "Candidate build"), metricsFor(fixture2.URL, "Candidate build", 100), closeBrowser,
 		})
