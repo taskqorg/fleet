@@ -345,6 +345,8 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 
 // callData: a call row's data (tool_run) from its gateway line and run token.
 type callData struct {
+	GatewayDecisionVersion  *int64                 `json:"gatewayDecisionVersion,omitempty"`
+	GatewayStartedDecision  *storedCallDecision    `json:"gatewayStartedDecision,omitempty"`
 	GatewayDecision         *storedCallDecision    `json:"gatewayDecision,omitempty"`
 	HubDecision             *storedCallDecision    `json:"hubDecision,omitempty"`
 	CallFailureClasses      *int64                 `json:"callFailureClasses,omitempty"`
@@ -463,7 +465,14 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	// A director can read their existing projectless history. Unbound decisions
 	// are retained in the service's spool and trace instead.
 	if deref(t.ProjectID) != "" {
-		data.GatewayDecision = gatewayDecision(l)
+		if l.Phase != nil && *l.Phase == contract.CallPhaseStarted {
+			data.GatewayStartedDecision = gatewayDecision(l)
+		} else {
+			data.GatewayDecision = gatewayDecision(l)
+		}
+	} else if site || outside {
+		// A later Hub merge can classify the existing spool fields once it proves the project.
+		data.GatewayDecisionVersion = l.DecisionVersion
 	}
 	if outside {
 		data.HubTool, data.Detail, data.GatewayLine = hubConnectionCall, new("tool: "+l.Tool), true
@@ -547,7 +556,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 				Usage           *contract.CallUsage `json:"usage"`
 				Billed          bool                `json:"billed,omitempty"`
 				GatewayDecision *storedCallDecision `json:"gatewayDecision,omitempty"`
-			}{l.KeyFingerprint, l.Usage, billed, data.GatewayDecision})})
+			}{l.KeyFingerprint, l.Usage, billed, gatewayDecision(l)})})
 		if err != nil || n == 0 {
 			return true, err
 		}

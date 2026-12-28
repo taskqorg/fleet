@@ -349,11 +349,7 @@ func (a *App) runSiteCall(ctx context.Context, c siteCaller, args siteAsk) (hubT
 	// After dispatch the gateway's own timeouts govern the call; a disconnected client must not cut off its record.
 	line := call(context.WithoutCancel(ctx), siteCallArgs{Operation: args.Operation, Params: args.Params, Actor: c.person.Email, Level: grant.Level, Run: c.run},
 		strings.ReplaceAll(newID(), "-", ""))
-	out.callID, out.status, out.outcome, out.errorCode = line.CallId, line.Status, line.Outcome, line.ErrorCode
-	out.failureClasses, out.result = line.CallFailureClasses, line.Output
-	if line.TokenSha256 != nil {
-		out.tokenRef = callTokenRef("run-token:" + *line.TokenSha256)
-	}
+	out.observeGateway(line)
 	record(target, grant.ID, line.CallId, line.Status)
 	if line.Outcome == contract.CallOutcomeOk {
 		return out, nil

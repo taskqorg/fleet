@@ -773,12 +773,22 @@ func (out *hubToolOutcome) settle(callErr error) {
 	}
 }
 
-func hubGatewayOutcome(line contract.CallLine, token string, project *string) hubToolOutcome {
-	return hubToolOutcome{
-		callID: line.CallId, failureClasses: line.CallFailureClasses, sqlState: line.SqlState, tokenRef: callTokenRef("run-token:" + secretHash(token)),
-		connection: line.Connection, projectID: project, status: line.Status, outcome: line.Outcome,
-		decision: line.ServiceDecision(), errorCode: line.ErrorCode, result: line.Output,
+func (out *hubToolOutcome) observeGateway(line contract.CallLine) {
+	if line.Outcome == "" {
+		return // a tool can refuse locally before asking the gateway
 	}
+	out.callID, out.status, out.outcome, out.errorCode = line.CallId, line.Status, line.Outcome, line.ErrorCode
+	out.failureClasses, out.sqlState, out.result = line.CallFailureClasses, line.SqlState, line.Output
+	out.decision = line.ServiceDecision()
+	if line.TokenSha256 != nil {
+		out.tokenRef = callTokenRef("run-token:" + *line.TokenSha256)
+	}
+}
+
+func hubGatewayOutcome(line contract.CallLine, token string, project *string) hubToolOutcome {
+	out := hubToolOutcome{tokenRef: callTokenRef("run-token:" + secretHash(token)), connection: line.Connection, projectID: project}
+	out.observeGateway(line)
+	return out
 }
 
 func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
@@ -994,7 +1004,24 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Data:              data,
 	}, by)
 	if err == nil && !inserted && shared {
-		// The gateway's line came first: the hub's record takes over that one row.
+		// The gateway's line came first. Use its original observations before replacing the shared outcome fields.
+		if deref(out.projectID) != "" {
+			previous, err := q.db().HubCallPayloadForMerge(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			var recorded callData
+			if err := json.Unmarshal(previous, &recorded); err != nil {
+				return err
+			}
+			if recorded.GatewayLine && recorded.GatewayDecision == nil {
+				data.GatewayDecision = gatewayDecision(contract.CallLine{
+					DecisionVersion: recorded.GatewayDecisionVersion, Status: recorded.Status,
+					Outcome: recorded.Outcome, ErrorCode: recorded.ErrorCode, CallFailureClasses: recorded.CallFailureClasses,
+					SqlState: recorded.SQLState, StartedAt: recorded.StartedAt, Ms: recorded.Ms,
+				})
+			}
+		}
 		outcome, rest := siteOutcomeSplit(data)
 		merged, err := executionHubCallMerge(q, db.HubCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
 			ProjectID: out.projectID, DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id})

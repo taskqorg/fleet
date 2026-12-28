@@ -725,7 +725,31 @@ type botWakeReq struct {
 // queues the message as its next turn (fleet-conversations.md#rules); a paused bot's trigger wake is logged in
 // trigger_log and not sent. Reply: the run (nil when queued or skipped), the conversation, and whether the wake was
 // sent (a run started or a message queued). A dedup key already used returns its run, not sent.
-func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecord, string, bool, error) {
+func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunRecord, sessionID string, admitted bool, err error) {
+	refusal := obs.ReasonUnknown
+	if req.Source == "trigger" {
+		_, span := obs.Start(obs.WithRun(q.ctx(), obs.Run{ProjectID: b.ProjectId}), "bot.wake.admission", obs.KindCheck)
+		span.Set("fleet.bot_id", b.Id)
+		if req.Trigger != nil {
+			span.Set("fleet.trigger_id", req.Trigger.ID)
+		}
+		defer func() {
+			span.Set("fleet.session_id", sessionID)
+			switch {
+			case err != nil:
+				status, _, _ := errorAnswer(err)
+				span.RecordDecision(obs.HTTPDecision(status, err))
+			case admitted || run != nil:
+				if run != nil {
+					span.ExecutionID = run.ExecutionId
+				}
+				span.RecordDecision(obs.NewDecision(obs.DecisionOK, obs.ReasonNone))
+			default:
+				span.RecordDecision(obs.NewDecision(obs.DecisionRefused, refusal))
+			}
+			span.End(nil)
+		}()
+	}
 	if req.DedupKey != "" {
 		id, err := q.db().BotRunByRequest(q.ctx(), db.BotRunByRequestParams{BotID: &b.Id, RequestID: &req.DedupKey})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -783,10 +807,14 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	var problems, questions []string
 	if req.Thread == problemsSubject && req.Source == "trigger" {
 		if activeExec != nil {
+			refusal = obs.ReasonConflict
 			return nil, s.ID, false, nil
 		}
 		queued, err := q.db().TriggerWakeQueued(q.ctx(), s.ID)
 		if err != nil || queued {
+			if queued {
+				refusal = obs.ReasonConflict
+			}
 			return nil, s.ID, false, err
 		}
 		at := req.At

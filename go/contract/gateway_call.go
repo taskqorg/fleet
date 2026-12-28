@@ -172,6 +172,7 @@ func (x *exchange) reader() io.Reader {
 
 // exchange is one request to the gateway with its answer still open; line holds the outcome when the request failed.
 type exchange struct {
+	caller context.Context
 	line   CallLine
 	res    *http.Response
 	dog    *watchdog
@@ -201,8 +202,9 @@ func send(ctx context.Context, t GatewayTarget, connection, tool string, open fu
 	if !t.Unnamed {
 		ctx = nameGatewayCall(ctx, connection, tool)
 	}
+	caller := ctx
 	ctx, cancel := context.WithCancel(ctx)
-	x := &exchange{line: CallLine{Tool: tool, Connection: connection, Outcome: CallOutcomeError}, stall: stall, cancel: cancel}
+	x := &exchange{caller: caller, line: CallLine{Tool: tool, Connection: connection, Outcome: CallOutcomeError}, stall: stall, cancel: cancel}
 	x.dog = newWatchdog(cancel, stall)
 	if t.URL == "" || t.Token == "" {
 		x.fail(CallOutcomeError, "connection-unavailable")
@@ -246,6 +248,12 @@ func send(ctx context.Context, t GatewayTarget, connection, tool string, open fu
 		var timeout net.Error
 		var op *net.OpError
 		switch {
+		case errors.Is(err, context.Canceled) && errors.Is(caller.Err(), context.Canceled):
+			outcome := CallOutcomeError
+			if sentAll {
+				outcome = CallOutcomeUnknown
+			}
+			x.fail(outcome, "caller-cancelled")
 		case errors.As(err, &op) && op.Op == "dial":
 			x.fail(CallOutcomeError, "unreachable") // not connected: nothing was sent
 		case !sentAll && file:
@@ -330,6 +338,8 @@ func (x *exchange) answerJSON() CallLine {
 	if err != nil {
 		if code := x.res.Header.Get("x-fleet-error"); x.line.CallId != "" && x.res.Header.Get("x-fleet-outcome") == "error" && code != "" {
 			x.fail(CallOutcomeError, code)
+		} else if errors.Is(err, context.Canceled) && errors.Is(x.caller.Err(), context.Canceled) {
+			x.fail(CallOutcomeUnknown, "caller-cancelled")
 		} else if x.dog.fired.Load() {
 			x.fail(CallOutcomeUnknown, "client-timeout")
 		} else {

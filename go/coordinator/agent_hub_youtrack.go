@@ -388,11 +388,7 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 		return a.hubYoutrackAttachment(ctx, call, grant, args, out)
 	}
 	line, err := runHubYoutrackTool(ctx, call, tool, grant, args, auth.person, &out.detail)
-	out.callID, out.status, out.outcome, out.errorCode = line.CallId, line.Status, line.Outcome, line.ErrorCode
-	out.failureClasses, out.result = line.CallFailureClasses, line.Output
-	if line.TokenSha256 != nil {
-		out.tokenRef = callTokenRef("run-token:" + *line.TokenSha256)
-	}
+	out.observeGateway(line)
 	return out, err
 }
 
@@ -676,10 +672,7 @@ func (a *App) hubYoutrackAttachment(ctx context.Context, call youtrackCall, gran
 	}
 	defer os.RemoveAll(dir)
 	line := youtrackDownload(ctx, a, *out.projectID, issue.Key, args.Attachment, dir)
-	out.callID, out.status, out.outcome, out.errorCode, out.failureClasses = line.CallId, line.Status, line.Outcome, line.ErrorCode, line.CallFailureClasses
-	if line.TokenSha256 != nil {
-		out.tokenRef = callTokenRef("run-token:" + *line.TokenSha256)
-	}
+	out.observeGateway(line)
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, fail(502, "YouTrack refused or could not send the attachment")
 	}
