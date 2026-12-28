@@ -3116,6 +3116,10 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" {
 		return result, false, resultErr
 	}
+	// Both fallbacks below are Fleet's own choice, not an explicit request: an owed file stops them.
+	if err := guardOwedResult(q, t.ID); err != nil {
+		return taskAcceptanceResult{}, false, err
+	}
 	earlier, err := eligibleTaskResult(q, t.ID, true, pending, true, &pr)
 	if err == nil {
 		run, err := q.db().ExecutionByID(q.ctx(), earlier.id)
