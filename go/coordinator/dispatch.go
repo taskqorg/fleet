@@ -1965,7 +1965,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				state, entry := hostWebBuildState(k.readiness[id], deref(projectID), checkout, harness)
 				switch {
 				case state == contract.ReadinessProbeStateFailed:
-					if entry != nil && deref(entry.Cause) == readinessCausePnpmStoreEmptyWorktree && id == deref(x.Last) {
+					if id == deref(x.Last) && (entry == nil || deref(entry.Cause) != readinessCausePnpmUnavailable) &&
+						hostWebBuildWorkspaceReady(k.readiness[id], deref(projectID), e.SessionID, deref(x.WorkspaceKey), harness) {
 						break
 					}
 					reason := "coding tool unavailable: web-build on " + id

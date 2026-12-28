@@ -27,14 +27,13 @@ const (
 	readinessCheckClaudeLogin   = "claude-login"
 	readinessCheckWebBuild      = "web-build"
 
-	readinessCauseWorktreeReadOnly = "worktree-root-readonly"
-	readinessCauseForgeMissing     = "forge-credentials-missing"
-	readinessCauseClaudeLogin      = "claude-login-absent"
-	readinessCauseCheckoutMissing  = "checkout-missing"
-	readinessCausePnpmUnavailable           = "pnpm-unavailable-in-sandbox"
-	readinessCausePnpmStoreEmpty            = "pnpm-store-empty"
-	readinessCausePnpmStoreEmptyWorktree    = "pnpm-store-empty-worktree-ready"
-	readinessCausePnpmStoreMismatch         = "pnpm-store-incomplete"
+	readinessCauseWorktreeReadOnly  = "worktree-root-readonly"
+	readinessCauseForgeMissing      = "forge-credentials-missing"
+	readinessCauseClaudeLogin       = "claude-login-absent"
+	readinessCauseCheckoutMissing   = "checkout-missing"
+	readinessCausePnpmUnavailable   = "pnpm-unavailable-in-sandbox"
+	readinessCausePnpmStoreEmpty    = "pnpm-store-empty"
+	readinessCausePnpmStoreMismatch = "pnpm-store-incomplete"
 )
 
 var errCheckoutMissing = errors.New("checkout directory does not exist")
@@ -408,39 +407,47 @@ func verifyOfflinePnpmStore(checkout, pnpmPath string, storeDirs []string) error
 	return lastErr
 }
 
-// hasMatchingWorktreeNodeModules reports whether checkout or an existing session worktree on this
-// host already has node_modules/.pnpm/lock.yaml matching lockHash so a returning continuation can
-// run app:build even if the offline pnpm store was swept.
-func hasMatchingWorktreeNodeModules(sessions, checkout, lockHash string) bool {
-	if lockHash == "" {
-		return false
+// readyWebBuildWorkspaces returns exact workspace target keys ("workspace:<session>" or
+// "workspace:<session>/<workspaceDir>") under sessions whose worktree already has
+// node_modules/.pnpm/lock.yaml matching lockHash, so a returning continuation for that exact
+// workspace can run app:build even when the host's offline pnpm store is empty or incomplete.
+func readyWebBuildWorkspaces(sessions, lockHash string) []string {
+	if sessions == "" || lockHash == "" {
+		return nil
 	}
-	matchesLock := func(root string) bool {
-		if root == "" {
-			return false
-		}
-		h, err := fileSHA256(filepath.Join(root, "node_modules", ".pnpm", "lock.yaml"))
+	matchesLock := func(worktree string) bool {
+		h, err := fileSHA256(filepath.Join(worktree, "node_modules", ".pnpm", "lock.yaml"))
 		return err == nil && h == lockHash
-	}
-	if matchesLock(checkout) {
-		return true
-	}
-	if sessions == "" {
-		return false
 	}
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
-		return false
+		return nil
 	}
+	var targets []string
 	for _, ent := range entries {
 		if !ent.IsDir() {
 			continue
 		}
-		if matchesLock(filepath.Join(sessions, ent.Name(), "worktree")) {
-			return true
+		sid := ent.Name()
+		sdir := filepath.Join(sessions, sid)
+		if matchesLock(filepath.Join(sdir, "worktree")) {
+			targets = append(targets, "workspace:"+sid)
+		}
+		wsEntries, err := os.ReadDir(filepath.Join(sdir, "workspaces"))
+		if err != nil {
+			continue
+		}
+		for _, ws := range wsEntries {
+			if !ws.IsDir() {
+				continue
+			}
+			if matchesLock(filepath.Join(sdir, "workspaces", ws.Name(), "worktree")) {
+				targets = append(targets, "workspace:"+sid+"/"+ws.Name())
+			}
 		}
 	}
-	return false
+	sort.Strings(targets)
+	return targets
 }
 
 // observeWebBuildEntries reports per-(project, checkout, harness) offline pnpm web-build readiness
@@ -501,22 +508,30 @@ func (c *hostReadinessCache) observeWebBuildEntries(
 				continue
 			}
 			storeDirs := webBuildStoreDirs(dataDir, t.Project, h, goos, home)
+			var entry contract.HostReadinessEntry
 			if len(storeDirs) == 0 {
 				cause := readinessCausePnpmStoreEmpty
 				detail := "offline pnpm store empty for " + t.Project
-				if hasMatchingWorktreeNodeModules(sessions, checkout, lockHash) {
-					cause = readinessCausePnpmStoreEmptyWorktree
-					detail = "offline pnpm store empty for " + t.Project + " (existing worktree has node_modules)"
-				}
-				out = append(out, contract.HostReadinessEntry{
+				entry = contract.HostReadinessEntry{
 					Project: &proj, Target: &target, Harness: &harness,
 					Check: readinessCheckWebBuild, State: contract.ReadinessProbeStateFailed,
 					Cause: &cause, Detail: &detail, CheckedAt: &ts,
-				})
-				continue
+				}
+			} else {
+				sig := lockHash + "|" + pnpmPath + "|" + strings.Join(storeDirs, ",")
+				entry = c.observeWebBuildProbe(pk, sig, checkout, pnpmPath, storeDirs, now)
 			}
-			sig := lockHash + "|" + pnpmPath + "|" + strings.Join(storeDirs, ",")
-			out = append(out, c.observeWebBuildProbe(pk, sig, checkout, pnpmPath, storeDirs, now))
+			out = append(out, entry)
+			if entry.State == contract.ReadinessProbeStateFailed {
+				for _, wsTarget := range readyWebBuildWorkspaces(sessions, lockHash) {
+					wt := wsTarget
+					out = append(out, contract.HostReadinessEntry{
+						Project: &proj, Target: &wt, Harness: &harness,
+						Check: readinessCheckWebBuild, State: contract.ReadinessProbeStatePassed,
+						CheckedAt: &ts,
+					})
+				}
+			}
 		}
 	}
 	c.mu.Lock()

@@ -24,8 +24,8 @@ const (
 	readinessCheckClaudeLogin   = "claude-login"
 	readinessCheckWebBuild      = "web-build"
 
-	readinessCauseCheckoutMissing        = "checkout-missing"
-	readinessCausePnpmStoreEmptyWorktree = "pnpm-store-empty-worktree-ready"
+	readinessCauseCheckoutMissing = "checkout-missing"
+	readinessCausePnpmUnavailable = "pnpm-unavailable-in-sandbox"
 	readinessHostCausePrefix      = "problem:readiness:host:"
 	readinessProjectCausePrefix   = "problem:readiness:project:"
 	readinessCommonCausePrefix    = "problem:readiness:common:"
@@ -283,6 +283,29 @@ func hostWebBuildState(entries []contract.HostReadinessEntry, project, checkout,
 		return e.State, &e
 	}
 	return "", nil
+}
+
+// webBuildWorkspaceTarget formats the per-workspace web-build readiness target key
+// matching observeWebBuildEntries in go/executor/readiness_poll.go.
+func webBuildWorkspaceTarget(sessionID, workspaceKey string) string {
+	if sessionID == "" {
+		return ""
+	}
+	if workspaceKey != "" {
+		return "workspace:" + sessionID + "/" + contract.WorkspaceDirectory(workspaceKey)
+	}
+	return "workspace:" + sessionID
+}
+
+// hostWebBuildWorkspaceReady reports whether the host reported a passed web-build entry
+// for this exact (project, sessionID, workspaceKey, harness) workspace.
+func hostWebBuildWorkspaceReady(entries []contract.HostReadinessEntry, project, sessionID, workspaceKey, harness string) bool {
+	target := webBuildWorkspaceTarget(sessionID, workspaceKey)
+	if target == "" {
+		return false
+	}
+	state, _ := hostWebBuildState(entries, project, target, harness)
+	return state == contract.ReadinessProbeStatePassed
 }
 
 // anyWebBuildReady reports whether at least one currently online candidate host in order has a
