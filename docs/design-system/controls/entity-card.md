@@ -51,6 +51,8 @@ Project references read the project title and current code. Only the full projec
 
 Conversation references read code, title and state together for all requested conversations. They use the card's title and state rules. The full card also reads the activity timestamp and card details.
 
+Pull request and release references and cards use the visible Delivery snapshot. The `delivery_status` operation adds task and session links and parked task state to that projection.
+
 The app holds one live-state registry (`app/src/entity-cards.ts`):
 
 * Every rendered reference registers its entity when it mounts and releases it when it unmounts; references to the same entity share one entry (a count). A virtual list unmounts what scrolls away, so only what is rendered is held.

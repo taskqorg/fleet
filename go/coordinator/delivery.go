@@ -127,6 +127,16 @@ func deliveryStatus(q *Request, r *contract.DeliveryStatusRequest) (contract.Del
 	if err := excludeCheck(r.ExcludeProjectIds); err != nil {
 		return contract.DeliveryStatusReply{}, err
 	}
+	last, may := deliveryViewScope(q, r)
+	out := deliveryReply(last, may)
+	if err := linkDeliveryItems(q, out.Items); err != nil {
+		return out, err
+	}
+	return out, linkParkedDeliveryTasks(q, out.Items, last.repos, may)
+}
+
+// deliveryViewScope supplies the same snapshot and project visibility to the status and card projections.
+func deliveryViewScope(q *Request, r *contract.DeliveryStatusRequest) (deliveryState, func(string) bool) {
 	deliveryMu.Lock()
 	last := deliveryLast
 	deliveryMu.Unlock()
@@ -138,11 +148,7 @@ func deliveryStatus(q *Request, r *contract.DeliveryStatusRequest) (contract.Del
 	// The focus works like access: a repository shows when a focused project that is not left out (excludeProjectIds, the
 	// person's ignored projects) lists it; items carry only its first project.
 	may := func(p string) bool { return (full || mayAccessProjectID(q.person, p)) && in(p) }
-	out := deliveryReply(last, may)
-	if err := linkDeliveryItems(q, out.Items); err != nil {
-		return out, err
-	}
-	return out, linkParkedDeliveryTasks(q, out.Items, last.repos, may)
+	return last, may
 }
 
 // deliveryReply: the part of the last pass a caller may see. A repository (its items, landing count, error and
