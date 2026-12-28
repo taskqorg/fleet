@@ -1,20 +1,28 @@
-// System › Problems (docs/design-system/pages/system.md, board drafts/anomaly-routing frames B and E): every open
-// problem with the bot that owns it and where it stands, grouped stuck first; the opened problem shows its owner's
-// conversation. The Snoozed group folds by default and offers Unsnooze to people with full access.
+// System › Problems (docs/design-system/pages/system.md, Q-FLT-2422 / Q-FLT-2423): open problems grouped by priority
+// (Needs you, Stuck / failing, Other open problems, Snoozed) using the shared responsibility projection;
+// the opened problem shows next step, confirmed action, wait exits, assigned duty and its owner's conversation.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  Button, Composer, DetailHead, DetailSection, Empty, ErrorBanner, ProblemRow as ProblemNotice, GapRow, GroupHeader, KvRow, ListDetail, OfflineMarker,
+  Button, Composer, DetailHead, DetailSection, Empty, ErrorBanner, ProblemRow as ProblemNotice, GapRow, GroupHeader, Icon, KvRow, ListDetail, OfflineMarker,
   ShellStatus, Skeleton, day, dayStart, moment, useTick, type Tone,
 } from '../../../packages/ui/src/index.ts';
 import { online, op } from '../api.ts';
+import { feedState } from '../feed.ts';
 import { closeWork, hasWorkOrigin, useLocation, useSearch } from '../router.ts';
 import { outsideFocus } from '../prefs.ts';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
 import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
-import { problemPath as path, problemPausedOwnerLabel } from './problem-signals.ts';
+import { problemPath as path } from './problem-signals.ts';
+import {
+  problemAssignedDutyLabel, problemConfirmedActionLabel, problemGroupKey, problemNextStepLabel,
+  problemQuestionButtonLabel, problemQuestionTarget, problemResponsibilityChip, problemWaitExitLabels,
+  type ProblemGroupKey,
+} from './problem-responsibility.ts';
 
 const t = (s?: string | null) => (s ? Date.parse(s) : NaN);
+const isLiveConfirmed = (r: { state: string; error: string | null; stale: boolean }) =>
+  online.value && feedState.value === 'live' && r.state === 'current' && !r.error && !r.stale;
 
 export function useProblemPhaseUpdate(refresh: () => Promise<unknown>, focusAfter: () => HTMLElement | undefined) {
   const [busy, setBusy] = createSignal(false);
@@ -52,51 +60,49 @@ export function phaseOf(p: ProblemRow, showMissingOwner = true): { text: string;
   return { text: 'New', tone: 'neutral' };
 }
 
-type Group = { id: string; label: string; tone: Tone; rows: ProblemRow[] };
+type GroupDef = { id: ProblemGroupKey; label: string; tone: Tone };
 
-function groupsOf(active: readonly ProblemRow[], snoozed: ProblemRow[]): Group[] {
-  const g = (id: string, label: string, tone: Tone, f: (p: ProblemRow) => boolean): Group => ({ id, label, tone, rows: active.filter(f) });
-  return [
-    g('stuck', 'Stuck', 'attention', p => !!p.ownerBotId && p.phase === 'stuck'),
-    g('unowned', 'Without owner', 'danger', p => !p.ownerBotId),
-    g('working', 'Agent working', 'running', p => !!p.ownerBotId && (p.phase === 'working' || p.phase === 'review')),
-    g('escalated', 'Asked you', 'attention', p => !!p.ownerBotId && p.phase === 'escalated'),
-    g('watching', 'Watching', 'neutral', p => !!p.ownerBotId && p.phase === 'watching'),
-    g('new', 'New', 'neutral', p => !!p.ownerBotId && p.phase === 'new'),
-    { id: 'snoozed', label: 'Snoozed', tone: 'neutral', rows: snoozed } satisfies Group,
-  ].filter(x => x.rows.length > 0);
-}
+const GROUP_DEFS: readonly GroupDef[] = [
+  { id: 'needs_you', label: 'Needs you', tone: 'attention' },
+  { id: 'stuck', label: 'Stuck / failing', tone: 'danger' },
+  { id: 'open', label: 'Other open problems', tone: 'neutral' },
+  { id: 'snoozed', label: 'Snoozed', tone: 'neutral' },
+];
 
-/** The head: how many, and who owns them. */
-function headOf(rows: readonly ProblemRow[]): string {
-  const by = new Map<string, number>();
-  let none = 0;
-  for (const p of rows) {
-    if (p.ownerName) by.set(p.ownerName, (by.get(p.ownerName) ?? 0) + 1);
-    else none++;
-  }
-  const owners = [...by].toSorted((a, b) => b[1] - a[1]).map(([n, c]) => `${n} owns ${c}`);
-  return [...owners, none ? `${none} without owner` : 'none without owner'].join(' · ');
+function groupIdsOf(rows: readonly ProblemRow[]): Record<ProblemGroupKey, string[]> {
+  const by: Record<ProblemGroupKey, string[]> = {
+    needs_you: [],
+    stuck: [],
+    open: [],
+    snoozed: [],
+  };
+  for (const row of rows) by[problemGroupKey(row)].push(row.id);
+  return by;
 }
 
 export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: string) => void }) {
-  const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 });
+  const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 }, { liveObservation: true });
   const search = useSearch();
   const [, go] = useLocation();
   const outside = () => new URLSearchParams(search()).get('scope') === 'outside';
   const tick = useTick(60_000);
   const now = () => tick();
+  const listConfirmed = () => isLiveConfirmed(read);
   const rows = createMemo(() => (read.data?.problems ?? []).filter(x => !outside() || outsideFocus(x.projectId)));
+  const byId = createMemo(() => new Map(rows().map(x => [x.id, x])));
   const active = createMemo(() => rows().filter(x => x.phase !== 'snoozed'));
-  const groups = createMemo(() => groupsOf(active(), rows().filter(x => x.phase === 'snoozed')));
-  // New folds once other groups show; while it is the only group it stays open.
+  const groupedIds = createMemo(() => groupIdsOf(rows()));
   const [folded, setFolded] = createSignal<Record<string, boolean>>({});
-  const isFolded = (id: string) => folded()[id] ?? (id === 'snoozed' || (id === 'new' && groups().some(g => g.id !== 'new' && g.id !== 'snoozed')));
+  const isFolded = (id: string) => folded()[id] ?? (id === 'snoozed');
   const listed = createMemo(() => rows().find(x => x.code === p.id || x.id === p.id));
   // A closed problem (a link from a conversation or History) is read on its own.
-  const single = useOp('problem_get', () => (p.id && read.data && !listed() ? { id: p.id } : null));
+  const single = useOp('problem_get', () => (p.id && read.data && !listed() ? { id: p.id } : null), { liveObservation: true });
   const open = createMemo(() => listed() ?? single.data?.problem);
-  const idle = createMemo(() => active().find(x => x.phase === 'stuck') ?? active().find(x => x.phase === 'working' || x.phase === 'review') ?? active()[0]);
+  const idle = createMemo(() =>
+    active().find(x => x.phase === 'stuck')
+    ?? byId().get(groupedIds().needs_you[0] ?? '')
+    ?? active().find(x => listConfirmed() && x.responsibility?.activity === 'running')
+    ?? active()[0]);
   const when = (s: string) => { const at = t(s); return dayStart(at) === dayStart(now()) ? moment(at, now()) : day(at, now()); };
   let panel: HTMLElement | undefined;
   const unsnooze = useProblemPhaseUpdate(read.refresh, () => panel);
@@ -108,32 +114,41 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
       <Show when={read.data} fallback={<Show when={!read.error}><Skeleton rows={8} /></Show>}>
         <section class="panel stack" aria-label="Problems" tabindex={-1} ref={el => { panel = el; }}>
           <Button label={outside() ? 'All problems' : 'Outside focus'} kind="quiet" onClick={() => go(outside() ? '/problems' : '/problems?scope=outside')} />
-          <p><b>{rows().length.toLocaleString('en')} {rows().length === 1 ? 'problem' : 'problems'}</b> <span class="muted">{headOf(rows())}</span></p>
+          <p><b>{rows().length.toLocaleString('en')} {rows().length === 1 ? 'problem' : 'problems'}</b></p>
           <Show when={unsnooze.error()}>{error => <ErrorBanner text={error()} />}</Show>
           <Show when={rows().length} fallback={<Empty text="No open problem: nothing is failing that a bot does not already handle." />}>
-            <For each={groups()}>{g => (
-              <div class="stack">
-                <GroupHeader icon="circle-alert" label={g.label} count={g.rows.length} tone={g.tone} open={!isFolded(g.id)}
-                  onToggle={() => setFolded(f => ({ ...f, [g.id]: !isFolded(g.id) }))} />
-                <Show when={!isFolded(g.id)}>
-                  <ul class="gap-rows" aria-label={g.label}>
-                    <For each={g.rows}>{x => (
-                      <GapRow name={x.count > 1 ? `${problemTitle(x.text)} ×${x.count}` : problemTitle(x.text)} detail={x.note || subjectOf(x)}
-                        chip={phaseOf(x)}
-                        fact={[problemPausedOwnerLabel(x) ?? x.ownerName, x.phase === 'snoozed'
-                          ? (x.snoozedUntil ? `Until ${when(x.snoozedUntil)}` : 'Until cleared')
-                          : when(x.phaseAt), x.waitsFor && `waits for ${x.waitsFor}`].filter(Boolean).join(' · ')}
-                        factTip={x.phase === 'snoozed' && x.snoozedUntil ? moment(t(x.snoozedUntil), now()) : `changed ${moment(t(x.phaseAt), now())}`}
-                        href={path(x.code)} current={x === open()} onOpen={() => p.onOpen(path(x.code))}
-                        action={<Show when={x.phase === 'snoozed' && p.canSnooze}>
-                          <Button label="Unsnooze" name={`Unsnooze ${problemTitle(x.text)}`} kind="quiet" disabledReason={unsnooze.busy() ? 'Updating problem' : undefined}
-                            onClick={() => void unsnooze.update({ id: x.id, phase: 'new' })} />
-                        </Show>} />
-                    )}</For>
-                  </ul>
+            <For each={GROUP_DEFS}>{g => {
+              const ids = () => groupedIds()[g.id];
+              return (
+                <Show when={ids().length}>
+                  <div class="stack">
+                    <GroupHeader icon="circle-alert" label={g.label} count={ids().length} tone={g.tone} open={!isFolded(g.id)}
+                      onToggle={() => setFolded(f => ({ ...f, [g.id]: !isFolded(g.id) }))} />
+                    <Show when={!isFolded(g.id)}>
+                      <ul class="gap-rows" aria-label={g.label}>
+                        <For each={ids()}>{id => {
+                          const x = () => byId().get(id)!;
+                          return (
+                            <GapRow name={x().count > 1 ? `${problemTitle(x().text)} ×${x().count}` : problemTitle(x().text)}
+                              detail={problemConfirmedActionLabel(x(), listConfirmed())}
+                              chip={problemResponsibilityChip(x(), listConfirmed())}
+                              fact={x().phase === 'snoozed'
+                                ? (x().snoozedUntil ? `Until ${when(x().snoozedUntil!)}` : 'Until cleared')
+                                : when(x().phaseAt)}
+                              factTip={x().phase === 'snoozed' && x().snoozedUntil ? moment(t(x().snoozedUntil), now()) : `changed ${moment(t(x().phaseAt), now())}`}
+                              href={path(x().code)} current={x().id === open()?.id} onOpen={() => p.onOpen(path(x().code))}
+                              action={<Show when={x().phase === 'snoozed' && p.canSnooze}>
+                                <Button label="Unsnooze" name={`Unsnooze ${problemTitle(x().text)}`} kind="quiet" disabledReason={unsnooze.busy() ? 'Updating problem' : undefined}
+                                  onClick={() => void unsnooze.update({ id: x().id, phase: 'new' })} />
+                              </Show>} />
+                          );
+                        }}</For>
+                      </ul>
+                    </Show>
+                  </div>
                 </Show>
-              </div>
-            )}</For>
+              );
+            }}</For>
           </Show>
         </section>
       </Show>
@@ -150,10 +165,10 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
             <DetailHead crumb="system · problems" title={p.id} onClose={() => p.onOpen('/problems')} />
             <Show when={read.data && (single.data || single.error)} fallback={<Skeleton rows={6} />}><Empty text={`${p.id} is not yours to see.`} /></Show>
           </article>
-        }>{_ => <ProblemDetail p={open()!} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
+        }>{_ => <ProblemDetail p={open()!} confirmed={listed() ? listConfirmed() : isLiveConfirmed(single)} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
       ) : undefined}
       idle={<Show when={idle()?.id} keyed fallback={<Show when={read.data}><Empty text="Bots have nothing to fix right now." /></Show>}>
-        {_ => <ProblemDetail p={idle()!} reload={read.reload} />}
+        {_ => <ProblemDetail p={idle()!} confirmed={listConfirmed()} reload={read.reload} />}
       </Show>}
     />
   );
@@ -184,25 +199,22 @@ function linksOf(p: ProblemRow): { label: string; href: string }[] {
   });
 }
 
-/** What the problem is about, from its cause: its family and subject in plain words. */
-function subjectOf(p: ProblemRow): string {
-  const body = p.text.replace(/^Agents lack something:\s*/, '');
-  const rest = body.slice(problemTitle(p.text).replace(/…$/, '').length).replace(/^[.,:]\s*/, '');
-  return rest.length > 160 ? `${rest.slice(0, 157)}…` : rest;
-}
-
-function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () => void }) {
-  const p = () => props.p;
+function ProblemDetail(props: { p: ProblemRow; confirmed: boolean; onClose?: () => void; reload: () => void }) {
+  const base = () => props.p;
   const [, go] = useLocation();
-  const full = useOp('problem_get', () => ({ id: p().id }));
-  const conv = () => full.data?.problem.conversationId ?? p().conversationId ?? undefined;
+  const full = useOp('problem_get', () => ({ id: base().id }), { liveObservation: true });
+  const p = () => full.data?.problem ?? base();
+  const conv = () => p().conversationId ?? undefined;
   const [err, setErr] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [action, setAction] = createSignal<'retry' | 'resume'>();
   const [receipt, setReceipt] = createSignal('');
   const retried = () => receipt().startsWith('Retry ');
+  const exits = createMemo(() => problemWaitExitLabels(p()));
+  const questionTarget = () => problemQuestionTarget(p());
 
-  const fresh = () => online.value && full.state === 'current' && !full.error && !full.stale;
+  const fresh = () => isLiveConfirmed(full);
+  const detailConfirmed = () => (full.data ? fresh() : props.confirmed);
   const canRetry = () => fresh() && full.data?.canRetryPausedOwner;
   const canResume = () => fresh() && full.data?.canResumeOwner;
   const recover = async (kind: 'retry' | 'resume') => {
@@ -236,9 +248,32 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
   return (
     <article class="detail stack" data-ui="detail" tabindex={-1} aria-label={p().code}>
       <DetailHead crumb={`system · problems · ${p().code}`} title={p().count > 1 ? `${problemTitle(p().text)} ×${p().count}` : problemTitle(p().text)} onClose={hasWorkOrigin() ? () => closeWork("/problems") : props.onClose} />
-      <KvRow icon="bot" label={p().ownerName ?? 'No bot owns it'} meta={<span class="muted">{p().note}</span>}
-        value={<span>{p().state === 'closed' ? `Closed · ${p().closeReason ?? 'cleared'}` : phaseOf(p()).text}</span>} />
-      <Show when={p().waitsFor}>{what => <KvRow icon="clock" label="Waits for" value={<span>{what()}{p().snoozedUntil ? `, until ${moment(t(p().snoozedUntil!), Date.now())}` : ''}</span>} />}</Show>
+      <Show when={p().state === 'open'} fallback={
+        <KvRow icon="bot" label="Assigned duty" value={<span>Closed · {p().closeReason ?? 'cleared'}</span>} />
+      }>
+        <dl class="problem-resp" aria-label="Responsibility">
+          <div class="problem-resp-row">
+            <dt>Next step</dt>
+            <dd>{problemNextStepLabel(p(), detailConfirmed())}</dd>
+          </div>
+          <div class="problem-resp-row">
+            <dt><Icon name="activity" /><span>Confirmed action</span></dt>
+            <dd>{problemConfirmedActionLabel(p(), detailConfirmed())}</dd>
+          </div>
+          <div class="problem-resp-row">
+            <dt><Icon name="clock" /><span>Wait ends when</span></dt>
+            <dd class="problem-resp-exits">
+              <For each={exits()}>{line => <span>{line}</span>}</For>
+            </dd>
+          </div>
+        </dl>
+        <KvRow icon="bot" label="Assigned duty" value={<span>{problemAssignedDutyLabel(p())}</span>} />
+      </Show>
+      <Show when={p().note}>{note => (
+        <DetailSection title="Latest note">
+          <p>{note()}</p>
+        </DetailSection>
+      )}</Show>
       <Show when={linksOf(p()).length}>
         <DetailSection title="Links">
           <For each={linksOf(p())}>{l => <KvRow icon="link" label={l.label} value={<a href={l.href} target="_blank" rel="noreferrer">Open</a>} />}</For>
@@ -255,8 +290,8 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
         <p role="status">{receipt()}</p>
       </Show>
       <Show when={full.error}><ErrorBanner text={full.error!} onRetry={full.reload} /></Show>
-      <Show when={full.data?.problem.questionId}>{id =>
-        <Button label="Open decision" icon="circle-question-mark" onClick={() => go('/questions/' + encodeURIComponent(id()))} />
+      <Show when={questionTarget()}>{target =>
+        <Button label={problemQuestionButtonLabel(p())} icon="circle-question-mark" onClick={() => go('/questions/' + encodeURIComponent(target()))} />
       }</Show>
       <Show when={err()}><ErrorBanner text={err()} /></Show>
       <Show when={conv()} fallback={

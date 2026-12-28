@@ -32,7 +32,7 @@ type Entry = {
   reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
 };
 type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean; reply?: number; settled?: number };
-type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; cursor?: number; restoring?: Promise<void>; dirty: boolean; dirtySeq: number; staleSeq: number; name?: OpName; request?: unknown };
+type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; cursor?: number; restoring?: Promise<void>; dirty: boolean; dirtySeq: number; staleSeq: number; name?: OpName; request?: unknown; liveObservation?: boolean };
 
 // The legacy age window remains for reads outside the operator work surfaces.
 const LEGACY_FRESH_MS = 30_000;
@@ -407,7 +407,10 @@ export function startStore() {
   installInteractionHooks();
   opReceipts.add(applyReceipt);
   runWithOwner(null, () => createEffect(() => feedState.value, state => {
-    if (state !== 'live') return;
+    if (state !== 'live') {
+      for (const d of docs.values()) if (d.liveObservation) invalidateDoc(d);
+      return;
+    }
     reloadMounted(true);
     for (const x of mounted) {
       const d = x.key ? docs.get(x.key) : undefined;
@@ -620,11 +623,15 @@ export function readDoc(name: string, live = false, afterCurrent = false) {
   queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, !!f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
-export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; onMountRead?: () => void }) {
+export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; liveObservation?: boolean; onMountRead?: () => void }) {
   let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, active: 0, scheduled: false, cleared: 0 });
   const flight = f, reader: DocReader = { fetch, revalidate: opts?.revalidate, afterCurrent: opts?.afterCurrent }; flight.readers.add(reader);
   const entry = docEntry(name);
   if (opts?.name) { entry.name = opts.name; entry.request = opts.request; }
+  if (opts?.liveObservation && !entry.liveObservation) {
+    entry.liveObservation = true;
+    if (entry.signal.peek()?.data || flight.active > 0) invalidateDoc(entry);
+  }
   touchDoc(name, entry);
   const positioned = positionRead(entry.name, entry.request) && opts?.maxAge !== 0;
   const mount = () => {
@@ -636,9 +643,9 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
     const onItsWay = flight.scheduled || (flight.started > Math.max(flight.shown, flight.failed) && flight.atRevision === entry.dirtySeq);
     if (!fresh && v?.data && !v.stale && configurationObservation(entry.name)) entry.signal.value = { ...v, stale: true };
     if (!fresh && !onItsWay) {
-      if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
+      if (v?.data && (decisionRead(entry.name) || entry.liveObservation)) invalidateDoc(entry);
       const canThrottle = !!opts?.onMountRead && !!v && v.data !== null && !v.error && !v.restored && !entry.dirty &&
-        !configurationObservation(entry.name) && !decisionRead(entry.name);
+        !configurationObservation(entry.name) && !decisionRead(entry.name) && !entry.liveObservation;
       if (opts?.onMountRead && (opts.afterCurrent || canThrottle)) opts.onMountRead();
       else readDoc(name);
     }
@@ -775,7 +782,7 @@ function decisionRequest(name: OpName, request: unknown, data: unknown): unknown
   return request;
 }
 
-type Mounted = { name: OpName; request: () => unknown; read: () => void; key?: string; afterCurrent?: boolean };
+type Mounted = { name: OpName; request: () => unknown; read: () => void; key?: string; afterCurrent?: boolean; liveObservation?: boolean };
 const mounted = new Set<Mounted>();
 let opFeed: (() => void) | null = null;
 // A hidden tab reads nothing: a read the change stream asks for while the tab is hidden waits, and the tab reads each
@@ -973,7 +980,7 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && (configurationObservation(x.name) || decisionRead(x.name) || positionRead(x.name, x.request()))) {
+        if (d && (configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -1058,6 +1065,8 @@ export type OpOptions = {
   revalidate?: boolean;
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
+  /** Require a live change stream and fresh reply before confirming live activity (Problems). */
+  liveObservation?: boolean;
 };
 export type OpRead<T> = {
   data: T | null;
@@ -1109,16 +1118,16 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
         reloadFn = () => {};
         return;
       }
-      const maxAge = opts.revalidate ? 0 : every ? Math.min(LEGACY_FRESH_MS, every) : LEGACY_FRESH_MS;
+      const maxAge = opts.revalidate || opts.liveObservation ? 0 : every ? Math.min(LEGACY_FRESH_MS, every) : LEGACY_FRESH_MS;
       const defer = () => {
         if (!hiddenTab() && (!interactionLock || bypassInteraction(name, req))) return false;
         for (const x of mounted) if (x.key === k) deferred.add(x);
         return true;
       };
       const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, req), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
-      const reader = { name, request: () => ({ ...(req as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent };
+      const reader = { name, request: () => ({ ...(req as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : undefined), { name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, () => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : undefined), { name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k, false, opts.afterCurrent); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
@@ -1131,6 +1140,20 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       if (k && !connected) invalidateDoc(docEntry(k));
       if (k && connected && wasOffline) readDoc(k);
       wasOffline = !connected;
+    });
+  } else if (opts.liveObservation) {
+    let wasDisconnected = false;
+    createEffect(() => [key(), online.value && feedState.value === 'live'] as const, ([k, connected]) => {
+      if (!connected) {
+        if (k) invalidateDoc(docEntry(k));
+        wasDisconnected = true;
+      } else if (wasDisconnected) {
+        wasDisconnected = false;
+        if (k) {
+          invalidateDoc(docEntry(k));
+          readDoc(k);
+        }
+      }
     });
   }
   return {
