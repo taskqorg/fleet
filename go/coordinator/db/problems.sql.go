@@ -3038,7 +3038,7 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR (p.phase =
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
-  AND GREATEST(p.phase_at, ended.updated_at, $1::timestamptz) <= $2::timestamptz
+  AND GREATEST(p.phase_at, coalesce(ended.answered_at, ended.updated_at), $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $2::timestamptz
   -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
