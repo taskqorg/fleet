@@ -32,9 +32,10 @@ type mcpOwner struct {
 	browser                *browserAuthority
 	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
-	browserOutsideGuard    bool                 // Linux ACP runs sit inside bwrap; run browser Chromium from the unguarded worker
-	browserExecutables     map[string]mcpTarget // host-bound Chromium paths from spec.Servers["project-browser"], verified in installPaths
-	browserDataDir         string               // executor data dir for runTempDir validation
+	browserOutsideGuard    bool     // Linux ACP runs sit inside bwrap; run fleet-browser-chromium from the unguarded worker
+	browserExecutable      string   // host-bound Chromium path from spec.Servers["project-browser"], verified in installPaths
+	browserExecHash        string   // SHA-256 of browserExecutable at worker start
+	browserDataDir         string   // executor data dir for runTempDir validation
 	browserBaseEnv         []string // trusted host PATH/locale/TLS vars from worker spec.CmdEnv
 	projectEnv             *projectEnvConfig // the project environment this run may call; nil: none
 	local                  *workerMCPStore
@@ -586,7 +587,7 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 // adapter redacts it; every other owned dependency keeps stderr discarded.
 func ownedStderrPassthrough(spec any) bool {
 	m, _ := spec.(M)
-	return m["dependency"] == "fleet-browser-chromium" || m["dependency"] == zoomChromium
+	return m["dependency"] == "fleet-browser-chromium"
 }
 
 func (c *mcpChild) close() {

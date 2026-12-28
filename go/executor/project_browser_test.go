@@ -35,6 +35,10 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("did not start", browserThatDidNotStartSaysSo)
 	t.Run("full screenshot", browserFullScreenshot)
 	t.Run("site pass", sitePassFollowsNoRedirect)
+	if os.Getenv("FLEET_BROWSER_SMOKE_REPLAY") != "" {
+		t.Run("Linux zoom replay", browserZoomReplaySmoke)
+		return
+	}
 	if os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE") != "" {
 		t.Run("Linux browser smoke", browserInteractionSmoke)
 	}
@@ -173,67 +177,6 @@ module.exports={chromium:{}};
 	if exists(marker) {
 		t.Error("a refused call started the browser")
 	}
-	mixed := M{
-		"module":            cfg["module"],
-		"executable":        cfg["executable"],
-		"zoomExecutable":    cfg["executable"],
-		"previewOrigins":    []string{browserTestPreview},
-		"production":        M{"origin": browserTestOrigin},
-		"privateScenes":     true,
-		"captureMatrix":     true,
-		"requestOutcomeOps": M{"me": true},
-		"marker":            marker,
-		"timeoutMs":         3000,
-	}
-	browserReplies(t, mixed, dir, browserTestAccess(browserTestOrigin), []browserStep{
-		{"zoom", M{"percent": 125}, `{"status":"configured","percent":125}`},
-		{"navigate", M{"url": browserTestOrigin}, ""},
-		{"navigate", M{"url": "http://127.0.0.1:9999/admin"}, ""},
-		{"open_scene", M{"name": "s", "recipeDigest": strings.Repeat("a", 64), "htmlSha256": strings.Repeat("b", 64)}, ""},
-		{"capture_matrix", M{"candidateSha": strings.Repeat("a", 40), "dataSha256": strings.Repeat("b", 64), "frames": []M{{"url": browserTestPreview, "viewport": "desktop", "colorScheme": "light", "assertExpr": "true", "capture": M{}}}}, ""},
-		{"request_outcomes", M{"action": "start", "origin": browserTestOrigin}, ""},
-		{"zoom", M{"percent": 100}, `{"status":"configured","percent":100}`},
-	})
-	if exists(marker) {
-		t.Error("a refused zoom-mode call started the browser")
-	}
-	// Verify F1 (interceptor blocks production redirect/subrequest in zoomed mode), F2 (loopback resolver/no-proxy flags),
-	// and F3 (closing production resets productionContext so zoom -> emulate -> navigate(loopback) succeeds).
-	mixedOpenDir := browserFixture(t, browserSiteFixture+browserInteractionFixture+`
-page.setViewportSize = async () => {};
-page.emulateMedia = async () => {};
-let lastSpawnArgs = [];
-const origSpawn = require('node:child_process').spawn;
-require('node:child_process').spawn = (exe, args, opts) => { lastSpawnArgs = args; return origSpawn(exe, args, opts); };
-const origGoto = page.goto;
-const origURL = page.url;
-let zoomURL = '';
-page.url = () => zoomURL || origURL();
-page.goto = async url => {
-  if (url.startsWith('http://127.0.0.1:4173')) {
-    assert(lastSpawnArgs.includes('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'));
-    assert(lastSpawnArgs.includes('--no-proxy-server'));
-    assert(lastSpawnArgs.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'));
-    refuses(await paused('https://dam.invalid/redirect'));
-    sends(await paused(url), {});
-    zoomURL = url.endsWith('/') ? url : url + '/';
-    return {ok:()=>true,status:()=>200,url:()=>zoomURL};
-  }
-  zoomURL = '';
-  return origGoto(url);
-};`, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
-	mixedOpen, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
-	noErr(t, err)
-	mixedOpen["zoomExecutable"], mixedOpen["timeoutMs"] = mixedOpen["executable"], 3000
-	browserReplies(t, mixedOpen, mixedOpenDir, browserTestAccess(browserTestOrigin), []browserStep{
-		{"navigate", M{"url": browserTestOrigin}, `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`},
-		{"close", M{}, "Browser closed"},
-		{"zoom", M{"percent": 125}, `{"status":"configured","percent":125}`},
-		{"emulate", M{"viewport": "desktop", "colorScheme": "light"}, `{"width":1440,"height":900,"colorScheme":"light","deviceScaleFactor":1}`},
-		{"navigate", M{"url": browserTestOrigin}, ""},
-		{"navigate", M{"url": browserTestPreview}, `{"result":null,"url":"http://127.0.0.1:4173/","title":"[redacted]"}`},
-		{"close", M{}, "Browser closed"},
-	})
 }
 
 // This smoke uses the normal adapter and its launcher. CI gives it a real Chromium
@@ -340,46 +283,69 @@ func browserInteractionSmoke(t *testing.T) {
 		}
 		t.Log("managed zoom measured 100%, 125%, 200%, default reset after close, and explicit 100% reset")
 	}
-	if zoomExec := os.Getenv("FLEET_BROWSER_SMOKE_ZOOM_EXECUTABLE"); zoomExec != "" {
-		fixture2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = fmt.Fprint(w, `<!doctype html><title>Candidate build</title><main>Candidate</main>`)
-		}))
-		defer fixture2.Close()
-		zcfg := M{
-			"module":         os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"),
-			"executable":     executable,
-			"zoomExecutable": zoomExec,
-			"previewOrigins": []string{fixture.URL, fixture2.URL},
-			"captureDir":     dir,
-			"timeoutMs":      6000,
-		}
-		zoom := func(percent int) browserStep {
-			return browserStep{"zoom", M{"percent": percent}, fmt.Sprintf(`{"status":"configured","percent":%d}`, percent)}
-		}
-		metricsFor := func(baseURL, title string, percent int) browserStep {
-			return browserStep{"evaluate", M{"expression": `[innerWidth, innerHeight, Math.round(devicePixelRatio * 100), visualViewport.scale]`},
-				fmt.Sprintf(`{"result":[%d,%d,%d,1],"url":%q,"title":%q}`, 144000/percent, 90000/percent, percent, baseURL+"/", title)}
-		}
-		navFor := func(baseURL, title string) browserStep {
-			return browserStep{"navigate", M{"url": baseURL + "/"}, fmt.Sprintf(`{"result":null,"url":%q,"title":%q}`, baseURL+"/", title)}
-		}
-		browserReplies(t, zcfg, dir, nil, []browserStep{
-			zoom(125), {"navigate", M{"url": outside.URL + "/"}, ""},
-			emulate, navFor(fixture.URL, "Browser smoke"), metricsFor(fixture.URL, "Browser smoke", 125),
-			{"navigate", M{"url": fixture.URL + "/redirect"}, ""}, closeBrowser,
-			zoom(200), emulate, navFor(fixture2.URL, "Candidate build"), metricsFor(fixture2.URL, "Candidate build", 200), closeBrowser,
-			emulate, navFor(fixture2.URL, "Candidate build"), metricsFor(fixture2.URL, "Candidate build", 100), closeBrowser,
-		})
-		if n := outsideRequests.Load(); n != 0 {
-			t.Fatalf("the ungranted origin received %d requests during loopback zoomExecutable qualification", n)
-		}
-		t.Log("loopback zoomExecutable measured 125% on reference, 200% on candidate, and reset to 100% after close")
-	}
 	if profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); err != nil || len(profiles) != 0 {
 		t.Fatalf("browser profiles remain after close: %v, %v", profiles, err)
 	}
 	browserFullScreenshotSmoke(t, executable, os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"))
+}
+
+// The installed replay unit, reached through the tool as a run reaches it.
+func browserZoomReplaySmoke(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	captureDir := filepath.Join(dir, "captures")
+	noErr(t, os.MkdirAll(captureDir, 0o700))
+	for _, name := range []string{"original", "head"} {
+		build := filepath.Join(dir, name)
+		noErr(t, os.MkdirAll(build, 0o700))
+		noErr(t, os.WriteFile(filepath.Join(build, "index.html"), []byte(`<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><main></main><script>
+fetch('/api/name',{method:'POST',body:'{}'}).then(r=>r.json()).then(v=>{document.querySelector('main').textContent=v.name})</script>`), 0o600))
+		noErr(t, os.WriteFile(filepath.Join(build, "replay.json"),
+			[]byte(`{"replies":[{"path":"/api/name","request":{},"body":{"name":"`+name+`"}}]}`), 0o600))
+	}
+	outside := t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(outside, "index.html"), []byte("outside"), 0o600))
+	linked := filepath.Join(dir, "linked")
+	noErr(t, os.MkdirAll(linked, 0o700))
+	noErr(t, os.Symlink(filepath.Join(outside, "index.html"), filepath.Join(linked, "index.html")))
+	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE"),
+		"previewOrigins": []string{browserTestPreview}, "captureDir": captureDir, "timeoutMs": 60000,
+		"zoomReplaySocket": zoomReplaySocketPath}
+	call := func(args M) M {
+		c := browserCommand(cfg, dir, false)
+		c.Stdin = strings.NewReader(enc(M{"id": 1, "method": "tools/call", "params": M{"name": "zoom_replay", "arguments": args}}) + "\n")
+		out, err := c.Output()
+		noErr(t, err)
+		content := jArr(decM(strings.TrimSpace(string(out))), "result", "content")
+		if len(content) != 1 {
+			t.Fatalf("zoom_replay: %s", out)
+		}
+		return decM(jStr(content[0], "text"))
+	}
+	for _, refused := range []string{outside, linked} {
+		if reply := call(M{"builds": []string{refused}}); reply["status"] != "refused" {
+			t.Errorf("%s was not refused: %s", refused, enc(reply))
+		}
+	}
+	reply := call(M{"builds": []string{filepath.Join(dir, "original"), filepath.Join(dir, "head")}, "waitFor": "main:not(:empty)"})
+	t.Log(enc(reply))
+	builds := jArr(reply, "builds")
+	if reply["status"] != "replayed" || len(builds) != 2 {
+		t.Fatalf("no replay: %s", enc(reply))
+	}
+	for _, build := range builds {
+		frames := jArr(build, "frames")
+		if jStr(build, "reset") != "verified" || len(frames) != 4 || len(jArr(build, "misses")) != 0 {
+			t.Fatalf("build: %s", enc(build))
+		}
+		for i, percent := range []int{100, 125, 200, 100} {
+			got := enc([]any{jAt(frames[i], "cssWidth"), jAt(frames[i], "cssHeight"), jAt(frames[i], "devicePixelRatio"),
+				jAt(frames[i], "visualViewportScale"), jAt(frames[i], "width"), jAt(frames[i], "height")})
+			if want := enc([]any{144000 / percent, 90000 / percent, float64(percent) / 100, 1, 1440, 900}); got != want {
+				t.Errorf("%d%%: %s, want %s", percent, got, want)
+			}
+		}
+	}
 }
 
 func browserFullScreenshotSmoke(t *testing.T, executable, playwright string) {

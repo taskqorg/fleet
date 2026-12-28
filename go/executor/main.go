@@ -165,17 +165,18 @@ var subcommands = map[string]func(args []string) error{
 	"health-reporter":       runHealthReporter,
 	"project-publisher":     func([]string) error { return projectpublisher.Serve() },
 
-	"mcp":            func(args []string) error { return runMCP(args) }, // part E2
-	"mcp-guardian":   mcpGuardian,
-	"code-shell":     codeShellGuardian,
-	"shell-guard":    shellGuardCLI,
-	"scene-chromium": runSceneChromium,
-	"run-worker":     runWorker,
-	"reproject":      func([]string) error { return reproject() },
-	"selftest":       selftest,
-	"connection":     connectionCLI, // connection call <connection> <tool> [spec file]
-	"site-pass":      sitePassCLI,   // site-pass <project> <target> --out <file> [--curl] [--renew]
-	"local-agent":    localAgentCLI, // local-agent <claude|codex|antigravity> <token name> [< token]
+	"mcp":                func(args []string) error { return runMCP(args) }, // part E2
+	"mcp-guardian":       mcpGuardian,
+	"code-shell":         codeShellGuardian,
+	"shell-guard":        shellGuardCLI,
+	"scene-chromium":     runSceneChromium,
+	"run-worker":         runWorker,
+	"zoom-replay-worker": runZoomReplayWorker,
+	"reproject":          func([]string) error { return reproject() },
+	"selftest":           selftest,
+	"connection":         connectionCLI, // connection call <connection> <tool> [spec file]
+	"site-pass":          sitePassCLI,   // site-pass <project> <target> --out <file> [--curl] [--renew]
+	"local-agent":        localAgentCLI, // local-agent <claude|codex|antigravity> <token name> [< token]
 
 	"worker-scope-probe": workerScopeProbe,
 }
