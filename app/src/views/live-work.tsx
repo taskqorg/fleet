@@ -1,13 +1,14 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { TaskRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
+import type { QuestionRow, TaskRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import {
-  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, states, timeOf,
+  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, stamp, states, timeOf,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { isStartStall, liveStallCause } from '../live-stall.ts';
 import { isLiveTaskActive } from '../live-project-counts.ts';
 import { liveWorkStatus, runWorkText, taskWait } from '../task-facts.ts';
+import { personalQuestion, waitLine } from '../live-wait.ts';
 
 type WorkTask = Pick<TaskRow, 'state'> & Partial<TaskRow>;
 type StallBucket = { key: string; label: string; icon: IconName; order: number };
@@ -69,21 +70,13 @@ function classifyStall(stall: WorkStallRow): { bucket: StallBucket; shortReason:
   return { bucket: { key: c.key, label: c.text, icon: 'triangle-alert', order: 4 }, shortReason, refusals };
 }
 
-function waitingKind(task: WorkTask): { kind: 'ask' | 'accept' | 'verify'; order: number; label: string } {
-  if (task.asksYou || task.openQuestions || task.waitReason === 'question') {
-    return { kind: 'ask', order: 0, label: 'Answer' };
-  }
-  if (task.outcome?.state === 'delivered' && task.outcome.proof === 'cannot_be_proven') {
-    return { kind: 'verify', order: 2, label: 'Test evidence incomplete' };
-  }
-  if (task.waitReason === 'delivered') {
-    return { kind: 'accept', order: 1, label: 'Acceptance' };
-  }
-  const wait = taskWait(task);
-  if (task.outcome?.state === 'delivered' && task.outcome.proof !== 'proven') {
-    return { kind: 'verify', order: 2, label: 'Awaiting delivery proof' };
-  }
-  return { kind: 'verify', order: 2, label: wait?.label ?? 'Waiting' };
+/** The neutral words of a wait without stated facts, from the task's stored state. */
+function waitingLabel(task: WorkTask): string {
+  if (task.openQuestions || task.waitReason === 'question') return 'Waiting for an answer';
+  if (task.outcome?.state === 'delivered' && task.outcome.proof === 'cannot_be_proven') return 'Test evidence incomplete';
+  if (task.waitReason === 'delivered') return 'Waiting for acceptance';
+  if (task.outcome?.state === 'delivered' && task.outcome.proof !== 'proven') return 'Awaiting delivery proof';
+  return taskWait(task)?.label ?? 'Waiting';
 }
 
 function formatStallAge(ms: number) {
@@ -112,7 +105,11 @@ export function LiveWorkSection(p: {
   attemptsFence?: number;
   workFence?: number;
   relatedTask?: string;
-  onOpenTask: (path: string, opener?: HTMLButtonElement) => void;
+  /** The viewer's open questions with their answer eligibility; absent while unread or for a viewer without them. */
+  questions?: readonly QuestionRow[];
+  /** The viewer's own email: a question that names another person is not theirs. */
+  viewer?: string;
+  onOpenTask: (path: string, opener?: HTMLElement) => void;
   onOpenStall: (key: string, opener: HTMLButtonElement) => void;
   recoveryPanel?: JSX.Element;
 }) {
@@ -149,7 +146,7 @@ export function LiveWorkSection(p: {
   const notStartedIds = createMemo(() => new Set(notStarted().map(t => t.id)));
   const waiting = createMemo(() => nonRunningNonStalled()
     .filter(t => !notStartedIds().has(t.id))
-    .toSorted((a, b) => waitingKind(a).order - waitingKind(b).order));
+    .toSorted((a, b) => Number(!!personalQuestion(b, p.questions, p.viewer)) - Number(!!personalQuestion(a, p.questions, p.viewer))));
 
   const queuedCount = createMemo(() => notStarted().filter(t => t.state === 'queued').length);
   const pausedCount = createMemo(() => notStarted().length - queuedCount());
@@ -294,28 +291,36 @@ export function LiveWorkSection(p: {
         <div class="waitnote">Waiting <span class="mono">{waiting().length}</span></div>
         <ul class="live-list">
           <For each={waiting()} keyed={t => t.id}>{task => {
-            const wk = () => waitingKind(task());
+            const question = () => p.wall ? undefined : personalQuestion(task(), p.questions, p.viewer);
+            const line = () => waitLine(task(), waitingLabel(task()), p.now - p.offset);
             const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
-            return <LiveRow kind="task" group={wk().kind} related={!!p.relatedTask && task().code === p.relatedTask}
+            const ask = (code: string) => `/questions/${encodeURIComponent(code)}`;
+            const answerFace = () => <><span class="ii" aria-hidden="true"><Icon name="external-link" /></span>Answer</>;
+            return <LiveRow kind="task" group={question() ? 'ask' : 'wait'} related={!!p.relatedTask && task().code === p.relatedTask}
               state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel}
-              code={task().code ?? undefined} title={task().title} stale={p.stale}
+              code={task().code ?? undefined} title={task().title} stale={p.stale} repeats={task().executions}
               returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
               onOpen={openTaskRow(task())}
-              workStatus={wk().kind === 'verify' ? <span class="iwstate"><span class="iwchip verify">
-                <span class="ii" aria-hidden="true"><Icon name="hourglass" /></span>
-                <span>{wk().label}</span>
-              </span></span> : undefined}
+              workStatus={<span class="iwstate iwait"><Show when={question()} fallback={<>
+                <span class="iwait-lead">{line().condition}</span>
+                <Show when={line().rest.length}><span> · {line().rest.join(' · ')}</span></Show>
+              </>}>{q => <span class="iwait-lead iwait-question">{q().text}</span>}</Show></span>}
+              action={question() && <a class="iwchip ask iwanswer" href={ask(question()!.code!)} data-live-return={ask(question()!.code!)}
+                aria-label={`Answer ${question()!.code}: ${question()!.text}`}
+                onClick={event => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+                  event.preventDefault();
+                  p.onOpenTask(ask(question()!.code!), event.currentTarget);
+                }}>{answerFace()}</a>}
               facts={<span class="row-facts" data-ui="row-facts">
-                <Show when={wk().kind === 'ask'}>
-                  <span class="iwchip ask"><span class="ii" aria-hidden="true"><Icon name="message-circle-question" /></span>Answer</span>
+                <Show when={question()} fallback={<Show when={line().time}>{time =>
+                  <span class={['fact', 'iwdue', time().late ? 'late' : '']}>
+                    <Show when={time().late}><Icon name="clock" /></Show>
+                    <time class="chip-age mono" datetime={new Date(time().at).toISOString()}>
+                      {time().late ? `${formatStallAge(p.now - p.offset - time().at)} late` : stamp(time().at, p.now - p.offset)}</time>
+                  </span>}</Show>}>
+                  <span class="iwchip ask iwanswer-space" aria-hidden="true">{answerFace()}</span>
                 </Show>
-                <Show when={wk().kind === 'accept'}>
-                  <span class="iwchip accept"><span class="ii" aria-hidden="true"><Icon name="circle-check" /></span>Acceptance</span>
-                </Show>
-                <WorkFacts attempts={task().executions} attemptsFence={p.attemptsFence}
-                  lastAt={timeAt(task().lastStartedAt ?? task().activeStartedAt) - p.offset}
-                  workAt={timeAt(task().startedAt) - p.offset} workFence={p.workFence}
-                  agent={task().agent ?? task().lastAgent} />
               </span>} />;
           }}</For>
         </ul>

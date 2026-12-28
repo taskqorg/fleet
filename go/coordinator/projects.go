@@ -918,6 +918,14 @@ func init() {
 			r.Choice != nil || len(r.Options) != 0 || isTrue(r.TaskLaunch) || len(r.DesignRepair.ArtifactIds) == 0) {
 			return contract.QuestionAskReply{}, fail(400, "A design repair requires a technical blocker and retained artifact IDs")
 		}
+		if r.Wait != nil {
+			if r.Blocker == nil {
+				return contract.QuestionAskReply{}, fail(400, "Wait facts require a blocker")
+			}
+			if err := checkWaitFacts(r.Wait); err != nil {
+				return contract.QuestionAskReply{}, err
+			}
+		}
 		taskLaunch := isTrue(r.TaskLaunch)
 		fplanRound := isTrue(r.FplanRound)
 		if (r.FplanAgreement != nil) != fplanRound {
@@ -988,6 +996,7 @@ func init() {
 				OwnerActionReason string                       `json:"ownerActionReason"`
 				ResumePlacement   contract.TaskResumePlacement `json:"resumePlacement"`
 				DesignRepair      *designRepair                `json:"designRepair"`
+				Wait              *contract.WaitFacts          `json:"wait"`
 			}
 			_ = json.Unmarshal(row.Data, &data)
 			originalText := d.Text
@@ -1003,7 +1012,7 @@ func init() {
 				}
 				originalText = strings.TrimSuffix(originalText, data.DesignRepair.fallback())
 			}
-			if originalText != r.Text || !reflect.DeepEqual(d.FplanAgreement, r.FplanAgreement) || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
+			if originalText != r.Text || !reflect.DeepEqual(data.Wait, r.Wait) || !reflect.DeepEqual(d.FplanAgreement, r.FplanAgreement) || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch || data.ResumePlacement != valueOr(r.ResumePlacement) ||
 				r.Choice == nil && r.OwnerAction == nil && !slices.Equal(d.Options, r.Options) ||
 				r.AddressedTo != nil && strings.HasPrefix(row.Class, "owner_") && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
@@ -1083,6 +1092,11 @@ func init() {
 		if r.ResumePlacement != nil {
 			data := recOf(ask.Data)
 			data["resumePlacement"] = jsonBytes(*r.ResumePlacement)
+			ask.Data = jsonBytes(data)
+		}
+		if r.Wait != nil {
+			data := recOf(ask.Data)
+			data["wait"] = jsonBytes(r.Wait)
 			ask.Data = jsonBytes(data)
 		}
 		if fplanRound {

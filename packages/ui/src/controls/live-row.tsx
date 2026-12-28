@@ -3,7 +3,7 @@ import { LiveChevron } from './live-chevron.tsx';
 // (controls/live-row.md). Work rows carry the shared work facts (controls/work-facts.md) on the right.
 import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { Tone, Stage, Life } from '../registry.ts';
+import { actions, type Tone, type Stage, type Life } from '../registry.ts';
 import { AgeChip, Ago, Icon, StageChip } from './primitives.tsx';
 import { Sparkline } from './figure-tile.tsx';
 import { StateDot } from './state-dot.tsx';
@@ -12,7 +12,11 @@ import { Disclosure } from './tables.tsx';
 export type LiveRowProps = (
   | { kind: 'project'; name: string; running: number; open?: number; queued: number; done: number; trend: readonly (number | null)[]; trendLabel: string }
   /** A task in work: its state in the one vocabulary (OR-55), code and title. */
-  | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: JSX.Element }
+  | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: JSX.Element;
+      /** Runs so far, quiet beside the identity instead of in the facts (from two). */
+      repeats?: number;
+      /** A control of its own on the first line, outside the row's button; the row keeps its width free in `facts`. */
+      action?: JSX.Element }
   | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage; stageInFacts?: boolean }
   | { kind: 'runner'; name: string; fact: string; activity?: 'Busy' | 'Idle' }
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
@@ -47,6 +51,8 @@ export function LiveRow(p: LiveRowProps) {
   // Delivery stages and runner states are not session states: those rows keep a dot in their own tone.
   const body = (): JSX.Element => {
     const r = p;
+    const repeats = () => <Show when={r.kind === 'task' && (r.repeats ?? 0) > 1 ? r.repeats : undefined}>{n =>
+      <>{" "}<span class="lr-repeats mono" data-tip={`${n().toLocaleString('en')} attempts`}><Icon name={actions.runs} />{n().toLocaleString('en')}<span class="sr-only"> attempts</span></span></>}</Show>;
     if (r.kind === 'project') return (
       <>
         <span class="lr-main lr-two">
@@ -64,7 +70,7 @@ export function LiveRow(p: LiveRowProps) {
     if (r.kind === 'task' || r.kind === 'event' && r.layout === 'work') return (
       <>
         <Show when={r.rail} fallback={<StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />}>{r.rail}</Show>
-        <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span>{" "}</Show><span class="lr-text">{r.title}</span></span>
+        <span class="lr-main"><Show when={r.code}><span class="lr-identity"><span class="mono lr-code">{r.code}</span>{repeats()}</span>{" "}</Show><span class="lr-text">{r.title}</span><Show when={!r.code}>{repeats()}</Show></span>
         {r.facts}
         <Show when={r.related}><span class="sr-only">Related to inspected Delivery evidence</span></Show>
         <Show when={r.workStatus}>{status => <span class="lr-work-status" data-attention={r.kind === 'event' && r.state === 'waiting' ? '' : undefined}>{status()}</span>}</Show>
@@ -85,6 +91,7 @@ export function LiveRow(p: LiveRowProps) {
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
         <button type="button" class="lr-in" aria-expanded={p.expanded === undefined ? undefined : p.expanded ? "true" : "false"} data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>
+      <Show when={p.kind === 'task' && !p.stale ? p.action : undefined}>{action => <span class="lr-action">{action()}</span>}</Show>
       {p.details}
     </li>
   );

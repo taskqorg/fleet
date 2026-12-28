@@ -33,6 +33,9 @@ func liveTasks(q *Request, r *contract.LiveTasksRequest) (contract.LiveTasksRepl
 	if out.Open, err = taskListRows(q, sql, args, err); err != nil {
 		return out, err
 	}
+	if err = liveWaits(q, out.Open); err != nil {
+		return out, err
+	}
 	if _, out.Groups, err = taskSummary(q, filter, ptr("project"), true); err != nil {
 		return out, err
 	}

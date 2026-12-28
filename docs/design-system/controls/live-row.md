@@ -23,6 +23,8 @@ Use the same left edge as the title for detail, action and actor beneath it. Cre
 
 Not built: consistent title, detail and fact alignment in both Live lists.
 
+A task row may move `×N` beside its code (`repeats`) and put one link of its own on the first line, outside the row's button (`action`), over space its facts keep free; [Live's Waiting rows](../pages/live.md#waiting-rows) use both.
+
 ### Cause heading
 
 A task row's variant for grouped stalls: the existing list subheading (`live-h`) in the cause's tone, not a new component. It holds the cause once in words, `×N` when more than one task shares it (OR-58) and the newest age, with the server's main reason beside it as passive text and the per-host refusals of a start in a disclosure (passive text in wall mode); the task rows follow with attempts and age only. [Live](../pages/live.md#task-and-host-diagnostics) uses it.
