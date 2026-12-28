@@ -5,6 +5,7 @@
 # returns to a checked pair. Run from a checkout of the new commit:
 #   VERSION=<new> RECENT="<newest> ..." DIGESTS="<v>=sha256:<hex> ..." GH_TOKEN=... GH_REPO=... \
 #     deploy/migrate-check.sh <extracted new release> <dir with its tarball and SHA256SUMS>
+# The same releases then carry open external-agent chats through two updates (continuity-check.py).
 # The recent coordinators stay extracted under ~/fleet-releases/v between runs (one download per new release; a hosted
 # runner starts empty) and the throwaway PostgreSQL skips fsync.
 set -eu
@@ -24,13 +25,13 @@ pid=; trap '{ [ -z "$pid" ] || stop $pid; pg_ctl -D "$pg" -m immediate -w stop; 
 initdb -D "$pg" -U postgres -A trust -E UTF8 --no-instructions --no-sync >/dev/null
 pg_ctl -D "$pg" -l "$pg/log" -w -o "-k $pg -p 54329 -c listen_addresses= -c fsync=off -c synchronous_commit=off -c full_page_writes=off" start
 psql -h "$pg" -p 54329 -U postgres -v ON_ERROR_STOP=1 -q -d postgres -f deploy/infrastructure/fleet-postgres.sql
-# Each entry holds the release's fleet-coordinator, config/ and release.json and the sha256 digest of the asset it
+# Each entry holds the release's coordinator, gateway, executor, config/ and release.json and the sha256 digest of the asset it
 # came from; a replaced asset (new digest) is fetched again, and the download is checked against that digest.
 # An asset GitHub reports no digest for is fetched every run, unchecked, as before the cache.
 # One extra level: a coordinator's repoRoot() probes two directories above its binary for config/, never $HOME.
 cache=${HOME:?}/fleet-releases/v; mkdir -p "$cache"
 for d in "$cache"/*/; do d=${d%/}; [ -d "$d" ] || continue; case " $RECENT " in *" ${d##*/} "*) rm -rf "${d:?}/var";; *) rm -rf "$d";; esac; done
-members="./fleet-coordinator ./config ./release.json"
+members="./fleet-coordinator ./fleet-gateway ./fleet-executor ./config ./release.json"
 for v in $RECENT; do
   file=fleet-$v-linux-amd64.tgz
   digest=$(printf '%s\n' $DIGESTS | awk -F= -v v="$v" '$1 == v { print $2 }')
@@ -59,6 +60,12 @@ for v in "${RECENT%% *}" "$VERSION" $RECENT; do
     [ $((SECONDS - t)) -lt 120 ] || { echo "::error::$dir coordinator not healthy after 120 s"; exit 1; }; sleep 1; done
   echo; kill -0 $pid || { echo "::error::$dir coordinator exited after health"; exit 1; }; stop $pid || true; pid=
 done
+# Open external-agent chats through two updates of real releases (docs/contracts/external-agents.md#86-continuity-release-check),
+# on this database. A candidate from before the check does not hold it (a rollback drill of an older commit).
+if [ -f deploy/continuity-check.py ]; then
+  set -- $RECENT
+  python3 -I "$(dirname "$0")/continuity-check.py" "$cache/${2:-$1}" "$cache/$1" "$new"
+fi
 # Seed the cache with this release (GitHub's asset digest is the sha256 of the uploaded bytes), so the next run
 # downloads nothing; an entry for a version that never publishes is pruned by the sweep above. Best effort.
 file=fleet-$VERSION-linux-amd64.tgz sum=$(awk -v f="$file" '$2 == f { print $1 }' "$out/SHA256SUMS")
