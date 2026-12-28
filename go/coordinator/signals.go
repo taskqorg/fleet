@@ -107,11 +107,11 @@ type signalEntry struct {
 }
 
 type signalSelect struct {
-	person, task  string // the reader, and the task of a proven task run
-	view          contract.SignalView
-	projects      []string
-	channels      []contract.SignalChannelName
-	consequences  []contract.SignalConsequence
+	person, task string // the reader, and the task of a proven task run
+	view         contract.SignalView
+	projects     []string
+	channels     []contract.SignalChannelName
+	consequences []contract.SignalConsequence
 }
 
 func (s signalSelect) takes(e signalEntry) bool {
@@ -168,7 +168,7 @@ func signalEvent(kind, ref, state, observation, task, project string, o signalOb
 		case observation == "unconfirmed" && !terminal:
 			e.Consequence, e.Channel = contract.SignalConsequenceFailed, contract.SignalChannelNameServices
 			cause = "unconfirmed"
-		case state == "queued" && o.Cause != "":
+		case state == "preparing" && o.Cause != "":
 			e.Consequence, e.Channel = contract.SignalConsequenceBlocked, contract.SignalChannelNameLaunch
 			cause = signalTaskCause(o.Cause)
 		case state == "waiting":
@@ -211,7 +211,7 @@ func signalRunCause(raw string) (string, contract.SignalChannelName) {
 	if raw == "" {
 		return "", contract.SignalChannelNameResults
 	}
-	cause, check := ClassifyRunOutcome("failed", raw)
+	cause, _ := ClassifyRunOutcome("failed", raw)
 	channel := contract.SignalChannelNameServices
 	switch cause {
 	case "unplaceable":
@@ -222,8 +222,10 @@ func signalRunCause(raw string) (string, contract.SignalChannelName) {
 		channel = contract.SignalChannelNameResults
 	}
 	// The readiness check that failed (tool:browser, checkout) is part of the common cause; its message is not.
-	if fields := strings.Fields(check); len(fields) > 0 && impactName.MatchString(fields[0]) {
-		cause += ":" + fields[0]
+	if rest, ok := strings.CutPrefix(raw, readinessCheckPrefix); ok {
+		if fields := strings.Fields(rest); len(fields) > 0 && impactName.MatchString(fields[0]) {
+			cause += ":" + strings.TrimSuffix(fields[0], ":")
+		}
 	}
 	return cause, channel
 }
@@ -367,7 +369,7 @@ func signalsRead(q *Request, r *contract.SignalsReadRequest) (contract.SignalsRe
 				return out, err
 			}
 		}
-		e := signalEvent(row.Kind, row.ID, deref(row.WorkState), deref(row.WorkObservation), deref(row.TaskID), deref(row.ProjectID), o)
+		e := signalEvent(row.Kind, row.ID, row.WorkState, row.WorkObservation, deref(row.TaskID), deref(row.ProjectID), o)
 		e.conversation = row.Kind == "execution" && deref(row.TaskID) == "" && deref(row.SessionID) != ""
 		e.Id, e.Version, e.At = e.Episode+"#"+strconv.FormatInt(row.Seq, 10), row.Seq, row.At.UTC().Format(time.RFC3339Nano)
 		if pick.takes(e) {
@@ -412,7 +414,7 @@ func signalSnapshot(q *Request, projects []string, since time.Time) (out []signa
 	}
 	for _, x := range runs {
 		cause := deref(x.Problem)
-		if string(x.State) == "queued" {
+		if x.State == "preparing" {
 			cause = deref(x.WaitReason)
 		}
 		e := signalEvent("execution", x.ID, string(x.State), string(x.Observation), deref(x.TaskID), deref(x.ProjectID),

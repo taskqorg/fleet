@@ -531,10 +531,10 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
   signal := '';
  ELSE
   IF TG_OP = 'INSERT' OR (NEW.state, NEW.observation, NEW.problem, NEW.directed_by) IS DISTINCT FROM (OLD.state, OLD.observation, OLD.problem, OLD.directed_by)
-    OR (NEW.state = 'queued' AND NEW.wait_reason IS DISTINCT FROM OLD.wait_reason) THEN
+    OR (NEW.state = 'preparing' AND NEW.wait_reason IS DISTINCT FROM OLD.wait_reason) THEN
    work_state := NEW.state::text;
    work_observation := NEW.observation;
-   work := jsonb_build_object('cause', coalesce(NEW.problem, CASE WHEN NEW.state = 'queued' THEN NEW.wait_reason END), 'owner', NEW.directed_by);
+   work := jsonb_build_object('cause', coalesce(NEW.problem, CASE WHEN NEW.state = 'preparing' THEN NEW.wait_reason END), 'owner', NEW.directed_by);
   END IF;
   signal := fleet_execution_watch_signal(NEW.state, NEW.observation, NEW.problem);
   IF TG_OP = 'UPDATE' AND signal = fleet_execution_watch_signal(OLD.state, OLD.observation, OLD.problem) THEN

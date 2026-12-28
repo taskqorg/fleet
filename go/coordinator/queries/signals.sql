@@ -3,8 +3,8 @@
 
 -- name: SignalEvents :many
 -- Work transitions after (xid, seq) in (xid, seq) order, in the caller's row-level scope.
-SELECT seq, xid::text AS xid_text, kind, id, task_id, session_id, project_id, at, work_state::text AS work_state,
- work_observation::text AS work_observation, work_snapshot FROM change
+SELECT seq, xid::text AS xid_text, kind, id, task_id, session_id, project_id, at, coalesce(work_state, '')::text AS work_state,
+ coalesce(work_observation::text, '')::text AS work_observation, work_snapshot FROM change
  WHERE kind IN ('task','execution','problem') AND work_state IS NOT NULL
  AND xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
@@ -39,7 +39,7 @@ SELECT id, project_id, task_id, session_id, state::text AS state, observation::t
  coalesce(directed_by, '')::text AS owner, updated_at
 FROM execution WHERE tombstoned_at IS NULL AND kind <> 'tool_run'
  AND (observation = 'unconfirmed' AND state NOT IN ('succeeded','failed','cancelled')
-   OR state = 'queued' AND wait_reason IS NOT NULL OR state = 'failed' AND updated_at >= @since)
+   OR state = 'preparing' AND wait_reason IS NOT NULL OR state = 'failed' AND updated_at >= @since)
  AND (cardinality(@project_ids::text[]) = 0 OR project_id = ANY(@project_ids::text[]))
 ORDER BY updated_at DESC LIMIT 500;
 

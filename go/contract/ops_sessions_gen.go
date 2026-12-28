@@ -2086,6 +2086,254 @@ func (v *SessionsListRequest) Validate() error {
 	return nil
 }
 
+type SignalChannel struct {
+	Action    string            `json:"action"`
+	Channel   SignalChannelName `json:"channel"`
+	Recipient string            `json:"recipient"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalChannel) Validate() error {
+	if err := Check(&v.Channel, "channel"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type SignalChannelName string
+
+const (
+	SignalChannelNameLaunch       SignalChannelName = "launch"
+	SignalChannelNameServices     SignalChannelName = "services"
+	SignalChannelNameTools        SignalChannelName = "tools"
+	SignalChannelNameResults      SignalChannelName = "results"
+	SignalChannelNameCompleteness SignalChannelName = "completeness"
+)
+
+// SignalChannelNameValues lists every SignalChannelName in schema order.
+var SignalChannelNameValues = []SignalChannelName{SignalChannelNameLaunch, SignalChannelNameServices, SignalChannelNameTools, SignalChannelNameResults, SignalChannelNameCompleteness}
+
+// Valid: v is one of the schema's values.
+func (v SignalChannelName) Valid() bool {
+	for _, x := range SignalChannelNameValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type SignalConsequence string
+
+const (
+	SignalConsequenceFailed    SignalConsequence = "failed"
+	SignalConsequenceBlocked   SignalConsequence = "blocked"
+	SignalConsequenceHeld      SignalConsequence = "held"
+	SignalConsequenceSucceeded SignalConsequence = "succeeded"
+	SignalConsequenceResolved  SignalConsequence = "resolved"
+	SignalConsequenceProgress  SignalConsequence = "progress"
+)
+
+// SignalConsequenceValues lists every SignalConsequence in schema order.
+var SignalConsequenceValues = []SignalConsequence{SignalConsequenceFailed, SignalConsequenceBlocked, SignalConsequenceHeld, SignalConsequenceSucceeded, SignalConsequenceResolved, SignalConsequenceProgress}
+
+// Valid: v is one of the schema's values.
+func (v SignalConsequence) Valid() bool {
+	for _, x := range SignalConsequenceValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type SignalEvent struct {
+	At          string            `json:"at"`
+	Cause       *string           `json:"cause,omitempty"`
+	Channel     SignalChannelName `json:"channel"`
+	Consequence SignalConsequence `json:"consequence"`
+	Current     *bool             `json:"current,omitempty"`
+	Episode     string            `json:"episode"`
+	Id          string            `json:"id"`
+	Kind        string            `json:"kind"`
+	Owner       *string           `json:"owner,omitempty"`
+	ProjectId   *string           `json:"projectId,omitempty"`
+	Ref         string            `json:"ref"`
+	State       string            `json:"state"`
+	TaskId      *string           `json:"taskId,omitempty"`
+	Version     int64             `json:"version"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalEvent) Validate() error {
+	if err := Check(&v.Channel, "channel"); err != nil {
+		return err
+	}
+	if err := Check(&v.Consequence, "consequence"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type SignalGap struct {
+	Reason            string        `json:"reason"`
+	Since             *string       `json:"since,omitempty"`
+	Snapshot          []SignalEvent `json:"snapshot"`
+	SnapshotTruncated bool          `json:"snapshotTruncated"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalGap) Validate() error {
+	if v.Snapshot == nil {
+		return Missing("snapshot")
+	}
+	for i := range v.Snapshot {
+		if err := Check(&v.Snapshot[i], "snapshot"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type SignalGroup struct {
+	Cause   string            `json:"cause"`
+	Channel SignalChannelName `json:"channel"`
+	Events  int64             `json:"events"`
+	TaskIds []string          `json:"taskIds"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalGroup) Validate() error {
+	if err := Check(&v.Channel, "channel"); err != nil {
+		return err
+	}
+	if v.TaskIds == nil {
+		return Missing("taskIds")
+	}
+	return nil
+}
+
+type SignalView string
+
+const (
+	SignalViewWorker   SignalView = "worker"
+	SignalViewDuty     SignalView = "duty"
+	SignalViewMaster   SignalView = "master"
+	SignalViewOperator SignalView = "operator"
+)
+
+// SignalViewValues lists every SignalView in schema order.
+var SignalViewValues = []SignalView{SignalViewWorker, SignalViewDuty, SignalViewMaster, SignalViewOperator}
+
+// Valid: v is one of the schema's values.
+func (v SignalView) Valid() bool {
+	for _, x := range SignalViewValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type SignalsAckReply struct {
+	Cursor string `json:"cursor"`
+	Saved  bool   `json:"saved"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalsAckReply) Validate() error {
+	return nil
+}
+
+type SignalsAckRequest struct {
+	Cursor       string `json:"cursor"`
+	Subscription string `json:"subscription"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalsAckRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*SignalsAckRequest) Closed() bool { return true }
+
+type SignalsReadReply struct {
+	Channels []SignalChannel `json:"channels"`
+	Cursor   string          `json:"cursor"`
+	Events   []SignalEvent   `json:"events"`
+	Gap      *SignalGap      `json:"gap,omitempty"`
+	Groups   []SignalGroup   `json:"groups,omitempty"`
+	Held     bool            `json:"held"`
+	More     bool            `json:"more"`
+	Notes    []string        `json:"notes"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalsReadReply) Validate() error {
+	if v.Channels == nil {
+		return Missing("channels")
+	}
+	for i := range v.Channels {
+		if err := Check(&v.Channels[i], "channels"); err != nil {
+			return err
+		}
+	}
+	if v.Events == nil {
+		return Missing("events")
+	}
+	for i := range v.Events {
+		if err := Check(&v.Events[i], "events"); err != nil {
+			return err
+		}
+	}
+	if v.Gap != nil {
+		if err := Check(v.Gap, "gap"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Groups {
+		if err := Check(&v.Groups[i], "groups"); err != nil {
+			return err
+		}
+	}
+	if v.Notes == nil {
+		return Missing("notes")
+	}
+	return nil
+}
+
+type SignalsReadRequest struct {
+	After        *string             `json:"after,omitempty"`
+	Channels     []SignalChannelName `json:"channels,omitempty"`
+	Consequences []SignalConsequence `json:"consequences,omitempty"`
+	Limit        *int64              `json:"limit,omitempty"`
+	ProjectIds   []string            `json:"projectIds,omitempty"`
+	Subscription string              `json:"subscription"`
+	View         SignalView          `json:"view"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SignalsReadRequest) Validate() error {
+	for i := range v.Channels {
+		if err := Check(&v.Channels[i], "channels"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Consequences {
+		if err := Check(&v.Consequences[i], "consequences"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.View, "view"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*SignalsReadRequest) Closed() bool { return true }
+
 // TextBlock: role agent or operator; by: the sender of an operator message; attachments: the files an operator message carried; stream open or cut-off while a delta is the newest text; harness, model and effort mark agent text.
 type TextBlock struct {
 	At          *int64           `json:"at,omitempty"`
@@ -3054,6 +3302,8 @@ func init() {
 		"session_update":            {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "bound:session", Description: "Change a conversation (sessionId, default your own): projectIds, its project set (project ids in your grants; with one project it is the default projectId of task_create and session_start, as focus_set). The same set focus_set writes; the conversation's checkout project (projectId) stays", InputSchema: json.RawMessage("{\"$comment\":\"A person changes a conversation they direct (403 otherwise; the owner any), like session_rename. A call without a field to change is a 400.\",\"additionalProperties\":false,\"properties\":{\"projectIds\":{\"$comment\":\"The new project set (session.payload focus.projectIds); empty: the checkout project alone (the focus is dropped).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"sessionId\":{\"$comment\":\"Required from people; a host agent's call defaults to its own session.\",\"type\":\"string\"}},\"type\":\"object\"}")},
 		"session_view":              {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "One conversation screen (sessionId): the head, the composer target, open questions, triggers, the context panel, the last message and the newest executions as summaries (page older ones with executionsBefore). No stored snapshots, dispatch or tool output: open a tool call with tool_output, an execution with execution_get.", View: true, Changes: []string{"session", "execution", "question", "artifact", "task", "command", "trigger", "board", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionsBefore\":{\"$comment\":\"Page: executions with seq below this.\",\"type\":\"integer\"},\"executionsLimit\":{\"$comment\":\"Newest executions returned (default 20, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"includeQuestionArtifactIds\":{\"$comment\":\"Include artifact IDs on open questions when true. Defaults to false.\",\"type\":\"boolean\"},\"omitCost\":{\"$comment\":\"Leave head.cost empty, not computed: for a reader that shows no cost. Defaults to false.\",\"type\":\"boolean\"},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\"],\"type\":\"object\"}")},
 		"sessions_list":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "after: the nextAfter of the previous page.", Changes: []string{"session", "execution", "question", "bot"}, InputSchema: json.RawMessage("{\"$comment\":\"after: the nextAfter of the previous page.\",\"additionalProperties\":true,\"properties\":{\"after\":{\"items\":{},\"type\":\"array\"},\"filter\":{\"$comment\":\"The list filter of packages/view-url toPageParams; a null projectId is work outside projects; an empty projectId list is refused; archived, botId, subject, room, origin and listed apply to sessions only, where projectId matches a conversation's project or its project set. A field a list does not implement is a 400.\",\"additionalProperties\":false,\"properties\":{\"archived\":{\"type\":\"boolean\"},\"botId\":{\"$comment\":\"sessions: conversations of these bots\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"excludeProjectId\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); null (or '-', as in excludeProjectIds) is work outside projects; applied after projectId, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":[\"string\",\"null\"]},\"type\":\"array\"},\"listed\":{\"$comment\":\"sessions: false lists the hidden conversations (pipeline and Lab agent steps) instead of the listed ones; absent: listed only\",\"type\":\"boolean\"},\"origin\":{\"$comment\":\"sessions: conversations that began this way\",\"items\":{\"$comment\":\"How a conversation began, derived from its columns (sql_builder.go sessionOrigin; fleet-conversations.md#entities): lab and pipeline for agent steps of a trial or a pipeline run, fork for session_fork, trigger for a bot's subject conversation (a firing opens it), direct for a separate chat started with botId, bot for a bot's subjectless run conversation, telegram for a start from a Telegram message, task for a start by task autostart or by an agent for a task, person otherwise.\",\"enum\":[\"person\",\"trigger\",\"task\",\"telegram\",\"fork\",\"pipeline\",\"lab\",\"bot\",\"direct\"],\"type\":\"string\"},\"type\":\"array\"},\"pmProject\":{\"$comment\":\"sessions_list only: non-bot PM conversations whose checkout project is this project\",\"type\":\"string\"},\"projectId\":{\"items\":{\"type\":[\"string\",\"null\"]},\"type\":\"array\"},\"room\":{\"$comment\":\"sessions: conversations bound to these Telegram rooms (telegram_room ids)\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"search\":{\"$comment\":\"free text; tasks also take key:value terms agent:, host:, state:, project: (substring match)\",\"type\":\"string\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subject\":{\"$comment\":\"sessions: conversations about these subjects (task:\\u003cid\\u003e, pr:\\u003crepo\\u003e#\\u003cn\\u003e, ...)\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"group\":{\"$comment\":\"project, state, agent, room, attention or none; attention orders open questions, failures, active runs and remaining conversations. With one bot it folds automated conversations whose latest run needed no action and that have no attention reason. Agent groups by the conversation model: the bot, else the Telegram room, else the PM of the project, else none (keys b:, r:, p:, ~); room by the Telegram room; default project, with the waiting sessions first as one group (key empty, label waiting); state groups in attention order (waiting, failed, running, preparing, idle, succeeded, cancelled)\",\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"sort\":{\"$comment\":\"order inside a group: last activity or creation, - before it is descending; default -activity (latest activity first)\",\"type\":\"string\"}},\"type\":\"object\"}")},
+		"signals_ack":               {Read: false, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Store the processed position of a signals_read subscription: subscription and the cursor of the page you handled. Forward only; a repeat changes nothing. Changes no work and wakes nobody.", InputSchema: json.RawMessage("{\"properties\":{\"cursor\":{\"type\":\"string\"},\"subscription\":{\"type\":\"string\"}},\"required\":[\"subscription\",\"cursor\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"signals_read":              {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read work transitions of a subscription: task, run and Problem changes with the cause and owner observed then, in order, by channel (launch, services, tools, results, completeness) with each channel's recipient and action. subscription is your own name for one reader and filter; view is worker, duty (adds groups by cause), master or operator. The reply starts after your stored position and changes nothing: a repeated page holds the same ids. After you processed it, call signals_ack with its cursor. gap means transitions are missing (new subscription, changed filters or history older than a day): reconcile from snapshot. Read only, wakes nobody.", InputSchema: json.RawMessage("{\"properties\":{\"after\":{\"description\":\"Read after this cursor instead of the stored position.\",\"type\":\"string\"},\"channels\":{\"items\":{\"enum\":[\"launch\",\"services\",\"tools\",\"results\",\"completeness\"],\"type\":\"string\"},\"type\":\"array\"},\"consequences\":{\"items\":{\"enum\":[\"failed\",\"blocked\",\"held\",\"succeeded\",\"resolved\",\"progress\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"description\":\"Feed rows of one page; default 500, at most 1000.\",\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"description\":\"Only these projects; empty means all you may read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscription\":{\"$comment\":\"The reader's name for this subscription: letters, digits, '.', '_', ':' or '-', at most 64.\",\"type\":\"string\"},\"view\":{\"enum\":[\"worker\",\"duty\",\"master\",\"operator\"],\"type\":\"string\"}},\"required\":[\"subscription\",\"view\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"thread_blocks":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "rows: changed records; the reply has their current blocks.", InputSchema: json.RawMessage("{\"$comment\":\"rows: changed records; the reply has their current blocks.\",\"properties\":{\"full\":{\"$comment\":\"As thread_entries full: default true; false keeps tool blocks to their summary.\",\"type\":\"boolean\"},\"key\":{\"$comment\":\"Exactly one of task or session.\",\"properties\":{\"session\":{\"type\":\"string\"},\"task\":{\"type\":\"string\"}},\"type\":\"object\"},\"rows\":{\"items\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"$comment\":\"The kinds the change triggers write (fleet_change and fleet_artifact_change in go/coordinator/schema/functions.sql); a go test checks the triggers against this list.\",\"enum\":[\"access-grant\",\"access-server\",\"activity\",\"api-connection\",\"artifact\",\"board\",\"bot\",\"command\",\"connection-key\",\"definition\",\"delivery\",\"event\",\"execution\",\"experiment\",\"host\",\"managed-account\",\"problem\",\"project-app\",\"project-recommendation\",\"question\",\"resource_summary\",\"score\",\"session\",\"setting-change\",\"task\",\"trigger\",\"watch\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"key\",\"rows\"],\"type\":\"object\"}")},
 		"thread_composer":           {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Resolve the current message and Stop target from the open conversation, independent of the transcript page.", Changes: []string{"session", "execution", "task"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"conversationId\":{\"type\":\"string\"}},\"required\":[\"conversationId\"],\"type\":\"object\"}")},
 		"thread_entries":            {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Entries of a thread (key), paged with before, after or around and limit", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"after\":{\"type\":\"string\"},\"around\":{\"type\":\"string\"},\"before\":{\"type\":\"string\"},\"full\":{\"$comment\":\"Default true: tool blocks carry their input and output. false: summaries only (callId, toolKind, target, errorLine); tool_output loads one call when it is opened.\",\"type\":\"boolean\"},\"key\":{\"$comment\":\"Exactly one of task or session.\",\"properties\":{\"session\":{\"type\":\"string\"},\"task\":{\"type\":\"string\"}},\"type\":\"object\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"resolve\":{\"type\":\"boolean\"}},\"required\":[\"key\"],\"type\":\"object\"}")},
