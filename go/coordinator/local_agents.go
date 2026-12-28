@@ -99,6 +99,10 @@ func localAgentConnect(q *Request, r *contract.LocalAgentConnectRequest) (contra
 	if err != nil {
 		return no, err
 	}
+	// One person's working connection is never replaced or re-scoped by another: its owner changes only by a disconnect.
+	if live != nil && deref(live.DirectedBy) != directorOf(q) {
+		return no, fail(409, name+" is "+deref(live.DirectedBy)+"'s connection: disconnect it first")
+	}
 	if live != nil && r.Reissue != nil && *r.Reissue {
 		if _, err := connectionsTokenRevoke(q, &contract.ConnectionsTokenRevokeRequest{Name: name}); err != nil {
 			return no, err
