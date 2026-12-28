@@ -49,6 +49,9 @@ type reviewRunSpec struct {
 	Modules string `json:"modules"`
 	// Repo is the repository's address on github.com, "" for any other: only a public repository may fetch.
 	Repo string `json:"repo"`
+	// GoToolExec and GoToolLock carry the host Go compile/link serializer when fleetwork.slice is memory-constrained.
+	GoToolExec string `json:"goToolExec,omitempty"`
+	GoToolLock string `json:"goToolLock,omitempty"`
 }
 
 // reviewRunOS is a variable only for the tests.
@@ -62,7 +65,12 @@ func (e *executor) reviewRunFor(harness string, sp contract.StartPayload, projec
 		sp.BotConversation != nil && *sp.BotConversation {
 		return nil
 	}
-	spec := &reviewRunSpec{Head: *project.Worktree.BaseRef, Root: e.root}
+	spec := &reviewRunSpec{
+		Head:       *project.Worktree.BaseRef,
+		Root:       e.root,
+		GoToolExec: e.workerGoToolExec,
+		GoToolLock: e.workerGoToolLock,
+	}
 	if cache, err := projectCacheRoot(e.root, str0(sp.ProjectId)); err == nil {
 		spec.Modules = filepath.Join(cache, "modules", "cache", "download")
 	}
@@ -396,6 +404,10 @@ func (r *reviewCopy) argv(command string) []string {
 		{"GOMODCACHE", "/go/modules"}, {"GOCACHE", "/go/build"}, {"GOPROXY", "off"}, {"GOTOOLCHAIN", "local"},
 	} {
 		argv = append(argv, "--setenv", kv[0], kv[1])
+	}
+	if wrapper, lock, ok := trustedGoToolBindPaths(r.GoToolExec, r.GoToolLock); ok {
+		argv = append(argv, "--ro-bind", wrapper, wrapper, "--ro-bind", lock, lock,
+			"--setenv", "GOFLAGS", "-toolexec="+wrapper, "--setenv", goToolLockEnv, lock)
 	}
 	// bwrap leaves every inherited file open for the command: the status file, and whatever the harness left open.
 	return append(argv, "--chdir", "/src", "--", "/bin/bash", "-c",

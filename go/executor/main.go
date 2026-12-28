@@ -204,6 +204,13 @@ func joinSpool(data string) bool {
 
 func main() {
 	obs.Main("executor", version)
+	if goToolexecInvocation() {
+		if err := runGoToolexec(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "fleet-go-toolexec:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 {
 		childSpans(os.Args[1])
 	}

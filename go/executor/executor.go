@@ -80,6 +80,8 @@ type executor struct {
 	workerSlicePath       string
 	workerScopeProperties []string
 	workerScopeReadiness  *contract.HostReadinessEntry
+	workerGoToolExec      string
+	workerGoToolLock      string
 
 	storeProbeTrace json.RawMessage // paired with storeLast for the normal poll
 

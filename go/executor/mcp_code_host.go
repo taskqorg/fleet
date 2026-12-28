@@ -422,6 +422,9 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 			}
 			argv = append(argv, "--ro-bind", p, p)
 		}
+		if wrapper, lock, ok := trustedGoToolBindPaths(goFlagsToolexec(os.Getenv("GOFLAGS")), os.Getenv(goToolLockEnv)); ok {
+			argv = append(argv, "--ro-bind", wrapper, wrapper, "--ro-bind", lock, lock)
+		}
 		if readOnly {
 			argv = append(argv, "--remount-ro", "/tmp")
 		}
