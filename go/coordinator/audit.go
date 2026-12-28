@@ -21,6 +21,7 @@ type auditExtra struct {
 	Note       string
 	AskedBy    *string // a budget raise: who asked and who answered
 	AnsweredBy *string
+	Transition string // a typed transition supplementing a retained field change
 }
 
 // audit records that target's field changed from prev to next.
@@ -41,7 +42,8 @@ func auditChange(q *Request, target, field string, prev, next any, extra auditEx
 		Note       string          `json:"note,omitempty"`
 		AskedBy    *string         `json:"askedBy,omitempty"`
 		AnsweredBy *string         `json:"answeredBy,omitempty"`
-	}{extra.Reason, extra.Until, extra.Fallback, extra.Note, extra.AskedBy, extra.AnsweredBy})
+		Transition string          `json:"transition,omitempty"`
+	}{extra.Reason, extra.Until, extra.Fallback, extra.Note, extra.AskedBy, extra.AnsweredBy, extra.Transition})
 	id := newID()
 	err := q.db().AuditInsert(q.ctx(), db.AuditInsertParams{ID: id, Target: target, Field: field, Previous: auditValue(prev), Value: auditValue(next),
 		Actor: actor(q, "fleet"), OnBehalfOf: onBehalfOf, Holder: optStr(extra.Holder), ProjectID: extra.ProjectID, Payload: payload})

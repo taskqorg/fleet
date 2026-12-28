@@ -488,3 +488,29 @@ SELECT id, value FROM audit_log
 WHERE project_id = @project_id::text AND target = @target::text
   AND field = 'delivery-proof-reconcile:' || @fingerprint::text
 ORDER BY seq LIMIT 1;
+
+-- name: ProblemAuditHistory :many
+-- Probe exact audit targets under RLS. Only the task's own matching recovery receipt
+-- and the visible, confirmed terminal state of a stall pass supplement the Problem audit.
+SELECT a.seq, a.at, a.field, coalesce(a.previous #>> '{}','')::text AS previous,
+ coalesce(a.value #>> '{}','')::text AS value, a.actor, coalesce(a.payload->>'transition','')::text AS transition,
+ coalesce(a.payload->>'reason','') <> '' AS has_reason,
+ (a.target = @code_target::text)::bool AS canonical,
+ jsonb_build_array(a.at, a.field, a.previous, a.value, a.actor, a.on_behalf_of, a.payload)::text AS signature,
+ coalesce(pass.state::text, '')::text AS delivery_outcome
+FROM audit_log a
+LEFT JOIN LATERAL (
+ SELECT e.state FROM execution e
+ WHERE a.field = 'stall-pass' AND e.id = (a.value #>> '{}')
+   AND e.observation = 'confirmed' AND e.state IN ('failed', 'cancelled', 'succeeded')
+ OFFSET 0
+) pass ON true
+WHERE a.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND ((a.target IN (@code_target::text, @id_target::text)
+       AND a.field IN ('open', 'close', 'stall-stage', 'owner_bot_id', 'holder', 'stall-pass', 'given',
+         'returned', 'phase', 'snoozedUntil', 'work', 'recovery', 'owner-deadline', 'wake-filter'))
+   OR (a.target = 'task:' || sqlc.narg(task_id)::text AND a.field = 'recovery'
+       AND starts_with(a.payload->>'reason', @recovery_prefix::text)
+       AND EXISTS (SELECT 1 FROM task t WHERE t.id = sqlc.narg(task_id)::text
+                   AND t.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)))
+ORDER BY a.seq;

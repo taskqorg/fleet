@@ -1026,6 +1026,93 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 	return items, nil
 }
 
+const problemAuditHistory = `-- name: ProblemAuditHistory :many
+SELECT a.seq, a.at, a.field, coalesce(a.previous #>> '{}','')::text AS previous,
+ coalesce(a.value #>> '{}','')::text AS value, a.actor, coalesce(a.payload->>'transition','')::text AS transition,
+ coalesce(a.payload->>'reason','') <> '' AS has_reason,
+ (a.target = $1::text)::bool AS canonical,
+ jsonb_build_array(a.at, a.field, a.previous, a.value, a.actor, a.on_behalf_of, a.payload)::text AS signature,
+ coalesce(pass.state::text, '')::text AS delivery_outcome
+FROM audit_log a
+LEFT JOIN LATERAL (
+ SELECT e.state FROM execution e
+ WHERE a.field = 'stall-pass' AND e.id = (a.value #>> '{}')
+   AND e.observation = 'confirmed' AND e.state IN ('failed', 'cancelled', 'succeeded')
+ OFFSET 0
+) pass ON true
+WHERE a.project_id IS NOT DISTINCT FROM $2::text
+ AND ((a.target IN ($1::text, $3::text)
+       AND a.field IN ('open', 'close', 'stall-stage', 'owner_bot_id', 'holder', 'stall-pass', 'given',
+         'returned', 'phase', 'snoozedUntil', 'work', 'recovery', 'owner-deadline', 'wake-filter'))
+   OR (a.target = 'task:' || $4::text AND a.field = 'recovery'
+       AND starts_with(a.payload->>'reason', $5::text)
+       AND EXISTS (SELECT 1 FROM task t WHERE t.id = $4::text
+                   AND t.project_id IS NOT DISTINCT FROM $2::text)))
+ORDER BY a.seq
+`
+
+type ProblemAuditHistoryParams struct {
+	CodeTarget     string
+	ProjectID      *string
+	IDTarget       string
+	TaskID         *string
+	RecoveryPrefix string
+}
+
+type ProblemAuditHistoryRow struct {
+	Seq             int64
+	At              time.Time
+	Field           string
+	Previous        string
+	Value           string
+	Actor           string
+	Transition      string
+	HasReason       bool
+	Canonical       bool
+	Signature       string
+	DeliveryOutcome string
+}
+
+// Probe exact audit targets under RLS. Only the task's own matching recovery receipt
+// and the visible, confirmed terminal state of a stall pass supplement the Problem audit.
+func (q *Queries) ProblemAuditHistory(ctx context.Context, arg ProblemAuditHistoryParams) ([]ProblemAuditHistoryRow, error) {
+	rows, err := q.db.Query(ctx, problemAuditHistory,
+		arg.CodeTarget,
+		arg.ProjectID,
+		arg.IDTarget,
+		arg.TaskID,
+		arg.RecoveryPrefix,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemAuditHistoryRow
+	for rows.Next() {
+		var i ProblemAuditHistoryRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.At,
+			&i.Field,
+			&i.Previous,
+			&i.Value,
+			&i.Actor,
+			&i.Transition,
+			&i.HasReason,
+			&i.Canonical,
+			&i.Signature,
+			&i.DeliveryOutcome,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const publishedChangeTask = `-- name: PublishedChangeTask :one
 WITH receipts AS MATERIALIZED (
  SELECT a.seq, a.value->>'sourceExecutionId' AS source_id
