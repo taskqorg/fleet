@@ -180,7 +180,8 @@ func prepareTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, 
 				if !pr.Delivered {
 					pr.RollbackConfirmed = true
 				}
-			} else if !pr.Delivered || gitLabMergeOnly || sameGitLabInstallationPolicy(old, pr) || laterNativeDeliveryRelease(old, pr) {
+			} else if !pr.Delivered || gitLabMergeOnly || sameGitLabInstallationPolicy(old, pr) || laterNativeDeliveryRelease(old, pr) ||
+				deref(previous.ProjectID) == deref(t.ProjectID) && sameInstallationOfUIRelease(q, deref(t.ProjectID), old, pr) {
 				old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
 				pr = old
 			}
@@ -307,6 +308,17 @@ func laterNativeDeliveryRelease(old, next deliveryMergedPR) bool {
 		releaseVersionRe.MatchString(releaseVersionOf(old.Release)) &&
 		olderVersion(releaseVersionOf(old.Release), releaseVersionOf(next.Release)) &&
 		old.DeliveredAt != "" && old.DeliveredAt < next.DeliveredAt
+}
+
+// Successive release reads can name a UI-only release and a native one for the same Fleet change. When both receipts
+// prove its installation on their own, the retained one stays whole, so its live-check key does not move (T-FLT-1672).
+func sameInstallationOfUIRelease(q *Request, project string, old, next deliveryMergedPR) bool {
+	if old.Release == next.Release || !strings.EqualFold(old.Repo, githubPublicRepo) || !strings.EqualFold(next.Repo, githubPublicRepo) ||
+		!uiOnlyRelease(old.Release) && !uiOnlyRelease(next.Release) {
+		return false
+	}
+	policy := deliveryPolicyForProject(q, project)
+	return installedSupersedingDelivery(old, policy) && installedSupersedingDelivery(next, policy)
 }
 
 func validCommitSHA(s string) bool {
