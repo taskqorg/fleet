@@ -4293,12 +4293,14 @@ func (v *TaskListRequest) Validate() error {
 type TaskLiveCheckAttachReply = TaskDetail
 
 type TaskLiveCheckAttachRequest struct {
-	CheckedAt        string `json:"checkedAt"`
-	Complete         bool   `json:"complete"`
-	InstalledVersion string `json:"installedVersion"`
-	Observed         string `json:"observed"`
-	Outcome          string `json:"outcome"`
-	TaskId           string `json:"taskId"`
+	CheckedAt          string  `json:"checkedAt"`
+	Complete           bool    `json:"complete"`
+	EvidenceArtifactId *string `json:"evidenceArtifactId,omitempty"`
+	ExpectedMergeSha   *string `json:"expectedMergeSha,omitempty"`
+	InstalledVersion   string  `json:"installedVersion"`
+	Observed           string  `json:"observed"`
+	Outcome            string  `json:"outcome"`
+	TaskId             string  `json:"taskId"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4307,15 +4309,17 @@ func (v *TaskLiveCheckAttachRequest) Validate() error {
 }
 
 type TaskLiveCheckAttestation struct {
-	CheckedAt        *string `json:"checkedAt,omitempty"`
-	Complete         bool    `json:"complete"`
-	Counted          bool    `json:"counted"`
-	Id               string  `json:"id"`
-	InstalledVersion string  `json:"installedVersion"`
-	Observed         string  `json:"observed"`
-	Outcome          string  `json:"outcome"`
-	RecordedAt       string  `json:"recordedAt"`
-	RecordedBy       string  `json:"recordedBy"`
+	CheckedAt          *string `json:"checkedAt,omitempty"`
+	Complete           bool    `json:"complete"`
+	Counted            bool    `json:"counted"`
+	EvidenceArtifactId *string `json:"evidenceArtifactId,omitempty"`
+	Id                 string  `json:"id"`
+	InstalledVersion   string  `json:"installedVersion"`
+	Observed           string  `json:"observed"`
+	Outcome            string  `json:"outcome"`
+	RecordedAt         string  `json:"recordedAt"`
+	RecordedBy         string  `json:"recordedBy"`
+	RefusalReason      *string `json:"refusalReason,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4935,7 +4939,7 @@ func init() {
 		"task_hold":                {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId; reason fplan for the owner agreement round): no new work starts until task_release. Fleet itself holds a task when somebody else sets its change to draft, takes it out of the merge queue or switches off its auto-merge; task_release ends that hold, but not from the task's own run", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"reason\":{\"description\":\"Name the gate: fplan holds the task until Fleet retains the accepted implement revision.\",\"enum\":[\"fplan\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_lifecycle_check":     {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Read task lifecycle wake health and a bounded sample of missing task and question wakes under the caller's access.", InputSchema: json.RawMessage("{\"properties\":{},\"type\":\"object\"}")},
 		"task_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Tasks, optionally of one project or state", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"task_live_check_attach":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Attach a live check made outside Fleet to a task with an installed delivery. Give observed (what was seen), checkedAt (RFC 3339 instant of the check), installedVersion, outcome and complete. Fleet stores the raw evidence; eligibility is computed at read time by the one predicate in task-lifecycle.md. Never bypasses visual evidence, required originals or human acceptance.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"checkedAt\":{\"type\":\"string\"},\"complete\":{\"type\":\"boolean\"},\"installedVersion\":{\"maxLength\":200,\"type\":\"string\"},\"observed\":{\"maxLength\":4000,\"type\":\"string\"},\"outcome\":{\"enum\":[\"affirmative\",\"partial\",\"failed\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"observed\",\"checkedAt\",\"installedVersion\",\"outcome\",\"complete\"],\"type\":\"object\"}")},
+		"task_live_check_attach":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Attach a live check made outside Fleet to a task with an installed delivery. Give observed (what was seen), checkedAt (RFC 3339 instant of the check), installedVersion, outcome and complete. For affirmative complete evidence, give the original report evidenceArtifactId and expectedMergeSha. Fleet stores the raw evidence; eligibility is computed at read time by the one predicate in task-lifecycle.md. Never bypasses visual evidence, required originals or human acceptance.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"checkedAt\":{\"type\":\"string\"},\"complete\":{\"type\":\"boolean\"},\"evidenceArtifactId\":{\"type\":\"string\"},\"expectedMergeSha\":{\"type\":\"string\"},\"installedVersion\":{\"maxLength\":200,\"type\":\"string\"},\"observed\":{\"maxLength\":4000,\"type\":\"string\"},\"outcome\":{\"enum\":[\"affirmative\",\"partial\",\"failed\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"observed\",\"checkedAt\",\"installedVersion\",\"outcome\",\"complete\"],\"type\":\"object\"}")},
 		"task_page":                {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "List tasks using filter.projectId, excludeProjectId, state or search. When filter.projectId is omitted, an agent's explicit list of focused projects supplies it. Reads stay within the directing person's access. Defaults are no grouping, most recently changed first, and 100 rows. Pass the reply's nextAfter as after with the same filter, group and sort.", Changes: []string{"task", "execution", "question", "problem", "delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"after\":{\"description\":\"Use the reply's nextAfter cursor unchanged, with the same filter, group and sort. Omit or use null for the first page.\",\"items\":{},\"maxItems\":3,\"minItems\":3,\"type\":[\"array\",\"null\"]},\"filter\":{\"additionalProperties\":false,\"properties\":{\"changedSince\":{\"description\":\"Earliest task state change, in epoch milliseconds.\",\"type\":\"integer\"},\"excludeProjectId\":{\"description\":\"Exclude these projects after applying projectId. A null or '-' item excludes work outside projects.\",\"items\":{\"type\":[\"string\",\"null\"]},\"type\":\"array\"},\"pins\":{\"description\":\"Join the caller's pinned tasks (person setting rowPins.tasks) inside the projectId and excludeProjectId scope, whatever state, view, search and untriaged; rows and counts include them.\",\"type\":\"boolean\"},\"projectId\":{\"description\":\"Include tasks in any of these projects. A null item selects work outside projects. For agents, omission uses the session's explicit list of focused projects, if set.\",\"items\":{\"type\":[\"string\",\"null\"]},\"minItems\":1,\"type\":\"array\"},\"search\":{\"description\":\"Search task titles, IDs and codes. Terms agent:, host: and project: match substrings, and state: matches a task list state.\",\"type\":\"string\"},\"state\":{\"description\":\"Match any listed state. Omit or pass an empty array for all states. Use held to match tasks paused with the held reason.\",\"items\":{\"enum\":[\"queued\",\"in_progress\",\"waiting\",\"held\",\"paused\",\"completed\",\"failed\",\"cancelled\"],\"type\":\"string\"},\"type\":\"array\"},\"untriaged\":{\"description\":\"Only failed tasks whose failure is still awaiting triage.\",\"type\":\"boolean\"},\"view\":{\"description\":\"A named Tasks system view (Needs me, Running): its states, resolved by the coordinator. Exclusive with state.\",\"type\":\"string\"}},\"type\":[\"object\",\"null\"]},\"group\":{\"default\":\"none\",\"description\":\"Group tasks on this field. Omit, use null, or use none for an ungrouped list.\",\"enum\":[\"none\",\"priority\",\"project\",\"agent\",\"host\",\"state\",null],\"type\":[\"string\",\"null\"]},\"groupCounts\":{\"default\":false,\"description\":\"Include per-state counts for each group when grouping is enabled.\",\"type\":[\"boolean\",\"null\"]},\"limit\":{\"default\":100,\"description\":\"Page size. Integer values are clamped to 1–500.\",\"type\":[\"integer\",\"null\"]},\"sort\":{\"default\":\"-changed\",\"description\":\"Order within each group. changed and created put the oldest first. A minus prefix puts the newest first. Omitted, null or empty uses -changed.\",\"enum\":[\"changed\",\"created\",\"-changed\",\"-created\",\"\",null],\"type\":[\"string\",\"null\"]}},\"type\":\"object\"}")},
 		"task_release":             {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Release a held task, or give a task that is finishing outside Fleet back to Fleet (taskId). The task's own run cannot do the second, or release a hold that a stop on the forge made", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_reopen":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Resume a paused task first. Reopen work for the current delivered result. The task's own run cannot reopen it. Use task_get for its resultId.", InputSchema: json.RawMessage("{\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"resultId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"resultId\"],\"type\":\"object\"}")},

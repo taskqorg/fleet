@@ -2610,16 +2610,21 @@ type TaskDerived struct {
 }
 
 type TaskLiveCheckAttestation struct {
-	ID               string
-	TaskID           string
-	ProjectID        *string
-	Outcome          string
-	Complete         bool
-	Observed         string
-	InstalledVersion string
-	CheckedAt        *time.Time
-	RecordedBy       string
-	RecordedAt       time.Time
+	ID                 string
+	TaskID             string
+	ProjectID          *string
+	Outcome            string
+	Complete           bool
+	Observed           string
+	InstalledVersion   string
+	CheckedAt          *time.Time
+	RecordedBy         string
+	RecordedAt         time.Time
+	DeliveryKey        string
+	EvidenceArtifactID string
+	VersionTarget      string
+	VersionRefusal     string
+	CaptureKey         string
 }
 
 type TaskRecovery struct {

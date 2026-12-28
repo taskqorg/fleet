@@ -117,22 +117,23 @@ The finished observation has a stable capture ID and a SHA-256 of the exact orig
 
 For Fleet, the capture's document release must agree with the observed installation. For GitLab, the configured same-origin health endpoint and the scoped deployment observer supply health SHA, merge, pipeline and job facts. Fleet preserves those samples for later attach even after another deployment. The pipeline timestamp identifies its success, and each probe timestamp identifies a point observation of the deployment endpoint. The captured document's version stays unknown until a trusted source binds a release to that document. With matching GitLab probes and an unbound document, the finished record has `installationGap: document_release_unverified`, with `installedSha` and `installedVersion` absent. A different, missing or rolled-back deployment retains its specific gap. An operator's attach parameters do not create observation records.
 
-This producer has no counting or acceptance effect. The subsequent eligibility change consumes the observation through the original lookup and checks it against the selected check and delivery. Until then, the existing attestation path below has its own behavior.
+Recording an observation has no counting or acceptance effect. The attach path below consumes the saved observation.
 
 #### Attestations
 
 `task_live_check_attach` lets an actor with current project write access (excluding viewers) attach a live check made outside Fleet to a task that has an installed delivery. It records an **attestation**: who attached it (`recordedBy`, from the authenticated actor), `checkedAt` (RFC 3339 instant of the check), `observed` (what was seen), `installedVersion`, `outcome` (`affirmative`, `partial`, or `failed`), and `complete`. Fleet stores the row as raw evidence and never edits it; an unparseable `checkedAt` is stored as `NULL` and never counted.
 
-**Eligibility predicate (the only definition).** One function (`liveCheckAttestationCounts`) computes at read time whether a stored attestation counts for the task's currently selected delivery. It counts when all hold:
+**Eligibility predicate (the only definition).** One function computes at read time whether a stored attestation counts for the task's currently selected delivery. It counts when all hold:
 
 1. `outcome` is `affirmative`.
 2. `complete` is true and the required evidence fields are non-blank: who (`recordedBy`), when (`checkedAt`), `observed`, and `installedVersion`.
 3. `checkedAt` is a valid instant that is not in the future at evaluation time.
-4. `checkedAt` is at or after the installation time of the currently selected delivery.
+4. An affirmative complete submission names `evidenceArtifactId`, a readable stored original with one completed observation from the same task and project, and `expectedMergeSha`, the delivered merge. The observation's check key, change, reviewed head and merge match the selected delivery. A capture can qualify once, including across aliases of its bytes. A replacement delivery or criterion needs its own evidence. Records without an observation remain in history with a reason for non-counting.
+5. `checkedAt` matches the recorded capture time and follows the observed installation. `installedVersion` matches its verified document release. Fleet accepts the corresponding release tag or bare version, including newer releases when the retained observation verifies that they contain the merge. A Fleet native capture requires a retained Linux executor observation with the same release version as the verified installation. For GitLab, use the documented installed version from the observation with its matching deployment policy and health SHA. If the observation has no trusted document release, it stays uncounted. Later deployment and host polls cannot qualify or invalidate the historical observation.
 
-Every consumer calls that one predicate: the read-time `counted` flag on task detail, `outcome.proof`, and offer and acceptance (`task_request_acceptance`, `task_accept`, `problem_recover`, and delivery reconciliation). Attached checks, their actor, and their counted state appear on the task detail and in task history. External live-check proof never bypasses visual evidence, required originals, or human acceptance.
+Every consumer calls that one predicate: the read-time `counted` flag on task detail, `outcome.proof`, and offer and acceptance (`task_request_acceptance`, `task_accept`, `problem_recover`, and delivery reconciliation). Task detail reports why an attestation does not count. Exact repeats of the same bound observation retain one row. Attached checks, their actor, and their eligibility at recording appear in task history. External live-check proof never bypasses visual evidence, required originals, or human acceptance. The restricted outside Hub starts the read-only capture and reads the authorized originals. Its capture session has no verifier admission. Evidence can enter this reconciliation through the existing project-write attestation operation.
 
-Not yet built in this slice: window-end waiting without a Problem, verification-gap closure, verified-at milestone and retained-key matching.
+Not yet built in this slice: window-end waiting without a Problem and direct closure of a historical verification-gap Problem.
 
 Use the first applicable outcome. Addressed decisions and open Problems remain visible through their existing paths for every outcome.
 

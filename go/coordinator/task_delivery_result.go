@@ -723,14 +723,17 @@ func taskDeliveryVerification(q *Request, t db.Task, requirement string, pr deli
 		}
 		return true, deliveryVerifyAttempt(int(milestone.Attempt)), nil
 	}
-	external, err := externalLiveChecks(q, t)
-	return len(external) > 0, "external", err
+	external, err := externalLiveCheckMilestone(q, t, requirement, pr)
+	return external != nil, "external", err
 }
 
 // taskDeliveryMilestone returns the required delivery or live verification time.
 func taskDeliveryMilestone(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (*time.Time, error) {
 	milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
-	return milestone.VerifiedAt, err
+	if err != nil || milestone.VerifiedAt != nil || requirement == "" {
+		return milestone.VerifiedAt, err
+	}
+	return externalLiveCheckMilestone(q, t, requirement, pr)
 }
 
 func taskDeliveryMilestoneRecord(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (db.TaskDeliveryVerifiedAtRow, error) {
@@ -1918,8 +1921,8 @@ func visualInstalledContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 	}
 	// This recovery requires the check of this exact installation. The proof
 	// can come from a turn before the current result.
-	verified, err := taskDeliveryMilestone(q, t, requirement, pr)
-	if err != nil || verified == nil {
+	verified, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+	if err != nil || verified.VerifiedAt == nil {
 		return false, err
 	}
 	if err := guardDeliveredSelection(q, t, publisher.ID, pr); err != nil {

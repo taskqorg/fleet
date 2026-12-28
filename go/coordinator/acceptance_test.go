@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,11 +164,11 @@ func TestAcceptance(t *testing.T) {
 		{"not complete", installed.Add(time.Minute), "affirmative", false, false},
 	} {
 		check := db.TaskLiveCheckAttestation{Outcome: c.outcome, Complete: c.complete, RecordedBy: "a@example.test", Observed: "o",
-			InstalledVersion: "v1", CheckedAt: &c.at}
-		if got := liveCheckAttestationCounts(check, liveCheckSubject{installedAt: installed, now: now}); got != c.want {
+			InstalledVersion: "v1", CheckedAt: &c.at, DeliveryKey: "key", EvidenceArtifactID: "report", CaptureKey: "capture", VersionTarget: strings.Repeat("a", 40)}
+		if got := liveCheckAttestationRefusal(check, liveCheckSubject{key: "key", installedAt: installed, now: now}) == ""; got != c.want {
 			t.Errorf("live check %s: proves the task %t, want %t", c.name, got, c.want)
 		}
-		if liveCheckAttestationCounts(check, liveCheckSubject{now: now}) {
+		if liveCheckAttestationRefusal(check, liveCheckSubject{now: now}) == "" {
 			t.Errorf("live check %s proves a task that was never installed", c.name)
 		}
 	}
