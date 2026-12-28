@@ -230,7 +230,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `artifact_save` in that run. From the same granted outside connection, call
   `artifact_get {projectId: "fleet", artifactId}` for the original bytes and compare their SHA-256 with the
   stored hash. For a download URL returned for a larger PNG, send the same Hub connection's OAuth
-  bearer with the GET. Fleet checks the downloading connection and its current authorization.
+  bearer with the GET. Fleet checks the downloading connection and its current authorization. The same
+  `artifact_get` reply carries the saved [capture receipt](task-lifecycle.md#receipt-readback).
   Ordinary result reads likewise require full Fleet access for these PNGs. Record the viewport,
   installed release, capture time and restricted artifact IDs on
   the task. Keep image bytes out of PRs and logs.

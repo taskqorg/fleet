@@ -115,6 +115,18 @@ Managed production captures for a task retain the facts observed during the capt
 
 The finished observation has a stable capture ID and a SHA-256 of the exact original bytes. The original is stored once through the ordinary artifact path. A reader first authorizes the artifact using current access rules, then resolves the observation by original artifact ID, hash, project, task and execution. Scope, media type, role and stored state must also agree. Aliases of the same bytes refer to the same capture ID. Captures can report unavailable recording and still return their original. A missing observation stays unknown. Both samples are write-once and an identical request can be retried without another sample. Older originals are not backfilled.
 
+##### Receipt readback
+
+An outside agent reads the saved receipt of an original with the Hub call that reads its bytes: `artifact_get {projectId, artifactId}`. The reply for a site screenshot carries `captureObservation`, both inline and beside a download URL. The call reads only: it records no attestation, changes no proof state and returns the same receipt on every repeat. The rights are those of reading the original. A caller who cannot read the original gets the same refusal as before, with no receipt.
+
+`state: recorded` comes with `scope`, `projectId`, `taskId`, `executionId`, `targetId`, `captureId` (the observation key), `captureKey` (the key one capture can qualify once under), `sha256`, `startedAt`, `observedAt`, `capturedAt` and three separate parts:
+
+- `installation`: `state: verified` with `version` and `sha`, or `unknown` with the saved gap as `reason` and no version.
+- `executor`: `state: verified` for a native Linux executor, or `unknown` with `reason`; `platform` and `version` are the saved facts, and a version that changed between the two samples is omitted.
+- `browser`: Chromium `product` and `platform`.
+
+Absent times and facts are omitted. `state: unknown` carries only `reason`: `observation_unavailable` (no completed observation matches this original's project, task, execution and hash, including older originals), `observation_ambiguous` (more than one does) or `observation_unreadable`. `sha256` names the original bytes: compare it with the hash of the bytes received, also for a download URL. Fleet refuses inline bytes that differ from the stored hash. A managed run's `artifact_get` returns no `captureObservation`.
+
 For Fleet, the capture's document release must agree with the observed installation. For GitLab, the configured same-origin health endpoint and the scoped deployment observer supply health SHA, merge, pipeline and job facts. Fleet preserves those samples for later attach even after another deployment. The pipeline timestamp identifies its success, and each probe timestamp identifies a point observation of the deployment endpoint. The captured document's version stays unknown until a trusted source binds a release to that document. With matching GitLab probes and an unbound document, the finished record has `installationGap: document_release_unverified`, with `installedSha` and `installedVersion` absent. A different, missing or rolled-back deployment retains its specific gap. An operator's attach parameters do not create observation records.
 
 Recording an observation has no counting or acceptance effect. The attach path below consumes the saved observation.

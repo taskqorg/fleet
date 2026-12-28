@@ -598,7 +598,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "artifact_get",
-				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Contents up to 1 MiB are inline UTF-8 or base64 for binary. Larger files use a download URL valid for 15 minutes. Fleet production screenshots require this connection's OAuth bearer on the download GET.",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Contents up to 1 MiB are inline UTF-8 or base64 for binary. Larger files use a download URL valid for 15 minutes. Fleet production screenshots require this connection's OAuth bearer on the download GET. A site screenshot also returns captureObservation, its saved capture receipt, or state unknown with a reason.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "artifactId"},
@@ -1441,6 +1441,8 @@ type hubArtifactGetReply struct {
 	ExecutionID *string `json:"executionId,omitempty"`
 	Encoding    string  `json:"encoding"`
 	Content     string  `json:"content"`
+	// Set for site screenshots only.
+	CaptureObservation *captureReadback `json:"captureObservation,omitempty"`
 }
 
 func hubArtifactIsText(mediaType string, data []byte) bool {
@@ -1487,6 +1489,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		Close() error
 	}, error)
 	var taskCode *string
+	var observation *captureReadback
 	readReq := &Request{
 		app:        a,
 		r:          r.WithContext(ctx),
@@ -1525,6 +1528,15 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		if x.State != "stored" {
 			return fail(409, "Artifact not stored")
 		}
+		if x.MediaType == contract.SiteScreenshotMediaType {
+			// The link reply below opens no bytes, so authorize the original here too.
+			if err := checkSiteScreenshotRead(fleetScreenshotReadContext(txCtx, protected), a, x); err != nil {
+				return err
+			}
+			if observation, err = readCaptureReceipt(q, x); err != nil {
+				return err
+			}
+		}
 		if x.Size > agentHubMaxArtifactBytes {
 			art = x // answered as a download link
 			return nil
@@ -1549,7 +1561,9 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return hubToolOutcome{projectID: &pid}, err
 	}
 	if open == nil {
-		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(ctx, auth, pid, art)}, nil
+		link := a.hubFileLink(ctx, auth, pid, art)
+		link.CaptureObservation = observation
+		return hubToolOutcome{projectID: &pid, result: link}, nil
 	}
 	body, err := open()
 	if err != nil {
@@ -1590,6 +1604,8 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			ExecutionID: art.ExecutionID,
 			Encoding:    encoding,
 			Content:     content,
+
+			CaptureObservation: observation,
 		},
 	}, nil
 }

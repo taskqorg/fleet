@@ -464,6 +464,8 @@ type hubFileReply struct {
 	Sha256     string `json:"sha256"`
 	URL        string `json:"url"`
 	ValidUntil string `json:"urlValidUntil"`
+	// artifact_get of a site screenshot only.
+	CaptureObservation *captureReadback `json:"captureObservation,omitempty"`
 }
 
 func (a *App) hubConnectionStored(ctx context.Context, auth *hubAuthContext, out hubToolOutcome, file string, meta refFile) (hubToolOutcome, error) {
