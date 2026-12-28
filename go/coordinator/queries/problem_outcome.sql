@@ -1,13 +1,21 @@
 -- What a bot run was given and what became of it (problem_outcome.go).
 
--- name: RunProblemsGiven :exec
+-- name: RunProblemsGiven :many
 -- The run keeps the Problems it took and why each had woken the bot. Read before the wake clears the reasons.
-WITH given AS (
-  UPDATE problem SET given_to = @execution_id::text WHERE id = ANY(@ids::text[]) RETURNING id, coalesce(wake_reason, '') AS reason
+WITH prior AS MATERIALIZED (
+  SELECT coalesce(data->'wakeProblems', data->'settledProblems', '{}') AS problems
+  FROM execution WHERE id = @execution_id::text
+), given AS (
+  UPDATE problem SET given_to = @execution_id::text WHERE id = ANY(@ids::text[])
+  RETURNING id, seq, project_id, coalesce(wake_reason, '') AS reason
+), recorded AS (
+  UPDATE execution SET data = jsonb_set(data, '{wakeProblems}', coalesce(data->'wakeProblems', '{}') || (
+    SELECT coalesce(jsonb_object_agg(id, reason), '{}') FROM given))
+  WHERE id = @execution_id::text RETURNING id
 )
-UPDATE execution SET data = jsonb_set(data, '{wakeProblems}', coalesce(data->'wakeProblems', '{}') || (
-  SELECT coalesce(jsonb_object_agg(id, reason), '{}') FROM given))
-WHERE id = @execution_id::text;
+SELECT g.id, g.seq, g.project_id FROM given g CROSS JOIN recorded CROSS JOIN prior
+WHERE NOT (prior.problems ? g.id)
+ORDER BY g.seq;
 
 -- name: RunOperations :one
 -- 'present' or 'missing' by the run's start records (run_had_operations); '' when they do not say.
@@ -64,7 +72,7 @@ SELECT p.id, p.opened_at, p.seen_at, p.reopened, p.note, p.work, coalesce(proble
  coalesce((SELECT h.payload->>'reason' FROM audit_log h WHERE h.target = 'problem:P-' || p.seq AND h.field = 'close' ORDER BY h.seq DESC LIMIT 1), '')::text AS last_close,
  coalesce((SELECT string_agg(a.actor || ' ' || a.did || ' ' || to_char(a.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), '; ' ORDER BY a.at DESC) FROM (
    SELECT h.actor, string_agg(DISTINCT h.field || coalesce(' ' || (h.value->>0), ''), ', ') AS did, max(h.at) AS at FROM audit_log h
-   WHERE h.target IN ('problem:P-' || p.seq, 'problem:' || p.id) AND h.field NOT IN ('open', 'close', 'wake-filter') AND h.actor <> 'fleet'
+   WHERE h.target IN ('problem:P-' || p.seq, 'problem:' || p.id) AND h.field NOT IN ('open', 'close', 'wake-filter', 'given') AND h.actor <> 'fleet'
    GROUP BY h.actor ORDER BY max(h.at) DESC LIMIT 3) a), '')::text AS tried,
  coalesce((SELECT h.payload->>'reason' FROM audit_log h WHERE h.target = 'problem:P-' || p.seq AND h.field = 'returned' ORDER BY h.seq DESC LIMIT 1), '')::text AS last_return,
  coalesce((SELECT 'run ' || e.id || ' in conversation ' || e.session_id || ' ' || e.state || CASE WHEN e.observation = 'unconfirmed' THEN ' (lost)' ELSE '' END

@@ -850,6 +850,7 @@ func init() {
 	})
 	op("problems_list", problemsList)
 	op("problem_get", problemGetOp)
+	op("problem_history", problemHistoryOp)
 	op("problem_update", problemUpdateOp)
 	op("problem_escalate", problemEscalateOp)
 	op("problem_talk", problemTalkOp)
@@ -1369,7 +1370,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		} else if n > 0 {
-			if err := audit(q, target, "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID}); err != nil {
+			if err := audit(q, target, "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID, Transition: "taken"}); err != nil {
 				return contract.ProblemUpdateReply{}, err
 			}
 		}
@@ -2211,16 +2212,26 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 }
 
 func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
-	if err := q.db().RunProblemsGiven(q.ctx(), db.RunProblemsGivenParams{Ids: ids, ExecutionID: execution}); err != nil {
+	given, err := q.db().RunProblemsGiven(q.ctx(), db.RunProblemsGivenParams{Ids: ids, ExecutionID: execution})
+	if err != nil {
 		return err
 	}
 	stalls, err := q.db().WorkStallPass(q.ctx(), db.WorkStallPassParams{Ids: ids, ExecutionID: execution, Focused: focused})
 	if err != nil {
 		return err
 	}
+	recorded := make(map[string]bool, len(stalls))
 	for _, stall := range stalls {
+		recorded[stall.ID] = true
 		if err := audit(q, "problem:"+stall.ID, "stall-pass", stall.StallStage, execution, auditExtra{ProjectID: stall.ProjectID}); err != nil {
 			return err
+		}
+	}
+	for _, p := range given {
+		if !recorded[p.ID] {
+			if err := audit(q, "problem:"+problemCode(p.Seq), "given", nil, execution, auditExtra{ProjectID: p.ProjectID}); err != nil {
+				return err
+			}
 		}
 	}
 	return q.db().ProblemQuietWake(q.ctx(), ids)

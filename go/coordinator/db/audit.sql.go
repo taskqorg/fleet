@@ -1026,6 +1026,71 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 	return items, nil
 }
 
+const problemAuditHistory = `-- name: ProblemAuditHistory :many
+SELECT seq, at, field, coalesce(previous #>> '{}','')::text AS previous,
+ coalesce(value #>> '{}','')::text AS value, actor, coalesce(payload->>'transition','')::text AS transition, coalesce(payload->>'reason','') <> '' AS has_reason,
+ (target = $1::text)::bool AS canonical,
+ jsonb_build_array(at, field, previous, value, actor, on_behalf_of, payload)::text AS signature
+FROM audit_log
+WHERE target IN ($1::text, $2::text)
+ AND project_id IS NOT DISTINCT FROM $3::text
+ AND field IN ('open', 'close', 'stall-stage', 'owner_bot_id', 'holder', 'stall-pass', 'given',
+   'returned', 'phase', 'snoozedUntil', 'work', 'recovery', 'owner-deadline', 'wake-filter')
+ORDER BY seq
+`
+
+type ProblemAuditHistoryParams struct {
+	CodeTarget string
+	IDTarget   string
+	ProjectID  *string
+}
+
+type ProblemAuditHistoryRow struct {
+	Seq        int64
+	At         time.Time
+	Field      string
+	Previous   string
+	Value      string
+	Actor      string
+	Transition string
+	HasReason  bool
+	Canonical  bool
+	Signature  string
+}
+
+// Both exact targets use audit_log_target_seq. Keep RLS and require the card's own project,
+// even if holder access would independently expose a row.
+func (q *Queries) ProblemAuditHistory(ctx context.Context, arg ProblemAuditHistoryParams) ([]ProblemAuditHistoryRow, error) {
+	rows, err := q.db.Query(ctx, problemAuditHistory, arg.CodeTarget, arg.IDTarget, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemAuditHistoryRow
+	for rows.Next() {
+		var i ProblemAuditHistoryRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.At,
+			&i.Field,
+			&i.Previous,
+			&i.Value,
+			&i.Actor,
+			&i.Transition,
+			&i.HasReason,
+			&i.Canonical,
+			&i.Signature,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const publishedChangeTask = `-- name: PublishedChangeTask :one
 WITH receipts AS MATERIALIZED (
  SELECT a.seq, a.value->>'sourceExecutionId' AS source_id

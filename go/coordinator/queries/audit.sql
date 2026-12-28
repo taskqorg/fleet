@@ -488,3 +488,17 @@ SELECT id, value FROM audit_log
 WHERE project_id = @project_id::text AND target = @target::text
   AND field = 'delivery-proof-reconcile:' || @fingerprint::text
 ORDER BY seq LIMIT 1;
+
+-- name: ProblemAuditHistory :many
+-- Both exact targets use audit_log_target_seq. Keep RLS and require the card's own project,
+-- even if holder access would independently expose a row.
+SELECT seq, at, field, coalesce(previous #>> '{}','')::text AS previous,
+ coalesce(value #>> '{}','')::text AS value, actor, coalesce(payload->>'transition','')::text AS transition, coalesce(payload->>'reason','') <> '' AS has_reason,
+ (target = @code_target::text)::bool AS canonical,
+ jsonb_build_array(at, field, previous, value, actor, on_behalf_of, payload)::text AS signature
+FROM audit_log
+WHERE target IN (@code_target::text, @id_target::text)
+ AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND field IN ('open', 'close', 'stall-stage', 'owner_bot_id', 'holder', 'stall-pass', 'given',
+   'returned', 'phase', 'snoozedUntil', 'work', 'recovery', 'owner-deadline', 'wake-filter')
+ORDER BY seq;

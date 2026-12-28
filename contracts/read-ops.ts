@@ -99,6 +99,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "pipeline_history",
   "prices_list",
   "problem_get",
+  "problem_history",
   "problems_list",
   "profiles_list",
   "project_apps",
