@@ -197,7 +197,13 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
   target, `access: "read"`, `branch: false`, and a first-turn brief in `text`. Read-only sessions can select
-  targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
+  targets with `verify_read_only` scope. Standard Fleet Review and detached reviewers do not support
+  `siteTargetId`, even with `access: "read"` and `branch: false`: `session_start` refuses the request with 400
+  before creating a session, naming `siteTargetId` and directing the caller to omit it for review or use a
+  browser-eligible non-reviewer role such as `worker`. (Separately, outside Agent Access Hub `session_start`
+  admits only task-linked read-only Fleet `web` verification for a non-reviewer role and refuses
+  `role: "reviewer"` with 403 before session creation.) Workers and other browser-eligible non-reviewer roles
+  remain the supported path for explicit `siteTargetId` selection.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
 - A declared target can set `explicitSessionOnly: true`. The default and task inheritance skip it.
@@ -217,9 +223,10 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   change to defaults does not move a frozen binding. The current explicit-session restriction and
   the current site grant still apply. Capture requires the session's explicit selection, independent
   of any task default.
-- `session_start` for a task that names a target and with a `siteTargetId` naming another one (reviewers exempt) is
-  refused with 409. The check runs after the idempotent replay lookup, so replaying the original request returns the
-  existing session.
+- For non-reviewer starts, `session_start` for a task that names a target and with a `siteTargetId` naming another
+  one is refused with 409. The check runs after the idempotent replay lookup, so replaying the original request
+  returns the existing session. Detached reviewers never reach this check because they never inherit a task's
+  `siteTargetId` and are already refused 400 when `siteTargetId` is passed.
 - A real grant change (the target changed or removed, its role binding or grant no longer valid) ends the run's
   binding; the browser refuses with `authority-changed`. A run with a site target that ends without a result while
   its binding is not granted fails as `blocked: site access unavailable (<reason>)` with the binding's refusal code,

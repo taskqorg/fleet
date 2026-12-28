@@ -1776,8 +1776,13 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			reviewer = reviewAuto
 		}
 	}
-	if reviewer != "" && (r.Access != nil && *r.Access != "read" || isTrue(r.Branch) || given["siteTargetId"]) {
-		return none, fail(400, "Fleet Review uses a detached read-only checkout")
+	if reviewer != "" {
+		if r.Access != nil && *r.Access != "read" || isTrue(r.Branch) {
+			return none, fail(400, "Fleet Review uses a detached read-only checkout")
+		}
+		if given["siteTargetId"] {
+			return none, fail(400, "Fleet Review does not support siteTargetId; omit siteTargetId for review or use a browser-eligible non-reviewer role such as worker")
+		}
 	}
 	if profileID == codexReviewProfile && pid != fleetReviewProject && presetSettingsOf(project).Roles["reviewer"] != codexReviewProfile {
 		return none, fail(403, "Codex reviewer requires the project reviewer role")
@@ -1849,8 +1854,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		branch = *r.Branch
 	}
 	if reviewer != "" || mappedReviewer && !legacyCheckout || r.ReviewRecovery != nil && role == "reviewer" {
-		if given["access"] && access != "read" || given["branch"] && branch || given["siteTargetId"] {
+		if given["access"] && access != "read" || given["branch"] && branch {
 			return none, fail(400, "Reviewers use a detached read-only checkout")
+		}
+		if given["siteTargetId"] {
+			return none, fail(400, "Reviewers do not support siteTargetId; omit siteTargetId for review or use a browser-eligible non-reviewer role such as worker")
 		}
 		access, branch = "read", false
 	}
