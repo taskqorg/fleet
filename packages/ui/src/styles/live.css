@@ -1779,6 +1779,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   align-items: center;
   justify-content: space-between;
   margin-inline: var(--edge);
+  padding-block: var(--space-1);
   font-size: var(--live-caption);
   min-block-size: 3.25em;
   line-height: 1.45;
@@ -1786,7 +1787,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   color: var(--fg);
   font-variant-numeric: tabular-nums;
 }
-.live .live-delivery .hp-read span { overflow: hidden; text-overflow: ellipsis; }
+.live .live-delivery .hp-read span { min-width: 0; overflow-wrap: anywhere; }
 .live .live-delivery .hp-read button { font-size: var(--font-size-xl); width: 2rem; flex: none; }
 .live .live-delivery .hp-evidence {
   padding: var(--space-2) var(--edge);
@@ -1981,9 +1982,9 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .iwnew .lrow[data-group] .lr-main { white-space: normal; overflow: visible; display: block; overflow-wrap: anywhere; }
 .live .iwnew .lrow[data-group] .lr-text { white-space: normal; overflow: visible; display: inline; }
 .live .iwnew .lrow[data-group] .row-facts { gap: var(--space-2); align-self: start; flex-wrap: wrap; justify-content: flex-end; }
-.live .iwnew .iwstate { grid-area: 2 / 2 / 3 / 4; padding-top: 2px; display: flex; align-items: center; }
+.live .iwnew .iwstate { grid-area: 2 / 2 / 3 / 4; padding-top: 2px; display: flex; align-items: center; min-width: 0; }
 .live .iwnew .reason,
-.live .iwnew .iwchip { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--live-caption); line-height: 1.3; color: var(--fg-muted); }
+.live .iwnew .iwchip { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--live-caption); line-height: 1.3; color: var(--fg-muted); min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .live .iwnew .reason .ii { display: inline-flex; color: var(--danger-fg); }
 .live .iwnew .ii .icon { inline-size: var(--size-icon-sm); block-size: var(--size-icon-sm); }
 .live .iwnew .row-facts .iwchip.ask { color: var(--attention-fg); }

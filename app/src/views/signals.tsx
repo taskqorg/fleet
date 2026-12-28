@@ -17,8 +17,8 @@ const impacts = [
   ['unknown', 'Reported problem'],
 ] as const;
 
-type Signal = { problem: ProblemRow; taskId?: string; task?: { code: string; title: string }; impact?: ProblemRow['impact'] };
-type Decision = { eligibility: string; code?: string };
+type Signal = { problem: ProblemRow; taskId?: string; task?: { code: string; title: string }; impact?: ProblemRow['impact']; linkedDecision?: Decision };
+type Decision = { eligibility?: string; code?: string; taskId?: string };
 type DisclosureMemory = { expanded: ReadonlySet<string>; onToggle: (key: string, open: boolean) => void };
 
 function problemCategory(row: ProblemRow) {
@@ -31,8 +31,12 @@ function problemCategory(row: ProblemRow) {
 }
 
 function problemTitle(row: ProblemRow) {
-  const report = (row.impact?.symptom || row.text).split('\n')[0].trim();
-  const title = row.cause ? report.replaceAll(row.cause, problemCategory(row)) : report;
+  const raw = (row.impact?.symptom || row.text).split('\n')[0].trim();
+  const bugsinkReopen = raw.match(/^Reopened: this error issue was closed here as fixed, but it is still unresolved in Bugsink project ([^\s]+).*?(?:\(issue ([^)]+)\))?/i);
+  if (bugsinkReopen) {
+    return bugsinkReopen[2] ? `${bugsinkReopen[1]} · issue ${bugsinkReopen[2]}` : `${bugsinkReopen[1]} · reopened error`;
+  }
+  const title = row.cause ? raw.replaceAll(row.cause, problemCategory(row)) : raw;
   return title && !/^[\w-]+(?::[^\s]+)+$/.test(title) ? title : problemCategory(row);
 }
 
@@ -94,7 +98,7 @@ function SignalChildRow(p: DisclosureMemory & {
   const problem = () => p.row.problem;
   const key = () => 'signal:' + problem().code;
   const owner = () => problem().ownerName ?? (problem().ownerBotId ? 'Owner' : 'System');
-  const decision = () => problem().questionId ? p.decisions?.get(problem().questionId!) : undefined;
+  const decision = () => p.row.linkedDecision ?? (problem().questionId ? p.decisions?.get(problem().questionId!) : undefined);
   const endText = () => {
     if (p.kind === 'question') {
       return decision()?.eligibility === 'eligible'
@@ -155,6 +159,7 @@ export function Signals(p: DisclosureMemory & {
   rows: readonly ProblemRow[];
   outsideRows?: readonly ProblemRow[];
   decisions?: ReadonlyMap<string, Decision>;
+  decisionsByTask?: ReadonlyMap<string, Decision>;
   tasks: ReadonlyMap<string, { code: string; title: string }>;
   loaded: boolean;
   kept: boolean;
@@ -164,9 +169,20 @@ export function Signals(p: DisclosureMemory & {
   groupOpen: (key: string) => boolean;
   onGroupToggle: (key: string, open: boolean) => void;
 }) {
+  const linkedDecision = (row: ProblemRow): Decision | undefined => {
+    if (row.phase === 'snoozed' || row.linkedQuestionClosed) return undefined;
+    if (row.questionId) {
+      const d = p.decisions?.get(row.questionId);
+      if (d?.eligibility === 'eligible' || row.phase === 'escalated') return d ?? { eligibility: 'eligible' };
+    }
+    const taskId = (row.data as { taskId?: unknown } | null)?.taskId;
+    if (typeof taskId === 'string' && taskId) {
+      return p.decisionsByTask?.get(taskId);
+    }
+    return undefined;
+  };
   const bucket = (row: ProblemRow) =>
-    row.phase !== 'snoozed' && !row.linkedQuestionClosed && row.questionId &&
-      (p.decisions?.get(row.questionId)?.eligibility === 'eligible' || row.phase === 'escalated')
+    linkedDecision(row)
       ? 'needs'
       : row.phase === 'stuck' || (row.phase === 'new' && row.impact?.kind === 'regression')
         ? 'failing'
@@ -184,7 +200,7 @@ export function Signals(p: DisclosureMemory & {
       const reportedId = (problem.data as { taskId?: unknown } | null)?.taskId;
       const taskId = resolved && typeof reportedId === 'string' && reportedId ? reportedId : undefined;
       const task = resolved ? (taskId ? p.tasks.get(taskId) : undefined) ?? { code: resolved, title: resolved } : undefined;
-      const row: Signal = { problem, taskId, task, impact: problem.impact };
+      const row: Signal = { problem, taskId, task, impact: problem.impact, linkedDecision: linkedDecision(problem) };
       const b = bucket(problem);
       if (b === 'needs') needs.push(row);
       else if (b === 'failing') active.push(row);

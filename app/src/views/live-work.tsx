@@ -22,23 +22,41 @@ function taskDot(t: WorkTask | undefined): { state: Life; stateLabel?: string } 
   return wait ? { state: wait.life, stateLabel: wait.label } : { state: lifeOfTask(t.state) };
 }
 
+function summarizeStallReason(cause: string, raw: string, fallback: string): string {
+  const lower = raw.toLowerCase();
+  if (cause === 'recovery_exhausted') {
+    const mins = raw.match(/(\d+)-minute recovery lease expired/i);
+    return mins ? `Recovery expired · ${mins[1]}m` : 'Recovery expired';
+  }
+  if (lower.includes('browser zoom') && lower.includes('unavailable')) return 'Browser zoom unavailable';
+  if (lower.includes('swap') && (lower.includes('unavailable') || lower.includes('disposable-executor-replay-with-swap'))) return 'Swap test unavailable';
+  if (lower.includes('telemetry_query') || (lower.includes('telemetry') && lower.includes('unavailable'))) return 'Telemetry unavailable';
+  if (lower.includes('external-check-capture-readback') || (lower.includes('external') && lower.includes('reader'))) return 'External proof missing';
+  if (lower.includes('legend') && (lower.includes('390') || lower.includes('mobile'))) return 'Mobile legend mismatch';
+  if (lower.includes('without an affirmative live check')) return 'No passing live check';
+  const missingCap = raw.match(/Missing capability:\s*([^\s.]+)/i);
+  if (missingCap) return `Missing ${missingCap[1]}`;
+  const first = raw.split(/\.\s+/)[0]?.replace(/\.$/, '').trim();
+  return first || fallback;
+}
+
 function classifyStall(stall: WorkStallRow): { bucket: StallBucket; shortReason: string } {
   const cause = stall.cause ?? 'other';
   const raw = (stall.reason ?? '')
     .split(' · Host refusals: ')[0]
-    .replace(/^The delivered task cannot be closed since .*?UTC:\s*/i, '')
+    .replace(/^(?:The delivered task cannot be closed|Waiting for a passing live check) since .*?UTC:\s*/i, '')
     .trim();
   const lower = (cause + ' ' + raw).toLowerCase();
-  const shortReason = (raw.split(/\.\s+/)[0] || liveStallCause(stall).text).replace(/\.$/, '');
-  if (cause === 'recovery_exhausted' || lower.includes('recovery')) {
+  const shortReason = summarizeStallReason(cause, raw, liveStallCause(stall).text);
+  if (cause === 'recovery_exhausted') {
     return { bucket: { key: 'recovery', label: 'Recovery', icon: 'rotate-ccw', order: 3 }, shortReason };
   }
-  if (lower.includes('layout') || lower.includes('legend') || lower.includes('mobile')) {
+  if (lower.includes('layout') || lower.includes('legend') || lower.includes('390 px') || lower.includes('mobile')) {
     return { bucket: { key: 'layout', label: 'Layout', icon: 'panel-left-open', order: 2 }, shortReason };
   }
   if (cause === 'start_permission' || cause === 'start_access' || cause === 'start_refused' ||
-      lower.includes('unavailable') || lower.includes('missing') || lower.includes('access') ||
-      lower.includes('permission') || lower.includes('telemetry') || lower.includes('zoom') || lower.includes('swap')) {
+      lower.includes('missing capability') || lower.includes('no access or no tool') ||
+      lower.includes('unavailable') || lower.includes('telemetry_query') || lower.includes('zoom') || lower.includes('swap')) {
     return { bucket: { key: 'tools', label: 'Tools / access', icon: 'shield', order: 0 }, shortReason };
   }
   if (cause === 'delivery_proof' || lower.includes('live check') || lower.includes('proof') || lower.includes('no passing') || lower.includes('result')) {
@@ -101,7 +119,7 @@ export function LiveWorkSection(p: {
   const stalledItems = createMemo(() => {
     const list = p.stalls.map(stall => {
       const { bucket, shortReason } = classifyStall(stall);
-      const ageMs = Math.max(0, p.now - (stall.since - p.offset));
+      const ageMs = Math.max(0, p.now - stall.since);
       return { stall, task: p.taskById.get(stall.taskId), bucket, shortReason, ageMs };
     });
     return list.toSorted((a, b) => a.bucket.order - b.bucket.order || b.ageMs - a.ageMs);

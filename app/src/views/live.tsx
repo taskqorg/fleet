@@ -150,6 +150,12 @@ export function Live(props: { wall: boolean }) {
     return decisions.data && new Map(decisions.data.questions.filter(question => question.state === 'open' && question.answerEligibility)
       .map(question => [question.id, { eligibility: question.answerEligibility!, code: question.code ?? undefined }] as const));
   });
+  const decisionsByTask = createMemo(() => {
+    if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
+    return decisions.data && new Map(decisions.data.questions
+      .filter(question => question.state === 'open' && question.taskId)
+      .map(question => [question.taskId!, { eligibility: question.answerEligibility, code: question.code ?? undefined, taskId: question.taskId! }] as const));
+  });
   const signalMedia = matchMedia('(max-width: 1000px)');
   const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
   const updateSignalPlacement = () => setCompactSignals(signalMedia.matches);
@@ -1128,6 +1134,7 @@ export function Live(props: { wall: boolean }) {
   });
   const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
     decisions={eligibleDecisions() ?? undefined}
+    decisionsByTask={decisionsByTask() ?? undefined}
     outsideRows={outsideChecks.state === 'current' && !outsideChecks.awaitingReply && !outsideChecks.stale &&
       !outsideChecks.error && !outsideChecks.data?.hasMore && hasFocus()
       ? outsideChecks.data?.problems.filter(row => outsideFocus(row.projectId)) : undefined}
