@@ -927,10 +927,12 @@ WHERE id = @id AND state = 'open' AND source = 'connection-health'
 -- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot (or, for a critical one, a
 -- paused or deleted owner bot, or the coordinator as its holder), no open owner card, no stall ladder of their own and no live run named in their evidence.
 -- Owner-only sources keep their own route.
--- An escalated Problem counts again from the end of the question it waited for.
-SELECT p.* FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
+-- Count again from the end of a linked question that held work, including after a hand-up into Working.
+-- Keep the existing clock for escalated Problems with informational cards.
+SELECT p.* FROM problem p LEFT JOIN question ended ON ended.id = p.question_id
+  AND (p.phase = 'escalated' OR ended.holds_work)
   AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
-WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL)
+WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR (p.phase = 'escalated' AND ended.id IS NOT NULL))
   AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
@@ -1087,10 +1089,12 @@ SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
  EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id
    AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))::boolean AS visible_question,
  CASE WHEN @scope_work::boolean THEN NOT EXISTS (
-  SELECT 1 FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m
-  WHERE NOT EXISTS (
-   SELECT 1 FROM entity_code c JOIN task t ON t.id = c.entity_id
-   WHERE c.type = 'T' AND c.code = upper(m[1])
+  SELECT 1 FROM regexp_matches(p.work, '\m[TQ]-[A-Z0-9]+-[0-9]+\M', 'gi') m
+  WHERE NOT (
+   EXISTS (SELECT 1 FROM entity_code c JOIN task t ON t.id = c.entity_id
+     WHERE c.type = 'T' AND c.code = upper(m[1]))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.code = upper(m[1])
+     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))
   )
  ) AND NOT EXISTS (
   SELECT 1 FROM regexp_matches(p.work, '\m[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\M', 'gi') m

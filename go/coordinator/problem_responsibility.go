@@ -16,8 +16,10 @@ func problemResponsibilities(q *Request, ids []string) (map[string]db.ProblemRes
 		return out, nil
 	}
 	err := requestPhase(q, "problems.responsibility", func(q *Request) error {
+		excludeDecisions := delegatedProblemDecisionRead(q)
 		rows, err := q.db().ProblemResponsibilityRows(q.ctx(), db.ProblemResponsibilityRowsParams{
-			Ids: ids, ExcludeProblemDecisions: delegatedProblemDecisionRead(q), OutsideProject: outsideQuestionProject(q), ScopeWork: !problemUnscoped(q),
+			Ids: ids, ExcludeProblemDecisions: excludeDecisions, OutsideProject: outsideQuestionProject(q),
+			ScopeWork: !problemUnscoped(q) || excludeDecisions,
 		})
 		for _, row := range rows {
 			out[row.ID] = row
