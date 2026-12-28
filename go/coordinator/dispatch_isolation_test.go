@@ -633,4 +633,214 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if checked(1) != checked(2) {
 		t.Error("a check that only ran again is a new state of the host")
 	}
+
+	t.Run("antigravity login chain", func(t *testing.T) {
+		agHost := "pds18-native"
+		agSecret := e.registerHost(t, agHost)
+		hostHdrs := map[string]string{"Authorization": "Bearer " + agSecret}
+		pollHost := func(query string, seq *int64, active []contract.AccountLoginAttempt) contract.PollReply {
+			t.Helper()
+			code, raw := e.callJSON(t, "POST", contract.RoutePoll.Path+query, contract.PollRequest{
+				HostId: agHost, Platform: contract.PlatformLinux,
+				AccountLoginPoll: seq, ActiveAccountLogins: active,
+				Capabilities: []string{string(contract.CapabilityStartAccessV1)},
+			}, hostHdrs)
+			if code != 200 {
+				t.Fatalf("poll %s: %d %v", query, code, raw)
+			}
+			var out contract.PollReply
+			if err := json.Unmarshal(jsonBytes(raw), &out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		pollHost("", nil, nil)
+
+		// Accounts: one owner Antigravity account, one secondary Antigravity account occupying a binding.
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES
+			('ag-main','antigravity-current','antigravity',$1,'all','{"bindings":[]}'),
+			('ag-other','antigravity-other','antigravity',$1,'all',$2)`,
+			testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": agHost, "binding": "occupied-slot", "readiness": "ready"}}}))
+		lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES
+			('cat-ag-pds',$1,'antigravity',$2)`, agHost, jsonBytes(doc{
+			"bindings": []doc{
+				{"name": "occupied-slot", "executable": "/opt/agy", "environment": doc{"HOME": "/h", "GEMINI_HOME": "/g"}},
+				{"name": "free-slot", "executable": "/opt/agy", "environment": doc{"HOME": "/h2", "GEMINI_HOME": "/g2"}},
+			},
+		}))
+
+		// 1. Permission refusals (403): other person and machine identity cannot start or submit codes.
+		headersFor := func(person string) map[string]string {
+			return map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": person}
+		}
+		otherHdrs := headersFor("other@example.test")
+		machineHdrs := headersFor("site-agents")
+		for _, tc := range []struct {
+			name string
+			hdrs map[string]string
+			body doc
+		}{
+			{"other person start", otherHdrs, doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "start": true}},
+			{"machine start", machineHdrs, doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "start": true}},
+			{"machine code submit", machineHdrs, doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-code"}},
+			{"other person code submit", otherHdrs, doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-code"}},
+		} {
+			if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", tc.body, tc.hdrs); code != 403 {
+				t.Fatalf("%s: status %d %v, want 403", tc.name, code, reply)
+			}
+		}
+
+		// 2. Host harness disallowance (403) on BOTH branches (new login without binding & existing with binding).
+		lifecycleSQL(t, e, `UPDATE host SET payload = jsonb_set(coalesce(payload,'{}'::jsonb), '{harnesses}', '{"antigravity":{"allowed":false}}'::jsonb) WHERE host_id=$1`, agHost)
+		for _, body := range []doc{
+			{"kind": "login", "accountId": "ag-main", "hostId": agHost, "start": true},
+			{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "start": true},
+		} {
+			if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", body, e.ownerHeaders()); code != 403 {
+				t.Fatalf("disallowed host %v: status %d %v, want 403", body, code, reply)
+			}
+		}
+		lifecycleSQL(t, e, `UPDATE host SET payload = payload - 'harnesses' WHERE host_id=$1`, agHost)
+
+		// 3. Occupied binding conflict (409) when attempting to sign in on another account's binding.
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "occupied-slot", "start": true}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("occupied binding: status %d %v, want 409", code, reply)
+		}
+
+		// 4. New-login branch (binding omitted -> selects free-slot) + concurrent existing-binding start deduplication before waiting prompt.
+		code, startReply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "start": true}, e.ownerHeaders())
+		if code != 200 || startReply["binding"] != "free-slot" {
+			t.Fatalf("new-login start: %d %v", code, startReply)
+		}
+		// Second start on the same binding before the waiting prompt arrives must reuse the queued command (no duplicate).
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "start": true}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("concurrent existing-binding start before waiting: %d %v", code, reply)
+		}
+		pr := pollHost("", ptr(int64(1)), nil)
+		var loginCmdID, loginExecID string
+		var initialCount int
+		for _, c := range pr.Commands {
+			if c.Kind() == string(contract.CommandKindAccountInspect) {
+				initialCount++
+				loginCmdID, loginExecID = c.Id(), c.ExecutionId()
+			}
+		}
+		if initialCount != 1 || loginCmdID == "" {
+			t.Fatalf("expected 1 queued account-inspect command before waiting, got %d in %+v", initialCount, pr.Commands)
+		}
+		startedAt := nowMs()
+		u := "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback"
+		if code, reply := e.callJSON(t, "POST", contract.RouteAccountsReport.Path, contract.AccountReceipt{
+			HostId: agHost, ExecutionId: loginExecID, CommandId: loginCmdID,
+			AccountObservation: &contract.AccountObservation{
+				AccountId: "ag-main", Binding: "free-slot", Platform: contract.PlatformLinux,
+				Quota: "unknown", Readiness: "unknown", Reason: "login-started",
+				Login: &contract.AccountLoginPrompt{State: "waiting", StartedAt: startedAt, Url: &u, NeedsCode: ptr(true)},
+			},
+		}, hostHdrs); code != 200 {
+			t.Fatalf("report waiting: %d %v", code, reply)
+		}
+		attempt := contract.AccountLoginAttempt{AccountId: "ag-main", Binding: "free-slot", StartedAt: startedAt}
+
+		// Code errors: malformed (400), stale startedAt (409).
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "bad code\n", "startedAt": startedAt}, e.ownerHeaders()); code != 400 {
+			t.Fatalf("malformed code: %d %v, want 400", code, reply)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-code", "startedAt": startedAt - 1000}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("stale startedAt: %d %v, want 409", code, reply)
+		}
+
+		// Keepalive ?report=1 poll with higher sequence must NOT advance lastSequence or block code pickup on command poll.
+		pollHost("?report=1", ptr(int64(99)), []contract.AccountLoginAttempt{attempt})
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-valid-code", "startedAt": startedAt}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("submit code: %d %v", code, reply)
+		}
+		// Duplicate code submit while queued -> 409 login-code-in-progress.
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-dup-code", "startedAt": startedAt}, e.ownerHeaders()); code != 409 || reply["reason"] != "login-code-in-progress" {
+			t.Fatalf("duplicate code while queued: %d %v", code, reply)
+		}
+		// Command poll with seq=2 (< keepalive's 99) still picks up the code.
+		gotCode := pollHost("", ptr(int64(2)), []contract.AccountLoginAttempt{attempt})
+		if len(gotCode.AccountLoginCodes) != 1 || gotCode.AccountLoginCodes[0].Code != "invented-valid-code" {
+			t.Fatalf("command poll after keepalive did not receive code: %+v", gotCode.AccountLoginCodes)
+		}
+		// Keepalive ?report=1 after pickup must NOT falsely trigger deliveryLost.
+		pollHost("?report=1", ptr(int64(100)), []contract.AccountLoginAttempt{attempt})
+		if e.app.loginDeliveryLost(loginBindingKey{agHost, "ag-main", "free-slot"}, startedAt) {
+			t.Fatalf("keepalive ?report=1 falsely marked deliveryLost")
+		}
+		// Duplicate code submit while picked up -> 409 login-code-in-progress.
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-dup2", "startedAt": startedAt}, e.ownerHeaders()); code != 409 || reply["reason"] != "login-code-in-progress" {
+			t.Fatalf("duplicate code while picked up: %d %v", code, reply)
+		}
+
+		// 5. Real delivery loss: next command poll (seq=3 > offeredOn=2) STILL lists attempt as waiting.
+		pollHost("", ptr(int64(3)), []contract.AccountLoginAttempt{attempt})
+		if !e.app.loginDeliveryLost(loginBindingKey{agHost, "ag-main", "free-slot"}, startedAt) {
+			t.Fatalf("expected deliveryLost after next command poll still waited for code")
+		}
+		// Code submit after delivery loss -> 409.
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "code": "invented-late", "startedAt": startedAt}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("code submit after delivery loss: %d %v, want 409", code, reply)
+		}
+
+		// 6. Retry via existing-binding branch (binding != nil, start: true) succeeds and queues replacement with replacesLoginAt,
+		// and a second click deduplicates cleanly.
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "start": true}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("retry existing-binding login: %d %v", code, reply)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "start": true}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("deduplicated retry existing-binding login: %d %v", code, reply)
+		}
+		prRetry := pollHost("", ptr(int64(4)), nil)
+		var retryCmdID, retryExecID string
+		var retryCount int
+		for _, c := range prRetry.Commands {
+			if c.Kind() == string(contract.CommandKindAccountInspect) && c.Id() != loginCmdID {
+				retryCount++
+				retryCmdID, retryExecID = c.Id(), c.ExecutionId()
+			}
+		}
+		if retryCount != 1 {
+			t.Fatalf("expected exactly 1 replacement login command after deduplicated retry, got %d", retryCount)
+		}
+		// Finish the retried login with signed-in + auth-verified -> Access shows works.
+		startedAt2 := startedAt + 5000
+		if code, reply := e.callJSON(t, "POST", contract.RouteAccountsReport.Path, contract.AccountReceipt{
+			HostId: agHost, ExecutionId: retryExecID, CommandId: retryCmdID,
+			AccountObservation: &contract.AccountObservation{
+				AccountId: "ag-main", Binding: "free-slot", Platform: contract.PlatformLinux,
+				Quota: "unknown", Readiness: "ready", Reason: "auth-verified",
+				Models: []string{"gemini-4-neon-medium"},
+				Login:  &contract.AccountLoginPrompt{State: "signed-in", StartedAt: startedAt2},
+			},
+		}, hostHdrs); code != 200 {
+			t.Fatalf("report signed-in: %d %v", code, reply)
+		}
+		var status contract.AccessStatusReply
+		e.opInto(t, "access_status", doc{}, e.ownerHeaders(), &status)
+		var found bool
+		for _, it := range status.Items {
+			if it.Id == "account:ag-main" {
+				found = true
+				if it.State != contract.AccessStateWorks {
+					t.Fatalf("access_status ag-main state = %q (%s), want works", it.State, it.StateText)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("account:ag-main missing from access_status")
+		}
+	})
 }

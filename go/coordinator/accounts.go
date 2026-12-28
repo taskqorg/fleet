@@ -1000,12 +1000,12 @@ func accountBound(q *Request, a accountRec, host string, name *string) error {
 // accountInspect: a read-only inspection command to the selected host or its inspector; the native catalogue when
 // binding is nil (account_discover), else the status of that binding (account_connect). host "" is the default host.
 func accountInspect(q *Request, accountID, host string, wanted *string) (any, error) {
-	return accountInspectMode(q, accountID, host, wanted, "")
+	return accountInspectMode(q, accountID, host, wanted, "", nil)
 }
 
 // accountInspectMode: accountInspect, or with mode "login" the start of the binding's login on the host (the owner's
 // Sign in on System › Access): the host reports the CLI's sign-in link and code.
-func accountInspectMode(q *Request, accountID, host string, wanted *string, login string) (any, error) {
+func accountInspectMode(q *Request, accountID, host string, wanted *string, login string, start *accountLoginStart) (any, error) {
 	catalogue := wanted == nil
 	a, err := accountGet(q, accountID)
 	if err != nil {
@@ -1049,7 +1049,7 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	if login != "" {
 		mode = login
 	}
-	return queueAccountInspection(q, a, *h, binding, mode, "", nil)
+	return queueAccountInspection(q, a, *h, binding, mode, "", start)
 }
 
 // accountLoginStart distinguishes the host action's retry from an ordinary Access login.
