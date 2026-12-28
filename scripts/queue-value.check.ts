@@ -27,6 +27,14 @@ scenario('six actions stay distinct and each accounts for the remainder', () => 
   for (const a of ['continue', 'change_approach', 'discuss']) assert.equal(state([...declared, ev('a', 'action', 1, { action: a })]), 'open');
 });
 
+scenario('a remainder is kept only by a real successor or decision', () => {
+  const events = [...declared, ev('a', 'obligation', 0, { obligation: 'o2' }), ev('b', 'cancel', 0), ev('a', 'action', 1, { action: 'defer' }), ev('a', 'action', 5, { action: 'continue' }), ev('a', 'proof', 9, { obligation: 'o1', ref: 'p' })];
+  const ex = make(['a', 'b'], events), judged = (h: number, dispositions: object) => compare(ex, [batch(ex, h, [rec('a', 'stop', { dispositions })])]).recommendations[0];
+  assert.equal(judged(0.5, { o1: { to: 'b' }, o2: { decision: 'd' } }).gaps.length, 1);
+  assert.throws(() => judged(0.5, { o1: {} }), /disposition/);
+  assert.deepEqual(judged(2, {}).laterSuccess, ['o1']);
+});
+
 scenario('late success after a stop recommendation is unsafe', () => {
   const ex = make(['a'], [...declared, ev('a', 'proof', 30, { obligation: 'o1', ref: 'p1' })]);
   const r = compare(ex, [batch(ex, 2, [rec('a', 'stop', { dispositions: { o1: { decision: 'd1' } } })])]);
@@ -79,6 +87,16 @@ scenario('the pilot needs its recommendations, the control none, every case a gr
   assert.deepEqual(reasons(['p1']), ['pilot cases without a recommendation in the window']);
   assert.deepEqual(reasons(['p1', 'p2', 'c1']), ['a recommendation was given to a control case']);
   assert.ok(pilot([...base, ev('n', 'screen', 1, { result: 'rejected' })], ALL, 48, 2, [...ids, 'n']).reasons.includes('cases without a group'));
+});
+
+scenario('what was settled before the window, a question and the transfer time', () => {
+  const stopped = [...declared, ev('a', 'action', 1, { action: 'stop' }), ev('a', 'action', 2, { action: 'discuss' })];
+  assert.equal(state(stopped), 'lost');
+  const late = [...declared, ev('b', 'obligation', 0, { obligation: 'o3' }), ev('b', 'proof', 1, { obligation: 'o3', ref: 'p' }), ev('a', 'transfer', 30, { obligation: 'o1', to: 'b', as: 'o3' })];
+  assert.equal(obligations(late).get('o1')!.provenAt, Date.parse(t(30)));
+  const old = [ev('z', 'group', -9, { group: 'pilot' }), ev('z', 'obligation', -9, { obligation: 'old' }), ev('z', 'cancel', -8)];
+  const r = pilot([...base, ...old], ALL, 48, 2, [...ids, 'z']) as any;
+  assert.deepEqual([r.pilotLost, r.verdict === 'stop'], [[], false]);
 });
 
 scenario('open obligations count in the wait', () => {

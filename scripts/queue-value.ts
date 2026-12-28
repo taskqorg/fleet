@@ -51,7 +51,7 @@ export function parseExport(v: any): Export {
     only(c, ['id', 'stratum'], 'case'); token(c.id, 'case.id'); token(c.stratum, 'case.stratum');
     if (cases.has(c.id)) fail(`case ${c.id} is listed twice`); cases.add(c.id);
   }
-  const owner = new Map<string, string>(), attempts = new Map<string, number>(), ended = new Set<string>(), changes = new Map<string, string>();
+  const owner = new Map<string, string>(), attempts = new Map<string, { case: string; at: number }>(), ended = new Set<string>(), changes = new Map<string, string>();
   const events = list(v.events, 'events');
   events.forEach((e, i) => {
     const w = `events[${i}]`, fields = Object.hasOwn(FIELDS, e?.type) ? FIELDS[e.type] : fail(`${w}: unknown type`);
@@ -62,7 +62,7 @@ export function parseExport(v: any): Export {
     if (recorded > to) fail(`${w}: recorded after coverage.to`);
     for (const [k, check] of Object.entries(fields)) check(e[k], `${w}.${k}`);
     if (e.type === 'obligation') { if (owner.has(e.obligation)) fail(`${w}: obligation ${e.obligation} is declared twice`); owner.set(e.obligation, e.case); }
-    if (e.type === 'attempt_start') { if (attempts.has(e.attempt)) fail(`${w}: attempt ${e.attempt} starts twice`); attempts.set(e.attempt, at); }
+    if (e.type === 'attempt_start') { if (attempts.has(e.attempt)) fail(`${w}: attempt ${e.attempt} starts twice`); attempts.set(e.attempt, { case: e.case, at }); }
     if (e.type === 'change') { if (changes.has(e.change)) fail(`${w}: change ${e.change} is listed twice`); changes.set(e.change, e.case); }
   });
   events.forEach((e, i) => {
@@ -72,7 +72,7 @@ export function parseExport(v: any): Export {
     if (e.type === 'transfer' && !cases.has(e.to)) fail(`${w}: successor ${e.to} is not in cases`);
     if (e.type === 'attempt_end') {
       const start = attempts.get(e.attempt);
-      if (start === undefined || Date.parse(e.at) < start || ended.has(e.attempt)) fail(`${w}: attempt ${e.attempt} has no single earlier start`);
+      if (start === undefined || start.case !== e.case || Date.parse(e.at) < start.at || ended.has(e.attempt)) fail(`${w}: attempt ${e.attempt} has no single earlier start`);
       ended.add(e.attempt);
     }
     if (e.type === 'review') for (const c of e.seen) if (changes.get(c) !== e.case) fail(`${w}: change ${c} is not a change of this case`);
@@ -82,13 +82,15 @@ export function parseExport(v: any): Export {
 
 const canonical = (v: any): string => Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
   : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v);
-const ordered = (events: Ev[]) => [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (canonical(a) < canonical(b) ? -1 : 1));
+// At one time the later record, then the later line of the export, counts as the later fact.
+const ordered = (events: Ev[]) => [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || Date.parse(a.recordedAt) - Date.parse(b.recordedAt));
 
 // What a reviewer may see: facts already recorded at the cut, without the pilot or control assignment.
 export function blind(ex: Export, at: string) {
   const cut = time(at, '--at');
   if (cut > Date.parse(ex.coverage.to)) fail('--at is after coverage.to');
-  const events = ordered(ex.events.filter(e => e.type !== 'group' && Date.parse(e.recordedAt) <= cut));
+  // Sorted by content at one time, so that the hash does not depend on the order of the export's lines.
+  const events = ordered(ex.events.filter(e => e.type !== 'group' && Date.parse(e.recordedAt) <= cut).sort((a, b) => canonical(a) < canonical(b) ? -1 : 1));
   const seen = new Set(events.map(e => e.case));
   return { schema: 1, sliceAt: at, cases: ex.cases.filter(c => seen.has(c.id)).sort((a, b) => a.id < b.id ? -1 : 1), events };
 }
@@ -99,26 +101,27 @@ type Obligation = { id: string; declaredBy: string; holder: string; openedAt: nu
 // The one owner of "what happened to an obligation". Cancellation, stop, merge and rejection are never a result: an
 // obligation left on such a case is lost until a proof, an owner decision (waive) or a successor holds it.
 export function obligations(events: Ev[]): Map<string, Obligation> {
-  const out = new Map<string, Obligation>(), covered = new Map<string, string>(), sorted = ordered(events);
+  const out = new Map<string, Obligation>(), covered = new Map<string, { as: string; at: number }>(), sorted = ordered(events);
   for (const e of sorted) if (e.type === 'obligation') out.set(e.obligation, { id: e.obligation, declaredBy: e.case, holder: e.case, openedAt: Date.parse(e.at), state: 'open' });
   const closed = new Map<string, Ev>(), left = new Map<string, string>();
   for (const e of sorted) {
     const o = out.get(e.obligation);
-    if (e.type === 'transfer' && o) { o.holder = e.to; if (e.as) covered.set(o.id, e.as); else covered.delete(o.id); }
+    if (e.type === 'transfer' && o) { o.holder = e.to; if (e.as) covered.set(o.id, { as: e.as, at: Date.parse(e.at) }); else covered.delete(o.id); }
     if (e.type === 'proof' && o && o.state !== 'proven') { o.state = 'proven'; o.provenAt = Date.parse(e.at); }
     if (e.type === 'waive' && o && o.state !== 'proven') o.state = 'waived';
-    if (e.type === 'action') { closed.set(e.case, e); if (['continue', 'change_approach'].includes(e.action)) left.delete(e.case); }
+    // A question about a case does not resume it, so it never replaces what was done before.
+    if (e.type === 'action' && e.action !== 'discuss') { closed.set(e.case, e); if (['continue', 'change_approach'].includes(e.action)) left.delete(e.case); }
     if (e.type === 'cancel') left.set(e.case, 'cancelled');
     if (e.type === 'screen') { if (e.result === 'rejected') left.set(e.case, 'screened out'); else left.delete(e.case); }
   }
   const settle = (o: Obligation, path: Set<string>): Obligation => {
     if (o.state !== 'open') return o;
-    const as = covered.get(o.id);
-    if (as) {
-      const t = out.get(as);
+    const cover = covered.get(o.id);
+    if (cover) {
+      const { as } = cover, t = out.get(as);
       if (!t || path.has(as)) return { ...o, state: 'lost', why: 'covering obligations form a loop or are missing' };
       const r = settle(t, new Set([...path, o.id]));
-      return { ...o, state: r.state, provenAt: r.provenAt === undefined ? undefined : Math.max(r.provenAt, o.openedAt), why: r.why };
+      return { ...o, state: r.state, provenAt: r.provenAt === undefined ? undefined : Math.max(r.provenAt, o.openedAt, cover.at), why: r.why };
     }
     const a = closed.get(o.holder), lost = (why: string): Obligation => ({ ...o, state: 'lost', why });
     if (left.has(o.holder)) return lost(left.get(o.holder)!);
@@ -167,6 +170,12 @@ function restrictedMean(rows: { hours: number; proven: boolean }[], horizon: num
   return area + alive * (horizon - last);
 }
 
+// Obligations already proven, waived or lost at the window start and still so: no group could change them.
+function settledBefore(events: Ev[], from: number) {
+  const final = obligations(events);
+  return new Set([...obligations(events.filter(e => Date.parse(e.at) < from)).values()].filter(o => o.state !== 'open' && final.get(o.id)!.state === o.state).map(o => o.id));
+}
+
 type Arm = 'pilot' | 'control';
 const METRICS = ['uselessLow', 'uselessHigh', 'waitHours', 'reviewMinutes', 'ownerQuestions', 'ownerMinutes', 'missedChanges', 'provenShare'] as const;
 type Figures = Record<typeof METRICS[number], number | null>;
@@ -176,7 +185,8 @@ function compareArms(ex: Export, recs: ReturnType<typeof recommendations>, skip:
   const from = Date.parse(ex.coverage.from), to = Date.parse(ex.coverage.to);
   const group = new Map<string, Arm>();
   for (const e of ordered(ex.events)) if (e.type === 'group' && !group.has(e.case)) group.set(e.case, e.group);
-  const all = [...obligations(ex.events).values()].filter(o => !(o.state === 'proven' && o.provenAt! < from));
+  const settled = settledBefore(ex.events, from);
+  const all = [...obligations(ex.events).values()].filter(o => !settled.has(o.id));
   const rows = all.map(o => ({ o, arm: group.get(o.declaredBy), stratum: ex.cases.find(c => c.id === o.declaredBy)!.stratum,
     // hours to the proof or to the window end; possible is how long the window could have watched it
     hours: ((o.state === 'proven' ? o.provenAt! : to) - Math.max(o.openedAt, from)) / HOUR, possible: (to - Math.max(o.openedAt, from)) / HOUR })).filter(r => r.arm && !skip.has(r.o.declaredBy));
@@ -238,22 +248,38 @@ function recommendations(ex: Export, batches: any[]) {
     token(b.reviewer, 'reviewer');
     const slice = blind(ex, b.sliceAt), cut = Date.parse(b.sliceAt);
     if (sliceSha(slice) !== b.sliceSha256) fail(`recommendations at ${b.sliceAt}: the slice hash differs, so they were not made on this export's blind slice`);
-    const before = [...obligations(slice.events).values()];
-    return list(b.recommendations, 'recommendations').map((r: Rec) => {
+    const known = ex.events.filter(e => Date.parse(e.recordedAt) <= cut), before = [...obligations(known).values()];
+    // Not yet proven or waived: a lost one can still be taken up again, so stopping its case is judged too.
+    const unsettled = (id: string) => before.filter(o => o.holder === id && (o.state === 'open' || o.state === 'lost'));
+    const items: Rec[] = list(b.recommendations, 'recommendations');
+    // What the whole file would do, as events at the cut: obligations() stays the one owner of what is then lost.
+    const advice: Ev[] = [];
+    for (const r of items) {
       only(r, ['case', 'action', 'responsible', 'source', 'continueWhen', 'minutes', 'dispositions'], 'recommendation');
+      oneOf(r.action, ACTIONS, 'action');
+      const event = (type: string, more: object) => advice.push({ case: r.case, type, at: b.sliceAt, recordedAt: b.sliceAt, ...more });
+      for (const [id, m] of Object.entries(r.dispositions ?? {})) {
+        if (m === 'stays') continue;
+        if (m && typeof m === 'object' && 'to' in m) { only(m, ['to', 'as'], 'disposition'); token(m.to, 'disposition.to'); if (m.as !== undefined) token(m.as, 'disposition.as'); event('transfer', { obligation: id, to: m.to, as: m.as }); }
+        else { only(m, ['decision'], 'disposition'); event('waive', { obligation: id, decision: token((m as any).decision, 'disposition.decision') }); }
+      }
+      event('action', { action: r.action, responsible: r.responsible, source: r.source, continueWhen: r.continueWhen });
+    }
+    const after = obligations([...known, ...advice]);
+    return items.map((r: Rec) => {
       if (!slice.cases.some(c => c.id === r.case)) fail(`recommendation for ${r.case}: the case is not in the slice`);
       if (done.has(`${cut} ${r.case}`)) fail(`recommendation for ${r.case}: two for one slice time`);
       done.add(`${cut} ${r.case}`);
-      oneOf(r.action, ACTIONS, 'action'); minutes(r.minutes, 'minutes');
+      minutes(r.minutes, 'minutes');
       for (const k of ['responsible', 'source', 'continueWhen'] as const) if (r[k] !== undefined) token(r[k], k);
-      const open = before.filter(o => o.holder === r.case && o.state === 'open');
+      const open = unsettled(r.case);
       const moves = r.dispositions ?? {}, gaps: string[] = [];
       for (const [id, m] of Object.entries(moves)) {
-        if (!open.some(o => o.id === id)) fail(`recommendation for ${r.case}: ${id} is not an open obligation of the case at the cut`);
-        if (m !== 'stays') { only(m, 'to' in m ? ['to', 'as'] : ['decision'], 'disposition'); Object.values(m).forEach(v => token(v, 'disposition')); }
+        if (!open.some(o => o.id === id)) fail(`recommendation for ${r.case}: ${id} is not an unsettled obligation of the case at the cut`);
         if (m !== 'stays' && 'to' in m && (!slice.cases.some(c => c.id === m.to) || m.to === r.case || (m.as !== undefined && !before.some(o => o.id === m.as && o.id !== id)))) gaps.push(`${id}: successor or covering obligation is not visible in the slice`);
       }
-      if (r.action === 'stop' || r.action === 'merge') for (const o of open) if (!moves[o.id] || moves[o.id] === 'stays') gaps.push(`${o.id}: no successor or decision for the remainder`);
+      const closes = r.action === 'stop' || r.action === 'merge';
+      for (const o of open) if ((closes || (moves[o.id] && moves[o.id] !== 'stays')) && after.get(o.id)!.state === 'lost') gaps.push(`${o.id}: no successor or decision keeps it`);
       if (r.action === 'merge' && !Object.values(moves).some(m => m !== 'stays' && 'to' in m)) gaps.push('merge names no successor');
       if (r.action === 'defer' && !(r.responsible && r.source && r.continueWhen)) gaps.push('defer lacks responsible, source or condition');
       const performed = ordered(ex.events).find(e => e.type === 'action' && e.case === r.case && Date.parse(e.at) > cut)?.action ?? null;
@@ -287,7 +313,8 @@ export function compare(ex: Export, batches: any[], pilot?: { minCases: number }
   }
   const changed = new Set([...groups].filter(([, g]) => g.size > 1).map(([id]) => id));
   const assigned = compareArms(ex, recs, new Set()), unchanged = changed.size ? compareArms(ex, recs, changed) : assigned;
-  const pilotLost = report.lost.filter(l => groups.get(final.find(o => o.id === l.obligation)!.declaredBy)?.has('pilot'));
+  const settled = settledBefore(ex.events, from);
+  const pilotLost = report.lost.filter(l => !settled.has(l.obligation) && groups.get(final.find(o => o.id === l.obligation)!.declaredBy)?.has('pilot'));
   const reasons = missing.map(k => `${k} coverage unknown`);
   if (!Number.isSafeInteger(pilot.minCases) || pilot.minCases < 1) reasons.push('no minimum number of cases was set before the comparison');
   if (to - from < 48 * HOUR) reasons.push('window shorter than 48 hours');
@@ -302,7 +329,7 @@ export function compare(ex: Export, batches: any[], pilot?: { minCases: number }
   const advised = new Set(recs.filter(r => Date.parse(r.sliceAt) >= from).map(r => r.case));
   if (ungrouped.length) reasons.push('cases without a group');
   if (!advised.size || [...groups].some(([id, g]) => g.has('pilot') && !changed.has(id) && !advised.has(id))) reasons.push('pilot cases without a recommendation in the window');
-  if ([...groups].some(([id, g]) => g.has('control') && !changed.has(id) && advised.has(id))) reasons.push('a recommendation was given to a control case');
+  if ([...groups].some(([id, g]) => g.has('control') && !changed.has(id) && recs.some(r => r.case === id))) reasons.push('a recommendation was given to a control case');
   const worse = reasons.length ? [] : [...new Set([...judge(assigned), ...judge(unchanged)])];
   const verdict = pilotLost.length && !missing.includes('obligations') ? 'stop' : reasons.length ? 'inconclusive' : worse.length ? 'not_improved' : 'improved';
   return { ...report, mode: 'pilot', arms: assigned, withoutGroupChanges: unchanged, groupChanged: [...changed], ungrouped, pilotLost, verdict, reasons: [...new Set(reasons)], worse };

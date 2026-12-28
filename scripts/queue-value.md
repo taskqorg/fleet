@@ -63,18 +63,18 @@ The tool cuts the export again at `sliceAt` and refuses the file when the hash d
 |---|---|---|
 | `continue` | Go on as before. | — |
 | `change_approach` | Go on differently. | — |
-| `merge` | Fold into another case. | every open obligation has a successor or a decision, and at least one a successor |
+| `merge` | Fold into another case. | a successor or a decision keeps every unsettled obligation, and at least one has a successor |
 | `defer` | Wait. | `responsible`, `source` and `continueWhen` are named |
-| `stop` | End it. | every open obligation has a successor or a decision |
+| `stop` | End it. | a successor or a decision keeps every unsettled obligation |
 | `discuss` | Ask through the existing question mechanism. | — |
 
-An obligation not named in `dispositions` stays on its case.
+An obligation not named in `dispositions` stays on its case. Unsettled means not proven and not waived, a lost one included. A successor keeps an obligation only if, after all advice of the file, it is not lost there.
 
 ## Rules of the comparison
 
-- **Lost:** an obligation with no proof and no decision that sits on a cancelled or screened-out case, on a case last stopped or merged, or on a case deferred without responsible, source and condition. It follows transfers and `as`. Cancellation is never a result.
+- **Lost:** an obligation with no proof and no decision that sits on a cancelled or screened-out case, on a case last stopped or merged, or on a case deferred without responsible, source and condition. It follows transfers and `as`. Cancellation is never a result, and `discuss` does not resume a case. At one time the later `recordedAt`, then the later line, happened last. What was already lost or waived at the window start and still is stays in `lost` but out of the pilot comparison.
 - **Useless repeat:** an attempt whose `input` already ended without progress on that case, and that itself ends without progress. A later success is not useless. An unfinished repeat counts only in the upper bound. An unknown input is unknown.
-- **Wait:** hours from the obligation (or the window start) to its proof, as a Kaplan-Meier restricted mean up to a horizon both groups could observe. Open obligations count the time observed. Lost and waived ones wait the whole horizon.
+- **Wait:** hours from the obligation (or the window start) to its proof (never before the transfer to a covering obligation), as a Kaplan-Meier restricted mean up to a horizon both groups could observe. Open obligations count the time observed. Lost and waived ones wait the whole horizon.
 - **Review effort:** minutes of `review` events, plus in the pilot group the minutes of its recommendations.
 - **Owner load:** questions and minutes. **Missed change:** no `review` named it by the window end; `lagHours` and `blindAttempts` (attempts started before anyone saw it) are its price.
 - All group figures are per original obligation, weighted over the strata both groups have. With group changes the comparison runs twice, by first assignment and without the changed cases.
