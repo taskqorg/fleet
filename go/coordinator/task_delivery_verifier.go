@@ -92,6 +92,24 @@ func deliveryCheckProblem(q *Request, p db.Problem) error {
 	return nil
 }
 
+// deliveryCheckTakeovers names what the run can read: problem_get and problem_history need a code, and it cannot list.
+func deliveryCheckTakeovers(q *Request, t db.Task) (string, error) {
+	s, err := liveCheckSubjectFor(q, t)
+	if err != nil || s.installedAt.IsZero() {
+		return "", err
+	}
+	targets, err := q.db().TaskDeliveryCheckTakeovers(q.ctx(), db.TaskDeliveryCheckTakeoversParams{
+		ProjectID: s.projectID, Since: tsOf(&s.installedAt),
+	})
+	if err != nil || len(targets) == 0 {
+		return "", err
+	}
+	for i := range targets {
+		targets[i] = strings.TrimPrefix(targets[i], "problem:")
+	}
+	return "\nProblems of this project with a takeover acceptance recorded since the installation, latest first (at most 40): " + strings.Join(targets, ", ") + ".", nil
+}
+
 // deliveryCheckOperations: the reads as tools of this profile and director, or why the run gets none.
 func deliveryCheckOperations(profile json.RawMessage, person *Person, reads []string) ([]agentOperation, string) {
 	out := []agentOperation{}
@@ -182,7 +200,12 @@ func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestI
 			" A passing summary names each measurement behind it on its own line, Measurement: <id>, at least one with a count above zero, and states the unit, the denominator and the comparison."
 	}
 	if slices.ContainsFunc(reads, deliveryProblemReadName.MatchString) {
-		input += " Do not change a Problem. In the summary name each observed Problem code, the event numbers from its history and what is current now. An observation of another task's work, or one that the installed release did not produce, is not a pass."
+		input += " Do not change a Problem. In the summary name each observed Problem code, the event numbers from its history and what is current now. A Problem whose work names another task still counts. An event from before the installation is not a pass."
+		takeovers, err := deliveryCheckTakeovers(q, t)
+		if err != nil {
+			return nil, err
+		}
+		input += takeovers
 	}
 	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
 		return admitFreshDeliveryCheck(q, t, gap, requestID, input, func(s *agentSession) {
