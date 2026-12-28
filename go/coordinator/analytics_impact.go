@@ -360,8 +360,8 @@ func impactReplyOf(in impactIn) contract.AnalyticsImpactReply {
 			c.Share = &contract.ImpactShare{Attempts: recorded, Of: calls[k.tool], Population: "calls"}
 		case launchCount > 0:
 			c.ShareUnknown = new("no placement decision of these launches is in the window")
-		case strings.HasPrefix(k.tool, "/") || recorded == 0:
-			c.ShareUnknown = new("successful calls of this tool are not recorded as calls")
+		case recorded == 0:
+			c.ShareUnknown = new("no call record to count against: a tool block of a run, or a call whose record is not kept")
 		default:
 			c.ShareUnknown = new("the recorded calls of this tool do not cover its failures")
 		}
