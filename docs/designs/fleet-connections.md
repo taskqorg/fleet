@@ -397,7 +397,7 @@ run its connections (§4), whatever the host's own harness settings say.
     replaces its connections with the current list when it exists (`connections_token_set`, the value stays), and
     answers the one command to run on that machine. A new value is answered once, inside the command; a refresh answers
     the command without one. `reissue: true` mints a new value and revokes the old one. Another person's live token is
-    refused (409): they, or an owner, disconnect it first.
+    refused (409) until it is disconnected.
 *   **The command:** `fleet-executor local-agent <harness>` (the token, when new, on standard input). It writes the
     token to `~/.config/fleet/tokens/<machine>-<harness>` (0600), asks the gateway for the token's connections
     (`POST /v1/call/-/connections` with the token, the one gateway path other hosts reach: the specs the snapshot

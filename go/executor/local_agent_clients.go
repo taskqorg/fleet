@@ -186,7 +186,7 @@ func (a *localAgentRun) drop(f clientFile, name string) error {
 	return nil
 }
 
-// editCodexEntry rewrites only the command and the gateway URL lines of a server's tables, as `codex mcp add` wrote them.
+// editCodexEntry rewrites only the command, args and gateway URL lines of a server's tables, as `codex mcp add` wrote them.
 func editCodexEntry(path, name, exe, gateway string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -199,12 +199,14 @@ func editCodexEntry(path, name, exe, gateway string) error {
 			table = t
 		case table == "[mcp_servers."+name+"]" && strings.HasPrefix(t, "command ="):
 			lines[i], done = "command = "+strconv.Quote(exe), done+1
+		case table == "[mcp_servers."+name+"]" && strings.HasPrefix(t, "args ="):
+			lines[i], done = `args = ["mcp", "connection", `+strconv.Quote(name)+`]`, done+1
 		case table == "[mcp_servers."+name+".env]" && strings.HasPrefix(t, "FLEET_GATEWAY_URL ="):
 			lines[i], done = "FLEET_GATEWAY_URL = "+strconv.Quote(gateway), done+1
 		}
 	}
-	if done != 2 {
-		return fmt.Errorf("%s: [mcp_servers.%s] is out of date and not in the form Codex writes: correct its command and FLEET_GATEWAY_URL by hand", path, name)
+	if done != 3 {
+		return fmt.Errorf("%s: [mcp_servers.%s] is out of date and not in the form Codex writes: correct its command, args and FLEET_GATEWAY_URL by hand", path, name)
 	}
 	return writeSettings(path, []byte(strings.Join(lines, "\n")))
 }
@@ -265,13 +267,21 @@ func (a *localAgentRun) register(names []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	refused := map[string]bool{}
+	refused, off := map[string]bool{}, map[string]bool{}
+	for _, f := range files {
+		for n, e := range f.servers {
+			off[n] = off[n] || e.Disabled && a.owns(n, e)
+		}
+	}
 	for _, f := range files {
 		for _, n := range names {
 			e, exists := f.servers[n]
 			switch {
 			case exists && !a.owns(n, e):
 				fmt.Fprintf(a.out, "%s: %s has a server of this name that this token does not own; left as it is. Rename or remove it, then run again\n", n, f.path)
+				refused[n] = true
+				continue
+			case !exists && off[n]: // disabled in the client's other file: not added here either
 				refused[n] = true
 				continue
 			case exists && e.Disabled:
