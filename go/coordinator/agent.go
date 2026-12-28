@@ -413,8 +413,9 @@ type agentExecution struct {
 	AutomaticStop         string                 `json:"automaticStop,omitempty"`
 	StopDetail            string                 `json:"stopDetail,omitempty"`
 	WaitDetail            string                 `json:"waitDetail,omitempty"`
-	OOMFree               *float64               `json:"oomFree,omitempty"`
-	OOMRetryStarted       bool                   `json:"oomRetryStarted,omitempty"`
+	OOMFree               *float64                    `json:"oomFree,omitempty"`
+	OOMRetryStarted       bool                        `json:"oomRetryStarted,omitempty"`
+	ScopeMemory           *contract.WorkerScopeMemory `json:"scopeMemory,omitempty"`
 	Error                 string                 `json:"error,omitempty"`
 	Problem               string                 `json:"problem,omitempty"`
 	BotContext            *botExecutionContext   `json:"botContext,omitempty"`

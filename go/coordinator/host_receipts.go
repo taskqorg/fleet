@@ -674,6 +674,15 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			e.OOMFree = load.MemFree
 		}
 	}
+	if (!wasFinal || restore) && b.ProcessClosed != nil {
+		var closed contract.ProcessClosed
+		if json.Unmarshal(b.ProcessClosed.Data, &closed) == nil && closed.ScopeMemory != nil && closed.ScopeMemory.Validate() == nil {
+			sm := closed.ScopeMemory
+			if sm.PeakBytes != nil || sm.SampledPeakBytes != nil || sm.LimitBytes != nil || sm.ParentLimitBytes != nil || sm.OomCause != nil {
+				e.ScopeMemory = sm
+			}
+		}
+	}
 	// The registered cause replaces one that an event of the run recorded before. A restored run keeps the abandonment
 	// marker until it is restored (abandonedAgentRun).
 	recordDeaf := func() error {

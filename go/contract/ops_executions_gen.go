@@ -1317,6 +1317,7 @@ type ExecutionStatusReply struct {
 	RecheckAfter         *string                    `json:"recheckAfter,omitempty"`
 	Report               json.RawMessage            `json:"report"`
 	Resume               map[string]json.RawMessage `json:"resume"`
+	ScopeMemory          *WorkerScopeMemory         `json:"scopeMemory,omitempty"`
 	SessionId            *string                    `json:"sessionId"`
 	StalledProblem       *ExecutionStallProblem     `json:"stalledProblem,omitempty"`
 	StartHandout         *ExecutionStartHandout     `json:"startHandout,omitempty"`
@@ -1336,6 +1337,11 @@ func (v *ExecutionStatusReply) Validate() error {
 	}
 	if v.Resume == nil {
 		return Missing("resume")
+	}
+	if v.ScopeMemory != nil {
+		if err := Check(v.ScopeMemory, "scopeMemory"); err != nil {
+			return err
+		}
 	}
 	if v.StalledProblem != nil {
 		if err := Check(v.StalledProblem, "stalledProblem"); err != nil {

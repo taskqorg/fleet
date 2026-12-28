@@ -2202,6 +2202,35 @@
         "pushed": {"type": "boolean", "description": "Whether the branch head matches the executor's local remote-tracking ref. Absent when unknown."}
       }
     },
+    "WorkerOOMCause": {
+      "type": "string",
+      "enum": ["scope_limit", "parent_limit", "host_pressure", "unknown"]
+    },
+    "WorkerScopeMemory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "peakBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampledPeakBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limitBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parentLimitBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oomCause": {
+          "$ref": "#/$defs/WorkerOOMCause"
+        }
+      }
+    },
     "ProcessClosed": {
       "type": "object",
       "additionalProperties": false,
@@ -2232,6 +2261,9 @@
         },
         "resources": {
           "$ref": "#/$defs/ExecutionResourceSummary"
+        },
+        "scopeMemory": {
+          "$ref": "#/$defs/WorkerScopeMemory"
         }
       },
       "required": [

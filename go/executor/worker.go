@@ -1321,13 +1321,16 @@ func writeWorkerExit(workerDir string, ex workerExit) error {
 // ---- Poller-side worker client & reattachment ----
 
 type liveWorker struct {
-	dir          string
-	sock         string
-	trial        *[2]string
-	lastSeq      uint64
-	offset       int64
-	scoped       bool
-	scopePeak    uint64
+	dir            string
+	sock           string
+	trial          *[2]string
+	lastSeq        uint64
+	offset         int64
+	scoped         bool
+	scopePeak      uint64
+	scopeOOM       uint64
+	scopeKillNoOOM bool
+	ancestorOOM    ancestorOOMSnapshot
 	noStartReply bool
 }
 
@@ -1402,7 +1405,11 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	}
 
 	var lock *os.File
+	var ancestorOOM ancestorOOMSnapshot
 	if spec.Scoped {
+		if e.workerSlicePath != "" {
+			ancestorOOM = snapshotAncestorOOM(e.workerSlicePath)
+		}
 		lock, err = lockWorker(wdir)
 		if err != nil {
 			pw.Close()
@@ -1442,7 +1449,7 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 			if state := cmd.ProcessState; state != nil && !state.Exited() {
 				return &live{
 					command: c, native: spec.Native, seq: spec.InitialSeq, trial: spec.Trial, started: time.Now(),
-					worker: &liveWorker{dir: wdir, scoped: true, noStartReply: true},
+					worker: &liveWorker{dir: wdir, scoped: true, noStartReply: true, ancestorOOM: ancestorOOM},
 				}, nil
 			}
 			return nil, unconfirmed(errors.New("scoped worker exited without reporting start status. Check the systemd user manager"))
@@ -1473,10 +1480,11 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		trial:       spec.Trial,
 		nativeSpawn: rep.NativeSpawn,
 		worker: &liveWorker{
-			dir:    wdir,
-			sock:   readWorkerSockPath(wdir),
-			trial:  spec.Trial,
-			scoped: spec.Scoped,
+			dir:         wdir,
+			sock:        readWorkerSockPath(wdir),
+			trial:       spec.Trial,
+			scoped:      spec.Scoped,
+			ancestorOOM: ancestorOOM,
 		},
 	}
 	if rep.MCPDir != "" {
@@ -1799,11 +1807,23 @@ func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool, me
 	case cleanupErr != nil:
 		status = "unknown"
 	}
+	interrupted := contract.ExecutionResourceMissingReasonInterrupted
+	res := &contract.ExecutionResourceSummary{CpuMissingReason: &interrupted}
+	if !l.started.IsZero() {
+		active := max(int64(0), time.Since(l.started).Milliseconds())
+		res.ActiveMs = &active
+	}
+	if memory.Peak > 0 {
+		peak := int64(memory.Peak)
+		res.PeakMemoryBytes = &peak
+	} else {
+		res.MemoryMissingReason = &interrupted
+	}
 	// The worker may have emitted more events than this poller observed.
 	exit := workerExit{
 		Status: status, OOMKilled: oom, Stopped: l.stopped,
 		Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
-		Orphans: orphans, ScopeMemory: memory,
+		Orphans: orphans, ScopeMemory: memory, Resources: res,
 	}
 	if cleanupErr != nil {
 		exit.CleanupUnknown = true
@@ -1839,6 +1859,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		ObservedOwnedProcessesRemaining: ownedRemaining,
 		CleanupUnknown:                  ex.CleanupUnknown,
 		Resources:                       ex.Resources,
+		ScopeMemory:                     ex.ScopeMemory.contract(),
 		StderrTail:                      ex.StderrTail,
 	}
 	if ex.StdoutClosed && !ex.CleanupUnknown && !ex.ProcessesUnresolved && ex.Status != "unknown" {

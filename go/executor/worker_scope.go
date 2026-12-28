@@ -111,9 +111,169 @@ func memoryBytes(value string) uint64 {
 }
 
 type workerScopeMemory struct {
-	Peak        uint64 `json:"peakBytes,omitempty"`
-	Limit       uint64 `json:"limitBytes,omitempty"`
-	SampledPeak uint64 `json:"sampledPeakBytes,omitempty"`
+	Peak        uint64                  `json:"peakBytes,omitempty"`
+	Limit       uint64                  `json:"limitBytes,omitempty"`
+	SampledPeak uint64                  `json:"sampledPeakBytes,omitempty"`
+	ParentLimit uint64                  `json:"parentLimitBytes,omitempty"`
+	OOMCause    contract.WorkerOOMCause `json:"oomCause,omitempty"`
+}
+
+func (m workerScopeMemory) contract() *contract.WorkerScopeMemory {
+	if m.Peak == 0 && m.Limit == 0 && m.SampledPeak == 0 && m.ParentLimit == 0 && m.OOMCause == "" {
+		return nil
+	}
+	out := &contract.WorkerScopeMemory{}
+	if m.Peak > 0 {
+		v := int64(m.Peak)
+		out.PeakBytes = &v
+	}
+	if m.SampledPeak > 0 {
+		v := int64(m.SampledPeak)
+		out.SampledPeakBytes = &v
+	}
+	if m.Limit > 0 {
+		v := int64(m.Limit)
+		out.LimitBytes = &v
+	}
+	if m.ParentLimit > 0 {
+		v := int64(m.ParentLimit)
+		out.ParentLimitBytes = &v
+	}
+	if m.OOMCause != "" {
+		cause := m.OOMCause
+		out.OomCause = &cause
+	}
+	return out
+}
+
+type cgroupOOMEvents struct {
+	oom     uint64
+	oomKill uint64
+}
+
+func readCgroupOOMEvents(group string) (cgroupOOMEvents, bool) {
+	b, err := os.ReadFile(filepath.Join(group, "memory.events.local"))
+	if err != nil {
+		return cgroupOOMEvents{}, false
+	}
+	var ev cgroupOOMEvents
+	var hasOOM, hasKill bool
+	for line := range strings.SplitSeq(string(b), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "oom":
+			ev.oom, hasOOM = n, true
+		case "oom_kill":
+			ev.oomKill, hasKill = n, true
+		}
+	}
+	return ev, hasOOM && hasKill
+}
+
+type ancestorOOMSnapshot struct {
+	oom      map[string]uint64
+	complete bool
+}
+
+func snapshotAncestorOOM(slicePath string) ancestorOOMSnapshot {
+	return snapshotAncestorOOMUnder("/sys/fs/cgroup", slicePath)
+}
+
+func snapshotAncestorOOMUnder(cgroupRoot, slicePath string) ancestorOOMSnapshot {
+	snap := ancestorOOMSnapshot{oom: map[string]uint64{}}
+	if slicePath == "" || cgroupRoot == "" {
+		return snap
+	}
+	root := filepath.Clean(cgroupRoot)
+	dir := filepath.Clean(slicePath)
+	prefix := root + string(filepath.Separator)
+	if !strings.HasPrefix(dir, prefix) {
+		return snap
+	}
+	complete := true
+	for dir != root && strings.HasPrefix(dir, prefix) {
+		ev, ok := readCgroupOOMEvents(dir)
+		if !ok {
+			complete = false
+		} else {
+			snap.oom[dir] = ev.oom
+		}
+		next := filepath.Dir(dir)
+		if next == dir {
+			break
+		}
+		dir = next
+	}
+	snap.complete = complete && len(snap.oom) > 0
+	return snap
+}
+
+func detectAncestorOOM(slicePath string, before ancestorOOMSnapshot) (triggered bool, parentLimit uint64, complete bool) {
+	return detectAncestorOOMUnder("/sys/fs/cgroup", slicePath, before)
+}
+
+func detectAncestorOOMUnder(cgroupRoot, slicePath string, before ancestorOOMSnapshot) (triggered bool, parentLimit uint64, complete bool) {
+	if slicePath == "" || len(before.oom) == 0 {
+		return false, 0, false
+	}
+	after := snapshotAncestorOOMUnder(cgroupRoot, slicePath)
+	root := filepath.Clean(cgroupRoot)
+	dir := filepath.Clean(slicePath)
+	prefix := root + string(filepath.Separator)
+	for dir != root && strings.HasPrefix(dir, prefix) {
+		prev, hadPrev := before.oom[dir]
+		curr, hasCurr := after.oom[dir]
+		if hadPrev && hasCurr && curr > prev {
+			triggered = true
+			if parentLimit == 0 {
+				parentLimit = memoryBytes(cgroupValue(dir, "memory.max"))
+			}
+		}
+		next := filepath.Dir(dir)
+		if next == dir {
+			break
+		}
+		dir = next
+	}
+	complete = before.complete && after.complete
+	return triggered, parentLimit, complete
+}
+
+func classifyWorkerOOM(memory workerScopeMemory, scopeOOM uint64, scopeKillWithoutLocalOOM, ancestorOOM, ancestorsComplete bool) contract.WorkerOOMCause {
+	if scopeOOM > 0 {
+		return contract.WorkerOOMCauseScopeLimit
+	}
+	if ancestorOOM {
+		return contract.WorkerOOMCauseParentLimit
+	}
+	if memory.Limit > 0 && memory.Peak >= memory.Limit {
+		return contract.WorkerOOMCauseScopeLimit
+	}
+	if ancestorsComplete && (memory.Limit == 0 || scopeKillWithoutLocalOOM) {
+		return contract.WorkerOOMCauseHostPressure
+	}
+	return contract.WorkerOOMCauseUnknown
+}
+
+func sampleWorkerScope(l *live, slicePath string) {
+	if !l.worker.scoped || slicePath == "" {
+		return
+	}
+	scope := filepath.Join(slicePath, workerScope(l.worker.dir))
+	l.worker.scopePeak = max(l.worker.scopePeak, memoryBytes(cgroupValue(scope, "memory.peak")))
+	if ev, ok := readCgroupOOMEvents(scope); ok {
+		l.worker.scopeOOM = max(l.worker.scopeOOM, ev.oom)
+		if ev.oomKill > 0 && ev.oom == 0 {
+			l.worker.scopeKillNoOOM = true
+		}
+	}
 }
 
 func workerGoProcs() string {

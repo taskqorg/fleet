@@ -999,6 +999,12 @@ func executionSpan(execution string, l *live) {
 	if memory.Limit > 0 {
 		s.Set("fleet.worker.memory_limit_bytes", strconv.FormatUint(memory.Limit, 10))
 	}
+	if memory.ParentLimit > 0 {
+		s.Set("fleet.worker.memory_parent_limit_bytes", strconv.FormatUint(memory.ParentLimit, 10))
+	}
+	if memory.OOMCause != "" {
+		s.Set("fleet.worker.oom_cause", string(memory.OOMCause))
+	}
 	switch {
 	case l.workerExit.TimedOut:
 		s.Fail("timeout")

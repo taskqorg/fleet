@@ -1081,10 +1081,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		}
 		return e.finishWorkerRun(execution, l, ex)
 	}
-	if l.worker.scoped && e.workerSlicePath != "" {
-		scope := filepath.Join(e.workerSlicePath, workerScope(l.worker.dir))
-		l.worker.scopePeak = max(l.worker.scopePeak, memoryBytes(cgroupValue(scope, "memory.peak")))
-	}
+	sampleWorkerScope(l, e.workerSlicePath)
 	alive, lerr := workerLockAlive(l.worker.dir)
 	if lerr == nil && !alive {
 		ex, hasExit, err = readWorkerExit(l.worker.dir)
@@ -1095,6 +1092,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			return false, err
 		}
 		if l.worker.scoped {
+			sampleWorkerScope(l, e.workerSlicePath)
 			pending, oom, settled, memory := workerScopeExit(e.baseCtx(), l.worker.dir)
 			if pending {
 				return false, nil
@@ -1102,6 +1100,14 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
 				if memory.Peak == 0 {
 					memory.SampledPeak = l.worker.scopePeak
+				}
+				if oom {
+					sampleWorkerScope(l, e.workerSlicePath)
+					ancestorTriggered, parentLimit, ancestorsComplete := detectAncestorOOM(e.workerSlicePath, l.worker.ancestorOOM)
+					if parentLimit > 0 {
+						memory.ParentLimit = parentLimit
+					}
+					memory.OOMCause = classifyWorkerOOM(memory, l.worker.scopeOOM, l.worker.scopeKillNoOOM, ancestorTriggered, ancestorsComplete)
 				}
 				return e.finishScopedWorkerRun(execution, l, oom, memory)
 			}
