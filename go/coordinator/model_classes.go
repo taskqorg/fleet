@@ -101,7 +101,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 			return nil, err
 		}
 		excludeZeroShare(e, installation, marked, out)
-		return out, nil
+		return a.continuationFallbackCandidates(q, e, k, out, installation)
 	}
 	cfg, err := contract.ParseProfile(e.AgentConfig)
 	if err != nil {
@@ -189,9 +189,10 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 			out = append(out, &candidate{Harness: harness, Model: model.Model, Effort: model.Effort, Skipped: err.Error(), Cause: cause})
 			continue
 		}
+		profile := json.RawMessage(jsonBytes(resolved))
 		trial, spec := *e, *e.Dispatch
 		spec.selectHarness(harness)
-		trial.Dispatch, trial.Model, trial.requireProbedModels = &spec, model.Model, tier.Id == codingClass
+		trial.Dispatch, trial.AgentConfig, trial.Model, trial.requireProbedModels = &spec, profile, model.Model, tier.Id == codingClass
 		ranked, err := a.rankFixedCandidates(q, &trial, k)
 		if err != nil {
 			return nil, err
@@ -199,7 +200,6 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 		if len(ranked) == 0 {
 			ranked = []*candidate{{Harness: harness, Model: model.Model, Skipped: "No compatible host and subscription", Cause: cause, noRoute: true}}
 		}
-		profile := json.RawMessage(jsonBytes(resolved))
 		for _, c := range ranked {
 			c.Effort, c.modelClassRef, c.modelProfile = model.Effort, ref, profile
 		}
@@ -225,6 +225,127 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 	return out, nil
 }
 
+// durableHarnessRefusal reports whether a candidate's refusal is a durable incompatibility for its harness
+// (not a transient busy, pause, quota, budget, or fresh startup measurement wait).
+func durableHarnessRefusal(c *candidate, k *dispatchContext, now int64) bool {
+	if c == nil || c.Skipped == "" || c.Stop {
+		return false
+	}
+	code, _ := ClassifyCauseString(c.Cause)
+	switch code {
+	case RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalHostRequiredPlatform, RefusalHostDesignPlatform,
+		RefusalHostPathMissing, RefusalHostTrust, RefusalHostHolder, RefusalSubscriptionNotTaken, RefusalSubscriptionModel,
+		RefusalSubscriptionHarness, RefusalPlacementHarness, RefusalHostSubscriptionHarness, RefusalDirectorSubscription,
+		RefusalPlacementHomeLogin, RefusalHostRemoved, RefusalPlacementRequestedSubscription, RefusalHostRequested,
+		RefusalHostAvoided,
+		RefusalHostAntigravitySandboxWrite, RefusalHostWorktreeReadOnly, RefusalHostRoots, RefusalHostReviewCheckout,
+		RefusalHostCapabilityVersion, RefusalHostWorkspaceVersion, RefusalHostStartAccess, RefusalHostTool,
+		RefusalSubscriptionNotReady, RefusalSubscriptionRefused, RefusalReadinessSignInExpired:
+		return true
+	case RefusalHostAntigravitySandboxMeasuring:
+		if k == nil || c.Host == "" {
+			return false
+		}
+		if k.sandboxProbeUnknown[c.Host] {
+			return true
+		}
+		since := k.sandboxProbeSince[c.Host]
+		return since > 0 && now-since >= continuationHostWait
+	default:
+		return false
+	}
+}
+
+// continuationFallbackCandidates evaluates alternate harnesses of the session's pinned model class when a
+// class-backed continuation cannot start on its bound harness because every route for that harness is durably
+// incompatible and its home is not holding. Pinned profiles, native forks, bots, reviewers, pipeline steps,
+// Lab trials, explicit workspace/directory bindings, and transiently busy/paused/quota/budget waits stay put.
+func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k *dispatchContext, out []*candidate, installation contract.PersonSettings) ([]*candidate, error) {
+	if len(out) == 0 || e.SessionID == "" || e.Dispatch == nil || e.Dispatch.Reviewer != "" ||
+		e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.BotContext != nil ||
+		deref(e.Dispatch.WorkingDirectory) != "" || deref(e.Dispatch.WorkspaceKey) != "" {
+		return out, nil
+	}
+	best, _, held := dispatchChoice(out)
+	if best != nil || held != nil || stopped(out) {
+		return out, nil
+	}
+	now := nowMs()
+	for _, c := range out {
+		if !durableHarnessRefusal(c, k, now) {
+			return out, nil
+		}
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if err != nil || s.ModelBinding == nil || s.ModelBinding.Class.Id == "" ||
+		deref(s.Role) == "reviewer" || deref(s.BotID) != "" || s.ForkNativeSessionID != "" {
+		return out, err
+	}
+	boundProfile, _ := profileOf(e.AgentConfig)
+	if boundProfile.ID == "" || s.ModelBinding.Profile.Id != boundProfile.ID {
+		return out, nil
+	}
+	profileRows, err := definitionsOf(q.ctx(), q.db(), definitionFilter{
+		kind: string(contract.DefinitionKindAgent), id: s.ModelBinding.Profile.Id, revision: s.ModelBinding.Profile.Revision,
+	})
+	if err != nil || len(profileRows) == 0 || profileRows[0].ContentSha != s.ModelBinding.Profile.ContentSha {
+		return out, err
+	}
+	cfg, err := contract.ParseProfile(profileRows[0].Content)
+	if err != nil || cfg.ModelClass == nil || *cfg.ModelClass != s.ModelBinding.Class.Id {
+		return out, nil
+	}
+	class, err := pinnedModelClass(q, s.ModelBinding.Class)
+	if err != nil {
+		var he *HTTPError
+		if asHTTP(err, &he) && he.Code < 500 {
+			return out, nil
+		}
+		return nil, err
+	}
+	currentHarness := harnessOfProfile(e.AgentConfig)
+	altClass := contract.ModelClassDefinition{Id: class.Id}
+	for _, m := range class.Candidates {
+		if string(m.Harness) != currentHarness {
+			altClass.Candidates = append(altClass.Candidates, m)
+		}
+	}
+	if len(altClass.Candidates) == 0 {
+		return out, nil
+	}
+	ps, err := k.directorSettings(q, deref(e.DirectedBy))
+	if err != nil {
+		return nil, err
+	}
+	ps = effectiveBalanceSettings(installation, ps, now)
+	classRef := s.ModelBinding.Class
+	alt, err := a.rankModelTier(q, e, k, cfg, &classRef, altClass, ps, now, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(alt) == 0 {
+		return out, nil
+	}
+	for _, c := range alt {
+		c.continuationSwitch = true
+	}
+	if to := slices.IndexFunc(alt, func(c *candidate) bool { return c.Skipped == "" }); to >= 0 {
+		if fromHost := deref(e.Dispatch.Last); fromHost != "" {
+			move := &placementMove{
+				Host:    fromHost,
+				Account: e.Dispatch.LastAccount,
+				Cause:   out[0].Cause,
+				Reason:  out[0].Skipped,
+			}
+			if readOnly := deref(e.Dispatch.Access) == "read" && e.Dispatch.Branch != nil && !*e.Dispatch.Branch; alt[to].Host != fromHost && !readOnly {
+				move.Note = "Uncommitted or unpushed work may remain on " + fromHost + " in the session worktree. It is not carried over."
+			}
+			alt[to].move = move
+		}
+	}
+	return append(out, alt...), nil
+}
+
 // bindModelCandidate commits the model class and materialized fixed profile with the claimed start.
 func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 	if c.modelClassRef == nil {
@@ -237,30 +358,57 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 	sessionProfile, _ := profileOf(s.AgentConfig)
 	runProfile, _ := profileOf(e.AgentConfig)
 	freshOpsWake := e.FreshContext && runProfile.ID == fleetOpsProfileID && sessionProfile.ID == runProfile.ID
-	if !freshOpsWake && (sessionProfile.ModelClass != c.modelClassRef.Id || s.ModelBinding != nil) {
+	continuationSwitch := c.continuationSwitch && s.ModelBinding != nil &&
+		s.ModelBinding.Class.Id == c.modelClassRef.Id &&
+		s.ModelBinding.Profile.Id == sessionProfile.ID &&
+		sessionProfile.ID == runProfile.ID
+	if !freshOpsWake && !continuationSwitch && (sessionProfile.ModelClass != c.modelClassRef.Id || s.ModelBinding != nil) {
 		return fail(409, "Session model binding changed before placement")
 	}
-	if freshOpsWake && harnessOfProfile(s.AgentConfig) != c.Harness {
+	prevHarness := harnessOfProfile(s.AgentConfig)
+	prevHost := ""
+	if e.Dispatch != nil {
+		prevHost = deref(e.Dispatch.Last)
+	}
+	if (freshOpsWake || continuationSwitch) && prevHarness != c.Harness {
 		// A native thread belongs to its harness. NativeSessions still indexes the older threads.
 		s.NativeSessionID = nil
+		if continuationSwitch {
+			e.switchedFromHost = prevHost
+			e.switchedFromHarness = prevHarness
+		}
 	}
 	spec := *e.Dispatch
 	spec.selectHarness(c.Harness)
 	spec.EffortOverride = ""
 	e.Dispatch, e.Model, e.Effort = &spec, c.Model, jsonBytes(c.Effort)
 	var refs []contract.DefinitionRef
-	if err := json.Unmarshal(e.rest["definitions"], &refs); err != nil {
-		return err
+	if len(e.rest["definitions"]) > 0 {
+		if err := json.Unmarshal(e.rest["definitions"], &refs); err != nil {
+			return err
+		}
 	}
 	index := slices.IndexFunc(refs, func(r contract.DefinitionRef) bool {
 		return r.Kind == contract.DefinitionKindAgent && r.Id == runProfile.ID
 	})
-	if index < 0 {
+	var profileRef contract.DefinitionRef
+	switch {
+	case index >= 0:
+		profileRef = refs[index]
+	case continuationSwitch && s.ModelBinding != nil:
+		profileRef = s.ModelBinding.Profile
+	default:
 		return fail(409, "Source profile revision is missing")
 	}
-	s.ModelBinding = &modelClassBinding{Class: *c.modelClassRef, Profile: refs[index]}
+	s.ModelBinding = &modelClassBinding{Class: *c.modelClassRef, Profile: profileRef}
 	s.AgentConfig, e.AgentConfig = c.modelProfile, c.modelProfile
+	if e.rest == nil {
+		e.rest = recordRest{}
+	}
 	e.rest["profileSha256"] = jsonBytes(frameHash(jsonValue(e.AgentConfig)))
+	if _, ok := e.rest["harness"]; ok {
+		e.rest["harness"] = jsonBytes(c.Harness)
+	}
 	return dispatchSessionPut(q, &s)
 }
 
