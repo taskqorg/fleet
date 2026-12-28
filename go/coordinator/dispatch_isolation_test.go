@@ -1029,8 +1029,36 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 		e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": nil}, e.ownerHeaders(), &doc{})
 
-		// Free the running script job -> 5/6 active -> 7th run can now start!
+		// Free the running script job -> 5/6 active. If another script is already handed out (preparing), a second script handoff still waits at 6/6 (F4).
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id='exec-script-running'`)
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload)
+			VALUES ('cmd-script-handed-out','exec-script-preparing',$1,'script','pending',true,'{}'::jsonb)`, host)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			if herr := (&runRecord{}).checkScriptHost(q, host); herr == nil || !strings.Contains(herr.Error(), "6/6 active") {
+				return fmt.Errorf("second script handoff with 5 active + 1 handed-out script: err=%v, want 6/6 active", herr)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `UPDATE command SET status='stopped' WHERE id='cmd-script-handed-out'`)
+		// Stale uncapped host refuses script handoff when its concurrency limit is unknown (F4).
+		staleAt := nowMs() - hostLoadStaleMs - 1000
+		e.app.pollMu.Lock()
+		if hb := e.app.heartbeats["cap-4cpu"]; hb != nil && hb.load != nil {
+			hb.load.UpdatedAt = staleAt
+		}
+		e.app.pollMu.Unlock()
+		lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{load,updatedAt}', to_jsonb($1::bigint)) WHERE id='cap-4cpu'`, staleAt)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			if herr := (&runRecord{}).checkScriptHost(q, "cap-4cpu"); herr == nil || !strings.Contains(herr.Error(), "concurrency limit is unknown") {
+				return fmt.Errorf("stale uncapped script handoff: err=%v, want concurrency limit is unknown", herr)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Now 5/6 active -> 7th run can start!
 		if err := e.app.dispatchPass(e.ctx, true); err != nil {
 			t.Fatalf("dispatch after free: %v", err)
 		}

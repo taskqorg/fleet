@@ -560,6 +560,14 @@ SELECT host_id::text AS host_id, count(*)::int AS n FROM execution
 WHERE host_id IS NOT NULL AND kind = 'host_job' AND state = 'preparing'
 GROUP BY 1;
 
+-- name: DispHandedOutScriptsOnHost :one
+-- Preparing script jobs already handed out to this host (pending or accepted, before started).
+SELECT count(*)::int AS n
+FROM execution e
+JOIN command c ON c.execution_id = e.id AND c.host_id = e.host_id
+WHERE e.host_id = $1 AND e.kind = 'host_job' AND e.state = 'preparing'
+  AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true;
+
 -- name: DispStartableTasks :many
 -- Ordinary autostart is first-turn only. A full-design task can advance between
 -- stages after earlier runs. A task reclassified before selection can start its first

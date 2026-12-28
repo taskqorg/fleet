@@ -216,15 +216,29 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 	if configured {
 		maxConcurrent = host.MaxConcurrent
 	}
-	if slots := effectiveHostConcurrencyLimit(maxConcurrent, configured, load, nowMs()); slots > 0 {
+	slots := effectiveHostConcurrencyLimit(maxConcurrent, configured, load, nowMs())
+	if configured && slots <= 0 {
+		return scriptPlacementWait(hostID + " observation is stale and its concurrency limit is unknown")
+	}
+	if slots > 0 {
 		runningRows, err := q.db().DispRunningByHost(q.ctx())
 		if err != nil {
 			return err
 		}
+		var active int64
 		for _, r := range runningRows {
-			if r.HostID == hostID && int64(r.N) >= slots {
-				return scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, r.N, slots))
+			if r.HostID == hostID {
+				active = int64(r.N)
+				break
 			}
+		}
+		handedOut, err := q.db().DispHandedOutScriptsOnHost(q.ctx(), &hostID)
+		if err != nil {
+			return err
+		}
+		active += int64(handedOut)
+		if active >= slots {
+			return scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, active, slots))
 		}
 	}
 	return nil

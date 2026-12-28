@@ -577,6 +577,22 @@ func (q *Queries) DispExecStates(ctx context.Context, ids []string) ([]DispExecS
 	return items, nil
 }
 
+const dispHandedOutScriptsOnHost = `-- name: DispHandedOutScriptsOnHost :one
+SELECT count(*)::int AS n
+FROM execution e
+JOIN command c ON c.execution_id = e.id AND c.host_id = e.host_id
+WHERE e.host_id = $1 AND e.kind = 'host_job' AND e.state = 'preparing'
+  AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
+`
+
+// Preparing script jobs already handed out to this host (pending or accepted, before started).
+func (q *Queries) DispHandedOutScriptsOnHost(ctx context.Context, hostID *string) (int32, error) {
+	row := q.db.QueryRow(ctx, dispHandedOutScriptsOnHost, hostID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const dispHarnessVersion = `-- name: DispHarnessVersion :exec
 UPDATE execution SET harness_version = $1::text WHERE id = $2 AND harness_version IS DISTINCT FROM $1::text
 `
