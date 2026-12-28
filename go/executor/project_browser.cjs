@@ -793,7 +793,7 @@ const tools = [
   {name:'zoom',description:'Configure native page zoom at 100% (reset), 125%, or 200% before opening a qualified browser. Measure after navigation. Other runtimes report unsupported.',
     inputSchema:{type:'object',properties:{percent:{enum:[100,125,200]}},required:['percent'],additionalProperties:false}},
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
-  {name:'screenshot',description:'Capture a granted loopback preview or opted-in HTTPS site as PNG. Pass a unique Playwright selector for an element. Use a fresh browser for previews after production. Returns a run-private path and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
+  {name:'screenshot',description:'Capture a granted loopback preview, private scene, or opted-in HTTPS site as PNG. Use {} for the current viewport or {selector} for a unique simple element. Pass full: true to capture a unique block (clear of sticky chrome), an explicit vertical scrollport (such as .work-route), or without selector the document as one PNG or a bounded overlapping sequence with complete/partial status. Use a fresh browser for previews after production. Returns run-private path(s) and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1},full:{type:'boolean'}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 const damChecks = new Map([
@@ -828,7 +828,7 @@ if (matrixEnabled) projectTools.push({
       required:['url','viewport','colorScheme','assertExpr','capture'],properties:{
         url:{type:'string'}, viewport:{enum:['desktop','mobile']}, colorScheme:{enum:['dark','light']},
         assertExpr:{type:'string',minLength:1},
-        capture:tools.find(tool=>tool.name==='screenshot').inputSchema,
+        capture:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false},
       }}},
   }},
 });
@@ -1095,7 +1095,7 @@ function protectedPNG(png, captureId) {
   chunk.writeUInt32BE(crc32(data),chunk.length-4);
   return Buffer.concat([png.subarray(0,33),personalDataChunk,chunk,png.subarray(33)]);
 }
-function savePNG(png, checkpoint, possiblePersonalData, observation) {
+function savePNGData(png, checkpoint, possiblePersonalData, observation) {
   const root = cfg.captureDir;
   if(!root || !path.isAbsolute(root) || !fs.lstatSync(root).isDirectory()) throw Error('capture directory unavailable');
   if(png.length < 33 || png.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
@@ -1114,18 +1114,495 @@ function savePNG(png, checkpoint, possiblePersonalData, observation) {
     throw error;
   }
   if (checkpoint) fs.rmdirSync(dir);
-  return textResult({path:checkpoint ?? file,width,height,...(possiblePersonalData ? {possiblePersonalData:true} : {}),
-    ...(observation ? {observationRecorded:observation.recorded,...(observation.receipt ? {observation:observation.receipt} : {})} : {})});
+  return {path:checkpoint ?? file,width,height,...(possiblePersonalData ? {possiblePersonalData:true} : {}),
+    ...(observation ? {observationRecorded:observation.recorded,...(observation.receipt ? {observation:observation.receipt} : {})} : {})};
 }
-function validCapture(args) {
+function validCapture(args, allowFull = true) {
   return args && typeof args === 'object' && !Array.isArray(args) &&
-    Object.keys(args).every(key=>key==='selector') &&
-    (args.selector === undefined || (typeof args.selector === 'string' && Boolean(args.selector.trim())));
+    Object.keys(args).every(key=>key==='selector' || (allowFull && key==='full')) &&
+    (args.selector === undefined || (typeof args.selector === 'string' && Boolean(args.selector.trim()))) &&
+    (args.full === undefined || typeof args.full === 'boolean');
+}
+const fullCaptureMaxFrames = 12;
+const fullCaptureMaxPageHeight = 16000;
+const fullCaptureGeometryTolerance = 2;
+function clipInside(rect, vw, vh) {
+  const left = Math.max(0, Math.ceil(rect.left));
+  const top = Math.max(0, Math.ceil(rect.top));
+  const right = Math.min(vw, Math.floor(rect.right));
+  const bottom = Math.min(vh, Math.floor(rect.bottom));
+  const x = Math.max(0, Math.min(vw - 1, right > left ? left : Math.floor(rect.left)));
+  const y = Math.max(0, Math.min(vh - 1, bottom > top ? top : Math.floor(rect.top)));
+  const width = Math.max(0, Math.min(vw - x, right > left ? right - left : Math.round(rect.right - rect.left)));
+  const height = Math.max(0, Math.min(vh - y, bottom > top ? bottom - top : Math.round(rect.bottom - rect.top)));
+  return {x, y, width, height};
+}
+function overlapFor(usableHeight) {
+  return usableHeight >= 60 ? Math.min(Math.round(usableHeight * 0.15), 96) : Math.floor(usableHeight * 0.25);
+}
+async function captureVerifiedFrame(current, takePNG, signal, checkpoint, allowSite, possiblePersonalData, isNavigated) {
+  const observe = possiblePersonalData && cfg.captureObservations && cfg.checkGeneration;
+  const capture = observe && typeof crc32 === 'function' ? {id:randomUUID()} : undefined;
+  if (capture) {
+    await recordWithOwner('browser-capture',{capture});
+    signal.throwIfAborted();
+    requireScopedPage(current);
+    if (isNavigated()) throw Error('page navigated during capture');
+  }
+  let png = await takePNG();
+  const capturedAt = Date.now();
+  if (possiblePersonalData && cfg.production.fleetReadOnly) {
+    const authorized = await checkGenericProduction(cfg.production).catch(() => false);
+    if (!authorized) {
+      failClosed('authority');
+      throw new BrowserProblem('authority');
+    }
+  }
+  let observation = observe ? {recorded:false} : undefined;
+  if (capture && !isNavigated()) {
+    const {product,userAgent} = await targetSend(null,'Browser.getVersion').catch(()=>({}));
+    const chromiumPlatform = /\bAndroid\b/.test(userAgent) ? '' : /\bLinux\b/.test(userAgent) ? 'linux' :
+      /\bWindows\b/.test(userAgent) ? 'win32' : /\bMacintosh\b/.test(userAgent) ? 'darwin' : '';
+    const documentRelease = await capturedDocumentRelease(current);
+    png = protectedPNG(png,capture.id);
+    const {recorded,receipt} = await recordWithOwner('browser-capture',{capture:{...capture,capturedAt,chromium:product,chromiumPlatform,
+      documentRelease,sha256:createHash('sha256').update(png).digest('hex')}});
+    observation = {id:capture.id,recorded:recorded===true,receipt};
+  }
+  if (possiblePersonalData) await requireGeneration();
+  if (requirePreview(current, false, allowSite) !== possiblePersonalData || isNavigated()) {
+    throw Error('page navigated during capture');
+  }
+  // Publish bytes only after the final scope check. No asynchronous write can outlive a timed-out call.
+  signal.throwIfAborted();
+  return savePNGData(png, checkpoint, possiblePersonalData, observation);
+}
+async function settleFrame(current) {
+  await current.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+function inspectFullTargetInPage([targetEl, portEl, mode]) {
+  const doc = document.scrollingElement || document.documentElement;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const isDoc = !portEl || portEl === doc || portEl === document.documentElement || portEl === document.body;
+  const isScrollable = el => {
+    const st = getComputedStyle(el);
+    return ['auto','scroll','overlay'].includes(st.overflowY) && el.scrollHeight > el.clientHeight + 1;
+  };
+  const intersect = (a, b) => {
+    const left = Math.max(a.left, b.left), top = Math.max(a.top, b.top);
+    const right = Math.min(a.right, b.right), bottom = Math.min(a.bottom, b.bottom);
+    return {left, top, right, bottom, width:Math.max(0, right - left), height:Math.max(0, bottom - top)};
+  };
+  const clientRect = el => {
+    const r = el.getBoundingClientRect();
+    const left = r.left + el.clientLeft, top = r.top + el.clientTop;
+    return {left, top, right:left + el.clientWidth, bottom:top + el.clientHeight, width:el.clientWidth, height:el.clientHeight};
+  };
+  let portRect = {left:0, top:0, right:vw, bottom:vh, width:vw, height:vh};
+  if (!isDoc) {
+    portRect = intersect(portRect, clientRect(portEl));
+    for (let p = portEl.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      const st = getComputedStyle(p);
+      if (st.overflowX !== 'visible' || st.overflowY !== 'visible') portRect = intersect(portRect, clientRect(p));
+    }
+  }
+  const targetRect = targetEl ? (() => {
+    const r = targetEl.getBoundingClientRect();
+    return {left:r.left, top:r.top, right:r.right, bottom:r.bottom, width:r.width, height:r.height};
+  })() : {left:0, top:0, right:doc.scrollWidth, bottom:doc.scrollHeight, width:doc.scrollWidth, height:doc.scrollHeight};
+  const bandLeft = targetEl ? Math.max(portRect.left, targetRect.left) : portRect.left;
+  const bandRight = targetEl ? Math.min(portRect.right, targetRect.right) : portRect.right;
+  let topInset = 0, bottomInset = 0;
+  if (bandRight > bandLeft && portRect.height > 0) {
+    for (const o of document.querySelectorAll('*')) {
+      if (o === targetEl || (targetEl && o.contains(targetEl))) continue;
+      if (mode === 'block' && targetEl && targetEl.contains(o)) continue;
+      const st = getComputedStyle(o);
+      if (st.position !== 'fixed' && st.position !== 'sticky') continue;
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
+      const r = o.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (Math.min(r.right, bandRight) - Math.max(r.left, bandLeft) <= 4) continue;
+      if (r.bottom <= portRect.top || r.top >= portRect.bottom) continue;
+      if (r.top <= portRect.top + 2 && r.bottom < portRect.bottom - 2) {
+        topInset = Math.max(topInset, r.bottom - portRect.top);
+      } else if (r.bottom >= portRect.bottom - 2 && r.top > portRect.top + 2) {
+        bottomInset = Math.max(bottomInset, portRect.bottom - r.top);
+      }
+    }
+  }
+  const checkVirtual = root => {
+    if (!root) return false;
+    const nodes = [root, ...root.querySelectorAll('[aria-rowcount],[data-virtualized],[data-virtual]')];
+    for (const el of nodes) {
+      const dv = el.getAttribute('data-virtualized') ?? el.getAttribute('data-virtual');
+      if (dv !== null && dv !== 'false') return true;
+      const rc = el.getAttribute('aria-rowcount');
+      if (rc !== null) {
+        const total = Number(rc);
+        if (Number.isInteger(total) && total > 0) {
+          const mounted = el.querySelectorAll('[role="row"],[aria-rowindex]').length;
+          if (mounted < total) return true;
+        }
+      }
+    }
+    return false;
+  };
+  let innerScrollport = false;
+  if (mode === 'document' && doc.scrollHeight <= doc.clientHeight + 1) {
+    for (const el of document.querySelectorAll('*')) {
+      if (el === doc || el === document.documentElement || el === document.body) continue;
+      if (el.closest('[inert]')) continue;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') continue;
+      if (!isScrollable(el)) continue;
+      const vis = intersect({left:0, top:0, right:vw, bottom:vh}, el.getBoundingClientRect());
+      if (vis.width >= 100 && vis.height >= 100) { innerScrollport = true; break; }
+    }
+  }
+  const activePort = isDoc ? doc : portEl;
+  const scrollTop = isDoc ? window.scrollY : activePort.scrollTop;
+  const scrollLeft = isDoc ? window.scrollX : activePort.scrollLeft;
+  const scrollHeight = activePort.scrollHeight;
+  const clientHeight = isDoc ? vh : activePort.clientHeight;
+  const scrollWidth = activePort.scrollWidth;
+  const clientWidth = isDoc ? vw : activePort.clientWidth;
+  return {
+    vw, vh, isDoc, portRect, targetRect,
+    topInset:Math.ceil(topInset), bottomInset:Math.ceil(bottomInset),
+    scrollTop, scrollLeft, scrollHeight, clientHeight, scrollWidth, clientWidth,
+    maxScrollTop:Math.max(0, scrollHeight - clientHeight),
+    targetScrollWidth:targetEl ? targetEl.scrollWidth : doc.scrollWidth,
+    targetScrollHeight:targetEl ? targetEl.scrollHeight : doc.scrollHeight,
+    virtualized:checkVirtual(targetEl || document.body || doc),
+    innerScrollport,
+  };
+}
+function checkClipOcclusionInPage([targetEl, clip]) {
+  if (!targetEl || clip.width < 1 || clip.height < 1) return false;
+  const insetX = clip.width > 10 ? 4 : clip.width / 2;
+  const insetY = clip.height > 10 ? 4 : clip.height / 2;
+  const xs = clip.width > 10 ? [clip.x + insetX, clip.x + clip.width / 2, clip.x + clip.width - insetX] : [clip.x + insetX];
+  const ys = clip.height > 10 ? [clip.y + insetY, clip.y + clip.height / 2, clip.y + clip.height - insetY] : [clip.y + insetY];
+  for (const x of xs) {
+    for (const y of ys) {
+      const top = document.elementsFromPoint(x, y)[0];
+      if (top && top !== targetEl && !targetEl.contains(top) && !top.contains(targetEl)) return true;
+    }
+  }
+  return false;
+}
+async function screenshotFull(current, selector, signal, allowSite, possiblePersonalData, isNavigated) {
+  const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
+  let targetHandle, portHandle, activeHandle;
+  let initialScroll, mode;
+  let restored = {scroll:true, focus:true};
+  try {
+    if (selector !== undefined) {
+      const locator = current.locator(selector);
+      if (await locator.count() !== 1) throw new BrowserProblem('capture', true);
+      targetHandle = await locator.elementHandle({timeout});
+      if (!targetHandle) throw new BrowserProblem('capture', true);
+      const classified = await current.evaluate(el => {
+        const doc = document.scrollingElement || document.documentElement;
+        const isScrollable = node => {
+          const st = getComputedStyle(node);
+          return ['auto','scroll','overlay'].includes(st.overflowY) && node.scrollHeight > node.clientHeight + 1;
+        };
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) return {empty:true};
+        if (el === doc || el === document.documentElement || el === document.body || isScrollable(el)) {
+          return {mode:'scrollport', selfPort:true};
+        }
+        for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+          if (isScrollable(p)) return {mode:'block', selfPort:false};
+        }
+        return {mode:'block', selfPort:false, docPort:true};
+      }, targetHandle);
+      if (classified.empty) throw new BrowserProblem('capture', true);
+      mode = classified.mode;
+      if (classified.selfPort) {
+        portHandle = targetHandle;
+      } else if (!classified.docPort) {
+        portHandle = await current.evaluateHandle(el => {
+          for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+            const st = getComputedStyle(p);
+            if (['auto','scroll','overlay'].includes(st.overflowY) && p.scrollHeight > p.clientHeight + 1) return p;
+          }
+          return null;
+        }, targetHandle);
+      }
+    } else {
+      mode = 'document';
+    }
+    activeHandle = await current.evaluateHandle(() => document.activeElement);
+    initialScroll = await current.evaluate(portEl => ({
+      winX:window.scrollX, winY:window.scrollY,
+      portTop:portEl ? portEl.scrollTop : null, portLeft:portEl ? portEl.scrollLeft : null,
+    }), portHandle ?? null);
+    const setScroll = async top => {
+      await current.evaluate(([portEl, y]) => {
+        if (portEl && portEl !== document.scrollingElement && portEl !== document.documentElement && portEl !== document.body) {
+          portEl.scrollTop = y;
+        } else {
+          window.scrollTo({left:window.scrollX, top:y, behavior:'instant'});
+        }
+      }, [portHandle ?? null, top]);
+      await settleFrame(current);
+    };
+    const inspect = () => current.evaluate(inspectFullTargetInPage, [targetHandle ?? null, portHandle ?? null, mode]);
+    let state = await inspect();
+    signal.throwIfAborted();
+    if (isNavigated()) throw Error('page navigated during capture');
+    if (mode !== 'document' && (state.portRect.width < 1 || state.portRect.height < 1)) {
+      throw new BrowserProblem('capture', true);
+    }
+
+    const frames = [];
+    let partialReason;
+    const markPartial = reason => { if (!partialReason) partialReason = reason; };
+    const takeClip = async clip => captureVerifiedFrame(
+      current, () => current.screenshot({...options, clip}),
+      signal, undefined, allowSite, possiblePersonalData, isNavigated
+    );
+
+    if (mode === 'document' && state.scrollHeight <= fullCaptureMaxPageHeight && state.scrollWidth <= fullCaptureMaxPageHeight) {
+      if (state.innerScrollport) markPartial('inner-scrollport');
+      if (state.virtualized) markPartial('virtualized');
+      const saved = await captureVerifiedFrame(
+        current, () => current.screenshot({...options, fullPage:true}),
+        signal, undefined, allowSite, possiblePersonalData, isNavigated
+      );
+      frames.push({
+        index:0, ...saved,
+        clip:{x:0, y:0, width:Math.round(state.scrollWidth), height:Math.round(state.scrollHeight)},
+        scrollTop:0, scrollLeft:0, contentStartY:0, contentEndY:Math.round(state.scrollHeight), overlapPx:0,
+      });
+    } else if (mode === 'scrollport' || mode === 'document') {
+      if (state.scrollTop > 0) {
+        await setScroll(0);
+        state = await inspect();
+      }
+      const initialScrollHeight = state.scrollHeight;
+      if (state.scrollWidth > state.clientWidth + 1 || (mode === 'scrollport' && state.portRect.width < state.clientWidth - 1)) {
+        markPartial('horizontal-clip');
+      }
+      let prevScrollTop = -1, prevContentEndY = 0;
+      for (let index = 0; index < fullCaptureMaxFrames; index++) {
+        if (index > 0) {
+          const usableHeight = Math.max(0, state.portRect.height - state.topInset - state.bottomInset);
+          if (usableHeight < 16) { markPartial('occluded'); break; }
+          const step = Math.max(1, usableHeight - overlapFor(usableHeight));
+          const nextTop = Math.min(state.maxScrollTop, state.scrollTop + step);
+          if (nextTop <= state.scrollTop + 0.5) { markPartial('scroll-stalled'); break; }
+          await setScroll(nextTop);
+          state = await inspect();
+          signal.throwIfAborted();
+          if (isNavigated()) throw Error('page navigated during capture');
+          if (state.scrollTop + state.topInset > prevContentEndY - 4) {
+            const adjUsable = Math.max(1, state.portRect.height - state.topInset - state.bottomInset);
+            const backTop = Math.max(prevScrollTop + 1, prevContentEndY - state.topInset - Math.min(24, overlapFor(adjUsable)));
+            if (backTop < state.scrollTop - 1) {
+              await setScroll(backTop);
+              state = await inspect();
+              signal.throwIfAborted();
+              if (isNavigated()) throw Error('page navigated during capture');
+            }
+          }
+          if (state.scrollTop <= prevScrollTop + 0.5) { markPartial('scroll-stalled'); break; }
+        }
+        if (Math.abs(state.scrollHeight - initialScrollHeight) > fullCaptureGeometryTolerance) {
+          markPartial('unstable-geometry');
+        }
+        if (state.virtualized) markPartial('virtualized');
+        const clip = clipInside(state.portRect, state.vw, state.vh);
+        if (clip.width < 1 || clip.height < 1) { markPartial('occluded'); break; }
+        if (targetHandle && await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip])) {
+          markPartial('occluded');
+        }
+        const atBottom = state.scrollTop >= state.maxScrollTop - 1;
+        const contentStartY = index === 0 ? state.scrollTop : state.scrollTop + state.topInset;
+        const contentEndY = state.scrollTop + state.portRect.height - (atBottom ? 0 : state.bottomInset);
+        if (index > 0 && contentStartY > prevContentEndY + 1) markPartial('coverage-gap');
+        const overlapPx = index === 0 ? 0 : Math.max(0, Math.round(prevContentEndY - contentStartY));
+        const saved = await takeClip(clip);
+        frames.push({
+          index, ...saved, clip,
+          scrollTop:Math.round(state.scrollTop), scrollLeft:Math.round(state.scrollLeft),
+          contentStartY:Math.round(contentStartY), contentEndY:Math.round(contentEndY), overlapPx,
+        });
+        prevScrollTop = state.scrollTop;
+        prevContentEndY = contentEndY;
+        if (atBottom && contentEndY >= state.scrollHeight - 1) break;
+        if (index === fullCaptureMaxFrames - 1) markPartial('frame-limit');
+      }
+      if (!frames.length) throw new BrowserProblem('capture');
+    } else {
+      // mode === 'block'
+      const initialTargetHeight = state.targetRect.height;
+      const initialScrollHeight = state.scrollHeight;
+      const alignBlockTop = async currentState => {
+        const desired = Math.max(0, Math.min(currentState.maxScrollTop,
+          currentState.scrollTop + (currentState.targetRect.top - (currentState.portRect.top + currentState.topInset))));
+        if (Math.abs(desired - currentState.scrollTop) > 0.5) {
+          await setScroll(desired);
+          return inspect();
+        }
+        return currentState;
+      };
+      state = await alignBlockTop(state);
+      // One re-check pass for sticky headers that only stick after scrolling past them.
+      if (state.targetRect.top < state.portRect.top + state.topInset - 1) {
+        state = await alignBlockTop(state);
+      }
+      signal.throwIfAborted();
+      if (isNavigated()) throw Error('page navigated during capture');
+      const safeTop0 = state.portRect.top + state.topInset;
+      const safeBottom0 = state.portRect.bottom - state.bottomInset;
+      const fits = state.targetRect.top >= safeTop0 - 1 && state.targetRect.bottom <= safeBottom0 + 1;
+      if (state.targetRect.left < state.portRect.left - 1 || state.targetRect.right > state.portRect.right + 1) {
+        markPartial('horizontal-clip');
+      }
+      if (fits) {
+        const clip = clipInside({
+          left:Math.max(state.targetRect.left, state.portRect.left),
+          top:Math.max(state.targetRect.top, state.portRect.top),
+          right:Math.min(state.targetRect.right, state.portRect.right),
+          bottom:Math.min(state.targetRect.bottom, state.portRect.bottom),
+        }, state.vw, state.vh);
+        if (clip.width < 1 || clip.height < 1) throw new BrowserProblem('capture');
+        if (await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip])) markPartial('occluded');
+        if (state.virtualized) markPartial('virtualized');
+        if (Math.abs(state.targetRect.height - initialTargetHeight) > fullCaptureGeometryTolerance ||
+            Math.abs(state.scrollHeight - initialScrollHeight) > fullCaptureGeometryTolerance) {
+          markPartial('unstable-geometry');
+        }
+        const saved = await takeClip(clip);
+        frames.push({
+          index:0, ...saved, clip,
+          scrollTop:Math.round(state.scrollTop), scrollLeft:Math.round(state.scrollLeft),
+          contentStartY:0, contentEndY:Math.round(state.targetRect.height), overlapPx:0,
+        });
+      } else {
+        let prevScrollTop = -1, prevContentEndY = 0;
+        for (let index = 0; index < fullCaptureMaxFrames; index++) {
+          const safeTop = state.portRect.top + state.topInset;
+          const safeBottom = state.portRect.bottom - state.bottomInset;
+          const usableHeight = Math.max(0, safeBottom - safeTop);
+          if (usableHeight < 16) { markPartial('occluded'); break; }
+          const sliceTop = Math.max(state.targetRect.top, safeTop);
+          const sliceBottom = Math.min(state.targetRect.bottom, safeBottom);
+          const sliceLeft = Math.max(state.targetRect.left, state.portRect.left);
+          const sliceRight = Math.min(state.targetRect.right, state.portRect.right);
+          const clip = clipInside({left:sliceLeft, top:sliceTop, right:sliceRight, bottom:sliceBottom}, state.vw, state.vh);
+          if (clip.width < 1 || clip.height < 1) { markPartial('occluded'); break; }
+          if (await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip])) markPartial('occluded');
+          if (state.virtualized) markPartial('virtualized');
+          if (Math.abs(state.targetRect.height - initialTargetHeight) > fullCaptureGeometryTolerance ||
+              Math.abs(state.scrollHeight - initialScrollHeight) > fullCaptureGeometryTolerance) {
+            markPartial('unstable-geometry');
+          }
+          const contentStartY = sliceTop - state.targetRect.top;
+          const contentEndY = sliceBottom - state.targetRect.top;
+          if (index === 0 && contentStartY > 1) markPartial('occluded');
+          if (index > 0 && contentStartY > prevContentEndY + 1) markPartial('coverage-gap');
+          const overlapPx = index === 0 ? 0 : Math.max(0, Math.round(prevContentEndY - contentStartY));
+          const saved = await takeClip(clip);
+          frames.push({
+            index, ...saved, clip,
+            scrollTop:Math.round(state.scrollTop), scrollLeft:Math.round(state.scrollLeft),
+            contentStartY:Math.round(contentStartY), contentEndY:Math.round(contentEndY), overlapPx,
+          });
+          prevScrollTop = state.scrollTop;
+          prevContentEndY = contentEndY;
+          const remaining = state.targetRect.bottom - sliceBottom;
+          if (remaining <= 1) break;
+          if (index === fullCaptureMaxFrames - 1) { markPartial('frame-limit'); break; }
+          const step = Math.max(1, usableHeight - overlapFor(usableHeight));
+          const delta = Math.min(step, remaining);
+          const nextTop = Math.min(state.maxScrollTop, state.scrollTop + delta);
+          if (nextTop <= state.scrollTop + 0.5) {
+            markPartial(state.bottomInset > 0 && state.scrollTop >= state.maxScrollTop - 1 ? 'occluded' : 'scroll-stalled');
+            break;
+          }
+          await setScroll(nextTop);
+          state = await inspect();
+          signal.throwIfAborted();
+          if (isNavigated()) throw Error('page navigated during capture');
+          if (state.scrollTop <= prevScrollTop + 0.5) { markPartial('scroll-stalled'); break; }
+        }
+        if (!frames.length) throw new BrowserProblem('capture');
+      }
+    }
+
+    // Restore initial scroll and focus before returning the result.
+    if (initialScroll && !isNavigated() && current === page && !current.isClosed?.()) {
+      restored = await current.evaluate(([portEl, prevActive, saved]) => {
+        if (portEl && saved.portTop !== null) {
+          portEl.scrollTop = saved.portTop;
+          portEl.scrollLeft = saved.portLeft;
+        }
+        window.scrollTo({left:saved.winX, top:saved.winY, behavior:'instant'});
+        let focusOk = true;
+        if (prevActive && prevActive.isConnected && document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
+          try { prevActive.focus({preventScroll:true}); } catch {}
+          focusOk = document.activeElement === prevActive;
+        } else if (prevActive && prevActive.isConnected) {
+          focusOk = document.activeElement === prevActive;
+        }
+        const scrollOk = Math.abs(window.scrollX - saved.winX) <= 1 && Math.abs(window.scrollY - saved.winY) <= 1 &&
+          (!portEl || saved.portTop === null || (Math.abs(portEl.scrollTop - saved.portTop) <= 1 && Math.abs(portEl.scrollLeft - saved.portLeft) <= 1));
+        return {scroll:scrollOk, focus:focusOk};
+      }, [portHandle ?? null, activeHandle ?? null, initialScroll]).catch(() => ({scroll:false, focus:false}));
+      initialScroll = undefined;
+    }
+
+    const complete = !partialReason;
+    return textResult({
+      mode,
+      status:complete ? 'complete' : 'partial',
+      complete,
+      ...(partialReason ? {reason:partialReason} : {}),
+      target:{
+        ...(selector !== undefined ? {selector} : {}),
+        width:Math.round(state.targetRect.width),
+        height:Math.round(state.targetRect.height),
+        scrollWidth:Math.round(state.targetScrollWidth),
+        scrollHeight:Math.round(state.targetScrollHeight),
+      },
+      scrollport:{
+        isDocument:state.isDoc,
+        width:Math.round(state.portRect.width),
+        height:Math.round(state.portRect.height),
+        scrollHeight:Math.round(state.scrollHeight),
+        topInset:state.topInset,
+        bottomInset:state.bottomInset,
+      },
+      restored,
+      frames,
+    });
+  } finally {
+    if (initialScroll && !isNavigated() && current === page && !current.isClosed?.()) {
+      await current.evaluate(([portEl, prevActive, saved]) => {
+        if (portEl && saved.portTop !== null) {
+          portEl.scrollTop = saved.portTop;
+          portEl.scrollLeft = saved.portLeft;
+        }
+        window.scrollTo({left:saved.winX, top:saved.winY, behavior:'instant'});
+        if (prevActive && prevActive.isConnected && document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
+          try { prevActive.focus({preventScroll:true}); } catch {}
+        }
+      }, [portHandle ?? null, activeHandle ?? null, initialScroll]).catch(() => {});
+    }
+    if (portHandle && portHandle !== targetHandle) await portHandle.dispose().catch(() => {});
+    if (targetHandle) await targetHandle.dispose().catch(() => {});
+    if (activeHandle) await activeHandle.dispose().catch(() => {});
+  }
 }
 async function screenshot(current, args, signal, checkpoint, assert) {
-  if (!validCapture(args)) throw new BrowserProblem('invalid', true);
-  const {selector} = args;
   const allowSite = checkpoint === undefined;
+  if (!validCapture(args, allowSite)) throw new BrowserProblem('invalid', true);
+  const {selector, full} = args;
   const possiblePersonalData = requirePreview(current, true, allowSite);
   let navigated = false;
   const onNavigation = frame => {if(frame === current.mainFrame()) navigated = true;};
@@ -1138,42 +1615,17 @@ async function screenshot(current, args, signal, checkpoint, assert) {
       if (navigated) throw new BrowserProblem('scope');
       if (!passed) return;
     }
+    if (full === true) {
+      return await screenshotFull(current, selector, signal, allowSite, possiblePersonalData, () => navigated);
+    }
     // Playwright waits for fonts in the captured frame and settles CSS/Web Animations for the PNG.
-    const observe = possiblePersonalData && cfg.captureObservations && cfg.checkGeneration;
-    const capture = observe && typeof crc32 === 'function' ? {id:randomUUID()} : undefined;
-    if (capture) {
-      await recordWithOwner('browser-capture',{capture});
-      signal.throwIfAborted();
-      requireScopedPage(current);
-    }
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
-    let png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
-    const capturedAt = Date.now();
-    if (possiblePersonalData && cfg.production.fleetReadOnly) {
-      const authorized = await checkGenericProduction(cfg.production).catch(() => false);
-      if (!authorized) {
-        failClosed('authority');
-        throw new BrowserProblem('authority');
-      }
-    }
-    let observation = observe ? {recorded:false} : undefined;
-    if (capture && !navigated) {
-      const {product,userAgent} = await targetSend(null,'Browser.getVersion').catch(()=>({}));
-      const chromiumPlatform = /\bAndroid\b/.test(userAgent) ? '' : /\bLinux\b/.test(userAgent) ? 'linux' :
-        /\bWindows\b/.test(userAgent) ? 'win32' : /\bMacintosh\b/.test(userAgent) ? 'darwin' : '';
-      const documentRelease = await capturedDocumentRelease(current);
-      png = protectedPNG(png,capture.id);
-      const {recorded,receipt} = await recordWithOwner('browser-capture',{capture:{...capture,capturedAt,chromium:product,chromiumPlatform,
-        documentRelease,sha256:createHash('sha256').update(png).digest('hex')}});
-      observation = {id:capture.id,recorded:recorded===true,receipt};
-    }
-    if (possiblePersonalData) await requireGeneration();
-    if (requirePreview(current, false, allowSite) !== possiblePersonalData || navigated) {
-      throw Error('page navigated during capture');
-    }
-    // Publish bytes only after the final scope check. No asynchronous write can outlive a timed-out call.
-    signal.throwIfAborted();
-    return savePNG(png, checkpoint, possiblePersonalData, observation);
+    const saved = await captureVerifiedFrame(
+      current,
+      () => selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options),
+      signal, checkpoint, allowSite, possiblePersonalData, () => navigated
+    );
+    return textResult(saved);
   } finally {
     current.off('framenavigated',onNavigation);
   }
@@ -1197,7 +1649,7 @@ async function captureMatrixFrames(args, signal, progress) {
     const {url, viewport, colorScheme, assertExpr, capture} = frame;
     if (typeof url !== 'string' || !['desktop','mobile'].includes(viewport) ||
         !['dark','light'].includes(colorScheme) || typeof assertExpr !== 'string' ||
-        !assertExpr.trim() || !validCapture(capture)) throw new BrowserProblem('invalid', true);
+        !assertExpr.trim() || !validCapture(capture, false)) throw new BrowserProblem('invalid', true);
     if (!loopbackPreview(url)) throw new BrowserProblem('deniedOrigin', true);
     return {url, viewport, colorScheme, assertExpr, capture};
   });

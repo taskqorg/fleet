@@ -33,6 +33,7 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("private production", browserHidesPrivatePages)
 	t.Run("revoked", browserStopsAfterRevocation)
 	t.Run("did not start", browserThatDidNotStartSaysSo)
+	t.Run("full screenshot", browserFullScreenshot)
 	t.Run("site pass", sitePassFollowsNoRedirect)
 	if os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE") != "" {
 		t.Run("Linux browser smoke", browserInteractionSmoke)
@@ -280,6 +281,364 @@ func browserInteractionSmoke(t *testing.T) {
 	}
 	if profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); err != nil || len(profiles) != 0 {
 		t.Fatalf("browser profiles remain after close: %v, %v", profiles, err)
+	}
+	browserFullScreenshotSmoke(t, executable, os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"))
+}
+
+func browserFullScreenshotSmoke(t *testing.T, executable, playwright string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	captureDir := filepath.Join(dir, "captures")
+	noErr(t, os.MkdirAll(captureDir, 0o700))
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/doc-long":
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Long Doc</title><style>body{margin:0}#top{height:1400px;background:#eef}</style><div id="top">Top</div>`)
+		case "/mockup-like":
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Mockup</title><style>body{margin:0}.shell{display:flex;height:600px}.rail{width:200px;background:#222}.work-route{flex:1;overflow-y:auto;height:600px;position:relative}.sticky-bar{position:sticky;top:0;height:48px;background:#333;z-index:2}#delivery-durations{height:320px;margin:20px;background:#fafafa}</style><div class="shell"><aside class="rail">Nav</aside><main class="work-route"><div class="sticky-bar">Live</div><div style="height:700px">Spacer</div><section id="delivery-durations"><h2>Delivery durations</h2><div>Chart</div></section></main></div>`)
+		default:
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Live-like</title><style>
+body{margin:0;overflow:hidden}
+.shell{display:flex;height:600px}
+.rail{width:200px;background:#111;color:#fff}
+.work-route{flex:1;overflow-y:auto;height:600px;position:relative}
+.sticky-bar{position:sticky;top:0;height:48px;background:#222;color:#fff;z-index:5}
+#simple-card{height:80px;margin:12px;background:#ddd}
+#delivery-durations{height:320px;margin:20px;background:#eee}
+#virtual-list{height:160px;margin:20px;background:#e8f4e8}
+#occluded-block{height:160px;margin:20px;background:#f4e8e8}
+#fixed-overlay{position:fixed;left:240px;top:220px;width:400px;height:200px;background:rgba(0,0,0,.6);z-index:20}
+#tall-block{height:8000px;margin:20px;background:#eef}
+#unstable-block{height:900px;margin:20px;background:#fef}
+</style>
+<div class="shell">
+  <aside class="rail">Rail</aside>
+  <main class="work-route">
+    <div class="sticky-bar"><button id="focus-anchor">Anchor</button></div>
+    <div id="simple-card">Simple</div>
+    <div class="dup-block">One</div>
+    <div class="dup-block">Two</div>
+    <div style="height:700px">Above fold filler</div>
+    <section id="delivery-durations"><h2>Delivery durations</h2><div>Visible chart</div></section>
+    <div id="virtual-list" role="grid" aria-rowcount="200"><div role="row" aria-rowindex="1">Row 1</div><div role="row" aria-rowindex="2">Row 2</div></div>
+    <div id="occluded-block">Occluded target</div>
+    <div id="unstable-block">Unstable target</div>
+    <div id="tall-block">Tall target</div>
+  </main>
+</div>
+<div id="fixed-overlay" hidden>Modal</div>
+<script>
+const wr = document.querySelector('.work-route');
+const ub = document.querySelector('#unstable-block');
+wr.addEventListener('scroll', () => {
+  if (window.__growUnstable && wr.scrollTop > 1800) { ub.style.height = '1300px'; }
+});
+</script>`)
+		}
+	}))
+	defer fixture.Close()
+
+	cfg := M{"module": playwright, "executable": executable,
+		"previewOrigins": []string{fixture.URL}, "captureDir": captureDir, "timeoutMs": 15000}
+	runSteps := func(steps []M) []M {
+		var lines []string
+		for i, s := range steps {
+			lines = append(lines, enc(M{"id": i + 1, "method": "tools/call", "params": s}))
+		}
+		c := browserCommand(cfg, dir, false)
+		c.Stdin = strings.NewReader(strings.Join(lines, "\n"))
+		out, err := c.CombinedOutput()
+		noErr(t, err)
+		raw := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(raw) != len(steps) {
+			t.Fatalf("got %d replies, want %d: %s", len(raw), len(steps), out)
+		}
+		res := make([]M, len(raw))
+		for i, line := range raw {
+			res[i] = decM(line)
+		}
+		return res
+	}
+	payload := func(reply M) M {
+		t.Helper()
+		if reply["error"] != nil {
+			t.Fatalf("unexpected error: %v", reply["error"])
+		}
+		return decM(jStr(jArr(reply, "result", "content")[0], "text"))
+	}
+	replies := runSteps([]M{
+		{"name": "emulate", "arguments": M{"viewport": "desktop", "colorScheme": "light"}},
+		{"name": "navigate", "arguments": M{"url": fixture.URL + "/"}},
+		// Set initial scroll and focus
+		{"name": "evaluate", "arguments": M{"expression": `(() => { const wr = document.querySelector('.work-route'); wr.scrollTop = 77; document.querySelector('#focus-anchor').focus(); return [wr.scrollTop, document.activeElement.id]; })()`}},
+		// 3: legacy viewport {}
+		{"name": "screenshot", "arguments": M{}},
+		// 4: legacy simple element {selector}
+		{"name": "screenshot", "arguments": M{"selector": "#simple-card"}},
+		// 5: full block below fold under sticky bar
+		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
+		// 6: verify scroll and focus restored
+		{"name": "evaluate", "arguments": M{"expression": `[Math.round(document.querySelector('.work-route').scrollTop), document.activeElement.id]`}},
+		// 7: negative non-unique selector refused before dispatch
+		{"name": "screenshot", "arguments": M{"selector": ".dup-block", "full": true}},
+		// 8: document full:true on inner-scrollport page -> partial inner-scrollport
+		{"name": "screenshot", "arguments": M{"full": true}},
+		// 9: virtualized block -> partial virtualized
+		{"name": "screenshot", "arguments": M{"selector": "#virtual-list", "full": true}},
+		// 10: tall block -> partial frame-limit (12 frames)
+		{"name": "screenshot", "arguments": M{"selector": "#tall-block", "full": true}},
+		// 11: show fixed overlay and capture occluded block -> partial occluded
+		{"name": "evaluate", "arguments": M{"expression": `document.querySelector('#fixed-overlay').hidden = false`}},
+		{"name": "screenshot", "arguments": M{"selector": "#occluded-block", "full": true}},
+		{"name": "evaluate", "arguments": M{"expression": `document.querySelector('#fixed-overlay').hidden = true`}},
+		// 14: unstable geometry on scroll -> partial unstable-geometry
+		{"name": "evaluate", "arguments": M{"expression": `window.__growUnstable = true`}},
+		{"name": "screenshot", "arguments": M{"selector": "#unstable-block", "full": true}},
+		{"name": "evaluate", "arguments": M{"expression": `window.__growUnstable = false`}},
+		// 17: mockup route — same block selector and long .work-route scrollport
+		{"name": "navigate", "arguments": M{"url": fixture.URL + "/mockup-like"}},
+		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+		// 20: normal scrolling document
+		{"name": "navigate", "arguments": M{"url": fixture.URL + "/doc-long"}},
+		{"name": "screenshot", "arguments": M{"full": true}},
+		{"name": "close", "arguments": M{}},
+	})
+	numInt := func(v any) int {
+		switch n := v.(type) {
+		case json.Number:
+			i, _ := n.Int64()
+			return int(i)
+		case float64:
+			return int(n)
+		}
+		return -1
+	}
+	// Legacy {}
+	if p := payload(replies[3]); jStr(p, "path") == "" || numInt(p["width"]) != 1440 {
+		t.Fatalf("legacy viewport capture: %v", p)
+	}
+	// Legacy {selector}
+	if p := payload(replies[4]); jStr(p, "path") == "" || numInt(p["height"]) != 80 {
+		t.Fatalf("legacy selector capture: %v", p)
+	}
+	// Full block below fold under sticky bar
+	block := payload(replies[5])
+	if jStr(block, "mode") != "block" || jStr(block, "status") != "complete" || block["complete"] != true {
+		t.Fatalf("block capture not complete: %v", block)
+	}
+	bFrames := jArr(block, "frames")
+	if len(bFrames) != 1 || numInt(bFrames[0].(M)["height"]) != 320 || numInt(bFrames[0].(M)["clip"].(M)["y"]) < 48 {
+		t.Fatalf("block frame clipped or wrong geometry: %v", bFrames)
+	}
+	if !exists(jStr(bFrames[0], "path")) {
+		t.Fatalf("block PNG missing: %v", bFrames[0])
+	}
+	// Scroll and focus restored
+	if got := jStr(jArr(replies[6], "result", "content")[0], "text"); !strings.Contains(got, `[77,"focus-anchor"]`) {
+		t.Fatalf("scroll/focus not restored: %s", got)
+	}
+	// Non-unique selector refused
+	if replies[7]["error"] == nil {
+		t.Fatalf("duplicate selector was not refused: %v", replies[7])
+	}
+	// Inner scrollport detected on document full:true
+	if docInner := payload(replies[8]); jStr(docInner, "status") != "partial" || jStr(docInner, "reason") != "inner-scrollport" {
+		t.Fatalf("expected partial inner-scrollport: %v", docInner)
+	}
+	// Virtualized
+	if virt := payload(replies[9]); jStr(virt, "status") != "partial" || jStr(virt, "reason") != "virtualized" {
+		t.Fatalf("expected partial virtualized: %v", virt)
+	}
+	// Frame limit
+	if tall := payload(replies[10]); jStr(tall, "status") != "partial" || jStr(tall, "reason") != "frame-limit" || len(jArr(tall, "frames")) != 12 {
+		t.Fatalf("expected partial frame-limit with 12 frames: %v", tall)
+	}
+	// Occluded
+	if occ := payload(replies[12]); jStr(occ, "status") != "partial" || jStr(occ, "reason") != "occluded" {
+		t.Fatalf("expected partial occluded: %v", occ)
+	}
+	// Unstable geometry
+	if unst := payload(replies[15]); jStr(unst, "status") != "partial" || jStr(unst, "reason") != "unstable-geometry" {
+		t.Fatalf("expected partial unstable-geometry: %v", unst)
+	}
+	// Mockup same block matches height
+	if mockBlock := payload(replies[18]); jStr(mockBlock, "status") != "complete" || numInt(jArr(mockBlock, "frames")[0].(M)["height"]) != 320 {
+		t.Fatalf("mockup block mismatch: %v", mockBlock)
+	}
+	// Long .work-route scrollport sequence
+	sp := payload(replies[19])
+	spFrames := jArr(sp, "frames")
+	if jStr(sp, "mode") != "scrollport" || jStr(sp, "status") != "complete" || len(spFrames) < 2 {
+		t.Fatalf("scrollport capture unexpected: %v", sp)
+	}
+	for i, raw := range spFrames {
+		f := raw.(M)
+		if numInt(f["index"]) != i || numInt(f["clip"].(M)["x"]) < 200 || !exists(jStr(f, "path")) {
+			t.Fatalf("scrollport frame %d invalid: %v", i, f)
+		}
+		if i > 0 && numInt(f["overlapPx"]) <= 0 {
+			t.Fatalf("scrollport frame %d missing overlap: %v", i, f)
+		}
+	}
+	// Normal scrolling document
+	if docLong := payload(replies[21]); jStr(docLong, "mode") != "document" || jStr(docLong, "status") != "complete" || numInt(jArr(docLong, "frames")[0].(M)["height"]) != 1400 {
+		t.Fatalf("long document fullPage unexpected: %v", docLong)
+	}
+}
+
+func browserFullScreenshot(t *testing.T) {
+	pngBytes := "89504e470d0a1a0a0000000d49484452000000c800000064080600000000000000"
+	dir := browserFixture(t, browserSiteFixture+`
+let scrollY = 50, portTop = 40, navOnFrame2 = false, captureCount = 0;
+const navListeners = new Set();
+page.on = (ev, fn) => { if (ev === 'framenavigated') navListeners.add(fn); };
+page.off = (ev, fn) => { if (ev === 'framenavigated') navListeners.delete(fn); };
+page.mainFrame = () => 'main';
+page.url = () => cfg.previewOrigins[0] + '/live';
+page.goto = async url => { page.url = () => url; return {ok:()=>true}; };
+page.screenshot = async opts => {
+  captureCount++;
+  if (navOnFrame2 && captureCount === 2) {
+    for (const fn of navListeners) fn('main');
+  }
+  return Buffer.from('`+pngBytes+`','hex');
+};
+page.locator = sel => ({
+  count: async () => sel === '.dup' ? 2 : 1,
+  elementHandle: async () => ({ dispose: async () => {} }),
+  screenshot: async () => Buffer.from('`+pngBytes+`','hex'),
+  innerText: async () => 'ok',
+});
+page.evaluateHandle = async () => ({ dispose: async () => {} });
+page.evaluate = async (fn, arg) => {
+  const src = String(fn);
+  if (src.includes('requestAnimationFrame')) return;
+  if (src.includes('focusOk')) { portTop = arg[2].portTop; return {scroll:true, focus:true}; }
+  if (src.includes('selfPort')) return {mode:'scrollport', selfPort:true};
+  if (src.includes('portTop:portEl')) return {winX:0, winY:scrollY, portTop:portTop, portLeft:0};
+  if (src.includes('portEl.scrollTop = y')) { portTop = arg[1]; return; }
+  if (src.includes('elementsFromPoint')) return false;
+  if (src.includes('innerScrollport')) {
+    return {
+      vw:1440, vh:900, isDoc:false,
+      portRect:{left:200, top:0, right:1440, bottom:600, width:1240, height:600},
+      targetRect:{left:200, top:0, right:1440, bottom:600, width:1240, height:600},
+      topInset:48, bottomInset:0,
+      scrollTop:portTop, scrollLeft:0, scrollHeight:1100, clientHeight:600, scrollWidth:1240, clientWidth:1240,
+      maxScrollTop:500, targetScrollWidth:1240, targetScrollHeight:1100,
+      virtualized:false, innerScrollport:false,
+    };
+  }
+  if (src.includes('__navOnFrame2')) { navOnFrame2 = true; captureCount = 0; return true; }
+  return null;
+};
+`, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	noErr(t, err)
+	cfg["captureDir"] = dir
+	cfg["captureMatrix"] = true
+	cfg["timeoutMs"] = 3000
+	run := func(steps []M) []M {
+		var lines []string
+		for i, s := range steps {
+			lines = append(lines, enc(M{"id": i + 1, "method": "tools/call", "params": s}))
+		}
+		c := browserCommand(cfg, dir, false)
+		pipe, err := browserPipe(browserTestAccess(browserTestOrigin))
+		noErr(t, err)
+		defer pipe.Close()
+		c.ExtraFiles = []*os.File{pipe}
+		c.Stdin = strings.NewReader(strings.Join(lines, "\n"))
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("browser command failed: %v\n%s", err, out)
+		}
+		raw := strings.Split(strings.TrimSpace(string(out)), "\n")
+		res := make([]M, len(raw))
+		for i, line := range raw {
+			res[i] = decM(line)
+		}
+		return res
+	}
+	replies := run([]M{
+		{"name": "navigate", "arguments": M{"url": browserTestPreview + "/live"}},
+		// Invalid arguments refused before dispatch
+		{"name": "screenshot", "arguments": M{"full": "yes"}},
+		{"name": "screenshot", "arguments": M{"selector": ""}},
+		{"name": "screenshot", "arguments": M{"full": true, "extra": 1}},
+		// capture_matrix refuses full:true
+		{"name": "capture_matrix", "arguments": M{
+			"candidateSha": strings.Repeat("a", 40),
+			"dataSha256":   strings.Repeat("b", 64),
+			"frames": []M{{
+				"url": browserTestPreview + "/live", "viewport": "desktop", "colorScheme": "dark",
+				"assertExpr": "true", "capture": M{"selector": ".work-route", "full": true},
+			}},
+		}},
+		// Duplicate selector refused before dispatch
+		{"name": "screenshot", "arguments": M{"selector": ".dup", "full": true}},
+		// Scrollport full:true succeeds with 2 ordered overlapping frames and restored scroll/focus
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+		// Mid-capture navigation aborts and fails closed
+		{"name": "evaluate", "arguments": M{"expression": "__navOnFrame2"}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+	})
+	for _, idx := range []int{1, 2, 3, 4, 5} {
+		if replies[idx]["error"] == nil {
+			t.Errorf("step %d should have been refused: %v", idx, replies[idx])
+		}
+	}
+	if replies[6]["error"] != nil {
+		t.Fatalf("full scrollport failed: %v", replies[6]["error"])
+	}
+	got := decM(jStr(jArr(replies[6], "result", "content")[0], "text"))
+	frames := jArr(got, "frames")
+	if jStr(got, "status") != "complete" || got["complete"] != true || len(frames) != 3 {
+		t.Fatalf("unexpected full scrollport reply: %v", got)
+	}
+	if rest := got["restored"].(M); rest["scroll"] != true || rest["focus"] != true {
+		t.Fatalf("expected restored scroll and focus: %v", rest)
+	}
+	numInt := func(v any) int {
+		if n, ok := v.(json.Number); ok {
+			i, _ := n.Int64()
+			return int(i)
+		}
+		return -1
+	}
+	if numInt(frames[1].(M)["overlapPx"]) <= 0 || numInt(frames[2].(M)["overlapPx"]) <= 0 {
+		t.Fatalf("expected positive overlap on frames 1..2: %v", frames)
+	}
+	if replies[8]["error"] == nil {
+		t.Fatalf("mid-capture navigation should have failed: %v", replies[8])
+	}
+	// Protected opted-in site: every frame of a multi-frame full capture gets the sensitive PNG marker.
+	cfg["production"].(M)["capture"] = true
+	siteReplies := run([]M{
+		{"name": "navigate", "arguments": M{"url": browserTestOrigin + "/live"}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+	})
+	if siteReplies[1]["error"] != nil {
+		t.Fatalf("protected site full capture failed: %v", siteReplies[1]["error"])
+	}
+	siteGot := decM(jStr(jArr(siteReplies[1], "result", "content")[0], "text"))
+	siteFrames := jArr(siteGot, "frames")
+	if len(siteFrames) != 3 {
+		t.Fatalf("expected 3 protected frames, got %v", siteFrames)
+	}
+	for i, raw := range siteFrames {
+		f := raw.(M)
+		if f["possiblePersonalData"] != true {
+			t.Fatalf("frame %d missing possiblePersonalData: %v", i, f)
+		}
+		marked, err := isSiteScreenshot(jStr(f, "path"))
+		noErr(t, err)
+		if !marked {
+			t.Fatalf("frame %d PNG missing protected marker", i)
+		}
 	}
 }
 

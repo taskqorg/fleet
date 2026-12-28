@@ -23,7 +23,8 @@ Keep an interactive preview with reproducible data, state switches and a reset. 
 
 For restorations, replay the original on the same data as the revised preview, including narrow desktop with navigation open. Carry the original evidence forward even when a revised preview is selected. Show changes in visible meaning and behavior alongside layout differences.
 
-For Live verification, follow [browser visual QA](../design-first-ui/SKILL.md#browser-for-fleet-visual-qa).
+For Live verification, follow [browser visual QA](../design-first-ui/SKILL.md#browser-for-fleet-visual-qa) and [choosing a `screenshot` mode](../design-first-ui/SKILL.md#choosing-a-screenshot-mode).
+Use `{selector, full: true}` for blocks under sticky chrome or inner scrollports such as `.work-route`, compare originals on matching target, fixture, theme, width and state, and record any `partial` reason explicitly.
 Record the measured browser zoom, trusted touch result, new-tab return state and restricted-role result
 where the scenario calls for them. Mark each unavailable operation or target in the handoff.
 
