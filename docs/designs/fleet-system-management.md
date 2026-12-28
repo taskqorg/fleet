@@ -206,6 +206,41 @@ These accepted scenarios describe the server read. Source is [RESPONSIBILITY](ht
 - **PR-R3.** An assigned execution is preparing, running, waiting for artifacts, ends or loses observation. The list and details distinguish each observed state. A watched Problem has a deadline even if the latest observation is unavailable.
 - **PR-R4.** Read the same stored cards through the old and new paths without replaying actions. Compare duration and results with the same access and filters. A read or a rollback of the projection neither consumes a wake nor changes a hold, watch, wait or audit entry.
 
+#### Outcome, cause proof and work result
+
+A closed Problem says why it left the list. It does not say that its cause is gone or that the affected work has its result. `problem_get` returns these as separate facts in `resolution`, computed on each read under the reader's access. Closing, automatic unblocking and the close reasons stay as they are, and a read repeats no action.
+
+| Fact | Source |
+|---|---|
+| Outcome | `problem.state` and `problem.closeReason`; a `duplicate` close also names the main Problem in `duplicateOf` |
+| Episode | the opening number, one plus `reopened` |
+| Cause | `proven` only with a proof of the current episode, else `not_proven` with its reason |
+| Work | one entry per affected task that the Problem names |
+
+A cause proof names the `version` checked, the `check` of the original manifestation with what was observed, and the `evidence` reference. It is recorded with `problem_update` field `proof`, alone or with the close, under the existing right to update the Problem, and kept in the audit with the episode and the actor. It is an attestation: Fleet does not repeat the check. A `fixed` close without a proof, also every earlier one, stays `not_proven`. A proof of an earlier opening does not carry over (`earlier_episode`). A signal seen after the proof cancels it (`seen_after_check`). A bot records the proof of the surface it verified ([HAL0-DUTY-3](../contracts/fleet-operations.md#hal0-operations-duty)); releasing a diagnostic, a workaround or a restored service is not that proof.
+
+The affected tasks are the one in the Problem's data and its task target, in the Problem's project. Without such a link `worksLinked` is false: whether work recovered is unknown. Each task reads:
+
+| `result` | Meaning |
+|---|---|
+| `accepted` | the task's result is accepted |
+| `accepted_with_gap` | accepted with a recorded [delivery gap](../contracts/task-lifecycle.md#recovery-and-reconciliation), given in `detail` |
+| `owed`, `uploading` | a declared required file was never stored, or is still uploading ([owed results](../contracts/task-lifecycle.md#owed-results)) |
+| `cancelled` | no result will come |
+| `not_accepted` | none of the above |
+
+`unstored` lists the files that failed a run of the task and that no later run stored. After acceptance they are a separate evidence obligation: the task stays accepted and the Problem does not reopen for them.
+
+Cases from [PROOF](https://fleet.ufobe.com/tasks/3b0e18c5-0267-4e36-bf9d-0f4ac61ec98e):
+
+- **PR-P1.** A diagnostic release closes a lost-reply Problem as `fixed` and the reply is lost again. Both openings read `not_proven`.
+- **PR-P2.** A recovery Problem closes as `cleared` while its installed delivery was only partly checked. The outcome is `cleared`, the cause `not_proven` and the task's own result is shown.
+- **PR-P3.** A check run after acceptance has its file refused. The task reads `accepted` with that file in `unstored`.
+- **PR-P4.** A proof is recorded, then the Problem reopens. The new opening reads `not_proven`, `earlier_episode`.
+- **PR-P5.** A `duplicate` close keeps `duplicateOf`; the main Problem's proof is read on the main Problem.
+
+Rolling back removes the `resolution` read and the `proof` field. Audit records, holds and waits stay.
+
 **Task liveness.** An idle task awaiting a result has a reconciliation item, delivery watch, result offer, genuine owner decision or Problem.
 
 - A Problem closure or confirmed landing of its linked fix records one durable wake per affected task whose latest primary work report names the Problem code. Landing, closure and retries share one receipt per task and Problem occurrence. Closure checks for reports added since landing. The wake names the Problem and uses the existing session and authority. Holds and legitimate waits defer delivery. An unsafe continuation goes to task recovery.
