@@ -1570,7 +1570,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if err == nil && r.Takeover != nil {
 		var wait string
-		wait, err = q.db().ProblemTakeoverWait(q.ctx(), p.ID)
+		wait, err = q.db().ProblemTakeoverWait(q.ctx(), db.ProblemTakeoverWaitParams{ID: p.ID})
 		if err == nil {
 			err = recordProblemTakeover(q, p, r.Takeover, "escalate", wait)
 		}

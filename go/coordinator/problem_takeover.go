@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 
 	"fleet/contract"
@@ -48,11 +49,36 @@ func recordProblemTakeover(q *Request, p db.Problem, expected *string, action, w
 	return audit(q, "problem:"+problemCode(p.Seq), "takeover", *expected, value, auditExtra{ProjectID: p.ProjectID})
 }
 
+// What problem_wait_subjects reads from work: a task, a question or a run.
+var problemWaitRef = regexp.MustCompile(`(?i)\b(?:[TQ]-[A-Z0-9]+-[0-9]+|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b`)
+
+// namedWaits returns the references of a work that holds nothing else: it names what the Problem waits for and says
+// nothing that was done. Any other text is a described action and returns nil.
+func namedWaits(work string) []string {
+	if strings.Trim(problemWaitRef.ReplaceAllString(work, ""), " \t\r\n,;+·.") != "" {
+		return nil
+	}
+	return problemWaitRef.FindAllString(work, -1)
+}
+
 func recordProblemTakeoverUpdate(q *Request, before db.Problem, r *contract.ProblemUpdateRequest) error {
 	if r.Close != nil {
 		return recordProblemTakeover(q, before, r.Takeover, "close", "")
 	}
-	wait, err := q.db().ProblemTakeoverWait(q.ctx(), before.ID)
+	current, err := q.db().ProblemGet(q.ctx(), before.ID)
+	if err != nil {
+		return err
+	}
+	// A watch or a dated snooze is a wait of its own, so its work may name a finished fix.
+	var refs []string
+	if r.DecisionSettlement == nil && r.Work != nil && current.Phase != "watching" &&
+		(current.Phase != "snoozed" || current.SnoozedUntil == nil) {
+		refs = namedWaits(*r.Work)
+	}
+	// The dependency may have ended after the caller read the transfer, whose reference could not see it yet.
+	wait, err := unscoped(q, func() (string, error) {
+		return q.db().ProblemTakeoverWait(q.ctx(), db.ProblemTakeoverWaitParams{ID: before.ID, Refs: refs})
+	})
 	if err != nil {
 		return err
 	}
@@ -62,9 +88,9 @@ func recordProblemTakeoverUpdate(q *Request, before db.Problem, r *contract.Prob
 	if wait != "" {
 		return recordProblemTakeover(q, before, r.Takeover, "wait", wait)
 	}
-	current, err := q.db().ProblemGet(q.ctx(), before.ID)
-	if err != nil {
-		return err
+	if len(refs) > 0 {
+		return fail(409, "Work names something that the Problem does not wait for now: "+strings.Join(refs, ", ")+
+			". The transfer stays open. Read problem_get and problem_history, then act or name a current wait.")
 	}
 	if current.Work != before.Work && current.Work != "" {
 		return recordProblemTakeover(q, before, r.Takeover, "work", "")
