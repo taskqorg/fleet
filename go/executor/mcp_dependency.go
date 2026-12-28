@@ -540,7 +540,10 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		"childHome":    home,
 		"ownerSocket":  socket,
 	}
-	extraEnv := append(baseEnv, "TMPDIR="+filepath.Dir(profileDir))
+	extraEnv := append(baseEnv,
+		"TMPDIR="+filepath.Dir(profileDir),
+		mcpOwnerPIDKey+"="+strconv.Itoa(os.Getpid()),
+	)
 	child, err := startMCPChild(socket, spec, home, devNull, devNull, true, extraEnv...)
 	if err != nil {
 		fail(err)
