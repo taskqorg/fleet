@@ -1,4 +1,4 @@
-import type { AccessHost, AccessHostRuntime, AccessItem, AccessStatus } from '../../../../../src/index.ts';
+import type { AccessHost, AccessHostRuntime, AccessItem, AccessStatus, ExternalAgent } from '../../../../../src/index.ts';
 
 export type AccessSceneScenario = 'incident' | 'green' | 'clean' | 'page-error';
 
@@ -137,4 +137,28 @@ export function accessFixture(clock: number, scenario: AccessSceneScenario = 'in
     counts: green ? { works: 7, needYou: 0, notAdded: 0 } : { works: 5, needYou: 2, notAdded: 1 },
     items: [...subscriptions, ...rest],
   };
+}
+
+/** External agents as the owner chose them (Q-FLT-2452): one failing chat with a later success elsewhere, a machine
+ * check without a chat and a connection with no call. */
+export function externalAgentsFixture(now: number, scenario: AccessSceneScenario): ExternalAgent[] {
+  const at = (minutes: number) => now - minutes * 60_000;
+  const incident = scenario === 'incident';
+  return [
+    {
+      id: 'hub-codex', route: 'hub', client: 'Codex', machine: 'Studio Mac', person: 'Maya Chen', tools: [
+        {
+          connection: 'fleet-postgres', tool: 'sql_query', state: incident ? 'failed' : 'recovered', at: at(incident ? 3 : 0.5), chatId: 'a', chatSince: at(40),
+          ...(incident ? { cause: 'The service failed the call.', owner: 'Fleet', recovery: 'Check Fleet problems, then repeat a read in this chat.' } : {}),
+          history: [{ at: at(1), ok: true, sameChat: false }, { at: at(24), ok: true, sameChat: true }],
+        },
+        { connection: 'agent-hub', tool: 'task_get', state: 'confirmed', at: at(24), chatId: 'a', chatSince: at(40), history: [] },
+      ],
+    },
+    {
+      id: 'local-claude', route: 'local', client: 'Claude Code', machine: 'Build Mac', person: 'Jon Bell',
+      tools: [{ connection: 'youtrack', tool: 'issue_get', state: 'confirmed', at: at(11), history: [] }],
+    },
+    { id: 'hub-antigravity', route: 'hub', client: 'Antigravity', machine: 'Build and Qualification Workstation', person: 'Sam Rivera', tools: [] },
+  ];
 }

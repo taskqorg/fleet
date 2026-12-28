@@ -30,6 +30,12 @@ export function exact(t: number): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Exact UTC time of a recorded observation: "27 Nov 2026 11:57 UTC". */
+export function utcExact(t: number): string {
+  const d = new Date(t);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
 /** Clock for observations displayed in UTC, with seconds when the measurement needs them. */
 export function utcClock(t: number, withSeconds = false): string {
   const d = new Date(t);

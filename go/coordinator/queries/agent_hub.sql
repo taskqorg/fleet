@@ -118,6 +118,13 @@ WHERE started_at >= @since::timestamptz AND data->>'agentConnectionId' = @connec
 ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
 
+-- name: AgentHubCalls :many
+-- Every Hub call of a window, newest first: the external agents of System › Access.
+SELECT started_at, data FROM execution
+WHERE kind = 'tool_run' AND started_at >= @since::timestamptz AND data ? 'agentConnectionId'
+  AND (sqlc.narg(person_email)::text IS NULL OR directed_by = sqlc.narg(person_email)::text)
+ORDER BY started_at DESC NULLS LAST, seq DESC;
+
 -- name: HubCallPayloadForMerge :one
 SELECT data FROM execution WHERE id = $1 AND kind = 'tool_run' FOR UPDATE;
 

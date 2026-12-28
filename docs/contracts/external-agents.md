@@ -102,7 +102,8 @@ Diagnostics always separate four distinct facts and never let a pass on one hide
 ### 6.3 `System → Access` visibility
 
 - **Shipped:** `System → Access` shows a `Local agents` group (`local_agents`: per machine/harness state, connection count, drift, last success/failure, Refresh and Disconnect) and `agent_connections_list` / `my_access` expose Hub connections and grants.
-- **Target (`Not built:`):** `System → Access` shows the actual state of every external-agent connection and tool: person, client, machine, check timestamp and source, active failure, responsible owner, and recovery action. A past success never hides a new failure. Visual UI changes follow a separate owner design agreement after the underlying agent operations land.
+- **External agents:** `System → Access` shows each live Hub connection and local connector (`agent_connections_list` with `includeTools`): person, client, machine (for a Hub connection, its label when the person typed one, else not reported), route, and each tool's state with check source and time, cause, responsible party and recovery. Hub facts are the calls of the last 24 hours; a chat is its `Mcp-Session-Id`, and a failure stays until the same tool succeeds in that chat ([§6.2](#62-per-chat-failure-isolation-and-self-repair)). A connection with no call reads unverified, a failed read unknown. The chat button shows that chat's recorded evidence in Fleet; it does not open the client's chat. A local connector keeps the last success and failure of each connection and no chat: its failure closes only by a later success of the same tool, and only the last failed tool is kept. Local connectors show only to the owner or full access.
+- `Not built:` state of a tool that was never called (assignment, configuration and available operations stay in `hub_doctor` and `local-agent doctor`), failures older than 24 hours, and qualification with real restricted identities.
 
 ## 7. Full client lifecycle
 

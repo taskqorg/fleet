@@ -102,6 +102,11 @@ func agentConnectionsList(q *Request, r *contract.AgentConnectionsListRequest) (
 			})
 		}
 	}
+	if valueOr(r.IncludeTools) {
+		if out.ExternalAgents, err = externalAgents(q, target, out.Connections); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 
