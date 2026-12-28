@@ -22,6 +22,7 @@ const (
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
 	readinessCheckClaudeLogin   = "claude-login"
+	readinessCheckWebBuild      = "web-build"
 
 	readinessCauseCheckoutMissing = "checkout-missing"
 	readinessHostCausePrefix      = "problem:readiness:host:"
@@ -252,6 +253,29 @@ func hostWorktreeFailure(entries []contract.HostReadinessEntry, project, checkou
 			continue
 		}
 		if ea != "" && ea != bindingName {
+			continue
+		}
+		return &e
+	}
+	return nil
+}
+
+// hostWebBuildFailure reports the failed offline web-build readiness entry for (project, checkout, harness).
+func hostWebBuildFailure(entries []contract.HostReadinessEntry, project, checkout, harness string) *contract.HostReadinessEntry {
+	for _, e := range entries {
+		if e.Check != readinessCheckWebBuild || e.State != contract.ReadinessProbeStateFailed {
+			continue
+		}
+		ep := deref(e.Project)
+		et := deref(e.Target)
+		eh := deref(e.Harness)
+		if ep != "" && ep != project {
+			continue
+		}
+		if et != "" && et != checkout {
+			continue
+		}
+		if eh != "" && eh != harness {
 			continue
 		}
 		return &e

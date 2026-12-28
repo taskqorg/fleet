@@ -1347,15 +1347,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	needsProductionCapture := e.SiteBinding != nil && e.SiteBinding.Capture
 	diskExempt := e.BotContext != nil && e.BotContext.ProblemsDuty || e.NativeResumeOf != "" ||
 		e.AutomationSource == "builtin:wake" || x.OOMRetry != nil
+	effectiveAccess, effectiveReviewer := deref(x.Access), x.Reviewer
 	reviewSkipsTaskBrowser := reviewSkipsTaskBrowserNeed(x.Reviewer, "", deref(x.Access), x.Branch, "", false)
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			diskExempt = diskExempt || liveSess.ReviewRecovery != nil
 			siteTargetID, sessionRole = firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
+			effectiveAccess = firstString(deref(x.Access), deref(liveSess.Access))
+			effectiveReviewer = firstString(x.Reviewer, liveSess.ReviewChoice)
 			reviewSkipsTaskBrowser = reviewSkipsTaskBrowserNeed(
-				firstString(x.Reviewer, liveSess.ReviewChoice),
+				effectiveReviewer,
 				sessionRole,
-				firstString(deref(x.Access), deref(liveSess.Access)),
+				effectiveAccess,
 				firstBoolPtr(x.Branch, liveSess.Branch),
 				liveSess.ReviewHead,
 				liveSess.ReviewRecovery != nil,
@@ -1384,6 +1387,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
 	// Detached, read-only code reviewers do not inherit the task's browser requirement; an explicit siteTargetId still applies.
 	needsBrowser = needsBrowser || siteTargetID != "" || !reviewSkipsTaskBrowser && taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess)
+	needsWebBuild := taskNeedsWebBuild(q, projectID, e.TaskID, noCheckout, effectiveAccess, effectiveReviewer, sessionRole, reviewSkipsTaskBrowser)
 	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
 		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
@@ -1953,6 +1957,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					} else {
 						skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
 					}
+					continue
+				}
+			}
+			if needsWebBuild {
+				if failed := hostWebBuildFailure(k.readiness[id], deref(projectID), checkout, harness); failed != nil {
+					reason := "coding tool unavailable: web-build on " + id
+					if detail := deref(failed.Detail); detail != "" {
+						reason += " (" + detail + ")"
+					} else if cause := deref(failed.Cause); cause != "" {
+						reason += " (" + cause + ")"
+					}
+					skip(RefusalHostTool, reason, "host:"+id+":tool:web-build")
 					continue
 				}
 			}
@@ -4526,6 +4542,29 @@ func taskBrowserNeed(t db.Task, sites *contract.AgentSiteAccess) bool {
 		return true
 	}
 	return briefNeedsBrowser(deref(t.ExpectedOutcome), sites)
+}
+
+// taskNeedsWebBuild: a writable Fleet UI task (visualImpact visual or minor-ui) requires
+// offline-ready local web-build readiness (sandbox-reachable pnpm + populated offline pnpm store)
+// so app:build can run without asking the operator to move hosts (T-FLT-1696).
+// Detached read-only code reviewers, read-only runs, non-visual tasks, and checkoutless runs do not.
+func taskNeedsWebBuild(q *Request, projectID, taskID *string, noCheckout bool, access, reviewer, sessionRole string, reviewSkipsTaskBrowser bool) bool {
+	if deref(projectID) != "fleet" || deref(taskID) == "" || noCheckout {
+		return false
+	}
+	if access == "read" || reviewer != "" || sessionRole == "reviewer" || reviewSkipsTaskBrowser {
+		return false
+	}
+	t, err := taskLoad(q, *taskID)
+	return err == nil && taskWebBuildNeed(t)
+}
+
+func taskWebBuildNeed(t db.Task) bool {
+	var r struct {
+		VisualImpact string `json:"visualImpact"`
+	}
+	_ = json.Unmarshal(t.CompletionRequirements, &r)
+	return r.VisualImpact == "visual" || r.VisualImpact == "minor-ui"
 }
 
 var (

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -20,11 +23,14 @@ const (
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
 	readinessCheckClaudeLogin   = "claude-login"
+	readinessCheckWebBuild      = "web-build"
 
 	readinessCauseWorktreeReadOnly = "worktree-root-readonly"
 	readinessCauseForgeMissing     = "forge-credentials-missing"
 	readinessCauseClaudeLogin      = "claude-login-absent"
 	readinessCauseCheckoutMissing  = "checkout-missing"
+	readinessCausePnpmUnavailable  = "pnpm-unavailable-in-sandbox"
+	readinessCausePnpmStoreEmpty   = "pnpm-store-empty"
 )
 
 var errCheckoutMissing = errors.New("checkout directory does not exist")
@@ -226,7 +232,175 @@ func (e *executor) observeReadiness(versions []contract.HarnessVersion) []contra
 	now := time.Now()
 	targets := e.readinessCache.getTargets()
 	registry, _ := readRegistry()
-	return e.readinessCache.observeAll(now, e.sessions, versions, registry, targets)
+	out := e.readinessCache.observeAll(now, e.sessions, versions, registry, targets)
+	return append(out, observeWebBuildEntries(now, e.root, runtime.GOOS, os.Getenv("PATH"), executorUserHome(), registry, targets)...)
+}
+
+func executorUserHome() string {
+	if h := os.Getenv("FLEET_USER_HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func projectCacheDirPath(root, project string) string {
+	if root == "" || project == "" {
+		return ""
+	}
+	c, err := canon(root)
+	if err != nil {
+		c = filepath.Clean(root)
+	}
+	sum := sha256.Sum256([]byte(project))
+	return filepath.Join(c, "go-cache", hex.EncodeToString(sum[:]))
+}
+
+// sandboxPnpmPath returns the first executable pnpm on pathEnv reachable inside harness's sandbox.
+// On Linux/WSL, Antigravity's terminal sandbox replaces $HOME with a minimal tmpfs and does not
+// mount ~/releases/tools or ~/.local/share/fleet/tools, so pnpm under $HOME (outside ~/.local/go)
+// is invisible to the agent.
+func sandboxPnpmPath(harness, goos, pathEnv, home string) string {
+	var canonHome, canonGoDir string
+	if goos == "linux" && harness == "antigravity" && home != "" {
+		canonHome = canonPath(home)
+		canonGoDir = filepath.Join(canonHome, ".local", "go")
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, "pnpm")
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() || st.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		if canonHome != "" {
+			cp := canonPath(p)
+			if under(cp, canonHome) && !under(cp, canonGoDir) {
+				continue
+			}
+		}
+		return p
+	}
+	return ""
+}
+
+func dirNonEmpty(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return err == nil && len(names) > 0
+}
+
+func pnpmStoreHasEntries(versionDir string) bool {
+	for _, sub := range []string{"files", "index"} {
+		if !dirNonEmpty(filepath.Join(versionDir, sub)) {
+			return false
+		}
+	}
+	return true
+}
+
+func pnpmStorePopulated(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if pnpmStoreHasEntries(dir) {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, ent := range entries {
+		if ent.IsDir() && strings.HasPrefix(ent.Name(), "v") && pnpmStoreHasEntries(filepath.Join(dir, ent.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+func webBuildStoreReady(dataDir, project, harness, goos, home string) bool {
+	if cache := projectCacheDirPath(dataDir, project); cache != "" {
+		if pnpmStorePopulated(filepath.Join(cache, "pnpm-store")) {
+			return true
+		}
+	}
+	if home == "" || (goos == "linux" && harness == "antigravity") {
+		return false
+	}
+	if pnpmStorePopulated(filepath.Join(home, ".local", "share", "pnpm", "store")) {
+		return true
+	}
+	if goos == "darwin" && pnpmStorePopulated(filepath.Join(home, "Library", "pnpm", "store")) {
+		return true
+	}
+	return false
+}
+
+// observeWebBuildEntries reports per-(project, checkout, harness) offline pnpm web-build readiness
+// for pnpm projects bound to this host: whether pnpm is reachable inside the harness sandbox and
+// an offline pnpm store is populated so a fresh or moved worktree can build without network.
+func observeWebBuildEntries(
+	now time.Time,
+	dataDir, goos, pathEnv, home string,
+	registry map[string]registryEntry,
+	targets []contract.HostReadinessTarget,
+) []contract.HostReadinessEntry {
+	harnesses := []string{"antigravity", "claude", "codex"}
+	for _, b := range registry {
+		if b.Harness != "" && !slices.Contains(harnesses, b.Harness) {
+			harnesses = append(harnesses, b.Harness)
+		}
+	}
+	sort.Strings(harnesses)
+
+	seen := map[string]bool{}
+	ts := now.UnixMilli()
+	var out []contract.HostReadinessEntry
+	for _, t := range targets {
+		checkout := ""
+		if t.CheckoutPath != nil {
+			checkout = *t.CheckoutPath
+		}
+		if t.Project == "" || checkout == "" {
+			continue
+		}
+		key := t.Project + "|" + checkout
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if !isFile(filepath.Join(checkout, "pnpm-lock.yaml")) {
+			continue
+		}
+		for _, h := range harnesses {
+			proj, target, harness := t.Project, checkout, h
+			entry := contract.HostReadinessEntry{
+				Project:   &proj,
+				Target:    &target,
+				Harness:   &harness,
+				Check:     readinessCheckWebBuild,
+				State:     contract.ReadinessProbeStatePassed,
+				CheckedAt: &ts,
+			}
+			if sandboxPnpmPath(h, goos, pathEnv, home) == "" {
+				cause := readinessCausePnpmUnavailable
+				detail := "pnpm unavailable in " + h + " sandbox"
+				entry.State, entry.Cause, entry.Detail = contract.ReadinessProbeStateFailed, &cause, &detail
+			} else if !webBuildStoreReady(dataDir, t.Project, h, goos, home) {
+				cause := readinessCausePnpmStoreEmpty
+				detail := "offline pnpm store empty for " + t.Project
+				entry.State, entry.Cause, entry.Detail = contract.ReadinessProbeStateFailed, &cause, &detail
+			}
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 func (c *hostReadinessCache) observeAll(
