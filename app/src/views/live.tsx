@@ -1230,7 +1230,8 @@ export function Live(props: { wall: boolean }) {
               attemptsFence={attemptsFence()}
               workFence={workFence()}
               relatedTask={relatedTask()}
-              onOpenTask={(path, opener) => go(path, { retainSource: true, opener })}
+              questions={decisions.state === 'current' && !decisions.error && !decisions.stale ? decisions.data?.questions : undefined}
+              onOpenTask={(path, opener) => go(path, { retainSource: true, opener: opener as HTMLButtonElement })}
               onOpenStall={(key, opener) => openStallRow(key, opener, recovery.scope())}
               recoveryPanel={<Show when={!props.wall}>
                 <RecoveryPanel rows={stalls.data?.recovery ?? []}

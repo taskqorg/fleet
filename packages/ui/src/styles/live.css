@@ -2009,6 +2009,24 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .iwnew .live-list .lrow.highlight { background: color-mix(in srgb, var(--danger-fg) 10%, var(--surface)); }
 .live .iwnew .lrow[data-cause-sep] { border-top-color: var(--line); }
 
+/* Waiting rows: the condition first under the title, then who does what; identity keeps its repeat count quiet. */
+.live .iwnew .iwait { display: block; overflow-wrap: anywhere; }
+.live .iwnew .iwait-lead { color: var(--fg); }
+.live .iwnew .iwait-question { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.live .iwnew .lr-identity { display: inline-flex; align-items: baseline; gap: var(--space-1); white-space: nowrap; }
+.live .iwnew .lr-repeats { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; font-size: var(--live-caption); color: color-mix(in oklab, var(--fg-muted) 72%, var(--fg-faint)); }
+.live .iwnew .lr-repeats .icon { inline-size: var(--size-icon-sm); block-size: var(--size-icon-sm); }
+.live .iwnew .iwdue { white-space: nowrap; }
+.live .iwnew .iwdue.late { color: var(--danger-fg); }
+.live .iwnew .lrow[data-group] .iwdue.late .chip-age { color: inherit; font-weight: var(--font-weight-bold); }
+.live .iwnew .iwanswer-space { visibility: hidden; }
+/* Answer is its own link over the space the row keeps for it, with a touch-sized hit area around the same face. */
+.live .iwnew .lrow:has(> .lr-action) { position: relative; }
+.live .iwnew .lr-action { position: absolute; inset-block-start: var(--space-2); inset-inline-end: var(--detail-gap); display: flex; }
+.live .iwnew .iwanswer { position: relative; text-decoration: none; }
+.live .iwnew .iwanswer::after { content: ''; position: absolute; inset: 50% auto auto 50%; inline-size: max(100%, 2.75rem); block-size: 2.75rem; translate: -50% -50%; }
+.live .iwnew .iwanswer:is(:hover, :focus-visible) { text-decoration: underline; }
+
 /* Just now G+D strip & continuous rail */
 .live .feedgd .streampanel {
   margin: 0 0 var(--space-2);
