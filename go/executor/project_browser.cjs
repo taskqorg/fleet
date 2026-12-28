@@ -1400,10 +1400,10 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
         current, () => current.screenshot({...options, fullPage:true}),
         signal, undefined, allowSite, possiblePersonalData, isNavigated
       );
-      await settleFrame(current);
       const after = await inspect();
       if (Math.abs(after.scrollHeight - state.scrollHeight) > fullCaptureGeometryTolerance ||
-          Math.abs(after.scrollWidth - state.scrollWidth) > fullCaptureGeometryTolerance) {
+          Math.abs(saved.height - Math.round(state.scrollHeight)) > fullCaptureGeometryTolerance ||
+          Math.abs(saved.width - Math.round(state.scrollWidth)) > fullCaptureGeometryTolerance) {
         markPartial('unstable-geometry');
       }
       if (after.innerScrollport) markPartial('inner-scrollport');
