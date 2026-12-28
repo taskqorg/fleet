@@ -53,6 +53,10 @@ A result is mandatory only when something declared it. The role and stage set wh
 
 Control scenarios: a declared PNG lost, then a later run succeeds with another file: no offer and one `result` Problem, however often the task settles. The same name stored and readable: the duty ends. Two checkpoint reports with nothing declared, a pending upload, and a cancelled run: nothing is owed.
 
+A run that its files fail (`artifact-required`, `artifact-refused`) records that as its cause, so the existing
+failed-run lists show it to whoever directs the run and Home does not hide it as a host fault. This also holds for a
+check run whose required file an already accepted task refuses: the task stays accepted and gets no duty.
+
 ## Result selection and acceptance
 
 Project and task rules govern acceptance. Operators can inspect and intervene. With project auto-acceptance enabled, a confirmed successful primary agent run on a bot-created or bot-managed nonvisual task completes without an acceptance card when it reports success and retains a result artifact. A destination that requires a PR only if code changes or if a defect is reproduced permits a diagnosis-only result without a PR. Observed PRs, required delivery and live checks, explicit human acceptance, task opt-outs and visual work keep their acceptance gates.

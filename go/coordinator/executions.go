@@ -1129,8 +1129,23 @@ func artifactGate(q *Request, id string, declared []string) (rawObject, error) {
 	} else if len(r.Pending) > 0 {
 		gate = executionWait{State: "waiting", WaitReason: "artifacts", WaitingSince: nowMs(), PendingArtifacts: r.Pending, DeclaredArtifacts: names}
 	}
+	if re := r.refusedError(); re != nil || len(r.Missing) > 0 || len(r.Failed) > 0 {
+		if err := recordArtifactProblem(q, id, re); err != nil {
+			return nil, err
+		}
+	}
 	var out rawObject
 	return out, json.Unmarshal(jsonBytes(gate), &out)
+}
+
+// recordArtifactProblem: a run its files fail has a known cause. Left as unknown:unreported, Home hides it as a host
+// fault, also when an accepted task refused a required file and nothing else records that loss.
+func recordArtifactProblem(q *Request, id string, refused *executionArtifactError) error {
+	cause := "Required artifacts missing or failed"
+	if refused != nil {
+		cause = refused.Message
+	}
+	return recordExecutionProblem(q, id, cause)
 }
 
 // deliveredRunMeetsTaskRules: the task's artifact rules (completionRequirements.artifacts) are met by the run whose
@@ -1225,8 +1240,12 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 				msg = expired
 			}
 			e["error"] = jsonBytes(executionArtifactError{Code: "artifact-required", Message: msg, Missing: r.Missing, Failed: r.Failed, Pending: &r.Pending})
-			if re := r.refusedError(); re != nil {
+			re := r.refusedError()
+			if re != nil {
 				e["error"] = jsonBytes(re)
+			}
+			if err := recordArtifactProblem(q, id, re); err != nil {
+				return err
 			}
 		}
 		if err := qualifyRunWork(q, e, e.text("taskId")); err != nil {
