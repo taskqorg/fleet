@@ -322,3 +322,103 @@ func (f *externalCaptureFacts) finish(c *externalCapture, at time.Time) {
 		f.LinuxExecutor = true
 	}
 }
+
+// captureReadback is the saved receipt of one protected original, as artifact_get reads it back.
+type captureReadback struct {
+	State        string               `json:"state"` // recorded or unknown
+	Reason       string               `json:"reason,omitempty"`
+	Scope        string               `json:"scope,omitempty"`
+	ProjectID    string               `json:"projectId,omitempty"`
+	TaskID       string               `json:"taskId,omitempty"`
+	ExecutionID  string               `json:"executionId,omitempty"`
+	TargetID     string               `json:"targetId,omitempty"`
+	CaptureID    string               `json:"captureId,omitempty"`
+	CaptureKey   string               `json:"captureKey,omitempty"`
+	Sha256       string               `json:"sha256,omitempty"`
+	StartedAt    string               `json:"startedAt,omitempty"`
+	ObservedAt   string               `json:"observedAt,omitempty"`
+	CapturedAt   string               `json:"capturedAt,omitempty"`
+	Installation *captureInstallation `json:"installation,omitempty"`
+	Executor     *captureExecutor     `json:"executor,omitempty"`
+	Browser      *captureBrowser      `json:"browser,omitempty"`
+}
+
+type captureInstallation struct {
+	State   string `json:"state"` // verified or unknown
+	Reason  string `json:"reason,omitempty"`
+	Version string `json:"version,omitempty"`
+	Sha     string `json:"sha,omitempty"`
+}
+
+type captureExecutor struct {
+	State    string `json:"state"` // verified (native Linux) or unknown
+	Reason   string `json:"reason,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Version  string `json:"version,omitempty"`
+}
+
+type captureBrowser struct {
+	Product  string `json:"product,omitempty"`
+	Platform string `json:"platform,omitempty"`
+}
+
+// readCaptureReceipt only reads. The caller has authorized the original x for this reader.
+func readCaptureReceipt(q *Request, x *Artifact) (*captureReadback, error) {
+	unknown := func(reason string) (*captureReadback, error) {
+		return &captureReadback{State: "unknown", Reason: reason}, nil
+	}
+	rows, err := q.db().ExternalCheckCaptureForOriginal(q.ctx(), db.ExternalCheckCaptureForOriginalParams{
+		ArtifactID: x.ID, ProjectID: x.ProjectID, TaskID: x.TaskID,
+	})
+	switch {
+	case err != nil:
+		return nil, err
+	case len(rows) == 0:
+		return unknown("observation_unavailable")
+	case len(rows) > 1:
+		return unknown("observation_ambiguous")
+	}
+	row := rows[0]
+	var f externalCaptureFacts
+	if json.Unmarshal(row.Facts, &f) != nil {
+		return unknown("observation_unreadable")
+	}
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+	out := &captureReadback{
+		State: "recorded", Scope: x.Scope, ProjectID: row.ProjectID, TaskID: row.TaskID, ExecutionID: row.ExecutionID,
+		TargetID: row.TargetID, CaptureID: row.ID, CaptureKey: frameHash([]string{row.ExecutionID, row.ID}),
+		Sha256: deref(row.ContentHash), ObservedAt: stamp(row.ObservedAt),
+		Installation: &captureInstallation{State: "unknown", Reason: f.InstallationGap},
+		Executor:     &captureExecutor{State: "unknown", Reason: f.ExecutorGap, Platform: f.ExecutorPlatform, Version: f.ExecutorVersion},
+		Browser:      &captureBrowser{Product: f.Chromium, Platform: f.ChromiumPlatform},
+	}
+	start, err := q.db().ExternalCheckCaptureSample(q.ctx(), db.ExternalCheckCaptureSampleParams{ExecutionID: row.ExecutionID, ID: row.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	bound := &externalCapture{row: db.ExternalCheckCaptureInsertParams{ProjectID: row.ProjectID, TaskID: row.TaskID,
+		TargetID: row.TargetID, GrantGeneration: row.GrantGeneration, HostID: row.HostID}}
+	if err == nil && bound.sameBinding(start) {
+		out.StartedAt = stamp(start.ObservedAt)
+	}
+	if f.CapturedAt != nil {
+		out.CapturedAt = stamp(*f.CapturedAt)
+	}
+	// A version beside a gap was never verified for the captured document.
+	switch i := out.Installation; {
+	case i.Reason != "":
+	case f.InstalledVersion == "" || !validCommitSHA(f.InstalledSHA):
+		i.Reason = "installed_revision_unavailable"
+	default:
+		i.State, i.Version, i.Sha = "verified", f.InstalledVersion, f.InstalledSHA
+	}
+	switch e := out.Executor; {
+	case e.Reason == "executor_version_unverified":
+		e.Version = ""
+	case e.Reason == "" && f.LinuxExecutor:
+		e.State = "verified"
+	case e.Reason == "":
+		e.Reason = "executor_unverified"
+	}
+	return out, nil
+}
