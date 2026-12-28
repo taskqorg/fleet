@@ -111,7 +111,7 @@ func configurationCompletion(q *Request, t db.Task) (configurationResult, error)
 	}
 	// A PR alone cannot substitute for separately required results.
 	rules, err := q.db().ArtTaskArtifactRules(q.ctx(), t.ID)
-	if err != nil || len(jsonStrings(rules)) != 0 {
+	if err != nil || len(taskArtifactPatterns(rules)) != 0 {
 		return configurationResult{}, err
 	}
 	if id != "" {

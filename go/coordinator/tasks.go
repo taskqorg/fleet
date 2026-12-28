@@ -1542,7 +1542,7 @@ func acceptanceResultWithLatest(q *Request, taskID string, earlier, pending, req
 		for _, row := range stored {
 			result.artifacts = append(result.artifacts, row.ID)
 		}
-		for _, p := range jsonStrings(rawRules) {
+		for _, p := range taskArtifactPatterns(rawRules) {
 			g := glob(p)
 			matched := false
 			for _, row := range stored {

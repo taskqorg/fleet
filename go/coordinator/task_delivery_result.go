@@ -265,9 +265,26 @@ func validCommitSHA(s string) bool {
 	return len(s) == 40 && err == nil
 }
 
+func jsonHasNul(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.IndexByte(x, 0) >= 0
+	case []any:
+		return slices.ContainsFunc(x, jsonHasNul)
+	case map[string]any:
+		for k, val := range x {
+			if strings.IndexByte(k, 0) >= 0 || jsonHasNul(val) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // normalizeCompletionRequirements returns the canonical JSON object form of a task's completionRequirements.
-// Empty or null input becomes "{}". A JSON string whose RFC 8259-trimmed content is a single JSON object is
-// unwrapped to that object. Non-object values, non-object strings, double-encoded strings and malformed JSON fail.
+// Empty or null input becomes "{}". A JSON string whose RFC 8259-trimmed content is a single JSON object without
+// NUL characters (matching PostgreSQL jsonb) is unwrapped to that object. Non-object values, non-object strings,
+// double-encoded strings, NUL characters and malformed JSON fail.
 func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.Trim(raw, " \t\r\n")
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -279,15 +296,32 @@ func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, erro
 			return nil, errAcceptancePolicy
 		}
 		trimmed = bytes.Trim([]byte(encoded), " \t\r\n")
-		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		if len(trimmed) == 0 || trimmed[0] != '{' {
 			return nil, errAcceptancePolicy
 		}
-		return json.RawMessage(trimmed), nil
 	}
-	if trimmed[0] != '{' || !json.Valid(trimmed) {
+	if trimmed[0] != '{' {
+		return nil, errAcceptancePolicy
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil || jsonHasNul(obj) {
 		return nil, errAcceptancePolicy
 	}
 	return json.RawMessage(trimmed), nil
+}
+
+func taskArtifactPatterns(raw json.RawMessage) []string {
+	cr, err := normalizeCompletionRequirements(raw)
+	if err != nil {
+		return nil
+	}
+	var policy struct {
+		Artifacts json.RawMessage `json:"artifacts"`
+	}
+	if json.Unmarshal(cr, &policy) != nil {
+		return nil
+	}
+	return jsonStrings(policy.Artifacts)
 }
 
 func completionRequirementsOrRaw(raw json.RawMessage) json.RawMessage {
@@ -1252,7 +1286,7 @@ func installedResultArtifactRefused(q *Request, taskID, executionID string, live
 	if err != nil {
 		return false, err
 	}
-	patterns := jsonStrings(rules)
+	patterns := taskArtifactPatterns(rules)
 	for _, refused := range rows {
 		required := refused.Declared || slices.ContainsFunc(patterns, func(pattern string) bool {
 			return glob(pattern).MatchString(refused.Name)
@@ -1782,7 +1816,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: result.id, AttemptIds: []string{},
-		AllowDiagnostics:   len(jsonStrings(rules)) == 0,
+		AllowDiagnostics:   len(taskArtifactPatterns(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
 		AllowFailedChecks:  true,
 		AllowMergeFollowup: false, Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
