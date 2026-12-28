@@ -158,17 +158,16 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 
 // deliveredDecision names who decides the offered result and what they check first. It grants nothing:
 // task_settle_result checks the actor and the evidence again.
-func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts) (*contract.TaskNextAction, error) {
+func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts) *contract.TaskNextAction {
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	person := offer.HumanOnly || taskRequiresHuman(t)
 	if !person {
-		var err error
-		if person, err = visualResultGap(q, t, offer.ExecutionID, offer.questionData); err != nil {
-			return nil, err
-		}
+		// Evidence that cannot be read is incomplete, as for canSettle; task_get still answers.
+		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
+		person = gap || err != nil
 	}
 	owner, actor := "coordinator", "An independent authorized reviewer"
 	if person {
@@ -182,7 +181,7 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 		release += " The evidence still missing is in outcome.proofReason."
 	}
 	return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: owner,
-		Reference: offer.ResultID, ReleaseCondition: release}, nil
+		Reference: offer.ResultID, ReleaseCondition: release}
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {

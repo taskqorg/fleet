@@ -3140,7 +3140,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	// An offered result blocks its dependents until somebody decides it: name that decision.
 	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == deliveredResult {
-		return deliveredDecision(q, t, detail.Outcome)
+		return deliveredDecision(q, t, detail.Outcome), nil
 	}
 	if id, err := q.db().TaskDependencyPending(q.ctx(), t.ID); err == nil {
 		return makeAction(contract.TaskNextActionKindDependency, director, id, dependencyRelease(detail.Outcome)), nil
