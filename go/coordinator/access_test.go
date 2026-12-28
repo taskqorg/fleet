@@ -91,6 +91,17 @@ func TestProductionAccessGrants(t *testing.T) {
 			if s := string(tool.InputSchema); !strings.Contains(s, `"app"`) || strings.Contains(s, "bare") {
 				t.Errorf("%s offers the wrong projects: %s", tool.Name, s)
 			}
+			if tool.Name == "server_state" {
+				if !strings.Contains(tool.Description, "service omitted") || !strings.Contains(tool.Description, "exact returned service ID") {
+					t.Errorf("server_state description does not guide omitting service first: %s", tool.Description)
+				}
+				if s := string(tool.InputSchema); !strings.Contains(s, "omit service") || !strings.Contains(s, "exact returned ID") {
+					t.Errorf("server_state schema does not guide omitting service first: %s", s)
+				}
+			}
+		}
+		if instr := string(gatewayProviders[serverCommandsProvider].Rest["instructions"]); !strings.Contains(instr, "service omitted") || !strings.Contains(instr, "exact returned ID") {
+			t.Errorf("project-server instructions do not guide omitting service first: %s", instr)
 		}
 		if got := strings.Join(names, " "); got != "server_logs server_release server_restart server_state server_timers" { // no whole-host grant, no server_host
 			t.Errorf("offered %q", got)

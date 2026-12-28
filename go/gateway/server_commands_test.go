@@ -135,6 +135,9 @@ func serverCommands(t *testing.T) {
 			t.Errorf("%s %s: %q, reached the server: %v", c.tool, c.args, got.err, command != "")
 		}
 	}
+	if got := call("server_state", `{"service":"app/app-web"}`); got.status != 200 || command != "server_state" || !strings.Contains(sent, `"service":"app/app-web"`) {
+		t.Errorf("exact service ID: %d %q %s after %q %s", got.status, got.err, got.body, command, sent)
+	}
 	if got := call("server_state", `{"service":"gone"}`); got.err != "service-unknown" || got.status != 400 || !strings.Contains(string(got.body), "has no service gone") {
 		t.Errorf("the server's refusal: %d %q %s", got.status, got.err, got.body)
 	}
