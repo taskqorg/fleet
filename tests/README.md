@@ -20,4 +20,5 @@ What a change must pass is [checks per change](../docs/designs/fleet-delivery-pi
 * `ui/hscroll.ts`: the sideways scroll scan that `scripts/hscroll.ts` runs on the deployed site.
 * `journeys/walk.ts`: read-only walk of journeys J1–J5 ([journeys](../docs/designs/fleet-ia-and-journeys.md#3-core-user-journeys-j1j5)) on the deployed app as `site-agents`. Prints a Markdown report and always exits 0; it stops before every write. `scripts/watch-landings.sh` runs it after a landing reaches hosts or the site; `node tests/journeys/walk.ts` runs it alone.
 * [`performance/`](performance/README.md): synthetic interface fixtures and an isolated coordinator, PostgreSQL and Chromium workload driver for capacity measurements by hand. Not in CI.
+* `trial/rescue.ts`: the [full-host recovery drill](../docs/contracts/fleet-operations.md#emergency-delivery) on the smoke's world, run by hand. Not in CI.
 * `trial/arms/`, `trial/measure.ts`: the stack trial's measurement tools ([stack trial](../docs/designs/fleet-stack-trial.md)). Not in CI.
