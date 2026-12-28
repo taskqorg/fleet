@@ -765,7 +765,8 @@ SELECT traceparent,(payload->'run')::jsonb AS run FROM command WHERE id=$1;
 -- An agent run's or host job's trace origin and run attributes.
 SELECT project_id,task_id,account_id,experiment_id,coalesce(data->>'traceparent','')::text AS traceparent,
  coalesce(nullif(data->>'traceActor',''),nullif(data->>'directedBy',''),directed_by,'')::text AS actor
-FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job');
+FROM (SELECT project_id,task_id,account_id,experiment_id,data,directed_by,kind FROM execution WHERE id=$1 LIMIT 1) e
+WHERE e.kind IN ('agent_run','host_job');
 
 -- name: TaskTraceOf :one
 SELECT coalesce(data->>'traceparent','')::text AS traceparent FROM execution WHERE id=$1;

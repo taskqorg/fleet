@@ -172,10 +172,12 @@ func (q *Queries) ExecutionBotID(ctx context.Context, id string) (string, error)
 
 const executionByID = `-- name: ExecutionByID :one
 
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job')
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id, wait_since FROM execution WHERE id=$1 LIMIT 1) e
+WHERE e.kind IN ('agent_run','host_job')
 `
 
 // Execution record reads, updates and leaf totals (executions.go).
+// Look up the unique ID before the kind filter so RLS plans use the primary key.
 func (q *Queries) ExecutionByID(ctx context.Context, id string) (Execution, error) {
 	row := q.db.QueryRow(ctx, executionByID, id)
 	var i Execution
@@ -826,9 +828,13 @@ func (q *Queries) ExecutionUpdate(ctx context.Context, arg ExecutionUpdateParams
 
 const executionWorkspacesOfSession = `-- name: ExecutionWorkspacesOfSession :many
 SELECT e.id, coalesce(e.host_id, '')::text AS host_id, coalesce(w.workspace_key, '')::text AS workspace_key
-FROM execution e
+FROM (
+  SELECT id, host_id, kind, seq FROM execution
+  WHERE session_id=$1::text
+  OFFSET 0
+) e
 LEFT JOIN execution_workspace w ON w.execution_id = e.id
-WHERE e.kind IN ('agent_run','host_job') AND e.session_id=$1::text
+WHERE e.kind IN ('agent_run','host_job')
  AND ($2::text = '' OR e.host_id=$2::text)
 ORDER BY e.seq
 `
