@@ -2063,7 +2063,6 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 	if b.AccountLoginPoll != nil {
 		loginPoll = *b.AccountLoginPoll
 	}
-	a.observeLoginPoll(host, loginPoll, b.ActiveAccountLogins)
 	target, flushGen, err := a.observeHostPoll(q, b, now)
 	if err != nil {
 		return contract.PollReply{}, err
@@ -2091,6 +2090,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		}
 		return reply, nil
 	}
+	a.observeLoginPoll(host, loginPoll, b.ActiveAccountLogins)
 	if wait == 0 {
 		target := flushGen
 		if cur := a.currentDispatchReqGen(); cur > target {

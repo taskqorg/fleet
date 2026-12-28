@@ -110,9 +110,15 @@ func heartbeatTakesNoCommands(t *testing.T) {
 	if e.firstPollSent.Load() || e.lastSendMs.Load() != -1 {
 		t.Fatal("the heartbeat took the command loop's first poll")
 	}
+	if got := e.accountLoginPoll.Load(); got != 0 {
+		t.Fatalf("heartbeat poll advanced accountLoginPoll to %d, want 0", got)
+	}
 	pollsOKSince.Store(0)
 	if _, err := e.pollWait(context.Background(), 0); err != nil || pollsOKSince.Load() == 0 {
 		t.Fatalf("an answered poll is not recorded: %v", err)
+	}
+	if got := e.accountLoginPoll.Load(); got != 1 {
+		t.Fatalf("command loop poll accountLoginPoll = %d, want 1", got)
 	}
 	if q := <-queries; strings.Contains(q, "report") {
 		t.Fatalf("command loop poll query = %q, must not be report-only", q)

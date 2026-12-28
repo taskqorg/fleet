@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -346,6 +347,146 @@ exit 0
 			}
 		})
 	}
+
+	t.Run("antigravity login flow", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		nativeHome := filepath.Join(root, "gemini")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(nativeHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fakeAgy := filepath.Join(root, "fake-agy")
+		script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--login" ]; then
+  printf 'Open https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%%3A%%2F%%2Fantigravity.google%%2Foauth-callback\n'
+  printf 'Enter authorization code:\n'
+  if ! IFS= read -r code; then
+    printf 'error: missing authorization code\n' >&2
+    exit 1
+  fi
+  if [ "$code" = "invented-valid-code" ]; then
+    printf 'ok\n' > "$GEMINI_HOME/signed-in"
+    exit 0
+  fi
+  printf 'error: invalid_grant for code %s\n' "$code" >&2
+  exit 1
+fi
+if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
+  if [ -f "$GEMINI_HOME/signed-in" ]; then
+    printf 'Gemini Models\tFive Hour Limit Remaining\t88%%\t2026-12-29T00:00:00Z\n'
+    exit 0
+  fi
+  printf 'authentication required\n' >&2
+  exit 1
+fi
+if [ "$1" = "acp" ]; then
+  printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n'
+  printf '{"jsonrpc":"2.0","id":2,"result":{"models":{"availableModels":[{"modelId":"gemini-4-neon-medium"}]}}}\n'
+  exit 0
+fi
+exit 2
+`
+		if err := os.WriteFile(fakeAgy, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		reg := map[string]registryEntry{
+			"fleet-antigravity-pds": {
+				Harness: "antigravity", Home: home, NativeHome: nativeHome,
+				Executable: fakeAgy, Readiness: "ready",
+			},
+		}
+		waitFinished := func(e *executor) contract.AccountObservation {
+			t.Helper()
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if err := e.finishAccountLogins(); err != nil {
+					t.Fatal(err)
+				}
+				var body string
+				err := e.db.QueryRow(`SELECT body FROM outbox WHERE route=? ORDER BY id DESC LIMIT 1`, contract.RouteAccountsReport.Path).Scan(&body)
+				if err == nil {
+					var rec contract.AccountReceipt
+					if decErr := json.Unmarshal([]byte(body), &rec); decErr == nil && rec.AccountObservation != nil &&
+						rec.AccountObservation.Login != nil && rec.AccountObservation.Login.State != "waiting" {
+						return *rec.AccountObservation
+					}
+				}
+			}
+			t.Fatal("account login did not finish")
+			return contract.AccountObservation{}
+		}
+
+		// 1. Standard sign-in + duplicate delivery ignored + read-only verification (/usage + models).
+		db := journal(t)
+		e := &executor{host: "pds18-native", db: db, ex: db, obsDB: db}
+		cmd1 := typedCommand(M{"id": "c-login-ok", "executionId": "ex-login-ok", "kind": "account-inspect"})
+		bindingName := "fleet-antigravity-pds"
+		p := contract.AccountInspectPayload{AccountId: "ag-acc", Harness: "antigravity", Binding: &bindingName}
+		if err := e.accountLogin(cmd1, p, reg, nil); err != nil {
+			t.Fatalf("accountLogin ok: %v", err)
+		}
+		active := e.activeAccountLogins()
+		if len(active) != 1 || active[0].AccountId != "ag-acc" || active[0].Binding != "fleet-antigravity-pds" {
+			t.Fatalf("activeAccountLogins = %+v, want 1 waiting attempt", active)
+		}
+		// Deliver once, then duplicate delivery is ignored.
+		e.deliverLoginCodes([]contract.AccountLoginDelivery{
+			{Attempt: active[0], Code: "invented-valid-code"},
+			{Attempt: active[0], Code: "invented-second-code"},
+		})
+		if got := e.activeAccountLogins(); len(got) != 0 {
+			t.Fatalf("activeAccountLogins after delivery = %+v, want empty", got)
+		}
+		obs := waitFinished(e)
+		if obs.Login == nil || obs.Login.State != "signed-in" || obs.Readiness != "ready" || obs.Reason != "auth-verified" ||
+			!slices.Equal(obs.Models, []string{"gemini-4-neon-medium"}) {
+			t.Fatalf("verified login observation = %+v", obs)
+		}
+
+		// 2. Wrong OAuth code fails with redacted diagnostic (no code leak).
+		_ = os.Remove(filepath.Join(nativeHome, "signed-in"))
+		cmd2 := typedCommand(M{"id": "c-login-bad", "executionId": "ex-login-bad", "kind": "account-inspect"})
+		if err := e.accountLogin(cmd2, p, reg, nil); err != nil {
+			t.Fatalf("accountLogin bad: %v", err)
+		}
+		active = e.activeAccountLogins()
+		if len(active) != 1 {
+			t.Fatalf("activeAccountLogins = %+v, want 1", active)
+		}
+		e.deliverLoginCodes([]contract.AccountLoginDelivery{{Attempt: active[0], Code: "invented-wrong-code"}})
+		obs = waitFinished(e)
+		if obs.Login == nil || obs.Login.State != "failed" || obs.Readiness != "unknown" || obs.Reason != "login-failed" {
+			t.Fatalf("wrong-code observation = %+v", obs)
+		}
+		if obs.Login.Text == nil || !strings.Contains(*obs.Login.Text, "invalid_grant") || strings.Contains(*obs.Login.Text, "invented-wrong-code") {
+			t.Fatalf("wrong-code diagnostic must keep cause and redact code: %v", obs.Login.Text)
+		}
+
+		// 3. Retry kills prior waiting attempt (finished as stopped) and starts a new waiting attempt.
+		cmd3 := typedCommand(M{"id": "c-login-r1", "executionId": "ex-login-r1", "kind": "account-inspect"})
+		if err := e.accountLogin(cmd3, p, reg, nil); err != nil {
+			t.Fatalf("accountLogin retry1: %v", err)
+		}
+		first := e.activeAccountLogins()[0]
+		cmd4 := typedCommand(M{"id": "c-login-r2", "executionId": "ex-login-r2", "kind": "account-inspect"})
+		if err := e.accountLogin(cmd4, p, reg, nil); err != nil {
+			t.Fatalf("accountLogin retry2: %v", err)
+		}
+		second := e.activeAccountLogins()
+		if len(second) != 1 || second[0].StartedAt <= first.StartedAt {
+			t.Fatalf("retry active = %+v after first %+v", second, first)
+		}
+		if got := lastReceipt(e, "c-login-r1"); got != "stopped" {
+			t.Fatalf("superseded login receipt = %q, want stopped", got)
+		}
+		e.deliverLoginCodes([]contract.AccountLoginDelivery{{Attempt: second[0], Code: "invented-valid-code"}})
+		obs = waitFinished(e)
+		if obs.Login == nil || obs.Login.State != "signed-in" || obs.Readiness != "ready" {
+			t.Fatalf("retried login observation = %+v", obs)
+		}
+	})
 }
 
 // Logic check L11, executor side: a credential in git's output or cut at a read border of an uploaded file is found.

@@ -961,13 +961,13 @@ func accessOnboard(q *Request, r *contract.AccessOnboardRequest) (contract.Acces
 }
 
 func canSignIn(q *Request, account accountRec) bool {
-	return q.person != nil && (q.person.Owner || q.person.Email == account.Holder)
+	return q.person != nil && !q.person.machine() && (q.person.Owner || q.person.Email == account.Holder)
 }
 
 // This branch has no write transaction, agent receipt or audit. Only the browser operation can supply a code.
 func accessSubmitLoginCode(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
 	var no contract.AccessOnboardReply
-	if q.agent != "" || q.host != nil || q.caller != nil || q.person == nil ||
+	if q.agent != "" || q.host != nil || q.caller != nil || q.person == nil || q.person.machine() ||
 		q.r == nil || q.r.URL.Path != "/api/ops/access_onboard" {
 		return no, fail(403, "Submit authorization codes only in System › Access")
 	}
@@ -1204,6 +1204,25 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 		if r.Binding == nil {
 			return accessStartHostLogin(q, a, *r.HostId, r.StartedAt)
 		}
+		hosts, err := accountHosts(q, a.Harness)
+		if err != nil {
+			return no, err
+		}
+		host := accountHostOf(hosts, *r.HostId)
+		switch {
+		case host == nil:
+			return no, fail(404, "Unknown host")
+		case !host.Eligible:
+			return no, fail(403, "Sign-in is disallowed for this account on this host")
+		case !loginHostSupported(*host, a.Harness) || host.Connectivity != "online":
+			return no, fail(409, "Sign-in needs a supported online executor")
+		}
+		if !contract.AccountBindingName.MatchString(*r.Binding) {
+			return no, fail(400, "Expected host-owned binding identifier")
+		}
+		if err := accountBound(q, a, host.ID, r.Binding); err != nil {
+			return no, err
+		}
 	}
 	if r.Binding == nil {
 		return no, fail(400, "Expected binding")
@@ -1217,12 +1236,14 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 		previous := a.binding(h.HostId, r.Binding, true)
 		key := loginBindingKey{h.HostId, a.ID, *r.Binding}
 		waiting := accountLoginWaiting(previous)
+		var start *accountLoginStart
 		if waiting {
 			if err := q.app.reserveLoginRetry(key, previous.Login.StartedAt); err != nil {
 				return no, err
 			}
+			start = &accountLoginStart{replaces: &previous.Login.StartedAt}
 		}
-		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login"); err != nil {
+		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login", start); err != nil {
 			return no, err
 		}
 		if !waiting && previous != nil && previous.Login != nil {

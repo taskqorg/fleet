@@ -53,6 +53,13 @@ func TestAuthority(t *testing.T) {
 		}
 	}
 	check("the service credential is the owner", service.Owner, false)
+	// Subscription sign-in and code submission: only human owner or human holder, never a machine even when holder.
+	machineHolder := &Person{Email: "fleet-machine-tight", AccessCommonName: "tight.access"}
+	check("owner can sign in", canSignIn(&Request{person: owner}, accountRec{Holder: operator.Email}), true)
+	check("human holder can sign in", canSignIn(&Request{person: operator}, accountRec{Holder: operator.Email}), true)
+	check("other human cannot sign in", canSignIn(&Request{person: colleague}, accountRec{Holder: operator.Email}), false)
+	check("machine with full access cannot sign in", canSignIn(&Request{person: service}, accountRec{Holder: operator.Email}), false)
+	check("machine holder cannot sign in", canSignIn(&Request{person: machineHolder}, accountRec{Holder: machineHolder.Email}), false)
 
 	// Questions. An agent with the owner's access is not the owner in person.
 	run := Request{person: owner, agent: "execution:x"}
