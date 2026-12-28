@@ -1,7 +1,7 @@
 // System idle: the Problem ledger, remaining readiness checks, spend and hourly service errors.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  AgeChip, Button, DetailSection, ErrorBanner, FigureTile, Icon, KvRow, Num, ProblemRow, ReadinessFindings, Skeleton, SplitButton, cause, duration, billedText, notBilledText, spendMeasured, spendOf,
+  AgeChip, Button, DetailSection, ErrorBanner, FigureTile, Icon, KvRow, Num, ProblemRow, ReadinessFindings, Skeleton, SplitButton, cause, duration, billedText, hostLabel, notBilledText, spendMeasured, spendOf,
   type CostFigureLike, type ReadinessFinding,
 } from '../../../packages/ui/src/index.ts';
 import type { HostProblem, HostRow, ProblemRow as LedgerProblem, RunnerRun } from '../../../contracts/generated/ops.ts';
@@ -86,16 +86,17 @@ function readiness(input: {
   profiles: readonly CompatProfile[];
 }): ReadinessCheck[] {
   const out: ReadinessCheck[] = [];
+  const labels = new Map(input.hosts.map(h => [h.id, hostLabel(h)]));
   for (const h of input.hosts) {
     const open = { label: 'Open host', path: hostPath(h.id) };
     if (!h.lastSeenAt && !expectedHostOffline(h, false)) out.push({ severity: 'warning', count: 1, open,
-      title: `${h.id}: not seen`, facts: 'never polled' });
+      title: `${hostLabel(h)}: not seen`, facts: 'never polled' });
     if (!input.fresh(h)) continue;
     for (const p of h.problems) out.push({ severity: 'failure', count: 1, open,
-      title: `${h.id}: ${hostProblemTitle(p)}`, facts: hostProblemFacts(p) });
+      title: `${hostLabel(h)}: ${hostProblemTitle(p)}`, facts: hostProblemFacts(p) });
     const outdated = (h.harnessVersions ?? []).filter(v => v.observed && v.observed !== v.expected);
     if (outdated.length) out.push({ severity: 'warning', count: 1, open,
-      title: `${h.id}: agent CLI drift`, facts: outdated.map(v => `${v.harness} ${v.observed}, expected ${v.expected}`).join(' · ') });
+      title: `${hostLabel(h)}: agent CLI drift`, facts: outdated.map(v => `${v.harness} ${v.observed}, expected ${v.expected}`).join(' · ') });
   }
   for (const s of input.subs) {
     const p = tightest(s);
@@ -112,7 +113,7 @@ function readiness(input: {
     out.push({ severity: 'warning', count: 1,
       open: { label: 'Open account', path: `/hosts/limits/${encodeURIComponent(id)}` },
       title: hosts.length ? `${name}: no host can run it` : `${name}: no host has a login`,
-      facts: hosts.map(c => `${c.hostId}: ${readinessText(c)}`).join(' · ') || `${String(a.harness ?? '')} account without a host binding` });
+      facts: hosts.map(c => `${labels.get(c.hostId) ?? c.hostId}: ${readinessText(c)}`).join(' · ') || `${String(a.harness ?? '')} account without a host binding` });
   }
   // J5: a profile whose model no ready binding is known to serve; its tasks wait and route decisions name the skips.
   for (const g of profileGaps(input.profiles, input.accounts as CompatAccount[])) {

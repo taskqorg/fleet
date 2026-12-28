@@ -1,16 +1,10 @@
 import { For, Show } from 'solid-js';
 import { currentLiveDisk } from '../live-history.ts';
 import type { HostRow, LiveHostBucket, LiveHostHourly, LiveHostInterval } from '../../../contracts/generated/ops.ts';
-import { Button, LiveHourlyBars, bytes, liveBarScales, utcClock, type LiveHourCursor } from '../../../packages/ui/src/index.ts';
+import { Button, LiveHourlyBars, bytes, hostLabel, liveBarScales, utcClock, type LiveHourCursor } from '../../../packages/ui/src/index.ts';
 
 const resources = ['CPU', 'RAM', 'Disk'] as const;
 export type Resource = typeof resources[number];
-
-export const hostNames = new Map([
-  ['owner-mac', 'Mac'],
-  ['windows', 'Windows'],
-  ['pds18-native', 'PDS-18'],
-]);
 
 const finite = (value: number | undefined | null): value is number => value != null && Number.isFinite(value);
 function freeShare(free: number | undefined | null, total: number | undefined | null) {
@@ -110,7 +104,7 @@ export function LiveHostResources(p: {
         : (shown() ?? 0) >= 95 ? 'danger' : (shown() ?? 0) >= 80 ? 'attention' : undefined;
       return <div class="live-resource" data-tone={warning()}>
         <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
-        <LiveHourlyBars label={`${p.host.id} ${name === 'Disk' ? 'disk free' : name}`} cursor={p.cursor}
+        <LiveHourlyBars label={`${hostLabel(p.host)} ${name === 'Disk' ? 'disk free' : name}`} cursor={p.cursor}
           samples={samples()} onInspect={p.onInspect && ((hour, preview) => p.onInspect?.(name, hour, preview))}
           scale={liveBarScales[name]} markResourcePeaks format={name === 'Disk' ? diskFreePercent : percent} />
         <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>

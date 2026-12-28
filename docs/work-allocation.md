@@ -179,7 +179,7 @@ Calls use the director's existing grants and the resource checks below. Fleet re
 | `balance_summary {}` | Counts of occupied slots, queued task runs and out-of-intake hosts, with the same visibility and counting rules as `balance_view`. See [Balance summary](#balance-summary). | Person; rows filtered by existing visibility |
 | `balance_set {item, field, value, preferenceScope?, until?, reason?, dryRun?}` | Writes one field above, with its audit row and wakes dispatch. With `dryRun`, writes nothing and returns what would change: queued runs that would move or wait, running work left as is. Without it, returns the same report and the change id. For a harness or model, the default scope is `installation`. Pass `preferenceScope: "director"` to narrow the caller’s own work. | As in [Balance state](#balance-state) |
 | `balance_undo {change}` | Restores the previous value and wakes dispatch. If that field has changed again, returns a conflict. | Same as the change |
-| `hosts_update {id, intake?, maxConcurrent?, harnesses?, autoUpdate?}` | Updates host settings, including intake, cap and harness placement. | Host holder or owner |
+| `hosts_update {id, name?, intake?, maxConcurrent?, harnesses?, autoUpdate?}` | Updates host settings, including the [display name](designs/fleet-people-access.md), intake, cap and harness placement. | Host holder or owner |
 | `route_decisions {execution}` | Why a run waits or went where it went. | Existing |
 | `route_health_list` | State, cause, last and next test, what happens now and what proved it, of each observed route; an unlisted route is healthy ([route health](designs/fleet-route-health.md)). | Existing |
 | `definition_*` with kind `model-class` | Read and edit model classes. | Existing definition authority |

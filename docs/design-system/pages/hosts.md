@@ -10,6 +10,7 @@
 
 **Layout (D19).** [App shell](../patterns/app-shell.md), then [list and detail](../patterns/list-detail.md).
 * **Control column:** the page head with "updated 40s"; the low-space [problem row](../controls/problem-row.md) with its three actions; the hosts catalogue.
+* **Host label.** The display name, else the id ([host name](../../designs/fleet-people-access.md)); the detail head shows the id beside a differing name, and search finds both.
 * **Catalogue row:** state, name and platform; on the next lines workers running of slots, workers by harness, queued commands when there are any, and the store fill; last seen on the right.
 * **Work area:** the opened host as stacked [detail sections](../controls/detail-section.md) with its [setting fields](../controls/setting-field.md): state, workers, readings (heartbeat age, load of cores, and memory), Fleet processes (CPU per beat, memory), problems, capabilities, store, and Remove (preview counts first, then the danger button).
 * **Host policy.** Below the header, show Intake, Auto-update and Availability. Edit availability inline in host detail and choose it in Add host. Show an idle offline intermittent host as “Offline as expected” in detail and “Offline · expected” in the catalogue, with a neutral state icon and last-seen age. Offline hosts with running work keep the warning.

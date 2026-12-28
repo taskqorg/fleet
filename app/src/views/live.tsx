@@ -10,7 +10,7 @@ import { useLocation } from '../router.ts';
 import type { AnalyticsSeriesExpandRequest, AnalyticsSeriesMetric, AnalyticsSeriesObservation, AnalyticsSeriesReply, DeliveryItem, LiveDeliveryHistoryReply, LiveHostHourly, LiveHostActivityRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, InfiniteList, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHourlyBars, liveBarScales, type LiveHourCursor, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, lifeOf, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, InfiniteList, HostBand, HostCapacity, DeliveryPace, LiveChevron, LiveHourlyBars, liveBarScales, type LiveHourCursor, ProjectTile, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, routeTrouble, WorkFacts, causeOf, clock, count, duration, hostLabel, lifeOf, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   zone, liveChartLabels,
   timeOf, money, spendOf, bytes, utcClock, utcDayLabel, type SpendPair,
@@ -36,7 +36,7 @@ import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import { hostNames, LiveHostResources, percent, diskFreePercent, liveDiskPercent, selectedValue, type Resource } from './live-observations.tsx';
+import { LiveHostResources, percent, diskFreePercent, liveDiskPercent, selectedValue, type Resource } from './live-observations.tsx';
 import { failedWork, liveIntake } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, HostRun, TaskRow } from '../../../contracts/generated/ops.ts';
@@ -112,6 +112,10 @@ export function Live(props: { wall: boolean }) {
   const open = (to: string) => (props.wall ? undefined : (opener?: HTMLButtonElement) => go(to, { retainSource: true, opener }));
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
+  const hostName = (id: string) => {
+    const host = hostsOp.data?.hosts.find(h => h.id === id);
+    return host ? hostLabel(host) : id;
+  };
   const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   // Runs change many times a second (gateway calls): a timer only, as Runners reads them.
   const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true, revalidate: true });
@@ -410,7 +414,7 @@ export function Live(props: { wall: boolean }) {
       : observed && point && observed.observedMinutes < point.expectedMinutes
         ? ` · ${observed.observedMinutes}/${point.expectedMinutes} min` : '';
     return {
-      title: `${hostNames.get(hostId) ?? hostId} · ${utcDayLabel(new Date(hour))} ${utcClock(hour)}`,
+      title: `${hostName(hostId)} · ${utcDayLabel(new Date(hour))} ${utcClock(hour)}`,
       text: `${label} ${value ?? 'unavailable'}${coverage}`,
     };
   });
@@ -560,7 +564,7 @@ export function Live(props: { wall: boolean }) {
   const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy' || r.provenBy === 'test') ? {} : null, { quiet: 5 * 60_000 });
   const routeNames = createMemo(() => {
     const names = new Map((accountsOp.data?.accounts ?? []).map(a => [a.id, a.name]));
-    return { account: (id: string) => names.get(id) || undefined, project: (id: string) => projectName().get(id) };
+    return { host: hostName, account: (id: string) => names.get(id) || undefined, project: (id: string) => projectName().get(id) };
   });
   const routes = createMemo(() => routeLines(routesOp.data?.routes ?? [], now(), offset(), routeNames()));
   const fresh = (h: HostRow) => !!h.lastSeenAt && now() - h.lastSeenAt < (hostsOp.data?.staleAfterMs ?? 60_000);
@@ -621,7 +625,8 @@ export function Live(props: { wall: boolean }) {
       // A route a run or a test has not proven again keeps the tile from reading as good, also after its failures age out.
       const badRoutes = (routesOp.data?.routes ?? []).filter(r => r.host === h.id && r.state !== 'healthy').toSorted((a, b) => Number(b.state === 'down') - Number(a.state === 'down'));
       const routeLine = badRoutes.length ? `${routeTrouble(badRoutes[0], routeNames())}${badRoutes.length > 1 ? ` (+${badRoutes.length - 1} more)` : ''}` : null;
-      const trouble = offline ? `${h.id} is offline` : hostProblem ? `${h.id}: ${hostProblem}` : f ? `${h.id}: ${f.text}${f.n > 1 ? ` ×${f.n}` : ''}` : routeLine ? `${h.id}: ${routeLine}` : refusal ? `${h.id} refuses starts` : null;
+      const label = hostLabel(h);
+      const trouble = offline ? `${label} is offline` : hostProblem ? `${label}: ${hostProblem}` : f ? `${label}: ${f.text}${f.n > 1 ? ` ×${f.n}` : ''}` : routeLine ? `${label}: ${routeLine}` : refusal ? `${label} refuses starts` : null;
       const still = busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} still working.` : 'The host is online with no runs now.';
       const at = (t: number) => clock(t - offset()).slice(0, 5);
       const problemLine = hostProblem ?? (f ? `${f.n > 1 ? `${f.n} failed starts since ${at(f.since)}` : `Failed start at ${at(f.since)}`}: ${f.text.replace(/\.?$/, '.')} ${still}`
@@ -631,7 +636,7 @@ export function Live(props: { wall: boolean }) {
       return {
         id: h.id, host: h, busy, slots: limit, trouble, refusesOnly: !offline && !hostProblem && !f && !routeLine && !!refusal,
         props: {
-          name: hostNames.get(h.id) ?? h.id, // Unreadable route health proves nothing: such a host is not shown as good.
+          name: label, // Unreadable route health proves nothing: such a host is not shown as good.
           state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : routesOp.error ? 'unknown' : 'normal') as HostBandProps['state'], facts,
           problem: [problemLine, refusalLine].filter(Boolean).join(' · ') || undefined, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
           // A red band leads to System, where the host's problem row names its cause and fix (J5); a healthy one opens the host.
@@ -641,7 +646,7 @@ export function Live(props: { wall: boolean }) {
         },
       };
     // Hosts with a problem first, then by busy slots (pages/live.md, Layout 3).
-    }).toSorted((a, b) => Number(!!b.trouble) - Number(!!a.trouble) || b.busy - a.busy || a.id.localeCompare(b.id));
+    }).toSorted((a, b) => Number(!!b.trouble) - Number(!!a.trouble) || b.busy - a.busy || hostLabel(a.host).localeCompare(hostLabel(b.host)) || a.id.localeCompare(b.id));
   });
 
   // The status pill: every host trouble and every failure off a host; the red pill names the first in words.
@@ -1250,7 +1255,7 @@ export function Live(props: { wall: boolean }) {
                   hourly={hostHourly} fresh={fresh} now={now()} cursor={hourCursor}
                   stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory) || hostHistory.stale} passive={props.wall}
                   opened={selectedHost()} onOpened={selectHost}
-                  names={hostNames} inScope={activeHostRunInScope} partial={!!hostScopePartial()} activity={hostActivity()}
+                  inScope={activeHostRunInScope} partial={!!hostScopePartial()} activity={hostActivity()}
                   activityDetails={(hostId, hour, hours, end) => <ActivityDetails hostId={hostId} hour={hour} hours={hours} end={end} />}
                   stateFor={liveIntake} relatedTask={relatedTask()} onRelatedTask={setActivityTask} focused={restricted()}
                   resources={(host, hourly, info) => <LiveHostResources host={host()} now={now()} hourly={hourly()}

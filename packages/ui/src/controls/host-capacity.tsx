@@ -5,6 +5,7 @@ import { LiveChevron } from './live-chevron.tsx';
 import { HostTimeline } from './host-timeline.tsx';
 import { DataTable } from './tables.tsx';
 import { Button, HarnessMark } from './primitives.tsx';
+import { hostLabel } from '../format.ts';
 import { LiveHourlyBars, liveBarScales, type LiveHourCursor } from './live-hourly-bars.tsx';
 import type { HostBandProps } from './host-band.tsx';
 
@@ -17,7 +18,6 @@ export function HostCapacity(p: {
   hourly: (hostId: string) => () => LiveHostHourly | undefined;
   resources: (host: () => HostRow, hourly: () => LiveHostHourly | undefined, info: boolean) => JSX.Element;
   band: (id: string) => HostBandProps | undefined;
-  names: ReadonlyMap<string, string>;
   stateFor: (host: HostRow, online: boolean, now: number) => { text: string; tone: string };
   inScope: (run: HostRun) => boolean;
   partial: boolean;
@@ -36,9 +36,7 @@ export function HostCapacity(p: {
   opened?: string;
   onOpened: (id?: string) => void;
 }) {
-  const namedOrder = [...p.names.keys()];
-  const order = (id: string) => namedOrder.includes(id) ? namedOrder.indexOf(id) : namedOrder.length;
-  const hosts = () => p.hosts.toSorted((a, b) => order(a.id) - order(b.id) || a.id.localeCompare(b.id));
+  const hosts = () => p.hosts.toSorted((a, b) => hostLabel(a).localeCompare(hostLabel(b)) || a.id.localeCompare(b.id));
   const online = (host: HostRow) => !p.stale && p.fresh(host);
   const sum = (value: (host: HostRow) => number | null | undefined) => {
     const values = p.hosts.map(value);
@@ -66,7 +64,7 @@ export function HostCapacity(p: {
     </tr>
     <For each={hosts()} keyed={host => host.id}>{host => {
       const id = host().id;
-      const name = () => p.names.get(id) ?? host().id;
+      const name = () => hostLabel(host());
       const state = () => p.stale ? { text: 'Status unconfirmed', tone: 'neutral' } : p.stateFor(host(), online(host()), p.now);
       const band = () => p.band(id);
       const expanded = () => !p.passive && p.opened === id;

@@ -396,3 +396,6 @@ export function peerFence(values: readonly number[]): number | undefined {
   const i = s.length >> 1;
   return 10 * (s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2);
 }
+
+/** The one label of a host on Hosts and Live: its display name (hosts_update name), else its id. */
+export const hostLabel = (h: { id: string; name?: string | null }): string => h.name || h.id;
