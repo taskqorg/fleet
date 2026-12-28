@@ -1029,7 +1029,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 		e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": nil}, e.ownerHeaders(), &doc{})
 
-		// Free the running script job -> 5/6 active. If another script is already handed out (preparing), a second script handoff still waits at 6/6 (F4).
+		// Free the running script job -> 5/6 active. With a handed-out preparing script, BOTH script handoff and agent dispatch see 6/6 in one atomic count (F4).
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id='exec-script-running'`)
 		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload)
 			VALUES ('cmd-script-handed-out','exec-script-preparing',$1,'script','pending',true,'{}'::jsonb)`, host)
@@ -1040,6 +1040,15 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("dispatch with handed-out script: %v", err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, seventhID).Scan(&hostAssigned, &waitDetail); err != nil {
+			t.Fatal(err)
+		}
+		if hostAssigned != "" || !strings.Contains(waitDetail, "6/6 active") {
+			t.Fatalf("7th agent with 5 active + 1 handed-out script: host=%q waitDetail=%q, want unassigned waiting on 6/6 active", hostAssigned, waitDetail)
 		}
 		lifecycleSQL(t, e, `UPDATE command SET status='stopped' WHERE id='cmd-script-handed-out'`)
 		// Stale uncapped host refuses script handoff when its concurrency limit is unknown (F4).

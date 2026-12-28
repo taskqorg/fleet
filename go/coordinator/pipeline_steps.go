@@ -225,20 +225,10 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 		if err != nil {
 			return err
 		}
-		var active int64
 		for _, r := range runningRows {
-			if r.HostID == hostID {
-				active = int64(r.N)
-				break
+			if r.HostID == hostID && int64(r.N) >= slots {
+				return scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, r.N, slots))
 			}
-		}
-		handedOut, err := q.db().DispHandedOutScriptsOnHost(q.ctx(), &hostID)
-		if err != nil {
-			return err
-		}
-		active += int64(handedOut)
-		if active >= slots {
-			return scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, active, slots))
 		}
 	}
 	return nil

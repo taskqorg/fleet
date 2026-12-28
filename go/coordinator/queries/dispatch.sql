@@ -527,11 +527,20 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: DispRunningByHost :many
--- A host job counts once it runs: a script step handed to its host and queued in the executor takes no slot
--- (work-allocation B7; 2026-11-26: 26 queued DAM steps showed owner-mac full against 2 that ran).
-SELECT host_id::text AS host_id, count(*)::int AS n, count(*) FILTER (WHERE kind = 'agent_run')::int AS agent_runs FROM execution
-WHERE host_id IS NOT NULL AND kind IN ('agent_run','host_job') AND state IN ('preparing','running')
- AND (kind <> 'host_job' OR state = 'running')
+-- A host job counts once it runs, or once its script command is handed out to the host (pending/accepted before started);
+-- a script step not yet handed out takes no slot (work-allocation B7).
+SELECT e.host_id::text AS host_id, count(*)::int AS n, count(*) FILTER (WHERE e.kind = 'agent_run')::int AS agent_runs
+FROM execution e
+WHERE e.host_id IS NOT NULL AND e.kind IN ('agent_run','host_job') AND e.state IN ('preparing','running')
+ AND (
+   e.kind <> 'host_job'
+   OR e.state = 'running'
+   OR EXISTS (
+     SELECT 1 FROM command c
+     WHERE c.execution_id = e.id AND c.host_id = e.host_id
+       AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
+   )
+ )
 GROUP BY 1;
 
 -- name: DispAssignedMemoryRuns :many
@@ -559,14 +568,6 @@ WHERE parent.host_id=sqlc.arg(host_id)::text AND parent.kind='agent_run' AND par
 SELECT host_id::text AS host_id, count(*)::int AS n FROM execution
 WHERE host_id IS NOT NULL AND kind = 'host_job' AND state = 'preparing'
 GROUP BY 1;
-
--- name: DispHandedOutScriptsOnHost :one
--- Preparing script jobs already handed out to this host (pending or accepted, before started).
-SELECT count(*)::int AS n
-FROM execution e
-JOIN command c ON c.execution_id = e.id AND c.host_id = e.host_id
-WHERE e.host_id = $1 AND e.kind = 'host_job' AND e.state = 'preparing'
-  AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true;
 
 -- name: DispStartableTasks :many
 -- Ordinary autostart is first-turn only. A full-design task can advance between
