@@ -991,7 +991,8 @@ func projectCacheRoot(root, project string) (string, error) {
 }
 
 // goCacheLaunchProfile gives writable turns of every harness (Codex, Claude, ACP) the host project cache root: each
-// projectCacheEnv variable points into it, and it is the first writable root (Codex's sandbox; Claude's --add-dir).
+// projectCacheEnv variable points into it, and it is the first writable root (Codex's sandbox; Claude and
+// Antigravity --add-dir).
 func goCacheLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any) (M, error) {
 	if jIsTrue(p, "readOnly") {
 		return p, nil
@@ -1018,10 +1019,13 @@ func goCacheLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []a
 	return profile, nil
 }
 
-// claudeWritableRoots lets Claude's own Write and Edit reach the writable roots (the project cache root) beside the
-// worktree: under --permission-mode dontAsk a path outside the working directory and --add-dir is refused. Its Bash
-// already writes there (the shell guard refuses only the private folders and the install paths).
-func claudeWritableRoots(cmd *exec.Cmd, p M) {
+// addDirWritableRoots passes the writable roots (the project cache root) via --add-dir for harnesses that take it:
+// Claude's Write/Edit under --permission-mode dontAsk, and Antigravity's terminal sandbox (bwrap on Linux/WSL,
+// Seatbelt on macOS) in ACP mode auto. Read-only turns never receive writable --add-dir roots.
+func addDirWritableRoots(cmd *exec.Cmd, p M) {
+	if jIsTrue(p, "readOnly") {
+		return
+	}
 	for _, r := range jStrings(p["writableRoots"]) {
 		cmd.Args = append(cmd.Args, "--add-dir", r)
 	}

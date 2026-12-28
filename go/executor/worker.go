@@ -387,8 +387,8 @@ func (w *workerLogWriter) emit(rec workerRecord) error {
 // harnessCacheProfile: the launch profile of a harness turn of any kind with the project cache root (T-FLT-1232).
 func harnessCacheProfile(cmd *exec.Cmd, spec *workerSpec) (M, error) {
 	pp, err := goCacheLaunchProfile(cmd, spec.DataDir, spec.ProjectID, spec.Profile, spec.GitRoots)
-	if err == nil && spec.Harness == "claude" {
-		claudeWritableRoots(cmd, pp)
+	if err == nil && (spec.Harness == "claude" || spec.Harness == "antigravity") {
+		addDirWritableRoots(cmd, pp)
 	}
 	return pp, err
 }
