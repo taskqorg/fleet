@@ -540,8 +540,19 @@ func runMissingCapability(q *Request, id string) string {
 	}
 	s, err := sessionMaybe(q, e.SessionID)
 	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
-	if err != nil || s == nil || firstString(e.SiteTargetID, s.SiteTargetID) == "" && !taskNeedsBrowser(q, &e.TaskID, frozen.Config) {
+	if err != nil || s == nil {
 		return ""
+	}
+	if firstString(e.SiteTargetID, s.SiteTargetID) == "" {
+		var reviewer, access string
+		var branch *bool
+		if e.Dispatch != nil {
+			reviewer, access, branch = e.Dispatch.Reviewer, deref(e.Dispatch.Access), e.Dispatch.Branch
+		}
+		if reviewSkipsTaskBrowserNeed(firstString(reviewer, s.ReviewChoice), s.Role, firstString(access, s.Access), firstBoolPtr(branch, s.Branch), s.ReviewHead, s.ReviewRecovery != nil) ||
+			!taskNeedsBrowser(q, &e.TaskID, frozen.Config) {
+			return ""
+		}
 	}
 	profile, ok := profileOf(e.AgentConfig)
 	if !ok {

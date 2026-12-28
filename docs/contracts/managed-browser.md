@@ -272,6 +272,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   No session `siteTargetId` is required. The host must advertise both `browser` and `agent-site-access-v1` and the
   project must grant the profile the browser. The advisory exemption does not apply. With no fit, the task waits
   with `coding tool unavailable: browser on <host>`, which takes precedence over other missing tools.
+  Detached, read-only code reviewers do not inherit a task's browser requirement: they keep ordinary review
+  placement without browser grants, while an explicit `siteTargetId` remains refused on standard and detached
+  reviewers at `session_start` and still enforces browser placement and profile grants wherever present.
   A project whose `execution.tools` include `browser`, without declared site access, also needs a grant on the host
   that runs it, unless the coordinator hands its binding to that host: it does so only for a host in the project's
   environments that an owner holds, and placement asks the same rule. Each other host in the environments reports its

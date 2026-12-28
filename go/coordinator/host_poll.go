@@ -1168,6 +1168,9 @@ func legacyStartNeedsBrowser(q *Request, row db.Execution) (bool, error) {
 	if s.SiteTargetID != "" {
 		return true, nil
 	}
+	if reviewSkipsTaskBrowserNeed(s.ReviewChoice, s.Role, s.Access, s.Branch, s.ReviewHead, s.ReviewRecovery != nil) {
+		return false, nil
+	}
 	if deref(row.TaskID) == "" {
 		return false, nil
 	}

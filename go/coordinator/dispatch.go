@@ -1337,7 +1337,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		queuedSettings = projectSettingsOf(q, *projectID)
 		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
-	startRepo, siteTargetID, sessionRole := x.reviewRepoPin, "", ""
+	startRepo, siteTargetID, sessionRole := x.reviewRepoPin, e.SiteTargetID, ""
 	scopedReviewCheckout := startRepo != ""
 	writerRequiresOrigin := jsonGiven(x.rest[taskWriterRepositoryField])
 	var pinErr error
@@ -1352,10 +1352,19 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	needsProductionCapture := e.SiteBinding != nil && e.SiteBinding.Capture
 	diskExempt := e.BotContext != nil && e.BotContext.ProblemsDuty || e.NativeResumeOf != "" ||
 		e.AutomationSource == "builtin:wake" || x.OOMRetry != nil
+	reviewSkipsTaskBrowser := reviewSkipsTaskBrowserNeed(x.Reviewer, "", deref(x.Access), x.Branch, "", false)
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			diskExempt = diskExempt || liveSess.ReviewRecovery != nil
 			siteTargetID, sessionRole = firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
+			reviewSkipsTaskBrowser = reviewSkipsTaskBrowserNeed(
+				firstString(x.Reviewer, liveSess.ReviewChoice),
+				sessionRole,
+				firstString(deref(x.Access), deref(liveSess.Access)),
+				firstBoolPtr(x.Branch, liveSess.Branch),
+				liveSess.ReviewHead,
+				liveSess.ReviewRecovery != nil,
+			)
 			// An unresolvable task repository is a placement refusal on every host (and a 409 in startCommand).
 			design := fleetDesigner(deref(projectID), prof.ID)
 			if !noCheckout {
@@ -1378,7 +1387,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
-	needsBrowser = needsBrowser || siteTargetID != "" || taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess)
+	// Detached, read-only code reviewers do not inherit the task's browser requirement; an explicit siteTargetId still applies.
+	needsBrowser = needsBrowser || siteTargetID != "" || !reviewSkipsTaskBrowser && taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess)
 	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
 		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
@@ -3460,6 +3470,7 @@ type dispatchSession struct {
 	Branch              *bool                      `json:"branch,omitempty"`
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
+	ReviewChoice        string                     `json:"reviewChoice,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
@@ -3486,6 +3497,7 @@ type dispatchSessionPayload struct {
 	Branch              *bool                      `json:"branch,omitempty"`
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
+	ReviewChoice        string                     `json:"reviewChoice,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
@@ -3546,6 +3558,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Branch:              s.Branch,
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
+		ReviewChoice:        s.ReviewChoice,
 		ReviewHead:          s.ReviewHead,
 		ReviewRecovery:      s.ReviewRecovery,
 		StartBaseBranch:     s.StartBaseBranch,
@@ -4439,6 +4452,23 @@ type browserExecution = *struct {
 	Profiles []string `json:"profiles"`
 	Forge    bool     `json:"forge"`
 	Tools    []string `json:"tools"`
+}
+
+// reviewSkipsTaskBrowserNeed: a detached, read-only code reviewer does not inherit the task's
+// browser requirement (T-FLT-1692). An explicit siteTargetId still enforces browser placement
+// and the profile's existing grants.
+func reviewSkipsTaskBrowserNeed(reviewer, role, access string, branch *bool, reviewHead string, reviewRecovery bool) bool {
+	if access != "read" || branch == nil || *branch {
+		return false
+	}
+	return reviewer != "" || role == "reviewer" || reviewHead != "" || reviewRecovery
+}
+
+func firstBoolPtr(a, b *bool) *bool {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 // taskNeedsBrowser: the task's runs need the browser (T-FLT-1130): it declares
