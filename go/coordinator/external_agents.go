@@ -92,7 +92,7 @@ func externalTools(rows []hubRun) []contract.ExternalTool {
 		if r.data.Tool == hubDoctorTool || r.data.Tool == hubRepairTool {
 			continue
 		}
-		k := key{r.data.Connection, firstString(r.data.HubTool, r.data.Tool)}
+		k := key{r.data.Connection, r.data.Tool}
 		if calls[k] == nil {
 			keys = append(keys, k)
 		}
@@ -122,7 +122,7 @@ func externalTools(rows []hubRun) []contract.ExternalTool {
 	for _, k := range keys {
 		failing := false
 		for _, f := range open {
-			if f.Connection != k.connection || f.Tool != k.tool {
+			if f.Connection != k.connection || f.data.Tool != k.tool {
 				continue
 			}
 			failing = true
@@ -150,26 +150,25 @@ func externalTools(rows []hubRun) []contract.ExternalTool {
 	return externalSorted(out)
 }
 
-// externalLocalTools: a local connector's token keeps the last success and failure of each connection, and no chat.
+// externalLocalTools: a local connector's token keeps the last success and failure of each connection with their tools,
+// and no chat. Only a later success of the same tool closes a failure.
 func externalLocalTools(t runToken) []contract.ExternalTool {
 	out := []contract.ExternalTool{}
 	for _, c := range t.Connections {
-		k, ok := t.Calls[c]
-		if !ok || k.OkAt == 0 && k.FailAt == 0 {
-			continue
-		}
-		e := contract.ExternalTool{Connection: c, Tool: k.OkTool, State: contract.ExternalToolStateConfirmed, At: k.OkAt, History: []contract.ExternalCheck{}}
-		if k.FailAt > k.OkAt {
-			e.Tool, e.State, e.At = k.FailTool, contract.ExternalToolStateFailed, k.FailAt
+		k := t.Calls[c]
+		if k.FailAt > 0 && (k.FailTool != k.OkTool || k.FailAt > k.OkAt) {
 			data := callData{Outcome: contract.CallOutcomeError, ErrorCode: new(k.FailCode), CallFailureClasses: new(int64(contract.CallFailureClassesVersion))}
 			advice := hubFailureAdvice(data)
-			e.Cause, e.Owner = new(advice.cause), new(advice.owner)
-			e.Recovery = new("Run local-agent doctor on the machine, then repeat a read there.")
-			if k.OkAt > 0 {
+			e := contract.ExternalTool{Connection: c, Tool: k.FailTool, State: contract.ExternalToolStateFailed, At: k.FailAt, History: []contract.ExternalCheck{},
+				Cause: new(advice.cause), Owner: new(advice.owner), Recovery: new("Run local-agent doctor on the machine, then repeat a read there.")}
+			if k.OkAt > 0 && k.OkTool == k.FailTool {
 				e.History = append(e.History, contract.ExternalCheck{At: k.OkAt, Ok: true})
 			}
+			out = append(out, e)
 		}
-		out = append(out, e)
+		if k.OkAt > 0 && (k.OkTool != k.FailTool || k.OkAt >= k.FailAt) {
+			out = append(out, contract.ExternalTool{Connection: c, Tool: k.OkTool, State: contract.ExternalToolStateConfirmed, At: k.OkAt, History: []contract.ExternalCheck{}})
+		}
 	}
 	return externalSorted(out)
 }
