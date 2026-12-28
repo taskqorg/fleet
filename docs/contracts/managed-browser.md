@@ -142,6 +142,12 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     scroll offsets, covered content range, and dimensions. Every frame is clipped to the target (no pixels
     outside the target) and keeps the same protected PNG marker and per-frame `browser-capture` observation
     receipt on opted-in sites.
+  - A hit-tested element that draws nothing, such as a resize handle's grab area, is not `occluded`. It must
+    be a plain empty `div` or `span` outside the top layer, without an open shadow root or its own `content`, and it and its
+    `::before`/`::after` (absent, or with empty content) must have no background, border, shadow, outline,
+    filter, backdrop filter, reflection, native appearance, list marker, scrollbar or resizer. The check then
+    reads the next element under that point. Anything not proven so, a hovered or focused handle that paints
+    included, stays `occluded`. A closed shadow root on such a box is not detected.
   - The reply reports `status` (`complete` or `partial`) and `complete` (boolean), with a fixed `reason` when
     `partial` (`frame-limit`, `unstable-geometry`, `occluded`, `virtualized`, `horizontal-clip`,
     `scroll-stalled`, `coverage-gap`, or `inner-scrollport`). Completeness is never claimed without proven
@@ -149,6 +155,19 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   - Full capture never changes CSS, page zoom, or scale, performs no clicks, and does not stitch images. It
     restores the original scroll positions and focused element on exit and stops immediately if the main frame
     navigates or leaves scope.
+  - Optional `{singlePage: true, scrollport}` (both, and nothing else) is for an app page that scrolls inside one
+    container, such as `.work-route:not([inert])` on Live. It returns one native PNG of the whole window, shell
+    included once, with no stitching, clicks, or CSS or DOM changes. For this capture only, the adapter grows the
+    window height until the unique scrollport has nothing left to scroll (same width, zoom and theme), waits for
+    stable geometry within 8 s, takes the picture, and restores window size, scroll and focus, also on failure.
+    A navigation aborts the call; the window size is still restored.
+  - Its reply has `status` `complete`, `partial` (one PNG, not proven whole: `virtualized`, `nested-scroll`,
+    `horizontal-clip`, `clipped`, `occluded`, `unstable-geometry`) or `impossible` (no PNG: `size-limit` above
+    10000 px height or 16 million px area, `unstable-geometry`, `not-a-scrollport`, `page-zoom`) with a hint to use
+    `full: true`. `viewport.original` and `viewport.captured`, plus `content.before`, `content.after` and
+    `widthChanged`, record the change. The picture is `evidence: tall-viewport`: it does not prove reflow at the
+    usual window size. Scroll areas inside frames or shadow roots are not looked for. The origin, grant, protected
+    PNG and capture receipt rules are those of any screenshot; `capture_matrix` does not accept it.
 - Fleet Lab can opt into `capture_matrix` on granted loopback previews. Each ordered frame specifies its URL,
   desktop or mobile viewport, color scheme, page assertion, and viewport or selector PNG capture (`{}` or
   `{selector}` only; `full` is refused so matrix semantics stay unchanged). The adapter
@@ -230,7 +249,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `artifact_save` in that run. From the same granted outside connection, call
   `artifact_get {projectId: "fleet", artifactId}` for the original bytes and compare their SHA-256 with the
   stored hash. For a download URL returned for a larger PNG, send the same Hub connection's OAuth
-  bearer with the GET. Fleet checks the downloading connection and its current authorization.
+  bearer with the GET. Fleet checks the downloading connection and its current authorization. The same
+  `artifact_get` reply carries the saved [capture receipt](task-lifecycle.md#receipt-readback).
   Ordinary result reads likewise require full Fleet access for these PNGs. Record the viewport,
   installed release, capture time and restricted artifact IDs on
   the task. Keep image bytes out of PRs and logs.

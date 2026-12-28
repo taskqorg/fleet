@@ -795,7 +795,7 @@ const tools = [
   {name:'zoom',description:'Configure native page zoom at 100% (reset), 125%, or 200% before opening a qualified browser. Measure after navigation. Other runtimes report unsupported.',
     inputSchema:{type:'object',properties:{percent:{enum:[100,125,200]}},required:['percent'],additionalProperties:false}},
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
-  {name:'screenshot',description:'Capture a granted loopback preview, private scene, or opted-in HTTPS site as PNG. Use {} for the current viewport or {selector} for a unique simple element. Pass full: true to capture a unique block (clear of sticky chrome), an explicit vertical scrollport (such as .work-route), or without selector the document as one PNG or a bounded overlapping sequence with complete/partial status. Use a fresh browser for previews after production. Returns run-private path(s) and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1},full:{type:'boolean'}},additionalProperties:false}},
+  {name:'screenshot',description:'Capture a granted loopback preview, private scene, or opted-in HTTPS site as PNG. Use {} for the current viewport or {selector} for a unique simple element. Pass full: true to capture a unique block (clear of sticky chrome), an explicit vertical scrollport (such as .work-route), or without selector the document as one PNG or a bounded overlapping sequence with complete/partial status. Use a fresh browser for previews after production. For an app page that scrolls inside one container, {singlePage: true, scrollport: ".work-route:not([inert])"} returns one native PNG of the whole window: only the window height grows for that capture, then size, scroll and focus are restored; status impossible or partial says why. Returns run-private path(s) and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1},full:{type:'boolean'},singlePage:{const:true},scrollport:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 const replayTool = {name:'zoom_replay',description:'Real page zoom 100, 125, 200 and reset for one or two built single page apps, in full Chrome inside a private network. Put each build (index.html, assets, optional replay.json {"replies":[{"path","request"?,"status"?,"contentType"?,"body"}]}) in a folder under $TMPDIR. Unanswered requests come back in misses. Returns CSS size, device pixel ratio, visual viewport scale and a PNG path per frame.',
@@ -1122,6 +1122,9 @@ function savePNGData(png, checkpoint, possiblePersonalData, observation) {
     ...(observation ? {observationRecorded:observation.recorded,...(observation.receipt ? {observation:observation.receipt} : {})} : {})};
 }
 function validCapture(args, allowFull = true) {
+  if (allowFull && args && (args.singlePage !== undefined || args.scrollport !== undefined))
+    return Object.keys(args).length === 2 && args.singlePage === true &&
+      typeof args.scrollport === 'string' && Boolean(args.scrollport.trim());
   return args && typeof args === 'object' && !Array.isArray(args) &&
     Object.keys(args).every(key=>key==='selector' || (allowFull && key==='full')) &&
     (args.selector === undefined || (typeof args.selector === 'string' && Boolean(args.selector.trim()))) &&
@@ -1288,8 +1291,23 @@ function inspectFullTargetInPage([targetEl, portEl, mode]) {
 function checkClipOcclusionInPage([targetEl, clip, mode]) {
   if (!targetEl || clip.width < 1 || clip.height < 1) return false;
   const clipRight = clip.x + clip.width, clipBottom = clip.y + clip.height;
+  // A pointer grab area is hit-tested but shows nothing (the rail's resize divider). Only an empty plain box whose own
+  // style and ::before/::after style draw nothing is looked through; anything else still counts as an overlay.
+  // ponytail: a closed shadow root on such a box is invisible to page script; ask CDP DOM.describeNode if one appears.
+  const blankStyle = st => st.backgroundColor === 'rgba(0, 0, 0, 0)' && st.backgroundImage === 'none' &&
+    [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].every(width => width === '0px') &&
+    st.borderImageSource === 'none' && st.boxShadow === 'none' && st.outlineStyle === 'none' && st.filter === 'none' &&
+    st.backdropFilter === 'none' && st.webkitBoxReflect === 'none' && st.appearance === 'none' && st.display !== 'list-item' &&
+    [st.overflowX, st.overflowY].every(overflow => ['visible','hidden','clip'].includes(overflow)) && st.resize === 'none';
+  const paintsNothing = el => el.namespaceURI === 'http://www.w3.org/1999/xhtml' && ['DIV','SPAN'].includes(el.tagName) &&
+    !el.shadowRoot && [...el.childNodes].every(node => node.nodeType === Node.COMMENT_NODE) &&
+    !el.matches(':popover-open, :fullscreen') && getComputedStyle(el).content === 'normal' && blankStyle(getComputedStyle(el)) &&
+    ['::before','::after'].every(pseudo => {
+      const st = getComputedStyle(el, pseudo);
+      return ['none','normal'].includes(st.content) || (st.content === '""' && blankStyle(st));
+    });
   const hitOccluded = (x, y) => {
-    const top = document.elementsFromPoint(x, y)[0];
+    const top = document.elementsFromPoint(x, y).find(el => el === targetEl || targetEl.contains(el) || !paintsNothing(el));
     return Boolean(top && top !== targetEl && !targetEl.contains(top) && !top.contains(targetEl));
   };
   // Check exact overlap rectangles of any visible fixed/sticky/positioned/top-layer overlay intersecting clip.
@@ -1316,6 +1334,158 @@ function checkClipOcclusionInPage([targetEl, clip, mode]) {
     }
   }
   return false;
+}
+function restoreViewInPage([portEl, prevActive, saved]) {
+  if (portEl && saved.portTop !== null) {
+    portEl.scrollTop = saved.portTop;
+    portEl.scrollLeft = saved.portLeft;
+  }
+  window.scrollTo({left:saved.winX, top:saved.winY, behavior:'instant'});
+  let focusOk = true;
+  if (prevActive && prevActive !== document.body && prevActive !== document.documentElement) {
+    if (!prevActive.isConnected) {
+      focusOk = false;
+    } else {
+      if (document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
+        try { prevActive.focus({preventScroll:true}); } catch {}
+      }
+      focusOk = document.activeElement === prevActive;
+    }
+  }
+  const scrollOk = Math.abs(window.scrollX - saved.winX) <= 1 && Math.abs(window.scrollY - saved.winY) <= 1 &&
+    (!portEl || saved.portTop === null || (Math.abs(portEl.scrollTop - saved.portTop) <= 1 && Math.abs(portEl.scrollLeft - saved.portLeft) <= 1));
+  return {scroll:scrollOk, focus:focusOk};
+}
+// What a taller window still leaves out: another vertical scroll area anywhere on screen, or sideways scroll in the target.
+// ponytail: scroll areas inside shadow roots and frames are not looked for.
+function uncoveredScrollInPage(portEl) {
+  const doc = document.scrollingElement || document.documentElement;
+  const scrolls = value => ['auto','scroll','overlay'].includes(value);
+  if (doc.scrollHeight > window.innerHeight + 1) return 'nested-scroll';
+  if (portEl.scrollWidth > portEl.clientWidth + 1 || doc.scrollWidth > window.innerWidth + 1) return 'horizontal-clip';
+  let sideways = false;
+  for (const el of document.querySelectorAll('*')) {
+    if (el === portEl || el === doc || el === document.body || el.closest('[inert]')) continue;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || el.clientWidth < 1 || el.clientHeight < 1) continue;
+    if (scrolls(st.overflowY) && el.scrollHeight > el.clientHeight + 1) return 'nested-scroll';
+    if (portEl.contains(el) && scrolls(st.overflowX) && el.scrollWidth > el.clientWidth + 1) sideways = true;
+  }
+  return sideways ? 'horizontal-clip' : null;
+}
+const singlePageMaxHeight = 10000;
+const singlePageMaxArea = 16000000;
+const singlePageBudgetMs = 8000;
+const singlePageSampleMs = 250;
+// One native window PNG of an app page that scrolls inside `selector`: only the window height grows, for this capture.
+async function screenshotSinglePage(current, selector, signal, allowSite, possiblePersonalData, isNavigated) {
+  const hint = 'Use {selector, full: true} for an ordered frame sequence, or {full: true} for an ordinary scrolling document.';
+  const impossible = reason => ({mode:'single-page', status:'impossible', complete:false, reason, hint, frames:[]});
+  if (pageZoom !== 100) return textResult(impossible('page-zoom'));
+  const locator = current.locator(selector);
+  if (await locator.count() !== 1) throw new BrowserProblem('capture', true);
+  const port = await locator.elementHandle({timeout});
+  if (!port) throw new BrowserProblem('capture', true);
+  let active, saved, size, original, resized = false;
+  let reply, restored;
+  const alive = () => current === page && !current.isClosed?.();
+  const attempt = async () => {
+    const scrollable = await current.evaluate(el => el !== document.body && el !== document.documentElement &&
+      el !== document.scrollingElement && el.getClientRects().length > 0 &&
+      ['auto','scroll','overlay'].includes(getComputedStyle(el).overflowY), port);
+    if (!scrollable) return impossible('not-a-scrollport');
+    active = await current.evaluateHandle(() => document.activeElement);
+    saved = await current.evaluate(el => ({winX:window.scrollX, winY:window.scrollY, portTop:el.scrollTop, portLeft:el.scrollLeft}), port);
+    original = await current.evaluate(() => ({width:window.innerWidth, height:window.innerHeight}));
+    size = current.viewportSize() ?? original;
+    await current.evaluate(el => {
+      el.scrollTo({top:0, left:0, behavior:'instant'});
+      window.scrollTo({left:0, top:0, behavior:'instant'});
+    }, port);
+    const measure = async () => {
+      await settleFrame(current);
+      const state = await current.evaluate(inspectFullTargetInPage, [port, port, 'scrollport']);
+      signal.throwIfAborted();
+      if (isNavigated()) throw Error('page navigated during capture');
+      return state;
+    };
+    const geometry = state => ({
+      x:Math.round(state.targetRect.left), y:Math.round(state.targetRect.top),
+      width:state.clientWidth, height:state.clientHeight,
+      scrollWidth:state.scrollWidth, scrollHeight:state.scrollHeight,
+    });
+    const same = (a, b) => Object.keys(a).every(key => Math.abs(a[key] - b[key]) <= fullCaptureGeometryTolerance);
+    let state = await measure();
+    const before = geometry(state);
+    let captured = {...size};
+    const deadline = Date.now() + singlePageBudgetMs;
+    let previous, matches = 0, grown = 0;
+    while (matches < 2) {
+      const need = state.scrollHeight - state.clientHeight;
+      if (need > 1) {
+        const height = captured.height + Math.ceil(need);
+        if (height > singlePageMaxHeight || height * captured.width > singlePageMaxArea) return impossible('size-limit');
+        // Content that keeps growing with the window (viewport units, endless lists) never fits.
+        if (++grown > 4) return impossible('unstable-geometry');
+        captured = {width:captured.width, height};
+        resized = true;
+        await current.setViewportSize(captured);
+        previous = undefined;
+        matches = 0;
+      }
+      if (Date.now() > deadline) return impossible('unstable-geometry');
+      await new Promise(resolve => setTimeout(resolve, singlePageSampleMs));
+      state = await measure();
+      const next = geometry(state);
+      matches = previous && same(previous, next) && next.scrollHeight - next.height <= 1 ? matches + 1 : 0;
+      previous = next;
+    }
+    const after = previous;
+    const clip = clipInside(state.portRect, state.vw, state.vh);
+    let reason = state.virtualized ? 'virtualized' : await current.evaluate(uncoveredScrollInPage, port);
+    if (!reason && state.portRect.height < state.clientHeight - 1) reason = 'clipped';
+    if (!reason && await current.evaluate(checkClipOcclusionInPage, [port, clip, 'scrollport'])) reason = 'occluded';
+    const frame = await captureVerifiedFrame(
+      current, () => current.screenshot({type:'png',animations:'disabled',caret:'hide',scale:'css',timeout}),
+      signal, undefined, allowSite, possiblePersonalData, isNavigated
+    );
+    state = await measure();
+    if (!same(after, geometry(state)) || frame.width !== state.vw || frame.height !== state.vh) reason ||= 'unstable-geometry';
+    return {
+      mode:'single-page',
+      status:reason ? 'partial' : 'complete',
+      complete:!reason,
+      ...(reason ? {reason, hint} : {}),
+      // A tall window shows that the content fits one picture, not how the page reflows at its usual size.
+      evidence:'tall-viewport',
+      viewport:{original:size, captured},
+      content:{before, after, widthChanged:before.width !== after.width || before.scrollWidth !== after.scrollWidth},
+      frames:[{index:0, ...frame}],
+    };
+  };
+  try {
+    reply = await attempt();
+  } finally {
+    // The window size belongs to the session, so it goes back even after a navigation; scroll and focus belong to the page.
+    if (saved && alive()) {
+      let viewport = true;
+      if (resized) {
+        await current.setViewportSize(size).catch(() => { viewport = false; });
+        await settleFrame(current).catch(() => {});
+      }
+      const view = isNavigated() ? {scroll:false, focus:false} :
+        await current.evaluate(restoreViewInPage, [port, active, saved]).catch(() => ({scroll:false, focus:false}));
+      const now = await current.evaluate(() => ({width:window.innerWidth, height:window.innerHeight})).catch(() => undefined);
+      restored = {viewport:viewport && now?.width === original.width && now?.height === original.height, ...view};
+    }
+    await port.dispose().catch(() => {});
+    if (active) await active.dispose().catch(() => {});
+  }
+  signal.throwIfAborted();
+  if (requirePreview(current, false, allowSite) !== possiblePersonalData || isNavigated()) {
+    throw Error('page navigated during capture');
+  }
+  return textResult({...reply, restored});
 }
 async function screenshotFull(current, selector, signal, allowSite, possiblePersonalData, isNavigated) {
   const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
@@ -1595,27 +1765,8 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
 
     // Restore initial scroll and focus before returning the result.
     if (initialScroll && !isNavigated() && current === page && !current.isClosed?.()) {
-      restored = await current.evaluate(([portEl, prevActive, saved]) => {
-        if (portEl && saved.portTop !== null) {
-          portEl.scrollTop = saved.portTop;
-          portEl.scrollLeft = saved.portLeft;
-        }
-        window.scrollTo({left:saved.winX, top:saved.winY, behavior:'instant'});
-        let focusOk = true;
-        if (prevActive && prevActive !== document.body && prevActive !== document.documentElement) {
-          if (!prevActive.isConnected) {
-            focusOk = false;
-          } else {
-            if (document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
-              try { prevActive.focus({preventScroll:true}); } catch {}
-            }
-            focusOk = document.activeElement === prevActive;
-          }
-        }
-        const scrollOk = Math.abs(window.scrollX - saved.winX) <= 1 && Math.abs(window.scrollY - saved.winY) <= 1 &&
-          (!portEl || saved.portTop === null || (Math.abs(portEl.scrollTop - saved.portTop) <= 1 && Math.abs(portEl.scrollLeft - saved.portLeft) <= 1));
-        return {scroll:scrollOk, focus:focusOk};
-      }, [portHandle ?? null, activeHandle ?? null, initialScroll]).catch(() => ({scroll:false, focus:false}));
+      restored = await current.evaluate(restoreViewInPage, [portHandle ?? null, activeHandle ?? null, initialScroll])
+        .catch(() => ({scroll:false, focus:false}));
       initialScroll = undefined;
     }
     signal.throwIfAborted();
@@ -1649,16 +1800,7 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
     });
   } finally {
     if (initialScroll && !isNavigated() && current === page && !current.isClosed?.()) {
-      await current.evaluate(([portEl, prevActive, saved]) => {
-        if (portEl && saved.portTop !== null) {
-          portEl.scrollTop = saved.portTop;
-          portEl.scrollLeft = saved.portLeft;
-        }
-        window.scrollTo({left:saved.winX, top:saved.winY, behavior:'instant'});
-        if (prevActive && prevActive.isConnected && document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
-          try { prevActive.focus({preventScroll:true}); } catch {}
-        }
-      }, [portHandle ?? null, activeHandle ?? null, initialScroll]).catch(() => {});
+      await current.evaluate(restoreViewInPage, [portHandle ?? null, activeHandle ?? null, initialScroll]).catch(() => {});
     }
     if (portHandle && portHandle !== targetHandle) await portHandle.dispose().catch(() => {});
     if (targetHandle) await targetHandle.dispose().catch(() => {});
@@ -1680,6 +1822,9 @@ async function screenshot(current, args, signal, checkpoint, assert) {
       requirePreview(current);
       if (navigated) throw new BrowserProblem('scope');
       if (!passed) return;
+    }
+    if (args.singlePage === true) {
+      return await screenshotSinglePage(current, args.scrollport, signal, allowSite, possiblePersonalData, () => navigated);
     }
     if (full === true) {
       return await screenshotFull(current, selector, signal, allowSite, possiblePersonalData, () => navigated);

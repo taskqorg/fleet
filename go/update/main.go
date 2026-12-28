@@ -339,6 +339,11 @@ func (u *updater) runPDS18() error {
 			}
 		}
 	}
+	// Only here, never inside the coordinator's restart, retries or rollback: the gateway follows a healthy release.
+	if err := pds18Gateway().reconcile(); err != nil {
+		log.Print("gateway: ", err)
+		errtrack.Capture(err, map[string]string{"span": "gateway-handoff"})
+	}
 	// UI state is independent; native rollout and discovery retain their own versions.
 	backend, _ := u.coordinatorSelf()
 	if err := stepSpan("ui", "", func() error {
@@ -377,7 +382,7 @@ func restartPDS18Coordinator() error {
 	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet").Run(); err != nil {
 		return coordinatorRestartFailure(contract.CoordinatorFailureStageCoordinatorRestart)
 	}
-	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard").Run(); err != nil {
+	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-access-guard").Run(); err != nil {
 		return coordinatorRestartFailure(contract.CoordinatorFailureStageGatewayOriginGuardRestart)
 	}
 	return nil

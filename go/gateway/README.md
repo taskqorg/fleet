@@ -30,6 +30,7 @@
 
 ## Invariants
 
+- A stop while another gateway answers on the address (an update's [handoff](../../docs/designs/fleet-self-update.md#33-restarts)) finishes accepted calls within `handoff_drain_timeout_ms` (default 10 minutes); `drain_timeout_ms` (35 s) and the staging refusals apply to a stop without one. Readiness goes to `NOTIFY_SOCKET` when set.
 - Listeners must be loopback TCP sockets, including systemd-activated sockets ([main.go](main.go)).
 - A snapshot is adopted only when valid; the last valid copy remains usable after an invalid coordinator snapshot ([snapshot.go](snapshot.go)).
 - A provider with `keyPath` (Telegram's `/bot`) carries the key in the URL path and sends no key header ([proxy.go](proxy.go) `providerURL`); transport errors, which hold that URL, are never logged or returned.

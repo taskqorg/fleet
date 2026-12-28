@@ -30,7 +30,7 @@ import (
 
 func init() {
 	rawRoute("POST /mcp", (*App).agentHubMCPPost)
-	rawRoute("GET /mcp", (*App).agentHubMCPMethodNotAllowed)
+	rawRoute(hubGetRoute, (*App).agentHubMCPMethodNotAllowed)
 	rawRoute(http.MethodDelete+" /mcp", (*App).agentHubMCPDelete)
 }
 
@@ -47,6 +47,9 @@ func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Origin rejected", http.StatusForbidden)
 		return
 	}
+	// The MCP GET stream is optional and Fleet has none. The refusal is by design, so it stays out of the latency
+	// rule's sample and baseline: beside its microseconds every real download looked like a slowdown (P-5622).
+	obs.MarkRefused(w)
 	w.Header().Set("Allow", "POST, DELETE")
 	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 }
@@ -76,7 +79,7 @@ func (a *App) agentHubMCPDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
-	if sid == "" || !a.hub().deleteSession(sid, auth.connID) {
+	if sid == "" || !a.deleteSession(sid, auth.connID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -271,7 +274,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 	rpcSpan.Set("fleet.mcp.method", hubMethodLabel(rpc.Method))
 	defer rpcSpan.End(nil)
 	if rpc.Method == "initialize" {
-		sessionID := a.hub().createSession(auth.connID)
+		sessionID := a.createSession(auth.connID)
 		w.Header().Set("Mcp-Session-Id", sessionID)
 		var ip hubInitParams
 		_ = json.Unmarshal(rpc.Params, &ip)
@@ -315,7 +318,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !a.hub().validSession(sessionID, auth.connID) {
+	if !a.validSession(sessionID, auth.connID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -463,7 +466,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	tools := []mcpserve.Tool{
 		{
 			Name:        "my_access",
-			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants.",
+			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{}, AdditionalProperties: false}),
 		},
 	}
@@ -595,7 +598,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 			mcpserve.Tool{
 				Name:        "artifact_get",
-				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Contents up to 1 MiB are inline UTF-8 or base64 for binary. Larger files use a download URL valid for 15 minutes. Fleet production screenshots require this connection's OAuth bearer on the download GET.",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Contents up to 1 MiB are inline UTF-8 or base64 for binary. Larger files use a download URL valid for 15 minutes. Fleet production screenshots require this connection's OAuth bearer on the download GET. A site screenshot also returns captureObservation, its saved capture receipt, or state unknown with a reason.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "artifactId"},
@@ -1085,6 +1088,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case "my_access":
 		var projects []agentHubProject
 		var access contract.MyAccessReply
+		var routes []hubRoute
 		err := a.store.Read(ctx, nil, func(q *Request) error {
 			p, err := resolveAccessTx(q.ctx(), q.tx, auth.person.Email)
 			if err != nil {
@@ -1094,7 +1098,10 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 			if err != nil {
 				return err
 			}
-			access, err = myAccessFor(q, p, "", projects)
+			if access, err = myAccessFor(q, p, "", projects); err != nil {
+				return err
+			}
+			routes, err = hubRoutes(q, p, projects)
 			return err
 		})
 		if err != nil {
@@ -1114,7 +1121,8 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 			Effective  []contract.MyAccessProject    `json:"effectiveAccess"`
 			Connectors []contract.ConnectorGrantView `json:"fleetRunConnectors,omitempty"`
 			Projects   []agentHubProject             `json:"projects"`
-		}{Projects: projects, Effective: access.Projects, Connectors: access.Connectors}
+			Routes     []hubRoute                    `json:"routes"`
+		}{Routes: routes, Projects: projects, Effective: access.Projects, Connectors: access.Connectors}
 		reply.Person.Email = auth.person.Email
 		reply.Person.Name = auth.person.Name
 		reply.Person.Roles = auth.person.Roles
@@ -1433,6 +1441,8 @@ type hubArtifactGetReply struct {
 	ExecutionID *string `json:"executionId,omitempty"`
 	Encoding    string  `json:"encoding"`
 	Content     string  `json:"content"`
+	// Set for site screenshots only.
+	CaptureObservation *captureReadback `json:"captureObservation,omitempty"`
 }
 
 func hubArtifactIsText(mediaType string, data []byte) bool {
@@ -1479,6 +1489,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		Close() error
 	}, error)
 	var taskCode *string
+	var observation *captureReadback
 	readReq := &Request{
 		app:        a,
 		r:          r.WithContext(ctx),
@@ -1517,6 +1528,15 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		if x.State != "stored" {
 			return fail(409, "Artifact not stored")
 		}
+		if x.MediaType == contract.SiteScreenshotMediaType {
+			// The link reply below opens no bytes, so authorize the original here too.
+			if err := checkSiteScreenshotRead(fleetScreenshotReadContext(txCtx, protected), a, x); err != nil {
+				return err
+			}
+			if observation, err = readCaptureReceipt(q, x); err != nil {
+				return err
+			}
+		}
 		if x.Size > agentHubMaxArtifactBytes {
 			art = x // answered as a download link
 			return nil
@@ -1541,7 +1561,9 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return hubToolOutcome{projectID: &pid}, err
 	}
 	if open == nil {
-		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(ctx, auth, pid, art)}, nil
+		link := a.hubFileLink(ctx, auth, pid, art)
+		link.CaptureObservation = observation
+		return hubToolOutcome{projectID: &pid, result: link}, nil
 	}
 	body, err := open()
 	if err != nil {
@@ -1582,6 +1604,8 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			ExecutionID: art.ExecutionID,
 			Encoding:    encoding,
 			Content:     content,
+
+			CaptureObservation: observation,
 		},
 	}, nil
 }

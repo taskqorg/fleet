@@ -11,6 +11,7 @@ import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { scopeIds } from '../prefs.ts';
+import { useHostName } from '../host-names.ts';
 
 type Req = Ops['history_view']['request'];
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -34,7 +35,7 @@ function untitled(e: Entry): string {
 }
 
 /** The row's sentence: the subject's title and what happened to it. */
-export function historyText(e: Entry): string {
+export function historyText(e: Entry, hostName: (id: string) => string = id => id): string {
   const what = e.title || untitled(e);
   if (e.kind === 'task' && e.detail?.field === 'live_check_attached') {
     const v = (e.detail.value ?? {}) as Record<string, unknown>;
@@ -60,7 +61,7 @@ export function historyText(e: Entry): string {
   if (e.kind === 'run') {
     // A host job names its host; an untitled run (written before fleet_activity named it) its harness.
     if (e.detail?.executionKind === 'host_job') {
-      const on = e.hostId ? ` on ${e.hostId}` : '';
+      const on = e.hostId ? ` on ${hostName(e.hostId)}` : '';
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
@@ -88,6 +89,7 @@ const dayLabel = (t: number, now: number) => t >= dayStart(now) ? 'Today' : t >=
 /** The rows of a history list: state icon, sentence, actor and ×N, age rightmost; with days, a heading where the day
  *  changes; still (Live's wall) opens nothing. */
 export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; compactLive?: boolean; relatedTaskId?: string; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
+  const hostName = useHostName();
   const [, go] = useLocation();
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
@@ -102,7 +104,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
       const actor = e.actor && !(e.actor in harnesses) ? shortActor(e.actor) : undefined;
-      const sentence = p.groupedFinished ? e.title : historyText(e);
+      const sentence = p.groupedFinished ? e.title : historyText(e, hostName);
       const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
       const simple = e.title && sentence === e.title + ' ' + verb;
       const subject = simple ? e.title : sentence;
@@ -118,7 +120,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e)} returnKey={returnKey} onOpen={open}
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open}
         facts={<>
           {/* A harness shows as its mark in the work facts; a person, bot or system actor as a quiet name. */}
           <Show when={e.actor && !(e.actor in harnesses)}><span class="lr-fact muted">{shortActor(e.actor!)}</span></Show>

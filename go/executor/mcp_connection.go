@@ -281,6 +281,12 @@ func connectionMCP(connection string, specValue any, in io.Reader, w io.Writer) 
 		byName[typed[connectionTool](t).Name] = t
 		listed = append(listed, modelTool(t))
 	}
+	call := func(connection string, tool, arguments any) contract.CallLine {
+		return connectionCall(connection, tool, arguments)
+	}
+	if relay := newCallRelay(); relay != nil {
+		call = relay.call
+	}
 	// Calls run concurrently: a long file transfer never holds a ping or another call.
 	return mcpserve.Stdio{Name: connection, Version: "1", Instructions: spec.Instructions, Concurrent: true,
 		Tools: func() any { return listed },
@@ -292,7 +298,7 @@ func connectionMCP(connection string, specValue any, in io.Reader, w io.Writer) 
 				if !truth(args) {
 					args = M{}
 				}
-				line = connectionCall(connection, tool, args)
+				line = call(connection, tool, args)
 			}
 			text, ok := callText(line)
 			return M{"content": []any{M{"type": "text", "text": text}}, "isError": !ok}, nil
@@ -325,6 +331,9 @@ func loadRunFile(path string) error {
 // connection spec, a list of them or a connections_token_create reply) a file tool uses its file mode; without one the
 // tool is called as JSON.
 func connectionCLI(args []string) error {
+	if len(args) > 0 && args[0] == "relay" {
+		return relayCommand(args[1:], os.Stdin, os.Stdout)
+	}
 	ok, err := connectionCommand(args, os.Stdin, os.Stdout)
 	if err == nil && !ok {
 		os.Exit(1) // the call line is printed; the exit status tells a script the call did not succeed

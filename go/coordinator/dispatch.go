@@ -3990,6 +3990,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if toolPerson != nil {
 				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
+		} else if check := deliveryCheckOf(liveSession.rest); check != nil {
+			// Read again at the start: the role or the director may have lost a right since the admission.
+			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, check.Reads)
+			p.FleetOperations = rawList(ops)
+			if refusal != "" {
+				p.Instructions = ptr(refusal)
+			}
 		} else if prof.FleetOperations && toolPerson != nil {
 			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false)
 			p.FleetOperations = rawList(opsList)

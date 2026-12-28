@@ -4,6 +4,7 @@ import type { Ops } from '../../../../contracts/generated/ops.ts';
 import { AgeChip, Button, DetailSection, Empty, ErrorBanner, Icon, StateBadge } from '../controls/primitives.tsx';
 import { DataTable, TableRow } from '../controls/tables.tsx';
 import { states } from '../registry.ts';
+import { hostLabel } from '../format.ts';
 
 export type AccessStatus = Ops['access_status']['reply'];
 export type AccessItem = AccessStatus['items'][number];
@@ -11,6 +12,7 @@ export type AccessHost = NonNullable<AccessItem['hosts']>[number];
 export type AccessSelection = { id: string; hostId?: string };
 export type AccessHostRuntime = {
   id: string;
+  name?: string | null;
   online: boolean;
   executes?: boolean;
   sandboxWrite?: 'passed' | 'failed' | 'not-measured' | 'unknown';
@@ -133,8 +135,9 @@ export function AccessSubscriptionsByHost(props: {
       </tr>}>
         <For each={hostIds()}>{hostId => {
           const runtime = () => runtimeById().get(hostId);
+          const hostName = () => hostLabel(runtime() ?? { id: hostId });
           return <>
-            <TableRow><th scope="rowgroup" class="access-group" colspan={6}>{hostId}</th></TableRow>
+            <TableRow><th scope="rowgroup" class="access-group" colspan={6}>{hostName()}</th></TableRow>
             <For each={subscriptions()} keyed={item => item.id}>{item => {
               const id = item().id;
               const host = () => item().hosts?.find(h => h.hostId === hostId);
@@ -166,7 +169,7 @@ export function AccessSubscriptionsByHost(props: {
                   <td data-label="Run availability" class={runState()?.tone || (!binding() ? 'muted' : undefined)}>{runState()?.text ?? '—'}</td>
                   <td data-label="Sign-in action" class={decision()?.tone || (!binding() ? 'muted' : undefined)}>
                     <Show when={decision()?.action && host()} fallback={decision()?.text ?? '—'}>
-                      <Button label={decision()!.action!} name={`${decision()!.action!} · ${item().name} · ${hostId}`}
+                      <Button label={decision()!.action!} name={`${decision()!.action!} · ${item().name} · ${hostName()}`}
                         kind="quiet" returnKey={`sign-in:${id}:host:${hostId}`}
                         disabledReason={loginOpen() ? 'Sign-in is open' : undefined}
                         onClick={event => { event.stopPropagation(); props.signIn(item(), host()!, event, 'row'); }} />
@@ -176,7 +179,7 @@ export function AccessSubscriptionsByHost(props: {
                 <Show when={expanded()}>
                   <TableRow><td id={panelId} colspan={6} class="access-open">
                     <div class="access-facts">
-                      <Show when={binding()} fallback={<span class="muted">No binding on {hostId}.</span>}>
+                      <Show when={binding()} fallback={<span class="muted">No binding on {hostName()}.</span>}>
                         <span>Binding · {binding()}</span>
                         <Show when={host()?.stateText}><span class="muted">{host()!.stateText}</span></Show>
                         <Show when={host()?.observedAt}>{at => <span class="muted">Last check · <AgeChip t={at()} /></span>}</Show>
@@ -186,7 +189,7 @@ export function AccessSubscriptionsByHost(props: {
                     </div>
                     <div class="access-actions">
                       <Show when={binding() && host()}>
-                        <Button label={`Check ${hostId}`} icon="rotate-cw" kind="quiet"
+                        <Button label={`Check ${hostName()}`} icon="rotate-cw" kind="quiet"
                           disabledReason={props.checking ? 'Checking' : undefined}
                           onClick={() => props.check(item(), host()!)} />
                       </Show>
@@ -219,14 +222,14 @@ export function AccessRunCapabilities(props: {
   const primaryLine = () => {
     if (props.hostError) return 'Host status unavailable';
     const ready = available();
-    if (ready.length) return `Available on ${ready.map(h => h.id).join(', ')}`;
+    if (ready.length) return `Available on ${ready.map(hostLabel).join(', ')}`;
     return (props.hosts ?? []).length ? 'Unavailable on current hosts' : 'Runtime unverified';
   };
   const secondaryLines = createMemo(() => other().map(h => {
-    if (h.browserNote) return `${h.id} · ${h.browserNote}`;
-    if (!h.online) return `${h.id} · host offline`;
-    if (h.browserUnready) return `${h.id} · browser unready`;
-    return `${h.id} · runtime unverified`;
+    if (h.browserNote) return `${hostLabel(h)} · ${h.browserNote}`;
+    if (!h.online) return `${hostLabel(h)} · host offline`;
+    if (h.browserUnready) return `${hostLabel(h)} · browser unready`;
+    return `${hostLabel(h)} · runtime unverified`;
   }));
   const detail = () => props.detailText || 'Managed Linux Chromium · Fleet site grant resolved automatically.';
   return <DetailSection title="Run capabilities">
@@ -280,6 +283,7 @@ export function AccessLedger(props: {
 }) {
   const items = () => props.items;
   const runtimeById = createMemo(() => new Map((props.hosts ?? []).map(h => [h.id, h])));
+  const label = (id: string) => hostLabel(runtimeById().get(id) ?? { id });
   const groups = createMemo(() => props.excludeSubscriptions ? GROUPS.filter(g => g.id !== 'subscription') : GROUPS);
   const ledgerItems = createMemo(() => props.excludeSubscriptions ? items().filter(i => i.group !== 'subscription') : items());
   const selected = () => props.selection;
@@ -300,7 +304,7 @@ export function AccessLedger(props: {
           state === 'expired' || state === 'needs-login' || (state === 'failed' && host.readiness === 'unavailable');
       })
         .map(host => ({
-          item, host, label: `Sign in · ${item.name} · ${host.hostId}`,
+          item, host, label: `Sign in · ${item.name} · ${label(host.hostId)}`,
           reason: host.stateText || states.accessHost[hostState(host)].label,
         }));
     }
@@ -383,9 +387,9 @@ export function AccessLedger(props: {
                           <For each={item().hosts} keyed={h => h.hostId}>{binding => {
                             const hostId = binding().hostId;
                             const state = () => hostState(binding());
-                            return <Button label={hostId} cls={`access-host ${item().pausedWith && state() === 'works' ? 'paused' : state()}`} kind="quiet"
+                            return <Button label={label(hostId)} cls={`access-host ${item().pausedWith && state() === 'works' ? 'paused' : state()}`} kind="quiet"
                               icon={states.accessHost[state()].icon}
-                              name={`${hostId} · ${states.accessHost[state()].label} · ${item().name}`}
+                              name={`${label(hostId)} · ${states.accessHost[state()].label} · ${item().name}`}
                               tip={states.accessHost[state()].label}
                               expanded={isSelected() && host()?.hostId === hostId}
                               controls={isSelected() && host()?.hostId === hostId ? panelId : undefined}
@@ -434,18 +438,18 @@ export function AccessLedger(props: {
                         </div>
                       </>}>{h => <>
                         <div class="access-host-detail">
-                          <strong>{h().hostId}</strong>
+                          <strong>{label(h().hostId)}</strong>
                           <StateBadge family="accessHost" state={hostState(h())} />
                           <span class="muted">{h().stateText}</span>
                           <Show when={h().observedAt}>{at => <AgeChip t={at()} />}</Show>
                         </div>
                         <Show when={hostState(h()) !== 'not-signed-in'}><div class="access-actions">
                           <Show when={canSignIn(item())}>
-                            <Button label={`Sign in on ${h().hostId}`} kind="primary"
+                            <Button label={`Sign in on ${label(h().hostId)}`} kind="primary"
                               returnKey={`sign-in:${id + ':host:' + h().hostId}`} disabledReason={login() ? 'Sign-in is open' : undefined}
                               onClick={event => props.signIn(item(), h(), event, 'row')} />
                           </Show>
-                          <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly kind="quiet"
+                          <Button label={`Check ${label(h().hostId)}`} icon="rotate-cw" iconOnly kind="quiet"
                             disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item(), h())} />
                         </div></Show>
                         {props.loginPanel?.(id, selectedHostId()!)}

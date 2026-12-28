@@ -359,6 +359,8 @@ func browserFullScreenshotSmoke(t *testing.T, executable, playwright string) {
 		switch r.URL.Path {
 		case "/doc-long":
 			_, _ = fmt.Fprint(w, `<!doctype html><title>Long Doc</title><style>body{margin:0}#top{height:1400px;background:#eef}</style><div id="top">Top</div>`)
+		case "/app-page":
+			_, _ = fmt.Fprint(w, `<!doctype html><title>App</title><style>body{margin:0;overflow:hidden}.shell{display:flex;height:100vh}.rail{width:200px;background:#222}main{flex:1;display:flex;flex-direction:column;min-width:0}header{height:40px;background:#333}.work-route{flex:1;min-height:0;overflow:auto}.work-route[inert]{display:none}#chart{height:2000px;background:#eef}#last{height:30px;background:#fee}</style><div class="shell"><aside class="rail">Menu</aside><main><header><button id="focus-anchor">Live</button></header><div class="work-route" inert></div><div class="work-route"><div id="chart">Chart</div><div id="last">Last row</div></div></main></div>`)
 		case "/mockup-like":
 			_, _ = fmt.Fprint(w, `<!doctype html><title>Mockup</title><style>body{margin:0}.shell{display:flex;height:600px}.rail{width:200px;background:#222}.work-route{flex:1;overflow-y:auto;height:600px;position:relative}.sticky-bar{position:sticky;top:0;height:48px;background:#333;z-index:2}#delivery-durations{height:320px;margin:20px;background:#fafafa}</style><div class="shell"><aside class="rail">Nav</aside><main class="work-route"><div class="sticky-bar">Live</div><div style="height:700px">Spacer</div><section id="delivery-durations"><h2>Delivery durations</h2><div>Chart</div></section></main></div>`)
 		default:
@@ -467,6 +469,34 @@ wr.addEventListener('scroll', () => {
 		// 20: normal scrolling document
 		{"name": "navigate", "arguments": M{"url": fixture.URL + "/doc-long"}},
 		{"name": "screenshot", "arguments": M{"full": true}},
+		// 22: the rail's resize handle as on Live (empty box with an empty ::after), 2px over the block and inside the scrollport
+		{"name": "navigate", "arguments": M{"url": fixture.URL + "/mockup-like"}},
+		{"name": "evaluate", "arguments": M{"expression": `(() => {
+			document.head.insertAdjacentHTML('beforeend', '<style>.grab{position:absolute;left:214px;top:0;width:8px;height:600px;z-index:4}.grab::after{content:"";position:absolute;top:0;bottom:0;right:0;width:4px}.painted::after{background:red}</style>');
+			document.body.insertAdjacentHTML('beforeend', '<div class="grab"></div>');
+			document.querySelector('.sticky-bar').innerHTML = '<button id="focus-anchor">Live</button>';
+			document.querySelector('#focus-anchor').focus();
+			document.querySelector('.work-route').scrollTop = 77;
+		})()`}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
+		{"name": "evaluate", "arguments": M{"expression": `[Math.round(document.querySelector('.work-route').scrollTop), document.activeElement.id]`}},
+		// 27: the same box, visibly painted -> still an overlay
+		{"name": "evaluate", "arguments": M{"expression": `document.querySelector('.grab').classList.add('painted')`}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
+		// 30: one native PNG of an app page that scrolls inside one container
+		{"name": "navigate", "arguments": M{"url": fixture.URL + "/app-page"}},
+		{"name": "evaluate", "arguments": M{"expression": `(() => { document.querySelector('#focus-anchor').focus(); document.querySelector('.work-route:not([inert])').scrollTop = 77; })()`}},
+		{"name": "screenshot", "arguments": M{"singlePage": true, "scrollport": ".work-route:not([inert])"}},
+		{"name": "evaluate", "arguments": M{"expression": `[innerWidth, innerHeight, document.querySelector('.work-route:not([inert])').scrollTop, document.activeElement.id]`}},
+		// 34: content that grows with the window never fits -> no picture, window restored
+		{"name": "evaluate", "arguments": M{"expression": `document.querySelector('#chart').style.height = '150vh'`}},
+		{"name": "screenshot", "arguments": M{"singlePage": true, "scrollport": ".work-route:not([inert])"}},
+		{"name": "evaluate", "arguments": M{"expression": `[innerWidth, innerHeight]`}},
+		// 37: a second scroll area stays cut -> one picture, not claimed whole
+		{"name": "evaluate", "arguments": M{"expression": `(() => { document.querySelector('#chart').style.height = '900px'; document.querySelector('.rail').innerHTML = '<div style="height:100px;overflow:auto"><div style="height:400px">Menu</div></div>'; })()`}},
+		{"name": "screenshot", "arguments": M{"singlePage": true, "scrollport": ".work-route:not([inert])"}},
 		{"name": "close", "arguments": M{}},
 	})
 	numInt := func(v any) int {
@@ -549,6 +579,50 @@ wr.addEventListener('scroll', () => {
 	// Normal scrolling document
 	if docLong := payload(replies[21]); jStr(docLong, "mode") != "document" || jStr(docLong, "status") != "complete" || numInt(jArr(docLong, "frames")[0].(M)["height"]) != 1400 {
 		t.Fatalf("long document fullPage unexpected: %v", docLong)
+	}
+	for _, i := range []int{24, 25} {
+		if p := payload(replies[i]); jStr(p, "status") != "complete" || numInt(p["scrollport"].(M)["topInset"]) != 48 {
+			t.Fatalf("transparent grab area reported as an overlay: %v", p)
+		}
+	}
+	if got := jStr(jArr(replies[26], "result", "content")[0], "text"); !strings.Contains(got, `[77,"focus-anchor"]`) {
+		t.Fatalf("scroll/focus not restored beside the grab area: %s", got)
+	}
+	for _, i := range []int{28, 29} {
+		if p := payload(replies[i]); jStr(p, "status") != "partial" || jStr(p, "reason") != "occluded" {
+			t.Fatalf("painted overlay not reported: %v", p)
+		}
+	}
+	// Single page: the window grows by what the container had left to scroll, then everything goes back.
+	one := payload(replies[32])
+	if jStr(one, "status") != "complete" || len(jArr(one, "frames")) != 1 ||
+		numInt(one["viewport"].(M)["original"].(M)["height"]) >= 2070 {
+		t.Fatalf("single page capture: %v", one)
+	}
+	captured := one["viewport"].(M)["captured"].(M)
+	frame := jArr(one, "frames")[0].(M)
+	if numInt(captured["height"]) != 2030+40 || numInt(frame["height"]) != 2030+40 || numInt(frame["width"]) != numInt(captured["width"]) {
+		t.Fatalf("single page does not hold the whole content: %v", one)
+	}
+	for _, key := range []string{"viewport", "scroll", "focus"} {
+		if one["restored"].(M)[key] != true {
+			t.Fatalf("single page did not restore %s: %v", key, one)
+		}
+	}
+	size := one["viewport"].(M)["original"].(M)
+	restoredAt := fmt.Sprintf(`[%d,%d,77,"focus-anchor"]`, numInt(size["width"]), numInt(size["height"]))
+	if got := jStr(jArr(replies[33], "result", "content")[0], "text"); !strings.Contains(got, restoredAt) {
+		t.Fatalf("page after single page capture: %s, want %s", got, restoredAt)
+	}
+	if grows := payload(replies[35]); jStr(grows, "status") != "impossible" || len(jArr(grows, "frames")) != 0 ||
+		grows["restored"].(M)["viewport"] != true {
+		t.Fatalf("content that grows with the window: %v", grows)
+	}
+	if got := jStr(jArr(replies[36], "result", "content")[0], "text"); !strings.Contains(got, fmt.Sprintf(`[%d,%d]`, numInt(size["width"]), numInt(size["height"]))) {
+		t.Fatalf("window not restored after an impossible capture: %s", got)
+	}
+	if nested := payload(replies[38]); jStr(nested, "status") != "partial" || jStr(nested, "reason") != "nested-scroll" {
+		t.Fatalf("a second scroll area was not reported: %v", nested)
 	}
 }
 

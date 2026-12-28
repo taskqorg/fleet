@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,6 +98,70 @@ func hubConnections(q *Request, p *Person, project string, settings rawObject, c
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// hubRoute: which way to reach something of a project, and why.
+type hubRoute struct {
+	ProjectID   string   `json:"projectId"`
+	Route       string   `json:"route"` // "hub", "local" or "none"
+	Connection  string   `json:"connection,omitempty"`
+	Tools       []string `json:"tools,omitempty"`
+	LocalAgents []string `json:"localAgents,omitempty"` // local connectors <machine>-<harness> that hold the connection now
+	Reason      string   `json:"reason"`
+}
+
+// hubRoutes: per project the hub serves to p, the hub as the entry, and for a YouTrack write grant the one operation it
+// cannot run, attachment_add of a file of the caller's machine, with p's local connectors that may run it now. A project
+// the hub does not serve gets no route, so outsideAgents off never points at a local one. It grants nothing.
+// ponytail: names YouTrack alone; add a provider here when the hub offers one with another upload tool.
+func hubRoutes(q *Request, p *Person, projects []agentHubProject) ([]hubRoute, error) {
+	conns, err := apiConnectionAll(q)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := runTokensPersonal(q)
+	if err != nil {
+		return nil, err
+	}
+	var holders []string
+	for _, t := range tokens {
+		name := deref(t.Personal)
+		if t.revoked() || deref(t.DirectedBy) != p.Email || !localAgentName.MatchString(name) || !slices.Contains(t.Connections, youtrackConnection) {
+			continue
+		}
+		if slices.ContainsFunc(conns, func(c apiConnection) bool {
+			return c.Name == youtrackConnection && c.Intake == "all" && runConnectionAllowed(q, c, mintRun{DirectedBy: &p.Email, Personal: &name})
+		}) {
+			holders = append(holders, name)
+		}
+	}
+	sort.Strings(holders)
+	holders = slices.Compact(holders)
+	role := firstString(strings.Join(p.Roles, ", "), "project member")
+	out := []hubRoute{}
+	for _, project := range projects {
+		out = append(out, hubRoute{ProjectID: project.ID, Route: "hub", Reason: "Fleet Hub is the primary entry: the project is open to outside agents and your role (" +
+			role + ") reaches it. Use the Hub for every tool it lists for this project."})
+		var write []string
+		for _, g := range project.Youtrack {
+			if g.Level == "write" {
+				write = append(write, g.Project)
+			}
+		}
+		if len(write) == 0 || isViewer(p) { // a viewer writes nothing, whatever level its grant has
+			continue
+		}
+		route := hubRoute{ProjectID: project.ID, Route: "local", Connection: youtrackConnection, Tools: []string{"attachment_add"}, LocalAgents: holders,
+			Reason: "The Hub cannot read a file of your machine. Use the youtrack connector of this machine if it is listed here. Fleet records the call under your name, " +
+				"but YouTrack shows it as its shared user fleet-agents. The connector is not bound to a project, so attach only to issues of " + strings.Join(write, ", ") + ". Do not send again through it a write the Hub may already have sent."}
+		if len(holders) == 0 {
+			route.Route = "none"
+			route.Reason = "The Hub cannot read a file of your machine, and no live local connector of yours holds youtrack. " +
+				"The Fleet owner or a full-access person can connect one. Do not use another person's connector or key."
+		}
+		out = append(out, route)
+	}
 	return out, nil
 }
 
@@ -401,6 +464,8 @@ type hubFileReply struct {
 	Sha256     string `json:"sha256"`
 	URL        string `json:"url"`
 	ValidUntil string `json:"urlValidUntil"`
+	// artifact_get of a site screenshot only.
+	CaptureObservation *captureReadback `json:"captureObservation,omitempty"`
 }
 
 func (a *App) hubConnectionStored(ctx context.Context, auth *hubAuthContext, out hubToolOutcome, file string, meta refFile) (hubToolOutcome, error) {
@@ -492,19 +557,34 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		gone()
 		return
 	}
-	body, err := open()
+	// The client sets the pace of its download: the time its writes block is not Fleet's latency (obs/schema.sql
+	// latency_ns). Opening and reading the stored copy stay counted.
+	out := &clientWriter{ResponseWriter: w}
+	defer func() {
+		setHTTPSpanAttr(r.Context(), "fleet.outside_wait_ns", strconv.FormatInt(out.wait.Nanoseconds(), 10))
+	}()
+	err = streamed(r.Context(), open, "application/octet-stream", func(h http.Header) int {
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Disposition", `attachment; filename="`+hubFileName.ReplaceAllString(x.Name, "_")+`"`)
+		h.Set("Content-Length", strconv.FormatInt(x.Size, 10))
+		return http.StatusOK
+	})(out)
 	if err != nil {
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)
-		return
 	}
-	defer body.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+hubFileName.ReplaceAllString(x.Name, "_")+`"`)
-	w.Header().Set("Content-Length", strconv.FormatInt(x.Size, 10))
-	if _, err := io.Copy(w, body); err != nil {
-		panic(http.ErrAbortHandler) // headers are out: do not finish a broken file
-	}
+}
+
+// clientWriter counts the time a response's writes wait for the client to take the bytes.
+type clientWriter struct {
+	http.ResponseWriter
+	wait time.Duration
+}
+
+func (c *clientWriter) Write(b []byte) (int, error) {
+	from := time.Now()
+	n, err := c.ResponseWriter.Write(b)
+	c.wait += time.Since(from)
+	return n, err
 }

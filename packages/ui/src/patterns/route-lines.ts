@@ -7,11 +7,11 @@ import type { Tone } from '../states.ts';
 
 export type RouteRow = { host: string; agentKind: string; account: string; project: string; state: string; lastCause: string; detail: string; provenBy: string; note: string; lastTestAt?: string | null; nextTestAt?: string | null };
 export type RouteLine = { key: string; name: string; fact: string; tone: Tone; trouble: boolean };
-export type RouteNames = { account?: (id: string) => string | undefined; project?: (id: string) => string | undefined };
+export type RouteNames = { host?: (id: string) => string | undefined; account?: (id: string) => string | undefined; project?: (id: string) => string | undefined };
 
 const ORDER: Record<string, number> = { down: 0, suspect: 1, healthy: 2 };
 
-const routeName = (r: RouteRow, names: RouteNames): string => [r.host, r.agentKind,
+const routeName = (r: RouteRow, names: RouteNames): string => [names.host?.(r.host) ?? r.host, r.agentKind,
   r.account ? names.account?.(r.account) ?? 'unnamed account' : 'no account',
   r.project ? names.project?.(r.project) ?? r.project : 'no project'].join(' · ');
 

@@ -816,7 +816,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
 		if err == nil && action == "retry" && (stage == contract.DeliveryStagePrOpen || stage == contract.DeliveryStagePrCi) {
 			var marker string
-			if marker, err = explicitDraftRecoveryMarker(q, t, latest); marker != "" {
+			if marker, err = explicitDraftRecoveryMarker(q, t, latest, operatorRetry); marker != "" {
 				stage = ""
 				if draftRetryMarker != nil {
 					*draftRetryMarker = marker
@@ -957,7 +957,7 @@ func unfinishedDraftChange(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 
 // An explicit retry is eligible only while the original writer's exact draft
 // is confirmed. The accepted identity is carried into the start check.
-func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (string, error) {
+func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, person bool) (string, error) {
 	change, err := pendingRecoveryDeliveryChange(q, t)
 	if err != nil {
 		return "", err
@@ -980,7 +980,7 @@ func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptance
 	if err != nil {
 		return "", err
 	}
-	if _, _, err := taskRecoveryOOMSource(q, t, latest); err != nil {
+	if _, _, err := taskRecoveryOOMSource(q, t, latest, person); err != nil {
 		return "", err
 	}
 	return marker, nil
@@ -1672,7 +1672,7 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceE
 		return nil, fail(409, stop)
 	}
 	if draftMarker == "" {
-		draftMarker, err = explicitDraftRecoveryMarker(q, t, latest)
+		draftMarker, err = explicitDraftRecoveryMarker(q, t, latest, operatorRequestID != "")
 		if err != nil {
 			return nil, err
 		}

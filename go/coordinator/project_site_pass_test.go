@@ -661,3 +661,81 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		t.Errorf("a host of another person: %d %s", code, message)
 	}
 }
+
+// slowClient takes a download no faster than one write per delay.
+type slowClient struct {
+	*httptest.ResponseRecorder
+	delay time.Duration
+}
+
+func (s slowClient) Write(b []byte) (int, error) {
+	time.Sleep(s.delay)
+	return s.ResponseRecorder.Write(b)
+}
+
+// mcpGetLatency: what the latency rule reads from GET /mcp. The 405 of the absent stream is a refusal, so it is neither
+// sample nor baseline; a file download counts without the time its client took the bytes, and names its phases.
+func mcpGetLatency(t *testing.T, e *testCoordEnv) {
+	const project, store, artifact, conn = "mcp-get-latency", "mcp-get-store", "mcp-get-artifact", "mcp-get-connection"
+	const delay = 50 * time.Millisecond
+	var created struct{ Revision int }
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings":     doc{"id": project, "name": "MCP GET fixture", "contextFiles": []string{}, "roles": doc{"worker": "coding-worker"}},
+		"contextFiles": []doc{}}}, e.ownerHeaders(), &created)
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("invented")) }))
+	defer objects.Close()
+	secrets, origin := storeSecretsDir, e.app.agentHubOrigin
+	storeSecretsDir, e.app.agentHubOrigin = t.TempDir(), "https://fleet.test"
+	defer func() { storeSecretsDir, e.app.agentHubOrigin = secrets, origin }()
+	if err := os.WriteFile(storeKeyFile(store), jsonBytes(storeKey{AccessKeyID: "invented", SecretAccessKey: "invented"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO store(id,host_id,bucket,endpoint,state) VALUES($1,'invented-host','b',$2,'reachable')`, store, objects.URL)
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,state)
+		VALUES($1,$2,'prod','h',8,'text/plain','reply.txt','stored')`, artifact, project)
+	lifecycleSQL(t, e, `INSERT INTO artifact_copy(artifact_id,store_id,project_id,state) VALUES($1,$2,$3,'verified')`, artifact, store, project)
+	lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES('mcp-get-client','invented','{}')`)
+	lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id)
+		VALUES($1,$2,'invented','mcp-get-client','invented','')`, conn, testOwnerEmail)
+	link := e.app.hubFileLink(e.ctx, &hubAuthContext{person: &Person{Email: testOwnerEmail, Owner: true}, connID: conn},
+		project, &Artifact{ID: artifact, ProjectID: ptr(project), MediaType: "text/plain", Size: 8})
+
+	var mu sync.Mutex
+	var spans []obs.Span
+	obs.SetSink(func(s *obs.Span) { mu.Lock(); defer mu.Unlock(); spans = append(spans, *s) })
+	defer obs.SetSink(nil)
+	handler := obs.Handler(e.server.Config.Handler, spanName)
+	get := func(target string) (*httptest.ResponseRecorder, obs.Span, []string) {
+		t.Helper()
+		mu.Lock()
+		spans = nil
+		mu.Unlock()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(slowClient{response, delay}, httptest.NewRequest(http.MethodGet, target, nil))
+		mu.Lock()
+		defer mu.Unlock()
+		var route obs.Span
+		var parts []string
+		for _, s := range spans {
+			if s.Name == hubGetRoute {
+				route = s
+			} else if strings.HasPrefix(s.Name, "result.") {
+				parts = append(parts, s.Name)
+			}
+		}
+		return response, route, parts
+	}
+
+	response, route, _ := get("https://fleet.test/mcp")
+	if response.Code != http.StatusMethodNotAllowed || route.Outcome != obs.Refused {
+		t.Errorf("GET /mcp without a file: %d, outcome %q", response.Code, route.Outcome)
+	}
+	response, route, parts := get(link.URL)
+	waited, _ := strconv.ParseInt(route.Attrs["fleet.outside_wait_ns"], 10, 64)
+	if response.Code != http.StatusOK || response.Body.String() != "invented" || route.Outcome != obs.OK {
+		t.Fatalf("download: %d %q, outcome %q", response.Code, response.Body.String(), route.Outcome)
+	}
+	if time.Duration(waited) < delay || uint64(waited) > route.DurationNs || !slices.Contains(parts, "result.transfer") {
+		t.Errorf("download of %d ns: %d ns left out of latency, phases %v", route.DurationNs, waited, parts)
+	}
+}

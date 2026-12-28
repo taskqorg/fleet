@@ -508,6 +508,12 @@ WHERE task_id=$1 AND repair_task_id=$2 AND resumed_by IS NULL;
 UPDATE task_delivery_check_breaker SET resumed_by=$3
 WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL;
 
+-- name: TaskDeliveryCheckRefused :one
+-- This gap report already stopped under a signature other than the role route's, so that route does not replay it.
+SELECT EXISTS (SELECT 1 FROM task_delivery_check_breaker
+ WHERE task_id=sqlc.arg(task_id)::text AND verification_key=sqlc.arg(verification_key)::text
+  AND execution_id=sqlc.arg(execution_id)::text AND signature<>sqlc.arg(signature)::text AND resumed_by IS NULL)::boolean;
+
 -- name: TaskDeliveryCheckRepairProof :one
 SELECT p.* FROM task_dependency d
 JOIN task b ON b.id=d.depends_on_task_id
@@ -565,7 +571,10 @@ WITH checked AS (
  FROM execution publisher
  JOIN execution verifier ON verifier.id=sqlc.arg(verifier_id) AND verifier.seq>publisher.seq
   AND verifier.task_id=publisher.task_id AND verifier.project_id=publisher.project_id
-  AND verifier.session_id=publisher.session_id
+  AND (verifier.session_id=publisher.session_id OR EXISTS (
+   -- A role route check runs in its own session, marked with the key it was admitted for.
+   SELECT 1 FROM session c WHERE c.id=verifier.session_id AND c.task_id=publisher.task_id AND c.project_id=publisher.project_id
+    AND c.tombstoned_at IS NULL AND c.payload->'deliveryCheck'->>'key'=sqlc.arg(verification_key)::text))
  JOIN session s ON s.id=publisher.session_id AND s.task_id=publisher.task_id AND s.project_id=publisher.project_id
  JOIN task_delivery_verification v ON v.execution_id=verifier.id AND v.task_id=verifier.task_id AND v.project_id=verifier.project_id
  WHERE publisher.id=sqlc.arg(publisher_id) AND s.tombstoned_at IS NULL

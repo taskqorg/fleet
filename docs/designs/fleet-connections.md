@@ -290,7 +290,7 @@ A catalogue tool with `file` moves bytes instead of JSON. The flag is generic; Y
 *   **Download, client.** The file goes to `<root>/<path fields but the last>/<last>-<name>`: `<FLEET_INPUT_DIR>/attachments/TGT-12/85-1234-screen.png` in a Fleet run, else under `FLEET_FILES_OUT` (default `~/.local/share/fleet/files`). The root (the run's input folder or `FLEET_FILES_OUT`) is trusted; every folder below it (`attachments`, the issue) is opened inside an `os.Root`, created 0700 when missing, and refused when it is a symlink (`path-refused`), as is a final name that is not a regular file. The file name `<prefix>-<name>` has `/`, `\`, control and bidi characters and a leading `.` replaced by `_` and is cut to 200 bytes. The bytes go to `<name>.<random>.part` in that folder (`O_EXCL`, 0600), are counted, hashed and fsynced, then renamed over the final name through the original root if the folder is still there in the same folder; any failure removes the part file (`download-cut`, `client-stalled`, `write-failed`). The result is `{path, name, bytes, mimeType, sha256, callId}`; an upload's is `{reply, name, mediaType, bytes, sha256, callId}`.
 *   **Client timeouts.** No total deadline. `FLEET_STALL_MS` (default 60 000) bounds each wait for progress in either direction and a JSON call's wait for headers; `FLEET_ANSWER_MS` (default 180 000, above the gateway's `answerMs`) bounds the wait for headers after the last byte of a file call's request (for an upload plus the time its body took, since the gateway posts the staged file on before its own `answerMs` starts). The minted spec carries a connection's set `stallMs` and `answerMs`, and the client waits at least `stallMs` and `answerMs` plus a minute, so the gateway answers first; an owner token's spec is the one returned at its creation. The executor passes its own `FLEET_STALL_MS` and `FLEET_ANSWER_MS` to its runs through the run file.
 *   **Edge errors.** A 5xx without `x-fleet-call-id` came from Cloudflare or Caddy: `edge-<status>`, `unknown` for a tool that is not `idempotent`, `error` for one that is or when the upload body never left whole. A connection lost before the last upload byte is `error` `upload-interrupted` (the gateway posts only a whole, checked file); lost after it, `unknown` `connection-lost`.
-*   **Drain.** Unchanged (35 s, `TimeoutStopSec=45`). On stop, uploads still staging or staged but not posted are refused (`draining`, or a reset that the client reads as `upload-interrupted`); posts in flight finish within the drain or end `unknown`.
+*   **Drain.** 35 s (`TimeoutStopSec=45` in the shipped primary unit). On stop, uploads still staging or staged but not posted are refused (`draining`, or a reset that the client reads as `upload-interrupted`); posts in flight finish within the drain or end `unknown`. During an update on PDS18 a second gateway serves new calls and the old one finishes its accepted calls, staging uploads included, for up to 10 minutes ([gateway handoff](fleet-self-update.md#33-restarts)); the rules above apply to a stop without a second gateway.
 *   **Pipelines.** A pipeline `api` step that names a file tool fails with `file-tool-unsupported` before any call: only the host client moves files.
 *   **Tripwires, not data-loss prevention.** Both scans look for exact values; a base64, compressed or encrypted copy passes.
 
@@ -396,17 +396,22 @@ run its connections (§4), whatever the host's own harness settings say.
 *   **`local_agent_connect {machine, harness}`** (owner or full access; a person, not an agent): mints the token, or
     replaces its connections with the current list when it exists (`connections_token_set`, the value stays), and
     answers the one command to run on that machine. A new value is answered once, inside the command; a refresh answers
-    the command without one. `reissue: true` mints a new value and revokes the old one.
+    the command without one. `reissue: true` mints a new value and revokes the old one. Another person's live token is
+    refused (409) until it is disconnected.
 *   **The command:** `fleet-executor local-agent <harness>` (the token, when new, on standard input). It writes the
     token to `~/.config/fleet/tokens/<machine>-<harness>` (0600), asks the gateway for the token's connections
     (`POST /v1/call/-/connections` with the token, the one gateway path other hosts reach: the specs the snapshot
     holds) and registers one
     `fleet-executor mcp connection <name>` server per connection in the harness's own settings: Claude Code with
-    `claude mcp add-json -s user`, Codex with `codex mcp add`, Antigravity in `~/.gemini/antigravity/mcp_config.json`.
+    `claude mcp add-json -s user`, Codex with `codex mcp add`, Antigravity in `~/.gemini/config/mcp_config.json` (and the older
+    `~/.gemini/antigravity/mcp_config.json` when it exists).
     Fleet's tools are approved as Fleet runs approve them: Codex gets `approval_mode = "approve"` per tool, Antigravity
     one `permissions.allow` rule `mcp(<server>/*)` per Fleet server in `~/.gemini/antigravity-cli/settings.json`
     (owner, 2026-11-26: only Fleet's servers; nothing else in its permissions changes).
-    Servers it did not register are left alone; a server of a connection the token no longer names is removed. Without
+    A server is its own only when it runs `mcp connection <name>` with this token file; every other one, a same-named
+    one included, is left alone and reported, and one disabled by hand is not rewritten
+    ([lifecycle](../contracts/external-agents.md#7-full-client-lifecycle): `doctor`, `repair`, `uninstall`). An own
+    server of a connection the token no longer names is removed. Without
     a spec argument `mcp connection` reads its spec from the gateway at start, so a server never holds stale tools;
     it stays alive across Fleet release rotations while its parent harness and stdin stay open, while new sessions start
     from `~/releases/current/fleet-executor` ([`mcp connection` lifetime](fleet-host-cleanup.md#4-mcp-connection-lifetime)).

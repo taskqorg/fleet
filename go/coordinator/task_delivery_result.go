@@ -1555,7 +1555,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	}
 	reviewed, err := q.db().TaskDeliveryHasIndependentReview(q.ctx(), db.TaskDeliveryHasIndependentReviewParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
-		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *latest.SessionID,
+		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: deref(run.SessionID),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
@@ -2709,7 +2709,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	var continued *agentExecution
 	if fresh {
-		continued, err = admitFreshDeliveryCheck(q, t, e, requestID, input)
+		continued, err = admitFreshDeliveryCheck(q, t, e, requestID, input, nil)
 	} else {
 		continued, err = admitTaskContinuation(q, t, e, requestID, input, fleetFor(q, fleetDelivery))
 	}
@@ -2747,7 +2747,8 @@ func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string)
 	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing. For an OS mismatch put Required platform: linux, win32, or darwin on its own line in the summary. For a missing capability put Missing capability: followed by its stable name on its own line. Use tool:<name> for a host tool. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap."
 }
 
-func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string) (*agentExecution, error) {
+// shape, when given, makes the new session another role's (task_delivery_verifier.go).
+func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string, shape func(*agentSession)) (*agentExecution, error) {
 	s, err := sessionMaybe(q, e.SessionID)
 	if err != nil {
 		return nil, err
@@ -2775,6 +2776,9 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	}
 	if check.DirectedBy == s.DirectedBy {
 		check.Account = s.Account
+	}
+	if shape != nil {
+		shape(&check)
 	}
 	if err := exec(q, "SAVEPOINT fresh_delivery_check"); err != nil {
 		return nil, err

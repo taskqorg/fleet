@@ -212,10 +212,11 @@ func observePhase(ctx context.Context, name string, f func(context.Context) erro
 const (
 	liveHostHistoryOperation = "live_host_history"
 	resultBytesRoute         = "GET /api/results/{id}"
+	hubGetRoute              = "GET /mcp" // only its file download has phases
 )
 
 func readLatencyTrace(operation string) bool {
-	return operation == liveHostHistoryOperation || operation == resultBytesRoute
+	return operation == liveHostHistoryOperation || operation == resultBytesRoute || operation == hubGetRoute
 }
 
 func startReadPhase(ctx context.Context, name string) func(error) {
