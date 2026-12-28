@@ -260,10 +260,11 @@ func hostWorktreeFailure(entries []contract.HostReadinessEntry, project, checkou
 	return nil
 }
 
-// hostWebBuildFailure reports the failed offline web-build readiness entry for (project, checkout, harness).
-func hostWebBuildFailure(entries []contract.HostReadinessEntry, project, checkout, harness string) *contract.HostReadinessEntry {
+// hostWebBuildState reports the offline web-build readiness entry for (project, checkout, harness).
+// Returns ("", nil) when the host has not reported a matching web-build entry.
+func hostWebBuildState(entries []contract.HostReadinessEntry, project, checkout, harness string) (contract.ReadinessProbeState, *contract.HostReadinessEntry) {
 	for _, e := range entries {
-		if e.Check != readinessCheckWebBuild || e.State != contract.ReadinessProbeStateFailed {
+		if e.Check != readinessCheckWebBuild {
 			continue
 		}
 		ep := deref(e.Project)
@@ -278,9 +279,29 @@ func hostWebBuildFailure(entries []contract.HostReadinessEntry, project, checkou
 		if eh != "" && eh != harness {
 			continue
 		}
-		return &e
+		return e.State, &e
 	}
-	return nil
+	return "", nil
+}
+
+// anyWebBuildReady reports whether at least one host in readiness has a confirmed passed
+// web-build entry for (project, harness), so an unverified/older host does not beat a proven one.
+func anyWebBuildReady(readiness map[string][]contract.HostReadinessEntry, project, harness string) bool {
+	for _, entries := range readiness {
+		for _, e := range entries {
+			if e.Check != readinessCheckWebBuild || e.State != contract.ReadinessProbeStatePassed {
+				continue
+			}
+			if ep := deref(e.Project); ep != "" && ep != project {
+				continue
+			}
+			if eh := deref(e.Harness); eh != "" && eh != harness {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func worktreeCheckoutKey(checkout string) string {

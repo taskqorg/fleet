@@ -880,6 +880,9 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 				return "", "", false, false, err
 			}
 		}
+		if !detached && !scopedReview {
+			syncReusedSessionWorktree(top, w, contract.SessionBranch(project, session), project, host, explicit)
+		}
 		return w, top, false, true, nil
 	}
 	wt := contract.ProjectWorktree{}
@@ -917,7 +920,9 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	v.Env = append(v.Env, ceil)
 	args := []string{"-C", top, "worktree", "add"}
 	base := "HEAD"
+	reusedLocalBranch := false
 	if !detached && v.Run() == nil {
+		reusedLocalBranch = true
 		args = append(args, w, branch)
 		base = branchRef
 		if restoreBase != "" {
@@ -1024,7 +1029,64 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			return
 		}
 	}
+	if reusedLocalBranch && restoreBase == "" {
+		syncReusedSessionWorktree(top, w, branch, project, host, explicit)
+	}
 	return w, top, true, true, nil
+}
+
+// syncReusedSessionWorktree refreshes origin/<defaultBranch> and origin/<branch> outside the
+// offline sandbox when reusing an existing writable worktree or local session branch (e.g. after
+// a host_move back to this host), and fast-forwards w to origin/<branch> only when w is on branch,
+// clean, and strictly behind the remote head so uncommitted or diverged local work is never lost.
+func syncReusedSessionWorktree(top, w, branch string, project contract.ProjectContext, host string, explicit bool) {
+	if branch == "" || noOrigin(w, project) {
+		return
+	}
+	_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
+	access, err := gitEnv(project, boundRepo, connectionsDir())
+	if err != nil {
+		return
+	}
+	fetchRef := func(refBranch string) bool {
+		if refBranch == "" {
+			return false
+		}
+		refspec := "+refs/heads/" + refBranch + ":refs/remotes/origin/" + refBranch
+		c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsync="+gitFsync, "-C", w, "fetch", "--quiet", "--no-tags", "origin", refspec)
+		gitApply(c.Cmd, access)
+		return c.Run() == nil
+	}
+	if defBranch := startBranch(project, boundRepo); defBranch != "" && defBranch != branch {
+		fetchRef(defBranch)
+	}
+	if !fetchRef(branch) {
+		return
+	}
+	curOut, err := hardenedGit("-C", w, "symbolic-ref", "--short", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(curOut)) != branch {
+		return
+	}
+	localOut, err := hardenedGit("-C", w, "rev-parse", "--verify", "HEAD").Output()
+	if err != nil {
+		return
+	}
+	remoteOut, err := hardenedGit("-C", w, "rev-parse", "--verify", "refs/remotes/origin/"+branch).Output()
+	if err != nil {
+		return
+	}
+	localHead, remoteHead := strings.TrimSpace(string(localOut)), strings.TrimSpace(string(remoteOut))
+	if localHead == "" || remoteHead == "" || localHead == remoteHead {
+		return
+	}
+	if hardenedGit("-C", w, "merge-base", "--is-ancestor", localHead, remoteHead).Run() != nil {
+		return
+	}
+	statusOut, err := hardenedGit("-C", w, "status", "--porcelain").Output()
+	if err != nil || len(bytes.TrimSpace(statusOut)) > 0 {
+		return
+	}
+	_ = hardenedGit("-C", w, "merge", "--ff-only", remoteHead).Run()
 }
 
 func linkWorktreePaths(top, w string, wt *contract.ProjectWorktree) error {
