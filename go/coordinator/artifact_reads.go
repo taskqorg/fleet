@@ -144,6 +144,30 @@ func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) error
 	return err
 }
 
+// flushStoreObjectObservations writes any in-flight or queued verified-EOF freshness
+// observations inside the caller's transaction before ArtStoresSweep evaluates the stale
+// cutoff, so a serving store with a queued freshness write can never be swept unreachable.
+func flushStoreObjectObservations(q *Request) error {
+	if q == nil || q.app == nil || q.app.store == nil {
+		return nil
+	}
+	var ids []string
+	artifactSources.Lock()
+	for k := range artifactSources.observe {
+		if k.store == q.app.store {
+			ids = append(ids, k.id)
+		}
+	}
+	artifactSources.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := q.db().ArtStoreObjectObserved(q.ctx(), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // objectSizeProbe never consults store backoff. Recovery needs an answer for
 // this key, even when another key's request failed on the store.
 func objectSizeProbe(ctx context.Context, a *App, s *StoreRow, key string) (int64, error) {
