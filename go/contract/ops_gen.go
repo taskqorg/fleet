@@ -918,6 +918,7 @@ type TaskRow struct {
 	StateAt           *string           `json:"stateAt"`
 	Title             string            `json:"title"`
 	UpdatedAt         string            `json:"updatedAt"`
+	Wait              *TaskWait         `json:"wait,omitempty"`
 	WaitReason        *string           `json:"waitReason"`
 }
 
@@ -943,6 +944,28 @@ func (v *TaskRow) Validate() error {
 	}
 	if v.Stage != nil {
 		if err := Check(v.Stage, "stage"); err != nil {
+			return err
+		}
+	}
+	if v.Wait != nil {
+		if err := Check(v.Wait, "wait"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TaskWait: live_tasks only: the current wait facts of an open task that the caller may read (live_wait.go).
+type TaskWait struct {
+	AnsweredBy     *string    `json:"answeredBy,omitempty"`
+	DependencyCode *string    `json:"dependencyCode,omitempty"`
+	Facts          *WaitFacts `json:"facts,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskWait) Validate() error {
+	if v.Facts != nil {
+		if err := Check(v.Facts, "facts"); err != nil {
 			return err
 		}
 	}
@@ -1018,5 +1041,20 @@ type VariantVsBaseline struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *VariantVsBaseline) Validate() error {
+	return nil
+}
+
+// WaitFacts: What a blocker waits for, as the asking run states it. Every value is written by the run; readers never derive them from question text.
+type WaitFacts struct {
+	Condition    string  `json:"condition"`
+	NextAction   *string `json:"nextAction,omitempty"`
+	NextActor    *string `json:"nextActor,omitempty"`
+	ObserveUntil *string `json:"observeUntil,omitempty"`
+	Observer     *string `json:"observer,omitempty"`
+	ReviewAt     *string `json:"reviewAt,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WaitFacts) Validate() error {
 	return nil
 }
