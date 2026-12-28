@@ -24,6 +24,47 @@ The coordinator's watchdog, not HAL0, reports HAL0 itself down ([rule 6](../desi
 
 - **Receipt rate.** Measure started agent runs by assigned host and UTC day of settlement. A confirmed terminal receipt requires both a confirmed execution outcome and retained terminal evidence from its host’s start or stop command. Count restored late receipts separately and keep their runs in the original settlement cohort. The receipt rate measures confirmation at first settlement. Preserve the `process_closed_no_receipt` classification when its run is restored. Expose these observations through the existing [Flow of work](../designs/fleet-telemetry.md#6-rules) reads and digest.
 
+## Emergency delivery
+
+Two failures can hold a recovery change: every host slot is taken, or the coordinator is stopped. Neither path widens a person's or a run's rights. Agree the first use on a production host with the project's duty owner.
+
+### Full host
+
+The host holder or the owner approves one recovery task for one host: `hosts_update {id, rescueTaskId: "<task UUID>"}`. Runs of that task may take one slot over the host's limit. Memory, disk, host state, harness, subscription and budget checks apply unchanged, and no other task gains a slot. `hosts_list` shows the approval. `rescueTaskId: null` ends it; do that when the recovery run has ended. A run already started keeps its slot.
+
+1. Confirm the wait in the recovery task: `<host> is at concurrency limit (n/n active)`. Another reason needs its own remedy.
+2. Set `rescueTaskId` and read the run's state back.
+3. Clear it after the run.
+
+The extra slot is one: while the recovery writer's turn runs, its reviewer on the same host waits. On a host limited to one slot, request the review on another host; the same-host review preflight is not checked for this case. Script steps take no slot and are not covered.
+
+### Stopped coordinator
+
+Fleet runs, `project-publishing`, reviewer sessions and `record_code_review` are coordinator operations and are unavailable. Running turns lose their Fleet tools.
+
+| Stage | Independent path | State |
+|---|---|---|
+| Isolated author | A person's own agent or clone on their own machine | Not exercised |
+| Publication | A push and pull request under a person's own GitHub login; agents hold no such login and never log in | Not exercised |
+| Review of the same head | None approved. The `code-review` status comes from an independent reviewer through Fleet; repository admins can bypass the [ruleset](../../deploy/github/ruleset-main.json) | Blocked: needs an owner decision |
+| CI and merge | GitHub checks and merge queue; pull request checks use hosted runners | By the workflow files |
+| Release | `release.yml`; its `build` job runs on the PDS18 runners, so it needs that host | By the workflow file |
+| Install | `fleet-update pds18` on its root timer reads the latest release from GitHub and installs it | `TestInstall/stopped_coordinator`, on a stand |
+| Rollback | Three unhealthy starts restore `previous` | The same check |
+
+At a blocked stage, keep the change as a patch or bundle with its base commit, record the exact refusal and report the stage as not done.
+
+A coordinator that hangs but still accepts its drain socket holds the install; stop its service first.
+
+`previous` is the release that ran before the install, also when that one is the broken one. To leave it, publish a newer release that reverts the change. To go back by hand on PDS18, as root:
+
+1. `systemctl stop fleet-update.timer`. A running timer reinstalls the latest release over a manual rollback.
+2. `ln -sfn "$(readlink /home/fleet/releases/previous)" /home/fleet/releases/current`
+3. `systemctl --user -M fleet@ restart fleet fleet-access-guard`, then check `/api/health` on port 9470.
+4. Publish the fix or revert as a newer release, then `systemctl start fleet-update.timer`.
+
+Steps 1 to 4 are read from the updater's code and are not exercised on PDS18. A database restore is separate, from the [pre-deploy backup](../designs/fleet-self-update.md#32-one-run).
+
 ## Payload retention
 
 - Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.

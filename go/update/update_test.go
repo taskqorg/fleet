@@ -321,6 +321,57 @@ func TestInstall(t *testing.T) {
 	t.Run("agent program", harnessMustRun)
 	t.Run("tool pin", badToolPinDoesNotHoldTheRelease)
 	t.Run("running worker", runningWorkerKeepsItsRelease)
+	t.Run("stopped coordinator", stoppedCoordinatorTakesAReleaseAndRollsBack)
+}
+
+// Requirement (FLT-137): with the coordinator stopped, the updater alone installs a published release, goes back from
+// one that does not start, and puts the latest one back after a relink by hand while its timer still runs.
+func stoppedCoordinatorTakesAReleaseAndRollsBack(t *testing.T) {
+	f := newFixture(t)
+	starts := map[string]bool{"1.261111.0": true, "1.261111.2": true}
+	serving := "" // the version the stand's coordinator answers as; "" is stopped
+	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serving == "" {
+			panic(http.ErrAbortHandler)
+		}
+		fmt.Fprintf(w, `{"version":%q,"database":"ok"}`, serving)
+	}))
+	t.Cleanup(coord.Close)
+	f.u.coordURL, f.u.gatewayURL, f.u.guardURL = coord.URL, coord.URL, ""
+	f.p.name, f.p.health, f.p.coordinatorHealth = "coordinator", nil, f.u.coordinatorHealth
+	f.p.drainHome = "/nonexistent" // a stopped service listens on no drain socket; a short path fits a unix address
+	f.p.restart = func() error {
+		serving = ""
+		if starts[f.current()] {
+			serving = f.current()
+		}
+		return nil
+	}
+	f.release("1.261111.0", 0)
+	if r := f.run("1.261111.0"); r == nil || r.State != "ok" {
+		t.Fatalf("first install: %+v", r)
+	}
+	for _, step := range []struct {
+		version, state, current string
+	}{{"1.261111.1", "refused", "1.261111.0"}, {"1.261111.2", "ok", "1.261111.2"}} {
+		serving = "" // the running release has crashed
+		if _, on := f.u.coordinatorSelf(); on != "on" {
+			t.Fatalf("a stopped coordinator holds updates: %q", on)
+		}
+		f.release(step.version, 0)
+		if r := f.run(step.version); r == nil || string(r.State) != step.state || f.current() != step.current {
+			t.Fatalf("%s: %+v, current %s", step.version, r, f.current())
+		}
+	}
+	if serving != "1.261111.2" {
+		t.Fatalf("coordinator serves %q", serving)
+	}
+	if err := relink(f.p.r, "current", "1.261111.0"); err != nil { // as install-release.sh --rollback does
+		t.Fatal(err)
+	}
+	if r := f.run("1.261111.2"); r == nil || r.State != "ok" || f.current() != "1.261111.2" {
+		t.Fatalf("after a relink by hand: %+v, current %s", r, f.current())
+	}
 }
 
 // A release whose pinned CLI does not run here (another version, a failed start) is refused and the

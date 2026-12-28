@@ -62,6 +62,7 @@ type hostPayload struct {
 	AutoUpdate    json.RawMessage           `json:"autoUpdate,omitempty"`
 	FleetMaxBytes *int64                    `json:"fleetMaxBytes,omitempty"`
 	MaxConcurrent *int64                    `json:"maxConcurrent,omitempty"`
+	RescueTaskID  *string                   `json:"rescueTaskId,omitempty"`
 	RemovedAt     *float64                  `json:"removedAt,omitempty"`
 }
 
@@ -117,7 +118,7 @@ func (h hostRecord) autoUpdate() string {
 // hostView: the host as the host operations answer it, without its secret's hash.
 func (h hostRecord) view() contract.HostRecord {
 	return contract.HostRecord{Availability: ptr(h.availability()), AutoUpdate: h.AutoUpdate, CreatedAt: valueOr(h.CreatedAt), Harnesses: h.Harnesses, Holder: h.Holder, Id: h.ID,
-		Intake: deref(h.Intake), MaxConcurrent: h.MaxConcurrent, FleetMaxBytes: h.FleetMaxBytes, Name: h.Name, Platform: h.Platform, Roles: h.Roles}
+		Intake: deref(h.Intake), MaxConcurrent: h.MaxConcurrent, RescueTaskId: h.RescueTaskID, FleetMaxBytes: h.FleetMaxBytes, Name: h.Name, Platform: h.Platform, Roles: h.Roles}
 }
 
 // valueOr: *p, or the zero value when p is nil.
@@ -392,7 +393,7 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 	if q.person == nil || (!fullAccess(q.person) && q.person.Email != h.holder()) {
 		return out, fail(403, "Only the holder or the owner changes this host")
 	}
-	placementEdit := b.Intake != nil || len(b.MaxConcurrent) > 0 || len(b.FleetMaxBytes) > 0 || b.Availability != nil
+	placementEdit := b.Intake != nil || len(b.MaxConcurrent) > 0 || len(b.RescueTaskId) > 0 || len(b.FleetMaxBytes) > 0 || b.Availability != nil
 	if placementEdit {
 		if err := acquireTxLock(q, DISPATCH); err != nil {
 			return out, err
@@ -474,6 +475,19 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 			}
 			next = append(next, setting{"maxConcurrent", prev, jsonBytes(int64(v))})
 		}
+	}
+	if len(b.RescueTaskId) > 0 {
+		var id *string
+		if json.Unmarshal(b.RescueTaskId, &id) != nil || id != nil && *id == "" {
+			return out, fail(400, "rescueTaskId: task UUID or null")
+		}
+		if id != nil {
+			if _, err := fplanTask(q, *id); err != nil {
+				return out, err
+			}
+		}
+		next = append(next, setting{"rescueTaskId", jsonBytes(h.RescueTaskID), jsonBytes(id)})
+		h.RescueTaskID = id
 	}
 	if len(b.FleetMaxBytes) > 0 {
 		var limit *int64
@@ -753,6 +767,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			h.Intake = ptr(balanceIntake(r.Intake))
 			h.Executes = ptr(r.executes())
 			h.ConcurrencyCap = r.MaxConcurrent
+			h.RescueTaskId = r.RescueTaskID
 			h.FleetMaxBytes = r.FleetMaxBytes
 		}
 		if at, gone := removedAt[id]; gone {
