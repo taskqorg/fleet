@@ -933,9 +933,9 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   await op('question_answer', {questionId: blockerId, answer: 'smoke:resume'});
   const resumed = await w.turn('smoke:resume');
   assert.equal(await shown(), undefined, 'work resumed: the old facts are gone');
-  await resumed.tool('fleet', 'task_wait_set', {requestId: 'ci', wait: {condition: 'CI', reviewAt: '2027-01-02T00:00:00Z'}});
-  assert.deepEqual(await shown(), {condition: 'CI', reviewAt: '2027-01-02T00:00:00Z'});
-  await resumed.tool('fleet', 'task_wait_set', {requestId: 'ci-done'});
+  await resumed.tool('fleet', 'task_wait_set', {requestId: 'proof', wait: {condition: 'live check', reviewAt: '2027-01-02T00:00:00Z'}});
+  assert.deepEqual(await shown(), {condition: 'live check', reviewAt: '2027-01-02T00:00:00Z'});
+  await resumed.tool('fleet', 'task_wait_set', {requestId: 'proof-done'});
   assert.equal(await shown(), undefined);
   resumed.finish();
 });
