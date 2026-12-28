@@ -549,6 +549,7 @@ func canAcquireTxLock(tx pgx.Tx, key string) bool {
 }
 
 func (e *HTTPError) Error() string    { return e.Msg }
+func (e *HTTPError) Is(t error) bool  { return e.kind != nil && t == e.kind }
 func fail(code int, msg string) error { return &HTTPError{Code: code, Msg: msg} }
 
 var errNotFound = fail(404, "Not found")

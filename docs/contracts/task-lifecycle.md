@@ -34,6 +34,29 @@ Repeated failed reviews [signal project duty](../designs/fleet-delivery-pipeline
 - If the store returns `404 NoSuchKey` for staging, the verifier checks the target copy's durable state. A verified copy completes the job, an unavailable state lookup is retried, and an unverified copy keeps the original store error.
 - Legacy digest callbacks acknowledge durable verification work before the coordinator rereads the reserved bytes. See the [write protocol](../designs/fleet-data-foundation.md#3-artifact-store).
 
+### Owed results
+
+A result is mandatory only when something declared it. The role and stage set what is owed and when it is due.
+
+| Who and stage | Owed | Due | Recovery when lost |
+|---|---|---|---|
+| Any primary run that saves with `required: true` | that file, under that name | when the run ends; an upload is waited for during its retry window | the failed run, then refusal of another result |
+| The result run of a task with `completionRequirements.artifacts` | a file matching each pattern | when the run ends | the failed run, and refusal of the result |
+| Reviewer | the review report | when the review ends | review result recovery |
+| Designer | the decision card with drafts | when the design run ends | the design stage rules |
+| Installed delivery with a live check | the check report and its originals | the check's admission window | delivery proof recovery |
+
+- A run whose required file is missing, failed or refused fails, and the task's latest failed run takes the ordinary [work-stall](../designs/fleet-system-management.md#work-stalls) route.
+- The file stays owed after later runs. An ended primary run's declared name is met only by a stored original of that name, with a verified copy, from that run or a later primary run. A purged original was delivered. Until then Fleet refuses to offer or accept a selected result, and names the file and the run in one `result` recovery Problem; Fleet picks no earlier result in its place. An explicitly requested earlier result stays the requester's decision. An installed delivery follows the existing required-original gap instead: with automatic acceptance the task completes with that gap, no Problem stays open, and the gap reason names neither the file nor the run. Cancelled runs carry nothing forward.
+- Three facts stay separate. Another file or route that succeeds is an alternative result and pays nothing. The failed run keeps its error, so the health of the original call is what a later run of that call shows. Delivery of the file is the stored original itself.
+- A pending upload is waiting, also after its run ended: acceptance waits and no `result` Problem opens. A run that declared nothing owes nothing: a failed or checkpoint report alone is incomplete work, not a lost file. Without a declaration or a pattern, whether a file was expected stays unknown.
+
+Control scenarios: a declared PNG lost, then a later run succeeds with another file: no offer and one `result` Problem, however often the task settles. The same name stored and readable: the duty ends. Two checkpoint reports with nothing declared, a pending upload, and a cancelled run: nothing is owed.
+
+A run that its files fail (`artifact-required`, `artifact-refused`) records that as its cause, so the existing
+failed-run lists show it to whoever directs the run and Home does not hide it as a host fault. This also holds for a
+check run whose required file an already accepted task refuses: the task stays accepted and gets no duty.
+
 ## Result selection and acceptance
 
 Project and task rules govern acceptance. Operators can inspect and intervene. With project auto-acceptance enabled, a confirmed successful primary agent run on a bot-created or bot-managed nonvisual task completes without an acceptance card when it reports success and retains a result artifact. A destination that requires a PR only if code changes or if a defect is reproduced permits a diagnosis-only result without a PR. Observed PRs, required delivery and live checks, explicit human acceptance, task opt-outs and visual work keep their acceptance gates.

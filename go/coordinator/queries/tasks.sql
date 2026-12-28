@@ -347,6 +347,30 @@ SELECT EXISTS (
   AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
 )::boolean;
 
+-- name: TaskOwedResult :one
+-- A declared required file that an ended primary run never stored. A later primary run supplies it only under the same
+-- name; another result is an alternative, not this one. An upload still pending, of an ended run too, is waiting and
+-- not lost. Cancelled runs carry no obligation forward.
+SELECT owed.name::text AS name, prior.id AS execution_id,
+ EXISTS (
+  SELECT 1 FROM artifact p JOIN execution saver ON saver.id=p.execution_id
+  WHERE saver.task_id=t.id AND saver.seq>=prior.seq AND p.name=owed.name AND p.role='original' AND p.state='pending'
+   AND p.tombstoned_at IS NULL) AS pending
+FROM task t
+JOIN execution prior ON prior.task_id=t.id AND prior.project_id IS NOT DISTINCT FROM t.project_id
+CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(prior.data->'requiredArtifacts')='array'
+ THEN prior.data->'requiredArtifacts' ELSE '[]'::jsonb END) AS owed(name)
+WHERE t.id= @task_id AND prior.kind='agent_run' AND prior.tombstoned_at IS NULL AND task_primary_attempt(prior)
+ AND prior.state IN ('succeeded','failed') AND owed.name NOT LIKE 'mcp-lifecycle-%'
+ AND NOT EXISTS (
+  SELECT 1 FROM artifact a JOIN execution saved ON saved.id=a.execution_id
+  WHERE saved.task_id=t.id AND saved.project_id IS NOT DISTINCT FROM t.project_id AND saved.seq>=prior.seq
+   AND (saved.id=prior.id OR task_primary_attempt(saved)) AND a.name=owed.name AND a.role='original'
+   -- A purged file was delivered; a stored one without a verified copy cannot be read.
+   AND (a.state='deleted' OR a.state='stored' AND EXISTS (
+    SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified')))
+ORDER BY pending, prior.seq, owed.name LIMIT 1;
+
 -- name: TaskSessionDeliveredRun :one
 -- The run of the current run's conversation that reported success and stored a result original, when every later
 -- primary run on the task, the current one included, is a wake or child-result turn that stored no original, and no
