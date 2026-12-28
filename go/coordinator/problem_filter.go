@@ -15,13 +15,18 @@ import (
 // without a list is not known: each of its returns counts as new.
 var problemEvidence = map[string][]string{
 	"rules":         {"executionId", "questionIds"},
-	"task-recovery": {"executionId", "code"},
+	"task-recovery": {"executionId", "sessionId", "code", "reasonCode", "reason", "rootReason"},
 }
 
 func sameEvidence(source string, before, after []byte) bool {
 	fields, known := problemEvidence[source]
 	var a, b map[string]json.RawMessage
 	if !known || json.Unmarshal(before, &a) != nil || json.Unmarshal(after, &b) != nil {
+		return false
+	}
+	if source == "task-recovery" && firstString(
+		rawText(a["reasonCode"]), rawText(a["reason"]), rawText(a["rootReason"]), rawText(a["code"]),
+	) == "" {
 		return false
 	}
 	return !slices.ContainsFunc(fields, func(f string) bool { return !bytes.Equal(a[f], b[f]) })

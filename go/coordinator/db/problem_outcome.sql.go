@@ -64,6 +64,17 @@ func (q *Queries) BotWakesFailing(ctx context.Context, id string) (bool, error) 
 	return wakes_failing, err
 }
 
+const problemHasActionableWait = `-- name: ProblemHasActionableWait :one
+SELECT (problem_waits_for(p, false) IS NOT NULL)::bool FROM problem p WHERE p.id = $1::text
+`
+
+func (q *Queries) ProblemHasActionableWait(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, problemHasActionableWait, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const problemReturn = `-- name: ProblemReturn :exec
 UPDATE problem SET wake_reason = coalesce(wake_reason, $1::text), empty_run_by = coalesce($2::text, empty_run_by)
 WHERE id = $3::text AND state = 'open'
@@ -79,6 +90,26 @@ type ProblemReturnParams struct {
 func (q *Queries) ProblemReturn(ctx context.Context, arg ProblemReturnParams) error {
 	_, err := q.db.Exec(ctx, problemReturn, arg.Reason, arg.EmptyRunBy, arg.ID)
 	return err
+}
+
+const problemTakeoverStatus = `-- name: ProblemTakeoverStatus :one
+SELECT coalesce(problem_takeover_reference(p), '')::text AS reference,
+ EXISTS(SELECT 1 FROM audit_log a
+  WHERE a.target = 'problem:P-' || p.seq AND a.project_id IS NOT DISTINCT FROM p.project_id
+  AND a.field = 'takeover' AND a.previous = to_jsonb(problem_takeover_reference(p)))::bool AS accepted
+FROM problem p WHERE p.id = $1::text
+`
+
+type ProblemTakeoverStatusRow struct {
+	Reference string
+	Accepted  bool
+}
+
+func (q *Queries) ProblemTakeoverStatus(ctx context.Context, id string) (ProblemTakeoverStatusRow, error) {
+	row := q.db.QueryRow(ctx, problemTakeoverStatus, id)
+	var i ProblemTakeoverStatusRow
+	err := row.Scan(&i.Reference, &i.Accepted)
+	return i, err
 }
 
 const problemWaitsFor = `-- name: ProblemWaitsFor :one

@@ -133,6 +133,16 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 -- name: ProblemWaitsFor :one
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
+-- name: ProblemHasActionableWait :one
+SELECT (problem_waits_for(p, false) IS NOT NULL)::bool FROM problem p WHERE p.id = @id::text;
+
+-- name: ProblemTakeoverStatus :one
+SELECT coalesce(problem_takeover_reference(p), '')::text AS reference,
+ EXISTS(SELECT 1 FROM audit_log a
+  WHERE a.target = 'problem:P-' || p.seq AND a.project_id IS NOT DISTINCT FROM p.project_id
+  AND a.field = 'takeover' AND a.previous = to_jsonb(problem_takeover_reference(p)))::bool AS accepted
+FROM problem p WHERE p.id = @id::text;
+
 -- name: ProblemsIdle :many
 -- The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no live run has and that waits
 -- for nothing is pending again (a linked task or question ended, a recovery came to nothing). A bot's snooze ends with

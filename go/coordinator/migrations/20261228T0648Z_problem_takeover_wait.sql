@@ -1,0 +1,56 @@
+-- An accepted coordinator wait keeps its hold and returns to the same queue when its dependency ends.
+CREATE OR REPLACE FUNCTION public.problem_takeover_reference(p problem)
+ RETURNS text
+ LANGUAGE sql
+ STABLE
+AS $function$
+ SELECT a.seq::text FROM audit_log a
+ WHERE p.state = 'open' AND p.held_at IS NOT NULL AND a.target = 'problem:P-' || p.seq
+   AND a.project_id IS NOT DISTINCT FROM p.project_id AND a.at = p.held_at
+   AND a.field = 'holder' AND a.value = '"coordinator"'::jsonb
+ ORDER BY a.seq DESC LIMIT 1
+$function$;
+
+CREATE OR REPLACE FUNCTION public.problem_waiting_since(p problem)
+ RETURNS timestamp with time zone
+ LANGUAGE plpgsql
+ STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
+AS $function$
+-- The one definition of a Problem that waits for the coordinator (problems_list waiting, the "nobody is watching" message;
+-- owner decision 2026-12-23): it is open, no bot can act on it (no owner bot, a paused or deleted one, one whose wakes
+-- keep failing, that no trigger wakes for Problems or that the Problem is about, a paused task at which it rests, a run in its
+-- work that is lost or does not start (problem_lost_run), or held_at: the coordinator holds it), no live run (run_alive) has it, no question about it is open and no live run is its subject. The answer is the time from which it waits, NULL when it does not.
+-- A held one that is snoozed without an end is on the list.
+-- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
+DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
+BEGIN
+ IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL OR p.phase = 'watching'
+  OR p.phase = 'snoozed' AND (p.held_at IS NULL OR p.snoozed_until IS NOT NULL)
+  OR p.held_at IS NULL AND p.source IN ('reader-watch', 'stuck-cluster') THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
+ IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL OR problem_lost_run(p) IS NOT NULL
+   OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
+    AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
+  -- A Problem that a run has is that run's, unless it is about that run (decided below).
+  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND run_alive(e)))
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
+  AND NOT (p.held_at IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit_log a WHERE a.target = 'problem:P-' || p.seq
+     AND a.project_id IS NOT DISTINCT FROM p.project_id AND a.field = 'takeover'
+     AND a.previous = to_jsonb(problem_takeover_reference(p))
+     AND a.value = '"wait"'::jsonb
+  ) AND problem_waits_for(p, false) IS NOT NULL)
+  -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
+  AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
+   OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND run_alive(e))) THEN
+  -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
+  since := GREATEST(CASE WHEN p.phase = 'stuck' OR p.held_at IS NOT NULL AND p.phase <> 'new' THEN p.opened_at ELSE p.phase_at END, CASE WHEN p.held_need <> '' THEN p.held_at END,
+   (SELECT coalesce(b.tombstoned_at, b.paused_at) FROM bot b WHERE b.id = p.owner_bot_id),
+   (SELECT d.phase_at FROM problem d WHERE d.cause = 'duty:' || p.owner_bot_id || ':down' AND d.state = 'open'),
+   (SELECT q.updated_at FROM question q WHERE q.id = p.question_id AND p.phase = 'escalated'));
+ END IF;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
+ RETURN since;
+END
+$function$;

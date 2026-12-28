@@ -1184,6 +1184,10 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		}
 		out.Decision = problemDecisionReceipt(p, row)
 	}
+	out.Takeover, err = readProblemTakeover(q, p)
+	if err != nil {
+		return out, err
+	}
 	// The paused-owner control uses its own operator check and shares identical
 	// reads with the recovery actions in this snapshot.
 	return memoReads(q, func(q *Request) (contract.ProblemGetReply, error) {
@@ -1293,6 +1297,14 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if p.State != "open" {
 		return contract.ProblemUpdateReply{}, fail(409, "The problem is closed")
 	}
+	returning := valueOr(r.GiveBack)
+	if err := checkProblemTakeover(q, p, r.Takeover, returning); err != nil {
+		return contract.ProblemUpdateReply{}, err
+	}
+	if r.Takeover != nil && returning && (r.Phase != nil || r.SnoozedUntil != nil || r.Note != nil ||
+		r.Work != nil || r.Close != nil || r.DecisionSettlement != nil) {
+		return contract.ProblemUpdateReply{}, fail(400, "Give back this transfer in a separate operation")
+	}
 	if r.DecisionSettlement != nil {
 		if !problemDecisionReader(q, p) {
 			return contract.ProblemUpdateReply{}, fail(403, "Only the current Problem holder can record its decision outcome")
@@ -1385,7 +1397,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	target := "problem:" + problemCode(p.Seq)
 	byRun := strings.HasPrefix(q.agent, "execution:") // a run inside Fleet neither takes nor gives back a Problem
-	if r.GiveBack != nil && *r.GiveBack {
+	if returning {
 		if byRun {
 			return contract.ProblemUpdateReply{}, fail(403, "Only a person or an outside agent gives a Problem back to its bot")
 		}
@@ -1445,6 +1457,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			if err := audit(q, target, "work", p.Work, *r.Work, extra); err != nil {
 				return contract.ProblemUpdateReply{}, err
 			}
+		}
+	}
+	if r.Takeover != nil && !returning {
+		action, err := problemTakeoverUpdateAction(q, p, r)
+		if err != nil {
+			return contract.ProblemUpdateReply{}, err
+		}
+		if err := recordProblemTakeover(q, p, r.Takeover, action); err != nil {
+			return contract.ProblemUpdateReply{}, err
 		}
 	}
 	if r.Close != nil {
@@ -1510,6 +1531,12 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		return contract.ProblemEscalateReply{}, err
 	} else if err != nil || bot == "" && strings.HasPrefix(q.agent, "execution:") {
 		return contract.ProblemEscalateReply{}, fail(403, "Only the problem's owner bot, or a person who may update it, escalates it. Check ownerBotId with problem_get and leave escalation to the assigned bot or Problems duty.")
+	}
+	if err := checkProblemTakeover(q, p, r.Takeover, false); err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if err := recordProblemTakeover(q, p, r.Takeover, "escalate"); err != nil {
+		return contract.ProblemEscalateReply{}, err
 	}
 	closed, err := reconcileAcceptedReviewEscalation(q, p)
 	if err != nil {

@@ -508,7 +508,7 @@ LEFT JOIN LATERAL (
 WHERE a.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
  AND ((a.target IN (@code_target::text, @id_target::text)
        AND a.field IN ('open', 'close', 'stall-stage', 'owner_bot_id', 'holder', 'stall-pass', 'given',
-         'returned', 'phase', 'snoozedUntil', 'work', 'recovery', 'owner-deadline', 'wake-filter'))
+         'returned', 'phase', 'snoozedUntil', 'work', 'recovery', 'owner-deadline', 'wake-filter', 'takeover'))
    OR (a.target = 'task:' || sqlc.narg(task_id)::text AND a.field = 'recovery'
        AND starts_with(a.payload->>'reason', @recovery_prefix::text)
        AND EXISTS (SELECT 1 FROM task t WHERE t.id = sqlc.narg(task_id)::text

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +58,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 	}
 	if action == requestReviewAgain {
-		return requestReviewAgainOp(q, p, reason)
+		return requestReviewAgainOp(q, p, reason, r.Takeover)
 	}
 	if p.Source != "task-recovery" {
 		return out, otherProblemRecoverRefusal(q, p)
@@ -103,6 +104,23 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	t, latest, kind, err := recoveryTarget(q, p, true)
 	if err != nil {
 		return out, err
+	}
+	if r.Takeover != nil {
+		current, err := problemFindLocked(q, p.ID)
+		if err != nil {
+			return out, err
+		}
+		if err := checkProblemTakeover(q, current, r.Takeover, false); err != nil {
+			return out, err
+		}
+		// Do not apply eligibility read from superseded recovery evidence.
+		if current.Cause != p.Cause || !bytes.Equal(current.Data, p.Data) {
+			return out, fail(409, "The Problem evidence changed. Read problem_get before acting.")
+		}
+		if err := recordProblemTakeover(q, current, r.Takeover, "recover"); err != nil {
+			return out, err
+		}
+		p = current
 	}
 	if action == "retry" {
 		if !duty && !mayEditProject(q) && !recoveryDirectorAllowed(q, t) {

@@ -971,10 +971,14 @@ func TestSQLRules(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			k.hosts, k.hostIDs = map[string]dispatchHost{"linux-host": {ID: "linux-host", Platform: "linux"}}, []string{"linux-host"}
+			home, _ := botHosts(ex)
+			k.hosts, k.hostIDs = map[string]dispatchHost{home: {ID: home, Platform: "linux"}}, []string{home}
 			var first []*candidate
 			for name, change := range map[string]func(*dispatchSpec){"first start": func(*dispatchSpec) {},
-				"review": func(d *dispatchSpec) { d.Reviewer = reviewCodex }, "later turn": func(d *dispatchSpec) { d.Last = ptr("invented") }} {
+				"review": func(d *dispatchSpec) { d.Reviewer = reviewCodex },
+				"later turn": func(d *dispatchSpec) {
+					d.Homes = map[string]harnessHome{d.Harness: {Host: &home}}
+				}} {
 				trial, spec := *ex, *ex.Dispatch
 				change(&spec)
 				trial.Dispatch = &spec

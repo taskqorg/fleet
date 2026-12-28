@@ -2590,6 +2590,18 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.problem_takeover_reference(p problem)
+ RETURNS text
+ LANGUAGE sql
+ STABLE
+AS $function$
+ SELECT a.seq::text FROM audit_log a
+ WHERE p.state = 'open' AND p.held_at IS NOT NULL AND a.target = 'problem:P-' || p.seq
+   AND a.project_id IS NOT DISTINCT FROM p.project_id AND a.at = p.held_at
+   AND a.field = 'holder' AND a.value = '"coordinator"'::jsonb
+ ORDER BY a.seq DESC LIMIT 1
+$function$;
+
 CREATE OR REPLACE FUNCTION public.problem_wait_subjects(p problem)
  RETURNS TABLE(kind text, ref text, label text, unconfirmed boolean, recipient text, question_id text)
  LANGUAGE plpgsql
@@ -2648,6 +2660,12 @@ BEGIN
   -- A Problem that a run has is that run's, unless it is about that run (decided below).
   AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND run_alive(e)))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
+  AND NOT (p.held_at IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit_log a WHERE a.target = 'problem:P-' || p.seq
+     AND a.project_id IS NOT DISTINCT FROM p.project_id AND a.field = 'takeover'
+     AND a.previous = to_jsonb(problem_takeover_reference(p))
+     AND a.value = '"wait"'::jsonb
+  ) AND problem_waits_for(p, false) IS NOT NULL)
   -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
   AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
    OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND run_alive(e))) THEN
