@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,12 @@ import (
 
 //go:embed project_browser.cjs
 var projectBrowserScript string
+
+// zoomUnitScript is what the adapter and the private network unit's worker share for a live zoom. The adapter gets it
+// as its own argument: Linux caps one argument at 128 KiB and the adapter is close to that.
+//
+//go:embed project_browser_zoom_unit.cjs
+var zoomUnitScript string
 
 // browserCaptureDir is where the adapter writes a run's pictures. On macOS it runs outside the shell guard
 // (browserLaunch), so the folder lies in the install paths: no run can swap it or a folder above it for a link into a
@@ -87,7 +94,7 @@ func projectBrowserServer(config M, managed bool) M {
 	if jIsTrue(config, "captureMatrix") && len(jArr(config, "previewOrigins")) > 0 {
 		tools = append(tools, "capture_matrix")
 	}
-	if config["zoomReplaySocket"] != nil {
+	if config["zoomReplaySocket"] != nil && len(jArr(config, "previewOrigins")) > 0 {
 		tools = append(tools, "zoom_replay")
 	}
 	if config["requestOutcomeOps"] != nil {
@@ -289,7 +296,8 @@ func sceneChromiumCommand(chrome *exec.Cmd, stderr io.Writer) *exec.Cmd {
 }
 
 func browserNodeCommand(node string, config any, home string, check bool) *exec.Cmd {
-	args := []string{"-e", projectBrowserScript, enc(config)}
+	args := []string{"--import", "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(zoomUnitScript)),
+		"-e", projectBrowserScript, enc(config)}
 	if check {
 		args = append(args, "check")
 	}
@@ -488,6 +496,9 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	}
 	if fleetVerification {
 		production["fleetReadOnly"] = true
+		if socket := zoomReplaySocket(); socket != "" {
+			config["zoomReplaySocket"] = socket
+		}
 	}
 	if access.Capture != nil && !*access.Capture {
 		delete(production, "capture")

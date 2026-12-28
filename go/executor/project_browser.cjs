@@ -22,6 +22,7 @@ const problems = {
   deniedCapture: ['denied', 'capture-denied', 'Open an opted-in site, private scene, or granted loopback preview in a fresh browser.'],
   diagnosticOpen: ['denied', 'browser-already-open', 'Close the browser before starting request outcome capture.'],
   zoomOpen: ['denied', 'browser-already-open', 'Close the browser before configuring page zoom.'],
+  zoomOrigin: ['denied', 'zoom-production-only', 'Close the browser to drop the configured zoom before opening anything but the granted production site.'],
   authority: ['denied', 'authority-changed', 'Verify the project browser grant before opening the page again.'],
   noPage: ['failed', 'page-not-open', 'Open a granted URL or private scene first.'],
   closed: ['failed', 'target-closed', 'Open the page again and inspect its state before another action.'],
@@ -95,6 +96,11 @@ const matrixEnabled = cfg.captureMatrix === true && previews.size > 0 && !damOri
 // Only the isolated full-Chrome smoke supplies this configuration. No project binding or tool argument sets it.
 const qualifyPageZoom = cfg.qualifyPageZoom === true && !cfg.production && !cfg.privateScenes && !matrixEnabled;
 let pageZoom = 100;
+// The granted read-only Fleet verification target zooms in full Chrome inside the private network unit. liveZoom:
+// the next production browser is that one; zoomUnit: its open link.
+const liveZoomQualified = typeof cfg.zoomReplaySocket === 'string' && cfg.production?.managed === true &&
+  cfg.production.fleetReadOnly === true && !damOrigin;
+let liveZoom = false, zoomUnit;
 const allowed = new Set(previews);
 // Real zoom of local builds runs in the private network unit, so it goes with the loopback preview grant.
 const replaySocket = typeof cfg.zoomReplaySocket === 'string' && previews.size > 0 && !damOrigin ? cfg.zoomReplaySocket : '';
@@ -462,6 +468,9 @@ async function close() {
     activeScene=undefined;
     requestOutcomeFrame=undefined;
     pageZoom=100;
+    liveZoom=false;
+    const unit=zoomUnit;
+    zoomUnit=undefined;
     if (requestOutcomes) {
       requestOutcomes.incomplete += requestOutcomes.pending.size;
       requestOutcomes.pending.clear();
@@ -483,6 +492,7 @@ async function close() {
           await bounded(new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',()=>reject(Error('browser-close-failed')));child.kill('SIGTERM');}));
         }catch {child.kill('SIGKILL');failed=true;}
       }
+      unit?.close();
       if(disconnected)try {await bounded(disconnected);}catch {failed=true;}
     } finally {
       control=undefined;
@@ -647,6 +657,7 @@ function failClosed(reason = 'protocol') {
   if(initialReject)initialReject(new BrowserProblem(reason));
   // The origin fence may already be down on transport loss.
   launched?.kill('SIGKILL');
+  zoomUnit?.close();
   close().catch(()=>{});
 }
 async function prepareBrowser(production) {
@@ -656,20 +667,7 @@ async function prepareBrowser(production) {
     throw new BrowserProblem('launch');
   }
 }
-async function open(production = false) {
-  starting=undefined;
-  if(closing)await closing;
-  if(browser && (cfg.production?.managed || damOrigin) && production !== productionContext)await close();
-  if(browser)return;
-  productionContext=production;
-  if(production && cfg.checkGeneration) {
-    await requireGeneration();
-    // Revoke an idle open context as well as one sending requests.
-    generationTimer=setInterval(()=>{requireGeneration().catch(()=>{});},cfg.generationCheckMs);
-  }
-  primaryTarget=primarySession=undefined;
-  damFrame=undefined;
-  usedProduction=false;
+async function launchChromium() {
   profileDir=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'fleet-browser-'));
   if (pageZoom !== 100) {
     const profile = path.join(profileDir,'Default');
@@ -739,11 +737,37 @@ async function open(production = false) {
     child.removeAllListeners('exit');
     child.off('error',spawnError);
   }
+  return endpoint;
+}
+async function open(production = false) {
+  starting=undefined;
+  if(closing)await closing;
+  if(liveZoom && !production)throw new BrowserProblem('zoomOrigin', true);
+  if(browser && (cfg.production?.managed || damOrigin) && production !== productionContext)await close();
+  if(browser)return;
+  productionContext=production;
+  if(production && cfg.checkGeneration) {
+    await requireGeneration();
+    // Revoke an idle open context as well as one sending requests.
+    generationTimer=setInterval(()=>{requireGeneration().catch(()=>{});},cfg.generationCheckMs);
+  }
+  primaryTarget=primarySession=undefined;
+  damFrame=undefined;
+  usedProduction=false;
+  let endpoint;
+  if(liveZoom && production) {
+    // The same page, adapter guards and grant, with full Chrome in the unit's private network.
+    starting='zoom unit gave no DevTools endpoint before timeout';
+    endpoint=await openZoomUnit(cfg.zoomReplaySocket,cfg.production.origin,pageZoom,bounded,unit=>{zoomUnit=unit;})
+      .catch(error=>{throw new BrowserLaunchProblem(error.message);});
+  } else endpoint=await launchChromium();
   const [port,socketPath]=endpoint;
   starting='CDP connect failed';
   try {
     browser=await bounded(chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout}));
   } catch(error) {
+    const child=launched;
+    if(!child)throw new BrowserLaunchProblem('CDP connect failed');
     const ended=(child.exitCode ?? null)!==null||(child.signalCode ?? null)!==null;
     const knownSignals=['SIGABRT','SIGBUS','SIGILL','SIGINT','SIGKILL','SIGSEGV','SIGTERM','SIGTRAP'];
     const cause=child.signalCode?'signal '+(knownSignals.includes(child.signalCode)?child.signalCode:'unknown')
@@ -792,7 +816,7 @@ const tools = [
     inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},required:['selector'],additionalProperties:false}},
   {name:'return_tab',description:'Close the extra tab and activate the original page. Returns its URL and focus. Use evaluate to compare control focus, scroll and card state.',
     inputSchema:{type:'object',properties:{},additionalProperties:false}},
-  {name:'zoom',description:'Configure native page zoom at 100% (reset), 125%, or 200% before opening a qualified browser. Measure after navigation. Other runtimes report unsupported.',
+  {name:'zoom',description:'Configure native page zoom at 100% (reset), 125%, or 200% before opening a qualified browser: the granted read-only Fleet site on a host with the private browser unit. Measure after navigation; close before the next level. Other runtimes report unsupported.',
     inputSchema:{type:'object',properties:{percent:{enum:[100,125,200]}},required:['percent'],additionalProperties:false}},
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
   {name:'screenshot',description:'Capture a granted loopback preview, private scene, or opted-in HTTPS site as PNG. Use {} for the current viewport or {selector} for a unique simple element. Pass full: true to capture a unique block (clear of sticky chrome), an explicit vertical scrollport (such as .work-route), or without selector the document as one PNG or a bounded overlapping sequence with complete/partial status. Use a fresh browser for previews after production. For an app page that scrolls inside one container, {singlePage: true, scrollport: ".work-route:not([inert])"} returns one native PNG of the whole window: only the window height grows for that capture, then size, scroll and focus are restored; status impossible or partial says why. Returns run-private path(s) and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1},full:{type:'boolean'},singlePage:{const:true},scrollport:{type:'string',minLength:1}},additionalProperties:false}},
@@ -1063,7 +1087,7 @@ async function emulate(args, persist = true) {
       (colorScheme !== 'dark' && colorScheme !== 'light') ||
       Object.keys(args).length !== 2) throw new BrowserProblem('invalid', true);
   // Keep the current page's production or preview context when changing viewport.
-  await prepareBrowser(productionContext && Boolean(page));
+  await prepareBrowser(liveZoom || (productionContext && Boolean(page)));
   const current = page;
   if(current.url()!=='about:blank') requireScopedPage(current);
   const size = viewports[viewport];
@@ -1826,6 +1850,9 @@ async function screenshot(current, args, signal, checkpoint, assert) {
     if (args.singlePage === true) {
       return await screenshotSinglePage(current, args.scrollport, signal, allowSite, possiblePersonalData, () => navigated);
     }
+    // Playwright clips to CSS pixels, which fails on a zoomed page; Chromium's unclipped shot is the window as shown.
+    const zoomed = pageZoom !== 100;
+    if (zoomed && (full === true || selector !== undefined)) return textResult({status:'impossible', reason:'page-zoom'});
     if (full === true) {
       return await screenshotFull(current, selector, signal, allowSite, possiblePersonalData, () => navigated);
     }
@@ -1833,7 +1860,8 @@ async function screenshot(current, args, signal, checkpoint, assert) {
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
     const saved = await captureVerifiedFrame(
       current,
-      () => selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options),
+      zoomed ? async () => Buffer.from((await (await context.newCDPSession(current)).send('Page.captureScreenshot',{format:'png'})).data,'base64')
+        : () => selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options),
       signal, checkpoint, allowSite, possiblePersonalData, () => navigated
     );
     return textResult(saved);
@@ -2008,6 +2036,8 @@ async function call(req, signal, progress = {}) {
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
   if(name==='zoom_replay') return zoomReplay(a,signal);
+  if(liveZoom && (name==='capture_matrix' || name==='open_scene' ||
+      (name==='navigate' && requestOrigin(a.url)!==cfg.production.origin))) throw new BrowserProblem('zoomOrigin', true);
   if(name==='capture_matrix' && matrixEnabled) {
     if (tab) throw new BrowserProblem('tab', true);
     return captureMatrix(a,signal,progress);
@@ -2048,10 +2078,11 @@ async function call(req, signal, progress = {}) {
   if(name==='zoom') {
     if (!a || typeof a!=='object' || Array.isArray(a) || Object.keys(a).length!==1 || ![100,125,200].includes(a.percent))
       throw new BrowserProblem('invalid', true);
-    if (!qualifyPageZoom) return textResult({status:'unsupported',reason:'page-zoom-runtime-unqualified'});
-    if (browser || launched || closing) throw new BrowserProblem('zoomOpen', true);
+    if (!qualifyPageZoom && !liveZoomQualified) return textResult({status:'unsupported',reason:'page-zoom-runtime-unqualified'});
+    if (browser || launched || zoomUnit || closing) throw new BrowserProblem('zoomOpen', true);
     pageZoom = a.percent;
-    return textResult({status:'configured',percent:pageZoom});
+    liveZoom = liveZoomQualified;
+    return textResult({status:'configured',percent:pageZoom,...(liveZoom?{origin:cfg.production.origin}:{})});
   }
   if(name==='navigate' && tab && requestOrigin(a.url)!==tab.origin)
     throw new BrowserProblem('tab', true);
