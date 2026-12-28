@@ -38,7 +38,7 @@ func (q *Queries) BugsinkClosedProblemLock(ctx context.Context, arg BugsinkClose
 const bugsinkClosedProblems = `-- name: BugsinkClosedProblems :many
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
- FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by, lifecycle, target_kind, target_id, defect_class, disposition_until FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
+ FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by, lifecycle, target_kind, target_id, defect_class, disposition_until, observation FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
  WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch','suppressed','cleared')
  AND (p.close_reason NOT IN ('cleared','suppressed') OR p.disposition_until IS NOT NULL)

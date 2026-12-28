@@ -3915,8 +3915,11 @@ func TestSQLRules(t *testing.T) {
 		}
 		issue, times := newID(), []time.Time{now, now, now, now, now.Add(-2 * time.Hour)}
 		bugsinkEventsRead = func(context.Context, *App, string, string) ([]time.Time, error) { return slices.Clone(times), nil }
-		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,state,phase,phase_at,closed_at,close_reason,project_id)
-			VALUES($1,$2,'bugsink','Invented','{}','closed','new',now(),now()-interval '1 hour','fixed','specq')`, newID(), bugsinkCause+issue)
+		// The old report: its facts are only in the note, and the reopen rewrites its text.
+		reported := newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,state,phase,phase_at,closed_at,close_reason,project_id,note)
+			VALUES($1,$2,'direct','Invented','{"issueId":"invented"}','closed','new',now(),now()-interval '1 hour','fixed','specq',
+			'2026-12-24 events: executions_list 524 at 13:44-13:45 and 520 at 14:08-14:23 UTC. Not 502/503.')`, reported, bugsinkCause+issue)
 		for _, want := range []string{"closed", "open"} { // four events after the close and one before it, then five after it
 			if err := bugsinkReopenPass(e.ctx, e.app); err != nil {
 				t.Fatal(err)
@@ -3926,6 +3929,53 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("the problem is %s after %d events, %v, want %s", state, len(times), err, want)
 			}
 			times = append(times, now)
+		}
+		observed := func(want string) {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": reported}, e.ownerHeaders())
+			row, _ := reply["problem"].(map[string]any)
+			if got := string(jsonBytes(row["observation"])); code != 200 || got != want {
+				t.Errorf("observation %d %s, want %s", code, got, want)
+			}
+		}
+		update := func(body doc, status int) {
+			t.Helper()
+			body["id"] = reported
+			if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", body, e.ownerHeaders()); code != status {
+				t.Errorf("problem_update %v: %d %v, want %d", body, code, reply, status)
+			}
+		}
+		old := `{"codes":[520,524],"observedOn":"2026-12-24","operation":"executions_list"}`
+		observed(old)
+		update(doc{"note": "A newer context without the facts"}, 200)
+		observed(old)
+		update(doc{"observation": doc{"observedOn": "2026-12-27", "operation": "https://invented/trace", "codes": []int{524}}}, 400)
+		update(doc{"observation": doc{"observedOn": "2026-12-27", "operation": "tasks_list", "codes": []int{}}}, 400)
+		update(doc{"observation": doc{"observedOn": "2026-12-27", "operation": "tasks_list", "codes": []int{504}}}, 200)
+		observed(`{"codes":[504],"observedOn":"2026-12-27","operation":"tasks_list"}`)
+		for _, note := range []string{"", "events: executions_list 524", "2026-12-24 events: executions_list 524 at 13:44-13:45 maybe", "2026-12-24 events: executions_list failed"} {
+			if got := noteObservation(note); got != nil {
+				t.Errorf("note %q read as %+v", note, got)
+			}
+		}
+		// A number in work is a change only with the task's own publication or delivery record.
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			change, err := problemWorkChange(q, "specq", "T-INVENTED-1 · https://github.com/invented/repo/pull/7")
+			if change != nil {
+				t.Errorf("an unrecorded pull request read as %+v", change)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for text, want := range map[string]string{"T-X-1 ACCESS-20261228-R1 · CLEAN · remove three duplicates · v1 open": "remove three duplicates", "T-X-1 · github:github.com/a/b#9. Invented": "PR #2934", "Fix #2934": ""} {
+			data := json.RawMessage(`{}`)
+			if want == "PR #2934" {
+				data = json.RawMessage(`{"change":"github:github.com/taskqorg/fleet#2934"}`)
+			}
+			if got := deref(problemTopic("task-recovery", text, data)); got != want {
+				t.Errorf("topic of %q: %q, want %q", text, got, want)
+			}
 		}
 
 		const owner = "routing@example.test"

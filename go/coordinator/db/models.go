@@ -1898,6 +1898,7 @@ type Problem struct {
 	TargetID         string
 	DefectClass      string
 	DispositionUntil *time.Time
+	Observation      []byte
 }
 
 type ProblemDismissal struct {

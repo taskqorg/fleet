@@ -925,6 +925,7 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		Reopened: int64(p.Reopened), Lifecycle: &p.Lifecycle, TargetKind: &p.TargetKind, TargetId: &p.TargetID,
 		DefectClass: &p.DefectClass, RecurrenceCount: ptr(int64(p.Reopened)), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
+	out.Observation = problemObservation(p)
 	if p.Source == gapSource {
 		evidence, _ := jsonAs[gapProblemData](p.Data)
 		out.MeasuredRepeat = evidence.MeasuredRepeat
@@ -1088,6 +1089,12 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 				}
 				if includeImpact {
 					row.Impact = problemImpact(row)
+					row.Topic = problemTopic(row.Source, listed.Problem.Text, listed.Problem.Data)
+					change, err := problemWorkChange(q, deref(row.ProjectId), row.Work)
+					if err != nil {
+						return struct{}{}, err
+					}
+					row.WorkChange = change
 					if listed.LinkedQuestionClosed && row.QuestionId != nil {
 						row.LinkedQuestionClosed = ptr(true)
 					}
@@ -1302,7 +1309,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		return contract.ProblemUpdateReply{}, err
 	}
 	if r.Takeover != nil && returning && (r.Phase != nil || r.SnoozedUntil != nil || r.Note != nil ||
-		r.Work != nil || r.Close != nil || r.DecisionSettlement != nil) {
+		r.Work != nil || r.Observation != nil || r.Close != nil || r.DecisionSettlement != nil) {
 		return contract.ProblemUpdateReply{}, fail(400, "Give back this transfer in a separate operation")
 	}
 	if r.DecisionSettlement != nil {
@@ -1395,6 +1402,12 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Closing a problem as tracked requires work to be set")
 		}
 	}
+	if r.Observation != nil {
+		if err := validObservation(*r.Observation); err != nil {
+			return contract.ProblemUpdateReply{}, err
+		}
+	}
+	observation := observationToStore(p, r)
 	target := "problem:" + problemCode(p.Seq)
 	byRun := strings.HasPrefix(q.agent, "execution:") // a run inside Fleet neither takes nor gives back a Problem
 	if returning {
@@ -1412,7 +1425,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if q.app != nil {
 			afterCommit(q, q.app.wakeBots)
 		}
-	} else if (phase != nil || r.Note != nil || r.Work != nil) && r.Close == nil && !byRun {
+	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil) && r.Close == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
 		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
 			return contract.ProblemUpdateReply{}, err
@@ -1422,9 +1435,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			}
 		}
 	}
-	if phase != nil || r.Note != nil || r.Work != nil {
+	if phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
-			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, WakeOwner: q.agent == "",
+			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, Observation: observation, WakeOwner: q.agent == "",
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
@@ -1458,6 +1471,11 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 				return contract.ProblemUpdateReply{}, err
 			}
 		}
+		if r.Observation != nil {
+			if err := audit(q, target, "observation", json.RawMessage(p.Observation), r.Observation, extra); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+		}
 	}
 	if r.Takeover != nil && !returning {
 		if err := recordProblemTakeoverUpdate(q, p, r); err != nil {
@@ -1482,7 +1500,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 				return contract.ProblemUpdateReply{}, fail(400, "A problem is not a duplicate of itself")
 			}
 			note := strings.TrimSpace("Duplicate of " + problemCode(other.Seq) + "\n" + deref(r.Note))
-			if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &note}); err != nil {
+			if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &note, Observation: observation}); err != nil {
 				return contract.ProblemUpdateReply{}, err
 			}
 		}
@@ -2263,7 +2281,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 	if hasSlow {
 		lines = append(lines, "What the database does, for the slow items above:\n"+database)
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its executionId into work, also when the run has no host yet: that is an outcome, and the Problem comes back with the result when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task or your own run in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work; for an error Problem also observation: date, operation and codes) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its executionId into work, also when the run has no host yet: that is an outcome, and the Problem comes back with the result when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task or your own run in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
