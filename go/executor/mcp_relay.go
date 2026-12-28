@@ -7,6 +7,7 @@ package main
 // when the current release does not answer `connection relay ready`.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/errtrack"
 	"fleet/obs"
 )
 
@@ -93,11 +95,14 @@ func (r *callRelay) call(connection string, tool, arguments any) contract.CallLi
 	input := enc(M{"tool": tool, "limits": connectionLimits[connection], "arguments": arguments})
 	var out bytes.Buffer
 	cmd := obs.Command(path, "connection", "relay", "call", connection)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &out, os.Stderr
-	if err := cmd.Start(); err != nil {
+	cmd.Stdout, cmd.Stderr = &out, os.Stderr
+	// The child's stdin stays open until it ends: its end of input means this server is gone, however it died.
+	stdin, err := cmd.StdinPipe()
+	if err != nil || cmd.Start() != nil {
 		return connectionCall(connection, tool, arguments)
 	}
-	err := cmd.Wait()
+	_, _ = io.WriteString(stdin, input+"\n") // a child that did not read it answers no line
+	err = cmd.Wait()
 	var line contract.CallLine
 	if json.Unmarshal(out.Bytes(), &line) == nil && (line.Outcome == contract.CallOutcomeOk || line.ErrorCode != nil) {
 		return line
@@ -111,7 +116,7 @@ func (r *callRelay) call(connection string, tool, arguments any) contract.CallLi
 }
 
 // relayCommand is the child's side: `connection relay ready`, or `connection relay call <connection>` with a
-// relayCallInput on stdin, answered by one CallLine on stdout.
+// relayCallInput as one line on stdin, answered by one CallLine on stdout. The child ends when stdin ends.
 func relayCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 1 && args[0] == "ready" {
 		_, err := fmt.Fprintln(stdout, relayReady)
@@ -120,11 +125,15 @@ func relayCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) != 2 || args[0] != "call" {
 		return fmt.Errorf("usage: connection relay ready | call <connection> < call.json")
 	}
-	exitWithOwner()
-	b, err := io.ReadAll(stdin)
+	r := bufio.NewReader(stdin)
+	b, err := r.ReadBytes('\n')
 	if err != nil {
-		return err
+		return err // a cut request is never sent
 	}
+	errtrack.Go("relay.parent", func() {
+		_, _ = io.Copy(io.Discard, r)
+		os.Exit(1)
+	})
 	v, err := dec(string(b))
 	if err != nil {
 		return err
