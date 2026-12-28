@@ -8,27 +8,7 @@ import (
 	"fleet/contract"
 )
 
-type liveWaitRow struct {
-	TaskID     string  `db:"task_id"`
-	Facts      []byte  `db:"facts"`
-	AnsweredBy *string `db:"answered_by"`
-	Dependency *string `db:"dependency"`
-}
-
-// sqlLiveWaits: per task, its latest open blocking question (an older one's facts are outdated) and one predecessor
-// that still gates it. It reads in the caller's scope, so a question or predecessor they cannot read is absent.
-const sqlLiveWaits = `SELECT t.id AS task_id, q.facts, q.answered_by, dep.code AS dependency
-FROM task t
-LEFT JOIN LATERAL (SELECT oq.data->'wait' AS facts,
-   CASE WHEN oq.addressed_to LIKE 'bot:%' THEN 'bot' WHEN oq.class='coordinator' THEN 'coordinator' END AS answered_by
-  FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND oq.tombstoned_at IS NULL
-   AND question_blocks_work(oq.holds_work, oq.id, oq.task_id, oq.data)
-  ORDER BY oq.seq DESC LIMIT 1) q ON true
-LEFT JOIN LATERAL (SELECT b.code FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
-  WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY d.depends_on_task_id LIMIT 1) dep ON true
-WHERE t.id = ANY($1) AND (q.facts IS NOT NULL OR q.answered_by IS NOT NULL OR dep.code IS NOT NULL)`
-
-// liveWaits adds the wait facts to Live's open rows with one read.
+// liveWaits adds the wait facts to Live's open rows with one read (TaskLiveWaits).
 func liveWaits(q *Request, rows []contract.TaskRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -37,21 +17,26 @@ func liveWaits(q *Request, rows []contract.TaskRow) error {
 	for i := range rows {
 		ids[i] = rows[i].Id
 	}
-	found, err := typedRows[liveWaitRow](q, sqlLiveWaits, []any{ids})
+	found, err := q.db().TaskLiveWaits(q.ctx(), ids)
 	if err != nil {
 		return err
 	}
 	byTask := make(map[string]*contract.TaskWait, len(found))
 	for _, r := range found {
-		wait := &contract.TaskWait{DependencyCode: r.Dependency}
-		if r.AnsweredBy != nil {
-			wait.AnsweredBy = ptr(contract.TaskWaitAnsweredBy(*r.AnsweredBy))
+		var question contract.TaskWait
+		if err := lenientDecode(r.Question, &question); err != nil {
+			return err
 		}
-		var facts contract.WaitFacts
-		if lenientDecode(r.Facts, &facts) == nil && facts.Condition != "" {
-			wait.Facts = &facts
+		// Unlike the task card, Live names a predecessor only to somebody who can open its project.
+		if r.DependencyProject == r.Project || r.DependencyProject != "" && mayAccessProjectID(q.person, r.DependencyProject) {
+			question.DependencyCode = strPtr(r.Dependency)
 		}
-		byTask[r.TaskID] = wait
+		if question.Facts != nil && question.Facts.Condition == "" {
+			question.Facts = nil
+		}
+		if question.Facts != nil || question.AnsweredBy != nil || question.DependencyCode != nil {
+			byTask[r.ID] = &question
+		}
 	}
 	for i := range rows {
 		rows[i].Wait = byTask[rows[i].Id]

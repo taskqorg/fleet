@@ -107,6 +107,8 @@ export function LiveWorkSection(p: {
   relatedTask?: string;
   /** The viewer's open questions with their answer eligibility; absent while unread or for a viewer without them. */
   questions?: readonly QuestionRow[];
+  /** The viewer's own email: a question that names another person is not theirs. */
+  viewer?: string;
   onOpenTask: (path: string, opener?: HTMLElement) => void;
   onOpenStall: (key: string, opener: HTMLButtonElement) => void;
   recoveryPanel?: JSX.Element;
@@ -144,7 +146,7 @@ export function LiveWorkSection(p: {
   const notStartedIds = createMemo(() => new Set(notStarted().map(t => t.id)));
   const waiting = createMemo(() => nonRunningNonStalled()
     .filter(t => !notStartedIds().has(t.id))
-    .toSorted((a, b) => Number(!!personalQuestion(b, p.questions)) - Number(!!personalQuestion(a, p.questions))));
+    .toSorted((a, b) => Number(!!personalQuestion(b, p.questions, p.viewer)) - Number(!!personalQuestion(a, p.questions, p.viewer))));
 
   const queuedCount = createMemo(() => notStarted().filter(t => t.state === 'queued').length);
   const pausedCount = createMemo(() => notStarted().length - queuedCount());
@@ -289,7 +291,7 @@ export function LiveWorkSection(p: {
         <div class="waitnote">Waiting <span class="mono">{waiting().length}</span></div>
         <ul class="live-list">
           <For each={waiting()} keyed={t => t.id}>{task => {
-            const question = () => p.wall ? undefined : personalQuestion(task(), p.questions);
+            const question = () => p.wall ? undefined : personalQuestion(task(), p.questions, p.viewer);
             const line = () => waitLine(task(), waitingLabel(task()), p.now - p.offset);
             const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
             const ask = (code: string) => `/questions/${encodeURIComponent(code)}`;

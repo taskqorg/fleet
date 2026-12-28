@@ -935,3 +935,18 @@ SELECT value FROM audit_log WHERE target = @target::text AND field = 'task_remai
 SELECT id FROM execution WHERE task_id = @task_id::text AND tombstoned_at IS NULL
  AND data->'report'->>'liveCheck' = @key::text AND data->'report'->>'liveCheckGap' IS NOT NULL
 ORDER BY seq;
+
+-- name: TaskLiveWaits :many
+-- Live's wait facts, per open task: its latest open blocking question (an older one's facts are outdated) and one
+-- predecessor that still gates it. liveWaits drops a predecessor of a project the caller cannot access.
+SELECT t.id,
+  coalesce((SELECT jsonb_build_object('facts', oq.data->'wait', 'answeredBy',
+      CASE WHEN oq.addressed_to LIKE 'bot:%' THEN 'bot' WHEN oq.class='coordinator' THEN 'coordinator' END)
+    FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND oq.tombstoned_at IS NULL
+      AND question_blocks_work(oq.holds_work, oq.id, oq.task_id, oq.data)
+    ORDER BY oq.seq DESC LIMIT 1), '{}')::jsonb AS question,
+  coalesce(dep.code, '')::text AS dependency, coalesce(dep.project_id, '')::text AS dependency_project,
+  coalesce(t.project_id, '')::text AS project
+FROM task t LEFT JOIN LATERAL (SELECT b.code, b.project_id FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
+    WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY d.depends_on_task_id LIMIT 1) dep ON true
+WHERE t.id = ANY(sqlc.arg(ids)::text[]);

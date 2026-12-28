@@ -7,11 +7,12 @@ export type WaitLine = { condition: string; rest: string[]; time?: { at: number;
 type Task = Pick<TaskRow, 'state'> & Partial<Pick<TaskRow, 'id' | 'asksYou' | 'pauseReason' | 'wait'>>;
 
 /** The question this viewer can answer now: the task asks a person, and this row of the viewer's own question list is
- * an open owner-class question of the same task whose answer is allowed. A viewer without the list gets none. */
-export function personalQuestion(task: Task, questions: readonly QuestionRow[] | undefined): QuestionRow | undefined {
-  if (!task.asksYou) return undefined;
+ * an open owner-class question of the same task whose answer is allowed and that names no other person. A viewer
+ * without the list gets none. */
+export function personalQuestion(task: Task, questions: readonly QuestionRow[] | undefined, viewer: string | undefined): QuestionRow | undefined {
+  if (!task.asksYou || !viewer) return undefined;
   return questions?.find(q => q.taskId === task.id && q.state === 'open' && q.answerEligibility === 'eligible' &&
-    (q.class === 'owner_action' || q.class === 'owner_decision') && !q.addressedTo?.startsWith('bot:') && !q.cause && !!q.code);
+    (q.class === 'owner_action' || q.class === 'owner_decision') && (!q.addressedTo || q.addressedTo.toLowerCase() === viewer.toLowerCase()) && !q.cause && !!q.code);
 }
 
 /** `fallback`: the neutral words for a task whose wait has no stated facts. */
