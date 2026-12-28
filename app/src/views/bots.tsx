@@ -719,6 +719,18 @@ function botRevisionAuthor(author: BotRevisionAuthor | undefined, bot: Bot) {
 
 function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boolean; chatDisabled?: string }) {
   const [, go] = useLocation();
+  const routeFrame = useContext(RouteFrameContext);
+  let blurSoulOnReturn = false;
+  createEffect(() => routeFrame?.active() ?? false, active => {
+    if (!active || !blurSoulOnReturn) return;
+    blurSoulOnReturn = false;
+    const raf = requestAnimationFrame(() => {
+      if (document.activeElement?.getAttribute('data-return-key') === 'bot-change-soul') {
+        (document.activeElement as HTMLElement).blur();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  });
   const revisions = useOp('bot_get', () => ({
     botId: props.bot.id, standingInstructions: true,
     ...(props.canEdit ? {
@@ -736,7 +748,9 @@ function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boole
     author: botRevisionAuthor(current(revisions) && revisions.data?.settingsRevision?.revision === props.bot.revision
       ? revisions.data.settingsRevision.provenance : undefined, props.bot),
   });
-  const action = (opener: HTMLElement, value?: ConfigurationValue) => {
+  const action = (event: MouseEvent, value?: ConfigurationValue) => {
+    blurSoulOnReturn = value?.key === 'soul' && 'pointerType' in event && event.pointerType === 'touch';
+    const opener = event.currentTarget as HTMLElement;
     const source = value && [value.source, value.revision === undefined ? undefined : 'revision ' + value.revision].filter(Boolean).join(', ');
     const text = value ? `Please propose a change to ${value.title} for ${props.bot.settings.name} (${source}).
 
@@ -749,58 +763,71 @@ Requested change: `;
     });
   };
   const reason = () => props.chatDisabled;
-  const row = (value: ConfigurationValue) => <ConfigurationReadRow value={value} disabled={reason()} onChange={action} />;
-  const standing = () => row({
+  const standing = (): ConfigurationValue => ({
     key: 'profile', title: 'Standing instructions',
     value: profile()?.text || (profile() ? 'No standing instructions saved' : 'Standing instructions unavailable'),
     source: profileSource(), revision: profile()?.revision, author: profile()?.author || 'Author unavailable',
     stale: !profile() || !current(revisions),
   });
-  const inherited = () => [settingsRow('purpose', 'Purpose'), settingsRow('soul', 'Persona'), settingsRow('instructions', 'Operator directives')]
-    .filter(v => v.value === v.base);
+  const inheritedKeys = createMemo(() => (['purpose', 'soul', 'instructions'] as const).filter(key => props.bot.settings[key] === blank[key]));
+  const inheritedTitles = { purpose: 'Purpose', soul: 'Persona', instructions: 'Operator directives' } as const;
   const runtimeDefaults = () => [
     { label: 'Model', value: 'Profile default' },
     ...(!props.bot.settings.homeHost ? [{ label: 'Home host', value: 'Fleet server default' }] : []),
   ];
   return <DetailSection title="Configuration" action={
     <Button label="Instruct bot to change…" kind="quiet" returnKey="bot-change-configuration" disabledReason={reason()}
-      onClick={e => action(e.currentTarget as HTMLElement)} />
+      onClick={e => action(e)} />
   }>
     <Show when={props.stale}><p class="muted" role="status">Showing the last saved values. Current configuration is unavailable.</p></Show>
-    <Show when={props.bot.settings.purpose}>{row(settingsRow('purpose', 'Purpose'))}</Show>
-    <Show when={revisions.data || revisions.error} fallback={<Skeleton rows={1} />}>{standing()}</Show>
-    <Show when={props.bot.settings.soul}>{row(settingsRow('soul', 'Persona'))}</Show>
-    <Show when={triggers.data || triggers.error} fallback={<Skeleton rows={1} />}>
+    <Show when={!!props.bot.settings.purpose}>
+      <ConfigurationReadRow value={settingsRow('purpose', 'Purpose')} disabled={reason()} onChange={action} />
+    </Show>
+    <Show when={!!(revisions.data || revisions.error)} fallback={<Skeleton rows={1} />}>
+      <ConfigurationReadRow value={standing()} disabled={reason()} onChange={action} />
+    </Show>
+    <Show when={!!props.bot.settings.soul}>
+      <ConfigurationReadRow value={settingsRow('soul', 'Persona')} disabled={reason()} onChange={action} />
+    </Show>
+    <Show when={!!(triggers.data || triggers.error)} fallback={<Skeleton rows={1} />}>
       <Show when={triggers.error}><ErrorBanner text="Automation prompts unavailable." onRetry={triggers.reload} /></Show>
       <For each={triggers.data?.triggers} keyed={trigger => trigger.id}>{trigger => {
         const revision = useOp('trigger_revision_get', () => triggers.data?.canManage
           ? { id: trigger().id, revision: trigger().revision } : null);
-        return <Show when={trigger().settings.text}>{row({
-          key: 'automation:' + trigger().id, title: 'Automation prompt', value: trigger().settings.text,
-          source: trigger().settings.name, revision: trigger().revision, stale: !current(triggers),
-          author: botRevisionAuthor(current(revision) && revision.data?.revision === trigger().revision
-            ? revision.data?.provenance : undefined, props.bot),
-        })}</Show>;
+        return <Show when={!!trigger().settings.text}>
+          <ConfigurationReadRow value={{
+            key: 'automation:' + trigger().id, title: 'Automation prompt', value: trigger().settings.text,
+            source: trigger().settings.name, revision: trigger().revision, stale: !current(triggers),
+            author: botRevisionAuthor(current(revision) && revision.data?.revision === trigger().revision
+              ? revision.data?.provenance : undefined, props.bot),
+          }} disabled={reason()} onChange={action} />
+        </Show>;
       }}</For>
     </Show>
-    <Show when={props.bot.settings.instructions}>{row(settingsRow('instructions', 'Operator directives'))}</Show>
-    <Show when={props.bot.memory}>{row({
-      key: 'memory', title: 'Memory (bot notes)', value: props.bot.memory,
-      source: 'Bot project memory', revision: props.bot.memoryRevision || undefined, stale: props.stale,
-      author: botRevisionAuthor(current(revisions) && revisions.data?.memoryRevision?.revision === props.bot.memoryRevision
-        ? revisions.data.memoryRevision.provenance : undefined, props.bot),
-    })}</Show>
-    <InheritedRows count={inherited().length + runtimeDefaults().length}>
+    <Show when={!!props.bot.settings.instructions}>
+      <ConfigurationReadRow value={settingsRow('instructions', 'Operator directives')} disabled={reason()} onChange={action} />
+    </Show>
+    <Show when={!!props.bot.memory}>
+      <ConfigurationReadRow value={{
+        key: 'memory', title: 'Memory (bot notes)', value: props.bot.memory,
+        source: 'Bot project memory', revision: props.bot.memoryRevision || undefined, stale: props.stale,
+        author: botRevisionAuthor(current(revisions) && revisions.data?.memoryRevision?.revision === props.bot.memoryRevision
+          ? revisions.data.memoryRevision.provenance : undefined, props.bot),
+      }} disabled={reason()} onChange={action} />
+    </Show>
+    <InheritedRows count={inheritedKeys().length + runtimeDefaults().length}>
       <ConfigurationFacts rows={runtimeDefaults()} />
-      <For each={inherited()}>{value => row({ ...value, value: 'Empty default', base: undefined })}</For>
+      <For each={inheritedKeys()}>{key =>
+        <ConfigurationReadRow value={{ ...settingsRow(key, inheritedTitles[key]), value: 'Empty default', base: undefined }} disabled={reason()} onChange={action} />
+      }</For>
     </InheritedRows>
   </DetailSection>;
 }
 
 function ConfigurationReadRow(props: {
-  value: ConfigurationValue; disabled?: string; onChange: (opener: HTMLElement, value: ConfigurationValue) => void;
+  value: ConfigurationValue; disabled?: string; onChange: (event: MouseEvent, value: ConfigurationValue) => void;
 }) {
-  const v = () => props.value;
+  const v = createMemo(() => props.value);
   return <div class="bot-source-row">
     <Show when={v().base !== undefined} fallback={
       <ConfigurationFacts rows={[{ label: v().title, value: v().value }]} />
@@ -812,7 +839,7 @@ function ConfigurationReadRow(props: {
       <Button label={`Instruct bot to change ${v().title}`} name={`Instruct bot to change ${v().title} (${v().source})`}
         icon="messages-square" iconOnly kind="quiet" returnKey={'bot-change-' + v().key}
         disabledReason={props.disabled || (v().stale ? 'Read the current source before requesting a change' : undefined)}
-        onClick={e => props.onChange(e.currentTarget as HTMLElement, v())} />
+        onClick={e => props.onChange(e, v())} />
     </div>
   </div>;
 }
