@@ -2114,39 +2114,44 @@ const (
 	draftObservationMatched
 )
 
-func draftRecoveryRetainedUnlanded(project string, proof db.TaskDeliveryResult, pr deliveryMergedPR) bool {
-	if proof.TaskID == "" {
-		return true
-	}
-	return project != "" && proof.TaskID != "" && deref(proof.ProjectID) == project &&
-		!pr.Delivered && !pr.RollbackConfirmed && pr.MergedAt == "" && pr.MergeSHA == ""
+func draftRecoveryRetainedOpen(project string, proof db.TaskDeliveryResult, pr deliveryMergedPR) bool {
+	return project != "" && proof.TaskID != "" && proof.VerificationKey != "" && deref(proof.ProjectID) == project &&
+		openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) &&
+		!pr.Delivered && !pr.RollbackConfirmed && pr.ClosedAt == "" && pr.MergedAt == "" && pr.MergeSHA == "" &&
+		pr.URL != "" && pr.Repo != "" && pr.Number > 0 && pr.Branch != "" &&
+		!strings.ContainsAny(pr.URL+pr.Branch, "\r\n") && validCommitSHA(pr.HeadSHA)
 }
 
 // A persisted publishing receipt identifies the request, but only a fresh
 // successful project-scoped provider open list can confirm that it remains an
-// idle draft. An unlanded retained proof (such as an earlier failed head of the
-// same request) does not mask a newer live draft observation.
+// idle draft. An open retained proof for the same request and branch (such as
+// an earlier failed head) does not mask a newer live draft observation.
 func observedDraftRecoveryProof(q *Request, t db.Task, proof db.TaskDeliveryResult, now time.Time) (marker string, status draftObservationStatus, err error) {
 	project := deref(t.ProjectID)
 	if project == "" {
 		return "", draftObservationMissing, nil
 	}
-	var pr deliveryMergedPR
-	if proof.TaskID != "" {
-		if deref(proof.ProjectID) != project {
-			return "", draftObservationMismatch, nil
-		}
-		pr, err = scopedRetainedDelivery(q, proof)
+	var change selectedDeliveryChange
+	if proof.TaskID == "" {
+		change, err = taskRecoveryDeliveryChange(q, t, proof, deliveryMergedPR{})
 		if err != nil {
 			return "", draftObservationMissing, err
 		}
-		if !draftRecoveryRetainedUnlanded(project, proof, pr) {
+	} else {
+		pr, err := scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return "", draftObservationMissing, err
+		}
+		if !draftRecoveryRetainedOpen(project, proof, pr) {
 			return "", draftObservationMismatch, nil
 		}
-	}
-	change, err := taskRecoveryDeliveryChange(q, t, proof, pr)
-	if err != nil {
-		return "", draftObservationMissing, err
+		change, err = taskRecoveryDeliveryChangeFor(q, t, proof, pr, true)
+		if err != nil {
+			return "", draftObservationMissing, err
+		}
+		if !strings.EqualFold(change.repo, pr.Repo) || change.number != pr.Number || change.branch != pr.Branch {
+			return "", draftObservationMismatch, nil
+		}
 	}
 	if change.repoKey == "" || change.number <= 0 {
 		return "", draftObservationMismatch, nil

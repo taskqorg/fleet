@@ -209,22 +209,32 @@ func TestDeliveryRecovery(t *testing.T) {
 			}
 		}
 
-		// Retained proof from an earlier failed head does not block a fresh draft observation;
-		// landed or other-project proof does.
+		// Open retained proof from an earlier failed head of the same request allows
+		// live draft confirmation; closed, landed, or other-project proof does not.
 		proof := db.TaskDeliveryResult{TaskID: "task-1", ProjectID: ptr("fleet"), VerificationKey: "k1"}
-		if !draftRecoveryRetainedUnlanded("fleet", proof, deliveryMergedPR{Stage: string(contract.DeliveryStagePrFailed), HeadSHA: head}) {
-			t.Error("unlanded pr_failed retained proof should allow live draft observation")
+		openPR := deliveryMergedPR{
+			Repo: "taskqorg/fleet", Number: 3034, URL: "https://github.com/taskqorg/fleet/pull/3034",
+			Branch: branch, HeadSHA: head, Stage: string(contract.DeliveryStagePrFailed),
 		}
-		if !draftRecoveryRetainedUnlanded("fleet", proof, deliveryMergedPR{Stage: "closed", ClosedAt: ended.Format(time.RFC3339)}) {
-			t.Error("unlanded closed retained proof should allow live draft observation")
+		if !draftRecoveryRetainedOpen("fleet", proof, openPR) {
+			t.Error("open pr_failed retained proof should allow live draft observation of the same request")
 		}
-		if draftRecoveryRetainedUnlanded("fleet", proof, deliveryMergedPR{Stage: string(contract.DeliveryStageInstalled), Delivered: true}) {
+		closedPR := openPR
+		closedPR.Stage, closedPR.ClosedAt = "closed", ended.Format(time.RFC3339)
+		if draftRecoveryRetainedOpen("fleet", proof, closedPR) {
+			t.Error("closed retained proof must not allow draft observation")
+		}
+		deliveredPR := openPR
+		deliveredPR.Stage, deliveredPR.Delivered = string(contract.DeliveryStageInstalled), true
+		if draftRecoveryRetainedOpen("fleet", proof, deliveredPR) {
 			t.Error("delivered retained proof must block draft observation")
 		}
-		if draftRecoveryRetainedUnlanded("fleet", proof, deliveryMergedPR{Stage: string(contract.DeliveryStageMerged), MergedAt: ended.Format(time.RFC3339), MergeSHA: other}) {
+		mergedPR := openPR
+		mergedPR.Stage, mergedPR.MergedAt, mergedPR.MergeSHA = string(contract.DeliveryStageMerged), ended.Format(time.RFC3339), other
+		if draftRecoveryRetainedOpen("fleet", proof, mergedPR) {
 			t.Error("merged retained proof must block draft observation")
 		}
-		if draftRecoveryRetainedUnlanded("other", proof, deliveryMergedPR{Stage: string(contract.DeliveryStagePrOpen)}) {
+		if draftRecoveryRetainedOpen("other", proof, openPR) {
 			t.Error("other-project retained proof must block draft observation")
 		}
 	})
