@@ -14,7 +14,7 @@ The owner's standing principles on one screen. Every design or UI session, and e
 
 Every screen serves these three, in this order. A rule below that conflicts with them is changed, not worked around.
 
-1. **Glance.** Open Fleet and see at once who works, how much work is in flight and what is stuck. Detail is one click away, never in the way.
+1. **Glance.** Open Fleet and see at once who works, how much work is in flight and what is stuck. Detail is one click away, never in the way. Operators independently check Fleet. Choose what to show and how to group and align it so people can compare related facts, spot patterns and anomalies automation missed, and verify fixes.
 2. **Work through conversation.** Every job, operator or architect, is done by talking to a session: a bot or a project PM. The same session is reached from Conversations and from Telegram. Live is the entry screen.
 3. **Details on demand.** Show what a person needs to understand and to talk. Ids, metrics, tool calls, cost and qualifiers fold away and open on click.
 

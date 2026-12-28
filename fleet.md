@@ -31,7 +31,7 @@ See [workspace navigation and installation](docs/contracts/operator-interface.md
 
 Discuss and assign work primarily in ordinary product manager (PM) conversations. Choose an agent with role-specific instructions, tools and project access. These conversations can span related projects and are distinct from permanent project channels. They have no separate request object.
 
-Operators configure projects and tasks, track work and spend, resolve decisions and inspect and accept results. The [operator interface contract](docs/contracts/operator-interface.md#operator-interface) defines bot navigation, spending and live list behavior.
+Operators configure projects and tasks, track work and spend, resolve decisions and inspect and accept results. The [operator interface contract](docs/contracts/operator-interface.md#operator-interface) defines bot navigation, spending and live list behavior; the [principles card](docs/design-system/owner-rules.md#principles-card) governs how screens support glance and independent operator checks.
 
 ## Architect interface
 
