@@ -252,7 +252,7 @@ INSERT INTO delivery_sample(project_id, repo, at, payload) VALUES (@project_id, 
 DELETE FROM delivery_sample WHERE at < now() - interval '7 days';
 
 -- name: DeliverySamples :many
-SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= @since AND at <= @until ORDER BY at, seq;
+SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= @since ORDER BY at, seq;
 
 -- name: DeliveryHostsSeen :many
 -- Every host's observation as the delivery reads it: last seen (ms, 0 when never), executor version and update.

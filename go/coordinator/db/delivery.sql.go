@@ -705,13 +705,8 @@ func (q *Queries) DeliverySamplePrune(ctx context.Context) error {
 }
 
 const deliverySamples = `-- name: DeliverySamples :many
-SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= $1 AND at <= $2 ORDER BY at, seq
+SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= $1 ORDER BY at, seq
 `
-
-type DeliverySamplesParams struct {
-	Since time.Time
-	Until time.Time
-}
 
 type DeliverySamplesRow struct {
 	ProjectID string
@@ -720,8 +715,8 @@ type DeliverySamplesRow struct {
 	Payload   []byte
 }
 
-func (q *Queries) DeliverySamples(ctx context.Context, arg DeliverySamplesParams) ([]DeliverySamplesRow, error) {
-	rows, err := q.db.Query(ctx, deliverySamples, arg.Since, arg.Until)
+func (q *Queries) DeliverySamples(ctx context.Context, since time.Time) ([]DeliverySamplesRow, error) {
+	rows, err := q.db.Query(ctx, deliverySamples, since)
 	if err != nil {
 		return nil, err
 	}

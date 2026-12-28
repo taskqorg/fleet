@@ -35,11 +35,11 @@ import (
 // deliveryState: the last pass, per repository (lower-case owner/name). A repository listed by several projects is read
 // once; a caller sees it when it may see any of those projects.
 type deliveryState struct {
-	refreshedAt *string
-	source      contract.DeliverySource
-	repos       map[string]*deliveryRepo
-	samples     []contract.DeliverySample
-	samplesAt   *time.Time
+	refreshedAt  *string
+	source       contract.DeliverySource
+	repos        map[string]*deliveryRepo
+	samples      []contract.DeliverySample
+	samplesSince *time.Time
 }
 
 type deliveryNotificationRetry struct {
@@ -815,13 +815,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		counts[t.projects[0]+" "+t.slug] = c
 	}
 	repositories.End(repoErr)
-	samplesCtx, samplesSpan := deliverySpan(ctx, "samples")
-	samples, err := deliverySamples(samplesCtx, a, counts, now)
-	samplesSpan.End(err)
-	if err != nil {
-		log.Printf("delivery samples: %v", err)
-	}
-	next := deliveryState{source: contract.DeliverySourcePublic, repos: repos, samples: samples, samplesAt: &now, refreshedAt: ptr(now.Format(time.RFC3339))}
+	next := deliveryState{source: contract.DeliverySourcePublic, repos: repos, refreshedAt: ptr(now.Format(time.RFC3339))}
 	if keyed {
 		next.source = contract.DeliverySourceKey
 	}
@@ -830,7 +824,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	}
 	// Persist the observation even when an optional delivery-state notification
 	// fails. Problems, authority and GC use the committed observations below.
-	err = publishDeliveryProjection(ctx, a, &next)
+	err = publishDeliveryProjection(ctx, a, &next, counts, now)
 	if err != nil {
 		log.Printf("delivery snapshot: %v", err)
 	} else if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -1330,32 +1324,36 @@ func versionLess(a, b string) bool {
 	return len(x) < len(y)
 }
 
-// deliverySamples records this read's counts of each repository (one delivery_sample row each) and returns the last 24
-// hours. Written without a change row: nobody watches samples live, the page reads them with the status.
-func deliverySamples(ctx context.Context, a *App, counts map[string]map[string]int64, now time.Time) ([]contract.DeliverySample, error) {
-	if len(counts) > 0 {
-		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			for k, c := range counts { // per "<first project> <owner/repo>": one sample per repository
-				p, repo, _ := strings.Cut(k, " ")
-				if err := q.db().DeliverySampleAdd(q.ctx(), db.DeliverySampleAddParams{ProjectID: p, Repo: &repo, At: now, Payload: jsonBytes(c)}); err != nil {
-					return err
-				}
-			}
-			return q.db().DeliverySamplePrune(q.ctx())
-		}); err != nil {
-			return nil, err
-		}
+// buildDeliverySampleAdds prepares this read's counts (one delivery_sample row per repository) for atomic
+// insertion with the snapshot and for the in-memory projection.
+func buildDeliverySampleAdds(counts map[string]map[string]int64, now time.Time) ([]db.DeliverySampleAddParams, []contract.DeliverySample) {
+	if len(counts) == 0 {
+		return nil, nil
 	}
-	var out []contract.DeliverySample
-	err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		out, err = loadDeliverySamples(q, now.Add(-24*time.Hour), now)
-		return err
-	})
-	return out, err
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	adds := make([]db.DeliverySampleAddParams, 0, len(keys))
+	out := make([]contract.DeliverySample, 0, len(keys))
+	atStr := now.UTC().Format(time.RFC3339)
+	for _, k := range keys { // per "<first project> <owner/repo>": one sample per repository
+		c := counts[k]
+		p, repo, _ := strings.Cut(k, " ")
+		repoCopy := repo
+		adds = append(adds, db.DeliverySampleAddParams{ProjectID: p, Repo: &repoCopy, At: now, Payload: jsonBytes(c)})
+		s := contract.DeliverySample{At: atStr, ProjectId: p, Counts: c}
+		if repoCopy != "" {
+			s.Repo = &repoCopy
+		}
+		out = append(out, s)
+	}
+	return adds, out
 }
 
-func loadDeliverySamples(q *Request, since, until time.Time) ([]contract.DeliverySample, error) {
-	rs, err := q.db().DeliverySamples(q.ctx(), db.DeliverySamplesParams{Since: since, Until: until})
+func loadDeliverySamples(q *Request, since time.Time) ([]contract.DeliverySample, error) {
+	rs, err := q.db().DeliverySamples(q.ctx(), since)
 	if err != nil {
 		return nil, err
 	}
@@ -1382,10 +1380,31 @@ func deliveryKeylessDue(now, last time.Time) bool {
 }
 
 // Advance the observed state independently of the optional event. Serialize
-// commits so a later pass cannot overwrite an unacknowledged comparison.
-func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState) error {
+// commits so a later pass cannot overwrite an unacknowledged comparison or
+// interleave delivery_sample rows with delivery_snapshot.
+func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState, counts map[string]map[string]int64, now time.Time) error {
 	deliveryPublishMu.Lock()
 	defer deliveryPublishMu.Unlock()
+	var sampleAdds []db.DeliverySampleAddParams
+	if !now.IsZero() {
+		since := now.UTC().Truncate(time.Microsecond).Add(-24 * time.Hour)
+		var newSamples []contract.DeliverySample
+		sampleAdds, newSamples = buildDeliverySampleAdds(counts, now)
+		samplesCtx, samplesSpan := deliverySpan(ctx, "samples")
+		var existingSamples []contract.DeliverySample
+		samplesErr := a.store.Read(samplesCtx, nil, func(q *Request) (err error) {
+			existingSamples, err = loadDeliverySamples(q, since)
+			return err
+		})
+		samplesSpan.End(samplesErr)
+		if samplesErr != nil {
+			log.Printf("delivery samples: %v", samplesErr)
+		}
+		samples := append(existingSamples, newSamples...)
+		sort.Slice(samples, func(i, j int) bool { return samples[i].At < samples[j].At })
+		next.samples = samples
+		next.samplesSince = &since
+	}
 	deliveryMu.Lock()
 	previous := deliveryLast
 	baseline := previous
@@ -1430,6 +1449,16 @@ func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState)
 	mergesJSON := deduplicateSessionMerges(merges)
 
 	saveAtomic := func(q *Request, payload []byte) error {
+		if len(sampleAdds) > 0 {
+			for _, add := range sampleAdds {
+				if err := q.db().DeliverySampleAdd(q.ctx(), add); err != nil {
+					return err
+				}
+			}
+			if err := q.db().DeliverySamplePrune(q.ctx()); err != nil {
+				return err
+			}
+		}
 		if err := writeDeliveryStageChanges(q, stageChanges); err != nil {
 			return err
 		}

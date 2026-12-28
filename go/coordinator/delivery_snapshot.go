@@ -22,7 +22,7 @@ type deliverySnapshot struct {
 	Source               contract.DeliverySource     `json:"source"`
 	Repos                map[string]deliverySnapRepo `json:"repos"`
 	Samples              []contract.DeliverySample   `json:"samples,omitempty"`
-	SamplesThrough       *time.Time                  `json:"samplesThrough,omitempty"`
+	SamplesSince         *time.Time                  `json:"samplesSince,omitempty"`
 	NotificationBaseline *deliverySnapshot           `json:"notificationBaseline,omitempty"`
 	NotificationProjects map[string]bool             `json:"notificationProjects,omitempty"`
 }
@@ -58,8 +58,8 @@ func (p deliverySnapPR) deliveryMerge() deliveryMergedPR {
 }
 
 func snapshotOf(s deliveryState) deliverySnapshot {
-	// Samples already live in delivery_sample and are restored up to SamplesThrough on startup.
-	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, SamplesThrough: s.samplesAt}
+	// Samples commit atomically with the snapshot in delivery_sample and are restored from SamplesSince on startup.
+	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, SamplesSince: s.samplesSince}
 	for key, r := range s.repos {
 		prs := []deliverySnapPR{}
 		for _, pr := range r.delivered {
@@ -76,7 +76,7 @@ func snapshotOf(s deliveryState) deliverySnapshot {
 }
 
 func (s deliverySnapshot) state() deliveryState {
-	out := deliveryState{refreshedAt: s.RefreshedAt, source: s.Source, repos: map[string]*deliveryRepo{}, samples: s.Samples, samplesAt: s.SamplesThrough}
+	out := deliveryState{refreshedAt: s.RefreshedAt, source: s.Source, repos: map[string]*deliveryRepo{}, samples: s.Samples, samplesSince: s.SamplesSince}
 	for key, r := range s.Repos {
 		prs := []deliveryMergedPR{}
 		for _, p := range r.Delivered {
@@ -103,8 +103,8 @@ func deliveryRestore(ctx context.Context, a *App) {
 			decodeErr = err
 			return nil
 		}
-		if len(s.Samples) == 0 && s.SamplesThrough != nil {
-			samples, err := loadDeliverySamples(q, s.SamplesThrough.Add(-24*time.Hour), *s.SamplesThrough)
+		if len(s.Samples) == 0 && s.SamplesSince != nil {
+			samples, err := loadDeliverySamples(q, *s.SamplesSince)
 			if err != nil {
 				return err
 			}
@@ -167,7 +167,7 @@ func deliverySnapshotBytes(s deliveryState, pending *deliveryNotificationRetry) 
 	next := snapshotOf(s)
 	if pending != nil {
 		baseline := snapshotOf(pending.baseline)
-		baseline.Samples = nil
+		baseline.Samples, baseline.SamplesSince = nil, nil
 		for key, repo := range baseline.Repos {
 			repo.Delivered, repo.GitLabInstalls = nil, nil
 			baseline.Repos[key] = repo
