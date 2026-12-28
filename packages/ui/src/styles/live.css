@@ -2110,7 +2110,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .live .live-signals-list .lead time { margin-inline-start: 0; }
 }
 @media (max-width: 560px) {
-  .live .live-signals-list :is(.incident:not([open]) > summary > span:nth-child(2), .unit.bots > summary > .question-preview) {
+  .live .live-signals-list .incident:not([open]) > summary > span:nth-child(2) {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -2129,4 +2129,15 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .live .live-side { --line-height-row: var(--size-hit-phone); }
   .live .live-cols { --detail-hit: var(--size-hit-phone); }
   .live .live-delivery :is(.hp-count, .hp-read button, button.hp-toggle, .live-delivery-group summary, .hp-picks button) { min-block-size: var(--size-hit-phone); }
+}
+
+/* Open questions: two short topics, each truncated on its own; stacked on a phone. */
+.live .live-signals-list .unit.bots > summary > span.question-preview { display: flex; justify-content: flex-end; gap: var(--space-3); margin-inline-start: var(--space-3); min-inline-size: 0; }
+.live .live-signals-list .question-preview > span { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live .live-signals-list .question-preview > span + span { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-3); }
+.live .live-signals-list .question-preview > .outside { flex: none; }
+@media (max-width: 560px) {
+  .live .live-signals-list .unit.bots > summary > span.question-preview { flex-direction: column; align-items: flex-end; gap: 0; }
+  .live .live-signals-list .question-preview > span { max-inline-size: 100%; }
+  .live .live-signals-list .question-preview > span + span { border: 0; padding: 0; }
 }

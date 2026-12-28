@@ -1402,7 +1402,8 @@ CREATE TABLE problem (
   "target_kind" text NOT NULL,
   "target_id" text NOT NULL,
   "defect_class" text NOT NULL,
-  "disposition_until" timestamp with time zone
+  "disposition_until" timestamp with time zone,
+  "observation" jsonb
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,

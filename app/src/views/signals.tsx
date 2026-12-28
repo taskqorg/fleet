@@ -31,6 +31,11 @@ function problemCategory(row: ProblemRow) {
 }
 
 function problemTitle(row: ProblemRow) {
+  const seen = row.impact?.symptom ? undefined : row.observation;
+  if (seen) {
+    const project = (row.data as { bugsinkProject?: unknown } | null)?.bugsinkProject;
+    return [typeof project === 'string' && project, seen.operation, seen.codes.join(' / ')].filter(Boolean).join(' · ');
+  }
   const raw = (row.impact?.symptom || row.text).split('\n')[0].trim();
   const bugsinkReopen = raw.match(/^Reopened: this error issue was closed here as fixed, but it is still unresolved in Bugsink project ([^\s]+).*?(?:\(issue ([^)]+)\))?/i);
   if (bugsinkReopen) {
@@ -253,12 +258,6 @@ export function Signals(p: DisclosureMemory & {
     return counts;
   });
 
-  const questionPreview = () => {
-    const names = groups().needs.slice(0, 2).map(r => questionTitle(r));
-    const outside = outsideBuckets()?.needs;
-    return [names.join(' · '), outside ? `${outside} outside` : ''].filter(Boolean).join(' · ');
-  };
-
   const otherSummary = () => {
     const parts: string[] = [];
     if (workingAndWatchingKnown()) {
@@ -281,7 +280,10 @@ export function Signals(p: DisclosureMemory & {
       .replace(/^T-[A-Z0-9]+-\d+\s*(?:[·:-]\s*)?/, '')
       .replace(/https?:\/\/\S+/g, '')
       .trim();
-    const nextStep = workLine || (tracked ? 'Open tracked task' : '');
+    const seen = problem.observation;
+    const change = problem.workChange;
+    const observed = seen && [`Events ${formatShortDate(seen.observedOn)}`, change && `${change.kind} ${change.kind === 'MR' ? '!' : '#'}${change.number}`].filter(Boolean).join(' · ');
+    const nextStep = workLine || observed || (tracked ? 'Open tracked task' : '');
     const rep = repeatLabel(problem);
     return <>
       <Disclosure cls="unit incident" open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
@@ -340,7 +342,10 @@ export function Signals(p: DisclosureMemory & {
         <Disclosure cls="unit bots" open={p.groupOpen('live-problems-needs')} onToggle={open => p.onGroupToggle('live-problems-needs', open)}
           summary={<><LiveChevron />
             <span><span class={groups().needs.length ? 'ask' : undefined}>Open questions</span> <span class="mono ref">{scopedKnown() ? groups().needs.length : '–'}</span></span>
-            <span class="end question-preview">{questionPreview()}</span>
+            <span class="end question-preview">
+              <For each={groups().needs.slice(0, 2)} keyed={r => r.problem.id}>{row => <span>{row().problem.topic ?? questionTitle(row())}</span>}</For>
+              <Show when={outsideBuckets()?.needs}>{count => <span class="outside">{count()} outside</span>}</Show>
+            </span>
           </>}>
           <Show when={groups().needs.length} fallback={<p class="info">{scopedKnown() ? 'No open questions.' : 'Total unconfirmed.'}</p>}>
             <For each={groups().needs} keyed={r => r.problem.id}>{row =>
