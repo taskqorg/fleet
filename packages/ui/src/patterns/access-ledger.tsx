@@ -82,9 +82,8 @@ function runAvailabilityCell(
     if (!runtime) return { text: 'Unverified', tone: '' };
     if (runtime.sandboxWrite === 'failed') return { text: 'Blocked · sandbox write', tone: 't-danger' };
     if (runtime.sandboxWrite === 'not-measured') return { text: 'Sandbox write measuring', tone: 't-attention' };
-    if (runtime.sandboxWrite !== 'passed' && !runtime.hasSandboxWriteCapability) {
-      return { text: 'Blocked · sandbox write', tone: 't-danger' };
-    }
+    if (runtime.sandboxWrite === 'unknown') return { text: 'Unverified', tone: '' };
+    if (!runtime.hasSandboxWriteCapability) return { text: 'Blocked · sandbox write', tone: 't-danger' };
   }
   if (host.readiness === 'ready') return { text: 'Available', tone: '' };
   return { text: 'Unverified', tone: '' };

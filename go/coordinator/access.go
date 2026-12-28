@@ -238,17 +238,9 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		if err != nil {
 			return nil, err
 		}
-		pendingRows, err := q.db().AccountPendingBindings(q.ctx(), a.ID)
+		claimedOther, err := claimedAccountBindings(q, a.ID)
 		if err != nil {
 			return nil, err
-		}
-		pendingOther := map[string]map[string]bool{}
-		for _, p := range pendingRows {
-			host := deref(p.HostID)
-			if pendingOther[host] == nil {
-				pendingOther[host] = map[string]bool{}
-			}
-			pendingOther[host][p.Binding] = true
 		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
@@ -268,7 +260,7 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		}
 		for i := range item.Hosts {
 			h := &item.Hosts[i]
-			applyAccessHostSignIn(h, accountHostOf(hostLogins, h.HostId), pendingOther[h.HostId][h.Binding], activeLogin[h.HostId])
+			applyAccessHostSignIn(h, accountHostOf(hostLogins, h.HostId), claimedOther[h.HostId][h.Binding], activeLogin[h.HostId])
 		}
 		if name := paused[quotaID]; quotaID != a.ID && name != "" {
 			item.State, item.StateText = contract.AccessStatePaused, "Paused with "+name
