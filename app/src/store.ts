@@ -628,7 +628,10 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   const flight = f, reader: DocReader = { fetch, revalidate: opts?.revalidate, afterCurrent: opts?.afterCurrent }; flight.readers.add(reader);
   const entry = docEntry(name);
   if (opts?.name) { entry.name = opts.name; entry.request = opts.request; }
-  if (opts?.liveObservation) entry.liveObservation = true;
+  if (opts?.liveObservation && !entry.liveObservation) {
+    entry.liveObservation = true;
+    if (entry.signal.peek()?.data || flight.active > 0) invalidateDoc(entry);
+  }
   touchDoc(name, entry);
   const positioned = positionRead(entry.name, entry.request) && opts?.maxAge !== 0;
   const mount = () => {
@@ -1115,7 +1118,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
         reloadFn = () => {};
         return;
       }
-      const maxAge = opts.revalidate ? 0 : every ? Math.min(LEGACY_FRESH_MS, every) : LEGACY_FRESH_MS;
+      const maxAge = opts.revalidate || opts.liveObservation ? 0 : every ? Math.min(LEGACY_FRESH_MS, every) : LEGACY_FRESH_MS;
       const defer = () => {
         if (!hiddenTab() && (!interactionLock || bypassInteraction(name, req))) return false;
         for (const x of mounted) if (x.key === k) deferred.add(x);
