@@ -1,9 +1,10 @@
-// Who may run a delivery check that needs Fleet telemetry (docs/contracts/task-lifecycle.md, Verifier role).
+// Who may run a delivery check that needs Fleet telemetry or a Problem's history (docs/contracts/task-lifecycle.md, Verifier role).
 package main
 
 import (
 	"encoding/json"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,8 +16,11 @@ const (
 	deliveryNoVerifier = "no_verifier"
 )
 
-// deliveryTelemetryReads: the Fleet reads a check run can get. A run gets only those its gap report named.
-var deliveryTelemetryReads = []string{"telemetry_query", "telemetry_summary", "telemetry_trace"}
+// deliveryReads: the Fleet reads a check run can get. A run gets only those its gap report named.
+var (
+	deliveryReads           = []string{"problem_get", "problem_history", "telemetry_query", "telemetry_summary", "telemetry_trace"}
+	deliveryProblemReadName = regexp.MustCompile(`\bproblem_(?:get|history)\b`)
+)
 
 type deliveryCheckSession struct {
 	Key    string   `json:"key"`
@@ -54,13 +58,61 @@ func deliveryRoleReads(t db.Task, summary string) []string {
 			continue
 		}
 		read := strings.TrimPrefix(strings.TrimSpace(value), "tool:")
-		if !slices.Contains(deliveryTelemetryReads, read) {
+		if !slices.Contains(deliveryReads, read) {
 			return nil
 		}
 		reads = append(reads, read)
 	}
 	slices.Sort(reads)
 	return slices.Compact(reads)
+}
+
+// deliveryRepairedReads: the Problem reads a gap report names in any wording, for a report written before its run could
+// declare them. Only a designated, installed repair asks, so the check is not a replay of the reporting run.
+func deliveryRepairedReads(t db.Task, summary string) []string {
+	if designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t) {
+		return nil
+	}
+	summary = strings.ToLower(summary)
+	reads := deliveryRoleReads(t, summary)
+	if reads == nil {
+		if strings.Contains(summary, "missing capability:") {
+			return nil // a declared capability that no role read supplies
+		}
+		reads = deliveryProblemReadName.FindAllString(summary, -1)
+		slices.Sort(reads)
+		reads = slices.Compact(reads)
+	}
+	if slices.ContainsFunc(reads, func(read string) bool { return !deliveryProblemReadName.MatchString(read) }) {
+		return nil
+	}
+	return reads
+}
+
+// deliveryCheckProblem keeps a check run's Problem reads inside its task's project, under the director's current grant.
+func deliveryCheckProblem(q *Request, p db.Problem) error {
+	if q.checkProject != "" && (deref(p.ProjectID) != q.checkProject || !mayAccessProjectID(q.person, q.checkProject)) {
+		return errNotFound
+	}
+	return nil
+}
+
+// deliveryCheckTakeovers names what the run can read: problem_get and problem_history need a code, and it cannot list.
+func deliveryCheckTakeovers(q *Request, t db.Task) (string, error) {
+	s, err := liveCheckSubjectFor(q, t)
+	if err != nil || s.installedAt.IsZero() {
+		return "", err
+	}
+	targets, err := q.db().TaskDeliveryCheckTakeovers(q.ctx(), db.TaskDeliveryCheckTakeoversParams{
+		ProjectID: s.projectID, Since: tsOf(&s.installedAt),
+	})
+	if err != nil || len(targets) == 0 {
+		return "", err
+	}
+	for i := range targets {
+		targets[i] = strings.TrimPrefix(targets[i], "problem:")
+	}
+	return "\nProblems of this project with a takeover acceptance recorded since the installation, latest first (at most 40): " + strings.Join(targets, ", ") + ".", nil
 }
 
 // deliveryCheckOperations: the reads as tools of this profile and director, or why the run gets none.
@@ -84,9 +136,11 @@ func deliveryCheckOperations(profile json.RawMessage, person *Person, reads []st
 	return out, ""
 }
 
+func telemetryReadName(read string) bool { return strings.HasPrefix(read, "telemetry_") }
+
 // measuringReads: the summary saves no measurement, so a check named only by it also gets the read that does.
 func measuringReads(reads []string) []string {
-	if slices.Contains(reads, "telemetry_query") || slices.Contains(reads, "telemetry_trace") {
+	if !slices.Contains(reads, "telemetry_summary") || slices.Contains(reads, "telemetry_query") || slices.Contains(reads, "telemetry_trace") {
 		return reads
 	}
 	return append(slices.Clone(reads), "telemetry_query")
@@ -145,9 +199,19 @@ func deliveryCheckVerifier(q *Request, t db.Task, gap *agentExecution, reads []s
 // admitRoleDeliveryCheck starts the check in its own read session of the verifier's role. The author's conversation
 // and originals stay as they are.
 func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestID, input, key string, reads []string, v deliveryVerifier, placement deliveryCheckPlacement) (*agentExecution, error) {
-	input += "\nThis run has these Fleet reads for the check: " + strings.Join(measuringReads(reads), ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass." +
-		" Fleet saves each telemetry_query and telemetry_trace reply; its measurement says complete or why not. Read a closed window that starts after the installation and ends before now." +
-		" A passing summary names each measurement behind it on its own line, Measurement: <id>, at least one with a count above zero, and states the unit, the denominator and the comparison."
+	input += "\nThis run has these Fleet reads for the check: " + strings.Join(measuringReads(reads), ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass."
+	if slices.ContainsFunc(reads, telemetryReadName) {
+		input += " Fleet saves each telemetry_query and telemetry_trace reply; its measurement says complete or why not. Read a closed window that starts after the installation and ends before now." +
+			" A passing summary names each measurement behind it on its own line, Measurement: <id>, at least one with a count above zero, and states the unit, the denominator and the comparison."
+	}
+	if slices.ContainsFunc(reads, deliveryProblemReadName.MatchString) {
+		input += " Do not change a Problem. In the summary name each observed Problem code, the event numbers from its history and what is current now. A Problem whose work names another task still counts. An event from before the installation is not a pass."
+		takeovers, err := deliveryCheckTakeovers(q, t)
+		if err != nil {
+			return nil, err
+		}
+		input += takeovers
+	}
 	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
 		return admitFreshDeliveryCheck(q, t, gap, requestID, input, func(s *agentSession) {
 			s.Role, s.RoleProfile, s.AgentConfig = v.role, v.profileID, jsonBytes(v.profile)
@@ -180,6 +244,9 @@ func deliveryCheckWriteRefusal(q *Request, executionID, key, summary string) (st
 	}
 	if _, refusal := deliveryCheckOperations(e.AgentConfig, person, check.Reads); refusal != "" {
 		return refusal, nil
+	}
+	if !slices.ContainsFunc(check.Reads, telemetryReadName) {
+		return "", nil // a Problem's history has no saved measurement
 	}
 	link, err := q.db().AgentExecutionLink(q.ctx(), executionID)
 	if err != nil {

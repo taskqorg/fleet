@@ -15,6 +15,9 @@ func problemHistoryOp(q *Request, r *contract.ProblemHistoryRequest) (contract.P
 		return contract.ProblemHistoryReply{}, fail(400, "Expected a Problem id or code, a positive before cursor and a limit from 1 to 500")
 	}
 	p, err := problemFind(q, r.Id, "")
+	if err == nil {
+		err = deliveryCheckProblem(q, p)
+	}
 	if err != nil {
 		return contract.ProblemHistoryReply{}, err
 	}

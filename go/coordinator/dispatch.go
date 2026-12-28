@@ -501,6 +501,7 @@ type dispatchHost struct {
 	Holder             *string
 	Intake             *string
 	MaxConcurrent      *int64
+	RescueTaskID       *string
 	FleetMaxBytes      *int64
 	ClaudeBestUsesOpus bool
 	Platform           string
@@ -593,7 +594,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		if !h.executes() {
 			continue
 		}
-		v := dispatchHost{ID: h.ID, ProjectID: h.ProjectID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent, FleetMaxBytes: h.FleetMaxBytes}
+		v := dispatchHost{ID: h.ID, ProjectID: h.ProjectID, Holder: h.Holder, Intake: h.Intake, MaxConcurrent: h.MaxConcurrent, RescueTaskID: h.RescueTaskID, FleetMaxBytes: h.FleetMaxBytes}
 		_ = lenientDecode(h.Harnesses, &v.Harnesses)
 		if h.intermittent() {
 			intermittent[h.ID] = true
@@ -2167,7 +2168,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
-			if slots > 0 && k.running[id] >= slots {
+			if slotsFull(k.running[id], slots, hv.RescueTaskID, e.TaskID) {
 				skip(RefusalHostConcurrency, fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
 				continue
 			}
@@ -2382,6 +2383,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	}); err != nil {
 		return err
 	}
+	ids = a.queueOrder(ctx, ids)
 	var passErr error
 	// A placed start no host has taken yet is placed again when its subscription went away (dispatch_replace.go).
 	for _, id := range placed {
@@ -3382,6 +3384,15 @@ func effectiveHostConcurrencyLimit(maxConcurrent *int64, configured bool, load *
 		return *load.Cpus
 	}
 	return defaultHostConcurrencyLimit
+}
+
+// slotsFull: the host takes no further run of this task. The task its holder approved for recovery
+// (hosts_update rescueTaskId) may take one slot over the limit; every other admission check still applies to it.
+func slotsFull(running, slots int64, rescueTaskID, taskID *string) bool {
+	if slots <= 0 || running < slots {
+		return false
+	}
+	return running > slots || rescueTaskID == nil || taskID == nil || *rescueTaskID != *taskID
 }
 
 func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -289,8 +291,114 @@ func browserInteractionSmoke(t *testing.T) {
 	browserFullScreenshotSmoke(t, executable, os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"))
 }
 
+// Page zoom on a granted read-only verification target through the installed unit: 100, 125, 200 and 100 again, with
+// the grant's header, no write, no other origin, and an end of the browser when the grant goes.
+func browserLiveZoomSmoke(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	var writes, outsideRequests atomic.Int32
+	outside := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { outsideRequests.Add(1) }))
+	defer outside.Close()
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-DAM-Verification-Token") != browserTestToken {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><meta name="viewport" content="width=device-width"><title>live</title><body>live</body>`))
+	}))
+	defer fixture.Close()
+	noErr(t, os.MkdirAll(filepath.Join(dir, "captures"), 0o700))
+	grant := filepath.Join(dir, "granted")
+	noErr(t, os.WriteFile(grant, nil, 0o600))
+	owner := filepath.Join(dir, "owner")
+	noErr(t, os.WriteFile(owner, []byte("#!/bin/sh\ntest -e '"+grant+"'\n"), 0o700))
+	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE"),
+		"previewOrigins": []string{browserTestPreview}, "captureDir": filepath.Join(dir, "captures"), "timeoutMs": 60000,
+		"zoomReplaySocket": envOr("FLEET_ZOOM_REPLAY_SOCKET", zoomReplaySocketPath), "ownedExecutor": owner,
+		"checkGeneration": true, "generationCheckMs": 60000, "requestOutcomeOps": M{},
+		"production": M{"origin": fixture.URL, "managed": true, "fleetReadOnly": true, "capture": true}}
+	evaluate := func(expression, want string) browserStep {
+		return browserStep{"evaluate", M{"expression": expression},
+			fmt.Sprintf(`{"result":%s,"url":"%s/live","title":"live"}`, want, fixture.URL)}
+	}
+	configured := func(percent int) browserStep {
+		return browserStep{"zoom", M{"percent": percent}, fmt.Sprintf(`{"status":"configured","percent":%d,"origin":%q}`, percent, fixture.URL)}
+	}
+	page := browserStep{"navigate", M{"url": fixture.URL + "/live"}, fmt.Sprintf(`{"result":null,"url":"%s/live","title":"live"}`, fixture.URL)}
+	blocked := func(url, method string) browserStep {
+		return evaluate(fmt.Sprintf(`fetch(%q,{method:%q}).then(()=>'sent',()=>'blocked')`, url, method), `"blocked"`)
+	}
+	var steps []browserStep
+	for _, percent := range []int{100, 125, 200, 100} {
+		steps = append(steps,
+			configured(percent),
+			browserStep{"navigate", M{"url": browserTestPreview}, ""},
+			page,
+			// The window itself, with no viewport override.
+			evaluate(`[innerWidth, Math.round(devicePixelRatio * 100), visualViewport.scale]`,
+				fmt.Sprintf("[%d,%d,1]", 144000/percent, percent)),
+			blocked("/write", "POST"), blocked(outside.URL, "GET"),
+			browserStep{"close", M{}, "Browser closed"})
+	}
+	browserReplies(t, cfg, dir, browserTestAccess(fixture.URL), steps)
+	// A grant that is gone ends the open browser: the next call reaches nothing.
+	c := browserCommand(cfg, dir, false)
+	pipe, err := browserPipe(browserTestAccess(fixture.URL))
+	noErr(t, err)
+	defer pipe.Close()
+	c.ExtraFiles = []*os.File{pipe}
+	in, err := c.StdinPipe()
+	noErr(t, err)
+	out, err := c.StdoutPipe()
+	noErr(t, err)
+	noErr(t, c.Start())
+	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
+	replies := bufio.NewReader(out)
+	call := func(name string, args M) M {
+		_, err := io.WriteString(in, enc(M{"id": 1, "method": "tools/call", "params": M{"name": name, "arguments": args}})+"\n")
+		noErr(t, err)
+		line, err := replies.ReadString('\n')
+		noErr(t, err)
+		return decM(strings.TrimSpace(line))
+	}
+	call("zoom", M{"percent": 200})
+	// A viewport set before the page belongs to the zoomed browser and keeps the zoom.
+	call("emulate", M{"viewport": "desktop", "colorScheme": "dark"})
+	call("navigate", M{"url": fixture.URL + "/live"})
+	const measure = `[innerWidth, innerHeight, devicePixelRatio].join()`
+	if got := jStr(decM(jStr(jArr(call("evaluate", M{"expression": measure}), "result", "content")[0], "text")), "result"); got != "720,450,2" {
+		t.Fatalf("200%% with a viewport: %s", got)
+	}
+	noErr(t, os.Remove(grant))
+	if reply := call("read", M{}); !strings.Contains(jStr(reply, "error", "message"), "[authority-changed]") {
+		t.Errorf("revoked grant: %s", enc(reply))
+	}
+	noErr(t, in.Close())
+	noErr(t, c.Wait())
+	if writes.Load() != 0 || outsideRequests.Load() != 0 {
+		t.Errorf("writes %d, requests to another origin %d", writes.Load(), outsideRequests.Load())
+	}
+	cfg["zoomReplaySocket"] = filepath.Join(dir, "absent.sock")
+	browserReplies(t, cfg, dir, browserTestAccess(fixture.URL), []browserStep{
+		configured(200),
+		{"navigate", M{"url": fixture.URL + "/live"}, ""},
+	})
+	delete(cfg, "zoomReplaySocket")
+	browserReplies(t, cfg, dir, browserTestAccess(fixture.URL), []browserStep{
+		{"zoom", M{"percent": 200}, `{"status":"unsupported","reason":"page-zoom-runtime-unqualified"}`},
+	})
+	if profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); err != nil || len(profiles) != 0 {
+		t.Fatalf("browser profiles remain: %v, %v", profiles, err)
+	}
+}
+
 // The installed replay unit, reached through the tool as a run reaches it.
 func browserZoomReplaySmoke(t *testing.T) {
+	t.Run("live", browserLiveZoomSmoke)
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	captureDir := filepath.Join(dir, "captures")
@@ -310,7 +418,7 @@ fetch('/api/name',{method:'POST',body:'{}'}).then(r=>r.json()).then(v=>{document
 	noErr(t, os.Symlink(filepath.Join(outside, "index.html"), filepath.Join(linked, "index.html")))
 	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE"),
 		"previewOrigins": []string{browserTestPreview}, "captureDir": captureDir, "timeoutMs": 60000,
-		"zoomReplaySocket": zoomReplaySocketPath}
+		"zoomReplaySocket": envOr("FLEET_ZOOM_REPLAY_SOCKET", zoomReplaySocketPath)}
 	call := func(args M) M {
 		c := browserCommand(cfg, dir, false)
 		c.Stdin = strings.NewReader(enc(M{"id": 1, "method": "tools/call", "params": M{"name": "zoom_replay", "arguments": args}}) + "\n")

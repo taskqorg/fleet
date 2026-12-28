@@ -69,7 +69,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   | Path | Viewport | Page zoom evidence |
   |---|---|---|
   | Managed `emulate` | `desktop` 1440×900, `mobile` 390×844, `nav-open` 1176×506, `2k` 2560×1440 | Viewport measurements at device scale 1 |
-  | Managed `zoom` with the release shell | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
+  | Managed `zoom` on the [read-only Fleet target](#live-page-zoom) of a host with the replay unit | The unit's 1440×900 window, or a size set by `emulate` | Full Chrome loads the live site at 100%, 125%, 200% and 100% again |
+  | Any other managed `zoom` | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
   | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Managed `zoom` configures a fresh profile at 100%, 125% or 200%. Measure after navigation. Host and installed tool behavior require separate qualification. |
   | [`zoom_replay`](#private-zoom-replay) on a host with the replay unit | `desktop`, `mobile`, `nav-open`, `2k` window sizes | Full Chrome measures 100, 125, 200 and 100 again for one or two local builds |
 
@@ -88,11 +89,30 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   uses the original launch flags, scoped origins and temporary profile. The release keeps its shell pin while
   full Chrome is unqualified on managed hosts. The [Design verifier](../../deploy/design-verifier/README.md)
   uses its own shell renderer.
+- <a id="live-page-zoom"></a>Live page zoom: `zoom` then `navigate` on the granted production site, one level at a time, `close` between levels.
+  - **Qualification.** The grant is managed and read-only (the Fleet verification target with identity `site-agents`),
+    and the host has the replay unit's socket. Without either, `zoom` answers `unsupported`. A unit that is silent,
+    fails to start Chrome, sees a network besides loopback or reaches the host's loopback fails the `navigate` as
+    `launch-failed`; no other browser takes its place.
+  - **Route.** The same adapter serves the page: grant headers, request interception, the write ban, the generation
+    check, redaction and captures. Only Chrome differs: the unit starts the pinned full Chrome with its sandbox, its
+    own temporary profile and Chromium's native zoom preference. It has no network. The adapter relays its DevTools
+    connection and its traffic to the one granted origin over the unit's socket, and dials that origin only, whatever
+    Chrome asks for. TLS runs from Chrome to the site. The grant's headers reach Chrome over DevTools, as they do for
+    the release shell.
+  - **Ends.** `close`, a revoked grant, a failed call or the unit's 300 s limit cut the socket. The unit then kills
+    Chrome's process group and removes the profile; its private `/tmp` goes with it.
+  - **Limits.** While zoom is set, previews, private scenes and `capture_matrix` are refused as
+    `zoom-production-only`. `screenshot` `{}` returns the window at 125% and 200%; `selector` and `full` answer
+    `impossible` with `page-zoom`. In the private network `navigator.onLine` is `false`, so an app that reads it
+    shows offline until a request succeeds. Hosts without the unit stay unsupported.
+  - Measure `innerWidth`, `devicePixelRatio` and `visualViewport.scale` after `navigate`; the second 100% must equal
+    the first. Replay frames and loopback fixtures are not live evidence.
 - <a id="private-zoom-replay"></a>`zoom_replay` gives real page zoom for local builds. It is offered to a run with a loopback preview grant
   on a Linux host where an administrator installed the [socket](../../deploy/infrastructure/fleet-browser-zoom-replay.socket)
   and [service](../../deploy/infrastructure/fleet-browser-zoom-replay@.service), staged full Chrome for Testing under
   `<releases>/tools/chromium-full/<sha256>/` and loaded its [AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome-full.apparmor).
-  Full Chrome runs nowhere else. Each request gets a new unit with `PrivateNetwork=yes`, no home folders and Chromium's sandbox.
+  Full Chrome runs nowhere else on a managed host. Each request gets a new unit with `PrivateNetwork=yes`, no home folders and Chromium's sandbox.
   Playwright answers every page request from the builds in memory, so nothing listens or connects.
   - `builds` names one or two folders under the run's `$TMPDIR`, each with `index.html`. Links, special files and
     folders elsewhere are refused before a request is sent. `path`, `viewport`, `colorScheme` and `waitFor`
@@ -105,7 +125,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     and the path of its PNG for `artifact_save`. `reset` compares the two 100% frames' measurements.
   - The adapter returns no frame unless the unit saw only loopback, could not reach a listener the adapter opened
     on the host's loopback, and ran in another network namespace.
-  - It opens no production page and takes no clicks. `zoom` and `config/tool-pins.json` are unchanged.
+  - A replay opens no production page and takes no clicks. The same unit serves [live page zoom](#live-page-zoom).
+    `config/tool-pins.json` is unchanged.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app

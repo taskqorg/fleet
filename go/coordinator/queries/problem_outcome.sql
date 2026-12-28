@@ -134,8 +134,12 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
 -- name: ProblemTakeoverWait :one
+-- Empty unless the Problem waits now and every reference in refs is among what it waits for, both read in one statement.
 SELECT coalesce(o.fingerprint, '')::text
-FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting WHERE p.id = @id::text;
+FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting AND NOT EXISTS (
+ SELECT 1 FROM unnest(@refs::text[]) r(ref) WHERE NOT EXISTS (SELECT 1 FROM problem_wait_subjects(p) w
+  WHERE upper(w.ref) = upper(r.ref) AND w.kind <> 'notice' AND NOT w.unconfirmed))
+WHERE p.id = @id::text;
 
 -- name: ProblemTakeoverStatus :one
 SELECT coalesce(t.reference, '')::text AS reference, coalesce(t.accepted, false)::bool AS accepted

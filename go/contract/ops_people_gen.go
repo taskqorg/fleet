@@ -79,8 +79,9 @@ func (v *AgentConnectionFailure) Validate() error {
 }
 
 type AgentConnectionsListReply struct {
-	Connections []AgentConnection     `json:"connections"`
-	RecentCalls []AgentConnectionCall `json:"recentCalls,omitempty"`
+	Connections    []AgentConnection     `json:"connections"`
+	ExternalAgents []ExternalAgent       `json:"externalAgents,omitempty"`
+	RecentCalls    []AgentConnectionCall `json:"recentCalls,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -90,6 +91,11 @@ func (v *AgentConnectionsListReply) Validate() error {
 	}
 	for i := range v.Connections {
 		if err := Check(&v.Connections[i], "connections"); err != nil {
+			return err
+		}
+	}
+	for i := range v.ExternalAgents {
+		if err := Check(&v.ExternalAgents[i], "externalAgents"); err != nil {
 			return err
 		}
 	}
@@ -105,6 +111,7 @@ type AgentConnectionsListRequest struct {
 	Email              *string `json:"email,omitempty"`
 	IncludeRecentCalls *bool   `json:"includeRecentCalls,omitempty"`
 	IncludeRevoked     *bool   `json:"includeRevoked,omitempty"`
+	IncludeTools       *bool   `json:"includeTools,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1574,6 +1581,113 @@ var DispatchOrderValues = []DispatchOrder{DispatchOrderList, DispatchOrderSoones
 // Valid: v is one of the schema's values.
 func (v DispatchOrder) Valid() bool {
 	for _, x := range DispatchOrderValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type ExternalAgent struct {
+	Client  string         `json:"client"`
+	Id      string         `json:"id"`
+	Machine *string        `json:"machine,omitempty"`
+	Person  string         `json:"person"`
+	Route   ExternalRoute  `json:"route"`
+	Tools   []ExternalTool `json:"tools"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExternalAgent) Validate() error {
+	if err := Check(&v.Route, "route"); err != nil {
+		return err
+	}
+	if v.Tools == nil {
+		return Missing("tools")
+	}
+	for i := range v.Tools {
+		if err := Check(&v.Tools[i], "tools"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ExternalCheck struct {
+	At       int64 `json:"at"`
+	Ok       bool  `json:"ok"`
+	SameChat bool  `json:"sameChat"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExternalCheck) Validate() error {
+	return nil
+}
+
+type ExternalRoute string
+
+const (
+	ExternalRouteHub   ExternalRoute = "hub"
+	ExternalRouteLocal ExternalRoute = "local"
+)
+
+// ExternalRouteValues lists every ExternalRoute in schema order.
+var ExternalRouteValues = []ExternalRoute{ExternalRouteHub, ExternalRouteLocal}
+
+// Valid: v is one of the schema's values.
+func (v ExternalRoute) Valid() bool {
+	for _, x := range ExternalRouteValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type ExternalTool struct {
+	At         int64             `json:"at"`
+	Cause      *string           `json:"cause,omitempty"`
+	ChatId     *string           `json:"chatId,omitempty"`
+	ChatSince  *int64            `json:"chatSince,omitempty"`
+	Connection string            `json:"connection"`
+	History    []ExternalCheck   `json:"history"`
+	Owner      *string           `json:"owner,omitempty"`
+	Recovery   *string           `json:"recovery,omitempty"`
+	State      ExternalToolState `json:"state"`
+	Tool       string            `json:"tool"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExternalTool) Validate() error {
+	if v.History == nil {
+		return Missing("history")
+	}
+	for i := range v.History {
+		if err := Check(&v.History[i], "history"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ExternalToolState string
+
+const (
+	ExternalToolStateFailed    ExternalToolState = "failed"
+	ExternalToolStateUnknown   ExternalToolState = "unknown"
+	ExternalToolStateRecovered ExternalToolState = "recovered"
+	ExternalToolStateConfirmed ExternalToolState = "confirmed"
+)
+
+// ExternalToolStateValues lists every ExternalToolState in schema order.
+var ExternalToolStateValues = []ExternalToolState{ExternalToolStateFailed, ExternalToolStateUnknown, ExternalToolStateRecovered, ExternalToolStateConfirmed}
+
+// Valid: v is one of the schema's values.
+func (v ExternalToolState) Valid() bool {
+	for _, x := range ExternalToolStateValues {
 		if v == x {
 			return true
 		}
@@ -3236,7 +3350,7 @@ func (v VisitPage) Valid() bool {
 func init() {
 	for n, o := range map[string]Operation{
 		"agent_connection_disconnect":     {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Disconnect one outside agent connection, revoking its OAuth tokens and personal gateway run token.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
-		"agent_connections_list":          {Read: true, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "List outside agent connections (and optionally recent calls) for yourself, or for any person when you have owner or full access.", Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"},\"includeRecentCalls\":{\"type\":\"boolean\"},\"includeRevoked\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
+		"agent_connections_list":          {Read: true, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "List outside agent connections (and optionally recent calls) for yourself, or for any person when you have owner or full access. includeTools adds externalAgents: the state of each tool of each connection, from the Hub calls of the last 24 hours; local connectors are included for the owner or full access.", Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"},\"includeRecentCalls\":{\"type\":\"boolean\"},\"includeRevoked\":{\"type\":\"boolean\"},\"includeTools\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"agent_connections_revoke_person": {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Revoke all active outside agent connections, OAuth tokens and personal gateway run tokens of a person.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"}},\"required\":[\"email\"],\"type\":\"object\"}")},
 		"balance_agent_preference_get":    {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Read a single installation agent-type preference (effective, stored, until and revision). Requires full installation access.", InputSchema: json.RawMessage("{\"properties\":{\"harness\":{\"enum\":[\"codex\",\"claude\",\"antigravity\",\"acp\"],\"type\":\"string\"}},\"required\":[\"harness\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_agent_preference_set":    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Preview or request an owner-delegated installation preference for one agent type. Use the revision from balance_agent_preference_get, value prefer, normal or avoid, and omit until for permanence. Preview uses dryRun: true. To apply, submit a stable requestId and retry the same arguments after the Fleet owner personally approves the card.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"expectedRevision\":{\"type\":\"string\"},\"harness\":{\"enum\":[\"codex\",\"claude\",\"antigravity\",\"acp\"],\"type\":\"string\"},\"requestId\":{\"$comment\":\"Required for a change request. Retry the same arguments after approval.\",\"type\":\"string\"},\"until\":{\"$comment\":\"Future Unix milliseconds. Omit for a permanent preference.\",\"type\":\"integer\"},\"value\":{\"enum\":[\"prefer\",\"normal\",\"avoid\"],\"type\":\"string\"}},\"required\":[\"harness\",\"value\",\"expectedRevision\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

@@ -301,6 +301,12 @@ func TestPlacement(t *testing.T) {
 				t.Errorf("%s: dispatch=%d slotLimit=%d, want %d", c.name, gotDispatch, gotSlot, c.want)
 			}
 		}
+		rescue, other := ptr("task-r"), ptr("task-o")
+		check("one free slot admits any task", slotsFull(5, 6, rescue, other), false)
+		check("full host refuses another task", slotsFull(6, 6, rescue, other), true)
+		check("full host without an approval refuses", slotsFull(6, 6, nil, nil), true)
+		check("full host admits the approved task", slotsFull(6, 6, rescue, rescue), false)
+		check("approval gives one slot, not two", slotsFull(7, 6, rescue, rescue), true)
 		// Resource guards and stale-metric guards still hold under the default cap of 6.
 		eight := int64(8)
 		highLoad := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(12.0), MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}

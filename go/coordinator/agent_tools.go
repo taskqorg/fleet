@@ -481,7 +481,7 @@ func init() {
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
 		designer := false
 		prove := func() error {
-			q.agentRunProject, q.agentRunTask = "", ""
+			q.agentRunProject, q.agentRunTask, q.checkProject = "", "", ""
 			var e agentExecution
 			var row db.Execution
 			var sessionDirector, sessionTask string
@@ -535,6 +535,13 @@ func init() {
 					focus, sessionProject, focused = focusIDsOf(s.Focus), s.ProjectID, s.Focus != nil
 					sessionDirector = s.DirectedBy
 					sessionTask = s.TaskID
+					if check := deliveryCheckOf(s.rest); check != nil {
+						// Its start offers only the named reads; no other Problem operation runs for it either.
+						q.checkProject = s.ProjectID
+						if name := rpc.Params.Name; strings.HasPrefix(name, "problem") && !slices.Contains(check.Reads, name) {
+							return fail(403, "A delivery check run has only the Problem reads it was started with")
+						}
+					}
 					bindToolCallerSpan(q, deref(row.TaskID), s.Role)
 					if s.BotID != "" {
 						bot, err := unscoped(q, func() (botFull, error) {

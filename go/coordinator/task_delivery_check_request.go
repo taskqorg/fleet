@@ -104,8 +104,12 @@ func admitRequestedDeliveryCheck(q *Request, now time.Time, c deliveryCheckCase,
 		fleet.person, fleet.agent, fleet.hubFleet, fleet.hubProject = nil, "", nil, ""
 		signature := deliveryRoleSignature(c.reads)
 		requirement := deref(c.view.Criterion)
+		input, err := deliveryCheckInput(&fleet, c.task, c.pr, requirement, key)
+		if err != nil {
+			return err
+		}
 		run, err := admitRoleDeliveryCheck(&fleet, c.task, c.gap, "verify-delivery:"+key+":corrected:"+signature,
-			deliveryCheckInput(c.task, c.pr, requirement, key), key, c.reads, c.verifier, c.placement)
+			input, key, c.reads, c.verifier, c.placement)
 		if err != nil {
 			return err
 		}
@@ -320,7 +324,7 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 		return c, err
 	}
 	if gap == nil {
-		return blocked("No telemetry gap is recorded for this delivery; the automatic check owns it.", "Wait for the automatic check.")
+		return blocked("No telemetry or Problem read gap is recorded for this delivery; the automatic check owns it.", "Wait for the automatic check.")
 	}
 	c.gap = gap
 	if v.Report == nil {
@@ -329,7 +333,7 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 	v.CountedReason = "The last check report is a gap: the run could not observe the result."
 	c.reads = deliveryRoleReads(t, deref(gap.Report.Summary))
 	if c.reads == nil {
-		return blocked("The recorded gap is not only a missing telemetry read, or the task is visual.",
+		return blocked("The recorded gap is not only a missing telemetry or Problem read, or the task is visual.",
 			"Follow the recovery Problem: its own rules apply to this gap.")
 	}
 	v.Reads = c.reads

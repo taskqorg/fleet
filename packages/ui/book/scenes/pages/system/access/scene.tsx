@@ -1,10 +1,10 @@
 import { createMemo, createSignal, Show } from 'solid-js';
 import {
-  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, Choice, DetailHead, DetailSection, ErrorBanner, TextField,
+  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, Choice, DetailHead, DetailSection, ErrorBanner, ExternalAgents, TextField,
   type AccessSelection,
 } from '../../../../../src/index.ts';
 import { NOW } from '../../../../clock.ts';
-import { accessFixture, accessHostsFixture, type AccessSceneScenario } from './fixture.ts';
+import { accessFixture, accessHostsFixture, externalAgentsFixture, type AccessSceneScenario } from './fixture.ts';
 
 const SCENARIOS = [
   { id: 'incident', label: 'Incident' },
@@ -78,6 +78,8 @@ export default function Scene() {
       <Choice label="Preview fixture" value={scenario()} options={[...SCENARIOS]} onChange={v => reset(v as AccessSceneScenario)} />
       <Button label="Reset preview" kind="quiet" onClick={() => reset('incident')} />
     </div>
+    <ExternalAgents agents={externalAgentsFixture(NOW, scenario())} onRetry={() => reset('incident')}
+      error={scenario() === 'page-error' ? 'The server did not answer.' : undefined} />
     <Show when={panel() === 'Add access'}>
       <DetailSection title="Add access"><TextField label="Connection name" value="" onChange={() => {}} />
         <Button label="Close" returnKey="preview-close" kind="quiet" onClick={close} /></DetailSection>

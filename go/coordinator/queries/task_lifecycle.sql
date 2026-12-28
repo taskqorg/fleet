@@ -479,6 +479,21 @@ SELECT v.* FROM task_delivery_verification v WHERE v.verification_key=$1
   AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
 ORDER BY v.attempt;
 
+-- name: TaskDeliveryCheckDecisions :many
+-- The task's answered decisions about its current live check (task-lifecycle.md, Previous decisions).
+SELECT coalesce(q.code,'')::text AS code, q.text, coalesce(q.answer,'')::text AS answer,
+ coalesce(q.data->'productChoice'->'optionDetails'->q.answer->>'effect','')::text AS effect
+FROM question q JOIN task t ON t.id=q.task_id AND t.project_id IS NOT DISTINCT FROM q.project_id
+WHERE q.task_id=sqlc.arg(task_id)::text AND q.state='answered' AND q.tombstoned_at IS NULL
+ AND q.kind IN ('agent_question','operator_decision') AND q.asked_by LIKE 'execution:%'
+ AND q.class IN ('coordinator','owner_decision')
+ AND NOT q.data ?| ARRAY['designOffer','designUnsealedSelection','deliveryAuthority']
+ AND NOT coalesce(q.data->'productChoice' ? 'unsealedArtifacts', false)
+ AND q.answered_at > coalesce((SELECT max(a.at) FROM audit_log a WHERE a.target='task:'||t.id AND a.field='edited'
+   AND (a.value @> '["liveCheck"]'::jsonb OR a.value @> '["expectedOutcome"]'::jsonb
+     AND jsonb_typeof(t.completion_requirements->'liveCheck') IS DISTINCT FROM 'string')), '-infinity')
+ORDER BY q.answered_at, q.seq;
+
 -- name: TaskDeliveryCheckBreakerOpen :exec
 INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
 VALUES ($1,$2,$3,$4,$5)
@@ -513,6 +528,13 @@ WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL;
 SELECT EXISTS (SELECT 1 FROM task_delivery_check_breaker
  WHERE task_id=sqlc.arg(task_id)::text AND verification_key=sqlc.arg(verification_key)::text
   AND execution_id=sqlc.arg(execution_id)::text AND signature<>sqlc.arg(signature)::text AND resumed_by IS NULL)::boolean;
+
+-- name: TaskDeliveryCheckTakeovers :many
+-- The Problems of a project with a takeover acceptance recorded since a time, latest first (problem_takeover.go).
+SELECT target FROM audit_log
+WHERE project_id=sqlc.arg(project_id)::text AND field='takeover' AND target LIKE 'problem:P-%'
+ AND at>=sqlc.arg(since)::timestamptz
+GROUP BY target ORDER BY max(seq) DESC LIMIT 40;
 
 -- name: TaskDeliveryCheckRepairProof :one
 SELECT p.* FROM task_dependency d

@@ -126,36 +126,62 @@ func mayJudgeNoChange(q *Request, t db.Task) bool {
 
 // Read current proof as older offers do not always carry a gap marker.
 func checkVisualGapAuthority(q *Request, t db.Task, executionID string, offer questionData) error {
-	if designImpactOf(t.CompletionRequirements) != "visual" || answersInPerson(q) {
+	if answersInPerson(q) {
 		return nil
 	}
-	denied := fail(403, "An independent person must decide the visual result with incomplete evidence.")
-	if offer.HumanOnly || offer.FailedCheckExecutionID != "" {
-		return denied
-	}
-	missing, err := taskSiteProofMissing(q, t, executionID)
-	if err != nil {
+	gap, err := visualResultGap(q, t, executionID, offer)
+	if err != nil || !gap {
 		return err
 	}
-	if missing {
-		return denied
+	return fail(403, "An independent person must decide the visual result with incomplete evidence.")
+}
+
+// visualResultGap: a visual result whose evidence is incomplete, so only a person decides it, whoever asks.
+func visualResultGap(q *Request, t db.Task, executionID string, offer questionData) (bool, error) {
+	if designImpactOf(t.CompletionRequirements) != "visual" {
+		return false, nil
 	}
-	if offer.Delivery == nil {
-		check, err := taskLiveCheck(t)
-		if err != nil {
-			return err
-		}
-		if check != "" {
-			_, judge, err := noChangeResult(q, t, executionID)
-			if err != nil {
-				return err
-			}
-			if judge {
-				return denied
-			}
-		}
+	if offer.HumanOnly || offer.FailedCheckExecutionID != "" {
+		return true, nil
 	}
-	return nil
+	missing, err := taskSiteProofMissing(q, t, executionID)
+	if err != nil || missing || offer.Delivery != nil {
+		return missing, err
+	}
+	check, err := taskLiveCheck(t)
+	if err != nil || check == "" {
+		return false, err
+	}
+	_, judge, err := noChangeResult(q, t, executionID)
+	return judge, err
+}
+
+// deliveredDecision names who decides the offered result and what they check first. It grants nothing:
+// task_accept and task_reopen check the actor and the evidence again.
+func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts) *contract.TaskNextAction {
+	offer, ok := deliveredTaskResultOf(t)
+	if !ok {
+		return nil
+	}
+	person := offer.HumanOnly || taskRequiresHuman(t)
+	if !person {
+		// Evidence that cannot be read is incomplete, as for canSettle; task_get still answers.
+		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
+		person = gap || err != nil
+	}
+	owner, actor := "coordinator", "An independent authorized reviewer"
+	if person {
+		owner, actor = firstString(ownerEmail(q), "coordinator"), "An independent authorized person"
+	}
+	release := actor + " checks the offered result and accepts or reopens it."
+	if offer.HumanOnly || offer.FailedCheckExecutionID != "" {
+		release = actor + " reviews the unverified items in deliveredResult.summary, then accepts with those gaps or reopens it."
+	}
+	if outcome != nil && deref(outcome.ProofReason) != "" {
+		release += " The evidence still missing is in outcome.proofReason."
+	}
+	return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: owner,
+		Reference: offer.ResultID, ReleaseCondition: release}
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
@@ -249,7 +275,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if current, ok := deliveredTaskResultOf(t); ok && current.PausedProof == "" && deref(t.WaitReason) == deliveredResult {
 		judged = noChangeOffer(q, t, current)
 	}
-	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, reopen) {
+	// The task's own run neither accepts nor reopens its result, the rule canSettle shows.
+	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, true) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
 	if !reopen && t.AcceptedAt != nil {

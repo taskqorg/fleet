@@ -257,7 +257,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 			capability = strings.Trim(strings.Join(strings.Fields(capability), " "), " .")
 		}
 	}
-	// A Fleet telemetry read is a right of a role, not a tool of a host (task_delivery_verifier.go).
+	// A Fleet read is a right of a role, not a tool of a host (task_delivery_verifier.go).
 	reads := deliveryRoleReads(t, deref(gap.Report.Summary))
 	signed := placement.Platform // a right of a role is the same on every platform
 	if reads != nil {
@@ -338,6 +338,17 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		}
 		if len(placement.Versions) == 0 {
 			return stop("Link the repair with deliveryRepair: true and verify its installation on an eligible executor.", time.Time{})
+		}
+		if reads = deliveryRepairedReads(t, deref(gap.Report.Summary)); reads != nil {
+			var refusal string
+			verifier, refusal, err = deliveryCheckVerifier(q, t, gap, reads)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if refusal != "" {
+				reasonCode = deliveryNoVerifier
+				return stop(refusal, now.Add(taskLifecycleAuditPeriod))
+			}
 		}
 	}
 	requestID := "verify-delivery:" + key + ":corrected:" + signature

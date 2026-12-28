@@ -1176,6 +1176,9 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		return contract.ProblemGetReply{}, problemLookupError(err, selector.Cause != nil)
 	}
 	p := detail.Problem
+	if err := deliveryCheckProblem(q, p); err != nil {
+		return contract.ProblemGetReply{}, err
+	}
 	out := contract.ProblemGetReply{Problem: problemOutNamed(q, p, detail.WaitsFor, map[string]db.ProblemOwnerInfoRow{}, true)}
 	responsibilities, err := problemResponsibilities(q, []string{p.ID})
 	if err != nil {
@@ -1570,7 +1573,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if err == nil && r.Takeover != nil {
 		var wait string
-		wait, err = q.db().ProblemTakeoverWait(q.ctx(), p.ID)
+		wait, err = q.db().ProblemTakeoverWait(q.ctx(), db.ProblemTakeoverWaitParams{ID: p.ID})
 		if err == nil {
 			err = recordProblemTakeover(q, p, r.Takeover, "escalate", wait)
 		}

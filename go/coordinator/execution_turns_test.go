@@ -7408,6 +7408,22 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		}
 		return acceptTaskResult(q, repair, testOwnerEmail, nil, acceptanceBasis{policy: "invented fixture"})
 	})
+	// Only this task's answered engineering decisions reach the check, and none older than its current requirement.
+	foreign := unrelated
+	for i, d := range []struct{ task, state, blocker, answer string }{
+		{task, "answered", "technical", "stale-decision"},
+		{task, "answered", "technical", "current-decision ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{task, "answered", "access", "access-decision"},
+		{task, "withdrawn", "technical", "withdrawn-decision"},
+		{foreign, "answered", "technical", "foreign-decision"},
+	} {
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,execution_id,text,asked_by,answer,answered_at,state,data,code)
+			VALUES($1,'operator_decision',$2,$3,$4,'Invented blocker','execution:'||$4,$5,$6,$7,$8,$9)`,
+			newID(), project, d.task, first, d.answer, now.Add(time.Duration(i)*time.Second), d.state,
+			jsonBytes(doc{"blocker": d.blocker}), fmt.Sprintf("Q-INVENTED-%d", i))
+	}
+	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id,at) VALUES($1,'task:'||$2,'edited','["liveCheck"]',$3,$4,$5)`,
+		newID(), task, testOwnerEmail, project, now.Add(500*time.Millisecond))
 	wake("blocker:"+repair, completion)
 	scheduled, err := db.New(e.ownerStore.pool).TaskWakeGet(e.ctx, "task:"+task)
 	if err != nil || !scheduled.NextAttemptAt.After(completion) || scheduled.NextAttemptAt.After(completion.Add(30*time.Second)) {
@@ -7429,6 +7445,16 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	var placed *string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT host_id FROM execution WHERE id=$1", second.ExecutionID).Scan(&placed); err != nil || deref(placed) != host {
 		t.Fatalf("corrected execution host %q, want %q (%v)", deref(placed), host, err)
+	}
+	var input string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT string_agg(text,'') FROM message WHERE execution_id=$1", second.ExecutionID).Scan(&input); err != nil ||
+		!strings.Contains(input, "answer: current-decision [redacted]") || !strings.Contains(input, key) {
+		t.Fatalf("corrected check lacks the current decision: %q (%v)", input, err)
+	}
+	for _, left := range []string{"stale-decision", "access-decision", "withdrawn-decision", "foreign-decision", "ghp_"} {
+		if strings.Contains(input, left) {
+			t.Fatalf("corrected check received %s: %q", left, input)
+		}
 	}
 	finish(second.ExecutionID, "succeeded", "Invented probe readback succeeded", nil)
 	wake("task:"+task, eligibleAt.Add(time.Minute))

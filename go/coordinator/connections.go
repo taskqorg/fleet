@@ -411,7 +411,14 @@ type tokenCalls struct {
 	FailAt   int64  `json:"failAt,omitempty"`
 	FailTool string `json:"failTool,omitempty"`
 	FailCode string `json:"failCode,omitempty"`
+	// FailOpen: no success of FailTool since that failure. Recorded here because a later success of another tool
+	// overwrites OkTool.
+	FailOpen bool `json:"failOpen,omitempty"`
 }
+
+// failOpen: the last failure is not closed. Only a success of its own tool closes it (tokenCallNote); a record written
+// before FailOpen is open while the failure is the newest call.
+func (k tokenCalls) failOpen() bool { return k.FailOpen || k.FailAt > k.OkAt }
 
 type runTokenPayload struct {
 	SubscriptionHolder *string               `json:"subscriptionHolder,omitempty"`
