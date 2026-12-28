@@ -201,6 +201,36 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 	if !placementHostAllowed(only, hostID) {
 		return scriptPlacementWait("Project placement excludes " + hostID)
 	}
+	var obsLoad *hostLoadObservation
+	if row, err := q.db().HostObservationOf(q.ctx(), hostID); err == nil {
+		var o hostSeen
+		if lenientDecode(row.Payload, &o) == nil {
+			obsLoad = o.Load
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	load := q.app.effectiveHostLoad(hostID, obsLoad)
+	var maxConcurrent *int64
+	configured := host != nil && host.executes()
+	if configured {
+		maxConcurrent = host.MaxConcurrent
+	}
+	slots := effectiveHostConcurrencyLimit(maxConcurrent, configured, load, nowMs())
+	if configured && slots <= 0 {
+		return scriptPlacementWait(hostID + " observation is stale and its concurrency limit is unknown")
+	}
+	if slots > 0 {
+		runningRows, err := q.db().DispRunningByHost(q.ctx())
+		if err != nil {
+			return err
+		}
+		for _, r := range runningRows {
+			if r.HostID == hostID && int64(r.N) >= slots {
+				return scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, r.N, slots))
+			}
+		}
+	}
 	return nil
 }
 

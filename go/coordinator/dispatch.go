@@ -698,13 +698,8 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		}
 	}
 	advance("dispatch.context.running-counts")
-	runningRows, err := q.db().DispRunningByHost(q.ctx())
-	if err != nil {
+	if err := k.loadRunning(q); err != nil {
 		return nil, err
-	}
-	for _, r := range runningRows {
-		k.running[r.HostID] = int64(r.N)
-		k.runningAgents[r.HostID] = int64(r.AgentRuns)
 	}
 	advance("dispatch.context.memory")
 	if err := k.memory.load(q); err != nil {
@@ -2777,6 +2772,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := k.memory.load(q); err != nil {
 			return err
 		}
+		if err := k.loadRunning(q); err != nil {
+			return err
+		}
 		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
 			return err
@@ -3306,14 +3304,47 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
-func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {
-	if hv.MaxConcurrent != nil && *hv.MaxConcurrent > 0 {
-		return *hv.MaxConcurrent
+func (k *dispatchContext) loadRunning(q *Request) error {
+	rows, err := q.db().DispRunningByHost(q.ctx())
+	if err != nil {
+		return err
 	}
-	if usableHostLoad(load, now) && load.Cpus != nil && *load.Cpus > 0 {
+	k.running = make(map[string]int64, len(rows))
+	k.runningAgents = make(map[string]int64, len(rows))
+	for _, r := range rows {
+		k.running[r.HostID] = int64(r.N)
+		k.runningAgents[r.HostID] = int64(r.AgentRuns)
+	}
+	return nil
+}
+
+const defaultHostConcurrencyLimit int64 = 6
+
+// effectiveHostConcurrencyLimit returns the effective concurrent run limit for a host:
+// explicit maxConcurrent when configured (> 0), else for a configured executing host with a fresh load
+// reading Fleet's default (6) bounded by observed CPUs when lower, else fresh observed CPUs for an
+// unconfigured host, else 0 (unknown).
+func effectiveHostConcurrencyLimit(maxConcurrent *int64, configured bool, load *hostLoadObservation, now int64) int64 {
+	if configured && maxConcurrent != nil && *maxConcurrent > 0 {
+		return *maxConcurrent
+	}
+	if !usableHostLoad(load, now) {
+		return 0
+	}
+	if !configured {
+		if load.Cpus != nil && *load.Cpus > 0 {
+			return *load.Cpus
+		}
+		return 0
+	}
+	if load.Cpus != nil && *load.Cpus > 0 && *load.Cpus < defaultHostConcurrencyLimit {
 		return *load.Cpus
 	}
-	return 0
+	return defaultHostConcurrencyLimit
+}
+
+func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {
+	return effectiveHostConcurrencyLimit(hv.MaxConcurrent, hv.ID != "", load, now)
 }
 
 func isBackpressureCause(cause string) bool {

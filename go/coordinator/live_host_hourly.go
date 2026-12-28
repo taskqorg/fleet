@@ -153,21 +153,16 @@ func liveHostCapacity(q *Request, host string, now int64, records []hostRecord, 
 	}
 	i := slices.IndexFunc(records, func(r hostRecord) bool { return r.ID == host })
 	var configuredLimit *int64
-	if i >= 0 {
+	configured := i >= 0 && !records[i].removed() && records[i].executes()
+	if configured {
 		configuredLimit = records[i].MaxConcurrent
 	}
 	j := slices.IndexFunc(observations, func(o hostObservation) bool { return o.ID == host })
-	var load *contract.HostLoadReading
+	var obsLoad *hostLoadObservation
 	if j >= 0 {
-		obs := observations[j]
-		seen := q.app.effectiveHostSeen(host, valueOr(obs.LastSeenAt))
-		if seen > 0 && float64(now)-seen < hostStaleMs {
-			if reading := q.app.effectiveHostLoad(host, obs.Load); usableHostLoad(reading, now) {
-				load = &contract.HostLoadReading{Cpus: reading.Cpus}
-			}
-		}
+		obsLoad = observations[j].Load
 	}
-	slots.SlotLimit = hostSlotLimit(configuredLimit, i >= 0, load)
+	slots.SlotLimit = hostSlotLimit(configuredLimit, configured, q.app.effectiveHostLoad(host, obsLoad), now)
 	if slots.SlotLimit != nil {
 		slots.FreeSlots = ptr(max(0, *slots.SlotLimit-slots.OccupiedSlots))
 	}

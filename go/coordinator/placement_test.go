@@ -258,6 +258,61 @@ func TestPlacement(t *testing.T) {
 	(*appHost.forgeLogins)[0].Ok = false
 	check("the App publishes with a failed login", publishingAppHostReady(nil, []publishingHostView{appHost}), false)
 
+	// Default host concurrency: 6 per configured executing host when maxConcurrent is unset, bounded by fresh CPUs
+	// when lower; explicit maxConcurrent takes precedence; stale/missing/future load leaves an uncapped host unknown.
+	t.Run("default host concurrency", func(t *testing.T) {
+		freshObs := func(cpus int64) *hostLoadObservation {
+			return &hostLoadObservation{UpdatedAt: now, Cpus: &cpus}
+		}
+		staleLoad := func(cpus int64) *hostLoadObservation {
+			return &hostLoadObservation{UpdatedAt: now - hostLoadStaleMs, Cpus: &cpus}
+		}
+		futureLoad := func(cpus int64) *hostLoadObservation {
+			return &hostLoadObservation{UpdatedAt: now + 1000, Cpus: &cpus}
+		}
+		for _, c := range []struct {
+			name          string
+			configured    bool
+			maxConcurrent *int64
+			obs           *hostLoadObservation
+			want          int64
+		}{
+			{"8 CPU without cap defaults to 6", true, nil, freshObs(8), 6},
+			{"24 CPU without cap defaults to 6", true, nil, freshObs(24), 6},
+			{"4 CPU without cap keeps stricter CPU bound", true, nil, freshObs(4), 4},
+			{"fresh load without CPUs on configured host defaults to 6", true, nil, &hostLoadObservation{UpdatedAt: now}, 6},
+			{"explicit cap below 6 takes precedence", true, ptr(int64(3)), freshObs(8), 3},
+			{"explicit cap above 6 takes precedence", true, ptr(int64(10)), freshObs(24), 10},
+			{"explicit cap holds with stale load", true, ptr(int64(6)), staleLoad(24), 6},
+			{"new configured host without load is unknown", true, nil, nil, 0},
+			{"configured host with stale load and no cap is unknown", true, nil, staleLoad(24), 0},
+			{"configured host with future load and no cap is unknown", true, nil, futureLoad(8), 0},
+			{"unconfigured host uses fresh CPUs", false, nil, freshObs(8), 8},
+			{"unconfigured host with fresh load without CPUs is unknown", false, nil, &hostLoadObservation{UpdatedAt: now}, 0},
+			{"unconfigured host without load is unknown", false, nil, nil, 0},
+		} {
+			hv := dispatchHost{MaxConcurrent: c.maxConcurrent}
+			if c.configured {
+				hv.ID = "h"
+			}
+			gotDispatch := hostConcurrencyLimit(hv, c.obs, now)
+			gotSlot := valueOr(hostSlotLimit(c.maxConcurrent, c.configured, c.obs, now))
+			if gotDispatch != c.want || gotSlot != c.want {
+				t.Errorf("%s: dispatch=%d slotLimit=%d, want %d", c.name, gotDispatch, gotSlot, c.want)
+			}
+		}
+		// Resource guards and stale-metric guards still hold under the default cap of 6.
+		eight := int64(8)
+		highLoad := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(12.0), MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
+		check("overloaded 8-CPU host refuses even below default cap", (&placementMemory{}).wait("h", highLoad, now, 2, 6, false) != "", true)
+		lowMem := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(1.0), MemFree: ptr(2 * gb), MemTotal: ptr(30 * gb)}
+		check("low-memory host refuses even below default cap", (&placementMemory{}).wait("h", lowMem, now, 2, 6, false) != "", true)
+		check("host without first load observation still waits", (&placementMemory{}).wait("h", nil, now, 0, 0, false) != "", true)
+		staleUncapped := &hostLoadObservation{UpdatedAt: now - hostLoadStaleMs, Cpus: &eight, MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
+		staleSlots := hostConcurrencyLimit(dispatchHost{ID: "h"}, staleUncapped, now)
+		check("stale uncapped host refuses even below 6 active", (&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots, false) != "", true)
+	})
+
 	// A poll waits for the dispatch pass that it asked for, not for the requests that came later.
 	waiting := &App{}
 	waiting.ensureRuntime()

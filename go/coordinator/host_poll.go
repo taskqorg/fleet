@@ -665,7 +665,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string,
 	var hostDoc hostRecord // none yet: no holder
 	locks := []string{"host:" + host}
 	if pipelinePending {
-		locks = append([]string{GLOBAL}, locks...)
+		locks = append([]string{GLOBAL, DISPATCH}, locks...)
 	}
 	writeCtx := ctx
 	if pt != nil {
