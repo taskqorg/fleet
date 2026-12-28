@@ -698,13 +698,8 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		}
 	}
 	advance("dispatch.context.running-counts")
-	runningRows, err := q.db().DispRunningByHost(q.ctx())
-	if err != nil {
+	if err := k.loadRunning(q); err != nil {
 		return nil, err
-	}
-	for _, r := range runningRows {
-		k.running[r.HostID] = int64(r.N)
-		k.runningAgents[r.HostID] = int64(r.AgentRuns)
 	}
 	advance("dispatch.context.memory")
 	if err := k.memory.load(q); err != nil {
@@ -2777,6 +2772,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := k.memory.load(q); err != nil {
 			return err
 		}
+		if err := k.loadRunning(q); err != nil {
+			return err
+		}
 		cs, err := a.executionCandidates(q, &e, k)
 		if err != nil {
 			return err
@@ -3304,6 +3302,20 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	}
 	// A busy session can hide a placement refusal. Such a sweep cannot establish recovery.
 	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
+}
+
+func (k *dispatchContext) loadRunning(q *Request) error {
+	rows, err := q.db().DispRunningByHost(q.ctx())
+	if err != nil {
+		return err
+	}
+	k.running = make(map[string]int64, len(rows))
+	k.runningAgents = make(map[string]int64, len(rows))
+	for _, r := range rows {
+		k.running[r.HostID] = int64(r.N)
+		k.runningAgents[r.HostID] = int64(r.AgentRuns)
+	}
+	return nil
 }
 
 const defaultHostConcurrencyLimit int64 = 6

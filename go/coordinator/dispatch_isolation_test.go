@@ -1050,6 +1050,21 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		if hostAssigned != "" || !strings.Contains(waitDetail, "6/6 active") {
 			t.Fatalf("7th agent with 5 active + 1 handed-out script: host=%q waitDetail=%q, want unassigned waiting on 6/6 active", hostAssigned, waitDetail)
 		}
+		// F5: a handed-out preparing script is counted only in DispRunningByHost, never double-counted in DispQueuedHostJobsByHost.
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			rows, err := q.db().DispQueuedHostJobsByHost(q.ctx())
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if r.HostID == host && r.N != 0 {
+					return fmt.Errorf("handed-out script double-counted in DispQueuedHostJobsByHost: %d", r.N)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		lifecycleSQL(t, e, `UPDATE command SET status='stopped' WHERE id='cmd-script-handed-out'`)
 		// Stale uncapped host refuses script handoff when its concurrency limit is unknown (F4).
 		staleAt := nowMs() - hostLoadStaleMs - 1000

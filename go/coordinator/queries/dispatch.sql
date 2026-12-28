@@ -563,10 +563,15 @@ WHERE parent.host_id=sqlc.arg(host_id)::text AND parent.kind='agent_run' AND par
   AND review.data->'dispatch'->>'reviewer'<>'';
 
 -- name: DispQueuedHostJobsByHost :many
--- Host jobs handed to a host that do not run yet: no slot (DispRunningByHost), but scriptHost spreads new unpinned
--- script steps by them so a burst does not queue on one host.
-SELECT host_id::text AS host_id, count(*)::int AS n FROM execution
-WHERE host_id IS NOT NULL AND kind = 'host_job' AND state = 'preparing'
+-- Preparing host jobs not yet handed out: no slot (DispRunningByHost), but scriptHost spreads new unpinned
+-- script steps by them so a burst does not queue on one host. Excludes handed-out scripts already counted in DispRunningByHost.
+SELECT e.host_id::text AS host_id, count(*)::int AS n FROM execution e
+WHERE e.host_id IS NOT NULL AND e.kind = 'host_job' AND e.state = 'preparing'
+  AND NOT EXISTS (
+    SELECT 1 FROM command c
+    WHERE c.execution_id = e.id AND c.host_id = e.host_id
+      AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
+  )
 GROUP BY 1;
 
 -- name: DispStartableTasks :many
