@@ -37,8 +37,13 @@ func externalAgents(q *Request, target *string, connections []contract.AgentConn
 		client := externalClientName(c.ClientClaim)
 		a := contract.ExternalAgent{Id: c.Id, Route: contract.ExternalRouteHub, Client: client,
 			Person: personOf(q, c.PersonEmail).Name, Tools: externalTools(runs[c.Id])}
-		// The Hub learns no machine; a label the person typed is the only name of it.
-		if c.Label != c.ClientClaim && c.Label != client {
+		// The Hub learns no machine; a label the person typed is the only name of it. The default label is the client's
+		// registered name.
+		registered, err := q.db().OAuthClientGet(q.ctx(), c.ClientId)
+		if err != nil {
+			return nil, err
+		}
+		if c.Label != registered.ClientName && c.Label != client {
 			a.Machine = new(c.Label)
 		}
 		out = append(out, a)
