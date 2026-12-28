@@ -102,12 +102,17 @@ func changeTightRegistry(path, host, release string, p contract.AccountInspectPa
 	if _, configured := entries[keep]; configured {
 		return empty, errors.New("Tight survivor uses unexpected legacy metadata")
 	}
-	survivorRaw, survivor, err := generatedAccountEntry(path+".homes", keep)
-	if err != nil || survivor.OwnerAccountID != p.AccountId {
+	keeperPath := filepath.Join(path+".homes", keep, accountHomeEntry)
+	survivorRaw, err := readConfiguredRegistryFile(keeperPath)
+	var survivor registryEntry
+	if err != nil || json.Unmarshal(survivorRaw, &survivor) != nil || survivor.OwnerAccountID != p.AccountId {
 		return empty, errors.New("Tight survivor binding is missing or belongs to another subscription")
 	}
-	if err := runnable(survivor); err != nil {
-		return empty, errors.New("Tight survivor binding is not runnable")
+	if want.Phase != "rollback" {
+		_, qualified, err := generatedAccountEntry(path+".homes", keep)
+		if err != nil || runnable(qualified) != nil {
+			return empty, errors.New("Tight survivor binding is not runnable")
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(path+".homes", legacy)); !errors.Is(err, os.ErrNotExist) {
 		return empty, errors.New("Tight legacy name is also present in generated homes")
@@ -197,7 +202,7 @@ func changeTightRegistry(path, host, release string, p contract.AccountInspectPa
 		return empty, errors.New("Unknown Tight cleanup command")
 	}
 	now, err := readConfiguredRegistryFile(path)
-	keeper, _, keeperErr := generatedAccountEntry(path+".homes", keep)
+	keeper, keeperErr := readConfiguredRegistryFile(keeperPath)
 	if err != nil || keeperErr != nil || !bytes.Equal(raw, now) || !bytes.Equal(survivorRaw, keeper) {
 		return empty, errors.New("Tight registry changed during cleanup")
 	}

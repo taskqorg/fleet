@@ -1539,6 +1539,15 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if err != nil {
 		return nil, err
 	}
+	if b.Reason == "binding-absent" && b.Login == nil {
+		held, err := tightCleanupProbeHeld(q, a, host, b.Binding)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			return a, nil
+		}
+	}
 	integ, err := integrationHost(q)
 	if err != nil {
 		return nil, err

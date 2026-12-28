@@ -67,12 +67,14 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 			out.State = "committed"
 			return nil
 		}
-		primary, aliases, err := tightCleanupAccounts(q, r.Phase != "rollback")
-		if err != nil {
-			return err
-		}
+		var primary account
+		var aliases []string
 		if r.Phase != "rollback" {
-			busy, err := q.db().TightCleanupBusy(q.ctx(), aliases)
+			primary, aliases, err = tightCleanupAccounts(q)
+			if err != nil {
+				return err
+			}
+			busy, err := q.db().TightCleanupBusy(q.ctx(), tightRouteKeys(aliases))
 			if err != nil {
 				return err
 			}
@@ -81,7 +83,12 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 			}
 		}
 
-		var proofs []contract.TightCleanupRegistry
+		type planned struct {
+			proof   contract.TightCleanupRegistry
+			account string
+			host    string
+		}
+		var commands []planned
 		pending, refused := false, false
 		for _, host := range tightCleanupHosts {
 			rolled, err := readTightCleanupStep(q, "rollback", host)
@@ -109,14 +116,24 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 				switch job.State {
 				case db.ExecutionStateFailed, db.ExecutionStateCancelled:
 					refused = true
+					continue
 				case db.ExecutionStateSucceeded:
 					refused = refused || !s.Ready
-				default:
-					pending = true
+					continue
 				}
-				continue
+				cmd, err := tightStepCommand(q, s, host)
+				if err != nil {
+					return err
+				}
+				if cmd.Status != "unknown" || r.Phase == "apply" {
+					pending = true
+					continue
+				}
+				// Reconcile an unknown inspect or compensation using the same
+				// registry versions. Apply itself is never issued a second time.
 			}
 			p := contract.TightCleanupRegistry{Phase: r.Phase, Release: r.Release}
+			accountID := primary.ID
 			if r.Phase != "prepare" {
 				prev, err := tightCleanupProof(q, "prepare", host, r.Release)
 				if err != nil {
@@ -124,29 +141,22 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 				}
 				p.Before, p.After = prev.Before, prev.After
 				if r.Phase != "apply" {
-					applied, err := readTightCleanupStep(q, "apply", host)
+					applied, err := tightAppliedCommand(q, host, r.Release)
 					if err != nil {
 						return err
 					}
-					if applied.Job == "" {
-						return fail(409, "Tight registry apply was not requested")
+					// An unknown receipt can be reconciled by a fresh read of
+					// this operation's intent and exact resulting registry.
+					if applied.Status != "completed" && applied.Status != "unknown" &&
+						(r.Phase != "rollback" || applied.Status != "failed") {
+						return fail(409, "Tight registry apply has not reached reconciliation on "+host)
 					}
-					if r.Phase == "verify" {
-						if _, err := tightCleanupProof(q, "apply", host, r.Release); err != nil {
-							return err
-						}
-					} else {
-						job, err := q.db().ExecutionByID(q.ctx(), applied.Job)
-						if err != nil {
-							return err
-						}
-						if job.State != db.ExecutionStateSucceeded && job.State != db.ExecutionStateFailed {
-							return fail(409, "Tight registry apply must settle before rollback")
-						}
+					if r.Phase == "rollback" {
+						accountID = jsonPathString(applied.Payload, "accountId")
 					}
 				}
 			}
-			proofs = append(proofs, p)
+			commands = append(commands, planned{proof: p, account: accountID, host: host})
 		}
 		if r.Phase == "commit" {
 			if err := tightCleanupOnline(q, r.Release); err != nil {
@@ -160,7 +170,7 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 				Proof: contract.TightCleanupRegistry{Phase: "commit", Release: r.Release}, Ready: true,
 			})
 		}
-		if len(proofs) == 0 {
+		if len(commands) == 0 {
 			out.State = "confirmed"
 			if pending {
 				out.State = "pending"
@@ -170,19 +180,16 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 			}
 			return nil
 		}
-		if len(proofs) != len(tightCleanupHosts) {
-			return fail(409, "Tight cleanup has an incomplete command pair")
-		}
 		if r.Phase != "rollback" {
 			if err := tightCleanupOnline(q, r.Release); err != nil {
 				return err
 			}
 		}
-		for i, p := range proofs {
-			host := tightCleanupHosts[i]
+		for _, command := range commands {
+			p, host := command.proof, command.host
 			binding, _ := contract.TightCleanupBindings(host)
 			id, err := accountInspectionJob(q, host, contract.AccountInspectPayload{
-				AccountId: primary.ID, Harness: "codex", Binding: &binding, NativeHostId: &host,
+				AccountId: command.account, Harness: "codex", Binding: &binding, NativeHostId: &host,
 				Mode: ptr(contract.TightCleanupMode), TightCleanup: &p,
 			}, contract.TightCleanupMode)
 			if err != nil {
@@ -199,6 +206,63 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 		q.app.wakeDispatch()
 	}
 	return out, err
+}
+
+func tightAppliedCommand(q *Request, host, release string) (agentCommand, error) {
+	s, err := readTightCleanupStep(q, "apply", host)
+	if err != nil {
+		return agentCommand{}, err
+	}
+	if s.Job == "" || s.Proof.Release != release {
+		return agentCommand{}, fail(409, "Tight registry apply was not requested on "+host)
+	}
+	return tightStepCommand(q, s, host)
+}
+
+func tightStepCommand(q *Request, s tightCleanupStep, host string) (agentCommand, error) {
+	rows, err := q.db().CommandsOfExecution(q.ctx(), &s.Job)
+	if err != nil {
+		return agentCommand{}, err
+	}
+	if len(rows) != 1 {
+		return agentCommand{}, fail(409, "Tight registry step has no unique host command")
+	}
+	cmd, err := commandGet(q, rows[0].ID)
+	if err != nil {
+		return cmd, err
+	}
+	if cmd.HostID != host || cmd.Kind != string(contract.CommandKindAccountInspect) ||
+		jsonPathString(cmd.Payload, "mode") != contract.TightCleanupMode ||
+		jsonPathString(cmd.Payload, "accountId") == "" ||
+		jsonPathString(cmd.Payload, "tightCleanup.phase") != s.Proof.Phase ||
+		jsonPathString(cmd.Payload, "tightCleanup.release") != s.Proof.Release {
+		return cmd, fail(409, "Tight registry step command no longer matches")
+	}
+	return cmd, nil
+}
+
+func tightRouteKeys(aliases []string) []string {
+	keys := slices.Clone(aliases)
+	for _, host := range tightCleanupHosts {
+		legacy, _ := contract.TightCleanupBindings(host)
+		keys = append(keys, legacy)
+	}
+	return keys
+}
+
+// While a fixed binding is being retired, ordinary probes cannot update its
+// readiness from the intermediate registry. A confirmed rollback ends the hold.
+func tightCleanupProbeHeld(q *Request, a accountRec, host, binding string) (bool, error) {
+	legacy, _ := contract.TightCleanupBindings(host)
+	if legacy == "" || a.Harness != "codex" || a.Name != legacy || binding != legacy {
+		return false, nil
+	}
+	applied, err := readTightCleanupStep(q, "apply", host)
+	if err != nil || applied.Job == "" {
+		return false, err
+	}
+	rolled, err := readTightCleanupStep(q, "rollback", host)
+	return !rolled.Ready, err
 }
 
 func tightCleanupOnline(q *Request, release string) error {
@@ -258,7 +322,7 @@ func recordTightCleanup(q *Request, c agentCommand, host string, received *contr
 	return saveTightCleanupStep(q, host, s)
 }
 
-func tightCleanupAccounts(q *Request, checkProof bool) (account, []string, error) {
+func tightCleanupAccounts(q *Request) (account, []string, error) {
 	var primary account
 	rows, err := accountsAll(q)
 	if err != nil {
@@ -288,18 +352,16 @@ func tightCleanupAccounts(q *Request, checkProof bool) (account, []string, error
 	for _, host := range tightCleanupHosts {
 		legacy, keep := contract.TightCleanupBindings(host)
 		a := byName[legacy]
-		if a.ID == "" || len(a.Bindings) != 1 || checkProof && !readyTightBinding(a, host, legacy) || !readyTightBinding(primary, host, keep) ||
+		if a.ID == "" || len(a.Bindings) != 1 || !readyTightBinding(a, host, legacy) || !readyTightBinding(primary, host, keep) ||
 			!sameText(a.Provider, primary.Provider) || !sameJSON(a.Take, primary.Take) {
 			return primary, nil, fail(409, "Tight host binding or take rule changed on "+host)
 		}
-		if checkProof {
-			proof, err := validateQuotaLink(q, a, primary.ID)
-			if err != nil {
-				return primary, nil, err
-			}
-			if deref(a.QuotaAccountID) != primary.ID || deref(a.QuotaIdentityFingerprint) != proof {
-				return primary, nil, fail(409, "Tight quota link changed on "+host)
-			}
+		proof, err := validateQuotaLink(q, a, primary.ID)
+		if err != nil {
+			return primary, nil, err
+		}
+		if deref(a.QuotaAccountID) != primary.ID || deref(a.QuotaIdentityFingerprint) != proof {
+			return primary, nil, fail(409, "Tight quota link changed on "+host)
 		}
 		aliases = append(aliases, a.ID)
 	}
@@ -315,7 +377,8 @@ func readyTightBinding(a account, host, name string) bool {
 
 func settleTightCleanup(q *Request, primary account, aliases []string) error {
 	ctx := q.ctx()
-	ids, err := q.db().TightCleanupPinnedSessions(ctx, aliases)
+	keys := tightRouteKeys(aliases)
+	ids, err := q.db().TightCleanupPinnedSessions(ctx, keys)
 	if err != nil {
 		return err
 	}
@@ -325,7 +388,7 @@ func settleTightCleanup(q *Request, primary account, aliases []string) error {
 	}
 	return q.app.store.Write(ctx, q, locks, func(q *Request) error {
 		// Keep the historical execution and its effectiveAccount for native-home detection.
-		if err := q.db().TightCleanupRedirect(ctx, db.TightCleanupRedirectParams{Aliases: aliases, Survivor: primary.ID}); err != nil {
+		if err := q.db().TightCleanupRedirect(ctx, db.TightCleanupRedirectParams{Aliases: keys, Survivor: primary.ID}); err != nil {
 			return err
 		}
 		for _, host := range tightCleanupHosts {
