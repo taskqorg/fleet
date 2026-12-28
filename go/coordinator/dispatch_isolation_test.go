@@ -950,11 +950,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("7th run host=%q waitDetail=%q, want unassigned waiting on 6/6 active", hostAssigned, waitDetail)
 		}
 
-		// A pinned script step also waits at 6/6 active instead of starting as a 7th job (F1).
+		// Both script preparation (planScriptPlacement) and script handoff (checkScriptHost) wait at 6/6 active (F1, F4).
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-			_, perr := (&runRecord{}).planScriptPlacement(q, host)
-			if perr == nil || !strings.Contains(perr.Error(), "6/6 active") {
+			if _, perr := (&runRecord{}).planScriptPlacement(q, host); perr == nil || !strings.Contains(perr.Error(), "6/6 active") {
 				return fmt.Errorf("pinned script at 6/6: err=%v, want concurrency wait (6/6 active)", perr)
+			}
+			if herr := (&runRecord{}).checkScriptHost(q, host); herr == nil || !strings.Contains(herr.Error(), "6/6 active") {
+				return fmt.Errorf("script handoff check at 6/6: err=%v, want concurrency wait (6/6 active)", herr)
 			}
 			return nil
 		}); err != nil {

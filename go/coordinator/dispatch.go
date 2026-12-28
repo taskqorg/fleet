@@ -3309,19 +3309,26 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 const defaultHostConcurrencyLimit int64 = 6
 
 // effectiveHostConcurrencyLimit returns the effective concurrent run limit for a host:
-// explicit maxConcurrent when configured (> 0), else Fleet's default (6) bounded by fresh observed CPUs
-// for a configured executing host, else fresh observed CPUs for an unconfigured host, else 0 (unknown).
+// explicit maxConcurrent when configured (> 0), else for a configured executing host with a fresh load
+// reading Fleet's default (6) bounded by observed CPUs when lower, else fresh observed CPUs for an
+// unconfigured host, else 0 (unknown).
 func effectiveHostConcurrencyLimit(maxConcurrent *int64, configured bool, load *hostLoadObservation, now int64) int64 {
 	if configured && maxConcurrent != nil && *maxConcurrent > 0 {
 		return *maxConcurrent
 	}
-	if !usableHostLoad(load, now) || load.Cpus == nil || *load.Cpus <= 0 {
+	if !usableHostLoad(load, now) {
 		return 0
 	}
-	if configured && *load.Cpus > defaultHostConcurrencyLimit {
-		return defaultHostConcurrencyLimit
+	if !configured {
+		if load.Cpus != nil && *load.Cpus > 0 {
+			return *load.Cpus
+		}
+		return 0
 	}
-	return *load.Cpus
+	if load.Cpus != nil && *load.Cpus > 0 && *load.Cpus < defaultHostConcurrencyLimit {
+		return *load.Cpus
+	}
+	return defaultHostConcurrencyLimit
 }
 
 func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {

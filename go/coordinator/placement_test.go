@@ -280,6 +280,7 @@ func TestPlacement(t *testing.T) {
 			{"8 CPU without cap defaults to 6", true, nil, freshObs(8), 6},
 			{"24 CPU without cap defaults to 6", true, nil, freshObs(24), 6},
 			{"4 CPU without cap keeps stricter CPU bound", true, nil, freshObs(4), 4},
+			{"fresh load without CPUs on configured host defaults to 6", true, nil, &hostLoadObservation{UpdatedAt: now}, 6},
 			{"explicit cap below 6 takes precedence", true, ptr(int64(3)), freshObs(8), 3},
 			{"explicit cap above 6 takes precedence", true, ptr(int64(10)), freshObs(24), 10},
 			{"explicit cap holds with stale load", true, ptr(int64(6)), staleLoad(24), 6},
@@ -287,6 +288,7 @@ func TestPlacement(t *testing.T) {
 			{"configured host with stale load and no cap is unknown", true, nil, staleLoad(24), 0},
 			{"configured host with future load and no cap is unknown", true, nil, futureLoad(8), 0},
 			{"unconfigured host uses fresh CPUs", false, nil, freshObs(8), 8},
+			{"unconfigured host with fresh load without CPUs is unknown", false, nil, &hostLoadObservation{UpdatedAt: now}, 0},
 			{"unconfigured host without load is unknown", false, nil, nil, 0},
 		} {
 			hv := dispatchHost{MaxConcurrent: c.maxConcurrent}
