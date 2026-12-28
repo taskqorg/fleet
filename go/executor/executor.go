@@ -707,16 +707,10 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	gitConns, _ := fresh(s, &s.gitConns)
 	load, _ := fresh(s, &s.load)
 	update, _ := fresh(s, &s.update)
-	var loginPoll *int64
-	var activeLogins []contract.AccountLoginAttempt
-	if ctx.Value(keepaliveKey{}) == nil {
-		seq := e.accountLoginPoll.Add(1)
-		loginPoll = &seq
-		activeLogins = e.activeAccountLogins()
-	}
-	body := contract.PollRequest{AccountLoginPoll: loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores.reports, StoreProbeTrace: stores.trace,
+	loginPoll := e.accountLoginPoll.Add(1)
+	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores.reports, StoreProbeTrace: stores.trace,
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: hostPaths, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: tools, AntigravitySandboxProbe: antigravityProof, Readiness: readiness,
-		GitConnections: gitConns, ActiveExecutions: active, AttemptObservations: attemptObservations, ActiveAccountLogins: activeLogins, Load: load}
+		GitConnections: gitConns, ActiveExecutions: active, AttemptObservations: attemptObservations, ActiveAccountLogins: e.activeAccountLogins(), Load: load}
 	if db := e.pollDB(); db != nil {
 		readCtx, cancel := context.WithTimeout(ctx, journalReadTimeout)
 		snapshot, err := outboxSnapshot(readCtx, db)

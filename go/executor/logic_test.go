@@ -383,7 +383,9 @@ if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
   exit 1
 fi
 if [ "$1" = "acp" ]; then
+  IFS= read -r _
   printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n'
+  IFS= read -r _
   printf '{"jsonrpc":"2.0","id":2,"result":{"models":{"availableModels":[{"modelId":"gemini-4-neon-medium"}]}}}\n'
   exit 0
 fi

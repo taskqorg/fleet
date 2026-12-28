@@ -1236,12 +1236,14 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 		previous := a.binding(h.HostId, r.Binding, true)
 		key := loginBindingKey{h.HostId, a.ID, *r.Binding}
 		waiting := accountLoginWaiting(previous)
-		var start *accountLoginStart
+		start := &accountLoginStart{}
 		if waiting {
 			if err := q.app.reserveLoginRetry(key, previous.Login.StartedAt); err != nil {
 				return no, err
 			}
-			start = &accountLoginStart{replaces: &previous.Login.StartedAt}
+			start.replaces = &previous.Login.StartedAt
+		} else if previous != nil && previous.Login != nil && previous.Login.State == "failed" {
+			start.replaces = &previous.Login.StartedAt
 		}
 		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login", start); err != nil {
 			return no, err

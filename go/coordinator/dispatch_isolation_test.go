@@ -708,24 +708,28 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("occupied binding: status %d %v, want 409", code, reply)
 		}
 
-		// 4. New-login branch (binding omitted -> selects free-slot) + keepalive ?report=1 isolation + code validation + duplicate + delivery loss + retry.
+		// 4. New-login branch (binding omitted -> selects free-slot) + concurrent existing-binding start deduplication before waiting prompt.
 		code, startReply := e.callJSON(t, "POST", "/api/ops/access_onboard",
 			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "start": true}, e.ownerHeaders())
 		if code != 200 || startReply["binding"] != "free-slot" {
 			t.Fatalf("new-login start: %d %v", code, startReply)
 		}
-		pr := pollHost("", ptr(int64(1)), nil)
-		if len(pr.Commands) == 0 {
-			t.Fatalf("expected queued login command on poll")
+		// Second start on the same binding before the waiting prompt arrives must reuse the queued command (no duplicate).
+		if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard",
+			doc{"kind": "login", "accountId": "ag-main", "hostId": agHost, "binding": "free-slot", "start": true}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("concurrent existing-binding start before waiting: %d %v", code, reply)
 		}
+		pr := pollHost("", ptr(int64(1)), nil)
 		var loginCmdID, loginExecID string
+		var initialCount int
 		for _, c := range pr.Commands {
 			if c.Kind() == string(contract.CommandKindAccountInspect) {
+				initialCount++
 				loginCmdID, loginExecID = c.Id(), c.ExecutionId()
 			}
 		}
-		if loginCmdID == "" {
-			t.Fatalf("no account-inspect command in %+v", pr.Commands)
+		if initialCount != 1 || loginCmdID == "" {
+			t.Fatalf("expected 1 queued account-inspect command before waiting, got %d in %+v", initialCount, pr.Commands)
 		}
 		startedAt := nowMs()
 		u := "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback"
