@@ -1998,12 +1998,19 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 	if check.DraftRecoveryMarker == "" {
 		// Older explicit admissions may have stored only the delivery key. Do
 		// not issue a start beside an open PR without an exact draft binding.
-		if draftRecoveryProofMarker(t, proof) != "" {
-			return false, check.Deadline, nil
-		}
 		change, err := pendingRecoveryDeliveryChange(q, t)
-		if err != nil || change.stage == contract.DeliveryStagePrOpen {
+		if err != nil || taskDeliveryPending(change.stage) {
 			return false, check.Deadline, err
+		}
+		if proof.TaskID != "" {
+			pr, err := retainedDelivery(proof)
+			if err != nil {
+				return false, check.Deadline, err
+			}
+			if pr.Stage == string(contract.DeliveryStagePrOpen) {
+				// A newer failed observation of this exact head is corrective work.
+				return failedRetryOfOpenChange(t, proof, pr, change), check.Deadline, nil
+			}
 		}
 		if change.stage == "" && proof.TaskID == "" {
 			_, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))

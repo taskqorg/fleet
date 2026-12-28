@@ -721,6 +721,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s: failed queue checks unread: %v", name, ferr)
 			}
 		}
+		openList := g.open
 		supplementGitHubPulls(pollCtx, a, &g, exact[key], t.owner, t.repo)
 		g.runs, g.finished, g.queueDone = append(active.Runs, queued.Runs...), finished.Runs, queueDone.Runs
 		observedAt := time.Now().UTC()
@@ -745,7 +746,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 				queue = append(queue, item.Number)
 			}
 		}
-		queue = append(queue, githubDeliveryFacts(g, observedAt).QueuedGroups...)
+		facts := githubDeliveryFacts(g, openList, observedAt)
+		queue = append(queue, facts.QueuedGroups...)
 		deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, queue, readRecovery)
 		if strings.EqualFold(name, githubPublicRepo) {
 			var err error
@@ -777,7 +779,6 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s installed PR files: %v", name, err)
 			}
 		}
-		facts := githubDeliveryFacts(g, observedAt)
 		facts.OpenListReadAt = openReadAt
 		facts.OpenListStartedAt = openStartedAt
 		facts.ClosedListReadAt = closedReadAt

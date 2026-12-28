@@ -895,6 +895,29 @@ func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptance
 	return marker, nil
 }
 
+func failedRetryOfOpenChange(t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, change selectedDeliveryChange) bool {
+	return failedRecoveryDeliveryStage(change.stage) && proof.TaskID == t.ID && deref(proof.ProjectID) == deref(t.ProjectID) &&
+		pr.Stage == string(contract.DeliveryStagePrOpen) && !pr.Delivered && validCommitSHA(pr.HeadSHA) &&
+		change.number == pr.Number && strings.EqualFold(change.repo, pr.Repo) && strings.EqualFold(change.url, pr.URL) &&
+		change.branch == pr.Branch && change.head == pr.HeadSHA
+}
+
+// The observer may persist the already selected failure after this retry was
+// admitted. Accept either delivery key for that one revision during the handoff.
+func failedRetryDeliveryProgress(q *Request, t db.Task, progress []string) ([]string, error) {
+	proof, pr, exists, err := (*recoveryReadinessCache)(nil).loadProof(q, t)
+	if err != nil || !exists || pr.Stage != string(contract.DeliveryStagePrOpen) {
+		return progress, err
+	}
+	change, err := taskRecoveryDeliveryChange(q, t, proof, pr)
+	if err != nil || !failedRetryOfOpenChange(t, proof, pr, change) {
+		return progress, err
+	}
+	pr.Stage = string(change.stage)
+	requirement, _ := taskLiveCheck(t)
+	return append(progress, "delivery:"+deliveryCheckKey(t.ID, requirement, pr)), nil
+}
+
 func recoveryTurnUnfinished(latest db.TaskAcceptanceExecutionRow) bool {
 	return latest.ID != "" && (latest.State != db.ExecutionStateSucceeded || latest.Outcome != "succeeded")
 }
@@ -1546,6 +1569,11 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceE
 	}
 	if draftMarker != "" {
 		progress = append(progress, draftMarker)
+	} else if dutyReason != "" {
+		progress, err = failedRetryDeliveryProgress(q, t, progress)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer sendsPersonDecision(q)()
 	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, dutyReason, operatorRequestID)
