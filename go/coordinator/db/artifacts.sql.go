@@ -1490,7 +1490,16 @@ func (q *Queries) ArtStoresSweep(ctx context.Context, unseenMs int64) ([]ArtStor
 }
 
 const artTaskArtifactRules = `-- name: ArtTaskArtifactRules :one
-SELECT coalesce(completion_requirements->'artifacts','[]'::jsonb)::jsonb AS artifacts FROM task WHERE id=$1
+SELECT coalesce(
+  (CASE
+     WHEN jsonb_typeof(completion_requirements) = 'string'
+       AND left(btrim(completion_requirements #>> '{}', E' \t\r\n'), 1) = '{'
+       AND pg_input_is_valid(completion_requirements #>> '{}', 'jsonb')
+     THEN (completion_requirements #>> '{}')::jsonb
+     ELSE completion_requirements
+   END)->'artifacts',
+  '[]'::jsonb
+)::jsonb AS artifacts FROM task WHERE id=$1
 `
 
 func (q *Queries) ArtTaskArtifactRules(ctx context.Context, id string) ([]byte, error) {

@@ -266,10 +266,10 @@ func validCommitSHA(s string) bool {
 }
 
 // normalizeCompletionRequirements returns the canonical JSON object form of a task's completionRequirements.
-// Empty or null input becomes "{}". A JSON string whose trimmed content is a single JSON object is unwrapped
-// to that object. Non-object values, non-object strings, double-encoded strings and malformed JSON fail.
+// Empty or null input becomes "{}". A JSON string whose RFC 8259-trimmed content is a single JSON object is
+// unwrapped to that object. Non-object values, non-object strings, double-encoded strings and malformed JSON fail.
 func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := bytes.Trim(raw, " \t\r\n")
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return json.RawMessage("{}"), nil
 	}
@@ -278,7 +278,7 @@ func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, erro
 		if err := json.Unmarshal(trimmed, &encoded); err != nil {
 			return nil, errAcceptancePolicy
 		}
-		trimmed = bytes.TrimSpace([]byte(encoded))
+		trimmed = bytes.Trim([]byte(encoded), " \t\r\n")
 		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
 			return nil, errAcceptancePolicy
 		}

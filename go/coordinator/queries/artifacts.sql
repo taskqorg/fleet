@@ -302,7 +302,16 @@ SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experimen
 FROM execution WHERE id=$1;
 
 -- name: ArtTaskArtifactRules :one
-SELECT coalesce(completion_requirements->'artifacts','[]'::jsonb)::jsonb AS artifacts FROM task WHERE id=$1;
+SELECT coalesce(
+  (CASE
+     WHEN jsonb_typeof(completion_requirements) = 'string'
+       AND left(btrim(completion_requirements #>> '{}', E' \t\r\n'), 1) = '{'
+       AND pg_input_is_valid(completion_requirements #>> '{}', 'jsonb')
+     THEN (completion_requirements #>> '{}')::jsonb
+     ELSE completion_requirements
+   END)->'artifacts',
+  '[]'::jsonb
+)::jsonb AS artifacts FROM task WHERE id=$1;
 
 -- name: ArtOfExecution :many
 -- An execution's originals, oldest first; only stored ones when stored_only.
