@@ -423,12 +423,10 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN draft.marker IS NOT NULL THEN dr.task_id IS NULL OR (
             dr.project_id=t.project_id AND dr.verification_key<>''
-            AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
             AND coalesce(dr.proof->>'rollbackConfirmed','false')='false'
-            AND coalesce(dr.proof->>'closedAt','')='' AND coalesce(dr.proof->>'mergedAt','')=''
+            AND coalesce(dr.proof->>'mergedAt','')=''
             AND coalesce(dr.proof->>'mergeSha','')=''
-            AND ('draft-recovery:'|| lower(dr.proof->>'url') || E'\n' || (dr.proof->>'branch') || E'\n' || (dr.proof->>'headSha'))=draft.marker
           )
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)

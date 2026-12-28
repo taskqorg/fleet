@@ -2041,12 +2041,17 @@ func draftRecoveryMarker(progress []string) string {
 }
 
 func confirmDraftRecoveryStart(q *Request, t db.Task, proof db.TaskDeliveryResult, expected string) (string, error) {
-	current, known, err := observedDraftRecoveryProof(q, t, proof)
+	current, status, err := observedDraftRecoveryProof(q, t, proof, time.Now())
 	if err != nil {
 		return "", err
 	}
-	if !known {
+	switch status {
+	case draftObservationMissing:
 		return "", fail(409, "Awaiting a successful project forge open-list observation of the exact draft")
+	case draftObservationStale:
+		return "", fail(409, "The project forge open-list observation of the exact draft is stale")
+	case draftObservationMismatch:
+		return "", fail(409, "The forge no longer confirms the same idle draft and head")
 	}
 	if expected == "" || current != expected {
 		return "", fail(409, "The forge no longer confirms the same idle draft and head")
@@ -2100,71 +2105,105 @@ func draftRecoveryProofMarker(t db.Task, proof db.TaskDeliveryResult) string {
 	return "draft-recovery:" + strings.ToLower(pr.URL) + "\n" + pr.Branch + "\n" + pr.HeadSHA
 }
 
-// A persisted publishing receipt identifies the request, but only the current
-// successful project-scoped provider list can confirm that it remains a draft.
-func observedDraftRecoveryProof(q *Request, t db.Task, proof db.TaskDeliveryResult) (marker string, known bool, err error) {
-	project := deref(t.ProjectID)
-	if project == "" {
-		return "", false, nil
-	}
-	var change selectedDeliveryChange
-	var retained string
+type draftObservationStatus uint8
+
+const (
+	draftObservationMissing draftObservationStatus = iota
+	draftObservationStale
+	draftObservationMismatch
+	draftObservationMatched
+)
+
+func draftRecoveryRetainedUnlanded(project string, proof db.TaskDeliveryResult, pr deliveryMergedPR) bool {
 	if proof.TaskID == "" {
-		change, err = taskRecoveryDeliveryChange(q, t, proof, deliveryMergedPR{})
-	} else {
-		retained = draftRecoveryProofMarker(t, proof)
-		if retained == "" {
-			return "", false, nil
-		}
-		pr, err := retainedDelivery(proof)
-		if err != nil {
-			return "", false, err
-		}
-		change, err = taskRecoveryDeliveryChangeFor(q, t, proof, pr, true)
-		if err != nil || !strings.EqualFold(change.repo, pr.Repo) || change.number != pr.Number {
-			return "", false, err
-		}
+		return true
 	}
-	if err != nil {
-		return "", false, err
-	}
-	draft, known := providerDraftRecoveryObservation(project, change)
-	if !draft || !change.draft {
-		return "", known, nil
-	}
-	marker = selectedDraftRecoveryMarker(change)
-	if retained != "" && marker != retained {
-		return "", known, nil
-	}
-	return marker, known, nil
+	return project != "" && proof.TaskID != "" && deref(proof.ProjectID) == project &&
+		!pr.Delivered && !pr.RollbackConfirmed && pr.MergedAt == "" && pr.MergeSHA == ""
 }
 
-// A failed read retains the last items for display. It cannot authorize a
-// draft recovery or prove that an existing continuation has lost its draft.
-func providerDraftRecoveryObservation(project string, change selectedDeliveryChange) (draft, known bool) {
+// A persisted publishing receipt identifies the request, but only a fresh
+// successful project-scoped provider open list can confirm that it remains an
+// idle draft. An unlanded retained proof (such as an earlier failed head of the
+// same request) does not mask a newer live draft observation.
+func observedDraftRecoveryProof(q *Request, t db.Task, proof db.TaskDeliveryResult, now time.Time) (marker string, status draftObservationStatus, err error) {
+	project := deref(t.ProjectID)
+	if project == "" {
+		return "", draftObservationMissing, nil
+	}
+	var pr deliveryMergedPR
+	if proof.TaskID != "" {
+		if deref(proof.ProjectID) != project {
+			return "", draftObservationMismatch, nil
+		}
+		pr, err = scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return "", draftObservationMissing, err
+		}
+		if !draftRecoveryRetainedUnlanded(project, proof, pr) {
+			return "", draftObservationMismatch, nil
+		}
+	}
+	change, err := taskRecoveryDeliveryChange(q, t, proof, pr)
+	if err != nil {
+		return "", draftObservationMissing, err
+	}
+	if change.repoKey == "" || change.number <= 0 {
+		return "", draftObservationMismatch, nil
+	}
+	status = providerDraftRecoveryObservation(project, change, now)
+	if status != draftObservationMatched {
+		return "", status, nil
+	}
+	if !change.draft {
+		return "", draftObservationMismatch, nil
+	}
+	marker = selectedDraftRecoveryMarker(change)
+	if marker == "" {
+		return "", draftObservationMismatch, nil
+	}
+	return marker, draftObservationMatched, nil
+}
+
+// A failed or stale read retains the last items for display. It cannot
+// authorize a draft recovery or prove that an existing continuation has lost
+// its draft.
+func providerDraftRecoveryObservation(project string, change selectedDeliveryChange, now time.Time) draftObservationStatus {
 	deliveryMu.Lock()
 	defer deliveryMu.Unlock()
 	repo := deliveryLast.repos[change.repoKey]
 	if repo == nil || repo.restored || repo.problem != "" || repo.ci.ReadProject != project ||
 		!slices.Contains(repo.projects, project) || repo.ci.OpenListStartedAt.IsZero() ||
 		repo.ci.OpenListReadAt.Before(repo.ci.OpenListStartedAt) {
-		return false, false
+		return draftObservationMissing
+	}
+	if !deliveryObservationFresh(now, repo.ci.OpenListStartedAt) {
+		return draftObservationStale
 	}
 	head, listed := repo.ci.OpenHeads[change.number]
 	if !listed {
-		return false, repo.ci.OpenListComplete
+		if repo.ci.OpenListComplete {
+			return draftObservationMismatch
+		}
+		return draftObservationMissing
 	}
 	if head != change.head {
-		return false, validCommitSHA(head)
+		if validCommitSHA(head) {
+			return draftObservationMismatch
+		}
+		return draftObservationMissing
 	}
 	for _, item := range repo.items {
 		if item.ProjectId != project || item.Number != change.number || !strings.EqualFold(item.Repo, change.repo) ||
 			deref(item.HeadSha) != head || item.IsDraft == nil {
 			continue
 		}
-		return *item.IsDraft && deref(item.Branch) == change.branch && item.Stage == contract.DeliveryStagePrOpen, true
+		if *item.IsDraft && deref(item.Branch) == change.branch && item.Stage == contract.DeliveryStagePrOpen {
+			return draftObservationMatched
+		}
+		return draftObservationMismatch
 	}
-	return false, false
+	return draftObservationMissing
 }
 
 // Bind draft evidence to the forge's canonical request URL, including its IID.
@@ -2219,12 +2258,12 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 			if !draft && (r.ExplicitRetry || !delivered) && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
 				key = proof.VerificationKey
 			}
-			if marker := draftRecoveryProofMarker(t, proof); marker != "" && slices.Contains(r.Progress, marker) {
-				current, known, err := observedDraftRecoveryProof(q, t, proof)
+			if marker := draftRecoveryMarker(r.Progress); marker != "" && proof.TaskID != "" && !delivered {
+				current, status, err := observedDraftRecoveryProof(q, t, proof, now)
 				if err != nil {
 					return time.Time{}, err
 				}
-				if marker == current || !known {
+				if marker == current || status == draftObservationMissing || status == draftObservationStale {
 					key = proof.VerificationKey
 				}
 			}
@@ -3186,7 +3225,7 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 	if unfinishedDraft {
 		// Legacy waits can have an inferred lease before the first admission.
 		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest, time.Time{})
-		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof)
+		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof, now)
 		if err != nil {
 			return false, "", time.Time{}, err
 		}
