@@ -691,7 +691,6 @@ func (v *PreparedToolsV1) Validate() error {
 
 type ProblemCause struct {
 	At      *string          `json:"at,omitempty"`
-	By      *string          `json:"by,omitempty"`
 	Episode *int64           `json:"episode,omitempty"`
 	Proof   *ProblemFixProof `json:"proof,omitempty"`
 	Reason  *string          `json:"reason,omitempty"`

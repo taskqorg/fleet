@@ -3001,7 +3001,7 @@ func (q *Queries) TaskUnplacedDesignWriters(ctx context.Context, taskID *string)
 }
 
 const taskUnstoredFiles = `-- name: TaskUnstoredFiles :many
-SELECT DISTINCT failed.file->>'name' AS name, run.id AS execution_id, run.seq
+SELECT DISTINCT (failed.file->>'name')::text AS name, run.id AS execution_id, run.seq
 FROM task t
 JOIN execution run ON run.task_id=t.id AND run.project_id IS NOT DISTINCT FROM t.project_id
 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(run.data->'error'->'failed')='array'
@@ -3016,7 +3016,7 @@ ORDER BY run.seq, name LIMIT 20
 `
 
 type TaskUnstoredFilesRow struct {
-	Name        interface{}
+	Name        string
 	ExecutionID string
 	Seq         int64
 }

@@ -1115,7 +1115,7 @@ func (q *Queries) ProblemAuditHistory(ctx context.Context, arg ProblemAuditHisto
 }
 
 const problemFixProof = `-- name: ProblemFixProof :one
-SELECT value, actor, at FROM audit_log
+SELECT value, at FROM audit_log
 WHERE project_id IS NOT DISTINCT FROM $1::text AND target = $2::text AND field = 'fix-proof'
 ORDER BY seq DESC LIMIT 1
 `
@@ -1127,7 +1127,6 @@ type ProblemFixProofParams struct {
 
 type ProblemFixProofRow struct {
 	Value []byte
-	Actor string
 	At    time.Time
 }
 
@@ -1135,7 +1134,7 @@ type ProblemFixProofRow struct {
 func (q *Queries) ProblemFixProof(ctx context.Context, arg ProblemFixProofParams) (ProblemFixProofRow, error) {
 	row := q.db.QueryRow(ctx, problemFixProof, arg.ProjectID, arg.Target)
 	var i ProblemFixProofRow
-	err := row.Scan(&i.Value, &i.Actor, &i.At)
+	err := row.Scan(&i.Value, &i.At)
 	return i, err
 }
 
