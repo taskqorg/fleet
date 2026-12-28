@@ -151,12 +151,13 @@ func externalTools(rows []hubRun) []contract.ExternalTool {
 }
 
 // externalLocalTools: a local connector's token keeps the last success and failure of each connection with their tools,
-// and no chat. Only a later success of the same tool closes a failure.
+// and no chat. Whether the failure is still open is the record's own (failOpen).
 func externalLocalTools(t runToken) []contract.ExternalTool {
 	out := []contract.ExternalTool{}
 	for _, c := range t.Connections {
 		k := t.Calls[c]
-		if k.FailAt > 0 && (k.FailTool != k.OkTool || k.FailAt > k.OkAt) {
+		open := k.failOpen()
+		if open {
 			data := callData{Outcome: contract.CallOutcomeError, ErrorCode: new(k.FailCode), CallFailureClasses: new(int64(contract.CallFailureClassesVersion))}
 			advice := hubFailureAdvice(data)
 			e := contract.ExternalTool{Connection: c, Tool: k.FailTool, State: contract.ExternalToolStateFailed, At: k.FailAt, History: []contract.ExternalCheck{},
@@ -166,7 +167,7 @@ func externalLocalTools(t runToken) []contract.ExternalTool {
 			}
 			out = append(out, e)
 		}
-		if k.OkAt > 0 && (k.OkTool != k.FailTool || k.OkAt >= k.FailAt) {
+		if k.OkAt > 0 && (!open || k.OkTool != k.FailTool) {
 			out = append(out, contract.ExternalTool{Connection: c, Tool: k.OkTool, State: contract.ExternalToolStateConfirmed, At: k.OkAt, History: []contract.ExternalCheck{}})
 		}
 	}

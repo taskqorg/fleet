@@ -268,16 +268,23 @@ func tokenCallNote(q *Request, id string, l contract.CallLine) error {
 	if at == 0 {
 		at = nowMs()
 	}
+	k.FailOpen = k.failOpen() // before this call moves OkAt past an older record's failure
 	if l.Outcome == contract.CallOutcomeOk {
-		if at < k.OkAt {
+		closes := k.FailOpen && l.Tool == k.FailTool && at >= k.FailAt
+		if closes {
+			k.FailOpen = false
+		}
+		if at >= k.OkAt {
+			k.OkAt, k.OkTool = at, l.Tool
+		} else if !closes {
 			return nil
 		}
-		k.OkAt, k.OkTool = at, l.Tool
 	} else {
 		if at < k.FailAt {
 			return nil
 		}
 		k.FailAt, k.FailTool, k.FailCode = at, l.Tool, strings.TrimSpace(deref(l.ErrorCode))
+		k.FailOpen = k.OkTool != l.Tool || k.OkAt < at // a success of this tool may have been recorded first
 	}
 	t.Calls[l.Connection] = k
 	return runTokenPut(q, *t)

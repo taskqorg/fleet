@@ -292,7 +292,7 @@ func hubLocalStates(q *Request, email string) ([]hubLocalState, error) {
 		for _, c := range t.Connections {
 			k := t.Calls[c]
 			s.LastOkAt = max(s.LastOkAt, k.OkAt)
-			if k.FailAt > k.OkAt {
+			if k.failOpen() {
 				s.Failing = append(s.Failing, struct {
 					Connection string `json:"connection"`
 					Tool       string `json:"tool"`
