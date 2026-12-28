@@ -826,39 +826,6 @@ func (q *Queries) TaskDeliveryCheckRepairLink(ctx context.Context, arg TaskDeliv
 	return result.RowsAffected(), nil
 }
 
-const taskDeliveryCheckTakeovers = `-- name: TaskDeliveryCheckTakeovers :many
-SELECT target FROM audit_log
-WHERE project_id=$1::text AND field='takeover' AND target LIKE 'problem:P-%'
- AND at>=$2::timestamptz
-GROUP BY target ORDER BY max(seq) DESC LIMIT 40
-`
-
-type TaskDeliveryCheckTakeoversParams struct {
-	ProjectID string
-	Since     pgtype.Timestamptz
-}
-
-// The Problems of a project with a takeover acceptance recorded since a time, latest first (problem_takeover.go).
-func (q *Queries) TaskDeliveryCheckTakeovers(ctx context.Context, arg TaskDeliveryCheckTakeoversParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskDeliveryCheckTakeovers, arg.ProjectID, arg.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			return nil, err
-		}
-		items = append(items, target)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const taskDeliveryCheckRepairProof = `-- name: TaskDeliveryCheckRepairProof :one
 SELECT p.task_id, p.project_id, p.proof, p.verification_key, p.stage_since FROM task_dependency d
 JOIN task b ON b.id=d.depends_on_task_id
@@ -897,6 +864,39 @@ type TaskDeliveryCheckRepairUnlinkParams struct {
 func (q *Queries) TaskDeliveryCheckRepairUnlink(ctx context.Context, arg TaskDeliveryCheckRepairUnlinkParams) error {
 	_, err := q.db.Exec(ctx, taskDeliveryCheckRepairUnlink, arg.TaskID, arg.RepairTaskID)
 	return err
+}
+
+const taskDeliveryCheckTakeovers = `-- name: TaskDeliveryCheckTakeovers :many
+SELECT target FROM audit_log
+WHERE project_id=$1::text AND field='takeover' AND target LIKE 'problem:P-%'
+ AND at>=$2::timestamptz
+GROUP BY target ORDER BY max(seq) DESC LIMIT 40
+`
+
+type TaskDeliveryCheckTakeoversParams struct {
+	ProjectID string
+	Since     pgtype.Timestamptz
+}
+
+// The Problems of a project with a takeover acceptance recorded since a time, latest first (problem_takeover.go).
+func (q *Queries) TaskDeliveryCheckTakeovers(ctx context.Context, arg TaskDeliveryCheckTakeoversParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryCheckTakeovers, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			return nil, err
+		}
+		items = append(items, target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
