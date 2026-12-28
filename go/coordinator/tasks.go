@@ -97,6 +97,12 @@ func priorityClass(v any) (string, error) {
 
 // taskLoad: the task's row; errNotFound when absent.
 func taskLoad(q *Request, id string) (db.Task, error) {
+	if t, found, loaded := q.waitingBatch.task(id); loaded {
+		if !found {
+			return db.Task{}, errNotFound
+		}
+		return t, nil
+	}
 	t, err := q.db().TaskGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		logTaskLoadNotFound(q, id, err)
@@ -262,6 +268,17 @@ func waitReason(q *Request, id string) (string, error) {
 }
 
 func waitReasonIgnoring(q *Request, id, ignoreQuestionID string) (string, error) {
+	if ignoreQuestionID == "" {
+		if flags, ok := q.waitingBatch.unscoped(id); ok {
+			if flags.HasOpenBlockingQuestion {
+				return "question", nil
+			}
+			if flags.HasOpenDependency {
+				return "dependency", nil
+			}
+			return "", nil
+		}
+	}
 	// An owner-only decision still blocks the task for its other operators.
 	ok, err := unscoped(q, func() (bool, error) {
 		if ignoreQuestionID != "" {
@@ -1500,6 +1517,11 @@ var (
 func acceptanceExecution(q *Request, taskID string, earlier bool, latest *db.TaskAcceptanceExecutionRow) (db.TaskAcceptanceExecutionRow, error) {
 	if !earlier && latest != nil {
 		return *latest, nil
+	}
+	if earlier {
+		if row, err, ok := q.waitingBatch.earlierExec(taskID); ok {
+			return row, err
+		}
 	}
 	return q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier, Acceptance: true})
 }

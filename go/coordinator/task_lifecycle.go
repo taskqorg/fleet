@@ -1528,6 +1528,9 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 }
 
 func taskResultRejected(q *Request, taskID, executionID string) (bool, error) {
+	if rejections, ok := q.waitingBatch.taskDeliveryRejections(taskID); ok {
+		return slices.ContainsFunc(rejections, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == executionID }), nil
+	}
 	rejections, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
 	return slices.ContainsFunc(rejections, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == executionID }), err
 }
@@ -1573,6 +1576,9 @@ const recoveryTurnPreparing = "recovery turn preparing"
 
 // taskRecovery: the recovery of a task; its deadline includes the time the task has waited so far (task_recovery_deadline).
 func taskRecovery(q *Request, taskID string) (db.TaskRecovery, error) {
+	if r, err, ok := q.waitingBatch.taskRecovery(taskID); ok {
+		return r, err
+	}
 	r, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
 	return db.TaskRecovery(r), err
 }
@@ -2594,12 +2600,25 @@ func retainedTaskRetryRefusal(q *Request, taskID, executionID string) (bool, str
 }
 
 func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, error) {
-	blocked, err := q.db().TaskReplyRecoveryBlocked(q.ctx(), db.TaskReplyRecoveryBlockedParams{TaskID: id, SessionID: sessionID})
-	if err != nil || blocked {
-		return blocked, err
+	if blocked, ok := q.waitingBatch.replyRecoveryBlocked(id, sessionID); ok {
+		if blocked {
+			return true, nil
+		}
+	} else {
+		blocked, err := q.db().TaskReplyRecoveryBlocked(q.ctx(), db.TaskReplyRecoveryBlockedParams{TaskID: id, SessionID: sessionID})
+		if err != nil || blocked {
+			return blocked, err
+		}
 	}
 	for _, kind := range []string{"reply", "wake_failed"} {
-		if open, err := q.db().ProblemIsOpen(q.ctx(), taskRecoveryCause(id, kind)); err != nil || open {
+		cause := taskRecoveryCause(id, kind)
+		if open, ok := q.waitingBatch.problemIsOpen(cause); ok {
+			if open {
+				return true, nil
+			}
+			continue
+		}
+		if open, err := q.db().ProblemIsOpen(q.ctx(), cause); err != nil || open {
 			return open, err
 		}
 	}

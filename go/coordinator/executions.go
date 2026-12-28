@@ -344,6 +344,12 @@ func executionGetAs[T any](q *Request, id string) (T, error) {
 	if id == "" {
 		return none, errNotFound
 	}
+	if r, found, loaded := q.waitingBatch.execution(id); loaded {
+		if !found {
+			return none, errNotFound
+		}
+		return executionAs[T](r)
+	}
 	r, err := q.db().ExecutionByID(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, errNotFound
@@ -392,6 +398,12 @@ func executionMaybe(q *Request, id string) (*agentExecution, error) {
 func executionRawGet(q *Request, id string) (rawObject, error) {
 	if id == "" {
 		return nil, errNotFound
+	}
+	if r, found, loaded := q.waitingBatch.execution(id); loaded {
+		if !found {
+			return nil, errNotFound
+		}
+		return executionRawOf(r)
 	}
 	r, err := q.db().ExecutionByID(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {

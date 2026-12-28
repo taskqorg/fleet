@@ -24,7 +24,9 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		if err := checkRecoveryDuty(q, p, bot); err != nil {
 			return recoveryEligibilityRefusal("unauthorized", err)
 		}
-		actions = append(actions, "supersede")
+		if q.waitingBatch == nil || strings.TrimSpace(deref(r.SourceTaskId)) != "" || strings.TrimSpace(deref(r.PrUrl)) != "" {
+			actions = append(actions, "supersede")
+		}
 	} else {
 		allowed, err := recoveryOperatorAllowed(q, p, true)
 		if err != nil || !allowed {
@@ -81,7 +83,7 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 	if action == "retry" {
 		defer sendsPersonDecision(q)()
 	}
-	useSavepoint := q.tx != nil
+	useSavepoint := q.tx != nil && (q.waitingBatch == nil || txWrites(q.tx))
 	if useSavepoint {
 		if err := exec(q, "SAVEPOINT recovery_action_eval"); err != nil {
 			return item, err
@@ -339,9 +341,14 @@ func previewTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	if err != nil {
 		return err
 	}
-	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
-	if err != nil {
-		return err
+	var open []db.TaskOpenAcceptancesRow
+	if cached, ok := q.waitingBatch.taskOpenAcceptances(t.ID); ok {
+		open = cached
+	} else {
+		open, err = q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+		if err != nil {
+			return err
+		}
 	}
 	ignored := make(map[string]bool, len(unsupported))
 	for _, row := range unsupported {

@@ -78,6 +78,7 @@ var memoStatements = []string{
 	"-- name: BotDuties ", "-- name: ExecutionBotID ", "-- name: ExternalHandoffGet ",
 	"-- name: TaskHasOpenBlockingQuestion ", "-- name: TaskHasOpenDependency ", "-- name: TaskPublishingStatusReceipts ",
 	"-- name: RetainedPublishingDisplayHistory ", "-- name: TaskStallObservationSchedules ", "-- name: TaskOriginalArtifacts ",
+	"-- name: TaskBotAcceptance ", "-- name: TaskLivenessWakePending ", "-- name: DeliverySessionTasks ", "-- name: DeliverySourceTasks ",
 	// A project's readiness judgement: the connections and hosts its repositories, roles and hosts repeat.
 	"-- name: APIConnectionByID ", "-- name: APIConnections ", "-- name: ConnHasActiveKey ", "-- name: HostObservations ",
 	"-- name: AccessGrantOfSite ",

@@ -419,6 +419,12 @@ func sessionByID(q *Request, id string) (agentSession, error) {
 	if id == "" {
 		return agentSession{}, errNotFound
 	}
+	if r, found, loaded := q.waitingBatch.session(id); loaded {
+		if !found {
+			return agentSession{}, errNotFound
+		}
+		return sessionOf(r)
+	}
 	r, err := q.db().SessionByID(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return agentSession{}, errNotFound

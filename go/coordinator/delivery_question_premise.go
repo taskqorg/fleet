@@ -229,6 +229,9 @@ func (read *questionPublicationRead) matches(q *Request) bool {
 
 func taskLatestPublishedPRForEligibility(q *Request, taskID string) (db.TaskLatestPublishedPRRow, error) {
 	defer q.questionListTiming.start(questionListPublicationObservation)()
+	if row, err, ok := q.waitingBatch.taskLatestPublishedPR(taskID); ok {
+		return row, err
+	}
 	queries, ctx := q.db(), q.ctx()
 	read := q.questionPublication
 	if !read.matches(q) {
