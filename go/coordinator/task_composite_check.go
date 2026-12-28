@@ -103,10 +103,12 @@ func compositeOriginalRefusal(q *Request, t db.Task, s liveCheckSubject, verifie
 	if err != nil {
 		return "", none, err
 	}
+	// Another project's facts never enter this task's record.
+	if deref(x.ProjectID) != s.projectID {
+		return name + " belongs to another project.", none, nil
+	}
 	original.ID, original.Sha256, original.ExecutionID = x.ID, x.ContentHash, deref(x.ExecutionID)
 	switch {
-	case deref(x.ProjectID) != s.projectID:
-		return name + " belongs to another project.", none, nil
 	case x.State != "stored" || x.Role != "original" || x.ExecutionID == nil:
 		return name + " is not a stored original of a run.", none, nil
 	case !strings.HasPrefix(x.Name, compositeOriginalPrefix+s.checkKey):
