@@ -2383,6 +2383,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	}); err != nil {
 		return err
 	}
+	ids = a.queueOrder(ctx, ids)
 	var passErr error
 	// A placed start no host has taken yet is placed again when its subscription went away (dispatch_replace.go).
 	for _, id := range placed {
