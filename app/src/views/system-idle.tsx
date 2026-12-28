@@ -7,6 +7,8 @@ import {
 import type { HostProblem, HostRow, ProblemRow as LedgerProblem, RunnerRun } from '../../../contracts/generated/ops.ts';
 import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
+import { useHostName } from '../host-names.ts';
+import { share } from '../share.ts';
 import { prefsRead } from '../prefs.ts';
 import { accountHosts, accountName, nearLimit, readinessText, tightest, useAccountLimits, useCompatProfiles } from './accounts.tsx';
 import { dailySeries, partialTaskCost, spendRequest } from './spend.tsx';
@@ -173,12 +175,27 @@ const readinessFinding = (p: LedgerProblem): ReadinessFinding | undefined => {
   return undefined;
 };
 
+/** A host finding holds the host id in its scope and button; both show the host's label, the link keeps the id. */
+function withHostName(f: ReadinessFinding, p: LedgerProblem, name: (id: string) => string): ReadinessFinding {
+  const id = (p.data as { hostId?: string } | undefined)?.hostId
+    ?? (f.href.startsWith('/hosts/') ? decodeURIComponent(f.href.slice('/hosts/'.length)) : undefined);
+  if (!id) return f;
+  const label = name(id);
+  return {
+    ...f,
+    scope: f.scope === id || f.scope.startsWith(`${id} · `) ? label + f.scope.slice(id.length) : f.scope,
+    label: f.label === `Open ${id}` ? `Open ${label}` : f.label,
+  };
+}
+
 export function SystemReadiness(p: { previewCount?: number; onOpen: typeof navigate }) {
+  const hostName = useHostName();
   const ledger = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
-  const findings = createMemo(() => needsAttention(ledger.data?.problems ?? []).flatMap(row => {
+  // share: a hosts reread builds the same findings again; the rows on screen keep their objects and focus.
+  const findings = createMemo((previous?: ReadinessFinding[]) => share(previous ?? [], needsAttention(ledger.data?.problems ?? []).flatMap(row => {
     const finding = readinessFinding(row);
-    return finding ? [finding] : [];
-  }));
+    return finding ? [withHostName(finding, row, hostName)] : [];
+  })));
   return <ReadinessFindings findings={findings()} previewCount={p.previewCount}
     onOpen={(href, opener) => p.onOpen(href, { retainSource: true, opener })} />;
 }
