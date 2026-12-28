@@ -10,7 +10,7 @@ SELECT d.id::text AS id,
   coalesce(t.state = 'cancelled', false)::bool AS task_cancelled,
   coalesce(t.state = 'failed', false)::bool AS task_failed,
   (s.task_id IS NULL AND parent.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
-    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run'))::bool AS taskless,
+    AND latest_task.task_id IS NULL)::bool AS taskless,
   coalesce(s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer', false)::bool AS review,
   (s.bot_id IS NOT NULL AND (
     EXISTS(SELECT 1 FROM question q WHERE q.id = CASE WHEN starts_with(s.subject, 'question:') THEN substr(s.subject, 10) END AND q.state IN ('answered','withdrawn'))
@@ -28,7 +28,8 @@ SELECT d.id::text AS id,
   (EXISTS(SELECT 1 FROM execution e WHERE e.session_id = d.id)
     AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.session_id = d.id AND e.state NOT IN ('succeeded','failed','cancelled')))::bool AS all_terminal,
   coalesce((SELECT bool_or(e.state IN ('preparing', 'running', 'waiting')) FROM execution e WHERE e.session_id = d.id), false)::bool AS live,
-  EXISTS(SELECT 1 FROM command c WHERE c.session_id = d.id AND c.status IN ('pending', 'accepted', 'started'))::bool AS busy,
+  -- Keep this probe correlated so each locked recheck avoids scanning command history.
+  EXISTS(SELECT 1 FROM command c WHERE c.session_id = d.id AND c.status IN ('pending', 'accepted', 'started') OFFSET 0)::bool AS busy,
   EXISTS(SELECT 1 FROM question x WHERE x.session_id = d.id AND x.state = 'open')::bool AS asking,
   EXISTS(SELECT 1 FROM artifact a JOIN execution e ON e.id = a.execution_id WHERE e.session_id = d.id AND a.tombstoned_at IS NULL AND a.state = 'pending')::bool AS uploading,
   NOT EXISTS(SELECT 1 FROM artifact a JOIN execution e ON e.id = a.execution_id WHERE e.session_id = d.id AND a.tombstoned_at IS NULL AND
@@ -50,12 +51,18 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) parent ON true
 LEFT JOIN LATERAL (
+  -- Read the named session's runs before applying the enum filter. Under RLS,
+  -- applying it in the lookup can scan the runner history index for each ID.
+  SELECT e.task_id FROM (
+    SELECT task_id, kind, seq FROM execution WHERE session_id = d.id AND task_id IS NOT NULL
+    OFFSET 0
+  ) e
+  WHERE e.kind = 'agent_run'
+  ORDER BY e.seq DESC LIMIT 1
+) latest_task ON s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
+LEFT JOIN LATERAL (
   SELECT id, accepted_at, state FROM task WHERE id = coalesce(s.task_id,
-    CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
-      SELECT e.task_id FROM execution e
-      WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run'
-      ORDER BY e.seq DESC LIMIT 1
-    ), parent.task_id)
+    CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, latest_task.task_id, parent.task_id)
   LIMIT 1
 ) t ON true
 ORDER BY d.id COLLATE "C";

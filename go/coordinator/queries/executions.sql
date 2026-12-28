@@ -70,7 +70,9 @@ WHERE id=sqlc.arg(id);
 -- Execution record reads, updates and leaf totals (executions.go).
 
 -- name: ExecutionByID :one
-SELECT * FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job');
+-- Look up the unique ID before the kind filter so RLS plans use the primary key.
+SELECT * FROM (SELECT * FROM execution WHERE id=$1 LIMIT 1) e
+WHERE e.kind IN ('agent_run','host_job');
 
 -- name: ExecutionsByID :many
 SELECT * FROM execution WHERE id=ANY(sqlc.arg(ids)::text[]) AND kind IN ('agent_run','host_job');
@@ -88,9 +90,13 @@ ORDER BY seq;
 -- 12-26 long bot sessions, 1.2-2.6 s each). A blank host reads every host's runs.
 -- The workspace relation keeps the dispatch key available without reading the execution JSON.
 SELECT e.id, coalesce(e.host_id, '')::text AS host_id, coalesce(w.workspace_key, '')::text AS workspace_key
-FROM execution e
+FROM (
+  SELECT id, host_id, kind, seq FROM execution
+  WHERE session_id=sqlc.arg(session_id)::text
+  OFFSET 0
+) e
 LEFT JOIN execution_workspace w ON w.execution_id = e.id
-WHERE e.kind IN ('agent_run','host_job') AND e.session_id=sqlc.arg(session_id)::text
+WHERE e.kind IN ('agent_run','host_job')
  AND (sqlc.arg(host_id)::text = '' OR e.host_id=sqlc.arg(host_id)::text)
 ORDER BY e.seq;
 
