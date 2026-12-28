@@ -360,53 +360,54 @@ type candidateLoan struct {
 }
 
 type candidate struct {
-	browserNeeded    bool   // the run needs the browser (a site target or its task): its refusal names the wait (T-FLT-1130)
-	Reviewer         string `json:"reviewer,omitempty"`
-	reviewProfile    json.RawMessage
-	Harness          string  `json:"harness,omitempty"`
-	Model            string  `json:"model,omitempty"`
-	Effort           *string `json:"effort,omitempty"`
-	modelProfile     json.RawMessage
-	modelClassRef    *contract.DefinitionRef
-	drawnKind        string
-	reviewWriter     string
-	reviewRank       int
-	reviewPreference int
-	shareless        bool // its kind has a zero share: a static refusal of it is not the whole answer, the share wait is
-	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
-	stopBudget       *budgetStop
-	noShare          bool                   // the installation's shares give this agent kind zero
-	sharesUntil      int64                  // the end time of the zero share this ranking drew with; a claim at or after it re-ranks
-	noRoute          bool                   // placeholder: no host and subscription can serve this model at all
-	shareOverride    bool                   // a zero-share route that takes the start because every kind with a share is unusable
-	Subscription     *candidateSubscription `json:"subscription"`
-	Host             string                 `json:"host"`
-	Skipped          string                 `json:"skipped,omitempty"`
-	Cause            string                 `json:"cause,omitempty"`
-	Warnings         []string               `json:"warnings"`
-	Loan             *candidateLoan         `json:"loan,omitempty"`
-	Stop             bool                   `json:"stop,omitempty"`
-	binding          *resolvedAccount
-	limitAccount     *dispatchAccountRec
-	limitReading     *Reading
-	quotaResetAt     int64
-	quotaPassed      bool
-	probeSince       time.Time
-	readingOnItsWay  bool          // a probe can still bring that reading (AccountLimitReadingAwaited)
-	RunningAgents    *int64        `json:"runningAgents,omitempty"`
-	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
-	Headroom         *hostHeadroom `json:"headroom,omitempty"`
-	subscriptionRank subscriptionRank
-	move             *placementMove
-	HoldsHome        bool `json:"holdsHome,omitempty"`
-	isHome           bool
-	probeWait        bool   // a home whose capability is absent with no failed probe: the execution times this wait
-	checkoutScope    string // the resource of this route's checkout defects: host, project and what of its checkouts the run needs
-	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
-	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
-	loginPaused      bool   // its subscription is paused: nobody needs this login now
-	unprobedModel    bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
-	mergeProbe       *forgeMergeProbe
+	browserNeeded      bool   // the run needs the browser (a site target or its task): its refusal names the wait (T-FLT-1130)
+	Reviewer           string `json:"reviewer,omitempty"`
+	reviewProfile      json.RawMessage
+	Harness            string  `json:"harness,omitempty"`
+	Model              string  `json:"model,omitempty"`
+	Effort             *string `json:"effort,omitempty"`
+	modelProfile       json.RawMessage
+	modelClassRef      *contract.DefinitionRef
+	continuationSwitch bool // class-backed continuation switching to an alternate harness after durable incompatibility
+	drawnKind          string
+	reviewWriter       string
+	reviewRank         int
+	reviewPreference   int
+	shareless          bool // its kind has a zero share: a static refusal of it is not the whole answer, the share wait is
+	zeroShare          bool // its kind has no share: it waits on the share whatever else holds it
+	stopBudget         *budgetStop
+	noShare            bool                   // the installation's shares give this agent kind zero
+	sharesUntil        int64                  // the end time of the zero share this ranking drew with; a claim at or after it re-ranks
+	noRoute            bool                   // placeholder: no host and subscription can serve this model at all
+	shareOverride      bool                   // a zero-share route that takes the start because every kind with a share is unusable
+	Subscription       *candidateSubscription `json:"subscription"`
+	Host               string                 `json:"host"`
+	Skipped            string                 `json:"skipped,omitempty"`
+	Cause              string                 `json:"cause,omitempty"`
+	Warnings           []string               `json:"warnings"`
+	Loan               *candidateLoan         `json:"loan,omitempty"`
+	Stop               bool                   `json:"stop,omitempty"`
+	binding            *resolvedAccount
+	limitAccount       *dispatchAccountRec
+	limitReading       *Reading
+	quotaResetAt       int64
+	quotaPassed        bool
+	probeSince         time.Time
+	readingOnItsWay    bool          // a probe can still bring that reading (AccountLimitReadingAwaited)
+	RunningAgents      *int64        `json:"runningAgents,omitempty"`
+	EffectiveSlots     *int64        `json:"effectiveSlots,omitempty"`
+	Headroom           *hostHeadroom `json:"headroom,omitempty"`
+	subscriptionRank   subscriptionRank
+	move               *placementMove
+	HoldsHome          bool `json:"holdsHome,omitempty"`
+	isHome             bool
+	probeWait          bool   // a home whose capability is absent with no failed probe: the execution times this wait
+	checkoutScope      string // the resource of this route's checkout defects: host, project and what of its checkouts the run needs
+	loginRecheck       bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
+	loginNoVerdict     string // what to do after login checks that say nothing about the login: no work for the owner
+	loginPaused        bool   // its subscription is paused: nobody needs this login now
+	unprobedModel      bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
+	mergeProbe         *forgeMergeProbe
 }
 
 type dispatchContext struct {
@@ -420,6 +421,8 @@ type dispatchContext struct {
 	forgeLogins            map[string]*[]contract.ForgeLogin
 	sandboxRefused         map[string]bool   // hosts whose last poll carried a failed Antigravity sandbox write probe
 	sandboxWait            map[string]string // hosts whose last poll has no result of that probe, and what it says (sandboxProbeWait)
+	sandboxProbeSince      map[string]int64  // since timestamp (ms) of non-quota unmeasured/unknown Antigravity sandbox probes
+	sandboxProbeUnknown    map[string]bool   // hosts whose current non-quota Antigravity sandbox probe is in state unknown
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
@@ -633,6 +636,22 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 				k.sandboxWait = map[string]string{}
 			}
 			k.sandboxWait[r.ID] = sandboxProbeWait(r.ID, o.AntigravitySandboxProbe)
+			quotaStop := o.AntigravitySandboxProbe != nil &&
+				strings.TrimPrefix(deref(o.AntigravitySandboxProbe.Detail), contract.AntigravityLegacySandboxPrefix) == contract.AntigravityQuotaStop
+			if !quotaStop {
+				if o.AntigravitySandboxProbe.Unknown() {
+					if k.sandboxProbeUnknown == nil {
+						k.sandboxProbeUnknown = map[string]bool{}
+					}
+					k.sandboxProbeUnknown[r.ID] = true
+				}
+				if since := o.AntigravitySandboxProbe.SinceMs(); since > 0 {
+					if k.sandboxProbeSince == nil {
+						k.sandboxProbeSince = map[string]int64{}
+					}
+					k.sandboxProbeSince[r.ID] = since
+				}
+			}
 		}
 		if len(o.Readiness) > 0 {
 			if k.readiness == nil {
@@ -1138,6 +1157,8 @@ type dispatchExecution struct {
 	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
 	postgreSQLFixture   bool
 	avoidBotHost        string // preferOtherBotHost's second ranking
+	switchedFromHost    string // previous host when bindModelCandidate switched a class-backed continuation's harness
+	switchedFromHarness string // previous harness when bindModelCandidate switched a class-backed continuation's harness
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -4047,7 +4068,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if d.NativeStale || accountChange || worktreeGone || leftWorktree || overfull || nativeReset || e.FreshContext {
 		p.NativeSessionId = nil
 	}
-	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
+	fromHost := firstString(deref(d.Last), e.switchedFromHost)
+	hostMoved := fromHost != "" && fromHost != host
+	switchedHarness := e.switchedFromHarness != "" && e.switchedFromHarness != d.Harness
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
 	if e.BotContext != nil {
 		applyBotContext(p, e.BotContext)
@@ -4098,7 +4121,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
 	// that session, so the fresh one gets the whole handoff below instead.
-	if hid := sess.PendingHandoffID; (hostMoved || moved || nativeReset) && hid != "" {
+	if hid := sess.PendingHandoffID; (hostMoved || moved || switchedHarness || nativeReset) && hid != "" {
 		h, err := handoffGet(q, hid)
 		if err != nil {
 			return none, err
@@ -4119,7 +4142,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if !e.FreshContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+	if !e.FreshContext && (hostMoved || moved || switchedHarness || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err
@@ -4134,11 +4157,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 				inherited = append(inherited, snapshot)
 			}
 		}
-		strategy, source := "host_move", "session "+sess.ID+" on "+deref(d.Last)
+		strategy, source := "host_move", "session "+sess.ID+" on "+fromHost
 		if accountChange { // the same host: the worktree is still here, only the native session is not
 			strategy, source = "account_change", "session "+sess.ID+" under another account"
 		}
-		if nativeReset || !moved && deref(d.Last) == host {
+		if switchedHarness && !hostMoved {
+			strategy, source = "native_reset", fmt.Sprintf("session %s, switched from %s to %s because no compatible %s route was available", sess.ID, e.switchedFromHarness, d.Harness, e.switchedFromHarness)
+		} else if nativeReset || !moved && !switchedHarness && deref(d.Last) == host {
 			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
 		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
