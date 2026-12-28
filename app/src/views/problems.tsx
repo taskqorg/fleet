@@ -81,7 +81,7 @@ function groupIdsOf(rows: readonly ProblemRow[]): Record<ProblemGroupKey, string
 }
 
 export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: string) => void }) {
-  const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 });
+  const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 }, { liveObservation: true });
   const search = useSearch();
   const [, go] = useLocation();
   const outside = () => new URLSearchParams(search()).get('scope') === 'outside';
@@ -96,7 +96,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
   const isFolded = (id: string) => folded()[id] ?? (id === 'snoozed');
   const listed = createMemo(() => rows().find(x => x.code === p.id || x.id === p.id));
   // A closed problem (a link from a conversation or History) is read on its own.
-  const single = useOp('problem_get', () => (p.id && read.data && !listed() ? { id: p.id } : null));
+  const single = useOp('problem_get', () => (p.id && read.data && !listed() ? { id: p.id } : null), { liveObservation: true });
   const open = createMemo(() => listed() ?? single.data?.problem);
   const idle = createMemo(() =>
     active().find(x => x.phase === 'stuck')
@@ -202,7 +202,7 @@ function linksOf(p: ProblemRow): { label: string; href: string }[] {
 function ProblemDetail(props: { p: ProblemRow; confirmed: boolean; onClose?: () => void; reload: () => void }) {
   const base = () => props.p;
   const [, go] = useLocation();
-  const full = useOp('problem_get', () => ({ id: base().id }));
+  const full = useOp('problem_get', () => ({ id: base().id }), { liveObservation: true });
   const p = () => full.data?.problem ?? base();
   const conv = () => p().conversationId ?? undefined;
   const [err, setErr] = createSignal('');
