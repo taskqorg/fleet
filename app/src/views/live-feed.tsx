@@ -16,15 +16,27 @@ const LIFE: Record<Entry['outcome'], Life> = {
 const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
 
-const READ_TOOL_RE = /(?:^|_)(?:get|list|status|search|history|schema|query|read|logs|state|timers|count|view|check|capabilities|projects|issues|events|comments|apps|stacktrace|presets|handoffs|context|indices|series|expand|time|diagnose|catalogue|questions|grants)$/;
+const WRITE_TOKENS = new Set([
+  'create', 'update', 'delete', 'remove', 'add', 'save', 'send', 'ask', 'reply', 'start', 'stop', 'kill',
+  'cancel', 'close', 'merge', 'publish', 'mark', 'rerun', 'cleanup', 'record', 'attach', 'command',
+  'withdraw', 'rename', 'fork', 'resume', 'transition', 'done', 'report', 'request', 'write', 'edit',
+  'set', 'put', 'post', 'patch', 'approve', 'reject', 'dismiss', 'resolve', 'reopen', 'hold', 'release',
+  'snooze', 'pause', 'assign',
+]);
+const READ_SUFFIXES = new Set([
+  'get', 'list', 'status', 'search', 'history', 'schema', 'query', 'read', 'logs', 'state', 'timers',
+  'count', 'view', 'check', 'capabilities', 'projects', 'issues', 'events', 'comments', 'apps',
+  'stacktrace', 'presets', 'handoffs', 'context', 'indices', 'series', 'expand', 'time', 'diagnose',
+  'catalogue', 'questions', 'grants', 'summary', 'detail', 'details', 'info', 'health', 'metrics',
+  'stats', 'diff',
+]);
 
 function isReadOnlyTool(tool: string): boolean {
   const name = tool.split(' · ')[0].trim().toLowerCase();
-  if (!name) return true;
-  if (/(?:create|update|delete|remove|add|save|send|ask|reply|start|stop|kill|cancel|close|merge|publish|mark|rerun|cleanup|record|attach|command|withdraw|rename|fork|resume|transition|done|report|request|write|edit|set|put|post|patch|approve|reject|dismiss|resolve|reopen|hold|release|snooze|pause|assign)/.test(name)) {
-    return false;
-  }
-  return READ_TOOL_RE.test(name);
+  const tokens = name.split(/[^a-z0-9]+/).filter(Boolean);
+  if (!tokens.length) return true;
+  if (tokens.some(t => WRITE_TOKENS.has(t))) return false;
+  return READ_SUFFIXES.has(tokens[tokens.length - 1]);
 }
 
 function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; readOp?: string; statusText?: string } {

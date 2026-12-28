@@ -40,8 +40,11 @@ function problemTitle(row: ProblemRow) {
   return title && !/^[\w-]+(?::[^\s]+)+$/.test(title) ? title : problemCategory(row);
 }
 
-function shortTitle(row: ProblemRow) {
-  const t = problemTitle(row).replace(/^T-[A-Z0-9]+-\d+\s*[·:-]?\s*/, '');
+function shortTitle(row: Signal) {
+  let t = problemTitle(row.problem).replace(/^T-[A-Z0-9]+-\d+\s*[·:-]?\s*/, '');
+  if (/^(?:github:|gitlab:|https?:\/\/)/i.test(t) && row.task?.title && row.task.title !== row.task.code) {
+    t = row.task.title;
+  }
   return t.length > 34 ? t.slice(0, 33).trimEnd() + '…' : t;
 }
 
@@ -178,7 +181,6 @@ export function Signals(p: DisclosureMemory & {
   outsideRows?: readonly ProblemRow[];
   decisions?: ReadonlyMap<string, Decision>;
   decisionsByCode?: ReadonlyMap<string, Decision>;
-  decisionsByTask?: ReadonlyMap<string, Decision>;
   tasks: ReadonlyMap<string, { code: string; title: string }>;
   loaded: boolean;
   kept: boolean;
@@ -190,19 +192,9 @@ export function Signals(p: DisclosureMemory & {
 }) {
   const lookupDecision = (row: ProblemRow): Decision | undefined => {
     if (row.phase === 'snoozed' || row.linkedQuestionClosed) return undefined;
-    if (row.questionId) {
-      const byId = p.decisions?.get(row.questionId);
-      if (byId) return byId;
-    }
+    if (row.questionId) return p.decisions?.get(row.questionId);
     const qRef = linkedQuestionRef(row);
-    if (qRef) {
-      const byCode = p.decisionsByCode?.get(qRef);
-      if (byCode) return byCode;
-    }
-    const taskId = (row.data as { taskId?: unknown } | null)?.taskId;
-    if (typeof taskId === 'string' && taskId) {
-      return p.decisionsByTask?.get(taskId);
-    }
+    if (qRef) return p.decisionsByCode?.get(qRef);
     return undefined;
   };
   const linkedDecision = (row: ProblemRow): Decision | undefined => {
@@ -247,9 +239,7 @@ export function Signals(p: DisclosureMemory & {
   const eligibilityKnown = (rows: readonly ProblemRow[]) => rows.every(row => {
     if (row.linkedQuestionClosed || row.phase === 'snoozed') return true;
     const hasQuestionLink = Boolean(row.questionId || linkedQuestionRef(row));
-    const taskId = (row.data as { taskId?: unknown } | null)?.taskId;
-    const byTask = typeof taskId === 'string' && taskId ? p.decisionsByTask?.get(taskId) : undefined;
-    if (!hasQuestionLink && !byTask) return true;
+    if (!hasQuestionLink) return true;
     const state = lookupDecision(row)?.eligibility;
     return !!state && state !== 'unknown' && state !== 'unavailable';
   });
@@ -264,7 +254,7 @@ export function Signals(p: DisclosureMemory & {
   });
 
   const questionPreview = () => {
-    const names = groups().needs.slice(0, 2).map(r => shortTitle(r.problem));
+    const names = groups().needs.slice(0, 2).map(r => shortTitle(r));
     const outside = outsideBuckets()?.needs;
     return [names.join(' · '), outside ? `${outside} outside` : ''].filter(Boolean).join(' · ');
   };
@@ -284,7 +274,7 @@ export function Signals(p: DisclosureMemory & {
     const problem = row.problem;
     const key = 'signal:' + problem.code;
     const owner = problem.ownerName ?? (problem.ownerBotId ? 'Owner' : 'System');
-    const tracked = problem.trackedTaskCode || row.task?.code;
+    const tracked = problem.trackedTaskCode || row.task?.code || problem.note?.match(/\bT-[A-Z0-9]+-\d+\b/)?.[0];
     const nextStep = firstNoteLine(problem.note) || problem.impact?.symptom || '';
     const rep = repeatLabel(problem);
     return <>

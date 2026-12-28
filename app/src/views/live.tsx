@@ -156,12 +156,6 @@ export function Live(props: { wall: boolean }) {
       .filter(question => question.state === 'open' && question.code)
       .map(question => [question.code!, { eligibility: question.answerEligibility, code: question.code ?? undefined, taskId: question.taskId ?? undefined }] as const));
   });
-  const decisionsByTask = createMemo(() => {
-    if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
-    return decisions.data && new Map(decisions.data.questions
-      .filter(question => question.state === 'open' && question.taskId)
-      .map(question => [question.taskId!, { eligibility: question.answerEligibility, code: question.code ?? undefined, taskId: question.taskId! }] as const));
-  });
   const signalMedia = matchMedia('(max-width: 1000px)');
   const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
   const updateSignalPlacement = () => setCompactSignals(signalMedia.matches);
@@ -259,7 +253,8 @@ export function Live(props: { wall: boolean }) {
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
   const expanded = new Set(returning?.expanded);
   if (stallReturn && fromStalledRow) expanded.add('stalled-tasks');
-  const [checksOpen, setChecksOpen] = createSignal(expanded.has('checks'));
+  const [checksToggled, setChecksToggled] = createSignal<boolean | undefined>(expanded.has('checks') ? true : undefined);
+  const checksOpen = () => checksToggled() ?? panelOpen('live-delivery-checks', failedCI() > 0);
   const selectedHost = () => props.wall || !prefsRead.value ? undefined
     : hostsOp.data?.hosts.find(host => host.id === prefs.value.liveHost)?.id;
   const selectHost = (id: string | undefined) => {
@@ -1147,7 +1142,6 @@ export function Live(props: { wall: boolean }) {
   const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
     decisions={eligibleDecisions() ?? undefined}
     decisionsByCode={decisionsByCode() ?? undefined}
-    decisionsByTask={decisionsByTask() ?? undefined}
     outsideRows={outsideChecks.state === 'current' && !outsideChecks.awaitingReply && !outsideChecks.stale &&
       !outsideChecks.error && !outsideChecks.data?.hasMore && hasFocus()
       ? outsideChecks.data?.problems.filter(row => outsideFocus(row.projectId)) : undefined}
@@ -1307,7 +1301,7 @@ export function Live(props: { wall: boolean }) {
                   <Button cls={routeIssues() || ciIssues() ? 'live-delivery-checks alerted' : 'live-delivery-checks'} kind="quiet"
                     label={checksLabel()} expanded={checksOpen()}
                     controls={checksOpen() ? 'live-delivery-checks' : undefined} returnKey="checks"
-                    onClick={() => { const next = !checksOpen(); setChecksOpen(next); rememberExpanded('checks', next); }} />
+                    onClick={() => { const next = !checksOpen(); setChecksToggled(next); savePanel('live-delivery-checks', next); rememberExpanded('checks', next); }} />
                 </Show>
               </div>
               <Show when={props.wall || checksOpen()}>
