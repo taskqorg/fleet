@@ -309,16 +309,19 @@ SELECT coalesce((SELECT seq FROM audit_log
                AND kind = 'agent_run' AND tombstoned_at IS NULL ORDER BY id)::text[] AS execution_ids;
 
 -- name: DeliveryQuestionPublication :one
--- Latest publishing observation of the exact change owned by the question's task. It starts from the change's own rows
--- through the plain identity keys (audit_log_publishing_identity): under forced row security no jsonb expression can
--- serve an index, and a join on value->>'sourceExecutionId' read every publishing row of the repository (seconds).
+-- Latest publishing observation of the exact change owned by the question's task. own reads the change's rows by the
+-- keys of audit_log_publishing_identity alone. MATERIALIZED keeps the other conditions away from that read: with them,
+-- under forced row security, the planner takes a partial index on publishing fields and reads every row of the repository.
+WITH own AS MATERIALIZED (
+ SELECT project_id, target, value, at, seq FROM audit_log
+ WHERE project_id = sqlc.arg(project_id)::text
+  AND publishing_target = lower('publishing:' || sqlc.arg(repo)::text)
+  AND publishing_number = sqlc.arg(number)::text
+  AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+)
 SELECT lower(a.value->>'state')::text AS state, coalesce(a.value->>'headSha', '')::text AS head, a.at
-FROM audit_log a
-WHERE a.project_id = sqlc.arg(project_id)::text
- AND a.publishing_target = lower('publishing:' || sqlc.arg(repo)::text)
- AND a.publishing_number = sqlc.arg(number)::text
- AND a.target = 'publishing:' || sqlc.arg(repo)::text
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+FROM own a
+WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
  AND a.value->>'provider' = sqlc.arg(provider)::text AND a.value->>'host' = sqlc.arg(host)::text
  AND (a.value->>'number') ~ '^[0-9]+$'
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
