@@ -148,17 +148,16 @@ func localAgentDisconnect(q *Request, r *contract.LocalAgentDisconnectRequest) (
 	return contract.LocalAgentDisconnectReply{Name: name, Revoked: true}, nil
 }
 
-// localAgents: per machine and harness, the newest token of that name: state, connections with their last calls,
-// and drift against what the person may use now.
-func localAgents(q *Request, _ *contract.LocalAgentsRequest) (contract.LocalAgentsReply, error) {
-	out := contract.LocalAgentsReply{Agents: []contract.LocalAgent{}}
+// localAgentNewest: the newest token of each local agent name (a Fleet host and a harness), a live one before a
+// revoked one.
+func localAgentNewest(q *Request) (map[string]runToken, error) {
 	toks, err := runTokensPersonal(q)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	hosts, err := hostRecords(q)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	isHost := map[string]bool{}
 	for _, h := range hosts {
@@ -174,6 +173,17 @@ func localAgents(q *Request, _ *contract.LocalAgentsRequest) (contract.LocalAgen
 		if !seen || cur.revoked() && !t.revoked() || cur.revoked() == t.revoked() && createdMs(t) > createdMs(cur) {
 			newest[name] = t
 		}
+	}
+	return newest, nil
+}
+
+// localAgents: per machine and harness, the newest token of that name: state, connections with their last calls,
+// and drift against what the person may use now.
+func localAgents(q *Request, _ *contract.LocalAgentsRequest) (contract.LocalAgentsReply, error) {
+	out := contract.LocalAgentsReply{Agents: []contract.LocalAgent{}}
+	newest, err := localAgentNewest(q)
+	if err != nil {
+		return out, err
 	}
 	names := make([]string, 0, len(newest))
 	for n := range newest {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -51,16 +52,16 @@ func externalAgents(q *Request, target *string, connections []contract.AgentConn
 	if !fullAccess(q.person) {
 		return out, nil
 	}
-	tokens, err := runTokensPersonal(q)
+	newest, err := localAgentNewest(q)
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range tokens {
-		m := localAgentName.FindStringSubmatch(deref(t.Personal))
-		if m == nil || t.revoked() || target != nil && deref(t.DirectedBy) != *target {
+	for _, name := range slices.Sorted(maps.Keys(newest)) {
+		t, m := newest[name], localAgentName.FindStringSubmatch(name)
+		if t.revoked() || target != nil && deref(t.DirectedBy) != *target {
 			continue
 		}
-		out = append(out, contract.ExternalAgent{Id: deref(t.Personal), Route: contract.ExternalRouteLocal,
+		out = append(out, contract.ExternalAgent{Id: name, Route: contract.ExternalRouteLocal,
 			Client: externalClientName(m[2]), Machine: new(m[1]), Person: personOf(q, deref(t.DirectedBy)).Name,
 			Tools: externalLocalTools(t)})
 	}
