@@ -2638,7 +2638,11 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "", time.Time{}, err
 	}
 	if unavailable != nil {
-		return reconcileUnavailableDeliveryCheck(q, now, t, unavailable, key, requirement, deliveryCheckInput(t, pr, requirement, key), attempts, recoveryBlocked)
+		input, err := deliveryCheckInput(q, t, pr, requirement, key)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		return reconcileUnavailableDeliveryCheck(q, now, t, unavailable, key, requirement, input, attempts, recoveryBlocked)
 	}
 	// The other evidence gaps settle immediately under the acceptance policy.
 	if e != nil && e.terminal() && hasDeliveryGapReport(e, key) {
@@ -2699,7 +2703,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			deadline = attemptDeadline
 		}
 	}
-	input := deliveryCheckInput(t, pr, requirement, key)
+	input, err := deliveryCheckInput(q, t, pr, requirement, key)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	requestID := "verify-delivery:" + key
 	if len(attempts) == 1 {
 		requestID += ":retry"
@@ -2741,10 +2748,33 @@ func deliveryVerifyAttempt(count int) string {
 	return strconv.Itoa(count)
 }
 
-func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string) string {
+func deliveryCheckInput(q *Request, t db.Task, pr deliveryMergedPR, requirement, key string) (string, error) {
 	input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed.",
 		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
-	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing. For an OS mismatch put Required platform: linux, win32, or darwin on its own line in the summary. For a missing capability put Missing capability: followed by its stable name on its own line. Use tool:<name> for a host tool. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap."
+	decisions, err := deliveryCheckDecisions(q, t.ID)
+	if err != nil {
+		return "", err
+	}
+	input += decisions
+	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing; keep the confirmed parts in the summary. A test role or runtime this run may not use is unavailable_evidence, never missing_fixture: do not ask for wider permissions or simulate it. For an OS mismatch put Required platform: linux, win32, or darwin on its own line in the summary. For a missing capability put Missing capability: followed by its stable name on its own line. Use tool:<name> for a host tool. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.", nil
+}
+
+// deliveryCheckDecisions quotes what was already decided for this task, for a check that may run in a new session
+// (task-lifecycle.md, Previous decisions).
+func deliveryCheckDecisions(q *Request, taskID string) (string, error) {
+	rows, err := q.db().TaskDeliveryCheckDecisions(q.ctx(), taskID)
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("\nAnswers already given on this task, oldest first; where two conflict the later one applies. The required check above stays in force: no answer removes, narrows or proves a part of it, and none grants access. A decision to publish with a limitation leaves that observation unconfirmed. Name in the summary the question codes you applied and which parts of the check they affect.\n")
+	for _, r := range rows {
+		fmt.Fprintf(&b, "%s question: %s\n%s answer: %s\n", r.Code, contract.RedactSecrets(r.Text), r.Code, contract.RedactSecrets(r.Answer))
+		if r.Effect != "" {
+			fmt.Fprintf(&b, "%s chosen option: %s\n", r.Code, contract.RedactSecrets(r.Effect))
+		}
+	}
+	return b.String(), nil
 }
 
 // shape, when given, makes the new session another role's (task_delivery_verifier.go).
