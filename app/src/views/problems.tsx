@@ -106,6 +106,12 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
   const when = (s: string) => { const at = t(s); return dayStart(at) === dayStart(now()) ? moment(at, now()) : day(at, now()); };
   let panel: HTMLElement | undefined;
   const unsnooze = useProblemPhaseUpdate(read.refresh, () => panel);
+  // Close removes the focused button with the detail: hand focus back to the row, or to the panel once the row is gone.
+  const close = () => {
+    const href = path(open()?.code ?? p.id!);
+    p.onOpen('/problems');
+    requestAnimationFrame(() => (panel?.querySelector<HTMLElement>(`a[href="${CSS.escape(href)}"]`) ?? panel)?.focus());
+  };
 
   const list = (
     <>
@@ -162,10 +168,10 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
       detail={p.id ? (
         <Show when={open()?.id} keyed fallback={
           <article class="detail stack" data-ui="detail" tabindex={-1} aria-label={p.id}>
-            <DetailHead crumb="system · problems" title={p.id} onClose={() => p.onOpen('/problems')} />
+            <DetailHead crumb="system · problems" title={p.id} onClose={close} />
             <Show when={read.data && (single.data || single.error)} fallback={<Skeleton rows={6} />}><Empty text={`${p.id} is not yours to see.`} /></Show>
           </article>
-        }>{_ => <ProblemDetail p={open()!} confirmed={listed() ? listConfirmed() : isLiveConfirmed(single)} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
+        }>{_ => <ProblemDetail p={open()!} confirmed={listed() ? listConfirmed() : isLiveConfirmed(single)} onClose={close} reload={read.reload} />}</Show>
       ) : undefined}
       idle={<Show when={idle()?.id} keyed fallback={<Show when={read.data}><Empty text="Bots have nothing to fix right now." /></Show>}>
         {_ => <ProblemDetail p={idle()!} confirmed={listConfirmed()} reload={read.reload} />}
