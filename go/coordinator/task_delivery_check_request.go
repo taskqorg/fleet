@@ -86,6 +86,10 @@ func taskDeliveryCheckRequest(q *Request, r *contract.TaskDeliveryCheckRequestRe
 		return c.view, nil // running, reported or verified: the same run, nothing new
 	}
 	if err := admitRequestedDeliveryCheck(q, now, c, r.CheckKey); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			return none, fail(409, strings.TrimSuffix(refusal.Msg, ".")+". Responsible: task director "+deref(c.task.DirectedBy)+".")
+		}
 		return none, err
 	}
 	c, err = deliveryCheckRead(q, r.TaskId, now)
