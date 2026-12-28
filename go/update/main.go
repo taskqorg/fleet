@@ -236,6 +236,14 @@ func (u *updater) runPDS18() error {
 		return err
 	}
 	defer unlock()
+	// Retire the handoff gateway of an earlier run once the primary finished draining.
+	retireNext := func() {
+		if err := pds18Gateway().retireNext(); err != nil {
+			log.Print("gateway: ", err)
+		}
+	}
+	retireNext()
+	defer retireNext()
 	installPostgresBackup()
 	if err := installFleetBackup("/home/fleet"); err != nil {
 		log.Print("refresh fleet-backup script: ", err)
@@ -377,7 +385,11 @@ func restartPDS18Coordinator() error {
 	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet").Run(); err != nil {
 		return coordinatorRestartFailure(contract.CoordinatorFailureStageCoordinatorRestart)
 	}
-	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-gateway", "fleet-access-guard").Run(); err != nil {
+	gatewayErr := pds18Gateway().restart()
+	if gatewayErr != nil {
+		log.Print("gateway: ", gatewayErr)
+	}
+	if err := obs.Command("systemctl", "--user", "-M", "fleet@", "restart", "fleet-access-guard").Run(); err != nil || gatewayErr != nil {
 		return coordinatorRestartFailure(contract.CoordinatorFailureStageGatewayOriginGuardRestart)
 	}
 	return nil

@@ -87,11 +87,16 @@ func (g *gateway) serveResumableUpload(w http.ResponseWriter, r *http.Request, q
 	// The token and ID select one state record regardless of the request's metadata.
 	binding := sha(strings.Join([]string{q.connection, q.tool, r.Header.Get("X-Fleet-Args"), r.Header.Get("X-Fleet-Sha256"), strconv.FormatInt(total, 10)}, "\x00"))
 	key := id + "-" + sha(q.run.Sha256)
-	if _, busy := g.uploadLocks.LoadOrStore(key, struct{}{}); busy {
+	unlock, err := g.lockUpload(key)
+	if err != nil {
+		refuse(507, "staging-failed", "the upload could not be locked")
+		return
+	}
+	if unlock == nil {
 		refuse(409, "upload-busy", "another request is using this upload")
 		return
 	}
-	defer g.uploadLocks.Delete(key)
+	defer unlock()
 	if !born.Add(uploadLifetime).After(time.Now()) {
 		refuse(400, "upload-id-invalid", "the upload ID expired")
 		return
@@ -498,7 +503,7 @@ func (g *gateway) maintainUploads(now time.Time) {
 			continue
 		}
 		key, suffix := name[:keyLength], name[keyLength:]
-		if suffix != ".data" && suffix != ".state" && suffix != ".state.next" {
+		if suffix != ".data" && suffix != ".state" && suffix != ".state.next" && suffix != ".lock" {
 			continue
 		}
 		if key[idLength] != '-' || !isHex(key[idLength+1:], 64) {
@@ -509,7 +514,8 @@ func (g *gateway) maintainUploads(now time.Time) {
 		if !valid || (!expired && suffix != ".state") {
 			continue
 		}
-		if _, busy := g.uploadLocks.LoadOrStore(key, struct{}{}); busy {
+		unlock, err := g.lockUpload(key)
+		if err != nil || unlock == nil {
 			continue
 		}
 		path := filepath.Join(g.uploadDir(), name)
@@ -525,8 +531,26 @@ func (g *gateway) maintainUploads(now time.Time) {
 				logf("expire resumable upload: %v", err)
 			}
 		}
-		g.uploadLocks.Delete(key)
+		unlock()
 	}
+}
+
+// lockUpload takes one upload for one request, also against the other gateway of an update's handoff, so a commit is
+// posted once. A nil release without an error: the upload is in use. An expired ID is refused before and after the
+// lock, so maintenance can remove its lock file.
+func (g *gateway) lockUpload(key string) (func(), error) {
+	file, err := os.OpenFile(filepath.Join(g.uploadDir(), key+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		file.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return func() { file.Close() }, nil
 }
 
 func (g *gateway) recoverUploadDiscard(data, path string) error {
