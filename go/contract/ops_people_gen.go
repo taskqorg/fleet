@@ -7,18 +7,24 @@ import "encoding/json"
 var _ json.RawMessage
 
 type AgentConnection struct {
-	ClientClaim string `json:"clientClaim"`
-	ClientId    string `json:"clientId"`
-	CreatedAt   int64  `json:"createdAt"`
-	Id          string `json:"id"`
-	Label       string `json:"label"`
-	LastUsedAt  *int64 `json:"lastUsedAt"`
-	PersonEmail string `json:"personEmail"`
-	RevokedAt   *int64 `json:"revokedAt"`
+	ClientClaim  string                   `json:"clientClaim"`
+	ClientId     string                   `json:"clientId"`
+	CreatedAt    int64                    `json:"createdAt"`
+	Id           string                   `json:"id"`
+	Label        string                   `json:"label"`
+	LastUsedAt   *int64                   `json:"lastUsedAt"`
+	OpenFailures []AgentConnectionFailure `json:"openFailures,omitempty"`
+	PersonEmail  string                   `json:"personEmail"`
+	RevokedAt    *int64                   `json:"revokedAt"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AgentConnection) Validate() error {
+	for i := range v.OpenFailures {
+		if err := Check(&v.OpenFailures[i], "openFailures"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -57,6 +63,18 @@ type AgentConnectionDisconnectRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AgentConnectionDisconnectRequest) Validate() error {
+	return nil
+}
+
+type AgentConnectionFailure struct {
+	At           int64  `json:"at"`
+	McpSessionId string `json:"mcpSessionId"`
+	Outcome      string `json:"outcome"`
+	Tool         string `json:"tool"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AgentConnectionFailure) Validate() error {
 	return nil
 }
 

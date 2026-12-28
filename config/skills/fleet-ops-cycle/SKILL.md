@@ -9,6 +9,10 @@ The wake brings the stalled tasks and critical Problems first, then the question
 
 Each batch starts without memory of the last one. Fleet retains owner decisions on the Problem. Put other facts that the next batch needs into the Problem's `note` and `work`.
 
+## Operator directive
+
+A temporary operator directive in your instructions comes before this skill, also before its rule to create and release a task for a Problem. Where it limits an act, record the item as the directive allows and hand up what it blocks. When your instructions say the directive has ended, follow this skill again.
+
 ## Read a GitHub pull request
 
 Before the first `pull_get` in a pass, load the GitHub connection tool's input schema. For a direct Claude call, use `ToolSearch` with `query: "select:mcp__github__pull_get"` even if you already searched for Fleet operations. When calling through Code Mode, first read the `pull_get` entry from `conn["github"].$tools()`. Use the loaded schema, with the owner and bare repository name in separate fields. If the tool or schema is unavailable, report the gap for that read.

@@ -331,6 +331,14 @@ CREATE TABLE bot_automation (
   "event_cursor" bigint NOT NULL,
   "last_schedule_date" text NOT NULL
 );
+CREATE TABLE bot_directive_revision (
+  "bot_id" text NOT NULL,
+  "revision" integer NOT NULL,
+  "body" text NOT NULL,
+  "expires_at" timestamp with time zone,
+  "provenance" jsonb NOT NULL,
+  "created_at" timestamp with time zone NOT NULL
+);
 CREATE TABLE bot_memory_revision (
   "bot_id" text NOT NULL,
   "revision" integer NOT NULL,

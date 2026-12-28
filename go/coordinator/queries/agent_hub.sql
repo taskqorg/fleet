@@ -110,6 +110,14 @@ WHERE kind = 'tool_run'
 ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
 
+-- name: AgentConnectionToolRuns :many
+-- One connection's Hub calls, newest first: hub_doctor and openFailures (docs/contracts/external-agents.md §6.2).
+-- Only a tool_run carries agentConnectionId. The time bound is what row security lets an index serve.
+SELECT started_at, data FROM execution
+WHERE started_at >= @since::timestamptz AND data->>'agentConnectionId' = @connection_id::text AND directed_by = @person_email::text
+ORDER BY started_at DESC NULLS LAST, seq DESC
+LIMIT @row_limit;
+
 -- name: HubCallPayloadForMerge :one
 SELECT data FROM execution WHERE id = $1 AND kind = 'tool_run' FOR UPDATE;
 

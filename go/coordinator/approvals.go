@@ -142,6 +142,9 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	if string(r.Action) == botSettingsApproval {
 		return out, fail(400, "Use bot_settings_save to request this approval")
 	}
+	if string(r.Action) == botDirectiveApproval {
+		return out, fail(400, "Use bot_directive_save to request this approval")
+	}
 	if string(r.Action) == agentPreferenceApproval {
 		return out, fail(400, "Use balance_agent_preference_set to request this approval")
 	}
@@ -220,7 +223,7 @@ type approvalQuestionData struct {
 }
 
 func humanOnlyApproval(action string) bool {
-	return action == botSettingsApproval || action == agentPreferenceApproval
+	return action == botSettingsApproval || action == botDirectiveApproval || action == agentPreferenceApproval
 }
 
 func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []string) (string, error) {
@@ -245,6 +248,12 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	}
 	var scope approvalScope
 	_ = json.Unmarshal(a.Approval, &scope)
+	if scope.Action == botDirectiveApproval {
+		if !personRequests(q) || !answersInPerson(q) || !q.person.Owner {
+			return fail(403, "Operator directive approval requires the Fleet owner in person")
+		}
+		return nil
+	}
 	if scope.Action == botSettingsApproval {
 		if !personRequests(q) || byAgent(q) || !q.person.Owner {
 			return fail(403, "Bot settings approval requires the Fleet owner in person")

@@ -68,6 +68,7 @@ type agentHubState struct {
 	dbInFlight map[string]int
 	runTokens  map[string]string
 	ended      map[string]bool            // MCP sessions the client deleted, until the next restart
+	listed     map[string]bool            // MCP sessions this process served a tool list, or told that it changed
 	files      map[string]hubFile         // download links by the hash of their token (agent_hub_connections.go)
 	running    map[string]*hubRunningCall // connection calls in flight (agent_hub_connections.go)
 }
@@ -233,6 +234,51 @@ func (a *App) validSession(sid, connID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return !h.ended[sid]
+}
+
+// hubListed marks a session's catalog as current.
+func (a *App) hubListed(sid string) {
+	h := a.hub()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.listed == nil {
+		h.listed = map[string]bool{}
+	}
+	// ponytail: capped like ended; a forgotten session gets one extra list_changed.
+	if len(h.listed) >= 8192 {
+		for old := range h.listed {
+			delete(h.listed, old)
+			break
+		}
+	}
+	h.listed[sid] = true
+}
+
+func (a *App) hubForgetListed(sid string) {
+	h := a.hub()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.listed, sid)
+}
+
+// writeHubCallReply: a tools/call reply. The Hub has no server stream, so a session whose catalog this process has not
+// served (every open chat after a release, and hub_repair) gets notifications/tools/list_changed on the reply itself,
+// as an event stream, when the client accepts one.
+func (a *App) writeHubCallReply(w http.ResponseWriter, r *http.Request, sid string, reply hubRPCReply) {
+	h := a.hub()
+	h.mu.Lock()
+	current := h.listed[sid]
+	h.mu.Unlock()
+	body, err := json.Marshal(reply)
+	if current || err != nil || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		writeHubJSON(w, http.StatusOK, reply)
+		return
+	}
+	a.hubListed(sid) // once: a client that ignores it is told by hub_doctor
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\nevent: message\ndata: %s\n\n", body)
 }
 
 func (a *App) deleteSession(sid, connID string) bool {

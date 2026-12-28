@@ -187,6 +187,116 @@ func (q *Queries) BotCreate(ctx context.Context, arg BotCreateParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const botDirectiveInsert = `-- name: BotDirectiveInsert :execrows
+INSERT INTO bot_directive_revision(bot_id, revision, body, expires_at, provenance) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (bot_id, revision) DO NOTHING
+`
+
+type BotDirectiveInsertParams struct {
+	BotID      string
+	Revision   int32
+	Body       string
+	ExpiresAt  *time.Time
+	Provenance []byte
+}
+
+func (q *Queries) BotDirectiveInsert(ctx context.Context, arg BotDirectiveInsertParams) (int64, error) {
+	result, err := q.db.Exec(ctx, botDirectiveInsert,
+		arg.BotID,
+		arg.Revision,
+		arg.Body,
+		arg.ExpiresAt,
+		arg.Provenance,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const botDirectiveLastTurn = `-- name: BotDirectiveLastTurn :one
+SELECT e.id, e.started_at, coalesce((e.data->'botContext'->'directive'->>'revision')::bigint, 0)::bigint AS revision,
+       coalesce((e.data->'botContext'->'directive'->>'until')::bigint, 0)::bigint AS until,
+       coalesce(e.data->'botContext'->'directive'->>'text', '')::text AS body
+FROM execution e
+WHERE e.bot_id = $1::text AND e.kind = 'agent_run' AND e.data->'botContext'->>'botId' = $1::text
+ORDER BY e.seq DESC LIMIT 1
+`
+
+type BotDirectiveLastTurnRow struct {
+	ID        string
+	StartedAt *time.Time
+	Revision  int64
+	Until     int64
+	Body      string
+}
+
+func (q *Queries) BotDirectiveLastTurn(ctx context.Context, botID string) (BotDirectiveLastTurnRow, error) {
+	row := q.db.QueryRow(ctx, botDirectiveLastTurn, botID)
+	var i BotDirectiveLastTurnRow
+	err := row.Scan(
+		&i.ID,
+		&i.StartedAt,
+		&i.Revision,
+		&i.Until,
+		&i.Body,
+	)
+	return i, err
+}
+
+const botDirectiveLatest = `-- name: BotDirectiveLatest :one
+SELECT revision, body, expires_at, provenance, created_at FROM bot_directive_revision
+WHERE bot_id = $1 ORDER BY revision DESC LIMIT 1
+`
+
+type BotDirectiveLatestRow struct {
+	Revision   int32
+	Body       string
+	ExpiresAt  *time.Time
+	Provenance []byte
+	CreatedAt  time.Time
+}
+
+func (q *Queries) BotDirectiveLatest(ctx context.Context, botID string) (BotDirectiveLatestRow, error) {
+	row := q.db.QueryRow(ctx, botDirectiveLatest, botID)
+	var i BotDirectiveLatestRow
+	err := row.Scan(
+		&i.Revision,
+		&i.Body,
+		&i.ExpiresAt,
+		&i.Provenance,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const botDirectiveOpenApprovals = `-- name: BotDirectiveOpenApprovals :many
+SELECT id FROM question
+WHERE state = 'open' AND tombstoned_at IS NULL AND data->'approval'->>'action' = 'bot-directive-change'
+  AND starts_with(data->'approval'->>'requestId', 'bot-directive-change:' || $1::text || ':')
+ORDER BY id
+`
+
+func (q *Queries) BotDirectiveOpenApprovals(ctx context.Context, botID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, botDirectiveOpenApprovals, botID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const botDuties = `-- name: BotDuties :many
 SELECT b.id, b.project_id, b.director, s.duty, b.paused FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id

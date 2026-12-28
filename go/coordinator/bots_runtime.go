@@ -47,6 +47,8 @@ type botExecutionContext struct {
 	SpareHost      string `json:"spareHost,omitempty"`
 	ProblemsDuty   bool   `json:"problemsDuty,omitempty"`
 	LegacyQuiet    *bool  `json:"quiet,omitempty"` // retained verdicts from before automationQuiet
+	// Directive is the temporary operator directive revision of this turn; its expiry is judged when the turn starts.
+	Directive *botDirective `json:"directive,omitempty"`
 }
 
 func botContextOf(b *botFull, cause string) *botExecutionContext {
@@ -56,7 +58,12 @@ func botContextOf(b *botFull, cause string) *botExecutionContext {
 		instructions += "\n\n" + problemRecoveryDuty
 	}
 	spare := deref(b.Settings.SpareHost) // the home not named is the Fleet server
+	var directive *botDirective
+	if b.directive.Revision > 0 {
+		directive = &b.directive
+	}
 	return &botExecutionContext{
+		Directive:      directive,
 		HomeHost:       firstString(deref(b.Settings.HomeHost), pds18Host(), spare),
 		SpareHost:      spare,
 		BotID:          b.Id,
@@ -96,6 +103,9 @@ func formatBotInstructions(base string, bc *botExecutionContext, resumed bool) s
 	}
 	parts = append(parts, header)
 	parts = append(parts, "Current operator directives:\n"+firstString(strings.TrimSpace(bc.Instructions), "None."))
+	if text := bc.Directive.instruction(nowMs()); text != "" {
+		parts = append(parts, text)
+	}
 	if strings.TrimSpace(bc.Soul) != "" {
 		parts = append(parts, "Bot SOUL:\n"+strings.TrimSpace(bc.Soul))
 	}
@@ -383,6 +393,9 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool) (*botE
 		return nil, nil
 	}
 	if err := syncBotSessionCompatibility(q, s, &b); err != nil {
+		return nil, err
+	}
+	if b.directive, err = unscoped(q, func() (botDirective, error) { return readBotDirective(q, b.Id) }); err != nil {
 		return nil, err
 	}
 	return botContextOf(&b, ""), nil
