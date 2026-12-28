@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"fleet/errtrack"
 )
 
 // workSliceReading is the headroom of the work slice this process runs in.
@@ -85,11 +87,11 @@ func runGoPhase(args []string, lock int, demand uint64, logPath string, reading 
 	if err != nil {
 		return err
 	}
-	go func() {
+	errtrack.Go("executor.go-tool-signals", func() {
 		for sig := range signals {
 			_ = child.Signal(sig)
 		}
-	}()
+	})
 	state, err := child.Wait()
 	if err != nil {
 		return err
