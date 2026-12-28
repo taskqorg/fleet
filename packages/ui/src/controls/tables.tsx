@@ -181,12 +181,13 @@ export function TabBar<T extends string>(p: {
 export function Disclosure(p: {
   summary: JSX.Element;
   summaryClass?: string;
+  cls?: string;
   open?: boolean;
   onToggle?: (open: boolean) => void;
   children: JSX.Element;
 }) {
   return (
-    <details class="disclosure" data-ui="disclosure" open={p.open} onToggle={e => p.onToggle?.(e.currentTarget.open)}>
+    <details class={['disclosure', p.cls ?? ''].filter(Boolean)} data-ui="disclosure" open={p.open} onToggle={e => p.onToggle?.(e.currentTarget.open)}>
       <summary class={p.summaryClass}>{p.summary}</summary>
       {p.children}
     </details>

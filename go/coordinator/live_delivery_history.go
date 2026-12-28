@@ -290,6 +290,15 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 		if peaks[pr.Number] {
 			out.Subjects[strconv.FormatInt(pr.Number, 10)] = contract.LiveDeliverySubject{Title: pr.Title, Url: pr.Url}
 		}
+		if priorBaseline {
+			if flow, ok := liveDeliveryPrFlow(pr, from, now); ok {
+				out.PrFlows = append(out.PrFlows, flow)
+				key := strconv.FormatInt(pr.Number, 10)
+				if _, exists := out.Subjects[key]; !exists {
+					out.Subjects[key] = contract.LiveDeliverySubject{Title: pr.Title, Url: pr.Url}
+				}
+			}
+		}
 	}
 	for row, series := range samples {
 		for _, sample := range series {
@@ -302,4 +311,58 @@ func aggregateLiveDelivery(prs []contract.DeliveryPr, runs []contract.DeliveryRu
 		}
 	}
 	return out
+}
+
+func liveDeliveryPrFlow(pr contract.DeliveryPr, from, now time.Time) (contract.LiveDeliveryPrFlow, bool) {
+	parseMs := func(s string) (int64, bool) {
+		if s == "" {
+			return 0, false
+		}
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return 0, false
+		}
+		return t.UnixMilli(), true
+	}
+	openedMs, ok := parseMs(pr.Opened)
+	if !ok || openedMs >= now.UnixMilli() {
+		return contract.LiveDeliveryPrFlow{}, false
+	}
+	flow := contract.LiveDeliveryPrFlow{Pr: pr.Number, OpenedMs: openedMs}
+	if v, ok := parseMs(deref(pr.PrCiDone)); ok {
+		flow.PrCiDoneMs = &v
+	}
+	if v, ok := parseMs(deref(pr.Enqueued)); ok {
+		flow.EnqueuedMs = &v
+	}
+	if v, ok := parseMs(pr.Merged); ok {
+		flow.MergedMs = &v
+	}
+	if v, ok := parseMs(deref(pr.Released)); ok {
+		flow.ReleasedMs = &v
+	}
+	installedAt := pr.Installed["coordinator"]
+	if installedAt == "" {
+		installedAt = deref(pr.UiOnSite)
+	}
+	if v, ok := parseMs(installedAt); ok {
+		flow.InstalledMs = &v
+	}
+	if pr.QueueRuns > 1 || (pr.PrCiRetried != nil && *pr.PrCiRetried) {
+		flow.Retried = ptr(true)
+	}
+	stopMs := now.UnixMilli()
+	if flow.InstalledMs != nil {
+		stopMs = *flow.InstalledMs
+	} else if flow.MergedMs != nil {
+		if flow.ReleasedMs != nil && *flow.ReleasedMs < now.UnixMilli() {
+			stopMs = *flow.ReleasedMs
+		} else if *flow.MergedMs < now.UnixMilli() {
+			stopMs = *flow.MergedMs
+		}
+	}
+	if stopMs <= from.UnixMilli() {
+		return contract.LiveDeliveryPrFlow{}, false
+	}
+	return flow, true
 }

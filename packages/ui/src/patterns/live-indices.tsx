@@ -444,9 +444,11 @@ export function LiveIndices(p: {
           <Show when={!p.wall && (!p.composition || pickedIndex() >= 0)}>
             <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
           </Show>
-          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}>{p.composition && p.timezone === 'UTC'
-            ? (pickedIndex() >= 0 || hover() != null ? formatHour() : day(at())) + ' · UTC'
-            : formatHour()}</time></Show>
+          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}
+            aria-label={p.composition && p.timezone === 'UTC' ? (pickedIndex() >= 0 || hover() != null ? formatHour() : day(at())) + ' · UTC' : formatHour()}
+            data-tip={p.composition && p.timezone === 'UTC' ? (pickedIndex() >= 0 || hover() != null ? formatHour() : day(at())) + ' · UTC' : undefined}>
+            {p.composition && p.timezone === 'UTC' ? (pickedIndex() >= 0 || hover() != null ? formatHour() : day(at())) : formatHour()}
+          </time></Show>
         </div>
         <Show when={!p.wall} fallback={<span class="li-window-label">24 h</span>}>
           <div role="group" aria-label="Chart time window" class="li-window">

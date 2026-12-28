@@ -1,0 +1,117 @@
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import type { Ops } from '../api.ts';
+import {
+  AgeChip, Button, Icon, LiveRow, StateDot, WorkFacts, harnesses,
+  type IconName, type Life,
+} from '../../../packages/ui/src/index.ts';
+import { historyPath, historyText } from './history.tsx';
+
+type Entry = Ops['history_view']['reply']['entries'][number];
+type FeedTone = 'read' | 'change' | 'run' | 'done' | 'waiting' | 'error';
+
+const LIFE: Record<Entry['outcome'], Life> = {
+  ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep',
+};
+const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
+
+function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; readOp?: string; statusText?: string } {
+  if (e.outcome === 'failed') {
+    return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: e.verb ? `Failed · ${e.verb}` : 'Failed' };
+  }
+  if (e.outcome === 'waiting') {
+    return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
+  }
+  const outsidePrefix = 'Outside agent · ';
+  const isRead = e.kind === 'run' && (e.detail?.executionKind === 'tool_run' || e.title.startsWith(outsidePrefix));
+  if (isRead) {
+    const readOp = e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
+    return { row: 1, tone: 'read', icon: 'terminal', readOp };
+  }
+  if (e.kind === 'task' && (e.verb === 'completed' || e.outcome === 'ok')) {
+    return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${e.verb}` };
+  }
+  if (e.kind === 'run') {
+    return { row: 3, tone: 'run', icon: 'activity', statusText: e.verb === 'finished' ? 'Run finished' : `Run ${e.verb}` };
+  }
+  return { row: 2, tone: 'change', icon: 'activity', statusText: e.verb };
+}
+
+export function LiveFeedSection(p: {
+  heading: JSX.Element;
+  entries: readonly Entry[];
+  wall: boolean;
+  relatedTaskId?: string;
+  onOpen: (href: string) => void;
+}) {
+  const [chosenSeq, setChosenSeq] = createSignal<number | null>(null);
+  const items = createMemo(() => p.entries.slice(0, 20).map((entry, idx) => ({
+    entry,
+    idx,
+    ...classifyEntry(entry),
+  })));
+
+  return <section aria-label="Just now" class="feedgd">
+    {p.heading}
+    <div class="streampanel">
+      <div class="fstreamgrid">
+        <span class="name">Read</span>
+        <span class="name">Change</span>
+        <span class="name">Finished</span>
+        <span class="name">Waiting</span>
+        <span class="name">Failed</span>
+        <For each={items()} keyed={item => item.entry.seq}>{item => {
+          const e = () => item().entry;
+          const chosen = () => chosenSeq() === e().seq;
+          const col = () => Math.max(2, 21 - item().idx);
+          return <span class="fstreamcell" style={{ 'grid-row': String(item().row), 'grid-column': String(col()) }} data-tone={item().tone}>
+            <Button kind="quiet" cls={['fstreammark', chosen() ? 'chosen' : ''].filter(Boolean).join(' ')}
+              label={`${e().title || historyText(e())} ${e().verb}`}
+              onClick={() => setChosenSeq(chosen() ? null : e().seq)}>
+              <span class="barink" aria-hidden="true" />
+            </Button>
+          </span>;
+        }}</For>
+      </div>
+    </div>
+    <ul class="live-list">
+      <For each={items()} keyed={item => item.entry.seq}>{item => {
+        const e = () => item().entry;
+        const isRead = () => item().tone === 'read';
+        const chosen = () => chosenSeq() === e().seq;
+        const to = () => historyPath(e());
+        const actor = () => e().actor && !(e().actor! in harnesses) ? shortActor(e().actor!) : undefined;
+        const subject = () => isRead() ? (item().readOp || e().title) : (e().title || historyText(e()));
+        const code = () => isRead() ? undefined : subject().match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
+        const title = () => code() ? subject().slice(code()!.length + 1) : subject();
+        const open = () => {
+          if (p.wall) return undefined;
+          const href = to();
+          if (href) return () => p.onOpen(href);
+          return () => setChosenSeq(chosen() ? null : e().seq);
+        };
+        return <LiveRow kind="event" layout="work"
+          cls={['compact', 'vertical', isRead() ? 'read' : '', chosen() ? 'chosen' : ''].filter(Boolean).join(' ')}
+          toneAttr={item().tone}
+          related={!!p.relatedTaskId && e().taskId === p.relatedTaskId}
+          state={LIFE[e().outcome]} stateLabel={e().verb}
+          code={code()} title={title()}
+          workStatus={isRead() ? undefined : item().statusText}
+          returnKey={`history:${e().seq}`}
+          onOpen={open()}
+          rail={<span class="evrail">
+            <span class="sig" aria-hidden="true"><Icon name={item().icon} /></span>
+            <StateDot state={LIFE[e().outcome]} label={e().verb} bare />
+          </span>}
+          facts={<span class="row-facts" data-ui="row-facts">
+            <Show when={isRead() && actor()}><span class="who">{actor()}</span></Show>
+            <Show when={!isRead()}>
+              <WorkFacts attempts={e().verb === 'trials' ? 1 : e().n} agent={e().actor} time={<AgeChip t={e().at} />} />
+            </Show>
+            <Show when={isRead()}><AgeChip t={e().at} /></Show>
+          </span>} />;
+      }}</For>
+    </ul>
+  </section>;
+}

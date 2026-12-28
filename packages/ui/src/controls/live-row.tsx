@@ -12,14 +12,14 @@ import { Disclosure } from './tables.tsx';
 export type LiveRowProps = (
   | { kind: 'project'; name: string; running: number; open?: number; queued: number; done: number; trend: readonly (number | null)[]; trendLabel: string }
   /** A task in work: its state in the one vocabulary (OR-55), code and title. */
-  | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: string }
+  | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: JSX.Element }
   | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage; stageInFacts?: boolean }
   | { kind: 'runner'; name: string; fact: string; activity?: 'Busy' | 'Idle' }
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
   | { kind: 'route'; tone: Tone; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
   | { kind: 'event'; layout?: 'sentence'; at: number; state: Life; text: string }
-  | { kind: 'event'; layout: 'work'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: string }
+  | { kind: 'event'; layout: 'work'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: JSX.Element }
 ) & {
   /** The dot and the right-hand fact in the danger tone. */
   trouble?: boolean;
@@ -34,6 +34,11 @@ export type LiveRowProps = (
   expanded?: boolean;
   details?: JSX.Element;
   stallReturnKey?: string;
+  cls?: string;
+  group?: string;
+  causeSep?: boolean;
+  rail?: JSX.Element;
+  toneAttr?: string;
 };
 
 /** A row's kind is fixed for its life: key rows by item and kind. */
@@ -58,7 +63,7 @@ export function LiveRow(p: LiveRowProps) {
     );
     if (r.kind === 'task' || r.kind === 'event' && r.layout === 'work') return (
       <>
-        <StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />
+        <Show when={r.rail} fallback={<StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />}>{r.rail}</Show>
         <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span>{" "}</Show><span class="lr-text">{r.title}</span></span>
         {r.facts}
         <Show when={r.related}><span class="sr-only">Related to inspected Delivery evidence</span></Show>
@@ -76,7 +81,7 @@ export function LiveRow(p: LiveRowProps) {
     return <><StateDot state={r.trouble ? 'failed' : r.state} bare /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
   return (
-    <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
+    <li class={['lrow', `t-${tone()}`, p.cls ?? ''].filter(Boolean)} data-kind={p.kind} data-group={p.group} data-tone={p.toneAttr} data-cause-sep={p.causeSep ? '' : undefined} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
         <button type="button" class="lr-in" aria-expanded={p.expanded === undefined ? undefined : p.expanded ? "true" : "false"} data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>
