@@ -1284,8 +1284,23 @@ function inspectFullTargetInPage([targetEl, portEl, mode]) {
 function checkClipOcclusionInPage([targetEl, clip, mode]) {
   if (!targetEl || clip.width < 1 || clip.height < 1) return false;
   const clipRight = clip.x + clip.width, clipBottom = clip.y + clip.height;
+  // A pointer grab area is hit-tested but shows nothing (the rail's resize divider). Only an empty plain box whose own
+  // style and ::before/::after style draw nothing is looked through; anything else still counts as an overlay.
+  // ponytail: a closed shadow root on such a box is invisible to page script; ask CDP DOM.describeNode if one appears.
+  const blankStyle = st => st.backgroundColor === 'rgba(0, 0, 0, 0)' && st.backgroundImage === 'none' &&
+    [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].every(width => width === '0px') &&
+    st.borderImageSource === 'none' && st.boxShadow === 'none' && st.outlineStyle === 'none' && st.filter === 'none' &&
+    st.backdropFilter === 'none' && st.webkitBoxReflect === 'none' && st.appearance === 'none' && st.display !== 'list-item' &&
+    [st.overflowX, st.overflowY].every(overflow => ['visible','hidden','clip'].includes(overflow)) && st.resize === 'none';
+  const paintsNothing = el => el.namespaceURI === 'http://www.w3.org/1999/xhtml' && ['DIV','SPAN'].includes(el.tagName) &&
+    !el.shadowRoot && [...el.childNodes].every(node => node.nodeType === Node.COMMENT_NODE) &&
+    !el.matches(':popover-open, :fullscreen') && blankStyle(getComputedStyle(el)) &&
+    ['::before','::after'].every(pseudo => {
+      const st = getComputedStyle(el, pseudo);
+      return ['none','normal'].includes(st.content) || (st.content === '""' && blankStyle(st));
+    });
   const hitOccluded = (x, y) => {
-    const top = document.elementsFromPoint(x, y)[0];
+    const top = document.elementsFromPoint(x, y).find(el => el === targetEl || targetEl.contains(el) || !paintsNothing(el));
     return Boolean(top && top !== targetEl && !targetEl.contains(top) && !top.contains(targetEl));
   };
   // Check exact overlap rectangles of any visible fixed/sticky/positioned/top-layer overlay intersecting clip.
