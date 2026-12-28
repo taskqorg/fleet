@@ -912,9 +912,30 @@ WITH keys AS MATERIALIZED (
   (v->>'provider')::text AS provider,
   (v->>'forge_host')::text AS forge_host,
   (v->>'repo')::text AS repo,
+  lower(v->>'repo')::text AS repo_lower,
+  ('publishing:' || (v->>'repo'))::text AS target,
+  lower('publishing:' || (v->>'repo'))::text AS publishing_target,
   (v->>'number')::bigint AS number,
+  ((v->>'number')::bigint)::text AS publishing_number,
   (v->>'branch')::text AS branch
  FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS t(v, ordinality)
+), project_numbers AS MATERIALIZED (
+ SELECT project_id, array_agg(DISTINCT number) AS numbers
+ FROM keys
+ GROUP BY project_id
+), retirements AS MATERIALIZED (
+ SELECT p.project_id, r.provider, r.forge_host, r.repo, r.request_number, r.source_ref, r.expected_head_sha,
+  CASE WHEN pg_input_is_valid(r.closed_at, 'timestamp with time zone') THEN r.closed_at::timestamptz END AS observed_at
+ FROM project_numbers p
+ CROSS JOIN LATERAL (
+  SELECT r.provider, r.forge_host, r.repo, r.request_number, r.source_ref, r.expected_head_sha, r.closed_at
+  FROM forge_retirement r
+  WHERE r.project_id = p.project_id
+   AND r.request_number = ANY(p.numbers)
+   AND r.closed_at IS NOT NULL
+   AND r.deleted_at IS NULL
+  OFFSET 0
+ ) r
 )
 SELECT k.candidate, obs.state, obs.head, obs.observed_at
 FROM keys k
@@ -927,25 +948,22 @@ CROSS JOIN LATERAL (
    seq
   FROM audit_log
   WHERE project_id = k.project_id
-   AND publishing_target = lower('publishing:' || k.repo) AND target = 'publishing:' || k.repo
+   AND publishing_target = k.publishing_target AND target = k.target
    AND value->>'provider' = k.provider
    AND value->>'host' = k.forge_host
    AND value->>'branch' = k.branch
-   AND publishing_number = k.number::text
+   AND publishing_number = k.publishing_number
    AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
    AND COALESCE(value->>'outcome', 'completed') = 'completed'
    AND COALESCE(value->>'error', '') = ''
    AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
   UNION ALL
-  SELECT 'CLOSED'::text, expected_head_sha,
-   CASE WHEN pg_input_is_valid(closed_at, 'timestamp with time zone') THEN closed_at::timestamptz END,
-   NULL::bigint
-  FROM forge_retirement
-  WHERE project_id = k.project_id AND provider = k.provider
-   AND forge_host = k.forge_host
-   AND (repo = k.repo OR (provider = 'github' AND lower(repo) = lower(k.repo)))
-   AND request_number = k.number AND source_ref = k.branch
-   AND closed_at IS NOT NULL AND deleted_at IS NULL
+  SELECT 'CLOSED'::text, r.expected_head_sha, r.observed_at, NULL::bigint
+  FROM retirements r
+  WHERE r.project_id = k.project_id AND r.provider = k.provider
+   AND r.forge_host = k.forge_host
+   AND (r.repo = k.repo OR (r.provider = 'github' AND lower(r.repo) = k.repo_lower))
+   AND r.request_number = k.number AND r.source_ref = k.branch
  ) o
  WHERE o.observed_at IS NOT NULL
  ORDER BY o.observed_at DESC, o.seq DESC NULLS FIRST LIMIT 1
@@ -959,6 +977,9 @@ type WaitingTaskReviewChangeStatesRow struct {
 	ObservedAt pgtype.Timestamptz
 }
 
+// Precompute leakproof index keys in keys so audit_log_publishing_identity uses
+// (project_id, publishing_target, publishing_number, field) under FORCE RLS, and
+// scan forge_retirement once per distinct project_id instead of once per key.
 func (q *Queries) WaitingTaskReviewChangeStates(ctx context.Context, keys []byte) ([]WaitingTaskReviewChangeStatesRow, error) {
 	rows, err := q.db.Query(ctx, waitingTaskReviewChangeStates, keys)
 	if err != nil {
