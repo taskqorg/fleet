@@ -95,6 +95,7 @@ export function LiveFeedSection(p: {
           return <span class="fstreamcell" style={{ 'grid-row': String(item().row), 'grid-column': String(col()) }} data-tone={item().tone}>
             <Button kind="quiet" cls={['fstreammark', chosen() ? 'chosen' : ''].filter(Boolean).join(' ')}
               label={`${e().title || historyText(e())} ${e().verb}`}
+              name={`${e().title || historyText(e())} · ${item().statusText}`}
               onClick={() => setChosenSeq(chosen() ? null : e().seq)}>
               <span class="barink" aria-hidden="true" />
             </Button>

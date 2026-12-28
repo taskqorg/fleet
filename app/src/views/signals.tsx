@@ -40,12 +40,12 @@ function problemTitle(row: ProblemRow) {
   return title && !/^[\w-]+(?::[^\s]+)+$/.test(title) ? title : problemCategory(row);
 }
 
-function shortTitle(row: Signal) {
+function questionTitle(row: Signal) {
   let t = problemTitle(row.problem).replace(/^T-[A-Z0-9]+-\d+\s*[·:-]?\s*/, '');
   if (/^(?:github:|gitlab:|https?:\/\/)/i.test(t) && row.task?.title && row.task.title !== row.task.code) {
     t = row.task.title;
   }
-  return t.length > 34 ? t.slice(0, 33).trimEnd() + '…' : t;
+  return t;
 }
 
 function repeatLabel(row: ProblemRow) {
@@ -254,7 +254,7 @@ export function Signals(p: DisclosureMemory & {
   });
 
   const questionPreview = () => {
-    const names = groups().needs.slice(0, 2).map(r => shortTitle(r));
+    const names = groups().needs.slice(0, 2).map(r => questionTitle(r));
     const outside = outsideBuckets()?.needs;
     return [names.join(' · '), outside ? `${outside} outside` : ''].filter(Boolean).join(' · ');
   };
@@ -340,7 +340,7 @@ export function Signals(p: DisclosureMemory & {
         <Disclosure cls="unit bots" open={p.groupOpen('live-problems-needs')} onToggle={open => p.onGroupToggle('live-problems-needs', open)}
           summary={<><LiveChevron />
             <span><span class={groups().needs.length ? 'ask' : undefined}>Open questions</span> <span class="mono ref">{scopedKnown() ? groups().needs.length : '–'}</span></span>
-            <span class="end">{questionPreview()}</span>
+            <span class="end question-preview">{questionPreview()}</span>
           </>}>
           <Show when={groups().needs.length} fallback={<p class="info">{scopedKnown() ? 'No open questions.' : 'Total unconfirmed.'}</p>}>
             <For each={groups().needs} keyed={r => r.problem.id}>{row =>

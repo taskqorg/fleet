@@ -789,7 +789,7 @@
 @container live-card (width < 19rem) {
   .live[data-charts] .li-compact-facts{grid-template-columns:minmax(0,1fr)}
 }
-@container live-charts (width >= 22rem) {
+@container live-charts (width >= 21rem) {
   .live[data-charts="B"] .li:not([data-details]) .li-card>.li-body{grid-template-columns:minmax(0,1fr) clamp(9.7rem,48%,11.75rem);grid-template-rows:1fr auto;align-items:center;column-gap:var(--space-3)}
   .live[data-charts="B"] .li:not([data-details]) .li-compact-facts{grid-column:2;grid-row:1/3;grid-template-columns:minmax(0,1fr)}
   .live[data-charts="B"] .li:not([data-details]) .li-compact-facts>div{height:1.25rem}
@@ -2110,6 +2110,17 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .live .live-signals-list .lead time { margin-inline-start: 0; }
 }
 @media (max-width: 560px) {
+  .live .live-signals-list :is(.incident:not([open]) > summary > span:nth-child(2), .unit.bots > summary > .question-preview) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .live .live-signals-list .unit.bots > summary:has(.question-preview) {
+    grid-template-columns: var(--section-rail) minmax(0, 1fr) minmax(0, 2fr);
+  }
+  .live .live-signals-list .unit.bots > summary:has(.question-preview) > span:nth-child(2) { white-space: normal; }
   .live .iwnew .duration { width: 2.125rem; }
   .live .iwnew .causeband { gap: var(--space-2); }
 }
