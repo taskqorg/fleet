@@ -165,6 +165,51 @@ questions 3 ms, merged pull requests 2.5 ms as a scan of all 1,330 delivery reco
 no new index or column; the scans grow with history and are to be looked at again when that shows in `EXPLAIN`.
 Not measured as `fleet_app` under row-level security.
 
+## Failure impact
+
+`analytics_impact {from, to, projectId?, taskId?, cause?}` says how much a failure cost: which attempts failed, which
+work they touched, how long launches waited for a host, and how sure each link is. Agents call it; there is no screen.
+It is a read over records that already exist, under the caller's row-level security. It writes nothing, opens no
+Problem and wakes nobody. `[from, to)` is required; `taskId` takes a task ID or code; `cause` takes a cause as the
+reply spells it.
+
+| Source | Records read (time in the window) | Attempt identity |
+|---|---|---|
+| `tool_run` | failed gateway and Hub calls of work (`started_at`) | the call's execution ID |
+| `agent_gap` | [classified failures](fleet-telemetry.md#10-agent-gaps) (`at`) | gateway: the call's execution ID; dispatch: the waiting run; agent: the gap ID (one tool block) |
+| `route_decision` | placement decisions that chose no host (`at`) | the waiting run |
+
+- **One attempt once.** Records join only by these IDs, never by time, text or order. A call and its gap are one
+  attempt. A launch's no-host decisions and dispatch gaps are one launch, so five launches stay five. Source record
+  counts are reported beside attempt counts, and `mergedRecords` is the difference.
+- **Cause.** A launch with a no-host decision is `dispatch:no-host`. Else the gap class; else
+  `call:<connection>/<tool>:<error code>`. A row also names its tool, so one class on two tools is two rows.
+- **Link.** `task`: a recorded task ID (of the call, its run, or the review's task). `run`: a run or conversation
+  without a task. `unlinked`: the record names neither.
+- **Share.** `attempts` of `of` recorded calls of the same tool (launches: of runs with a placement decision in the
+  window), in the same project and task selection. A tool block of an agent run has no count of successful blocks, so
+  its share is unknown and says why.
+- **Waiting.** From the launch's first no-host decision to the run's start; a run that ended without starting stops at
+  its end; an open wait runs to `asOf`. `sumMs` adds the launches up. `coveredMs` is the union of their intervals.
+  Neither is a stop of the whole queue: other work may have run meanwhile.
+- **Results stay apart.** The attempt's outcome, the owning run's state and the task's state are separate fields. None
+  of them shows that the failed operation recovered: a later successful call is another attempt and closes no Problem.
+  [Service decisions](fleet-telemetry.md#service-decisions) are shown as recorded (`unrecorded` when absent).
+- **Freshness and coverage.** Each source reports its records in the window, the newest record it holds in the scope,
+  and whether the read was cut at 20 000 rows (`complete: false`). System activity is left out of numerator and
+  denominator and counted. `notes` names what the three sources never hold.
+- **Detail.** With `cause` or `taskId`, each row lists up to 200 attempts with IDs and intervals. A row lists up to 20
+  tasks and counts the rest.
+
+Control scenarios, checked against the source rows on an installed version:
+
+1. Fleet, 2026-12-28 02:36–03:36 UTC: 11 no-host decisions make 5 launches, with `sumMs` of about 291 s. The 30 failed
+   `tool_run` rows (3 of them system activity) and the 46 `agent_gap` rows are different samples that overlap only on
+   gateway call IDs.
+2. A launch with both a dispatch gap and no-host decisions counts once.
+3. A call without a run is `unlinked`, and a failed call followed by a successful one of the same tool stays failed.
+4. A project selection returns no row of another project.
+
 ## Live work indices
 
 `analytics_live_indices {window?, projectId?, projectIds?, excludeProjectIds?, triad?}` returns hourly flow and cost points through the caller's normal row-level security. The default is the last seven days of complete UTC hours. An optional window selects complete UTC hours inside the supplied bounds. HAL0's Daily agent work report includes the latest point from each series with coverage or an unavailable reason.

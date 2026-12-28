@@ -203,6 +203,66 @@ func (v *AnalyticsFilter) Validate() error {
 	return nil
 }
 
+type AnalyticsImpactReply struct {
+	AsOf     string         `json:"asOf"`
+	Causes   []ImpactCause  `json:"causes"`
+	Complete bool           `json:"complete"`
+	From     string         `json:"from"`
+	Notes    []string       `json:"notes"`
+	Sources  []ImpactSource `json:"sources"`
+	To       string         `json:"to"`
+	Totals   ImpactTotals   `json:"totals"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsImpactReply) Validate() error {
+	if v.Causes == nil {
+		return Missing("causes")
+	}
+	for i := range v.Causes {
+		if err := Check(&v.Causes[i], "causes"); err != nil {
+			return err
+		}
+	}
+	if v.Notes == nil {
+		return Missing("notes")
+	}
+	if v.Sources == nil {
+		return Missing("sources")
+	}
+	for i := range v.Sources {
+		if err := Check(&v.Sources[i], "sources"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Totals, "totals"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type AnalyticsImpactRequest struct {
+	Cause     *string         `json:"cause,omitempty"`
+	From      json.RawMessage `json:"from"`
+	ProjectId *string         `json:"projectId,omitempty"`
+	TaskId    *string         `json:"taskId,omitempty"`
+	To        json.RawMessage `json:"to"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AnalyticsImpactRequest) Validate() error {
+	if v.From == nil {
+		return Missing("from")
+	}
+	if v.To == nil {
+		return Missing("to")
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*AnalyticsImpactRequest) Closed() bool { return true }
+
 type AnalyticsLiveIndicesReply struct {
 	AsOfMs            *int64                `json:"asOfMs,omitempty"`
 	Cost              []LiveCostPoint       `json:"cost"`
@@ -876,6 +936,204 @@ type AnalyticsWorkReportThresholds struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AnalyticsWorkReportThresholds) Validate() error {
+	return nil
+}
+
+type ImpactAttempt struct {
+	At          string   `json:"at"`
+	ExecutionId *string  `json:"executionId,omitempty"`
+	Id          string   `json:"id"`
+	Link        string   `json:"link"`
+	Outcome     string   `json:"outcome"`
+	Sources     []string `json:"sources"`
+	TaskId      *string  `json:"taskId,omitempty"`
+	WaitFrom    *string  `json:"waitFrom,omitempty"`
+	WaitTo      *string  `json:"waitTo,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactAttempt) Validate() error {
+	if v.Sources == nil {
+		return Missing("sources")
+	}
+	return nil
+}
+
+type ImpactCause struct {
+	Attempts     int64           `json:"attempts"`
+	Cause        string          `json:"cause"`
+	Decisions    []ImpactCount   `json:"decisions"`
+	Items        []ImpactAttempt `json:"items,omitempty"`
+	ItemsOmitted *int64          `json:"itemsOmitted,omitempty"`
+	Link         ImpactLinks     `json:"link"`
+	Outcomes     []ImpactCount   `json:"outcomes"`
+	Records      ImpactRecords   `json:"records"`
+	RunStates    []ImpactCount   `json:"runStates"`
+	Share        *ImpactShare    `json:"share,omitempty"`
+	ShareUnknown *string         `json:"shareUnknown,omitempty"`
+	Tasks        int64           `json:"tasks"`
+	Tool         string          `json:"tool"`
+	Wait         *ImpactWait     `json:"wait,omitempty"`
+	Work         []ImpactWork    `json:"work"`
+	WorkOmitted  int64           `json:"workOmitted"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactCause) Validate() error {
+	if v.Decisions == nil {
+		return Missing("decisions")
+	}
+	for i := range v.Decisions {
+		if err := Check(&v.Decisions[i], "decisions"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Items {
+		if err := Check(&v.Items[i], "items"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Link, "link"); err != nil {
+		return err
+	}
+	if v.Outcomes == nil {
+		return Missing("outcomes")
+	}
+	for i := range v.Outcomes {
+		if err := Check(&v.Outcomes[i], "outcomes"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Records, "records"); err != nil {
+		return err
+	}
+	if v.RunStates == nil {
+		return Missing("runStates")
+	}
+	for i := range v.RunStates {
+		if err := Check(&v.RunStates[i], "runStates"); err != nil {
+			return err
+		}
+	}
+	if v.Share != nil {
+		if err := Check(v.Share, "share"); err != nil {
+			return err
+		}
+	}
+	if v.Wait != nil {
+		if err := Check(v.Wait, "wait"); err != nil {
+			return err
+		}
+	}
+	if v.Work == nil {
+		return Missing("work")
+	}
+	for i := range v.Work {
+		if err := Check(&v.Work[i], "work"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ImpactCount struct {
+	Count int64  `json:"count"`
+	Key   string `json:"key"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactCount) Validate() error {
+	return nil
+}
+
+// ImpactLinks: Attempts by the best recorded link.
+type ImpactLinks struct {
+	Run      int64 `json:"run"`
+	Task     int64 `json:"task"`
+	Unlinked int64 `json:"unlinked"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactLinks) Validate() error {
+	return nil
+}
+
+// ImpactRecords: Source records behind the attempts.
+type ImpactRecords struct {
+	AgentGap      int64 `json:"agentGap"`
+	RouteDecision int64 `json:"routeDecision"`
+	ToolRun       int64 `json:"toolRun"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactRecords) Validate() error {
+	return nil
+}
+
+type ImpactShare struct {
+	Attempts   int64  `json:"attempts"`
+	Of         int64  `json:"of"`
+	Population string `json:"population"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactShare) Validate() error {
+	return nil
+}
+
+type ImpactSource struct {
+	NewestAt  *string `json:"newestAt,omitempty"`
+	Records   int64   `json:"records"`
+	Source    string  `json:"source"`
+	Truncated bool    `json:"truncated"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactSource) Validate() error {
+	return nil
+}
+
+type ImpactTotals struct {
+	Attempts       int64         `json:"attempts"`
+	Link           ImpactLinks   `json:"link"`
+	MergedRecords  int64         `json:"mergedRecords"`
+	Records        ImpactRecords `json:"records"`
+	SystemExcluded int64         `json:"systemExcluded"`
+	Tasks          int64         `json:"tasks"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactTotals) Validate() error {
+	if err := Check(&v.Link, "link"); err != nil {
+		return err
+	}
+	if err := Check(&v.Records, "records"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ImpactWait struct {
+	CoveredMs int64 `json:"coveredMs"`
+	Launches  int64 `json:"launches"`
+	Open      int64 `json:"open"`
+	SumMs     int64 `json:"sumMs"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactWait) Validate() error {
+	return nil
+}
+
+type ImpactWork struct {
+	Attempts int64  `json:"attempts"`
+	Code     string `json:"code"`
+	State    string `json:"state"`
+	TaskId   string `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ImpactWork) Validate() error {
 	return nil
 }
 
@@ -2112,6 +2370,7 @@ func (v *WorkReportWaste) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
+		"analytics_impact":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Scale of failures by cause and work, from recorded facts: failed tool calls, classified agent gaps and no-host placement decisions of [from, to), joined only by recorded IDs so one attempt counts once. Each cause row gives distinct attempts, source record counts, how sure the link to work is (task, run, unlinked), the share of recorded calls or launches or why it is unknown, host waiting of launches (sumMs across launches, coveredMs as the union of intervals; neither is a stop of the whole queue), recorded service decisions, attempt outcomes, run states and the affected tasks. A later successful call does not show recovery. Pass cause or taskId for attempt IDs and intervals. Read only: opens no Problem and wakes nobody. sources gives freshness and cuts; notes names what is not covered.", InputSchema: json.RawMessage("{\"properties\":{\"cause\":{\"$comment\":\"Only this cause, spelled as in the reply; lists its attempts.\",\"type\":\"string\"},\"from\":{\"$comment\":\"Window start (inclusive): epoch milliseconds, RFC 3339 or YYYY-MM-DD.\"},\"projectId\":{\"type\":\"string\"},\"taskId\":{\"$comment\":\"Task ID or code: only its attempts.\",\"type\":\"string\"},\"to\":{\"$comment\":\"Window end (exclusive).\"}},\"required\":[\"from\",\"to\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"analytics_live_indices":  {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Scoped hourly queue flow and rolling cost per completed result for complete UTC hours (default last seven days), with wait reasons, profile-weighted step price, turns per result, bot spend share, and partial or unavailable coverage. Quote the last point of each series for the current values, including indexPartial when reporting the cost index.", View: true, Changes: []string{"execution", "task", "question", "session", "problem", "trigger", "delivery", "setting-change"}, InputSchema: json.RawMessage("{\"properties\":{\"excludeProjectIds\":{\"description\":\"Exclusions in addition to the caller's saved ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"description\":\"Legacy single project. Cannot be combined with either Focus array.\",\"type\":\"string\"},\"projectIds\":{\"description\":\"Focus selection. Empty or omitted selects All. A dash selects unassigned work.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"triad\":{\"description\":\"Include hourly task lead time and spend attribution.\",\"type\":\"boolean\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"analytics_query":         {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\",\"trigger\",\"quiet\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quiet\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"trigger\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
 		"analytics_series":        {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "bound:focus", Description: "Read hourly task and execution counts, started and observed tokens, or started spend in the authorized project selection. Send hours (24 or 168) and toMs (exclusive UTC-hour boundary, epoch milliseconds). Compare observed tokens with started-work totals and their untimed remainder separately. Money is a USD breakdown with distinct provider and subscription bases.", Changes: []string{"task", "execution", "setting-change"}, InputSchema: json.RawMessage("{\"properties\":{\"excludeProjectIds\":{\"description\":\"Additional exclusions on top of saved ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"hours\":{\"description\":\"24 or 168.\",\"type\":\"integer\"},\"metric\":{\"enum\":[\"tasks_completed\",\"executions_started\",\"executions_working\",\"executions_failed\",\"tokens_started\",\"tokens_observed\",\"spend_started\",\"spend_observed\"],\"type\":\"string\"},\"projectIds\":{\"description\":\"Focus selection. Empty means All. '-' means no project.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"toMs\":{\"description\":\"Exclusive UTC hour boundary in epoch milliseconds.\",\"type\":\"integer\"}},\"required\":[\"metric\",\"hours\",\"toMs\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
