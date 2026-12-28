@@ -140,6 +140,28 @@ SELECT * FROM bot_memory_revision WHERE bot_id = $1 AND revision = $2;
 -- name: BotMemoryAdvance :execrows
 UPDATE bot SET memory_revision = memory_revision + 1 WHERE id = $1 AND memory_revision = $2;
 
+-- name: BotDirectiveLatest :one
+SELECT revision, body, expires_at, provenance, created_at FROM bot_directive_revision
+WHERE bot_id = $1 ORDER BY revision DESC LIMIT 1;
+
+-- name: BotDirectiveInsert :execrows
+INSERT INTO bot_directive_revision(bot_id, revision, body, expires_at, provenance) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (bot_id, revision) DO NOTHING;
+
+-- name: BotDirectiveLastTurn :one
+SELECT e.id, e.started_at, coalesce((e.data->'botContext'->'directive'->>'revision')::bigint, 0)::bigint AS revision,
+       coalesce((e.data->'botContext'->'directive'->>'until')::bigint, 0)::bigint AS until,
+       coalesce(e.data->'botContext'->'directive'->>'text', '')::text AS body
+FROM execution e
+WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND e.data->'botContext'->>'botId' = @bot_id::text
+ORDER BY e.seq DESC LIMIT 1;
+
+-- name: BotDirectiveOpenApprovals :many
+SELECT id FROM question
+WHERE state = 'open' AND tombstoned_at IS NULL AND data->'approval'->>'action' = 'bot-directive-change'
+  AND starts_with(data->'approval'->>'requestId', 'bot-directive-change:' || @bot_id::text || ':')
+ORDER BY id;
+
 -- name: BotSetPaused :exec
 UPDATE bot
 SET paused = $2,

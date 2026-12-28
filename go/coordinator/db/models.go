@@ -734,6 +734,15 @@ type BotAutomation struct {
 	LastScheduleDate string
 }
 
+type BotDirectiveRevision struct {
+	BotID      string
+	Revision   int32
+	Body       string
+	ExpiresAt  *time.Time
+	Provenance []byte
+	CreatedAt  time.Time
+}
+
 type BotMemoryRevision struct {
 	BotID      string
 	Revision   int32

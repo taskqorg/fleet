@@ -131,6 +131,99 @@ func (v *BotAvatarSetRequest) Validate() error {
 	return nil
 }
 
+type BotDirective struct {
+	Active     bool                `json:"active"`
+	Provenance *RevisionProvenance `json:"provenance,omitempty"`
+	Revision   int64               `json:"revision"`
+	Text       string              `json:"text"`
+	Until      *int64              `json:"until,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotDirective) Validate() error {
+	if v.Provenance != nil {
+		if err := Check(v.Provenance, "provenance"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BotDirectiveGetReply struct {
+	ApprovalQuestionId *string               `json:"approvalQuestionId,omitempty"`
+	Directive          BotDirective          `json:"directive"`
+	LastTurn           *BotDirectiveLastTurn `json:"lastTurn,omitempty"`
+	MaxLength          int64                 `json:"maxLength"`
+	ProjectId          string                `json:"projectId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotDirectiveGetReply) Validate() error {
+	if err := Check(&v.Directive, "directive"); err != nil {
+		return err
+	}
+	if v.LastTurn != nil {
+		if err := Check(v.LastTurn, "lastTurn"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BotDirectiveGetRequest struct {
+	BotId string `json:"botId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotDirectiveGetRequest) Validate() error {
+	return nil
+}
+
+type BotDirectiveLastTurn struct {
+	Active      bool   `json:"active"`
+	ExecutionId string `json:"executionId"`
+	Revision    int64  `json:"revision"`
+	StartedAt   *int64 `json:"startedAt,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotDirectiveLastTurn) Validate() error {
+	return nil
+}
+
+type BotDirectiveSaveReply struct {
+	ApprovalQuestionId *string        `json:"approvalQuestionId,omitempty"`
+	ApprovalState      *ApprovalState `json:"approvalState,omitempty"`
+	Directive          BotDirective   `json:"directive"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotDirectiveSaveReply) Validate() error {
+	if v.ApprovalState != nil {
+		if err := Check(v.ApprovalState, "approvalState"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Directive, "directive"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type BotDirectiveSaveRequest struct {
+	BaseRevision int64  `json:"baseRevision"`
+	BotId        string `json:"botId"`
+	Cancel       *bool  `json:"cancel,omitempty"`
+	ProjectId    string `json:"projectId"`
+	Text         string `json:"text"`
+	Until        *int64 `json:"until,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BotDirectiveSaveRequest) Validate() error {
+	return nil
+}
+
 // BotDuty: Which problems the bot owns (docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). Absent: none.
 type BotDuty struct {
 	Problems *BotProblemDuty `json:"problems,omitempty"`
@@ -1122,6 +1215,8 @@ func init() {
 	for n, o := range map[string]Operation{
 		"bot_avatar_clear":            {Read: false, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Clear a bot's avatar: the bot shows its letter again.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_avatar_set":              {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's avatar to a stored image or video artifact of the bot's project: any still or animated picture (PNG, JPEG, WebP, AVIF, GIF, APNG, SVG) or a muted loop (WebM, MP4). stillArtifactId is an optional still frame that lists show in place of an animated file; glow (#RRGGBB) colours the activity light. Make one with the avatar-make pipeline or upload it (artifact_upload_begin).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"glow\":{\"type\":\"string\"},\"stillArtifactId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"artifactId\"],\"type\":\"object\"}")},
+		"bot_directive_get":           {Read: true, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Read a bot's temporary operator directive: its revision, text and expiry, whether it is active, what a change may be, the open approval card and the revision the last admitted turn was given. Instructions, SOUL and memory are not changed by it.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
+		"bot_directive_save":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Set, or with empty text revoke, a bot's temporary operator directive at bot_directive_get's revision. Show the person the change first. A signed-in person applies at once. An agent gets an owner approval card for this exact change: repeat the same call after the approval, then read bot_directive_get back. cancel withdraws the open card; a cancelled or declined change stays so. A run that works for a bot is refused.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"cancel\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"until\":{\"type\":\"integer\"}},\"required\":[\"botId\",\"projectId\",\"baseRevision\",\"text\"],\"type\":\"object\"}")},
 		"bot_get":                     {Read: true, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Read bot settings, operator directives (settings.instructions), working memory (memory) and runtime status. With the configuration grant, request settingsRevision or memoryRevision to read a revision for rollback. With standingInstructions, include the saved profile instructions for this bot.", Changes: []string{"bot", "execution", "setting-change", "question", "task", "problem", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"memoryRevision\":{\"minimum\":1,\"type\":\"integer\"},\"settingsRevision\":{\"minimum\":1,\"type\":\"integer\"},\"standingInstructions\":{\"type\":\"boolean\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_identity_set":            {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's identity colour and pattern (OR-72): color one of rose, violet, sky, teal, lime, sand, coral, slate, or '' for the automatic one; pattern solid, hatch or '' (solid).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"color\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"botId\",\"color\",\"pattern\"],\"type\":\"object\"}")},
 		"bot_list":                    {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "List bot settings and runtime status visible in granted projects, optionally for one project.", Changes: []string{"bot", "execution", "setting-change", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[],\"type\":\"object\"}")},

@@ -38,6 +38,7 @@ type botFull struct {
 	RevisionCreatedAt time.Time
 	PausedBy          *string
 	ResumedAt         *time.Time
+	directive         botDirective
 }
 
 func formatTimePtr(t *time.Time) *string {
@@ -162,7 +163,12 @@ func readBotFull(q *Request, id string) (botFull, error) {
 			SpareHost:    nonEmptyPtr(row.SpareHost),
 		},
 	}
+	directive, err := readBotDirective(q, row.ID)
+	if err != nil {
+		return botFull{}, err
+	}
 	return botFull{
+		directive:         directive,
 		BotRecord:         rec,
 		RevisionCreatedAt: row.RevisionCreatedAt,
 		PausedBy:          row.PausedBy,

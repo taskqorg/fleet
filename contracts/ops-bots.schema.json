@@ -82,6 +82,28 @@
       "agent": "tool",
       "description": "Save working memory using bot.memoryRevision as baseRevision. On 409, read bot_get and reconcile your edits with current bot.memory before retrying. A run can save only for the bot it works for in the bot project. Save historical text at the current baseRevision to restore it. Operator directives are stored independently in bot settings."
     },
+    "bot_directive_get": {
+      "read": true,
+      "errors": [
+        403,
+        404
+      ],
+      "auth": "person",
+      "agent": "tool",
+      "description": "Read a bot's temporary operator directive: its revision, text and expiry, whether it is active, what a change may be, the open approval card and the revision the last admitted turn was given. Instructions, SOUL and memory are not changed by it."
+    },
+    "bot_directive_save": {
+      "read": false,
+      "errors": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "auth": "person",
+      "agent": "tool",
+      "description": "Set, or with empty text revoke, a bot's temporary operator directive at bot_directive_get's revision. Show the person the change first. A signed-in person applies at once. An agent gets an owner approval card for this exact change: repeat the same call after the approval, then read bot_directive_get back. cancel withdraws the open card; a cancelled or declined change stays so. A run that works for a bot is refused."
+    },
     "bot_avatar_set": {
       "read": false,
       "errors": [
@@ -665,6 +687,141 @@
           "type": "integer"
         },
         "memory": {
+          "type": "string"
+        }
+      }
+    },
+    "BotDirective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "text",
+        "active"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "until": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/RevisionProvenance"
+        }
+      }
+    },
+    "BotDirectiveLastTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executionId",
+        "revision",
+        "active"
+      ],
+      "properties": {
+        "executionId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "integer"
+        }
+      }
+    },
+    "BotDirectiveGetRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "botId"
+      ],
+      "properties": {
+        "botId": {
+          "type": "string"
+        }
+      }
+    },
+    "BotDirectiveGetReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "directive",
+        "maxLength"
+      ],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "directive": {
+          "$ref": "#/$defs/BotDirective"
+        },
+        "maxLength": {
+          "type": "integer"
+        },
+        "approvalQuestionId": {
+          "type": "string"
+        },
+        "lastTurn": {
+          "$ref": "#/$defs/BotDirectiveLastTurn"
+        }
+      }
+    },
+    "BotDirectiveSaveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "botId",
+        "projectId",
+        "baseRevision",
+        "text"
+      ],
+      "properties": {
+        "botId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "baseRevision": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "until": {
+          "type": "integer"
+        },
+        "cancel": {
+          "type": "boolean"
+        }
+      }
+    },
+    "BotDirectiveSaveReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directive"
+      ],
+      "properties": {
+        "directive": {
+          "$ref": "#/$defs/BotDirective"
+        },
+        "approvalState": {
+          "$ref": "ops-sessions.schema.json#/$defs/ApprovalState"
+        },
+        "approvalQuestionId": {
           "type": "string"
         }
       }

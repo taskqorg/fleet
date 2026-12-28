@@ -59,13 +59,26 @@ func agentConnectionsList(q *Request, r *contract.AgentConnectionsListRequest) (
 		out.Connections = append(out.Connections, c)
 	}
 	if valueOr(r.IncludeRecentCalls) {
+		// ponytail: openFailures reads one window over every listed connection; a failure older than it is not listed.
 		calls, err := q.db().AgentConnectionRecentCalls(q.ctx(), db.AgentConnectionRecentCallsParams{
 			PersonEmail: target,
-			RowLimit:    50,
+			RowLimit:    500,
 		})
 		if err != nil {
 			return out, err
 		}
+		runs := map[string][]hubRun{}
+		for _, c := range calls {
+			run := hubRunOf(c.StartedAt, c.Data)
+			runs[deref(run.data.AgentConnectionID)] = append(runs[deref(run.data.AgentConnectionID)], run)
+		}
+		for i := range out.Connections {
+			open, _ := hubOpenFailures(runs[out.Connections[i].Id])
+			for _, f := range open {
+				out.Connections[i].OpenFailures = append(out.Connections[i].OpenFailures, contract.AgentConnectionFailure{McpSessionId: f.McpSessionID, Tool: f.Tool, Outcome: f.Outcome, At: f.At})
+			}
+		}
+		calls = calls[:min(len(calls), 50)]
 		out.RecentCalls = make([]contract.AgentConnectionCall, 0, len(calls))
 		for _, c := range calls {
 			var d callData

@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const agentConnectionGet = `-- name: AgentConnectionGet :one
@@ -146,6 +148,52 @@ type AgentConnectionSetClaimParams struct {
 func (q *Queries) AgentConnectionSetClaim(ctx context.Context, arg AgentConnectionSetClaimParams) error {
 	_, err := q.db.Exec(ctx, agentConnectionSetClaim, arg.ClientClaim, arg.ID)
 	return err
+}
+
+const agentConnectionToolRuns = `-- name: AgentConnectionToolRuns :many
+SELECT started_at, data FROM execution
+WHERE started_at >= $1::timestamptz AND data->>'agentConnectionId' = $2::text AND directed_by = $3::text
+ORDER BY started_at DESC NULLS LAST, seq DESC
+LIMIT $4
+`
+
+type AgentConnectionToolRunsParams struct {
+	Since        pgtype.Timestamptz
+	ConnectionID string
+	PersonEmail  string
+	RowLimit     int32
+}
+
+type AgentConnectionToolRunsRow struct {
+	StartedAt *time.Time
+	Data      []byte
+}
+
+// One connection's Hub calls, newest first: hub_doctor and openFailures (docs/contracts/external-agents.md §6.2).
+// Only a tool_run carries agentConnectionId. The time bound is what row security lets an index serve.
+func (q *Queries) AgentConnectionToolRuns(ctx context.Context, arg AgentConnectionToolRunsParams) ([]AgentConnectionToolRunsRow, error) {
+	rows, err := q.db.Query(ctx, agentConnectionToolRuns,
+		arg.Since,
+		arg.ConnectionID,
+		arg.PersonEmail,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentConnectionToolRunsRow
+	for rows.Next() {
+		var i AgentConnectionToolRunsRow
+		if err := rows.Scan(&i.StartedAt, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const agentConnectionTouch = `-- name: AgentConnectionTouch :exec

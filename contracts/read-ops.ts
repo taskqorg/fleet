@@ -27,6 +27,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "balance_summary",
   "balance_view",
   "boot",
+  "bot_directive_get",
   "bot_get",
   "bot_list",
   "bot_runs",
