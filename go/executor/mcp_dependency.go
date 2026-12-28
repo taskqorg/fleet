@@ -10,8 +10,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
+
+	"fleet/errtrack"
+	"fleet/executor/supervise"
 )
 
 type mcpTarget struct{ path, hash string }
@@ -161,7 +167,11 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 		}
 		if action == "lookup" {
 			o.generations[request.Generation].leases[c] = true
-			return M{"command": target.path, "targetSha256": target.hash}, true, func() { delete(gen.leases, c) }, nil
+			reply := M{"command": target.path, "targetSha256": target.hash}
+			if o.browserOutsideGuard && dependency == "fleet-browser-chromium" {
+				reply["runInOwner"] = true
+			}
+			return reply, true, func() { delete(gen.leases, c) }, nil
 		}
 		if request.Command != target.path || request.TargetSha256 != target.hash {
 			return nil, false, nil, errors.New("MCP fixed dependency identity differs")
@@ -252,6 +262,10 @@ func mcpOwnedCommand() error {
 	if err != nil {
 		return err
 	}
+	if name == "fleet-browser-chromium" && answer["runInOwner"] == true {
+		lease.Close()
+		return runBrowserInOwner(socket, generation, os.Args[1:])
+	}
 	defer lease.Close()
 	args := []any{}
 	for _, arg := range os.Args[1:] {
@@ -276,4 +290,222 @@ func mcpOwnedCommand() error {
 		return mcpStdio(socket, spec, in, out, root, "owned-command", lease)
 	}
 	return mcpStdio(socket, spec, os.Stdin, os.Stdout, root, "owned-command", lease)
+}
+
+func runBrowserInOwner(socket, generation string, args []string) error {
+	c, err := dialMCPOwner(socket)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetWriteDeadline(time.Now().Add(probeWait))
+	err = json.NewEncoder(c).Encode(M{
+		"action":     "run-browser",
+		"generation": generation,
+		"dependency": "fleet-browser-chromium",
+		"args":       args,
+		"childHome":  os.Getenv("HOME"),
+	})
+	if err != nil {
+		return err
+	}
+	c.SetDeadline(time.Time{})
+	var raw json.RawMessage
+	var answer M
+	if err := json.NewDecoder(c).Decode(&raw); err != nil || json.Unmarshal(raw, &answer) != nil {
+		return errors.New("owned browser result unknown; no replay")
+	}
+	if a := typed[ownerAnswer](answer); !a.Registered {
+		return errors.New("MCP ownership refused: " + a.Error)
+	}
+	res := typed[struct {
+		Outcome  string   `json:"outcome"`
+		ExitCode *float64 `json:"exitCode"`
+		Signal   *float64 `json:"signal"`
+	}](answer)
+	if res.Outcome == "exited" && res.ExitCode != nil {
+		code := int(*res.ExitCode)
+		if code == 0 {
+			return nil
+		}
+		if code > 0 && code <= 255 {
+			os.Exit(code)
+		}
+	}
+	return errors.New("owned browser did not exit cleanly")
+}
+
+func validPrivateOwnedDir(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return errors.New("directory must be a clean absolute path")
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm() != 0o700 || owner(st) != os.Geteuid() {
+		return errors.New("directory must be a private execution-owned directory")
+	}
+	return nil
+}
+
+// validOwnedBrowserArgs checks that args match project_browser.cjs's Chromium launch flags and returns its profile dir.
+func validOwnedBrowserArgs(args []string) (string, error) {
+	if len(args) < len(chromiumOwnedFlags) || !slices.Equal(args[:len(chromiumOwnedFlags)], chromiumOwnedFlags) {
+		return "", errors.New("owned browser launch flags invalid")
+	}
+	profileDir := ""
+	for _, arg := range args[len(chromiumOwnedFlags):] {
+		switch {
+		case arg == "--remote-debugging-port=0", arg == "--remote-debugging-address=127.0.0.1",
+			arg == "--disable-partial-raster", arg == "about:blank":
+		case strings.HasPrefix(arg, "--user-data-dir="):
+			if profileDir != "" {
+				return "", errors.New("duplicate browser profile directory")
+			}
+			dir := strings.TrimPrefix(arg, "--user-data-dir=")
+			if err := validPrivateOwnedDir(dir); err != nil {
+				return "", err
+			}
+			profileDir = dir
+		default:
+			return "", errors.New("unsupported owned browser flag")
+		}
+	}
+	if profileDir == "" {
+		return "", errors.New("owned browser profile directory missing")
+	}
+	return profileDir, nil
+}
+
+// browserOwnerEnv keeps only the non-secret host environment variables Chromium needs from spec.CmdEnv.
+func browserOwnerEnv(cmdEnv []string) []string {
+	var out []string
+	for _, kv := range cmdEnv {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if slices.Contains([]string{"PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}, key) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// serveBrowserRun runs fleet-browser-chromium from the unguarded worker process for Linux ACP runs whose harness
+// runs inside bwrap (where Ubuntu AppArmor refuses Chromium's user-namespace sandbox).
+func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
+	fail := func(err error) {
+		c.SetWriteDeadline(time.Now().Add(probeWait))
+		_ = json.NewEncoder(c).Encode(M{"registered": false, "error": err.Error(), "executionId": o.execution})
+	}
+	o.mu.Lock()
+	var (
+		target     mcpTarget
+		gen        *mcpGeneration
+		profileDir string
+		home       string
+		dataDir    string
+		execution  string
+		baseEnv    []string
+	)
+	pid, uid, err := mcpPeer(c)
+	if err == nil && uid != os.Geteuid() {
+		err = errors.New("MCP peer owner differs")
+	}
+	if err == nil && (o.closed || !o.browserOutsideGuard) {
+		err = errors.New("owner browser launch is not enabled")
+	}
+	if err == nil {
+		_, err = o.allowedPeer(pid, exe())
+	}
+	if err == nil {
+		gen = o.generations[request.Generation]
+		if gen == nil {
+			err = errors.New("MCP generation is stale or unknown")
+		}
+	}
+	if err == nil {
+		if id, e := identity(gen.guardian); e != nil || id != gen.guardianID || !descendant(pid, gen.guardian) {
+			err = errors.New("MCP dependency generation lost its parent")
+		}
+	}
+	if err == nil {
+		var ok bool
+		if request.Dependency != "fleet-browser-chromium" {
+			err = errors.New("dependency was not selected by the binding")
+		} else if target, ok = gen.targets[request.Dependency]; !ok {
+			err = errors.New("dependency was not selected by the binding")
+		} else if hash, e := mcpFileHash(target.path); e != nil || hash != target.hash {
+			err = errors.New("MCP dependency target changed")
+		}
+	}
+	if err == nil {
+		profileDir, err = validOwnedBrowserArgs(request.Args)
+	}
+	if err == nil {
+		home = profileDir
+		if request.ChildHome != "" {
+			if validPrivateOwnedDir(request.ChildHome) == nil {
+				home = request.ChildHome
+			}
+		}
+		gen.leases[c] = true
+		dataDir, execution = o.browserDataDir, o.execution
+		baseEnv = slices.Clone(o.browserBaseEnv)
+	}
+	o.mu.Unlock()
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer func() {
+		o.mu.Lock()
+		delete(gen.leases, c)
+		o.mu.Unlock()
+	}()
+
+	cmd := newCmd(target.path, home)
+	cmd.Args = append(cmd.Args, request.Args...)
+	cmd.Env = baseEnv
+	setEnv(cmd, "HOME", home)
+	setEnv(cmd, "TMPDIR", filepath.Dir(profileDir))
+	if dataDir != "" && execution != "" {
+		setEnv(cmd, runMarkerKey, execution)
+		setEnv(cmd, runOwnerKey, dataDir)
+	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer devNull.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
+
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
+	if err != nil {
+		fail(err)
+		return
+	}
+	c.SetDeadline(time.Time{})
+	peerDone := make(chan struct{})
+	errtrack.Go("mcp.browser-peer", func() {
+		defer close(peerDone)
+		_, _ = io.Copy(io.Discard, c)
+		proc.Kill()
+	})
+	_ = proc.Wait()
+	_ = c.SetReadDeadline(time.Now())
+	<-peerDone
+
+	answer := M{"registered": true, "executionId": execution}
+	if cmd.ProcessState != nil {
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			answer["outcome"], answer["signal"] = "signaled", int(ws.Signal())
+		} else {
+			answer["outcome"], answer["exitCode"] = "exited", cmd.ProcessState.ExitCode()
+		}
+	} else {
+		answer["outcome"] = "unknown"
+	}
+	c.SetWriteDeadline(time.Now().Add(probeWait))
+	_ = json.NewEncoder(c).Encode(answer)
 }

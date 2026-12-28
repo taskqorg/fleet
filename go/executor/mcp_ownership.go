@@ -32,6 +32,9 @@ type mcpOwner struct {
 	browser                *browserAuthority
 	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
+	browserOutsideGuard    bool     // Linux ACP runs sit inside bwrap; run fleet-browser-chromium from the unguarded worker
+	browserDataDir         string   // executor data dir for run markers on owner-launched Chromium
+	browserBaseEnv         []string // trusted host PATH/locale/TLS vars from worker spec.CmdEnv
 	projectEnv             *projectEnvConfig // the project environment this run may call; nil: none
 	local                  *workerMCPStore
 	execution, dir, socket string
@@ -75,6 +78,8 @@ type ownerRequest struct {
 	Arguments         map[string]any    `json:"arguments"`
 	Dependencies      map[string]string `json:"dependencies"`
 	OwnedDependencies []string          `json:"ownedDependencies"`
+	Args              []string          `json:"args,omitempty"`
+	ChildHome         string            `json:"childHome,omitempty"`
 
 	Capture *contract.BrowserCaptureObservation `json:"capture"`
 }
@@ -173,6 +178,10 @@ func (o *mcpOwner) accept() {
 
 			if request.Action == "project-env" {
 				o.serveProjectEnv(c, request)
+				return
+			}
+			if request.Action == "run-browser" {
+				o.serveBrowserRun(c, request)
 				return
 			}
 
