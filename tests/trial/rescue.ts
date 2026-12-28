@@ -14,6 +14,8 @@ process.on('SIGTERM', () => process.exit(143));
 const w = await startWorld();
 const {c, op, ask, until} = w;
 const project = 'rescue-stand';
+// The machine's free memory is not under test, and inside a capped work scope it is under Fleet's admission floor.
+w.hooks.add((path, body) => { if (path === '/api/hosts/poll' && body?.load) Object.assign(body.load, {memFree: 20 * 2 ** 30, memTotal: 30 * 2 ** 30}); });
 const sql = (query: string) => c.sql(query).trim();
 // The task's run: its state and, while it waits, the reason dispatch gives.
 const run = (taskId: string) => sql(`SELECT state || ' | ' || coalesce(data->>'waitDetail', '') FROM execution WHERE kind='agent_run' AND task_id=${lit(taskId)}`);
@@ -34,14 +36,16 @@ try {
   console.log(`full    other: ${run(other)}\n        rescue: ${run(rescue)}`);
 
   const refused = await ask('hosts_update', {id: HOST, rescueTaskId: rescue}, MEMBER);
-  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.equal(refused.status, 404, JSON.stringify(refused.body)); // to them the host does not exist
+  assert.match(run(rescue), /concurrency limit/);
   assert.equal((await ask('hosts_update', {id: HOST, rescueTaskId: randomUUID()})).status, 404);
-  console.log('refused a person who does not hold the host (403) and an unknown task (404)');
+  console.log('refused a person who does not hold the host and an unknown task (404)');
 
   assert.equal((await op('hosts_update', {id: HOST, rescueTaskId: rescue})).host.rescueTaskId, rescue);
   const recovery = await w.turn('drill:rescue');
-  assert.match(run(other), /concurrency limit \(2\/1 active\)|concurrency limit \(1\/1 active\)/);
-  assert.equal(sql(`SELECT count(*) FROM execution WHERE kind='agent_run' AND state IN ('preparing', 'running')`), '2');
+  await until('the other task waiting behind both runs', 30_000, () => run(other).includes('concurrency limit (2/1 active)'));
+  // A waiting run is stored as preparing too: the ones without a wait reason are the two that hold slots.
+  assert.equal(sql(`SELECT count(*) FROM execution WHERE kind='agent_run' AND state IN ('preparing', 'running') AND coalesce(data->>'waitDetail', '')=''`), '2');
   console.log(`granted rescue: ${run(rescue)}\n        other: ${run(other)}`);
 
   assert.equal((await op('hosts_update', {id: HOST, rescueTaskId: null})).host.rescueTaskId, undefined);
@@ -52,7 +56,7 @@ try {
   holder.finish('Done.');
   console.log('rescue drill: pass');
 } catch (e) {
-  console.log(sql(`SELECT kind, state, data->>'waitDetail', data->>'problem' FROM execution`), '\n', sql(`SELECT state, data->>'waitReason' FROM task`));
+  console.log(sql(`SELECT kind, state, data->>'waitDetail', data->>'problem' FROM execution`), '\n', sql(`SELECT code, state, title FROM task`));
   throw e;
 } finally {
   await w.stop();
