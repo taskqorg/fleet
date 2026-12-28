@@ -11,6 +11,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "agent_connections_list",
   "agent_effective",
   "agent_gaps",
+  "analytics_impact",
   "analytics_live_indices",
   "analytics_query",
   "analytics_series",
