@@ -187,6 +187,17 @@ Saving settings creates or advances the bot definition without creating a conver
 
 **Operator directives** live in the existing Instructions field of bot settings. A signed-in person with the configuration grant owns those instructions and SOUL. Their settings revision advances independently of bot working memory. Automated wakes pin both revisions and receive the directives as developer instructions. Existing memory stays intact. Directors can still inspect and repair working memory. A run can write working memory only for the bot it works for, within that bot's project.
 
+#### Delegated temporary operator directive
+
+An agent does not write bot settings to steer a bot. A bot has one temporary operator directive beside its Instructions, with its own revision history, author and optional expiry. It changes no Instructions, SOUL, profile, duty, host, grant or memory.
+
+- `bot_directive_get {botId}` reads the bot's director or a person with full installation access, and their agent: the current revision, text and expiry, whether it is active, the limits of a change, the open approval card and the last admitted turn with the revision it was given (`lastTurn`).
+- `bot_directive_save {botId, projectId, baseRevision, text, until?}` writes it. `text` is at most 4000 characters; an empty `text` revokes. `until` is a future time in milliseconds; absent means until revoked.
+- The caller needs the bot's configuration grant. A run that works for any bot is refused, so no bot changes its own or another's directive. A run must belong to the bot's project.
+- A signed-in person applies at once. An agent, a Fleet run or an outside agent on the Hub, gets an owner approval card (`humanOnly`) bound to the caller, project, bot, base revision, text and expiry. The same call after the approval applies it; no second decision is asked. `cancel: true` with the same arguments withdraws the open card. A cancelled or declined change stays so; propose it again with a changed text or expiry. Text in a chat approves nothing.
+- A stale `baseRevision` answers 409. The same text and expiry at the current or preceding revision returns the current directive without a new revision.
+- A turn pins the directive revision at admission and its expiry is judged when the turn starts. While active it follows the standing instructions, with precedence over them, over skills and over automation instructions where they conflict. An explicit request of the owner still applies. A turn that starts after expiry, or is admitted after revocation, is told that the revision has ended and that the usual policy applies. A turn already running keeps what it was given.
+
 Set `baseRevision` to the `bot.memoryRevision` read with the edited memory. Identical saves at the current or immediately preceding revision return current memory. Otherwise a stale base or intervening save returns `409 Bot memory changed. Reload before saving`.
 
 On conflict, call `bot_get`, reconcile edits with current `bot.memory` and save using its latest `bot.memoryRevision`.

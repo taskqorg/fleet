@@ -28,6 +28,7 @@ var hubFleetOps = []string{
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_ask", "question_answer", "problem_recover", "problem_history",
 	"session_start",
+	"bot_directive_get", "bot_directive_save",
 	tightCleanupOperation,
 	agentPreferenceGet, agentPreferenceSet,
 }
@@ -183,7 +184,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
-	case "project_update", "project_readiness", "access_grant_ask", "question_ask": // their own input names the project
+	case "project_update", "project_readiness", "access_grant_ask", "question_ask", "bot_directive_save": // their own input names the project
 	default:
 		delete(body, "projectId")
 	}

@@ -108,6 +108,13 @@ CREATE POLICY live ON bot AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show
 DROP POLICY IF EXISTS project_scope ON bot;
 CREATE POLICY project_scope ON bot FOR ALL TO public USING (fleet_visible(project_id));
 
+-- bot_directive_revision
+ALTER TABLE bot_directive_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON bot_directive_revision;
+CREATE POLICY project_scope ON bot_directive_revision FOR ALL TO public USING ((EXISTS ( SELECT 1
+   FROM bot b
+  WHERE (b.id = bot_directive_revision.bot_id))));
+
 -- bot_memory_revision
 ALTER TABLE bot_memory_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON bot_memory_revision;

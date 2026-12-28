@@ -198,7 +198,9 @@ type hubInitResult struct {
 }
 
 type hubCapabilities struct {
-	Tools struct{} `json:"tools"`
+	Tools struct {
+		ListChanged bool `json:"listChanged"`
+	} `json:"tools"`
 }
 
 type hubServerInfo struct {
@@ -298,10 +300,13 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 				return q.db().AgentConnectionTouch(q.ctx(), auth.connID)
 			})
 		}
+		var capabilities hubCapabilities
+		capabilities.Tools.ListChanged = true
 		writeHubJSON(w, http.StatusOK, hubRPCReply{
 			JSONRPC: "2.0",
 			ID:      rpc.ID,
 			Result: hubInitResult{
+				Capabilities:    capabilities,
 				ProtocolVersion: proto,
 				ServerInfo:      hubServerInfo{Name: "fleet", Version: "1"},
 				Instructions:    agentHubServerInstruction,
@@ -340,6 +345,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		a.hubListed(sessionID)
 		writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Result: hubToolsListResult{Tools: tools}})
 	case "tools/call":
 		var cp hubToolCallParams
@@ -354,7 +360,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 			writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Error: rpcErr})
 			return
 		}
-		writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Result: res})
+		a.writeHubCallReply(w, r, sessionID, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Result: res})
 	default:
 		writeHubJSON(w, http.StatusOK, hubRPCReply{
 			JSONRPC: "2.0", ID: rpc.ID, Error: &hubRPCError{Code: -32601, Message: "Method not found: " + rpc.Method},
@@ -470,6 +476,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{}, AdditionalProperties: false}),
 		},
 	}
+	tools = append(tools, hubDoctorTools()...)
 	if len(allIDs) > 0 {
 		for _, read := range hubSummaryReads {
 			if op := contract.Operations[read.name]; hubSummaryReadAllowed(op, p) {
@@ -808,7 +815,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if class != "unknown" { // a registered name only; the caller chooses the string
 		dispatchSpan.Set("fleet.mcp.tool", tool)
 	}
-	if fleet {
+	if tool == hubDoctorTool || tool == hubRepairTool {
+		out, callErr = a.dispatchHubDoctor(dispatchCtx, auth, sessionID, tool, rawArgs)
+	} else if fleet {
 		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
 	} else {
 		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
@@ -880,7 +889,7 @@ func hubMethodLabel(method string) string {
 // hubToolClass names the dispatch path a tool takes, mirroring dispatchHubTool; an unregistered name is "unknown".
 func hubToolClass(tool string, fleet bool) string {
 	switch tool {
-	case "my_access", "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
+	case "my_access", hubDoctorTool, hubRepairTool, "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
 		return "read"
 	case "artifact_get":
 		return "artifact"
