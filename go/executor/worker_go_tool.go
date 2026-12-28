@@ -91,45 +91,38 @@ func hasWhitespace(s string) bool {
 	return strings.IndexFunc(s, unicode.IsSpace) >= 0
 }
 
-// splitGoFlags parses GOFLAGS using Go's own quoted-argument splitting (cmd/go/internal/quoted.Split):
-// whitespace separates tokens outside single or double quotes, and quotes group spaces inside one flag.
-// Returns ok=false on unterminated quotes so callers leave exotic/malformed GOFLAGS untouched.
+// splitGoFlags matches Go's cmd/internal/quoted.Split: whitespace separates tokens, and a single or
+// double quote starts a quoted argument only at the beginning of a token (quotes inside an unquoted
+// token such as -ldflags=-X=main.version=O'Reilly are literal).
 func splitGoFlags(s string) ([]string, bool) {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 	var fields []string
-	var cur strings.Builder
-	var quote byte
-	inToken := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			} else {
-				cur.WriteByte(c)
+	for i := 0; i < len(s); {
+		for i < len(s) && isSpace(s[i]) {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '\'' || s[i] == '"' {
+			q := s[i]
+			i++
+			start := i
+			for i < len(s) && s[i] != q {
+				i++
 			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			inToken = true
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			if inToken {
-				fields = append(fields, cur.String())
-				cur.Reset()
-				inToken = false
+			if i >= len(s) || (i+1 < len(s) && !isSpace(s[i+1])) {
+				return nil, false
 			}
+			fields = append(fields, s[start:i])
+			i++
 			continue
 		}
-		cur.WriteByte(c)
-		inToken = true
-	}
-	if quote != 0 {
-		return nil, false
-	}
-	if inToken {
-		fields = append(fields, cur.String())
+		start := i
+		for i < len(s) && !isSpace(s[i]) {
+			i++
+		}
+		fields = append(fields, s[start:i])
 	}
 	return fields, true
 }
