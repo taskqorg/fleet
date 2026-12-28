@@ -2023,7 +2023,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 /* Answer is its own link over the space the row keeps for it, with a touch-sized hit area around the same face. */
 .live .iwnew .lrow:has(> .lr-action) { position: relative; }
 .live .iwnew .lr-action { position: absolute; inset-block-start: var(--space-2); inset-inline-end: var(--detail-gap); display: flex; }
-.live .iwnew .iwanswer { position: relative; text-decoration: none; }
+.live .iwnew .iwanswer { position: relative; color: var(--attention-fg); text-decoration: none; }
 .live .iwnew .iwanswer::after { content: ''; position: absolute; inset: 50% auto auto 50%; inline-size: max(100%, 2.75rem); block-size: 2.75rem; translate: -50% -50%; }
 .live .iwnew .iwanswer:is(:hover, :focus-visible) { text-decoration: underline; }
 
