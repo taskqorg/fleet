@@ -17,7 +17,7 @@ func problemResponsibilities(q *Request, ids []string) (map[string]db.ProblemRes
 	}
 	err := requestPhase(q, "problems.responsibility", func(q *Request) error {
 		rows, err := q.db().ProblemResponsibilityRows(q.ctx(), db.ProblemResponsibilityRowsParams{
-			Ids: ids, ExcludeProblemDecisions: delegatedProblemDecisionRead(q), OutsideProject: outsideQuestionProject(q),
+			Ids: ids, ExcludeProblemDecisions: delegatedProblemDecisionRead(q), OutsideProject: outsideQuestionProject(q), ScopeWork: !problemUnscoped(q),
 		})
 		for _, row := range rows {
 			out[row.ID] = row
@@ -36,11 +36,17 @@ func problemUnscoped(q *Request) bool {
 }
 
 func applyProblemResponsibility(q *Request, p db.Problem, evidence db.ProblemResponsibilityRowsRow, row *contract.ProblemRow) error {
-	if p.State != "open" {
-		return nil
-	}
 	if evidence.ID == "" {
 		return fmt.Errorf("missing responsibility snapshot for %s", row.Code)
+	}
+	if !evidence.VisibleWork {
+		row.Work = ""
+	}
+	if !evidence.VisibleQuestion {
+		row.QuestionId = nil
+	}
+	if p.State != "open" {
+		return nil
 	}
 	var exits []contract.ProblemWaitExit
 	if err := json.Unmarshal(evidence.Subjects, &exits); err != nil {
@@ -48,9 +54,6 @@ func applyProblemResponsibility(q *Request, p db.Problem, evidence db.ProblemRes
 	}
 	hiddenWait := evidence.VisibleWaits != deref(row.WaitsFor)
 	row.WaitsFor = optStr(evidence.VisibleWaits)
-	if !evidence.VisibleQuestion {
-		row.QuestionId = nil
-	}
 	if hiddenWait {
 		// Work can contain the same inaccessible reference as the legacy wait label.
 		row.Work = ""

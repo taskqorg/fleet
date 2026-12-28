@@ -2598,7 +2598,9 @@ CREATE OR REPLACE FUNCTION public.problem_wait_subjects(p problem)
 AS $function$
 BEGIN
  -- The existing wait definitions, evaluated with the caller's row policies.
- RETURN QUERY SELECT CASE WHEN question_asks_person(q) THEN 'owner_question' ELSE 'question' END,
+ RETURN QUERY SELECT CASE
+   WHEN NOT q.holds_work AND (q.class = 'information' OR q.data @> '{"ownerDeadline":true}') THEN 'notice'
+   WHEN question_asks_person(q) THEN 'owner_question' ELSE 'question' END,
    coalesce(q.code, q.id), coalesce(q.code, q.id) || ' (open)', false, q.addressed_to, q.id
  FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
     OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
@@ -2664,6 +2666,16 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
  RETURNS text
  LANGUAGE plpgsql
  STABLE
+AS $function$
+BEGIN
+ RETURN problem_waits_for(p, true);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem, include_notices boolean)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
  SET plan_cache_mode TO 'force_generic_plan'
 AS $function$
 -- Routing runs over all projects; wire reads use the same subjects under the caller's row policies.
@@ -2671,7 +2683,8 @@ DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
  IF p.work = '' AND p.question_id IS NULL AND p.source <> 'task-recovery' THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
- SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) INTO found FROM problem_wait_subjects(p) w;
+ SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) INTO found FROM problem_wait_subjects(p) w
+ WHERE include_notices OR w.kind <> 'notice';
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END

@@ -1072,9 +1072,7 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	}
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
-		if row.Problem.State == "open" {
-			ids = append(ids, row.Problem.ID)
-		}
+		ids = append(ids, row.Problem.ID)
 	}
 	responsibilities, err := problemResponsibilities(q, ids)
 	if err != nil {
@@ -1166,14 +1164,12 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	}
 	p := detail.Problem
 	out := contract.ProblemGetReply{Problem: problemOutNamed(q, p, detail.WaitsFor, map[string]db.ProblemOwnerInfoRow{}, true)}
-	if p.State == "open" {
-		responsibilities, err := problemResponsibilities(q, []string{p.ID})
-		if err != nil {
-			return out, err
-		}
-		if err := applyProblemResponsibility(q, p, responsibilities[p.ID], &out.Problem); err != nil {
-			return out, err
-		}
+	responsibilities, err := problemResponsibilities(q, []string{p.ID})
+	if err != nil {
+		return out, err
+	}
+	if err := applyProblemResponsibility(q, p, responsibilities[p.ID], &out.Problem); err != nil {
+		return out, err
 	}
 	if problemDecisionReader(q, p) {
 		row, err := latestProblemDecision(q, p)
@@ -1545,7 +1541,7 @@ func handUpProblem(q *Request, p db.Problem, r *contract.ProblemEscalateRequest,
 	if n == 0 {
 		return contract.ProblemEscalateReply{}, fail(409, "The coordinator already holds this Problem")
 	}
-	if p.Phase == "new" || p.Phase == "watching" {
+	if p.Phase != "working" {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working")}); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}

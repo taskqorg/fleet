@@ -796,7 +796,7 @@ func (q *Queries) ProblemDecisionSettle(ctx context.Context, arg ProblemDecision
 
 const problemDetail = `-- name: ProblemDetail :one
 SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until,
- CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for
+ CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for
 FROM problem
 WHERE id = $1::text OR seq = $2::bigint
  OR (cause = $3::text AND state = 'open')
@@ -1840,7 +1840,22 @@ SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
  coalesce(w.subjects, '[]'::jsonb)::jsonb AS subjects,
  coalesce(w.unconfirmed, false)::boolean AS unconfirmed,
  EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id
-   AND question_wire_visible(q, $1::boolean, $2::text))::boolean AS visible_question
+   AND question_wire_visible(q, $1::boolean, $2::text))::boolean AS visible_question,
+ CASE WHEN $3::boolean THEN NOT EXISTS (
+  SELECT 1 FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m
+  WHERE NOT EXISTS (
+   SELECT 1 FROM entity_code c JOIN task t ON t.id = c.entity_id
+   WHERE c.type = 'T' AND c.code = upper(m[1])
+  )
+ ) AND NOT EXISTS (
+  SELECT 1 FROM regexp_matches(p.work, '\m[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\M', 'gi') m
+  WHERE NOT (
+   EXISTS (SELECT 1 FROM task t WHERE t.id = lower(m[1]))
+   OR EXISTS (SELECT 1 FROM execution e WHERE e.id = lower(m[1]))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = lower(m[1])
+     AND question_wire_visible(q, $1::boolean, $2::text))
+  )
+ ) ELSE true END::boolean AS visible_work
 FROM problem p
 LEFT JOIN LATERAL (
  SELECT r.id, CASE
@@ -1852,7 +1867,7 @@ LEFT JOIN LATERAL (
  ORDER BY CASE WHEN run_alive(r) AND r.state = 'running' THEN 0 WHEN run_alive(r) THEN 1
    WHEN r.id = p.given_to THEN 2 ELSE 3 END, r.updated_at DESC, r.id
  LIMIT 1
-) a ON true
+) a ON p.state = 'open'
 LEFT JOIN LATERAL (
  SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) AS labels,
   jsonb_agg(DISTINCT subject.value ORDER BY subject.value) AS subjects,
@@ -1866,14 +1881,15 @@ LEFT JOIN LATERAL (
   SELECT jsonb_strip_nulls(jsonb_build_object('kind', w.kind, 'ref', w.ref, 'actorName', v.name)) AS value
  ) subject
  WHERE (p.work <> '' OR p.question_id IS NOT NULL OR p.source = 'task-recovery')
-  AND (w.question_id IS NULL OR q.id IS NOT NULL)
-) w ON true
-WHERE p.id = ANY($3::text[]) AND p.state = 'open'
+  AND w.kind <> 'notice' AND (w.question_id IS NULL OR q.id IS NOT NULL)
+) w ON p.state = 'open'
+WHERE p.id = ANY($4::text[])
 `
 
 type ProblemResponsibilityRowsParams struct {
 	ExcludeProblemDecisions bool
 	OutsideProject          *string
+	ScopeWork               bool
 	Ids                     []string
 }
 
@@ -1886,12 +1902,18 @@ type ProblemResponsibilityRowsRow struct {
 	Subjects        []byte
 	Unconfirmed     bool
 	VisibleQuestion bool
+	VisibleWork     bool
 }
 
 // Batch over the page already selected by the normal Problem read. Only the holder decision
 // can see beyond the caller's scope. Run IDs, wait subjects and names use the caller's policies.
 func (q *Queries) ProblemResponsibilityRows(ctx context.Context, arg ProblemResponsibilityRowsParams) ([]ProblemResponsibilityRowsRow, error) {
-	rows, err := q.db.Query(ctx, problemResponsibilityRows, arg.ExcludeProblemDecisions, arg.OutsideProject, arg.Ids)
+	rows, err := q.db.Query(ctx, problemResponsibilityRows,
+		arg.ExcludeProblemDecisions,
+		arg.OutsideProject,
+		arg.ScopeWork,
+		arg.Ids,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1908,6 +1930,7 @@ func (q *Queries) ProblemResponsibilityRows(ctx context.Context, arg ProblemResp
 			&i.Subjects,
 			&i.Unconfirmed,
 			&i.VisibleQuestion,
+			&i.VisibleWork,
 		); err != nil {
 			return nil, err
 		}
@@ -2664,7 +2687,7 @@ func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpire
 }
 
 const problemsList = `-- name: ProblemsList :many
-SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
+SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for,
  w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
  CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run,
  (CASE WHEN $2::bool AND problem.question_id IS NOT NULL THEN EXISTS (
