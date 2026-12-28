@@ -1225,3 +1225,140 @@ func (q *Queries) PublicLimitsMonthlySpend(ctx context.Context, arg PublicLimits
 	}
 	return items, nil
 }
+
+const tightCleanupBusy = `-- name: TightCleanupBusy :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE (e.account_id=ANY($1::text[]) OR e.data #>> '{dispatch,account}'=ANY($1::text[])
+   OR e.data #>> '{dispatch,lastAccount}'=ANY($1::text[]))
+ AND (e.state IN ('preparing','waiting','running') OR EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.status IN ('pending','accepted','started','unknown')
+   AND (c.status <> 'unknown' OR NOT EXISTS (
+    SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND ev.type='process.closed' AND NOT ev.delta
+   ))
+ ))
+)::bool
+`
+
+func (q *Queries) TightCleanupBusy(ctx context.Context, aliases []string) (bool, error) {
+	row := q.db.QueryRow(ctx, tightCleanupBusy, aliases)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const tightCleanupCatalogue = `-- name: TightCleanupCatalogue :exec
+UPDATE account_catalogue SET payload=jsonb_set(payload,'{bindings}',(
+ SELECT coalesce(jsonb_agg(b ORDER BY ord),'[]'::jsonb)
+ FROM jsonb_array_elements(payload->'bindings') WITH ORDINALITY AS binding(b,ord)
+ WHERE b->>'name' IS DISTINCT FROM $1::text
+))
+WHERE account_catalogue.host_id = $2::text AND harness = 'codex'
+AND jsonb_typeof(payload->'bindings') = 'array'
+`
+
+type TightCleanupCatalogueParams struct {
+	BindingName string
+	TargetHost  string
+}
+
+func (q *Queries) TightCleanupCatalogue(ctx context.Context, arg TightCleanupCatalogueParams) error {
+	_, err := q.db.Exec(ctx, tightCleanupCatalogue, arg.BindingName, arg.TargetHost)
+	return err
+}
+
+const tightCleanupCheck = `-- name: TightCleanupCheck :one
+SELECT id, account_id, host_id, binding, project_id, payload, seq, updated_at, tombstoned_at FROM account_check WHERE id = $1
+`
+
+func (q *Queries) TightCleanupCheck(ctx context.Context, id string) (AccountCheck, error) {
+	row := q.db.QueryRow(ctx, tightCleanupCheck, id)
+	var i AccountCheck
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.HostID,
+		&i.Binding,
+		&i.ProjectID,
+		&i.Payload,
+		&i.Seq,
+		&i.UpdatedAt,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
+const tightCleanupPinnedSessions = `-- name: TightCleanupPinnedSessions :many
+SELECT id FROM session WHERE payload->>'account'=ANY($1::text[]) ORDER BY id
+`
+
+func (q *Queries) TightCleanupPinnedSessions(ctx context.Context, aliases []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, tightCleanupPinnedSessions, aliases)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const tightCleanupRedirect = `-- name: TightCleanupRedirect :exec
+UPDATE session SET payload=jsonb_set(payload,'{account}',to_jsonb($1::text))
+WHERE payload->>'account'=ANY($2::text[])
+`
+
+type TightCleanupRedirectParams struct {
+	Survivor string
+	Aliases  []string
+}
+
+func (q *Queries) TightCleanupRedirect(ctx context.Context, arg TightCleanupRedirectParams) error {
+	_, err := q.db.Exec(ctx, tightCleanupRedirect, arg.Survivor, arg.Aliases)
+	return err
+}
+
+const tightCleanupRemoveChecks = `-- name: TightCleanupRemoveChecks :exec
+DELETE FROM account_check WHERE account_id=ANY($1::text[])
+`
+
+func (q *Queries) TightCleanupRemoveChecks(ctx context.Context, aliases []string) error {
+	_, err := q.db.Exec(ctx, tightCleanupRemoveChecks, aliases)
+	return err
+}
+
+const tightCleanupRemoveInspections = `-- name: TightCleanupRemoveInspections :exec
+DELETE FROM account_inspection WHERE account_id=ANY($1::text[])
+`
+
+func (q *Queries) TightCleanupRemoveInspections(ctx context.Context, aliases []string) error {
+	_, err := q.db.Exec(ctx, tightCleanupRemoveInspections, aliases)
+	return err
+}
+
+const tightCleanupRemoveLatest = `-- name: TightCleanupRemoveLatest :exec
+DELETE FROM limit_reading_latest WHERE account_id=ANY($1::text[])
+`
+
+func (q *Queries) TightCleanupRemoveLatest(ctx context.Context, aliases []string) error {
+	_, err := q.db.Exec(ctx, tightCleanupRemoveLatest, aliases)
+	return err
+}
+
+const tightCleanupRemoveProvenLatest = `-- name: TightCleanupRemoveProvenLatest :exec
+DELETE FROM quota_reading_latest WHERE account_id=ANY($1::text[])
+`
+
+func (q *Queries) TightCleanupRemoveProvenLatest(ctx context.Context, aliases []string) error {
+	_, err := q.db.Exec(ctx, tightCleanupRemoveProvenLatest, aliases)
+	return err
+}

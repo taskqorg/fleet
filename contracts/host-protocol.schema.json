@@ -484,7 +484,19 @@
         },
         "accountCatalogue": {
           "$ref": "#/$defs/AccountCatalogue"
-        }
+        },
+        "tightCleanup": {"$ref": "#/$defs/TightCleanupRegistry"}
+      }
+    },
+    "TightCleanupRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "release"],
+      "properties": {
+        "phase": {"type": "string"},
+        "release": {"type": "string"},
+        "before": {"type": "string"},
+        "after": {"type": "string"}
       }
     },
     "StartupPollRequest": {
@@ -2414,6 +2426,7 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "tightCleanup": {"$ref": "#/$defs/TightCleanupRegistry"},
         "accountId": {
           "type": "string"
         },

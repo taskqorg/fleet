@@ -156,6 +156,9 @@ func (e *executor) accountInspect(c contract.Command) error {
 	execution, _ := idOf(c, "executionId")
 	mode := str0(p.Mode)
 	r := contract.AccountReceipt{HostId: e.host, CommandId: cid, ExecutionId: execution}
+	if mode == contract.TightCleanupMode {
+		return e.tightAccountCleanup(c, p, r)
+	}
 	if mode == contract.AccountProvisionLoginMode {
 		return e.prepareAccountLogin(c, p, r)
 	}

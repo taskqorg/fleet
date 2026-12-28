@@ -289,6 +289,21 @@ func ownedBody(q *Request, hostID, executionID string) error {
 
 // accountReceiptIn: POST /api/hosts/accounts/report (contract.AccountReceipt), an account-inspect command's result.
 func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
+	if b.TightCleanup != nil {
+		if q.hostID() != b.HostId {
+			return nil, fail(403, "Tight cleanup host rejected")
+		}
+		if b.AccountObservation != nil || b.AccountCatalogue != nil {
+			return nil, fail(400, "Expected one account receipt")
+		}
+		c, err := commandOf(q, b.HostId, b.ExecutionId, b.CommandId, "Tight cleanup receipt ownership rejected")
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			OK bool `json:"ok"`
+		}{true}, recordTightCleanup(q, c, b.HostId, b.TightCleanup)
+	}
 	if (b.AccountObservation == nil) == (b.AccountCatalogue == nil) {
 		return nil, fail(400, "Expected accountObservation or accountCatalogue")
 	}

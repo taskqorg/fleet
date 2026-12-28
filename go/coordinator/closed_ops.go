@@ -26,7 +26,7 @@ var closedToAgents = func() map[string]string {
 		"change the access of people": `access_grant_people access_grant_revoke agent_connection_disconnect agent_connections_revoke_person
 			local_agent_disconnect people_access_sync people_set people_update person_group_change project_app_revoke
 			project_app_set project_initial_access_revoke project_person_groups_change service_grant_revoke telegram_person_set`,
-		"remove anything for good": `account_delete artifact_purge connections_delete definition_delete hosts_remove object_delete
+		"remove anything for good": `account_delete account_clean_tight artifact_purge connections_delete definition_delete hosts_remove object_delete
 			project_archive host_project_remove publishing_close_pr system_purge trigger_delete`,
 		"widen its own rights": `access_onboard access_server_add connections_create connections_set_access connections_set_intake
 			connections_set_limits connections_set_tools definition_add_skill definition_create definition_publish definition_save

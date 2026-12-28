@@ -361,3 +361,47 @@ ORDER BY seq DESC LIMIT 1;
 -- Serialize first command delivery with a holder, intake or take-grant change.
 SELECT * FROM managed_account WHERE id = @id::text AND tombstoned_at IS NULL
 FOR SHARE SKIP LOCKED;
+
+-- name: TightCleanupCheck :one
+SELECT * FROM account_check WHERE id = $1;
+
+-- name: TightCleanupBusy :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE (e.account_id=ANY(@aliases::text[]) OR e.data #>> '{dispatch,account}'=ANY(@aliases::text[])
+   OR e.data #>> '{dispatch,lastAccount}'=ANY(@aliases::text[]))
+ AND (e.state IN ('preparing','waiting','running') OR EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.status IN ('pending','accepted','started','unknown')
+   AND (c.status <> 'unknown' OR NOT EXISTS (
+    SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND ev.type='process.closed' AND NOT ev.delta
+   ))
+ ))
+)::bool;
+
+-- name: TightCleanupPinnedSessions :many
+SELECT id FROM session WHERE payload->>'account'=ANY(@aliases::text[]) ORDER BY id;
+
+-- name: TightCleanupRedirect :exec
+UPDATE session SET payload=jsonb_set(payload,'{account}',to_jsonb(@survivor::text))
+WHERE payload->>'account'=ANY(@aliases::text[]);
+
+-- name: TightCleanupRemoveChecks :exec
+DELETE FROM account_check WHERE account_id=ANY(@aliases::text[]);
+
+-- name: TightCleanupRemoveInspections :exec
+DELETE FROM account_inspection WHERE account_id=ANY(@aliases::text[]);
+
+-- name: TightCleanupRemoveLatest :exec
+DELETE FROM limit_reading_latest WHERE account_id=ANY(@aliases::text[]);
+
+-- name: TightCleanupCatalogue :exec
+UPDATE account_catalogue SET payload=jsonb_set(payload,'{bindings}',(
+ SELECT coalesce(jsonb_agg(b ORDER BY ord),'[]'::jsonb)
+ FROM jsonb_array_elements(payload->'bindings') WITH ORDINALITY AS binding(b,ord)
+ WHERE b->>'name' IS DISTINCT FROM @binding_name::text
+))
+WHERE account_catalogue.host_id = sqlc.arg(target_host)::text AND harness = 'codex'
+AND jsonb_typeof(payload->'bindings') = 'array';
+
+-- name: TightCleanupRemoveProvenLatest :exec
+DELETE FROM quota_reading_latest WHERE account_id=ANY(@aliases::text[]);

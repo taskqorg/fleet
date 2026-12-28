@@ -874,6 +874,26 @@ func (v *AccessTableRow) Validate() error {
 	return nil
 }
 
+type AccountCleanTightReply struct {
+	Phase string `json:"phase"`
+	State string `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountCleanTightReply) Validate() error {
+	return nil
+}
+
+type AccountCleanTightRequest struct {
+	Phase   string `json:"phase"`
+	Release string `json:"release"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountCleanTightRequest) Validate() error {
+	return nil
+}
+
 type AccountConnectReply = AccountInspection
 
 // AccountConnectRequest: Inspects one native login. hostId: default the caller's host; binding: the native login name.
@@ -3042,6 +3062,7 @@ func init() {
 		"access_server_check":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks the installed fleet-provision version and lists MySQL and PostgreSQL database names. Updates older versions that support self-update and reads back the installed version. The first success marks the server enrolled.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"access_server_move_ask":      {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "A server has moved (a new address, jump server or host key): asks the owner on one approval card with the old and new address and both key fingerprints. Nothing changes before Approve. id: the server (access_grants servers); projectId: the project the card is filed under. via: the jump server the new address is behind; omitted: the one it is behind now. Behind a jump server, asking already lets Fleet's own key reach the new address there; the old one stays. A repeated ask answers the open card (state asked); state moved: the record already names this address and key. After moved: a person runs the enroll command on the server as root, then call access_server_check, which gives the approved grants again. Full access only.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"address\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"via\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"id\",\"address\",\"reason\"],\"type\":\"object\"}")},
 		"access_status":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Every subscription, model API key and service key Fleet has or offers, one item each: kind, state in plain words (works, failing, needs login on a host, needs a key, not added), limit or credits where known, hosts and users, the last check and the next step with its link. Never key values.", Changes: []string{"access-grant:machine:", "api-connection", "connection-key", "managed-account", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
+		"account_clean_tight":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "One-time T-FLT-1683 cleanup. Explicit prepare, apply, verify, rollback or commit for the two Tight duplicates on the installed release. Closed to agents.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"phase\":{\"type\":\"string\"},\"release\":{\"type\":\"string\"}},\"required\":[\"phase\",\"release\"],\"type\":\"object\"}")},
 		"account_connect":             {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "holder:account", Agent: "tool", Description: "Inspects one native login. hostId: default the caller's host; binding: the native login name.", InputSchema: json.RawMessage("{\"$comment\":\"Inspects one native login. hostId: default the caller's host; binding: the native login name.\",\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"binding\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"account_create":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "harness codex, claude, antigravity or acp; holder: the owner may create one for another person.", InputSchema: json.RawMessage("{\"$comment\":\"harness codex, claude, antigravity or acp; holder: the owner may create one for another person.\",\"additionalProperties\":false,\"properties\":{\"comment\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"plan\":{\"type\":\"string\"}},\"required\":[\"name\",\"harness\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"account_delete":              {Read: false, Long: false, Errors: []int{403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner only. Deletes a subscription account that nothing uses: refused (409, with the reason) while it has a host binding, an inspection, a check or a run that names it. Its own setting history goes with it; an audit row stays. preview true changes nothing and answers whether it would be deleted.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
