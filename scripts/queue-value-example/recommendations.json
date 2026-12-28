@@ -1,0 +1,4 @@
+{"schema": 1, "sliceAt": "2026-01-01T02:30:00Z", "sliceSha256": "743d4a5c3d942dda426b805bfab3cacdd737d2e29fe134e09940863b1bd08b6b", "reviewer": "pm-1", "recommendations": [
+ {"case": "p1", "action": "change_approach", "minutes": 1},
+ {"case": "p2", "action": "defer", "responsible": "flt", "source": "ci", "continueWhen": "new-head", "minutes": 1}
+]}
