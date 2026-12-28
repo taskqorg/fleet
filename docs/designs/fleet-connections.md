@@ -327,6 +327,8 @@ One read shows every subscription login, model API key and service key Fleet has
 
 #### Call outcome class
 
+The spool and the ingested call retain [service decision evidence](fleet-telemetry.md#service-decisions). A later Hub receipt can record another boundary on the same call ID. Service decisions do not drive connection health.
+
 `contract.CallErrorClass` in `go/contract/call_outcome.go` owns the classification. Bad input, missing files, denied call scope, caller cancellation and ordinary provider 4xx replies are caller outcomes. Access transport errors, provider 5xx replies, timeouts, unreachable providers, unavailable keys and 429 are service outcomes. Provider 401, 403, 432 and 433 are key outcomes. Intake pauses, budget refusals and draining carry no health evidence. Both `provider-NNN` and `http-NNN` spellings have the same class. Other unlisted codes are unknown and read as failing.
 
 The gateway and coordinator install together through the normal release. Before each connection health read or Check, the coordinator asks the configured gateway it serves calls through for `/healthz`. Only a fresh HTTP 200 with healthy status and the expected `callFailureClasses` version enables the new health rules and project grant probes. A missing, different, unhealthy or unreachable reply keeps the previous health behavior. The latest call determines health and a ready grant with no call stays ready. A failed refresh drops confirmation. The coordinator exposes the observed capability and gateway version through `system_versions`.

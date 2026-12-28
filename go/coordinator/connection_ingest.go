@@ -345,6 +345,8 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 
 // callData: a call row's data (tool_run) from its gateway line and run token.
 type callData struct {
+	GatewayDecision         *storedCallDecision    `json:"gatewayDecision,omitempty"`
+	HubDecision             *storedCallDecision    `json:"hubDecision,omitempty"`
 	CallFailureClasses      *int64                 `json:"callFailureClasses,omitempty"`
 	SQLState                *string                `json:"sqlState,omitempty"`
 	Tool                    string                 `json:"tool"`
@@ -374,6 +376,23 @@ type callData struct {
 	McpSessionID            *string                `json:"mcpSessionId,omitempty"`
 	ClientClaim             *string                `json:"clientClaim,omitempty"`
 	DirectorAccessRevokedAt json.RawMessage        `json:"directorAccessRevokedAt,omitempty"`
+}
+
+type storedCallDecision struct {
+	obs.Decision
+	ObservedAt int64  `json:"observedAt,omitempty"`
+	TraceID    string `json:"traceId,omitempty"`
+}
+
+func gatewayDecision(l contract.CallLine) *storedCallDecision {
+	if l.DecisionVersion == nil || *l.DecisionVersion != obs.DecisionVersion {
+		return nil
+	}
+	d := &storedCallDecision{Decision: l.ServiceDecision()}
+	if l.StartedAt > 0 {
+		d.ObservedAt = l.StartedAt + max(l.Ms, 0)
+	}
+	return d
 }
 
 // callExecution: a call row as insertExecution (store.go) takes it.
@@ -441,6 +460,11 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, Billed: billed, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	data.TokenRef = callTokenRef(t.ID)
+	// A director can read their existing projectless history. Unbound decisions
+	// are retained in the service's spool and trace instead.
+	if deref(t.ProjectID) != "" {
+		data.GatewayDecision = gatewayDecision(l)
+	}
 	if outside {
 		data.HubTool, data.Detail, data.GatewayLine = hubConnectionCall, new("tool: "+l.Tool), true
 	}
@@ -519,10 +543,11 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		outcome, _ := siteOutcomeSplit(data)
 		n, err := executionHubCallGatewayLine(q, db.HubCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id,
 			Line: jsonBytes(struct {
-				KeyFingerprint *string             `json:"keyFingerprint"`
-				Usage          *contract.CallUsage `json:"usage"`
-				Billed         bool                `json:"billed,omitempty"`
-			}{l.KeyFingerprint, l.Usage, billed})})
+				KeyFingerprint  *string             `json:"keyFingerprint"`
+				Usage           *contract.CallUsage `json:"usage"`
+				Billed          bool                `json:"billed,omitempty"`
+				GatewayDecision *storedCallDecision `json:"gatewayDecision,omitempty"`
+			}{l.KeyFingerprint, l.Usage, billed, data.GatewayDecision})})
 		if err != nil || n == 0 {
 			return true, err
 		}
@@ -746,6 +771,7 @@ func isUpload(l contract.CallLine) bool {
 // transferPatch: what a transfer's completed line writes over its started row's data; an upload also writes its key,
 // usage (null when the line has none) and that it is accounted.
 type transferPatch struct {
+	GatewayDecision *storedCallDecision    `json:"gatewayDecision"`
 	Outcome         contract.CallOutcome   `json:"outcome"`
 	Status          int64                  `json:"status"`
 	ErrorCode       *string                `json:"errorCode"`
@@ -768,7 +794,7 @@ func connComplete(q *Request, l contract.CallLine) (recorded bool, err error) {
 		state, problem = "succeeded", nil
 	}
 	ms := max(l.Ms, 0)
-	patch := transferPatch{Outcome: l.Outcome, Status: l.Status, ErrorCode: l.ErrorCode, Ms: ms, Phase: contract.CallPhaseCompleted, Transfer: l.Transfer}
+	patch := transferPatch{GatewayDecision: gatewayDecision(l), Outcome: l.Outcome, Status: l.Status, ErrorCode: l.ErrorCode, Ms: ms, Phase: contract.CallPhaseCompleted, Transfer: l.Transfer}
 	if l.Outcome != contract.CallOutcomeOk {
 		patch.ErrorClass = contract.RecordedCallErrorClass(deref(l.ErrorCode), l.CallFailureClasses)
 	}

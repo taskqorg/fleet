@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 type httpWriter = http.ResponseWriter
@@ -403,6 +404,7 @@ func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request
 		done.Outcome, done.ErrorCode = contract.CallOutcomeError, &code
 	}
 	g.spool.append(done)
+	obs.MarkDecision(w, done.ServiceDecision())
 	if code != "" {
 		panic(http.ErrAbortHandler)
 	}

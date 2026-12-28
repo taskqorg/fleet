@@ -208,8 +208,9 @@ type hubToolsListResult struct {
 }
 
 type hubCallResult struct {
-	Content []hubTextContent `json:"content"`
-	IsError bool             `json:"isError,omitempty"`
+	decision obs.Decision
+	Content  []hubTextContent `json:"content"`
+	IsError  bool             `json:"isError,omitempty"`
 }
 
 type hubTextContent struct {
@@ -729,6 +730,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 // --- Tool dispatch and attribution ---
 
 type hubToolOutcome struct {
+	decision       obs.Decision
 	callID         string
 	failureClasses *int64
 	sqlState       *string
@@ -775,7 +777,7 @@ func hubGatewayOutcome(line contract.CallLine, token string, project *string) hu
 	return hubToolOutcome{
 		callID: line.CallId, failureClasses: line.CallFailureClasses, sqlState: line.SqlState, tokenRef: callTokenRef("run-token:" + secretHash(token)),
 		connection: line.Connection, projectID: project, status: line.Status, outcome: line.Outcome,
-		errorCode: line.ErrorCode, result: line.Output,
+		decision: line.ServiceDecision(), errorCode: line.ErrorCode, result: line.Output,
 	}
 }
 
@@ -798,17 +800,26 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	} else {
 		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
-	dispatchSpan.End(nil) // a tool's own failure is a normal reply; the span times the phase only
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
 		out.connection = "agent-hub"
 	}
 	out.settle(callErr)
-	auditCtx := ctx
-	if tool == "sql_execute" || tool == siteCallTool || tool == hubConnectionCall || hubServerTool(tool) || strings.HasPrefix(tool, "youtrack_") {
-		// Keep history even if the caller disconnects after dispatch.
-		auditCtx = context.WithoutCancel(ctx)
+	if out.decision.Version == 0 || (callErr != nil && out.decision.Outcome == obs.DecisionOK) {
+		if callErr == nil {
+			out.decision = obs.HTTPDecision(http.StatusOK, nil)
+		} else {
+			code, _, _ := errorAnswer(callErr)
+			out.decision = obs.HTTPDecision(code, callErr)
+			if deref(out.errorCode) == "reply-not-stored" {
+				out.decision = obs.NewDecision(obs.DecisionError, obs.ReasonUnavailable)
+			}
+		}
 	}
+	dispatchSpan.ProjectID, dispatchSpan.TaskID = out.projectID, out.taskID
+	dispatchSpan.RecordDecision(out.decision)
+	dispatchSpan.End(nil)                  // the transport's timing and the service decision have different meanings
+	auditCtx := context.WithoutCancel(ctx) // retain the decision even if the reply can no longer be delivered
 	// Successful Fleet writes already recorded their attribution with the mutation.
 	if !fleet || operationRead(tool, op.Read, rawArgs) || callErr != nil {
 		auditSpanCtx, auditSpan := obs.Start(auditCtx, "mcp.tool.audit", obs.KindInternal)
@@ -820,8 +831,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	}
 	if callErr != nil {
 		return hubCallResult{
-			Content: []hubTextContent{{Type: "text", Text: callErr.Error()}},
-			IsError: true,
+			Content:  []hubTextContent{{Type: "text", Text: callErr.Error()}},
+			IsError:  true,
+			decision: out.decision,
 		}, nil
 	}
 	wire := jsonBytes(out.result)
@@ -830,7 +842,8 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		text = text[:agentHubMaxReplyBytes] + fmt.Sprintf("\n...[truncated at %d bytes]", agentHubMaxReplyBytes)
 	}
 	return hubCallResult{
-		Content: []hubTextContent{{Type: "text", Text: text}},
+		Content:  []hubTextContent{{Type: "text", Text: text}},
+		decision: out.decision,
 	}, nil
 }
 
@@ -928,6 +941,18 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		ClientClaim:        claim,
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
+	}
+	if deref(out.projectID) != "" {
+		decision := out.decision
+		if decision.Version == 0 && out.outcome == contract.CallOutcomeOk {
+			decision = obs.HTTPDecision(http.StatusOK, nil) // successful Fleet writes record within their transaction
+		}
+		if decision.Version != 0 {
+			data.HubDecision = &storedCallDecision{Decision: decision, ObservedAt: endedAtMs}
+			if span := obs.From(q.ctx()); span != nil {
+				data.HubDecision.TraceID = span.TraceID
+			}
+		}
 	}
 	if out.providerTool != "" {
 		data.Tool, data.HubTool = out.providerTool, tool
@@ -1404,22 +1429,6 @@ func hubArtifactIsText(mediaType string, data []byte) bool {
 	return false
 }
 
-// hubRequestedProjectID retains a PostgreSQL-safe requested projectId on refused tool_run rows without checking
-// whether the project exists, so privileged audits keep the target while RLS hides ungranted, nonexistent and
-// malformed project IDs identically from the caller. Anything outside Fleet's project ID grammar (idPattern)
-// maps to "(malformed)" so it can never collide with a real project ID.
-func hubRequestedProjectID(projectID string) *string {
-	raw := strings.TrimSpace(projectID)
-	if raw == "" {
-		return nil
-	}
-	if !idPattern.MatchString(raw) {
-		malformed := "(malformed)"
-		return &malformed
-	}
-	return &raw
-}
-
 func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth *hubAuthContext, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	var args struct {
 		ProjectID  string `json:"projectId"`
@@ -1430,7 +1439,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	}
 	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
 	if err != nil {
-		return hubToolOutcome{projectID: hubRequestedProjectID(args.ProjectID)}, err
+		return hubToolOutcome{}, err
 	}
 	pid := proj.ID
 	artifactID := strings.TrimSpace(args.ArtifactID)

@@ -1005,14 +1005,22 @@ func executionSpan(execution string, l *live) {
 	if memory.OOMCause != "" {
 		s.Set("fleet.worker.oom_cause", string(memory.OOMCause))
 	}
+	decision := obs.NewDecision(obs.DecisionOK, obs.ReasonNone)
 	switch {
 	case l.workerExit.TimedOut:
 		s.Fail("timeout")
+		decision = obs.NewDecision(obs.DecisionError, obs.ReasonTimeout)
 	case l.workerExit.Stopped:
 		s.Outcome = obs.Cancelled
+		decision = obs.NewDecision(obs.DecisionCancelled, obs.ReasonCancelled)
 	case !l.workerExit.Succeeded || l.workerExit.CleanupUnknown:
 		s.Fail("internal")
+		decision = obs.NewDecision(obs.DecisionError, obs.ReasonUnknown)
 	}
+	if l.workerExit.CleanupUnknown {
+		decision.Outcome = obs.DecisionUnknown
+	}
+	s.RecordDecision(decision)
 	if ex := l.workerExit; ex.CleanupUnknown {
 		if stage := ex.CleanupCause.stage(); stage != "" {
 			s.Set("fleet.worker.cleanup.stage", stage)

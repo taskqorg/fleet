@@ -8,6 +8,8 @@ GitHub, GitLab or other project systems may link issues and receive or supply co
 
 Harnesses retain their native session semantics; Fleet retains available execution history and associations under the runtime and observation contracts. Project systems remain authoritative for their own source code, assets, CI and publication facts. Record those facts without equating an external operation's success with completion of the whole task.
 
+The [service decision model](designs/fleet-telemetry.md#service-decisions) identifies the source of each observation. The work change feed retains the state observed at a transition alongside its cursor, so a later read can recover the sequence from the recorded changes.
+
 Instructions, skills, agent configurations and pipeline definitions remain canonical repository files. State ownership does not require copying external materials or choosing a particular database or event-storage architecture.
 
 This is the Fleet target. Existing TaskQ board-backed work remains unchanged until a separately designed migration preserves its history and operational continuity.

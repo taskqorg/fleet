@@ -339,7 +339,12 @@ func Valid(s *Span) bool {
 	}
 	in := s.Attrs
 	s.Attrs = nil
+	hasDecision := validDecisionAttrs(in)
 	for k, v := range in {
+		if strings.HasPrefix(k, decisionPrefix) &&
+			(!hasDecision || k != decisionVersionAttr && k != decisionOutcomeAttr && k != decisionReasonAttr) {
+			continue
+		}
 		s.Set(k, v)
 	}
 	return true
@@ -397,8 +402,9 @@ func HTTPOutcome(status int, refused bool) (string, string) {
 // Recorder is the ResponseWriter the handler wrapper passes on; MarkRefused flags a refusal by design.
 type Recorder struct {
 	http.ResponseWriter
-	Status  int
-	refused bool
+	Status   int
+	refused  bool
+	decision Decision
 }
 
 func (r *Recorder) WriteHeader(c int) {
@@ -425,18 +431,24 @@ func (r *Recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // MarkRefused marks the response a refusal by design, when w is a Recorder.
 func MarkRefused(w http.ResponseWriter) {
+	if r := findRecorder(w); r != nil {
+		r.refused = true
+	}
+}
+
+func findRecorder(w http.ResponseWriter) *Recorder {
 	// A writer that wraps the Recorder (the operations' Server-Timing writer) is unwrapped down to it.
 	for w != nil {
 		if r, ok := w.(*Recorder); ok {
-			r.refused = true
-			return
+			return r
 		}
 		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return
+			break
 		}
 		w = u.Unwrap()
 	}
+	return nil
 }
 
 // Handler records one server span per request; name gives the span name from the request after next served it
@@ -462,6 +474,7 @@ func Handler(next http.Handler, name func(*http.Request) string) http.Handler {
 			if p != nil {
 				rec.Status = 500
 			}
+			responseStatus := rec.Status
 			if rec.Status == 0 {
 				rec.Status = 200
 			}
@@ -472,6 +485,22 @@ func Handler(next http.Handler, name func(*http.Request) string) http.Handler {
 			} else if r.Context().Err() != nil { // the client left: its 499 or a late failure is not an error
 				s.Outcome = Cancelled
 			}
+			decision := rec.decision
+			if p != nil && p != http.ErrAbortHandler {
+				decision = NewDecision(DecisionError, ReasonUnknown)
+			} else if decision.Version == 0 {
+				switch {
+				case responseStatus != 0:
+					decision = HTTPDecision(responseStatus, nil)
+				case r.Context().Err() != nil:
+					decision = HTTPDecision(0, r.Context().Err())
+				case p == http.ErrAbortHandler:
+					decision = NewDecision(DecisionUnknown, ReasonUnknown)
+				default:
+					decision = HTTPDecision(http.StatusOK, nil)
+				}
+			}
+			s.RecordDecision(decision)
 			s.End(nil)
 			if p != nil {
 				if p != http.ErrAbortHandler {

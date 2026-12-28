@@ -37,6 +37,7 @@ import (
 	"fleet/cidiagnostics"
 	"fleet/contract"
 	"fleet/githubapp"
+	"fleet/obs"
 )
 
 // answer is the outcome of one call, ready for the caller and for the spool.
@@ -1034,7 +1035,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 // line is the spool record of an answered call.
 func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	line := contract.CallLine{CallId: q.id, Connection: q.connection, Tool: q.tool, Status: int64(a.status),
-		RetriedAfterStatus: a.retriedAfterStatus, Outcome: contract.CallOutcome(a.outcome), StartedAt: q.startedMs, Ms: time.Since(q.begun).Milliseconds()}
+		DecisionVersion: new(int64(obs.DecisionVersion)), RetriedAfterStatus: a.retriedAfterStatus, Outcome: contract.CallOutcome(a.outcome), StartedAt: q.startedMs, Ms: time.Since(q.begun).Milliseconds()}
 	if q.run != nil {
 		line.ExecutionId, line.TokenSha256 = &q.run.ExecutionId, &q.run.Sha256
 	}
@@ -1085,6 +1086,7 @@ func (g *gateway) finish(w http.ResponseWriter, q *request, a *answer, transfer 
 	line := g.line(q, a)
 	line.Phase, line.Transfer = q.phase, transfer
 	g.spool.append(line)
+	obs.MarkDecision(w, line.ServiceDecision())
 	controller := http.NewResponseController(w)
 	controller.SetWriteDeadline(time.Now().Add(g.config.requestTimeout))
 	defer controller.SetWriteDeadline(time.Time{})
@@ -1743,6 +1745,7 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 		done.Outcome, done.ErrorCode = contract.CallOutcomeError, &code
 	}
 	g.spool.append(done)
+	obs.MarkDecision(w, done.ServiceDecision())
 	if code != "" {
 		// The caller sees a cut connection, never a short file that ends cleanly.
 		panic(http.ErrAbortHandler)

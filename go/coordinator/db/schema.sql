@@ -439,7 +439,9 @@ CREATE TABLE change (
   "setting_target" text,
   "execution_watch_signal" text,
   "task_watch_state" text,
-  "delivery_watch_stage" text
+  "delivery_watch_stage" text,
+  "work_state" text,
+  "work_observation" observation
 );
 CREATE TABLE closed_delta_identity (
   "id" text NOT NULL,

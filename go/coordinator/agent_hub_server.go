@@ -140,11 +140,11 @@ func (a *App) dispatchHubServerTool(ctx context.Context, auth *hubAuthContext, t
 		}
 		return &d
 	}
-	out := hubToolOutcome{projectID: hubRequestedProjectID(project), detail: asked(nil, "")}
 	proj, err := a.verifyHubProjectAccess(ctx, auth.person, project)
 	if err != nil {
-		return out, err
+		return hubToolOutcome{}, err
 	}
+	out := hubToolOutcome{projectID: &proj.ID, detail: asked(nil, "")}
 	g, code, err := hubServerPick(proj, server, text("service"), serverChange(tool))
 	if err != nil {
 		out.errorCode = new(code)
