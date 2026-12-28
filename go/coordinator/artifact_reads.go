@@ -151,22 +151,40 @@ func ownStore(s *StoreRow, hostID string) bool {
 }
 
 func orderedSources(ctx context.Context, a *App, x *Artifact, hostID string) ([]StoreRow, error) {
-	ids, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	verified := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		verified[id] = true
-	}
-	all, err := storeListAll(ctx, a)
-	if err != nil {
-		return nil, err
-	}
+	return orderedSourcesFor(ctx, a, x, hostID, nil)
+}
+
+func orderedSourcesFor(ctx context.Context, a *App, x *Artifact, hostID string, scope *Scope) ([]StoreRow, error) {
 	var copies []StoreRow
-	for _, s := range all {
-		if verified[s.ID] {
-			copies = append(copies, s)
+	_, hasTx := ctx.Value(txKey{}).(pgx.Tx)
+	if !hasTx || (scope != nil && scope.ProjectIDs == "*") {
+		rows, err := connDB(ctx, a).ArtReadableStoreRows(ctx, x.ID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		copies = storeRowsOf(rows)
+	} else {
+		ids, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
+		if err != nil || len(ids) == 0 {
+			return nil, err
+		}
+		verified := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			verified[id] = true
+		}
+		var all []StoreRow
+		if scope != nil {
+			all, err = storeListAllWithScope(ctx, a, *scope)
+		} else {
+			all, err = storeListAll(ctx, a)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range all {
+			if verified[s.ID] {
+				copies = append(copies, s)
+			}
 		}
 	}
 	rank := func(s StoreRow) int {
@@ -213,7 +231,9 @@ func openArtifactCopy(ctx context.Context, a *App, copies []StoreRow, x *Artifac
 }
 
 func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, rng []int64, local bool) (*observedArtifactBody, error) {
+	clientDone := startReadPhase(ctx, "result.copy-client")
 	t, err := s3For(s, local)
+	clientDone(err)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +259,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 	if !valid || res.ContentLength >= 0 && res.ContentLength != expected {
 		err = errArtifactReadSize
 	} else {
+		firstByteDone := startReadPhase(ctx, "result.first-byte")
 		_, err = reader.Peek(1)
 		if err == io.EOF {
 			err = errArtifactReadSize
@@ -246,6 +267,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 				err = nil
 			}
 		}
+		firstByteDone(err)
 	}
 	if !stopOpeningDeadline() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled)) {
 		err = context.DeadlineExceeded

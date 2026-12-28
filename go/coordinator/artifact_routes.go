@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -589,30 +590,43 @@ func streamed(ctx context.Context, open func() (readCloser, error), media string
 }
 
 func stored(q *Request) (*Artifact, error) {
+	x, _, err := storedArtifact(q)
+	return x, err
+}
+
+func storedArtifact(q *Request) (*Artifact, bool, error) {
 	id := q.r.PathValue("id")
 	code := strings.ToUpper(id)
+	var x *Artifact
 	if strings.HasPrefix(code, "R-") && codePattern.FindString(code) == code {
-		found, err := resolveCodes(q, []string{code})
+		r, err := q.db().ArtByCode(q.ctx(), code)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, errNotFound
+		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		result, ok := found[code]
-		if !ok {
-			return nil, errNotFound
+		row := artifactOf(r)
+		x = &row
+	} else {
+		var err error
+		x, err = artifactRow(withTx(q), q.app, id)
+		if err != nil {
+			return nil, false, err
 		}
-		id = result.Id
-	}
-	x, err := artifactRow(withTx(q), q.app, id)
-	if err != nil {
-		return nil, err
 	}
 	if x.State != "stored" {
-		return nil, fail(404, "Not found")
+		return nil, false, fail(404, "Not found")
 	}
-	if fleetScreenshot(q.ctx(), q.app, x) && !fleetScreenshotReader(q.person) {
-		return nil, errNotFound
+	restrictedScreenshot := false
+	if x.MediaType == contract.SiteScreenshotMediaType {
+		read := currentScreenshotPolicy(q.ctx(), q.app, deref(x.ProjectID)).Read
+		restrictedScreenshot = read != "project"
+		if read == "off" || (restrictedScreenshot && !fleetScreenshotReader(q.person)) {
+			return nil, false, errNotFound
+		}
 	}
-	return x, nil
+	return x, restrictedScreenshot, nil
 }
 
 var rangePattern = regexp.MustCompile(`^bytes=(\d*)-(\d*)$`)
@@ -620,7 +634,7 @@ var rangePattern = regexp.MustCompile(`^bytes=(\d*)-(\d*)$`)
 // resultBytes: agent output is untrusted; no scripts run, types without a view download, one Range part for paged text.
 func resultBytes(q *Request) (any, error) {
 	metadataDone := startReadPhase(q.ctx(), "result.metadata")
-	x, err := stored(q)
+	x, restrictedScreenshot, err := storedArtifact(q)
 	metadataDone(err)
 	if err != nil {
 		return nil, err
@@ -632,7 +646,7 @@ func resultBytes(q *Request) (any, error) {
 	head := func(h http.Header) {
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'")
 		h.Set("Accept-Ranges", "bytes")
-		if fleetScreenshot(ctx, a, x) {
+		if restrictedScreenshot {
 			h.Set("Cache-Control", "private, no-store")
 		}
 		if !viewable {
@@ -661,7 +675,7 @@ func resultBytes(q *Request) (any, error) {
 		rng = []int64{start, end}
 	}
 	selectDone := startReadPhase(ctx, "result.copy-selection")
-	_, open, err := artifactRead(fleetScreenshotReadContext(ctx, fleetScreenshotReader(q.person)), a, x.ID, rng)
+	open, err := artifactReadStored(fleetScreenshotReadContext(ctx, fleetScreenshotReader(q.person)), a, x, rng, requestDatabaseScope(q), true)
 	selectDone(err)
 	if err != nil {
 		return nil, err

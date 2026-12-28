@@ -65,6 +65,14 @@ RETURNING store.id, store.host_id, prior.previous_state, store.state, store.obse
 -- A deleted artifact is unknown, whoever asks.
 SELECT * FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1;
 
+-- name: ArtByCode :one
+-- A live artifact by its current or superseded R- entity code, under the caller's row-level security.
+SELECT a.* FROM entity_code e
+JOIN artifact a ON e.type='R' AND a.id=e.entity_id
+WHERE e.code=$1 AND a.tombstoned_at IS NULL AND a.code IS NOT NULL
+  AND (e.code=a.code OR e.superseded_by IS NOT NULL)
+LIMIT 1;
+
 -- name: LastAppPackBase :one
 SELECT a.id, a.name, e.id AS execution_id
 FROM artifact a JOIN execution e ON a.execution_id=e.id
@@ -217,6 +225,14 @@ UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @n
 -- Stores with a verified copy; a store with a purge pending serves nothing.
 SELECT c.store_id FROM artifact_copy c WHERE c.artifact_id=$1 AND c.state='verified'
  AND c.store_id NOT IN (SELECT p.store_id FROM artifact_copy p WHERE p.state='purge_pending');
+
+-- name: ArtReadableStoreRows :many
+-- Store rows with a verified copy of this artifact; a store with a purge pending serves nothing.
+SELECT s.* FROM store s
+JOIN artifact_copy c ON c.store_id = s.id
+WHERE c.artifact_id = $1 AND c.state = 'verified'
+  AND NOT EXISTS (SELECT 1 FROM artifact_copy p WHERE p.state = 'purge_pending' AND p.store_id = c.store_id)
+ORDER BY s.id;
 
 -- name: ArtCopyStates :many
 SELECT store_id,state FROM artifact_copy WHERE artifact_id=$1 ORDER BY store_id;
