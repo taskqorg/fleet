@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -349,6 +350,73 @@ func preloadWaitingRecoveryBatch(q *Request, rows []db.ProblemsListRow) (*waitin
 			if pr, err := retainedDelivery(proof); err == nil && !pr.Delivered && pr.MergedAt == "" {
 				c := proofChange(pr)
 				addHistoryKey(deref(proof.ProjectID), c.provider, c.host, c.repo, c.number)
+			}
+		}
+		// Include in-memory publishing records and delivery snapshot items/changes (mirroring taskOwnChange)
+		// so snapshot-only changes with missing or unresolved receipts still share one history read.
+		var memRecords []cachedPublishingRecord
+		var branches, sources []string
+		pubMu.Lock()
+		for _, r := range pubRecords {
+			if seenProj[r.ProjectId] {
+				memRecords = append(memRecords, r)
+				branches = append(branches, deref(r.Branch))
+				if src := deref(r.SourceExecutionId); src != "" {
+					sources = append(sources, src)
+				}
+			}
+		}
+		pubMu.Unlock()
+		deliveryMu.Lock()
+		last := deliveryLast
+		deliveryMu.Unlock()
+		for _, repo := range last.repos {
+			for _, it := range repo.items {
+				branches = append(branches, deref(it.Branch))
+			}
+		}
+		byBranch, err := branchTasks(q, branches)
+		if err != nil {
+			return nil, err
+		}
+		bySource, err := sourceTasks(q, sources)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range memRecords {
+			if tid := firstString(byBranch[branchSession(deref(r.Branch))], bySource[deref(r.SourceExecutionId)][1]); b.eligibleTasks[tid] && deref(b.tasks[tid].ProjectID) == r.ProjectId {
+				addHistoryKey(r.ProjectId, string(r.Provider), r.Host, r.Repo, r.Number)
+			}
+		}
+		for _, repo := range last.repos {
+			for _, it := range repo.items {
+				if tid := byBranch[branchSession(deref(it.Branch))]; b.eligibleTasks[tid] {
+					addHistoryKey(deref(b.tasks[tid].ProjectID), deref(it.Provider), firstString(deref(it.Host), urlHost(it.Url)), it.Repo, it.Number)
+				}
+			}
+		}
+		for _, tid := range eligibleIDs {
+			project := deref(b.tasks[tid].ProjectID)
+			for _, ref := range b.forgeRefs[tid] {
+				link := ""
+				if ref.Host != "" {
+					link = "https://" + ref.Host + "/"
+				}
+				for key, repo := range last.repos {
+					if !changeForgeKey(key, ref.Repo, link, last.repos) {
+						continue
+					}
+					provider, host := string(contract.PublishingProviderGithub), "github.com"
+					if path, gitlab := strings.CutPrefix(key, "gitlab:"); gitlab {
+						provider = string(contract.PublishingProviderGitlab)
+						host, _, _ = strings.Cut(path, "/")
+					}
+					for number, revision := range repo.ci.Changes {
+						if ref.Branch != "" && revision.Branch == ref.Branch {
+							addHistoryKey(project, provider, host, ref.Repo, number)
+						}
+					}
+				}
 			}
 		}
 		if len(historyKeys) > 0 {
