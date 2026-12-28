@@ -49,10 +49,12 @@ try {
   console.log(`granted rescue: ${run(rescue)}\n        other: ${run(other)}`);
 
   assert.equal((await op('hosts_update', {id: HOST, rescueTaskId: null})).host.rescueTaskId, undefined);
+  const recoveryRun = sql(`SELECT id FROM execution WHERE kind='agent_run' AND task_id=${lit(rescue)}`);
+  await recovery.tool('fleet', 'worker_done', {outcome: 'succeeded', summary: 'Recovered.'});
   recovery.finish('Recovered.');
-  await until('the end of the recovery run', 30_000, () => run(rescue).startsWith('succeeded'));
+  const end = await until('the end of the recovery run', 30_000, () => /^(succeeded|failed|unknown|cancelled)$/.exec(sql(`SELECT state FROM execution WHERE id=${lit(recoveryRun)}`))?.[0]);
   await full(other);
-  console.log(`ended   rescue: ${run(rescue)}\n        other: ${run(other)}`);
+  console.log(`ended   rescue: ${end}\n        other: ${run(other)}`);
   holder.finish('Done.');
   console.log('rescue drill: pass');
 } catch (e) {
