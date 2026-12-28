@@ -87,6 +87,29 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 		}
 		d.Dispatch.VerifyCheckoutOrigin = true
 	}
+	if hid := d.HandoffID; hid != "" {
+		h, err := handoffGet(q, hid)
+		if err != nil {
+			return false, err
+		}
+		if h.State == "sent" && h.ExecutionID == d.ID && d.SessionID != "" {
+			s, err := dispatchSessionByID(q, d.SessionID)
+			if err != nil {
+				return false, err
+			}
+			if s.PendingHandoffID == "" {
+				h.State, h.ExecutionID = "pending", ""
+				if err := handoffPut(q, &h); err != nil {
+					return false, err
+				}
+				s.PendingHandoffID = h.ID
+				if err := dispatchSessionPut(q, &s); err != nil {
+					return false, err
+				}
+			}
+		}
+		d.HandoffID = ""
+	}
 	d.HostID, d.EffectiveAccount, d.HandoffPlacedAt, d.State = nil, nil, 0, "preparing"
 	delete(d.rest, "effectiveAccount")
 	if err := executionPut(q, &d); err != nil {

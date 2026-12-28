@@ -636,8 +636,11 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 				k.sandboxWait = map[string]string{}
 			}
 			k.sandboxWait[r.ID] = sandboxProbeWait(r.ID, o.AntigravitySandboxProbe)
-			quotaStop := o.AntigravitySandboxProbe != nil &&
-				strings.TrimPrefix(deref(o.AntigravitySandboxProbe.Detail), contract.AntigravityLegacySandboxPrefix) == contract.AntigravityQuotaStop
+			detail := ""
+			if o.AntigravitySandboxProbe != nil {
+				detail = strings.TrimPrefix(deref(o.AntigravitySandboxProbe.Detail), contract.AntigravityLegacySandboxPrefix)
+			}
+			quotaStop := detail == contract.AntigravityQuotaStop || detail == "provider rejected the turn because quota was reached"
 			if !quotaStop {
 				if o.AntigravitySandboxProbe.Unknown() {
 					if k.sandboxProbeUnknown == nil {
@@ -4068,7 +4071,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if d.NativeStale || accountChange || worktreeGone || leftWorktree || overfull || nativeReset || e.FreshContext {
 		p.NativeSessionId = nil
 	}
-	fromHost := firstString(deref(d.Last), e.switchedFromHost)
+	fromHost := firstString(e.switchedFromHost, deref(d.Last))
 	hostMoved := fromHost != "" && fromHost != host
 	switchedHarness := e.switchedFromHarness != "" && e.switchedFromHarness != d.Harness
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
