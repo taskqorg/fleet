@@ -240,6 +240,21 @@ An agent whose profile has `fleetOperations` gets one more instruction section a
 
 The section changes with grants, tools and hosts and is rebuilt on every turn. Every other agent run outside pipelines and Lab gets the sandbox and reader lines alone, naming `project-publishing` for pushes and pull requests; pipeline and Lab runs keep their exact instructions. The PM profile also grants the `github` and `bugsink` connections (the PM triages error signals itself); GitHub's `repos_search` and GitLab's `projects_search` find a repository by name ([connections](fleet-connections.md)); the `add-project` skill (`config/skills/add-project/SKILL.md`; also carried by the worker profiles) gives the steps to add a project: find, create like a similar one, read what it needs, one message for what only the owner can give, check, trial task.
 
+### 9b. Task value
+
+PM, the operations duty (HAL0) and outside agents judge work by one method, the [`task-value` skill](../../config/skills/task-value/SKILL.md): what is asked before work is added, when it is judged again, the six choices and what each must preserve, cost, and who decides. The skill is its only text; other instructions link it.
+
+| Role | How it loads |
+|---|---|
+| PM session and project PM bot | `skills` of the `pm` profile; `pm-tasks` refers to it |
+| HAL0 | `skills` of the `fleet-ops` profile; `fleet-ops-cycle` refers to it |
+| Outside agent | the hub's server instruction sends it to `project_list`, which returns the text as `taskValueGuide` |
+
+- The method is judgement, not a mechanism: no task state, stage, score, timer, mandatory question or new authority. The existing operations and their authority rules carry each choice.
+- The order of ready work stays with [queue priority](../work-allocation.md#queue-priority).
+- A recommendation names the step, the reason, the responsible party, the condition to judge again and the consequence for each dependent, withdrawn questions included.
+- `TestShippedDefinitionsLoad` checks that the three routes carry the same text and that both profiles' duty skills refer to it.
+
 ## Alternatives Considered
 
 ### A. Message broker for watch and agent talk

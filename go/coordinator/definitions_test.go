@@ -70,6 +70,35 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 			t.Errorf("%s does not load the selected-design handoff through %s", profile, skill)
 		}
 	}
+	// One task-value text reaches the three roles: the pm and fleet-ops payloads, and the hub for outside agents.
+	guides, err := hubGuides()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, _ := guides["taskValueGuide"].(string)
+	if !strings.Contains(agentHubServerInstruction, "taskValueGuide") {
+		t.Error("the hub instruction does not send outside agents to taskValueGuide")
+	}
+	for _, choice := range []string{"Continue", "Change approach", "Merge", "Postpone", "Stop", "Discuss"} {
+		if !strings.Contains(value, "| "+choice+" |") {
+			t.Errorf("task-value lacks the choice %q", choice)
+		}
+	}
+	for _, profile := range []string{"pm", "fleet-ops"} {
+		skills, err := profileSkills(json.RawMessage(byID["agent/"+profile].raw))
+		if err != nil {
+			t.Errorf("%s: %v", profile, err)
+			continue
+		}
+		loaded, referred := false, false
+		for _, s := range skills {
+			loaded = loaded || s.ID == "task-value" && s.Text == value
+			referred = referred || s.ID != "task-value" && strings.Contains(s.Text, "../task-value/SKILL.md")
+		}
+		if !loaded || !referred {
+			t.Errorf("%s: task-value loaded %v, referred to by its duty skill %v", profile, loaded, referred)
+		}
+	}
 	presets, _, err := presetsOf(nil, "")
 	if err != nil || len(presets) == 0 {
 		t.Fatalf("system presets: %v", err)

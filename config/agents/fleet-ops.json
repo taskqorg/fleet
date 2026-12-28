@@ -13,7 +13,8 @@
   "modelClass": "fleet-ops",
   "purpose": "Fleet operations duty (HAL0): lasting Problems, stalled tasks and the questions addressed to it.",
   "skills": [
-    "fleet-ops-cycle"
+    "fleet-ops-cycle",
+    "task-value"
   ],
   "tools": []
 }

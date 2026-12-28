@@ -61,7 +61,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if op, ok := hubFleetOperation(name); ok && (!hubProjectWrite(name) || fullAccess(person)) {
 			description := op.Description
 			if name == "project_list" {
-				description = "Search your Fleet projects and their repositories. To add a project, call this first and follow the reply's guide."
+				description = "Search your Fleet projects and their repositories. To add a project, call this first and follow the reply's guide. To judge whether a task is worth its next step, follow taskValueGuide."
 			}
 			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: op.InputSchema})
 		}
@@ -201,8 +201,8 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	return hubToolOutcome{projectID: &project, result: out}, err
 }
 
-// hubProjectList: project_list narrowed to the projects the hub serves, short enough for one reply, with the guide of
-// "add a project" (an outside agent has no skills).
+// hubProjectList: project_list narrowed to the projects the hub serves, short enough for one reply, with the guides an
+// outside agent needs (it has no skills).
 func (a *App) hubProjectList(ctx context.Context, p *Person, full any) (any, error) {
 	var in struct {
 		Projects []struct {
@@ -228,11 +228,25 @@ func (a *App) hubProjectList(ctx context.Context, p *Person, full any) (any, err
 	}) bool {
 		return !slices.ContainsFunc(allowed, func(y agentHubProject) bool { return y.ID == x.ID })
 	})
-	guide, err := os.ReadFile(filepath.Join(shippedSkillsDir(), "add-project", "SKILL.md"))
+	out, err := hubGuides()
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"guide": string(guide), "projects": in.Projects}, nil
+	out["projects"] = in.Projects
+	return out, nil
+}
+
+// hubGuides: the shipped skill texts project_list carries. taskValueGuide is the text the pm and fleet-ops profiles load.
+func hubGuides() (map[string]any, error) {
+	out := map[string]any{}
+	for key, id := range map[string]string{"guide": "add-project", "taskValueGuide": "task-value"} {
+		text, err := os.ReadFile(filepath.Join(shippedSkillsDir(), id, "SKILL.md"))
+		if err != nil {
+			return nil, err
+		}
+		out[key] = string(text)
+	}
+	return out, nil
 }
 
 func (c *hubFleetCall) authorizeWrite(q *Request) error {
