@@ -155,16 +155,18 @@ func changeTightRegistry(path, host, release string, p contract.AccountInspectPa
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return empty, errors.New("Tight registry intent is unreadable")
 	}
+	// Recovery may see a rename that happened before its directory was synced.
+	// Replays and fresh verifications both confirm durable metadata.
+	if (want.Phase == "apply" || want.Phase == "verify") && current == after && intent.Entry != nil && !intent.RolledBack {
+		if err := syncTightDirectory(path); err != nil {
+			return empty, errors.New("Tight registry persistence is unconfirmed")
+		}
+		return *want, nil
+	}
 	switch want.Phase {
 	case "apply":
 		if intent.RolledBack {
 			return empty, errors.New("Tight registry operation was rolled back")
-		}
-		if current == after && intent.Entry != nil {
-			if err := syncTightDirectory(path); err != nil {
-				return empty, errors.New("Tight registry persistence is unconfirmed")
-			}
-			return *want, nil
 		}
 		if current != before || entries[legacy] == nil {
 			return empty, errors.New("Tight registry changed after prepare")
@@ -194,10 +196,7 @@ func changeTightRegistry(path, host, release string, p contract.AccountInspectPa
 			return empty, errors.New("Tight registry rollback does not match its original version")
 		}
 	case "verify":
-		if current != after || intent.Entry == nil || intent.RolledBack {
-			return empty, errors.New("Tight registry apply is unconfirmed")
-		}
-		return *want, nil
+		return empty, errors.New("Tight registry apply is unconfirmed")
 	default:
 		return empty, errors.New("Unknown Tight cleanup command")
 	}
