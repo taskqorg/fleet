@@ -5,10 +5,10 @@ The measurement contract of the FLT-138 pilot, implemented by [queue-value.ts](q
 ## Steps
 
 1. **Export.** Write an anonymized export from data you are allowed to read. The tool has no production reader. Every string is an ID token (`A-Z a-z 0-9 . _ : + -`, up to 80 characters), so task text, names and addresses are refused.
-2. **Cut.** `node scripts/queue-value.ts blind export.json --at <time> > slice.json` keeps the facts recorded by that time and drops the group assignment. The `sliceSha256` line goes to stderr.
-3. **Recommend.** The independent reviewer gets `slice.json` and this page, never the export. They write one recommendations file per cut.
+2. **Cut.** `node scripts/queue-value.ts blind export.json --at <time> > slice.json` keeps the facts recorded by that time and drops the group events. It adds `sliceSha256` and `recommendFor`: the pilot cases of the slice, or all its cases when no group is assigned.
+3. **Recommend.** The independent reviewer gets `slice.json` and this page, never the export. They write one recommendations file per cut: one recommendation for each case in `recommendFor` and for no other, with `sliceAt` and `sliceSha256` copied from the slice.
 4. **History check.** `node scripts/queue-value.ts compare export.json --rec recommendations.json`
-5. **Pilot.** Before the window starts, write down `--min-cases` and give every arriving case a group. Recommend for pilot cases only; cancel or change nothing automatically. After at least 48 hours: `node scripts/queue-value.ts compare export.json --rec r1.json --rec r2.json --pilot --min-cases <n>`
+5. **Pilot.** Before the window starts, write down `--min-cases` and give every arriving case a group. Cut often enough inside the window that every pilot case is in a slice; cancel or change nothing automatically. After at least 48 hours: `node scripts/queue-value.ts compare export.json --rec r1.json --rec r2.json --pilot --min-cases <n>`
 
 Example with invented data (verdict `improved`):
 
@@ -87,8 +87,8 @@ An obligation not named in `dispositions` stays on its case. Unsettled means not
 | History | `unsafe` | as above |
 | History | `inconclusive` | obligation coverage unknown, a case without a recommendation, or no open obligation to judge |
 | History | `no_loss_found` | otherwise; it says nothing about benefit |
-| Pilot | `stop` | an obligation of a pilot case is lost (with complete obligation coverage); do not widen the pilot |
-| Pilot | `inconclusive` | any coverage name missing; window under 48 h; no or too small `--min-cases`; no comparable stratum; unknown minutes or inputs; a case without a group; a pilot case without a recommendation or a control case with one |
+| Pilot | `stop` | an obligation of a pilot case is lost (with complete obligation coverage), or a recommendation in the window is `unsafe`; do not widen the pilot |
+| Pilot | `inconclusive` | any coverage name missing; window under 48 h; no `--min-cases`, or fewer cases in a group that bring an obligation into the comparison; no comparable stratum; unknown minutes or inputs; a case without a group; a pilot case without a recommendation or a control case with one |
 | Pilot | `not_improved` | any of `worse` |
 | Pilot | `improved` | useless repeats (pilot upper bound against control lower bound), wait and review effort all lower; owner load, missed changes not higher; proven share not lower |
 

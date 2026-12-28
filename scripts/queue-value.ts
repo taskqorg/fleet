@@ -96,6 +96,14 @@ export function blind(ex: Export, at: string) {
 }
 export const sliceSha = (slice: unknown) => createHash('sha256').update(canonical(slice)).digest('hex');
 
+// What the reviewer gets: the slice, its hash, and the cases to advise (the pilot's when groups are assigned, else all).
+export function handout(ex: Export, at: string) {
+  const slice = blind(ex, at), known = ex.events.filter(e => e.type === 'group' && Date.parse(e.recordedAt) <= Date.parse(at));
+  const first = new Map<string, string>();
+  for (const e of ordered(known)) if (!first.has(e.case)) first.set(e.case, e.group);
+  return { ...slice, sliceSha256: sliceSha(slice), recommendFor: slice.cases.map(c => c.id).filter(id => !first.size || first.get(id) === 'pilot') };
+}
+
 type Obligation = { id: string; declaredBy: string; holder: string; openedAt: number; state: 'proven' | 'waived' | 'open' | 'lost'; provenAt?: number; why?: string };
 
 // The one owner of "what happened to an obligation". Cancellation, stop, merge and rejection are never a result: an
@@ -197,14 +205,14 @@ function compareArms(ex: Export, recs: ReturnType<typeof recommendations>, skip:
   const changes = changeCost(ex.events, from, to);
   const figures = (arm: Arm) => {
     const total: Record<string, number | null> = Object.fromEntries(METRICS.map(m => [m, strata.length ? 0 : null]));
-    let cases = 0, unknownInputs = 0;
+    let unknownInputs = 0;
     for (const s of strata) {
       const own = compared.filter(r => r.arm === arm && r.stratum === s), weight = compared.filter(r => r.stratum === s).length / compared.length;
       const ids = new Set(ex.cases.filter(c => c.stratum === s && group.get(c.id) === arm && !skip.has(c.id)).map(c => c.id));
       const events = ex.events.filter(e => ids.has(e.case)), inWindow = events.filter(e => Date.parse(e.at) >= from);
       const sum = (type: string) => inWindow.filter(e => e.type === type).reduce<number | null>((n, e) => n === null || e.minutes === null ? null : n + e.minutes, 0);
       const useless = uselessRepeats(events, from), n = own.length;
-      cases += ids.size; unknownInputs += useless.unknown;
+      unknownInputs += useless.unknown;
       const question = sum('question');
       // The time spent on recommendations is a cost of the pilot's review, on top of the ordinary reviews of the export.
       const review = recs.filter(r => arm === 'pilot' && ids.has(r.case) && Date.parse(r.sliceAt) >= from)
@@ -221,7 +229,9 @@ function compareArms(ex: Export, recs: ReturnType<typeof recommendations>, skip:
       };
       for (const m of METRICS) total[m] = total[m] === null || value[m] === null ? null : total[m]! + weight * value[m]!;
     }
-    return { cases, obligations: compared.filter(r => r.arm === arm).length, unknownInputs, ...(total as Figures) };
+    // Only cases that bring an obligation into the comparison count towards the minimum sample.
+    const own = compared.filter(r => r.arm === arm);
+    return { cases: new Set(own.map(r => r.o.declaredBy)).size, obligations: own.length, unknownInputs, ...(total as Figures) };
   };
   return { strata, horizonHours: horizon, pilot: figures('pilot'), control: figures('control') };
 }
@@ -280,7 +290,7 @@ function recommendations(ex: Export, batches: any[]) {
       }
       const closes = r.action === 'stop' || r.action === 'merge';
       for (const o of open) if ((closes || (moves[o.id] && moves[o.id] !== 'stays')) && after.get(o.id)!.state === 'lost') gaps.push(`${o.id}: no successor or decision keeps it`);
-      if (r.action === 'merge' && !Object.values(moves).some(m => m !== 'stays' && 'to' in m)) gaps.push('merge names no successor');
+      if (r.action === 'merge' && open.length && !Object.values(moves).some(m => m !== 'stays' && 'to' in m)) gaps.push('merge names no successor');
       if (r.action === 'defer' && !(r.responsible && r.source && r.continueWhen)) gaps.push('defer lacks responsible, source or condition');
       const performed = ordered(ex.events).find(e => e.type === 'action' && e.case === r.case && Date.parse(e.at) > cut)?.action ?? null;
       const outcomes = open.map(o => { const f = final.get(o.id)!; return { obligation: o.id, state: f.state, hoursAfterCut: ((f.provenAt ?? to) - cut) / HOUR, onSameCase: f.holder === r.case, ...(f.why ? { why: f.why } : {}) }; });
@@ -305,8 +315,10 @@ export function compare(ex: Export, batches: any[], pilot?: { minCases: number }
     waived: final.filter(o => o.state === 'waived').map(o => o.id), screenedOut: rejected,
     changes: changeCost(ex.events, from, to), recommendations: recs, casesWithoutRecommendation: uncovered,
   };
+  // Following one of these would have lost an obligation; a delayed one (defer) is not a loss.
+  const unsafeOf = (some: typeof recs) => some.filter(r => r.gaps.length || (r.recommended !== 'defer' && r.laterSuccess.length)).map(r => r.case);
   if (!pilot) {
-    const unsafe = recs.filter(r => r.gaps.length || (r.recommended !== 'defer' && r.laterSuccess.length)).map(r => r.case);
+    const unsafe = unsafeOf(recs);
     const reasons = [...(missing.includes('obligations') ? ['obligation coverage unknown'] : []), ...(recs.some(r => r.outcomes.length) ? [] : ['no recommendation on an open obligation']), ...(uncovered.length ? ['cases without a recommendation'] : [])];
     // A shown unsafe recommendation stays shown however incomplete the rest is.
     return { ...report, mode: 'history', unsafe, verdict: unsafe.length ? 'unsafe' : reasons.length ? 'inconclusive' : 'no_loss_found', reasons };
@@ -331,8 +343,9 @@ export function compare(ex: Export, batches: any[], pilot?: { minCases: number }
   if (!advised.size || [...groups].some(([id, g]) => g.has('pilot') && !changed.has(id) && !advised.has(id))) reasons.push('pilot cases without a recommendation in the window');
   if ([...groups].some(([id, g]) => g.has('control') && !changed.has(id) && recs.some(r => r.case === id))) reasons.push('a recommendation was given to a control case');
   const worse = reasons.length ? [] : [...new Set([...judge(assigned), ...judge(unchanged)])];
-  const verdict = pilotLost.length && !missing.includes('obligations') ? 'stop' : reasons.length ? 'inconclusive' : worse.length ? 'not_improved' : 'improved';
-  return { ...report, mode: 'pilot', arms: assigned, withoutGroupChanges: unchanged, groupChanged: [...changed], ungrouped, pilotLost, verdict, reasons: [...new Set(reasons)], worse };
+  const unsafe = unsafeOf(recs.filter(r => Date.parse(r.sliceAt) >= from));
+  const verdict = unsafe.length || (pilotLost.length && !missing.includes('obligations')) ? 'stop' : reasons.length ? 'inconclusive' : worse.length ? 'not_improved' : 'improved';
+  return { ...report, mode: 'pilot', arms: assigned, withoutGroupChanges: unchanged, groupChanged: [...changed], ungrouped, pilotLost, unsafe, verdict, reasons: [...new Set(reasons)], worse };
 }
 
 function main(argv: string[]) {
@@ -348,10 +361,7 @@ function main(argv: string[]) {
   if (!['blind', 'compare'].includes(command) || !path) fail('usage: queue-value.ts blind <export> --at <time> | compare <export> [--rec <file>]... [--pilot --min-cases <n>]');
   const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
   const ex = parseExport(json(path));
-  const slice = command === 'blind' ? blind(ex, at ?? fail('blind needs --at')) : null;
-  // The hash goes to stderr so the slice file holds exactly what the reviewer reads.
-  if (slice) console.error(`sliceSha256 ${sliceSha(slice)}`);
-  console.log(JSON.stringify(slice ?? compare(ex, recs.map(json), pilot ? { minCases } : undefined), null, 1));
+  console.log(JSON.stringify(command === 'blind' ? handout(ex, at ?? fail('blind needs --at')) : compare(ex, recs.map(json), pilot ? { minCases } : undefined), null, 1));
 }
 
 if (import.meta.main ?? process.argv[1] === import.meta.filename) {

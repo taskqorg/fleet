@@ -1,6 +1,6 @@
 // Synthetic scenarios of queue-value.ts, run by hand: node scripts/queue-value.check.ts. All data is invented.
 import assert from 'node:assert/strict';
-import { ACTIONS, blind, compare, obligations, parseExport, sliceSha } from './queue-value.ts';
+import { ACTIONS, blind, compare, handout, obligations, parseExport, sliceSha } from './queue-value.ts';
 
 const t = (h: number) => new Date(Date.UTC(2026, 0, 1) + h * 3_600_000).toISOString();
 const ev = (c: string, type: string, h: number, more: object = {}) => ({ case: c, type, at: t(h), recordedAt: t(h), ...more });
@@ -97,6 +97,23 @@ scenario('what was settled before the window, a question and the transfer time',
   const old = [ev('z', 'group', -9, { group: 'pilot' }), ev('z', 'obligation', -9, { obligation: 'old' }), ev('z', 'cancel', -8)];
   const r = pilot([...base, ...old], ALL, 48, 2, [...ids, 'z']) as any;
   assert.deepEqual([r.pilotLost, r.verdict === 'stop'], [[], false]);
+});
+
+scenario('the reviewer gets the hash and the cases to advise', () => {
+  const given = handout(make(ids, base), t(1));
+  assert.deepEqual([given.recommendFor, given.sliceSha256], [['p1', 'p2'], sliceSha(blind(make(ids, base), t(1)))]);
+  assert.deepEqual(handout(make(['a'], declared), t(1)).recommendFor, ['a']);
+});
+
+scenario('an unsafe recommendation stops the pilot although nothing was applied', () => {
+  const ex = make(ids, base), r = compare(ex, [batch(ex, 1, [rec('p1', 'stop', { minutes: 0 }), rec('p2', 'continue', { minutes: 0 })])], { minCases: 2 }) as any;
+  assert.deepEqual([r.verdict, r.unsafe, r.pilotLost], ['stop', ['p1'], []]);
+});
+
+scenario('cases without a compared obligation do not fill the minimum sample', () => {
+  const noise = ['n1', 'n2'].flatMap((c, i) => [ev(c, 'group', 0, { group: i ? 'control' : 'pilot' }), ev(c, 'screen', 0, { result: 'rejected' })]);
+  const ex = make([...ids, 'n1', 'n2'], [...base, ...noise]), r = compare(ex, [batch(ex, 1, ['p1', 'p2', 'n1'].map(c => rec(c, 'continue')))], { minCases: 3 }) as any;
+  assert.deepEqual([r.arms.pilot.cases, r.arms.control.cases, r.verdict], [2, 2, 'inconclusive']);
 });
 
 scenario('open obligations count in the wait', () => {
