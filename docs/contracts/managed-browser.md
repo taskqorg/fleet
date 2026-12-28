@@ -269,6 +269,12 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Legacy briefs match browser words or verify, check or confirm before the target in the same sentence. Action
   words inside a URL or target name do not count. Explicit browser exclusions, unrelated sentences, and ordinary
   health or deploy-job checks keep ordinary placement.
+  Reviewer runs (detached/standard reviews, the `reviewer` role, the `review` preset, or standard reviewer
+  profiles) do not inherit a parent task's browser requirement at placement, legacy start handout, or
+  missing-capability classification, matching their exclusion from task `siteTargetId` inheritance. An explicit
+  session `siteTargetId` still requires the browser where present, and `session_start` continues to refuse
+  `siteTargetId` on reviewers with 400. Non-reviewer task runs (implementation workers and post-install
+  verification runs) keep the full task browser requirement.
   No session `siteTargetId` is required. The host must advertise both `browser` and `agent-site-access-v1` and the
   project must grant the profile the browser. The advisory exemption does not apply. With no fit, the task waits
   with `coding tool unavailable: browser on <host>`, which takes precedence over other missing tools.

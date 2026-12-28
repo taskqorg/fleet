@@ -1337,7 +1337,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		queuedSettings = projectSettingsOf(q, *projectID)
 		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
-	startRepo, siteTargetID, sessionRole := x.reviewRepoPin, "", ""
+	startRepo, siteTargetID, sessionRole, sessionPreset, sessionReviewChoice := x.reviewRepoPin, "", "", "", ""
 	scopedReviewCheckout := startRepo != ""
 	writerRequiresOrigin := jsonGiven(x.rest[taskWriterRepositoryField])
 	var pinErr error
@@ -1356,6 +1356,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			diskExempt = diskExempt || liveSess.ReviewRecovery != nil
 			siteTargetID, sessionRole = firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
+			sessionPreset, sessionReviewChoice = rawText(liveSess.rest["preset"]), rawText(liveSess.rest["reviewChoice"])
 			// An unresolvable task repository is a placement refusal on every host (and a 409 in startCommand).
 			design := fleetDesigner(deref(projectID), prof.ID)
 			if !noCheckout {
@@ -1378,7 +1379,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
-	needsBrowser = needsBrowser || siteTargetID != "" || taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess)
+	// Detached and code-only reviewer runs do not inherit a parent task's browser requirement (matching taskSiteTargetFor);
+	// explicit siteTargetId on a session still applies.
+	needsBrowser = needsBrowser || runNeedsBrowser(siteTargetID, x.Reviewer, sessionRole, sessionPreset, sessionReviewChoice, prof.ID,
+		func() bool { return taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess) })
 	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
 		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
@@ -4439,6 +4443,25 @@ type browserExecution = *struct {
 	Profiles []string `json:"profiles"`
 	Forge    bool     `json:"forge"`
 	Tools    []string `json:"tools"`
+}
+
+// runSkipsTaskBrowser: detached and code-only reviewer runs never inherit a parent task's browser requirement,
+// matching their exclusion from task siteTargetId inheritance (taskSiteTargetFor / runSiteTarget).
+func runSkipsTaskBrowser(reviewer, role, preset, reviewChoice, profileID string) bool {
+	return reviewer != "" || role == "reviewer" || preset == "review" ||
+		reviewChoice != "" || standardReviewChoice(profileID) != ""
+}
+
+// runNeedsBrowser: whether a run requires the browser tool at placement. Explicit siteTargetId always requires it;
+// task-level browser declarations (T-FLT-1130) apply to non-reviewer runs only.
+func runNeedsBrowser(siteTargetID, reviewer, role, preset, reviewChoice, profileID string, taskBrowser func() bool) bool {
+	if siteTargetID != "" {
+		return true
+	}
+	if runSkipsTaskBrowser(reviewer, role, preset, reviewChoice, profileID) {
+		return false
+	}
+	return taskBrowser()
 }
 
 // taskNeedsBrowser: the task's runs need the browser (T-FLT-1130): it declares

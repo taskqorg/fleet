@@ -539,12 +539,16 @@ func runMissingCapability(q *Request, id string) string {
 		return ""
 	}
 	s, err := sessionMaybe(q, e.SessionID)
-	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
-	if err != nil || s == nil || firstString(e.SiteTargetID, s.SiteTargetID) == "" && !taskNeedsBrowser(q, &e.TaskID, frozen.Config) {
+	if err != nil || s == nil {
 		return ""
 	}
 	profile, ok := profileOf(e.AgentConfig)
 	if !ok {
+		return ""
+	}
+	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
+	if !runNeedsBrowser(firstString(e.SiteTargetID, s.SiteTargetID), "", s.Role, s.Preset, s.ReviewChoice, profile.ID,
+		func() bool { return taskNeedsBrowser(q, &e.TaskID, frozen.Config) }) {
 		return ""
 	}
 	if frozen.Execution == nil || browserProfileMissing(frozen.Execution.Tools, frozen.Execution.Profiles, profile.ID) {
