@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -414,6 +415,23 @@ type tokenCalls struct {
 	// FailOpen: no success of FailTool since that failure. Recorded here because a later success of another tool
 	// overwrites OkTool.
 	FailOpen bool `json:"failOpen,omitempty"`
+	// OpenFails: every tool's unresolved failure, so a failure of one tool never overwrites another's (openFails).
+	OpenFails map[string]tokenFail `json:"openFails,omitempty"`
+}
+
+type tokenFail struct {
+	At   int64  `json:"at"`
+	Code string `json:"code,omitempty"`
+}
+
+// openFails: the unresolved failures by tool. A record written before OpenFails holds at most its last failure.
+func (k tokenCalls) openFails() map[string]tokenFail {
+	out := map[string]tokenFail{}
+	maps.Copy(out, k.OpenFails)
+	if _, ok := out[k.FailTool]; !ok && k.failOpen() {
+		out[k.FailTool] = tokenFail{At: k.FailAt, Code: k.FailCode}
+	}
+	return out
 }
 
 // failOpen: the last failure is not closed. Only a success of its own tool closes it (tokenCallNote); a record written

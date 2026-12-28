@@ -283,9 +283,24 @@ func (q *Queries) AgentConnectionsRevokePerson(ctx context.Context, personEmail 
 }
 
 const agentHubCalls = `-- name: AgentHubCalls :many
-SELECT started_at, data FROM execution
-WHERE kind = 'tool_run' AND started_at >= $1::timestamptz AND data ? 'agentConnectionId'
-  AND ($2::text IS NULL OR directed_by = $2::text)
+SELECT started_at, data FROM (
+  SELECT started_at, seq, data FROM execution
+  WHERE kind = 'tool_run' AND started_at >= $1::timestamptz AND data ? 'agentConnectionId'
+    AND ($2::text IS NULL OR directed_by = $2::text)
+  UNION ALL
+  SELECT f.started_at, f.seq, f.data FROM (
+    SELECT DISTINCT ON (data->>'agentConnectionId', data->>'mcpSessionId', data->>'connection', data->>'tool') started_at, seq, data
+    FROM execution
+    WHERE kind = 'tool_run' AND (data @> '{"outcome":"error"}' OR data @> '{"outcome":"unknown"}') AND data ? 'agentConnectionId'
+      AND started_at < $1::timestamptz
+      AND ($2::text IS NULL OR directed_by = $2::text)
+    ORDER BY data->>'agentConnectionId', data->>'mcpSessionId', data->>'connection', data->>'tool', started_at DESC NULLS LAST, seq DESC
+  ) AS f
+  WHERE NOT EXISTS (SELECT 1 FROM execution AS l WHERE l.kind = 'tool_run'
+    AND l.data @> jsonb_build_object('agentConnectionId', f.data->'agentConnectionId', 'mcpSessionId', f.data->'mcpSessionId',
+      'connection', f.data->'connection', 'tool', f.data->'tool', 'outcome', 'ok')
+    AND (l.started_at, l.seq) > (f.started_at, f.seq))
+) AS calls
 ORDER BY started_at DESC NULLS LAST, seq DESC
 `
 
@@ -299,7 +314,9 @@ type AgentHubCallsRow struct {
 	Data      []byte
 }
 
-// Every Hub call of a window, newest first: the external agents of System › Access.
+// The external agents of System › Access: every Hub call since @since and, however old, each chat's newest call of a tool
+// that did not succeed and has no later success (an unresolved failure does not age out). Newest first. The old ones are
+// found through execution_data: a scan of every Hub call ever took 2.4 s on production.
 func (q *Queries) AgentHubCalls(ctx context.Context, arg AgentHubCallsParams) ([]AgentHubCallsRow, error) {
 	rows, err := q.db.Query(ctx, agentHubCalls, arg.Since, arg.PersonEmail)
 	if err != nil {

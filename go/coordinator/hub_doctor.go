@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -292,13 +293,14 @@ func hubLocalStates(q *Request, email string) ([]hubLocalState, error) {
 		for _, c := range t.Connections {
 			k := t.Calls[c]
 			s.LastOkAt = max(s.LastOkAt, k.OkAt)
-			if k.failOpen() {
+			open := k.openFails()
+			for _, tool := range slices.Sorted(maps.Keys(open)) {
 				s.Failing = append(s.Failing, struct {
 					Connection string `json:"connection"`
 					Tool       string `json:"tool"`
 					Code       string `json:"code,omitempty"`
 					At         int64  `json:"at"`
-				}{c, k.FailTool, k.FailCode, k.FailAt})
+				}{c, tool, open[tool].Code, open[tool].At})
 			}
 		}
 		out = append(out, s)

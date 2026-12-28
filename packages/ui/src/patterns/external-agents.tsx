@@ -8,7 +8,7 @@ import { utcExact } from '../format.ts';
 
 export type ExternalCheck = { at: number; ok: boolean; sameChat: boolean };
 export type ExternalTool = {
-  connection: string; tool: string; state: 'failed' | 'unknown' | 'recovered' | 'confirmed'; at: number;
+  connection: string; tool: string; state: 'failed' | 'unknown' | 'recovered' | 'confirmed' | 'unverified'; at: number;
   chatId?: string; chatSince?: number; cause?: string; owner?: string; recovery?: string; history: ExternalCheck[];
 };
 export type ExternalAgent = {
@@ -21,7 +21,7 @@ const source = (a: ExternalAgent) => a.route === 'hub' ? 'Hub call log' : 'Local
 const expected = (a: ExternalAgent) => a.route === 'hub' ? 'Available in the chat' : 'Available on the machine';
 
 function stateText(a: ExternalAgent, t?: ExternalTool): string {
-  if (!t) return 'Unverified · no call in 24 h';
+  if (!t || t.state === 'unverified') return a.route === 'hub' ? 'Unverified · no call in 24 h' : 'Unverified · no check recorded';
   if (a.route === 'local') return `${t.state === 'failed' ? 'Failed' : 'Confirmed'} on machine · chat unknown`;
   return { failed: 'Failed in this chat', unknown: 'Outcome unknown', recovered: 'Recovered in this chat', confirmed: 'Confirmed' }[t.state];
 }
@@ -61,7 +61,8 @@ export function ExternalAgents(props: { agents?: ExternalAgent[]; error?: string
   const [open, setOpen] = createSignal('');
   const [evidence, setEvidence] = createSignal('');
   const [chat, setChat] = createSignal<{ agent: string; tool: string }>();
-  const rank = (a: ExternalAgent) => a.tools[0]?.state === 'failed' || a.tools[0]?.state === 'unknown' ? 0 : a.tools[0] ? 1 : 2;
+  const rank = (a: ExternalAgent) => a.tools[0]?.state === 'failed' || a.tools[0]?.state === 'unknown' ? 0
+    : a.tools[0] && a.tools[0].state !== 'unverified' ? 1 : 2;
   // A failed read shows nothing of the last reply: an old success is not the current state.
   const agents = createMemo(() => props.error ? [] : (props.agents ?? []).toSorted((left, right) => rank(left) - rank(right)));
   const shown = createMemo(() => {
@@ -104,20 +105,22 @@ export function ExternalAgents(props: { agents?: ExternalAgent[]; error?: string
       const key = () => toolKey(tool());
       const summed = () => !!summary() && key() === toolKey(summary()!);
       const expanded = () => evidence() === key();
+      // A tool never called has no evidence to open.
+      const checked = () => tool().state !== 'unverified';
       return <li>
         <div class="external-tool">
           <Show when={!summed()}>
             <div>
               <strong>{toolName(tool())}</strong>
               <div class={tool().state === 'failed' ? 't-danger' : 'muted'}>{stateText(agent(), tool())}</div>
-              <Show when={!expanded()}><div class="muted"><Check at={tool().at} from={source(agent())} /></div></Show>
+              <Show when={checked() && !expanded()}><div class="muted"><Check at={tool().at} from={source(agent())} /></div></Show>
             </div>
           </Show>
           <Show when={tool().chatId}>
             <Button label={chatName(tool())} tip="View original chat evidence" icon="messages-square" kind="quiet"
               returnKey={`external-chat:${agent().id}:${key()}`} onClick={event => openChat(agent(), tool(), event)} />
           </Show>
-          <Show when={!summed()}>
+          <Show when={!summed() && checked()}>
             <Button label="Evidence" name={`Evidence · ${toolName(tool())}`} icon="list" kind="quiet" expanded={expanded()}
               onClick={() => setEvidence(expanded() ? '' : key())} />
           </Show>
@@ -138,7 +141,7 @@ export function ExternalAgents(props: { agents?: ExternalAgent[]; error?: string
         </tr>}>
           <For each={agents()} keyed={agent => agent.id}>{agent => {
             const expanded = () => open() === agent().id;
-            const tool = () => agent().tools[0] as ExternalTool | undefined;
+            const tool = () => agent().tools[0]?.state === 'unverified' ? undefined : agent().tools[0];
             const incident = () => !!tool()?.cause;
             const panel = () => `external-tools-${agent().id}`;
             return <>
@@ -163,7 +166,7 @@ export function ExternalAgents(props: { agents?: ExternalAgent[]; error?: string
                 <td data-label="Check"><Check at={tool()?.at} from={source(agent())} /></td>
               </TableRow>
               <Show when={expanded()}><TableRow><td id={panel()} colspan={3} class="access-open">
-                <Show when={agent().tools.length} fallback={<span class="muted">No call recorded in the last 24 hours.</span>}>
+                <Show when={agent().tools.length} fallback={<span class="muted">No tool is offered and no call is recorded.</span>}>
                   {toolList(agent, () => incident() ? tool() : undefined)}
                 </Show>
               </td></TableRow></Show>

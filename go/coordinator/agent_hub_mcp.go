@@ -445,6 +445,11 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	if err != nil {
 		return nil, err
 	}
+	return hubToolCatalog(projects, p), nil
+}
+
+// hubToolCatalog: the tools the Hub offers p over projects (tools/list and the external agents of System › Access).
+func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 	allIDs := make([]string, 0, len(projects))
 	dbIDs := []string{}
 	writeIDs := []string{}
@@ -734,7 +739,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	tools = append(tools, listHubSiteTool(projects)...)
 	tools = append(tools, listHubConnectionTools(projects)...)
 	tools = append(tools, listHubServerTools(projects)...)
-	return append(tools, hubFleetTools(p, allIDs)...), nil
+	return append(tools, hubFleetTools(p, allIDs)...)
 }
 
 // --- Tool dispatch and attribution ---

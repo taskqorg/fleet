@@ -1676,14 +1676,15 @@ func (v *ExternalTool) Validate() error {
 type ExternalToolState string
 
 const (
-	ExternalToolStateFailed    ExternalToolState = "failed"
-	ExternalToolStateUnknown   ExternalToolState = "unknown"
-	ExternalToolStateRecovered ExternalToolState = "recovered"
-	ExternalToolStateConfirmed ExternalToolState = "confirmed"
+	ExternalToolStateFailed     ExternalToolState = "failed"
+	ExternalToolStateUnknown    ExternalToolState = "unknown"
+	ExternalToolStateRecovered  ExternalToolState = "recovered"
+	ExternalToolStateConfirmed  ExternalToolState = "confirmed"
+	ExternalToolStateUnverified ExternalToolState = "unverified"
 )
 
 // ExternalToolStateValues lists every ExternalToolState in schema order.
-var ExternalToolStateValues = []ExternalToolState{ExternalToolStateFailed, ExternalToolStateUnknown, ExternalToolStateRecovered, ExternalToolStateConfirmed}
+var ExternalToolStateValues = []ExternalToolState{ExternalToolStateFailed, ExternalToolStateUnknown, ExternalToolStateRecovered, ExternalToolStateConfirmed, ExternalToolStateUnverified}
 
 // Valid: v is one of the schema's values.
 func (v ExternalToolState) Valid() bool {
