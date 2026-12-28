@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -303,6 +304,9 @@ func cleanupRun(root, execution string) (int, error) {
 	}
 	d := runTempDir(root, execution)
 	if _, err := os.Lstat(d); err == nil {
+		if line := goPhaseSummary(execution, filepath.Join(d, "go-phases.jsonl")); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
 		// The run's own directory is expected: only what it held counts.
 		c.bytes += treeSize(d)
 		_ = removeTree(d)

@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -103,8 +107,9 @@ type phaseLease struct {
 	Demand uint64
 }
 
-// phaseGate admits heavy phases against one work slice. No production path calls
-// it until the pilot is agreed.
+// phaseGate admits heavy phases against one work slice. Its one caller is the Go
+// compile and link wrapper (runGoPhase); no production path gives it a demand, so
+// nothing waits for memory there.
 type phaseGate struct {
 	mu   sync.Mutex
 	live map[string]phaseLease
@@ -177,4 +182,79 @@ func (g *phaseGate) Try(phase capacityPhase, request phaseLease, now func() time
 	}
 	g.live[request.ID] = request
 	return true, nil
+}
+
+// goPhaseRecord is one line of a run's Go phase log. The wrapper writes one before
+// the tool starts and one after it ends; a phase with no second line died with its
+// wrapper.
+type goPhaseRecord struct {
+	ID   string  `json:"id"`
+	Tool string  `json:"tool"`
+	Free *uint64 `json:"freeBytes,omitempty"` // headroom at start; absent is unknown
+	End  string  `json:"end,omitempty"`       // "ok", "failed" or "signal"
+	Peak uint64  `json:"peakBytes,omitempty"` // the tool's peak resident memory
+}
+
+// goPhaseLog is the run's phase log in its TMPDIR, "" outside a run.
+func goPhaseLog() string {
+	root, execution := os.Getenv(runOwnerKey), os.Getenv(runMarkerKey)
+	if root == "" || execution == "" {
+		return ""
+	}
+	return filepath.Join(runTempDir(root, execution), "go-phases.jsonl")
+}
+
+// goPhaseSummary is the run's line for the executor log, "" when it has no phase.
+// The run writes the file, so only counts and numbers leave it. A phase "would
+// refuse" when its peak was over the headroom at its start.
+func goPhaseSummary(execution, path string) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return ""
+	}
+	var compiles, links, compilePeak, linkPeak, refused, unknown, failed, signalled uint64
+	open := map[string]*uint64{}
+	// ponytail: the first 8 MiB, some 30000 phases; stream further if a run ever logs more.
+	lines := bufio.NewScanner(io.LimitReader(f, 8<<20))
+	for lines.Scan() {
+		var r goPhaseRecord
+		if json.Unmarshal(lines.Bytes(), &r) != nil || r.Tool != "compile" && r.Tool != "link" {
+			continue
+		}
+		if r.End == "" {
+			open[r.ID] = r.Free
+			continue
+		}
+		free, ok := open[r.ID]
+		if !ok {
+			continue
+		}
+		delete(open, r.ID)
+		if r.Tool == "compile" {
+			compiles, compilePeak = compiles+1, max(compilePeak, r.Peak)
+		} else {
+			links, linkPeak = links+1, max(linkPeak, r.Peak)
+		}
+		switch {
+		case free == nil:
+			unknown++
+		case r.Peak > *free:
+			refused++
+		}
+		switch r.End {
+		case "failed":
+			failed++
+		case "signal":
+			signalled++
+		}
+	}
+	if compiles+links+uint64(len(open)) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("shadow go phases: execution=%s compile=%d compilePeakBytes=%d link=%d linkPeakBytes=%d wouldRefuse=%d unknownHeadroom=%d failed=%d signalled=%d unfinished=%d",
+		execution, compiles, compilePeak, links, linkPeak, refused, unknown, failed, signalled, len(open))
 }
