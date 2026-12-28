@@ -275,6 +275,13 @@ func accountAuthPass(app *App, q *Request) error {
 			if !accountAuthDue(b, host, now) {
 				continue
 			}
+			held, err := tightCleanupProbeHeld(q, a, host.ID, deref(b.Binding))
+			if err != nil {
+				return err
+			}
+			if held {
+				continue
+			}
 			if _, err := queueAccountInspection(q, a, *host, b.Binding, "status", accountAuthWatchdog, nil); err != nil {
 				return err
 			}

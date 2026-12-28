@@ -1539,6 +1539,15 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	if err != nil {
 		return nil, err
 	}
+	if b.Reason == "binding-absent" && b.Login == nil {
+		held, err := tightCleanupProbeHeld(q, a, host, b.Binding)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			return a, nil
+		}
+	}
 	integ, err := integrationHost(q)
 	if err != nil {
 		return nil, err
@@ -1744,7 +1753,18 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string, pro
 			return nil, fail(409, "Protected binding name is already configured")
 		}
 	}
+	legacy, _ := contract.TightCleanupBindings(host)
 	for _, m := range b.Bindings {
+		if a.Harness == "codex" && legacy != "" && m.Name == legacy {
+			// An old durable catalogue receipt may arrive after CLEAN committed.
+			settled, err := readTightCleanupStep(q, "commit", "")
+			if err != nil {
+				return nil, err
+			}
+			if settled.Ready {
+				continue
+			}
+		}
 		env := map[string]string{}
 		for k, v := range map[string]*string{"HOME": m.Environment.HOME, "CODEX_HOME": m.Environment.CODEXHOME, "CLAUDE_CONFIG_DIR": m.Environment.CLAUDECONFIGDIR, "GEMINI_HOME": m.Environment.GEMINIHOME} {
 			if v == nil {

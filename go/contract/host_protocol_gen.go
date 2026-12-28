@@ -98,11 +98,12 @@ func (v *AccountInspectCommand) Validate() error {
 }
 
 type AccountInspectPayload struct {
-	AccountId    string  `json:"accountId"`
-	Binding      *string `json:"binding,omitempty"`
-	Harness      string  `json:"harness"`
-	Mode         *string `json:"mode,omitempty"`
-	NativeHostId *string `json:"nativeHostId,omitempty"`
+	AccountId    string                `json:"accountId"`
+	Binding      *string               `json:"binding,omitempty"`
+	Harness      string                `json:"harness"`
+	Mode         *string               `json:"mode,omitempty"`
+	NativeHostId *string               `json:"nativeHostId,omitempty"`
+	TightCleanup *TightCleanupRegistry `json:"tightCleanup,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -124,6 +125,11 @@ func (v *AccountInspectPayload) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccountInspectPayload) Validate() error {
+	if v.TightCleanup != nil {
+		if err := Check(v.TightCleanup, "tightCleanup"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -201,11 +207,12 @@ func (v *AccountObservation) Validate() error {
 }
 
 type AccountReceipt struct {
-	AccountCatalogue   *AccountCatalogue   `json:"accountCatalogue,omitempty"`
-	AccountObservation *AccountObservation `json:"accountObservation,omitempty"`
-	CommandId          string              `json:"commandId"`
-	ExecutionId        string              `json:"executionId"`
-	HostId             string              `json:"hostId"`
+	AccountCatalogue   *AccountCatalogue     `json:"accountCatalogue,omitempty"`
+	AccountObservation *AccountObservation   `json:"accountObservation,omitempty"`
+	CommandId          string                `json:"commandId"`
+	ExecutionId        string                `json:"executionId"`
+	HostId             string                `json:"hostId"`
+	TightCleanup       *TightCleanupRegistry `json:"tightCleanup,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -217,6 +224,11 @@ func (v *AccountReceipt) Validate() error {
 	}
 	if v.AccountObservation != nil {
 		if err := Check(v.AccountObservation, "accountObservation"); err != nil {
+			return err
+		}
+	}
+	if v.TightCleanup != nil {
+		if err := Check(v.TightCleanup, "tightCleanup"); err != nil {
 			return err
 		}
 	}
@@ -4818,6 +4830,18 @@ type TeardownOutput struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TeardownOutput) Validate() error {
+	return nil
+}
+
+type TightCleanupRegistry struct {
+	After   *string `json:"after,omitempty"`
+	Before  *string `json:"before,omitempty"`
+	Phase   string  `json:"phase"`
+	Release string  `json:"release"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TightCleanupRegistry) Validate() error {
 	return nil
 }
 
