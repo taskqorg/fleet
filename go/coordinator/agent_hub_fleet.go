@@ -28,6 +28,7 @@ var hubFleetOps = []string{
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_ask", "question_answer", "problem_recover", "problem_history",
 	"session_start",
+	tightCleanupOperation,
 	agentPreferenceGet, agentPreferenceSet,
 }
 
@@ -71,6 +72,13 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if !ok || declaredAuth(&Request{person: person}, name) != nil || hubProjectWrite(name) && !fullAccess(person) {
 			continue
 		}
+		scope := projects
+		if name == tightCleanupOperation {
+			if !person.Owner || !slices.Contains(projects, tightCleanupProject) {
+				continue
+			}
+			scope = []string{tightCleanupProject}
+		}
 		schema := recOf(op.InputSchema)
 		props := recOf(schema["properties"])
 		if name == "session_start" {
@@ -90,7 +98,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 				Description: "Start a task-linked Fleet web managed verification. Use projectId fleet, siteTargetId web, access read and branch false."})
 			continue
 		}
-		props["projectId"] = jsonBytes(hubProjectProp(projects))
+		props["projectId"] = jsonBytes(hubProjectProp(scope))
 		// The hub binds collection reads to one project, including for owners.
 		delete(props, "projectIds")
 		delete(props, "excludeProjectIds")
@@ -180,6 +188,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	}
 	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call}
+	if name == tightCleanupOperation {
+		q.agent = "agent-connection:" + call.auth.connID
+	}
 	out, err := a.runOp(q, name, jsonBytes(body), nil)
 	if v, ok := out.(contract.AccessGrantView); ok { // connection details are never read by an outside agent
 		v.Recipe, v.Credential, v.User, v.Error, v.Probe, v.People, v.Groups = []string{}, nil, "", nil, nil, nil, nil

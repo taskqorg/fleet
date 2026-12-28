@@ -3674,10 +3674,19 @@ const checkoutOriginRepositoryWait = "Checkout origin verification needs exactly
 
 // taskWorkerOperationNames: the Fleet operations a task run without the profile's full set gets. A Fleet reader-watch
 // task also reads its linked problems and their delivery, under the run's own grants and RLS (T-FLT-1202).
-func taskWorkerOperationNames(q *Request, task string) []string {
+func taskWorkerOperationNames(q *Request, task string, person *Person) []string {
 	names := []string{"questions_withdraw", "analytics_series", "analytics_series_expand", liveIndicesOperation, "analytics_task_time", "live_host_history"}
-	if t, err := taskLoad(q, task); err == nil && deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
+	t, err := taskLoad(q, task)
+	if err != nil {
+		return names
+	}
+	if deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
 		names = append(names, "problem_get", "delivery_status")
+	}
+	// Expose the one-time operation and its existing proof probe to its owning worker.
+	// Operation authorization uses the live actor and scope, not the task code.
+	if person.Owner && deref(t.ProjectID) == tightCleanupProject && deref(t.Code) == "T-FLT-1697" {
+		names = append(names, tightCleanupOperation, "subscription_limits_refresh")
 	}
 	return names
 }
@@ -3964,7 +3973,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if toolPerson != nil && (task != "" || hasAgreement) && deref(d.ProjectID) != "" {
 			var names []string
 			if task != "" {
-				names = taskWorkerOperationNames(q, task)
+				names = taskWorkerOperationNames(q, task, toolPerson)
 			}
 			if hasAgreement {
 				names = append(names, "fplan_get", "fplan_apply")
