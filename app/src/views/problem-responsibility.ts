@@ -26,7 +26,7 @@ export function formatUtcDeadline(iso?: string | null): string | undefined {
 
 export function problemGroupKey(p: ProblemRow): ProblemGroupKey {
   if (p.phase === 'snoozed') return 'snoozed';
-  const needsYou = !p.ownerBotId || !!p.ownerPaused
+  const needsYou = !!p.ownerPaused
     || (p.responsibility ? p.responsibility.next === 'owner' : p.phase === 'escalated');
   if (needsYou) return 'needs_you';
   if (p.phase === 'stuck' || p.severity === 'critical') return 'stuck';
@@ -45,15 +45,17 @@ function questionRecipientName(exits: readonly ProblemWaitExit[]): string | unde
 
 export function problemResponsibilityChip(
   p: ProblemRow,
-  fallback: (p: ProblemRow) => { text: string; tone: Tone },
+  confirmed = true,
 ): { text: string; tone: Tone } {
   if (p.phase === 'snoozed') return { text: 'Snoozed', tone: 'neutral' };
   const r = p.responsibility;
-  if (!r) return fallback(p);
-  if (!r.coordinatorHold) {
+  if (!r) return { text: 'Next step unknown', tone: 'neutral' };
+  const liveRun = !r.coordinatorHold && (r.activity === 'running' || r.activity === 'preparing' || r.activity === 'waiting');
+  if (liveRun) {
+    if (!confirmed) return { text: 'Observation unconfirmed', tone: 'neutral' };
     if (r.activity === 'running') return { text: 'Running now', tone: 'running' };
     if (r.activity === 'preparing') return { text: 'Preparing run', tone: 'running' };
-    if (r.activity === 'waiting') return { text: 'Waiting for artifacts', tone: 'neutral' };
+    return { text: 'Waiting for artifacts', tone: 'neutral' };
   }
   switch (r.next) {
     case 'owner':
@@ -78,14 +80,16 @@ export function problemResponsibilityChip(
   }
 }
 
-export function problemNextStepLabel(p: ProblemRow): string {
+export function problemNextStepLabel(p: ProblemRow, confirmed = true): string {
   if (p.state === 'closed') return `Closed · ${p.closeReason ?? 'cleared'}`;
   const r = p.responsibility;
-  if (!r) return p.ownerName ?? 'Unknown';
-  if (!r.coordinatorHold) {
+  if (!r) return 'Unknown';
+  const liveRun = !r.coordinatorHold && (r.activity === 'running' || r.activity === 'preparing' || r.activity === 'waiting');
+  if (liveRun) {
+    if (!confirmed) return 'Observation unconfirmed';
     if (r.activity === 'running') return 'Running now';
     if (r.activity === 'preparing') return 'Preparing run';
-    if (r.activity === 'waiting') return 'Waiting for artifacts';
+    return 'Waiting for artifacts';
   }
   switch (r.next) {
     case 'owner':
@@ -107,24 +111,31 @@ export function problemNextStepLabel(p: ProblemRow): string {
   }
 }
 
-export function problemConfirmedActionLabel(p: ProblemRow): string {
+export function problemConfirmedActionLabel(p: ProblemRow, confirmed = true): string {
   if (p.state === 'closed') return `Closed · ${p.closeReason ?? 'cleared'}`;
   const r = p.responsibility;
-  if (!r) return p.note || 'No action confirmed';
+  if (!r) return 'No action confirmed';
   let base: string;
   switch (r.recordedAction) {
-    case 'handed_up':
-      base = `${p.held?.by || p.ownerName || 'Duty'} handed off the Problem`;
+    case 'handed_up': {
+      const by = p.held?.by?.trim();
+      base = by ? `${by} handed off the Problem` : 'Handoff recorded';
       break;
-    case 'held':
-      base = p.held?.by ? `Held by ${p.held.by}` : 'Coordinator hold recorded';
+    }
+    case 'held': {
+      const by = p.held?.by?.trim();
+      base = by ? `Held by ${by}` : 'Coordinator hold recorded';
       break;
+    }
     case 'delivered':
       base = 'Delivered to the assigned run';
       break;
     default:
       base = 'No action confirmed';
       break;
+  }
+  if (!confirmed && r.recordedAction === 'delivered') {
+    return `${base} · observation unconfirmed`;
   }
   if (!r.coordinatorHold && r.activity === 'waiting_to_start') {
     return `${base} · waiting to start`;
@@ -190,6 +201,16 @@ export function problemAssignedDutyLabel(p: ProblemRow): string {
   if (!p.ownerBotId) return 'No bot assigned';
   if (p.ownerPaused) return `${p.ownerName ?? 'Assigned bot'} (paused)`;
   return p.ownerName ?? 'Assigned bot';
+}
+
+export function problemQuestionTarget(p: ProblemRow): string | undefined {
+  if (p.questionId?.trim()) return p.questionId.trim();
+  const exits = p.responsibility?.exits;
+  if (!exits) return undefined;
+  const ownerExit = exits.find(e => e.kind === 'owner_question' && safeRef(e.ref));
+  if (ownerExit) return safeRef(ownerExit.ref);
+  const questionExit = exits.find(e => e.kind === 'question' && safeRef(e.ref));
+  return questionExit ? safeRef(questionExit.ref) : undefined;
 }
 
 export function problemQuestionButtonLabel(p: ProblemRow): string {
