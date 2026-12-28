@@ -150,7 +150,7 @@ func hubRoutes(q *Request, p *Person, projects []agentHubProject) ([]hubRoute, e
 				write = append(write, g.Project)
 			}
 		}
-		if len(write) == 0 {
+		if len(write) == 0 || isViewer(p) { // a viewer writes nothing, whatever level its grant has
 			continue
 		}
 		route := hubRoute{ProjectID: project.ID, Route: "local", Connection: youtrackConnection, Tools: []string{"attachment_add"}, LocalAgents: holders,
