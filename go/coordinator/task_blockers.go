@@ -341,6 +341,41 @@ func reconcileTaskBlocker(q *Request, row db.Question) error {
 	return err
 }
 
+func taskBlockerDeliveryPending(q *Request, taskID string, pr deliveryMergedPR, observed time.Time, fact string) (bool, error) {
+	if fact == "" || observed.IsZero() || pr.URL == "" || !validCommitSHA(pr.HeadSHA) {
+		return false, nil
+	}
+	rows, err := q.db().TaskOpenTechnicalBlockers(q.ctx(), &taskID)
+	if err != nil {
+		return false, err
+	}
+	key := sha256Text(pr.URL + "\x00" + pr.HeadSHA + "\x00" + fact)
+	for _, candidate := range rows {
+		row, err := q.db().TaskQuestionForAnswer(q.ctx(), candidate.ID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.State != db.QuestionStateOpen || row.TombstonedAt != nil || observed.Before(row.AskedAt)) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		data, err := taskBlockerDataOf(row)
+		if err != nil {
+			return false, err
+		}
+		if _, seen := data.BlockerDelivery[key]; seen {
+			continue
+		}
+		botID := data.BlockerBot
+		if id, ok := strings.CutPrefix(deref(row.AddressedTo), "bot:"); ok {
+			botID = id
+		}
+		if botID != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, observed time.Time, fact string) error {
 	if fact == "" || observed.IsZero() || pr.URL == "" || !validCommitSHA(pr.HeadSHA) {
 		return nil

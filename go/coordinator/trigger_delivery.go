@@ -101,12 +101,13 @@ func deliveryWatchMatches(c change, scopes []deliveryTriggerScope) (bool, error)
 	return false, nil
 }
 
-func recordDeliveryStageChanges(q *Request, before deliverySnapshot, after deliveryState) error {
+func deliveryStageChanges(beforeRepos map[string]deliverySnapRepo, after deliveryState) []db.DeliveryStageChangeParams {
+	var changes []db.DeliveryStageChangeParams
 	for key, repo := range after.repos {
 		if repo.problem != "" {
 			continue
 		}
-		priorRepo := before.Repos[key]
+		priorRepo := beforeRepos[key]
 		priorStages := make(map[string]contract.DeliveryStage, len(priorRepo.Items))
 		for _, item := range priorRepo.Items {
 			priorStages[item.Url] = item.Stage
@@ -119,12 +120,20 @@ func recordDeliveryStageChanges(q *Request, before deliverySnapshot, after deliv
 				if priorStages[item.Url] == item.Stage && slices.Contains(priorRepo.Projects, project) {
 					continue
 				}
-				if err := q.db().DeliveryStageChange(q.ctx(), db.DeliveryStageChangeParams{
-					ID: item.Url, ProjectID: &project, DeliveryWatchStage: ptr(string(item.Stage)),
-				}); err != nil {
-					return err
-				}
+				p := project
+				changes = append(changes, db.DeliveryStageChangeParams{
+					ID: item.Url, ProjectID: &p, DeliveryWatchStage: ptr(string(item.Stage)),
+				})
 			}
+		}
+	}
+	return changes
+}
+
+func writeDeliveryStageChanges(q *Request, changes []db.DeliveryStageChangeParams) error {
+	for _, change := range changes {
+		if err := q.db().DeliveryStageChange(q.ctx(), change); err != nil {
+			return err
 		}
 	}
 	return nil

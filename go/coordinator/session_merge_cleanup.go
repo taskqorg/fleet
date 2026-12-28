@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"maps"
 	"regexp"
 	"slices"
@@ -30,7 +31,7 @@ func appendSessionMerge(merges []sessionMergeEvidence, project, branch, head, at
 	return append(merges, sessionMergeEvidence{project, match[1], branch, head, mergedAt})
 }
 
-func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
+func deduplicateSessionMerges(merges []sessionMergeEvidence) []byte {
 	if len(merges) == 0 {
 		return nil
 	}
@@ -41,5 +42,29 @@ func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
 			bySession[key] = merge
 		}
 	}
-	return q.db().RecordSessionMerges(q.ctx(), jsonBytes(slices.Collect(maps.Values(bySession))))
+	return jsonBytes(slices.Collect(maps.Values(bySession)))
+}
+
+func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
+	payload := deduplicateSessionMerges(merges)
+	if len(payload) == 0 {
+		return nil
+	}
+	return q.db().RecordSessionMerges(q.ctx(), payload)
+}
+
+func recordSessionMergesSplit(ctx context.Context, a *App, payload []byte) error {
+	if len(payload) == 0 {
+		return nil
+	}
+	var pending bool
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		pending, err = q.db().SessionMergesPending(q.ctx(), payload)
+		return err
+	}); err != nil || !pending {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return q.db().RecordSessionMerges(q.ctx(), payload)
+	})
 }

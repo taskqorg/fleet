@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,11 +20,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// observeTaskDeliveries records authoritative correlations in the same transaction as the delivery snapshot.
-func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
+// observeTaskDeliveries discovers delivery correlations in a read transaction
+// outside GLOBAL and applies each needed mutation in a short, scoped write transaction.
+func observeTaskDeliveries(ctx context.Context, a *App, repos map[string]*deliveryRepo) error {
 	var candidates []deliveryMergedPR
 	reposByURL := map[string]*deliveryRepo{}
-	deployments := map[string]*gitLabDeployment{}
 	for _, repo := range repos {
 		if repo == nil || repo.problem != "" {
 			continue
@@ -30,24 +32,6 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 		for _, pr := range repo.delivered {
 			candidates = append(candidates, pr)
 			reposByURL[pr.URL] = repo
-		}
-		if slices.ContainsFunc(repo.delivered, gitLabMerge) {
-			for _, project := range repo.projects {
-				d, err := parseGitLabDeployment(projectSettingsOf(q, project)["delivery"])
-				if err != nil {
-					return err
-				}
-				deployments[project] = d
-				prs := make([]deliveryMergedPR, 0, len(repo.delivered))
-				for _, pr := range repo.delivered {
-					prs = append(prs, applyGitLabInstallation(d, pr, repo.gitLabInstalls[project][pr.MergeSHA]))
-				}
-				if err := wakeLandedProblemFixes(q, []string{project}, prs); err != nil {
-					return err
-				}
-			}
-		} else if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
-			return err
 		}
 		for _, it := range repo.items {
 			if reposByURL[it.Url] != nil {
@@ -62,77 +46,193 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		return nil
+	hasMovedGitLab := slices.ContainsFunc(candidates, func(pr deliveryMergedPR) bool {
+		return gitLabMerge(pr) && pr.gitLabPatchFrom != "" && !pr.gitLabPatchSame
+	})
+
+	type pendingTaskMatch struct {
+		match      taskDeliveryMatch
+		pr         deliveryMergedPR
+		observed   time.Time
+		fact       string
+		observedAt time.Time
 	}
-	if err := rebasedMergeMismatches(q, candidates); err != nil {
-		return err
-	}
-	matches, err := findTaskDeliveryMatches(q, candidates)
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(matches, func(a, b taskDeliveryMatch) int { return strings.Compare(a.taskID, b.taskID) })
-	for _, match := range matches {
-		repo := reposByURL[match.pr.URL]
-		if !slices.Contains(repo.projects, match.projectID) {
-			continue
+	var landedProblemIDs []string
+	var pendingMatches []pendingTaskMatch
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		deployments := map[string]*gitLabDeployment{}
+		seenLanded := map[string]bool{}
+		for _, repo := range repos {
+			if repo == nil || repo.problem != "" {
+				continue
+			}
+			if slices.ContainsFunc(repo.delivered, gitLabMerge) {
+				for _, project := range repo.projects {
+					d, err := parseGitLabDeployment(projectSettingsOf(q, project)["delivery"])
+					if err != nil {
+						return err
+					}
+					deployments[project] = d
+					prs := make([]deliveryMergedPR, 0, len(repo.delivered))
+					for _, pr := range repo.delivered {
+						prs = append(prs, applyGitLabInstallation(d, pr, repo.gitLabInstalls[project][pr.MergeSHA]))
+					}
+					rows, err := linkedProblemLandings(q, []string{project}, prs)
+					if err != nil {
+						return err
+					}
+					for _, row := range rows {
+						if !seenLanded[row.ID] {
+							seenLanded[row.ID] = true
+							landedProblemIDs = append(landedProblemIDs, row.ID)
+						}
+					}
+				}
+			} else {
+				rows, err := linkedProblemLandings(q, repo.projects, repo.delivered)
+				if err != nil {
+					return err
+				}
+				for _, row := range rows {
+					if !seenLanded[row.ID] {
+						seenLanded[row.ID] = true
+						landedProblemIDs = append(landedProblemIDs, row.ID)
+					}
+				}
+			}
 		}
-		t, err := taskLoad(q, match.taskID)
-		if errors.Is(err, errNotFound) {
-			continue
+		if len(candidates) == 0 {
+			return nil
 		}
+		matches, err := findTaskDeliveryMatches(q, candidates)
 		if err != nil {
 			return err
 		}
-		pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
-		fact, observed := taskBlockerDeliveryFact(pr, repo.ci)
-		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
-			return err
+		slices.SortFunc(matches, func(x, y taskDeliveryMatch) int { return strings.Compare(x.taskID, y.taskID) })
+		for _, match := range matches {
+			repo := reposByURL[match.pr.URL]
+			if !slices.Contains(repo.projects, match.projectID) {
+				continue
+			}
+			t, err := taskLoad(q, match.taskID)
+			if errors.Is(err, errNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
+			fact, observed := taskBlockerDeliveryFact(pr, repo.ci)
+			observedAt := pr.linkedStartedAt
+			if observedAt.IsZero() {
+				observedAt = repo.ci.OpenListStartedAt
+			}
+			blockerPending, err := taskBlockerDeliveryPending(q, t.ID, pr, observed, fact)
+			if err != nil {
+				return err
+			}
+			proofNeedsWrite := blockerPending
+			if !proofNeedsWrite {
+				proofNeedsWrite, err = retainTaskDeliveryNeedsWrite(q, t, pr, observedAt)
+				if err != nil {
+					return err
+				}
+			}
+			if proofNeedsWrite {
+				pendingMatches = append(pendingMatches, pendingTaskMatch{
+					match: match, pr: pr, observed: observed, fact: fact, observedAt: observedAt,
+				})
+			}
 		}
-		observedAt := pr.linkedStartedAt
-		if observedAt.IsZero() {
-			observedAt = repo.ci.OpenListStartedAt
-		}
-		if err := retainTaskDelivery(q, t, pr, observedAt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
-	return retainTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
-}
-
-func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) error {
-	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
-	var err error
-	t, err = taskLoad(q, t.ID)
-	if err != nil {
-		return err
+
+	var failed error
+	if len(landedProblemIDs) > 0 {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return wakeFixedProblems(q, landedProblemIDs)
+		}))
 	}
+	if hasMovedGitLab {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return rebasedMergeMismatches(q, candidates)
+		}))
+	}
+	for _, pm := range pendingMatches {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := q.db().TaskLifecycleLock(q.ctx(), pm.match.taskID); err != nil {
+				return err
+			}
+			t, err := taskLoad(q, pm.match.taskID)
+			if errors.Is(err, errNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if t.AcceptedAt != nil || (t.State != db.TaskStateQueued && t.State != db.TaskStateInProgress &&
+				t.State != db.TaskStateWaiting && t.State != db.TaskStatePaused) {
+				return nil
+			}
+			// Re-verify replacement publication under the task lock so a concurrent publication cannot be overwritten.
+			pubs, err := q.db().DeliveryReplacementPublications(q.ctx(), []string{pm.match.projectID})
+			if err != nil {
+				return err
+			}
+			for i := range pubs {
+				if pubs[i].TaskID != t.ID {
+					continue
+				}
+				ref, err := url.Parse(pm.pr.URL)
+				if err != nil || !strings.EqualFold(ref.Hostname(), pubs[i].Host) || !strings.EqualFold(pm.pr.Repo, pubs[i].Repo) ||
+					pm.pr.Number != pubs[i].Number ||
+					!strings.EqualFold(pm.pr.HeadSHA, pubs[i].HeadSha) && !rebasedPublishedMerge(pm.pr, pubs[i].Branch, pubs[i].HeadSha) {
+					return nil
+				}
+			}
+			if err := observeTaskBlockerDelivery(q, t.ID, pm.pr, pm.observed, pm.fact); err != nil {
+				return err
+			}
+			return retainTaskDelivery(q, t, pm.pr, pm.observedAt)
+		}))
+	}
+	return failed
+}
+
+type taskDeliveryPlan struct {
+	action          string // "", "wake", "put"
+	previous        db.TaskDeliveryResult
+	old             deliveryMergedPR
+	pr              deliveryMergedPR
+	landing         deliveryMergedPR
+	gitLabMergeOnly bool
+	key             string
+	proof           []byte
+}
+
+func prepareTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) (taskDeliveryPlan, error) {
+	var plan taskDeliveryPlan
 	verdict, err := deliveryProofVerdict(q, t, deliveryProofFingerprint(pr))
 	if err != nil || verdict.ID != "" {
-		return err
+		return plan, err
 	}
 	previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return plan, err
 	}
 	incoming := pr
 	var old deliveryMergedPR
 	if previous.TaskID != "" {
 		old, err = scopedRetainedDelivery(q, previous)
 		if err != nil {
-			return err
+			return plan, err
 		}
 		if !old.Delivered && gitLabMerge(old) && deref(previous.ProjectID) == deref(t.ProjectID) {
 			recorded, err := retainedDelivery(previous)
 			if err != nil {
-				return err
+				return plan, err
 			}
 			if taskDeliveryInstalled(recorded) {
 				old = recorded // Current deploy policy does not erase prior installation.
@@ -146,11 +246,12 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 			old.Branch == incoming.Branch && old.HeadSHA != incoming.HeadSHA &&
 			failedRecoveryDeliveryStage(contract.DeliveryStage(old.Stage)) &&
 			openRecoveryDeliveryStage(contract.DeliveryStage(incoming.Stage)) && taskDeliveryPending(contract.DeliveryStage(incoming.Stage)) {
-			return wakeTask(q, t.ID)
+			plan.action = "wake"
+			return plan, nil
 		}
 		priorAt := deliveryProofObservedAt(previous)
 		if !priorAt.IsZero() && (sourceObservation[0].IsZero() || sourceObservation[0].Before(priorAt)) {
-			return nil
+			return plan, nil
 		}
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
@@ -166,7 +267,7 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
 		(!pr.Delivered || gitLabMergeOnly || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
-			return nil // A discarded branch cannot supersede confirmed delivery.
+			return plan, nil // A discarded branch cannot supersede confirmed delivery.
 		}
 		if old.RollbackConfirmed && !pr.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA &&
 			old.MergeSHA == pr.MergeSHA && old.Release == pr.Release {
@@ -212,13 +313,79 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 			observation = prior.UTC().Format(time.RFC3339Nano)
 		}
 	}
+	plan = taskDeliveryPlan{
+		action:          "put",
+		previous:        previous,
+		old:             old,
+		pr:              pr,
+		landing:         landing,
+		gitLabMergeOnly: gitLabMergeOnly,
+		key:             key,
+		proof:           jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered, SnapObservedAt: observation}),
+	}
+	return plan, nil
+}
+
+// retainTaskDeliveryNeedsWrite uses the same preparation predicate as retainTaskDeliveryObservation
+// to skip no-op GLOBAL write transactions when the delivery proof is already current.
+func retainTaskDeliveryNeedsWrite(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) (bool, error) {
+	plan, err := prepareTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
+	if err != nil || plan.action == "" {
+		return false, err
+	}
+	if plan.action == "wake" {
+		return true, nil
+	}
+	if plan.pr.Delivered && t.Code != nil && t.ProjectID != nil {
+		landing := plan.landing
+		if plan.gitLabMergeOnly || !landing.Delivered {
+			landing = plan.pr
+		}
+		landing.URL = *t.Code
+		if rows, err := linkedProblemLandings(q, []string{*t.ProjectID}, []deliveryMergedPR{landing}); err != nil || len(rows) > 0 {
+			return len(rows) > 0, err
+		}
+	}
+	if plan.previous.TaskID == "" || plan.previous.VerificationKey != plan.key {
+		return true, nil
+	}
+	var prevCanon, nextCanon any
+	if json.Unmarshal(plan.previous.Proof, &prevCanon) == nil && json.Unmarshal(plan.proof, &nextCanon) == nil {
+		if bytes.Equal(jsonBytes(prevCanon), jsonBytes(nextCanon)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
+	return retainTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
+}
+
+func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) error {
+	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+		return err
+	}
+	var err error
+	t, err = taskLoad(q, t.ID)
+	if err != nil {
+		return err
+	}
+	plan, err := prepareTaskDeliveryObservation(q, t, pr, reconciled, sourceObservation...)
+	if err != nil || plan.action == "" {
+		return err
+	}
+	if plan.action == "wake" {
+		return wakeTask(q, t.ID)
+	}
 	n, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered, SnapObservedAt: observation}),
-		VerificationKey: key,
+		TaskID: t.ID, ProjectID: t.ProjectID, Proof: plan.proof,
+		VerificationKey: plan.key,
 	})
 	if err != nil {
 		return err
 	}
+	old, pr, landing := plan.old, plan.pr, plan.landing
 	if n != 0 && minorUITask(t) && backendOnlyInstalledChange(pr) &&
 		(!backendOnlyInstalledChange(old) || old.URL != pr.URL || old.HeadSHA != pr.HeadSHA || old.MergeSHA != pr.MergeSHA) {
 		if err := audit(q, "task:"+t.ID, "installed_backend_file_scope", nil, pr,
@@ -227,7 +394,7 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 		}
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
-		if gitLabMergeOnly || !landing.Delivered {
+		if plan.gitLabMergeOnly || !landing.Delivered {
 			landing = pr
 		}
 		landing.URL = *t.Code

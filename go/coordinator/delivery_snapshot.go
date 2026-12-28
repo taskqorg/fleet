@@ -21,7 +21,7 @@ type deliverySnapshot struct {
 	RefreshedAt          *string                     `json:"refreshedAt"`
 	Source               contract.DeliverySource     `json:"source"`
 	Repos                map[string]deliverySnapRepo `json:"repos"`
-	Samples              []contract.DeliverySample   `json:"samples"`
+	Samples              []contract.DeliverySample   `json:"samples,omitempty"`
 	NotificationBaseline *deliverySnapshot           `json:"notificationBaseline,omitempty"`
 	NotificationProjects map[string]bool             `json:"notificationProjects,omitempty"`
 }
@@ -57,7 +57,8 @@ func (p deliverySnapPR) deliveryMerge() deliveryMergedPR {
 }
 
 func snapshotOf(s deliveryState) deliverySnapshot {
-	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, Samples: s.samples}
+	// Samples already live in delivery_sample and are restored from it on startup.
+	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}}
 	for key, r := range s.repos {
 		prs := []deliverySnapPR{}
 		for _, pr := range r.delivered {
@@ -91,9 +92,14 @@ func (s deliverySnapshot) state() deliveryState {
 // deliveryRestore: the stored state becomes deliveryLast when no pass has run in this process yet.
 func deliveryRestore(ctx context.Context, a *App) {
 	var raw []byte
+	var samples []contract.DeliverySample
 	err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		raw, err = q.db().DeliverySnapshotGet(q.ctx())
+		if err != nil {
+			return err
+		}
+		samples, err = loadDeliverySamples(q, time.Now().Add(-24*time.Hour))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -107,6 +113,9 @@ func deliveryRestore(ctx context.Context, a *App) {
 	if err := json.Unmarshal(raw, &s); err != nil || s.Source == "" {
 		log.Printf("delivery snapshot: unreadable: %v", err)
 		return
+	}
+	if len(s.Samples) == 0 && len(samples) > 0 {
+		s.Samples = samples
 	}
 	deliveryMu.Lock()
 	if deliveryLast.source == contract.DeliverySourceNone {
@@ -124,23 +133,31 @@ func deliveryRestore(ctx context.Context, a *App) {
 	deliveryMu.Unlock()
 }
 
-func deliverySaveWithNotificationRetry(q *Request, s deliveryState, pending *deliveryNotificationRetry) error {
-	var before deliverySnapshot
-	raw, err := q.db().DeliverySnapshotGet(q.ctx())
-	if err == nil {
-		err = json.Unmarshal(raw, &before)
-		if err != nil {
-			// The next valid snapshot repairs an unreadable baseline. Its prior stages are unknown.
-			log.Printf("delivery snapshot: cannot compare stages: %v", err)
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+func readDeliverySnapshotRepos(ctx context.Context, a *App) (map[string]deliverySnapRepo, bool, error) {
+	var raw []byte
+	err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		raw, err = q.db().DeliverySnapshotRepos(q.ctx())
 		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, true, nil
 	}
-	if err == nil || errors.Is(err, pgx.ErrNoRows) {
-		if err := recordDeliveryStageChanges(q, before, s); err != nil {
-			return err
-		}
+	if err != nil {
+		return nil, false, err
 	}
+	if len(raw) == 0 {
+		return nil, true, nil
+	}
+	var repos map[string]deliverySnapRepo
+	if err := json.Unmarshal(raw, &repos); err != nil {
+		// The next valid snapshot repairs an unreadable baseline. Its prior stages are unknown.
+		log.Printf("delivery snapshot: cannot compare stages: %v", err)
+		return nil, false, nil
+	}
+	return repos, true, nil
+}
+
+func deliverySnapshotBytes(s deliveryState, pending *deliveryNotificationRetry) []byte {
 	next := snapshotOf(s)
 	if pending != nil {
 		baseline := snapshotOf(pending.baseline)
@@ -152,11 +169,10 @@ func deliverySaveWithNotificationRetry(q *Request, s deliveryState, pending *del
 		next.NotificationBaseline = &baseline
 		next.NotificationProjects = pending.projects
 	}
-	if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(next)); err != nil {
-		return err
-	}
-	var merges []sessionMergeEvidence
-	var closedPRs []string
+	return jsonBytes(next)
+}
+
+func deliverySnapshotClosedAndMerges(s deliveryState) (closedPRs []string, merges []sessionMergeEvidence) {
 	for key, repo := range s.repos {
 		for _, pr := range repo.delivered {
 			if pr.ClosedAt != "" || pr.MergedAt != "" {
@@ -167,30 +183,14 @@ func deliverySaveWithNotificationRetry(q *Request, s deliveryState, pending *del
 			}
 		}
 	}
-	if err := releaseBotSubjects(q, "pr", closedPRs); err != nil {
-		return err
-	}
-	if err := recordSessionMerges(q, merges); err != nil {
-		return err
-	}
-	return observeTaskDeliveries(q, s.repos)
+	return closedPRs, merges
 }
 
 // restoreMissedTaskDeliveries uses the durable snapshot when the independent audit finds unowned work.
-func restoreMissedTaskDeliveries(q *Request) error {
-	raw, err := q.db().DeliverySnapshotRepos(q.ctx())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+func restoreMissedTaskDeliveries(ctx context.Context, a *App) error {
+	repos, ok, err := readDeliverySnapshotRepos(ctx, a)
+	if err != nil || !ok || len(repos) == 0 {
 		return err
 	}
-	var repos map[string]deliverySnapRepo
-	if len(raw) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(raw, &repos); err != nil {
-		return err
-	}
-	return observeTaskDeliveries(q, deliverySnapshot{Repos: repos}.state().repos)
+	return observeTaskDeliveries(ctx, a, deliverySnapshot{Repos: repos}.state().repos)
 }

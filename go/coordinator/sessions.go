@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1198,6 +1199,26 @@ func releaseBotSubjects(q *Request, kind string, ids []string) error {
 		return err
 	}
 	return releaseSettledSessions(q, sids)
+}
+
+func releaseBotSubjectsSplit(ctx context.Context, a *App, kind string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	subjects := make([]string, 0, len(ids))
+	for _, id := range ids {
+		subjects = append(subjects, kind+":"+id)
+	}
+	var sids []string
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		sids, err = q.db().BotSubjectSessionIDs(q.ctx(), subjects)
+		return err
+	}); err != nil || len(sids) == 0 {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return releaseSettledSessions(q, sids)
+	})
 }
 
 func releaseSettledSessions(q *Request, sids []string) error {
