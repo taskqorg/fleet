@@ -1083,9 +1083,6 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	}
 	sampleWorkerScope(l, e.workerSlicePath)
 	alive, lerr := workerLockAlive(l.worker.dir)
-	if lerr == nil && alive && l.worker.scoped && e.workerSlicePath != "" && l.worker.scopeOOM == 0 && !l.worker.scopeKillNoOOM {
-		l.worker.ancestorOOM = snapshotAncestorOOM(e.workerSlicePath)
-	}
 	if lerr == nil && !alive {
 		ex, hasExit, err = readWorkerExit(l.worker.dir)
 		if err != nil {
