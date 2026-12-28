@@ -27,7 +27,7 @@ For contracts such as `fleet.md`, nested config such as agent profiles, and othe
 
 ## Work an item
 
-1. Treat items with one cause as one.
+1. Treat items with one cause as one. Before you create, retry, wait on, merge or end work, judge it by [task-value](../task-value/SKILL.md).
 2. Read the dossier. Read the record itself (`problem_get`, `task_get`, `questions_list`) before you change anything: the dossier is as old as the wake. Read state through Fleet operations, not through SQL, and copy IDs from the replies. Read `problem_get.decision` even when there is no active `questionId`.
 3. Settle it:
    - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. If not, read what was merged and released since the Problem opened (`delivery_history`) and measure the signal again (a slow page: `db_explain`). If it is repaired, set `watching`. Otherwise create and release one task with the cause and your measurements; Fleet starts it. Its goal is the repair, which the worker can show before the merge. The time after the release is yours: when the task is done, set `watching`. The worker has no `db_explain` or `telemetry_trace`: never ask it to use them.
