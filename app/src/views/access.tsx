@@ -216,7 +216,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
     <Show when={readError()}>{e => <ErrorBanner text={e().text} onRetry={e().retry} />}</Show>
     {inlineFlow()}
     {/* An empty list is left out of the reply. */}
-    <ExternalAgents agents={external.data && (external.data.externalAgents ?? [])} error={external.error ?? undefined} onRetry={external.reload} />
+    <ExternalAgents agents={external.data ? external.data.externalAgents ?? [] : undefined} error={external.error ?? undefined} onRetry={external.reload} />
     <Show when={status.data} fallback={<Show when={!status.error}><Skeleton rows={8} /></Show>}>
       <AccessLedger items={items()} hosts={hostRuntimes()} excludeSubscriptions
         selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
