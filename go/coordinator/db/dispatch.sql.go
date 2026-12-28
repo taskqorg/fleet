@@ -1293,6 +1293,63 @@ func (q *Queries) DispQueuedIDs(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const dispQueuedRank = `-- name: DispQueuedRank :many
+SELECT e.id, coalesce(t.code,'')::text AS code, coalesce(t.project_id,'')::text AS project_id,
+ coalesce(t.priority,'')::text AS priority,
+ concat_ws('|', coalesce(e.data->'dispatch'->>'harness',''), coalesce(e.model,''),
+  coalesce(e.data->'dispatch'->>'host',''), coalesce(e.data->'dispatch'->>'account',''))::text AS resources,
+ coalesce((e.data->>'createdAt')::bigint,0)::bigint AS queued_at,
+ (SELECT count(*) FROM task_dependency d JOIN task c ON c.id=d.task_id
+  WHERE d.depends_on_task_id=t.id AND d.kind='blocks' AND c.project_id=t.project_id
+   AND c.tombstoned_at IS NULL AND c.accepted_at IS NULL AND c.held_by IS NULL
+   AND NOT task_scheduled(c.state, c.not_before, now())
+   AND (c.state='queued' OR (c.state='waiting' AND c.wait_reason='dependency'))
+   AND NOT EXISTS(SELECT 1 FROM task_dependency o JOIN task b ON b.id=o.depends_on_task_id
+    WHERE o.task_id=c.id AND o.kind='blocks' AND o.depends_on_task_id<>t.id AND NOT task_result_ready(b.id)))::int AS unlocks
+FROM execution e LEFT JOIN task t ON t.id=(SELECT coalesce(e.task_id, e.review_task_id))
+WHERE e.host_id IS NULL AND e.state='preparing' AND e.kind='agent_run'
+`
+
+type DispQueuedRankRow struct {
+	ID        string
+	Code      string
+	ProjectID string
+	Priority  string
+	Resources string
+	QueuedAt  int64
+	Unlocks   int32
+}
+
+// The facts of each queued execution that queue priority compares (queue_priority.go). unlocks counts the open tasks of
+// the same project that accepting this execution's task alone would make ready.
+func (q *Queries) DispQueuedRank(ctx context.Context) ([]DispQueuedRankRow, error) {
+	rows, err := q.db.Query(ctx, dispQueuedRank)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DispQueuedRankRow
+	for rows.Next() {
+		var i DispQueuedRankRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.ProjectID,
+			&i.Priority,
+			&i.Resources,
+			&i.QueuedAt,
+			&i.Unlocks,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dispReconciliationPut = `-- name: DispReconciliationPut :exec
 INSERT INTO reconciliation(id, payload) VALUES ($1::text, $2::jsonb)
 `

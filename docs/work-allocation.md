@@ -123,6 +123,16 @@ Placement requests a [native quota probe](designs/fleet-people-access.md#limit-h
 
 Antigravity applies the Gemini group to `gemini-*` models and the Claude and GPT group to other named models. An unknown model checks both groups. An Antigravity turn that ends with a provider quota rejection records the five-hour rejection for its model group and fails with a quota reason. Placement honors the rejection until its reported reset and checks quota before sandbox write readiness. A fresh usage observation remains visible while the rejection is active. Deleting the reporting project leaves the account’s active rejection in effect.
 
+### Queue priority
+
+A placement pass tries queued runs in the order they were queued. Queue priority (`go/coordinator/queue_priority.go`) proposes another order for the same runs; it admits nothing, and every requirement, hold, permission, limit and budget above still decides each start.
+
+- Runs trade places only with their neighbours of one project, task priority class and requested harness, model, host and account. An urgent run, a run of no task (chat, bot) and a run of unknown age keep their slot, and no run passes them.
+- A run queued 15 minutes or longer goes before every younger neighbour, oldest first. Younger runs go by the number of tasks that accepting their task alone would make ready, then by age.
+- That number counts direct `blocks` dependents of the same project that are queued, or waiting on the dependency only, not held or scheduled, with every other blocker ready. Further levels count nothing.
+- **Comparison only, the default.** The coordinator places in the queued order and logs each new difference as `queue priority … current […]; by age […]; proposed […]`, each run as `task:number`.
+- **Pilot.** `FLEET_QUEUE_PRIORITY_PROJECTS` ([configuration](configuration.md#coordinator-settings-queue-priority)) names the projects whose runs are placed in the proposed order. Clearing it restores the queued order.
+
 ### Host-only paths in the task
 
 A task whose text names an absolute path that exists on one platform only is placed on a host of that platform, or its data ships in `FLEET_INPUT_DIR`. The rule holds for the first start of a work run only: a review, and a later turn of a conversation that has already run on a host, scan no text, so a path quoted there keeps nothing from starting. A review that finds no route names the first skip and its reason.
