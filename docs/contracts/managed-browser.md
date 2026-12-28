@@ -87,16 +87,16 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   profile and restores the default of 100%. Use `zoom` at 100% to discard a staged value before launch. While 125%
   or 200% zoom is staged or active, `navigate` to a production or ungranted origin, `open_scene`, `capture_matrix`,
   and `request_outcomes` are refused before launch. The zoomed full-Chrome launch runs in the host's loopback
-  network namespace (so it can reach the run's granted `127.0.0.1:<port>` / `localhost:<port>` preview server)
-  and restricts outbound traffic to granted loopback previews through CDP `Fetch` request interception
-  (blocking redirects and subrequests to production or any non-loopback origin without attaching production
-  authority headers) plus Chromium's `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1`,
-  `--no-proxy-server`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` flags (all required by
-  the owner allowlist on Linux ACP `run-browser`), with Chromium's native sandbox enabled under
-  `fleet-browser-chrome-full`. Production navigation, `config/tool-pins.json`, and the
-  [Design verifier](../../deploy/design-verifier/README.md) continue using the release `chrome-headless-shell` pin.
-  The [Linux CI workflow](../../.github/workflows/managed-browser.yml) additionally runs the adapter and full Chrome
-  candidate in an OS-isolated loopback-only network namespace (`unshare --net`).
+  network namespace (so it can reach the run's granted `127.0.0.1:<port>` / `localhost:<port>` preview server,
+  matching ordinary `project-browser` loopback previews). It restricts page HTTP/WebSocket requests, redirects
+  and subrequests to granted loopback preview origins through CDP `Fetch` interception (without attaching
+  production authority headers), disables non-loopback host resolution (`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1`),
+  disables proxies (`--no-proxy-server`), and disables non-proxied WebRTC UDP (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`;
+  all three flags are required by the owner allowlist on Linux ACP `run-browser`), with Chromium's native sandbox
+  enabled under `fleet-browser-chrome-full`. It does not isolate raw non-CDP sockets (such as WebRTC TCP) by
+  loopback port in the shared host namespace; OS-level network namespace isolation (`unshare --net`) applies to
+  the [Linux CI workflow](../../.github/workflows/managed-browser.yml). Production navigation, `config/tool-pins.json`,
+  and the [Design verifier](../../deploy/design-verifier/README.md) continue using the release `chrome-headless-shell` pin.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app
