@@ -30,7 +30,7 @@ Process ownership has gaps. The executor tracks a run's descendants by parent li
 1.  A process started by a run does not outlive the run, whatever it forks.
 2.  A run's temporary files go with the run.
 3.  On a host where the executor has its own user, nothing that user leaves in `/tmp` survives a day.
-4.  An `mcp connection` process exits when its release is gone or its parent is gone.
+4.  An `mcp connection` process exits when its parent is gone (or stdin closes); a managed run's server also exits when its release executable is gone, while a local agent's server stays alive across release rotations until its chat session ends.
 5.  Host readings show swap, compressed memory (macOS), `/tmp` tmpfs use and the top five memory consumers, each flagged as Fleet's or not.
 6.  `host-saturation` fires on swap pressure too, and its finding names the top consumers.
 7.  Each cleanup pass records what it removed (`host.cleanup` span); each execution span carries `fleet.orphans`.
@@ -73,7 +73,7 @@ With `FLEET_TMP_SWEEP=owned` in `executor.env`, the executor removes top-level e
 
 ### 4. `mcp connection` lifetime
 
-An `mcp connection` server checks once a minute whether its executable still exists, and whether its parent pid has changed since start (its owner exited and it was reparented). If either holds, it exits. A release change removes the old release directory, so old servers end within a minute.
+An `mcp connection` server exits immediately on stdin EOF and checks once a minute whether its parent pid has changed since start (its owner exited and it was reparented). A managed run's server (started with a run file or `FLEET_EXECUTION_ID`) also checks whether its executable still exists and exits within a minute if its release directory is removed. A local agent's server (started without a run file or run marker via `~/releases/current/fleet-executor mcp connection <name>`) does not exit on release binary deletion, so long-lived Codex, Claude Code and Antigravity sessions keep working across Fleet release updates without restarting the chat or re-authenticating; new sessions start from `~/releases/current/fleet-executor` without re-running `local-agent`, and `fleet-update` still prunes old release directories normally.
 
 ### 5. Readings
 

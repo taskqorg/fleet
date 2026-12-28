@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -26,6 +28,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "mcp", "mcp-guardian", "code-shell", "shell-guard", "run-worker", "scene-chromium":
+			if os.Args[1] == "mcp" {
+				ownerCheckInterval = 20 * time.Millisecond
+			}
 			if os.Args[1] == "run-worker" {
 				// The grace only bounds a wait for an exit that the fixtures never make: shorten it, keep its order.
 				workerShutdownGrace = 750 * time.Millisecond
@@ -34,6 +39,9 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		case "mcp-fixture":
 			mcpFixture()
+			os.Exit(0)
+		case "mcp-orphan-parent":
+			mcpOrphanParent()
 			os.Exit(0)
 		}
 	}
@@ -61,4 +69,25 @@ func mcpFixture() {
 		}
 		out.Encode(M{"jsonrpc": "2.0", "id": req["id"], "result": result})
 	}
+}
+
+// mcpOrphanParent starts a child command inheriting stdin (still open in the test) and fd 3 (a sentinel pipe whose
+// close proves the child exited even if PID 1 does not reap zombies), waits for one line on the child's stdout
+// (confirming exitWithOwner recorded this parent's PID), prints the child's PID, and exits so the child is reparented
+// while its stdin pipe remains open.
+func mcpOrphanParent() {
+	cmd := exec.Command(os.Args[2], os.Args[3:]...)
+	cmd.Stdin = os.Stdin
+	cmd.ExtraFiles = []*os.File{os.NewFile(3, "sentinel")}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	_, _ = bufio.NewReader(out).ReadString('\n')
+	fmt.Println(cmd.Process.Pid)
 }
