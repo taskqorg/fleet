@@ -689,7 +689,7 @@ async function open(production = false) {
   const executable=owned ? cfg.ownedExecutor : (useZoomBrowser ? zoomExecutable : cfg.executable);
   if(!executable)throw Error('browser-owned-dependency-unready');
   zoomedBrowser = useZoomBrowser;
-  const zoomFlags = useZoomBrowser ? ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', '--no-proxy-server'] : [];
+  const zoomFlags = useZoomBrowser ? ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', '--no-proxy-server', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] : [];
   starting='no DevTools endpoint before timeout';
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
   launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,...zoomFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:dependency}:{})});

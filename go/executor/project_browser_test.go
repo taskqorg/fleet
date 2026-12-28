@@ -213,6 +213,7 @@ page.goto = async url => {
   if (url.startsWith('http://127.0.0.1:4173')) {
     assert(lastSpawnArgs.includes('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'));
     assert(lastSpawnArgs.includes('--no-proxy-server'));
+    assert(lastSpawnArgs.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'));
     refuses(await paused('https://dam.invalid/redirect'));
     sends(await paused(url), {});
     zoomURL = url.endsWith('/') ? url : url + '/';

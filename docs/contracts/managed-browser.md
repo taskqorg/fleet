@@ -86,15 +86,17 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `zoom` call is refused before changing the page. Explicitly `close` between zoom levels; `close` discards the
   profile and restores the default of 100%. Use `zoom` at 100% to discard a staged value before launch. While 125%
   or 200% zoom is staged or active, `navigate` to a production or ungranted origin, `open_scene`, `capture_matrix`,
-  and `request_outcomes` are refused before launch. The zoomed full-Chrome launch enforces loopback-only
-  network isolation with CDP `Fetch` request interception (blocking redirects and subrequests to production
-  or any non-loopback origin without attaching production authority headers) plus Chromium's
-  `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1` and `--no-proxy-server`
-  flags (required by the owner allowlist on Linux ACP `run-browser`), with Chromium's native sandbox enabled
-  under `fleet-browser-chrome-full`. Production navigation, `config/tool-pins.json`, and the
+  and `request_outcomes` are refused before launch. The zoomed full-Chrome launch runs in the host's loopback
+  network namespace (so it can reach the run's granted `127.0.0.1:<port>` / `localhost:<port>` preview server)
+  and restricts outbound traffic to granted loopback previews through CDP `Fetch` request interception
+  (blocking redirects and subrequests to production or any non-loopback origin without attaching production
+  authority headers) plus Chromium's `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1`,
+  `--no-proxy-server`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` flags (all required by
+  the owner allowlist on Linux ACP `run-browser`), with Chromium's native sandbox enabled under
+  `fleet-browser-chrome-full`. Production navigation, `config/tool-pins.json`, and the
   [Design verifier](../../deploy/design-verifier/README.md) continue using the release `chrome-headless-shell` pin.
-  The [Linux CI workflow](../../.github/workflows/managed-browser.yml) continues qualifying the adapter and full Chrome
-  candidate in an isolated loopback-only network namespace (`unshare --net`).
+  The [Linux CI workflow](../../.github/workflows/managed-browser.yml) additionally runs the adapter and full Chrome
+  candidate in an OS-isolated loopback-only network namespace (`unshare --net`).
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app

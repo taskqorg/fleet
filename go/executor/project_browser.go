@@ -66,6 +66,7 @@ const (
 	zoomChromium                 = "fleet-browser-zoom-chromium"
 	fullChromeZoomSHA256         = "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e"
 	zoomLoopbackHostResolverFlag = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+	zoomDisableWebRTCUDPFlag     = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 )
 
 // browserZoomExecutable returns the verified full-Chrome executable for loopback-only page zoom

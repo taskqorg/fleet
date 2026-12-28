@@ -366,7 +366,7 @@ func validOwnedBrowserArgs(dependency string, args []string) (string, error) {
 		return "", errors.New("owned browser launch flags invalid")
 	}
 	profileDir := ""
-	hasResolver, hasNoProxy := false, false
+	hasResolver, hasNoProxy, hasNoWebRTCUDP := false, false, false
 	for _, arg := range args[len(chromiumOwnedFlags):] {
 		switch {
 		case arg == "--remote-debugging-port=0", arg == "--remote-debugging-address=127.0.0.1",
@@ -375,6 +375,8 @@ func validOwnedBrowserArgs(dependency string, args []string) (string, error) {
 			hasResolver = true
 		case dependency == zoomChromium && arg == "--no-proxy-server":
 			hasNoProxy = true
+		case dependency == zoomChromium && arg == zoomDisableWebRTCUDPFlag:
+			hasNoWebRTCUDP = true
 		case strings.HasPrefix(arg, "--user-data-dir="):
 			if profileDir != "" {
 				return "", errors.New("duplicate browser profile directory")
@@ -391,7 +393,7 @@ func validOwnedBrowserArgs(dependency string, args []string) (string, error) {
 	if profileDir == "" {
 		return "", errors.New("owned browser profile directory missing")
 	}
-	if dependency == zoomChromium && (!hasResolver || !hasNoProxy) {
+	if dependency == zoomChromium && (!hasResolver || !hasNoProxy || !hasNoWebRTCUDP) {
 		return "", errors.New("zoom browser loopback isolation flags missing")
 	}
 	return profileDir, nil
