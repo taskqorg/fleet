@@ -1308,6 +1308,19 @@ func (q *Queries) DispReconciliationPut(ctx context.Context, arg DispReconciliat
 	return err
 }
 
+const dispRefusedBeforeHandOut = `-- name: DispRefusedBeforeHandOut :one
+SELECT coalesce(bool_and(winner IS NULL) AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=$1 AND c.kind IN ('start','script')), false)::boolean
+FROM route_decision WHERE execution_id=$1
+`
+
+// Placement ended the run before any host got it: no start command, and only routing decisions without a winner.
+func (q *Queries) DispRefusedBeforeHandOut(ctx context.Context, executionID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, dispRefusedBeforeHandOut, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispReviewSiblings = `-- name: DispReviewSiblings :many
 SELECT parent.id AS caller_id, review.id AS review_id
 FROM execution parent

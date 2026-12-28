@@ -885,7 +885,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if len(stops) > 0 {
 		return holdStoppedOnForge(q, t, change, stops)
 	}
-	oomSource, retry, err := automaticOOMSource(q, execution, t.ID, latest.StartedAt != nil)
+	oomSource, retry, err := automaticOOMSource(q, execution, t.ID, latest.StartedAt != nil, false)
 	if err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
@@ -898,7 +898,12 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		defer func() { q.oomRetry = nil }()
 	}
 	var refusals []string
-	for ; rung < deliveryPerson; rung++ {
+	last := deliveryPerson
+	if retry != nil && retry.Replacement {
+		// Only the conversation's own route was checked for the one replacement.
+		rung, last = deliverySameSession, deliverySameSession+1
+	}
+	for ; rung < last; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
 		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, reviewer, o.head, w.Branch)
