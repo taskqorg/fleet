@@ -217,19 +217,23 @@ func connectionNameIsNoPath(t *testing.T) {
 
 // A person's own servers and permissions stay in the settings of their Antigravity.
 func personalAntigravitySettingsStay(t *testing.T) {
-	servers := write(t, filepath.Join(t.TempDir(), "mcp_config.json"),
-		`{"mcpServers":{"own":{"command":"/x/own"},"old":{"command":"/r/fleet-executor","args":["mcp","connection","old"]}},"other":1}`)
-	if removed, err := antigravityServers(servers, "/r/fleet-executor", nil, []string{"fleet-postgres"}, io.Discard); err != nil || strings.Join(removed, ",") != "old" {
-		t.Fatalf("removed %v: %v", removed, err)
+	home := t.TempDir()
+	a, err := newLocalAgent("antigravity", home, "owner-mac-antigravity", io.Discard)
+	noErr(t, err)
+	servers := write(t, filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+		`{"mcpServers":{"own":{"command":"/x/own"},"old":{"command":"/r/fleet-executor","args":["mcp","connection","old"],"env":{"FLEET_TOKEN_FILE":"`+a.file+`"}}},"other":1}`)
+	settings := write(t, a.antigravitySettings(),
+		`{"trustedWorkspaces":["/w"],"permissions":{"allow":["mcp(own/*)","mcp(old/*)"],"deny":["x"]}}`)
+	ours, err := a.register([]string{"fleet-postgres", "own"})
+	if err != nil || strings.Join(ours, ",") != "fleet-postgres" {
+		t.Fatalf("registered %v: %v", ours, err)
 	}
 	b, err := os.ReadFile(servers)
 	noErr(t, err)
-	if doc := decM(string(b)); jStr(doc, "mcpServers", "own", "command") != "/x/own" || doc["other"] == nil {
+	if doc := decM(string(b)); jStr(doc, "mcpServers", "own", "command") != "/x/own" || jObj(doc, "mcpServers", "old") != nil || doc["other"] == nil {
 		t.Errorf("servers: %s", b)
 	}
-	settings := write(t, filepath.Join(t.TempDir(), "settings.json"),
-		`{"trustedWorkspaces":["/w"],"permissions":{"allow":["mcp(own/*)","mcp(old/*)"],"deny":["x"]}}`)
-	noErr(t, antigravityAllow("antigravity", settings, []string{"fleet-postgres"}, []string{"old"}))
+	noErr(t, antigravityAllow(settings, ours, nil))
 	b, err = os.ReadFile(settings)
 	noErr(t, err)
 	if got := enc(decM(string(b))); got != `{"permissions":{"allow":["mcp(own/*)","mcp(fleet-postgres/*)"],"deny":["x"]},"trustedWorkspaces":["/w"]}` {

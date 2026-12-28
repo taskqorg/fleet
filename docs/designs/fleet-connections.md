@@ -396,17 +396,22 @@ run its connections (§4), whatever the host's own harness settings say.
 *   **`local_agent_connect {machine, harness}`** (owner or full access; a person, not an agent): mints the token, or
     replaces its connections with the current list when it exists (`connections_token_set`, the value stays), and
     answers the one command to run on that machine. A new value is answered once, inside the command; a refresh answers
-    the command without one. `reissue: true` mints a new value and revokes the old one.
+    the command without one. `reissue: true` mints a new value and revokes the old one. Another person's live token is
+    refused (409): they, or an owner, disconnect it first.
 *   **The command:** `fleet-executor local-agent <harness>` (the token, when new, on standard input). It writes the
     token to `~/.config/fleet/tokens/<machine>-<harness>` (0600), asks the gateway for the token's connections
     (`POST /v1/call/-/connections` with the token, the one gateway path other hosts reach: the specs the snapshot
     holds) and registers one
     `fleet-executor mcp connection <name>` server per connection in the harness's own settings: Claude Code with
-    `claude mcp add-json -s user`, Codex with `codex mcp add`, Antigravity in `~/.gemini/antigravity/mcp_config.json`.
+    `claude mcp add-json -s user`, Codex with `codex mcp add`, Antigravity in `~/.gemini/config/mcp_config.json` (and the older
+    `~/.gemini/antigravity/mcp_config.json` when it exists).
     Fleet's tools are approved as Fleet runs approve them: Codex gets `approval_mode = "approve"` per tool, Antigravity
     one `permissions.allow` rule `mcp(<server>/*)` per Fleet server in `~/.gemini/antigravity-cli/settings.json`
     (owner, 2026-11-26: only Fleet's servers; nothing else in its permissions changes).
-    Servers it did not register are left alone; a server of a connection the token no longer names is removed. Without
+    A server is its own only when it runs `mcp connection <name>` with this token file; every other one, a same-named
+    one included, is left alone and reported, and one disabled by hand is not rewritten
+    ([lifecycle](../contracts/external-agents.md#7-full-client-lifecycle): `doctor`, `repair`, `uninstall`). An own
+    server of a connection the token no longer names is removed. Without
     a spec argument `mcp connection` reads its spec from the gateway at start, so a server never holds stale tools;
     it stays alive across Fleet release rotations while its parent harness and stdin stay open, while new sessions start
     from `~/releases/current/fleet-executor` ([`mcp connection` lifetime](fleet-host-cleanup.md#4-mcp-connection-lifetime)).
