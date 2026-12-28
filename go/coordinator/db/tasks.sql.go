@@ -1731,15 +1731,26 @@ func (q *Queries) TaskList(ctx context.Context, arg TaskListParams) ([]TaskListR
 
 const taskLiveWaits = `-- name: TaskLiveWaits :many
 SELECT t.id,
-  coalesce((SELECT jsonb_build_object('facts', oq.data->'wait', 'answeredBy',
-      CASE WHEN oq.addressed_to LIKE 'bot:%' THEN 'bot' WHEN oq.class='coordinator' THEN 'coordinator' END)
-    FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND oq.tombstoned_at IS NULL
-      AND question_blocks_work(oq.holds_work, oq.id, oq.task_id, oq.data)
-    ORDER BY oq.seq DESC LIMIT 1), '{}')::jsonb AS question,
+  (coalesce(asked.question, '{}') || CASE WHEN stated.wait IS NULL
+      OR coalesce(asked.asked_at > to_timestamp((stated.wait->>'at')::bigint / 1000.0), false) THEN '{}'::jsonb
+    ELSE jsonb_build_object('facts', stated.wait->'facts') END)::jsonb AS question,
   coalesce(dep.code, '')::text AS dependency, coalesce(dep.project_id, '')::text AS dependency_project,
   coalesce(t.project_id, '')::text AS project
 FROM task t LEFT JOIN LATERAL (SELECT b.code, b.project_id FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
     WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY d.depends_on_task_id LIMIT 1) dep ON true
+  LEFT JOIN LATERAL (SELECT jsonb_build_object('facts', oq.data->'wait', 'answeredBy',
+      CASE WHEN oq.addressed_to LIKE 'bot:%' THEN 'bot' WHEN oq.class='coordinator' THEN 'coordinator' END) AS question,
+      oq.asked_at
+    FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND oq.tombstoned_at IS NULL
+      AND question_blocks_work(oq.holds_work, oq.id, oq.task_id, oq.data)
+    ORDER BY oq.seq DESC LIMIT 1) asked ON true
+  LEFT JOIN LATERAL (SELECT e.data->'taskWait' AS wait FROM execution e
+    WHERE e.task_id=t.id AND e.tombstoned_at IS NULL AND e.data ? 'taskWait' AND task_primary_attempt(e)
+      AND CASE WHEN e.data->'taskWait' ? 'questionId'
+        THEN EXISTS (SELECT 1 FROM question o WHERE o.id=e.data->'taskWait'->>'questionId' AND o.state='open' AND o.tombstoned_at IS NULL)
+        ELSE NOT EXISTS (SELECT 1 FROM execution n WHERE n.task_id=t.id AND n.seq > e.seq AND n.kind='agent_run'
+          AND n.tombstoned_at IS NULL AND task_primary_attempt(n)) END
+    ORDER BY (e.data->'taskWait'->>'at')::bigint DESC, e.seq DESC LIMIT 1) stated ON true
 WHERE t.id = ANY($1::text[])
 `
 
@@ -1751,8 +1762,9 @@ type TaskLiveWaitsRow struct {
 	Project           string
 }
 
-// Live's wait facts, per open task: its latest open blocking question (an older one's facts are outdated) and one
-// predecessor that still gates it. liveWaits drops a predecessor of a project the caller cannot access.
+// Live's wait facts, per open task: its latest open blocking question (an older one's facts are outdated), the newer
+// wait a primary run stated (stateTaskWait) and one predecessor that still gates it. liveWaits drops a predecessor of
+// a project the caller cannot access.
 func (q *Queries) TaskLiveWaits(ctx context.Context, ids []string) ([]TaskLiveWaitsRow, error) {
 	rows, err := q.db.Query(ctx, taskLiveWaits, ids)
 	if err != nil {

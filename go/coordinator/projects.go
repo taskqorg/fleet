@@ -1118,6 +1118,11 @@ func init() {
 			if existing.Kind == db.QuestionKindOperatorDecision && deref(existing.RequestID) == r.RequestId && deref(existing.ProjectID) == r.ProjectId {
 				return replay(existing)
 			}
+			if r.Wait != nil && existing.State == db.QuestionStateOpen { // the question stays as asked
+				if err := stateTaskWait(q, eid, r.RequestId, existing.ID, r.Wait); err != nil {
+					return v, err
+				}
+			}
 			v = projectQuestionOf(existing)
 			v.Reused, v.Code = ptr(true), existing.Code
 			return v, nil

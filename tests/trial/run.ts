@@ -909,6 +909,35 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   await until('the changes after the restart on the stream', 5_000, () => w.changes.seen.some(e => e.id === next));
   const turns = w.turns.map(t => /smoke:\w+/.exec(t.text.slice(t.text.lastIndexOf('smoke:')))?.[0]).sort();
   assert.deepEqual(turns, ['smoke:file', 'smoke:held', 'smoke:next', 'smoke:publish', 'smoke:repeat', 'smoke:short'], 'each turn ran once');
+
+  // Wait facts on Live: stated with and without a question, and gone once the task's next run takes over.
+  const waiting = await op('task_create', {projectId: B, title: `Wait on a ${MARK} check, smoke:wait`, expectedOutcome: 'A wait.'});
+  const run = await w.turn('smoke:wait');
+  const shown = async () => (await op('live_tasks', {projectIds: [B]})).open.find((t: any) => t.id === waiting.id)?.wait?.facts;
+  const observed = {condition: 'observation window', observeUntil: '2027-01-01T00:00:00Z'};
+  const stateWait = (requestId: string, wait?: object) => run.tool('fleet', 'task_wait_set', {requestId, wait});
+  const ask = (condition: string) => run.tool('fleet', 'question_ask', {requestId: condition, text: `${condition}?`, blocker: 'technical', wait: {condition}});
+  assert.equal(await shown(), undefined, 'nothing is made up for a task that stated nothing');
+  await stateWait('window', observed);
+  await stateWait('window', observed);
+  assert.deepEqual(await shown(), observed);
+  await assert.rejects(stateWait('window', {condition: 'other'}), /identity conflict/);
+  const {id: blockerId} = await ask('first blocker');
+  assert.deepEqual(await shown(), {condition: 'first blocker'}, 'a newer question replaces the statement');
+  assert.equal((await ask('second blocker')).reused, true);
+  await stateWait('window', observed); // a late repeat
+  assert.deepEqual(await shown(), {condition: 'second blocker'});
+  run.finish('Waiting.');
+  const [waitRun] = sql(`SELECT id FROM execution WHERE kind='agent_run' AND task_id=${lit(waiting.id)}`).split('\n');
+  await succeeds(waitRun);
+  await op('question_answer', {questionId: blockerId, answer: 'smoke:resume'});
+  const resumed = await w.turn('smoke:resume');
+  assert.equal(await shown(), undefined, 'work resumed: the old facts are gone');
+  await resumed.tool('fleet', 'task_wait_set', {requestId: 'proof', wait: {condition: 'live check', reviewAt: '2027-01-02T00:00:00Z'}});
+  assert.deepEqual(await shown(), {condition: 'live check', reviewAt: '2027-01-02T00:00:00Z'});
+  await resumed.tool('fleet', 'task_wait_set', {requestId: 'proof-done'});
+  assert.equal(await shown(), undefined);
+  resumed.finish();
 });
 
 const t2 = performance.now();
