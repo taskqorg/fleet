@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	journalSynchronous = "OFF" // the test binary and its worker children: no fsync, see journalSynchronous
-	if mcpDependencyInvocation() {
+	if mcpDependencyInvocation() || goToolexecInvocation() {
 		main()
 		os.Exit(0)
 	}

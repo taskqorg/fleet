@@ -20,9 +20,10 @@ const workerSlice = "fleetwork.slice"
 const workerCPUWeight = "--property=CPUWeight=100"
 
 type workerScopeSettings struct {
-	SlicePath  string
-	Properties []string
-	Gaps       []string
+	SlicePath        string
+	SliceMemoryBytes uint64
+	Properties       []string
+	Gaps             []string
 }
 
 // Probe under the same user manager and slice as a worker. The root controller
@@ -46,6 +47,7 @@ func (e *executor) initWorkerScope() {
 	if err == nil {
 		e.workerSlicePath = settings.SlicePath
 		e.workerScopeProperties = settings.Properties
+		e.initWorkerGoTool(settings.SliceMemoryBytes)
 	} else {
 		settings.Gaps = []string{"Group OOM isolation unavailable. Workers use detached launches."}
 		fmt.Fprintln(os.Stderr, "worker scope readiness probe:", err)
@@ -77,6 +79,11 @@ func workerScopeProbe(args []string) error {
 			settings.Properties = append(settings.Properties, control.property)
 		}
 	}
+	for _, file := range []string{"memory.max", "memory.high"} {
+		if budget := memoryBytes(cgroupValue(settings.SlicePath, file)); budget > 0 && (settings.SliceMemoryBytes == 0 || budget < settings.SliceMemoryBytes) {
+			settings.SliceMemoryBytes = budget
+		}
+	}
 	if cgroupValue(scope, "memory.max") != "" {
 		raw := os.Getenv("FLEET_WORKER_MEMORY_MAX")
 		limit := memoryBytes(raw)
@@ -84,11 +91,7 @@ func workerScopeProbe(args []string) error {
 			if raw != "" {
 				settings.Gaps = append(settings.Gaps, "FLEET_WORKER_MEMORY_MAX requires a positive byte count")
 			}
-			for _, file := range []string{"memory.max", "memory.high"} {
-				if budget := memoryBytes(cgroupValue(settings.SlicePath, file)); budget > 0 && (limit == 0 || budget < limit) {
-					limit = budget
-				}
-			}
+			limit = settings.SliceMemoryBytes
 		}
 		if limit > 0 {
 			settings.Properties = append(settings.Properties, fmt.Sprintf("--property=MemoryMax=%d", limit))

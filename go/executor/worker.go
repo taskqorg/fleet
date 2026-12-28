@@ -550,6 +550,7 @@ func runWorker(args []string) error {
 
 	cmd := &exec.Cmd{Path: spec.CmdPath, Args: append([]string(nil), spec.CmdArgs...), Env: append([]string(nil), spec.CmdEnv...), Dir: spec.CmdDir}
 	passEnv(cmd, "GOMAXPROCS")
+	passWorkerGoToolEnv(cmd)
 	if capturePipe != nil {
 		if spec.Kind != "script" || spec.UseMCP || cmd.Path != exe() || len(cmd.Args) != 3 || cmd.Args[1] != "design-capture-client" {
 			return errCaptureBroker
@@ -1367,6 +1368,7 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	cmd := newCmd(exe(), e.root)
 	cmd.Args = append(cmd.Args, "run-worker", wdir)
 	setEnv(cmd, "GOMAXPROCS", workerGoProcs())
+	applyWorkerGoToolEnv(cmd, e.workerGoToolExec, e.workerGoToolLock)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err == nil {
