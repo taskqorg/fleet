@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -42,16 +43,12 @@ func captureJournalBody(c M, cmd contract.Command) string {
 }
 
 func (e *executor) run(c M) error {
-	cid, err := cmdID(c, "id")
-	if err != nil {
-		return err
-	}
-	execution, err := cmdID(c, "executionId")
-	if err != nil {
-		return err
-	}
-	session, err := workID(c) // its executionId for a host job without a session
-	if err != nil {
+	cid, idErr := cmdID(c, "id")
+	execution, executionErr := cmdID(c, "executionId")
+	session, sessionErr := workID(c) // its executionId for a host job without a session
+	if err := cmp.Or(idErr, executionErr, sessionErr); err != nil {
+		// Until all identities are validated this observation has no work scope.
+		e.recordUnadmittedCommand(obs.NewDecision(obs.DecisionRefused, obs.ReasonParameters))
 		return err
 	}
 	body := enc(c)
@@ -68,7 +65,16 @@ func (e *executor) run(c M) error {
 	if isDesignCaptureJob(cmd) {
 		body = captureJournalBody(c, cmd)
 	}
+	ctx := obs.WithRun(obs.WithRemote(e.baseCtx(), str0(cmd.Traceparent())), commandSpanRun(cmd.Run(), execution))
+	_, admission := obs.Start(ctx, "command.admission", obs.KindCheck)
+	admission.Set("fleet.command_id", cid)
 	if old, ok := e.commandBody(cid, false); ok {
+		decision := obs.NewDecision(obs.DecisionOK, obs.ReasonNone)
+		if old != body {
+			decision = obs.NewDecision(obs.DecisionRefused, obs.ReasonConflict)
+		}
+		admission.RecordDecision(decision)
+		admission.End(nil)
 		if old != body {
 			return errors.New("command identity conflict")
 		}
@@ -105,6 +111,12 @@ func (e *executor) run(c M) error {
 		return nil
 	})
 	e.cleanupMu.Unlock()
+	status := 200
+	if acceptErr != nil {
+		status = 500
+	}
+	admission.RecordDecision(obs.HTTPDecision(status, acceptErr))
+	admission.End(acceptErr)
 	if acceptErr != nil {
 		return acceptErr
 	}

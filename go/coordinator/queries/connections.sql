@@ -118,8 +118,11 @@ WHERE e.kind='tool_run' AND e.data ? 'usageKey' AND t.connection_cost IS NULL AN
 -- name: ConnTransferComplete :execrows
 -- A transfer's completion over its started row (or an upload's completed row not yet accounted): problem, the patch
 -- and its end.
-UPDATE execution SET problem= sqlc.narg(problem)::text, data=data|| @patch::jsonb,
- ended_at=started_at+make_interval(secs => sqlc.arg(ms)::bigint/1000.0) WHERE id= @id::text AND
+WITH patch AS (SELECT @patch::jsonb AS fields)
+UPDATE execution SET problem= sqlc.narg(problem)::text,
+ data=data || CASE WHEN coalesce(project_id, '') = '' THEN patch.fields - 'gatewayDecision' ELSE patch.fields END,
+ ended_at=started_at+make_interval(secs => sqlc.arg(ms)::bigint/1000.0)
+FROM patch WHERE id= @id::text AND
  (data->>'phase'='started' OR (@upload::boolean AND data->>'phase'='completed' AND NOT data ? 'uploadAccounted'));
 
 -- name: ConnTransferTotals :exec

@@ -393,12 +393,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	startedMs := nowMs()
 	q := &request{id: fmt.Sprintf("%x-%x-%x", startedMs, os.Getpid(), g.calls.Add(1)-1), connection: connectionName, tool: toolName,
 		startedMs: startedMs, begun: time.Now()}
+	admissionID := q.id
 	if t, ok := bearer(r); ok {
 		q.run, q.bearer = g.authenticate(t), t
 		if nonce := r.Header.Get(contract.GatewayWriteNonceHeader); (q.tool == "sql_execute" || q.tool == "site_call" || q.run != nil && q.run.AgentHub != nil && *q.run.AgentHub) && isHex(nonce, 32) {
 			q.id = contract.GatewayWriteCallID(t, nonce)
 		}
 	}
+	defer func() { obs.From(r.Context()).Set("fleet.call_id", q.id) }()
 	if q.run != nil {
 		// Take a slot before reading the body, and keep it through the spool and reply.
 		// A slow provider or caller must not multiply the gateway's largest working buffers.
@@ -409,9 +411,17 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer func() { <-g.callSlots }()
 			cancel()
 		case <-wait.Done():
+			// No effect reached the provider. Reserve the nonce's call ID for
+			// the retry that acquires a slot and can report the effect.
+			q.id = admissionID
 			if r.Context().Err() == nil {
 				w.Header().Set("Connection", "close")
 				g.finish(w, q, refusal(503, "error", contract.GatewayBusyCode, "the gateway is busy; retry later"), nil)
+			} else {
+				// The request reached the gateway but never acquired an admission slot.
+				line := g.line(q, refusal(499, "error", "caller-cancelled", "the caller left while waiting for admission"))
+				g.spool.append(line)
+				obs.MarkDecision(w, line.ServiceDecision())
 			}
 			return
 		}

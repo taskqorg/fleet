@@ -32,6 +32,7 @@ type CallLine struct {
 	CallFailureClasses *int64           `json:"callFailureClasses,omitempty"`
 	CallId             string           `json:"callId"`
 	Connection         string           `json:"connection"`
+	DecisionVersion    *int64           `json:"decisionVersion,omitempty"`
 	Detail             *string          `json:"detail,omitempty"`
 	Disabled           *CallKeyDisabled `json:"disabled,omitempty"`
 	ErrorCode          *string          `json:"errorCode,omitempty"`

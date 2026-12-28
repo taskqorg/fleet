@@ -850,6 +850,8 @@ type Change struct {
 	ExecutionWatchSignal *string
 	TaskWatchState       *string
 	DeliveryWatchStage   *string
+	WorkState            *string
+	WorkObservation      *Observation
 }
 
 type ClosedDeltaIdentity struct {

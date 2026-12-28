@@ -651,17 +651,20 @@ func (q *Queries) ConnToolLineage(ctx context.Context, id string) (ConnToolLinea
 }
 
 const connTransferComplete = `-- name: ConnTransferComplete :execrows
-UPDATE execution SET problem= $1::text, data=data|| $2::jsonb,
- ended_at=started_at+make_interval(secs => $3::bigint/1000.0) WHERE id= $4::text AND
- (data->>'phase'='started' OR ($5::boolean AND data->>'phase'='completed' AND NOT data ? 'uploadAccounted'))
+WITH patch AS (SELECT $5::jsonb AS fields)
+UPDATE execution SET problem= $1::text,
+ data=data || CASE WHEN coalesce(project_id, '') = '' THEN patch.fields - 'gatewayDecision' ELSE patch.fields END,
+ ended_at=started_at+make_interval(secs => $2::bigint/1000.0)
+FROM patch WHERE id= $3::text AND
+ (data->>'phase'='started' OR ($4::boolean AND data->>'phase'='completed' AND NOT data ? 'uploadAccounted'))
 `
 
 type ConnTransferCompleteParams struct {
 	Problem *string
-	Patch   []byte
 	Ms      int64
 	ID      string
 	Upload  bool
+	Patch   []byte
 }
 
 // A transfer's completion over its started row (or an upload's completed row not yet accounted): problem, the patch
@@ -669,10 +672,10 @@ type ConnTransferCompleteParams struct {
 func (q *Queries) ConnTransferComplete(ctx context.Context, arg ConnTransferCompleteParams) (int64, error) {
 	result, err := q.db.Exec(ctx, connTransferComplete,
 		arg.Problem,
-		arg.Patch,
 		arg.Ms,
 		arg.ID,
 		arg.Upload,
+		arg.Patch,
 	)
 	if err != nil {
 		return 0, err

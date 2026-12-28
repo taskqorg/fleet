@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"fleet/obs"
 )
 
 // CallFailureClassesVersion is advertised by the gateway and stamps its split query refusals.
@@ -118,4 +120,49 @@ func CallErrorCodes(class CallClass) []string {
 		}
 	}
 	return codes
+}
+
+// ServiceDecision classifies the recorded call at the boundary that returned it.
+// A timeout or cancellation can leave the provider effect unknown.
+func (l CallLine) ServiceDecision() obs.Decision {
+	if l.Outcome == CallOutcomeOk {
+		return obs.NewDecision(obs.DecisionOK, obs.ReasonNone)
+	}
+	code := ""
+	if l.ErrorCode != nil {
+		code = *l.ErrorCode
+	}
+	var d obs.Decision
+	switch code {
+	case "provider-timeout", "provider-stalled", "client-timeout", "client-stalled":
+		d = obs.NewDecision(obs.DecisionError, obs.ReasonTimeout)
+	case "caller-cancelled":
+		d = obs.NewDecision(obs.DecisionCancelled, obs.ReasonCancelled)
+	case "query-refused":
+		// The gateway's status wraps the driver refusal. It does not by itself diagnose it.
+		d = obs.NewDecision(obs.DecisionRefused, obs.ReasonUnknown)
+		if l.SqlState != nil {
+			switch *l.SqlState {
+			case "42501":
+				d.Reason = obs.ReasonPermission
+			case "42601", "42703", "42P01", "42883", "42804":
+				d.Reason = obs.ReasonParameters
+			}
+		}
+	case "provider-unreachable", "unreachable", "connection-lost", "access-db-unavailable", "no-usable-key", "all-keys-cooling-down", GatewayBusyCode, SQLReadBusy, "draining":
+		d = obs.NewDecision(obs.DecisionError, obs.ReasonUnavailable)
+	case "intake-paused", "budget-reached":
+		d = obs.NewDecision(obs.DecisionRefused, obs.ReasonUnavailable)
+	default:
+		d = obs.HTTPDecision(int(l.Status), nil)
+		if RecordedCallErrorClass(code, l.CallFailureClasses) == CallKey {
+			d = obs.NewDecision(obs.DecisionError, obs.ReasonUnavailable)
+		} else if d.Outcome == obs.DecisionOK {
+			d = obs.NewDecision(obs.DecisionError, obs.ReasonUnknown)
+		}
+	}
+	if l.Outcome == CallOutcomeUnknown {
+		d.Outcome = obs.DecisionUnknown
+	}
+	return d
 }

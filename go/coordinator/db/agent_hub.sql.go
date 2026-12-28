@@ -238,7 +238,7 @@ const hubCallGatewayLine = `-- name: HubCallGatewayLine :execrows
 UPDATE execution SET
  data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown')
   THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || $1::jsonb ELSE data END
-  || jsonb_strip_nulls($2::jsonb) || '{"gatewayLine": true}'::jsonb,
+  || (jsonb_strip_nulls($2::jsonb) - CASE WHEN coalesce(project_id, '') = '' THEN 'gatewayDecision' ELSE '' END) || '{"gatewayLine": true}'::jsonb,
  state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN $3::execution_state ELSE state END,
  problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN NULL ELSE problem END
 WHERE id = $4::text AND kind = 'tool_run' AND (data->>'tool' = 'site_call' OR data->>'hubTool' = 'connection_call') AND NOT data ? 'gatewayLine'
@@ -318,6 +318,17 @@ func (q *Queries) HubCallMerge(ctx context.Context, arg HubCallMergeParams) (Hub
 		&i.ErrorClass,
 	)
 	return i, err
+}
+
+const hubCallPayloadForMerge = `-- name: HubCallPayloadForMerge :one
+SELECT data FROM execution WHERE id = $1 AND kind = 'tool_run' FOR UPDATE
+`
+
+func (q *Queries) HubCallPayloadForMerge(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, hubCallPayloadForMerge, id)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
 }
 
 const hubSiteCallSettle = `-- name: HubSiteCallSettle :one

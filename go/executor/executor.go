@@ -1008,7 +1008,8 @@ func (e *executor) exchange() (err error) {
 // runOrFail runs one command. A command that errors before its run is live fails, and a start or input says why:
 // without the reason an execution failed with no problem and no preparation.failed event.
 func (e *executor) runOrFail(m M) error {
-	if e.baseCtx().Err() != nil {
+	if err := e.baseCtx().Err(); err != nil {
+		e.recordUnadmittedCommand(obs.HTTPDecision(0, err))
 		return nil
 	}
 	newWork := true
@@ -1018,10 +1019,18 @@ func (e *executor) runOrFail(m M) error {
 		newWork = false
 	}
 	if !e.updateDrain.Enter(newWork) {
+		e.recordUnadmittedCommand(obs.NewDecision(obs.DecisionRefused, obs.ReasonUnavailable))
 		return nil // unreceipted commands remain pending on the coordinator
 	}
 	defer e.updateDrain.Leave()
 	return e.settleCommandError(m, e.run(m))
+}
+
+// The executor made a decision before validating any of the command's identities.
+func (e *executor) recordUnadmittedCommand(decision obs.Decision) {
+	_, span := obs.Start(e.baseCtx(), "command.admission", obs.KindCheck)
+	span.RecordDecision(decision)
+	span.End(nil)
 }
 
 func (e *executor) settleCommandError(m M, err error) error {

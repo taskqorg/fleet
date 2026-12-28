@@ -30,6 +30,7 @@ import (
 	"golang.org/x/net/idna"
 
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 const (
@@ -461,6 +462,18 @@ type oauthAuthServerMeta struct {
 }
 
 func writeHubJSON(w http.ResponseWriter, status int, v any) {
+	if reply, ok := v.(hubRPCReply); ok && status == http.StatusOK {
+		switch {
+		case reply.Error != nil && reply.Error.Code == -32601:
+			obs.MarkDecision(w, obs.NewDecision(obs.DecisionRefused, obs.ReasonParameters))
+		case reply.Error != nil:
+			obs.MarkDecision(w, obs.NewDecision(obs.DecisionError, obs.ReasonUnknown))
+		default:
+			if result, ok := reply.Result.(hubCallResult); ok && result.decision.Version != 0 {
+				obs.MarkDecision(w, result.decision)
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)

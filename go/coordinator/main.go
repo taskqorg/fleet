@@ -649,6 +649,7 @@ func httpErrorRefused(code int, he *HTTPError) bool {
 
 func writeError(w http.ResponseWriter, err error) {
 	code, msg, he := errorAnswer(err)
+	obs.MarkDecision(w, obs.HTTPDecision(code, err))
 	if httpErrorRefused(code, he) {
 		obs.MarkRefused(w) // a missing role or grant, a removed host: a decision, not an error (fleet-telemetry.md §1)
 	} else if he == nil {

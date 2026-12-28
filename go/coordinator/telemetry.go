@@ -545,11 +545,20 @@ func spanScope(p *Person, params map[string]string) string {
 
 const exclusiveDiskProjectAttribute = "fleet.disk.project_scope"
 
+// A project or Hub reader can see decisions only on bound spans. Keep the
+// rule in SQL so unbound decisions never contribute to project aggregates.
+func (q *Request) spanDecisionScope() string {
+	if q.hubSpanProjects == nil && fullAccess(q.person) {
+		return "1"
+	}
+	return "(notEmpty(ifNull(project_id, '')) OR NOT mapContains(attrs, 'fleet.decision.version'))"
+}
+
 // spanFilter keeps span queries to the caller's projects and the hub's grant.
 // Only full-system readers can read the legacy disk spans, whose project ID
 // could be the first owner charged for shared bytes.
 func (q *Request) spanFilter(params map[string]string) string {
-	where := spanScope(q.person, params)
+	where := "(" + spanScope(q.person, params) + ") AND " + q.spanDecisionScope()
 	if q.hubSpanProjects != nil {
 		params["hub"] = clickhouseStrings(q.hubSpanProjects)
 		where = "(" + where + ") AND (project_id IS NULL OR project_id IN {hub:Array(String)})"
@@ -1012,7 +1021,7 @@ func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string
 	params["limit"] = strconv.Itoa(limit)
 	var rows []spanRow
 	if err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
-	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
+	FROM span WHERE (`+filter+`) AND `+q.spanDecisionScope()+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
 		return err
 	}
 	for _, x := range rows {

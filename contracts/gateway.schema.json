@@ -137,6 +137,7 @@
       "retriedAfterStatus": {"$comment": "Spool only: the upstream HTTP status that triggered one GitHub GET retry within this call.", "type": "integer"},
       "errorCode": {"type": "string"},
       "callFailureClasses": {"type": "integer", "$comment": "Spool only. The classification version of a split query refusal."},
+      "decisionVersion": {"type": "integer", "$comment": "Spool only. The service decision classification version at the gateway boundary."},
       "sqlState": {"type": "string", "$comment": "Spool only. The five-character SQLSTATE of a database driver error on a SQL call; never the driver's message."},
       "outcome": {"$ref": "#/$defs/CallOutcome"},
       "usage": {"$ref": "#/$defs/CallUsage"},
