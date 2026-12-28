@@ -13,11 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"fleet/errtrack"
-	"fleet/executor/supervise"
 )
 
 type mcpTarget struct{ path, hash string }
@@ -43,12 +41,15 @@ func mcpFileHash(path string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 func (o *mcpOwner) allowedPeer(pid int, executable string) (string, error) {
+	return o.allowedPeerWith(pid, executable, false)
+}
+func (o *mcpOwner) allowedPeerWith(pid int, executable string, ownerChild bool) (string, error) {
 	root, rootID, fenced := o.local.rootState()
 	if fenced || root == 0 {
 		return "", errors.New("MCP execution is fenced")
 	}
 	id, err := identity(root)
-	if err != nil || id != rootID || !descendant(pid, root) {
+	if err != nil || id != rootID || !(descendant(pid, root) || ownerChild && descendant(pid, os.Getpid())) {
 		return "", errors.New("MCP peer belongs to another execution")
 	}
 	path, err := processExecutable(pid)
@@ -68,7 +69,11 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	if (action == "browser-call" || action == "browser-capture") && o.browser != nil {
 		executable = o.browser.Node
 	}
-	peerID, err := o.allowedPeer(pid, executable)
+	ownerChild := o.browserOutsideGuard && o.browserExecutable != "" &&
+		action == "" && request.Dependency == "fleet-browser-chromium" &&
+		request.Command == o.browserExecutable && request.TargetSha256 == o.browserExecHash &&
+		descendant(pid, os.Getpid())
+	peerID, err := o.allowedPeerWith(pid, executable, ownerChild)
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -154,7 +159,7 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	dependency := request.Dependency
 	if action == "lookup" || dependency != "" {
 		id, e := identity(gen.guardian)
-		if e != nil || id != gen.guardianID || !descendant(pid, gen.guardian) {
+		if e != nil || id != gen.guardianID || !(descendant(pid, gen.guardian) || ownerChild) {
 			return nil, false, nil, errors.New("MCP dependency generation lost its parent")
 		}
 		target, ok := gen.targets[dependency]
@@ -168,12 +173,16 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 		if action == "lookup" {
 			o.generations[request.Generation].leases[c] = true
 			reply := M{"command": target.path, "targetSha256": target.hash}
-			if o.browserOutsideGuard && dependency == "fleet-browser-chromium" {
+			if o.browserOutsideGuard && o.browserExecutable != "" && dependency == "fleet-browser-chromium" &&
+				target.path == o.browserExecutable && target.hash == o.browserExecHash {
 				reply["runInOwner"] = true
 			}
 			return reply, true, func() { delete(gen.leases, c) }, nil
 		}
 		if request.Command != target.path || request.TargetSha256 != target.hash {
+			return nil, false, nil, errors.New("MCP fixed dependency identity differs")
+		}
+		if ownerChild && (target.path != o.browserExecutable || target.hash != o.browserExecHash) {
 			return nil, false, nil, errors.New("MCP fixed dependency identity differs")
 		}
 	} else {
@@ -185,10 +194,14 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 			return nil, false, nil, errors.New("MCP generation already has a guardian")
 		}
 	}
-	if err = o.register(pid, request.Identity); err != nil {
+	if err = o.registerPeer(pid, request.Identity, ownerChild); err != nil {
 		return nil, false, nil, err
 	}
 	if dependency != "" {
+		if ownerChild {
+			gen.leases[c] = true
+			return M{}, true, func() { delete(gen.leases, c) }, nil
+		}
 		return M{}, true, func() {}, nil
 	}
 	gen.guardian, gen.guardianID = pid, request.Identity
@@ -390,8 +403,40 @@ func browserOwnerEnv(cmdEnv []string) []string {
 	return out
 }
 
-// serveBrowserRun runs fleet-browser-chromium from the unguarded worker process for Linux ACP runs whose harness
-// runs inside bwrap (where Ubuntu AppArmor refuses Chromium's user-namespace sandbox).
+// ownerBrowserExecutable resolves the host-bound Chromium executable from the run's granted project-browser spec.
+// Only an executable inside the trusted install paths may be launched outside bwrap.
+func ownerBrowserExecutable(servers M) (string, string, bool) {
+	path, _ := jAt(servers, "project-browser", "dependencies", "fleet-browser-chromium").(string)
+	if path == "" {
+		return "", "", false
+	}
+	resolved, err := trustedMCPExecutable(path)
+	if err != nil || !installed(resolved) {
+		return "", "", false
+	}
+	hash, err := mcpFileHash(resolved)
+	if err != nil {
+		return "", "", false
+	}
+	return resolved, hash, true
+}
+
+func validOwnedBrowserProfileDir(profileDir, dataDir, execution string) error {
+	if !strings.HasPrefix(filepath.Base(profileDir), "fleet-browser-") {
+		return errors.New("owned browser profile directory name invalid")
+	}
+	parent := canonPath(filepath.Dir(profileDir))
+	if dataDir != "" && execution != "" && parent == canonPath(runTempDir(dataDir, execution)) {
+		return nil
+	}
+	if parent == canonPath(os.TempDir()) {
+		return nil
+	}
+	return errors.New("owned browser profile directory outside execution temp root")
+}
+
+// serveBrowserRun runs fleet-browser-chromium via mcp-guardian from the unguarded worker process for Linux ACP runs
+// whose harness runs inside bwrap (where Ubuntu AppArmor refuses Chromium's user-namespace sandbox).
 func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 	fail := func(err error) {
 		c.SetWriteDeadline(time.Now().Add(probeWait))
@@ -399,19 +444,20 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 	}
 	o.mu.Lock()
 	var (
-		target     mcpTarget
+		execPath   string
+		execHash   string
 		gen        *mcpGeneration
 		profileDir string
 		home       string
-		dataDir    string
 		execution  string
+		socket     string
 		baseEnv    []string
 	)
 	pid, uid, err := mcpPeer(c)
 	if err == nil && uid != os.Geteuid() {
 		err = errors.New("MCP peer owner differs")
 	}
-	if err == nil && (o.closed || !o.browserOutsideGuard) {
+	if err == nil && (o.closed || !o.browserOutsideGuard || o.browserExecutable == "") {
 		err = errors.New("owner browser launch is not enabled")
 	}
 	if err == nil {
@@ -429,27 +475,31 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		}
 	}
 	if err == nil {
-		var ok bool
-		if request.Dependency != "fleet-browser-chromium" {
+		target, ok := gen.targets["fleet-browser-chromium"]
+		if request.Dependency != "fleet-browser-chromium" || !ok {
 			err = errors.New("dependency was not selected by the binding")
-		} else if target, ok = gen.targets[request.Dependency]; !ok {
-			err = errors.New("dependency was not selected by the binding")
-		} else if hash, e := mcpFileHash(target.path); e != nil || hash != target.hash {
+		} else if target.path != o.browserExecutable || target.hash != o.browserExecHash {
+			err = errors.New("MCP fixed dependency identity differs")
+		} else if hash, e := mcpFileHash(o.browserExecutable); e != nil || hash != o.browserExecHash {
 			err = errors.New("MCP dependency target changed")
+		} else {
+			execPath, execHash = o.browserExecutable, o.browserExecHash
 		}
 	}
 	if err == nil {
 		profileDir, err = validOwnedBrowserArgs(request.Args)
 	}
 	if err == nil {
+		err = validOwnedBrowserProfileDir(profileDir, o.browserDataDir, o.execution)
+	}
+	if err == nil {
 		home = profileDir
-		if request.ChildHome != "" {
-			if validPrivateOwnedDir(request.ChildHome) == nil {
-				home = request.ChildHome
-			}
+		if request.ChildHome != "" && validPrivateOwnedDir(request.ChildHome) == nil &&
+			canonPath(filepath.Dir(request.ChildHome)) == canonPath(o.dir) {
+			home = request.ChildHome
 		}
 		gen.leases[c] = true
-		dataDir, execution = o.browserDataDir, o.execution
+		execution, socket = o.execution, o.socket
 		baseEnv = slices.Clone(o.browserBaseEnv)
 	}
 	o.mu.Unlock()
@@ -463,48 +513,58 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		o.mu.Unlock()
 	}()
 
-	cmd := newCmd(target.path, home)
-	cmd.Args = append(cmd.Args, request.Args...)
-	cmd.Env = baseEnv
-	setEnv(cmd, "HOME", home)
-	setEnv(cmd, "TMPDIR", filepath.Dir(profileDir))
-	if dataDir != "" && execution != "" {
-		setEnv(cmd, runMarkerKey, execution)
-		setEnv(cmd, runOwnerKey, dataDir)
-	}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		fail(err)
 		return
 	}
 	defer devNull.Close()
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
 
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
+	childPath := ""
+	for _, kv := range baseEnv {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			childPath = v
+		}
+	}
+	args := make([]any, 0, len(request.Args))
+	for _, arg := range request.Args {
+		args = append(args, arg)
+	}
+	spec := M{
+		"command":      execPath,
+		"targetSha256": execHash,
+		"args":         args,
+		"generation":   request.Generation,
+		"dependency":   "fleet-browser-chromium",
+		"childPath":    childPath,
+		"childHome":    home,
+		"ownerSocket":  socket,
+	}
+	extraEnv := append(baseEnv, "TMPDIR="+filepath.Dir(profileDir))
+	child, err := startMCPChild(socket, spec, home, devNull, devNull, true, extraEnv...)
 	if err != nil {
 		fail(err)
 		return
 	}
+	defer child.close()
+
 	c.SetDeadline(time.Time{})
 	peerDone := make(chan struct{})
 	errtrack.Go("mcp.browser-peer", func() {
 		defer close(peerDone)
 		_, _ = io.Copy(io.Discard, c)
-		proc.Kill()
+		child.control.Close()
 	})
-	_ = proc.Wait()
+	status := readMCPStatus(child.status)
 	_ = c.SetReadDeadline(time.Now())
 	<-peerDone
 
-	answer := M{"registered": true, "executionId": execution}
-	if cmd.ProcessState != nil {
-		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			answer["outcome"], answer["signal"] = "signaled", int(ws.Signal())
-		} else {
-			answer["outcome"], answer["exitCode"] = "exited", cmd.ProcessState.ExitCode()
-		}
-	} else {
-		answer["outcome"] = "unknown"
+	answer := M{"registered": true, "executionId": execution, "outcome": status["outcome"]}
+	if code, ok := status["exitCode"]; ok {
+		answer["exitCode"] = code
+	}
+	if sig, ok := status["signal"]; ok {
+		answer["signal"] = sig
 	}
 	c.SetWriteDeadline(time.Now().Add(probeWait))
 	_ = json.NewEncoder(c).Encode(answer)

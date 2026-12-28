@@ -33,7 +33,9 @@ type mcpOwner struct {
 	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
 	browserOutsideGuard    bool     // Linux ACP runs sit inside bwrap; run fleet-browser-chromium from the unguarded worker
-	browserDataDir         string   // executor data dir for run markers on owner-launched Chromium
+	browserExecutable      string   // host-bound Chromium path from spec.Servers["project-browser"], verified in installPaths
+	browserExecHash        string   // SHA-256 of browserExecutable at worker start
+	browserDataDir         string   // executor data dir for runTempDir validation
 	browserBaseEnv         []string // trusted host PATH/locale/TLS vars from worker spec.CmdEnv
 	projectEnv             *projectEnvConfig // the project environment this run may call; nil: none
 	local                  *workerMCPStore
@@ -258,13 +260,16 @@ func descendant(pid, root int) bool {
 	return false
 }
 func (o *mcpOwner) register(pid int, id string) error {
+	return o.registerPeer(pid, id, false)
+}
+func (o *mcpOwner) registerPeer(pid int, id string, ownerChild bool) error {
 	verifyWith := func(root int, rootID string) error {
 		actual, e := identity(pid)
 		if e != nil || id == "" || actual != id {
 			return errors.New("MCP guardian identity differs")
 		}
 		actual, e = identity(root)
-		if e != nil || actual != rootID || !descendant(pid, root) {
+		if e != nil || actual != rootID || !(descendant(pid, root) || ownerChild && descendant(pid, os.Getpid())) {
 			return errors.New("MCP guardian belongs to another execution")
 		}
 		group, e := syscall.Getpgid(pid)
@@ -496,7 +501,7 @@ type mcpChild struct {
 	done            chan error
 }
 
-func startMCPChild(socket string, spec any, root string, input io.Reader, output io.Writer, direct bool) (*mcpChild, error) {
+func startMCPChild(socket string, spec any, root string, input io.Reader, output io.Writer, direct bool, extraEnv ...string) (*mcpChild, error) {
 	lease, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -509,6 +514,11 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 	}
 	cmd := newCmd(exe(), root)
 	cmd.Env = mcpChildEnv(os.Getenv("PATH"))
+	for _, kv := range extraEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			setEnv(cmd, k, v)
+		}
+	}
 	cmd.Args = append(cmd.Args, "mcp-guardian", socket, enc(spec))
 	cmd.ExtraFiles = []*os.File{lease, statusWriter}
 	child := &mcpChild{cmd: cmd, control: writer, status: statusReader, done: make(chan error, 1)}
