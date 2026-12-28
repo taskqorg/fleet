@@ -131,7 +131,7 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 }
 
 func retainedChangeMerged(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (bool, error) {
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	proof, err := taskDeliveryProof(q, t.ID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && deref(proof.ProjectID) != deref(t.ProjectID) {
 		return false, nil
 	}
@@ -190,10 +190,30 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	}
 	// Read the schedules first: most tasks have none, and then the delivery does not have to be read.
 	const after = `($|[^[:alnum:]_-])`
-	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
-		TaskID: t.ID, ProjectID: *t.ProjectID,
-		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
-	})
+	pattern := `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after
+	var schedules []db.Trigger
+	if q.waitingBatch != nil && q.waitingBatch.stallSchedulesLoaded && q.waitingBatch.eligibleTasks[t.ID] {
+		if len(q.waitingBatch.stallSchedules) > 0 {
+			if re, rerr := regexp.Compile("(?i)" + pattern); rerr == nil {
+				for _, row := range q.waitingBatch.stallSchedules {
+					if deref(row.Trigger.ProjectID) != *t.ProjectID {
+						continue
+					}
+					if row.SessionTaskID != "" && row.SessionTaskID != t.ID {
+						continue
+					}
+					if re.MatchString(row.Trigger.Text) {
+						schedules = append(schedules, row.Trigger)
+					}
+				}
+			}
+		}
+	} else {
+		schedules, err = q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
+			TaskID: t.ID, ProjectID: *t.ProjectID,
+			ObservationPattern: pattern,
+		})
+	}
 	if err != nil || len(schedules) == 0 {
 		return none, err
 	}
@@ -249,9 +269,15 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 
 func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (taskStallWait, error) {
 	var none taskStallWait
-	rows, err := q.db().TaskStallExternalDecisions(q.ctx(), db.TaskStallExternalDecisionsParams{TaskID: t.ID, ProjectID: *t.ProjectID})
-	if err != nil {
-		return none, err
+	var rows []db.Question
+	if cached, ok := q.waitingBatch.taskStallExternalDecisions(t.ID, *t.ProjectID); ok {
+		rows = cached
+	} else {
+		var err error
+		rows, err = q.db().TaskStallExternalDecisions(q.ctx(), db.TaskStallExternalDecisionsParams{TaskID: t.ID, ProjectID: *t.ProjectID})
+		if err != nil {
+			return none, err
+		}
 	}
 	for _, row := range rows {
 		d, ok := deliveryAuthorityOf(row.Data)

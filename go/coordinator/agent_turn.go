@@ -26,7 +26,13 @@ func agentExecutions(q *Request, sid string) ([]agentExecution, error) {
 // (ExecutionActiveOfSession): promotion, message_send and the task lifecycle ask this under DISPATCH or the session's
 // lock, and reading every run's record to answer it held those locks for seconds on a long conversation.
 func agentActive(q *Request, sid string) (*agentExecution, error) {
-	r, err := q.db().ExecutionActiveOfSession(q.ctx(), &sid)
+	var r db.Execution
+	var err error
+	if row, berr, ok := q.waitingBatch.activeExec(sid); ok {
+		r, err = row, berr
+	} else {
+		r, err = q.db().ExecutionActiveOfSession(q.ctx(), &sid)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {

@@ -1091,9 +1091,15 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	if !waiting {
 		return out, nil
 	}
-	// The recovery checks of the rows read the same caller, duties, task and run again and again (memoStatements).
+	// The recovery checks of the rows share set-based reads across the page and memoize repeated caller/duty reads.
 	err = requestPhase(q, "problems_list.waiting", func(q *Request) error {
 		_, err := memoReads(q, func(q *Request) (none struct{}, err error) {
+			batch, err := preloadWaitingRecoveryBatch(q, rows)
+			if err != nil {
+				return none, err
+			}
+			q.waitingBatch = batch
+			defer func() { q.waitingBatch = nil }()
 			for i, listed := range rows {
 				row := &out.Problems[i]
 				if row.Waiting, err = problemWaiting(q, listed, *row, owners[deref(listed.Problem.OwnerBotID)]); err != nil {

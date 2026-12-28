@@ -25,9 +25,17 @@ func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLates
 
 func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestPublishedPRRow) (db.TaskLatestPublishedPRRow, bool, error) {
 	defer q.questionListTiming.start(questionListPublicationObservation)()
-	observed, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
+	var observed db.TaskReviewChangeStateRow
+	var err error
+	if row, berr, ok := q.waitingBatch.taskReviewChangeState(waitingReviewChangeKey{
 		ProjectID: projectID, Provider: pr.Provider, ForgeHost: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
-	})
+	}); ok {
+		observed, err = row, berr
+	} else {
+		observed, err = q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
+			ProjectID: projectID, Provider: pr.Provider, ForgeHost: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
+		})
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pr, false, err
 	}

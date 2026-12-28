@@ -715,7 +715,15 @@ func queuedMessages(q *Request, p db.QueuedMessagesParams) ([]agentQueued, error
 	var rs []db.QueuedMessage
 	var err error
 	if state := deref(p.State); (state == "queued" || state == "steering") && p.RequestID == nil && p.SteerCommandID == nil {
-		rs, err = q.db().QueuedActiveMessages(q.ctx(), db.QueuedActiveMessagesParams{State: state, SessionID: p.SessionID})
+		if p.SessionID != nil {
+			if cached, ok := q.waitingBatch.queuedMsgs(*p.SessionID, state); ok {
+				rs = cached
+			} else {
+				rs, err = q.db().QueuedActiveMessages(q.ctx(), db.QueuedActiveMessagesParams{State: state, SessionID: p.SessionID})
+			}
+		} else {
+			rs, err = q.db().QueuedActiveMessages(q.ctx(), db.QueuedActiveMessagesParams{State: state, SessionID: p.SessionID})
+		}
 	} else {
 		rs, err = q.db().QueuedMessages(q.ctx(), p)
 	}

@@ -494,14 +494,14 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	if otherwisePRDestination(t) {
 		return true, nil
 	}
-	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := taskDeliveryProof(q, t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return err == nil, err
 	}
 	stages, err := taskDeliveryStages(q, []string{t.ID})
 	if err != nil || stages[t.ID] != "" {
 		return stages[t.ID] != "", err
 	}
-	if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err != nil || len(refs) != 0 {
+	if refs, err := taskDeliveryForgeRefs(q, t.ID); err != nil || len(refs) != 0 {
 		return err == nil, err
 	}
 	own, _, err := taskOwnChange(q, t)
@@ -630,7 +630,7 @@ func requestedAcceptanceDeliveryWithLatest(q *Request, t db.Task, req taskComple
 	if noChange, err := noChangeAwaitsNoProof(q, t, latest); err != nil || noChange {
 		return nil, err
 	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	proof, err := taskDeliveryProof(q, t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		awaitsDelivery, err := taskAwaitsDelivery(q, t)
 		if err != nil {
@@ -1744,7 +1744,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 		return none, false, err
 	}
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	proof, err := taskDeliveryProof(q, t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, false, nil
 	}

@@ -487,7 +487,13 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 	if t.State == db.TaskStateFailed {
 		return planHistoricalDeliveryGap(q, t, cache)
 	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	var proof db.TaskDeliveryResult
+	var err error
+	if row, berr, ok := q.waitingBatch.proof(t.ID); ok {
+		proof, err = row, berr
+	} else {
+		proof, err = q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return deliveredGap{}, err
 	}
@@ -579,9 +585,15 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	} else if own == "open" && open.number == 0 {
 		return deliveredGap{}, fail(409, fmt.Sprintf("Fleet knows branch %q of %s only from a review of this task, without a change that it could read on the forge", open.branch, open.repo))
 	}
-	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
-	if err != nil {
-		return deliveredGap{}, err
+	var originals []db.TaskOriginalArtifactsRow
+	if cached, ok := q.waitingBatch.taskOriginals(t.ID); ok {
+		originals = cached
+	} else {
+		var err error
+		originals, err = q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
+		if err != nil {
+			return deliveredGap{}, err
+		}
 	}
 	if len(originals) == 0 {
 		return deliveredGap{}, errAcceptanceDeliveryProof
@@ -760,7 +772,13 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 		return "open"
 	}
 
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	var proof db.TaskDeliveryResult
+	var err error
+	if row, berr, ok := q.waitingBatch.proof(t.ID); ok {
+		proof, err = row, berr
+	} else {
+		proof, err = q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", changeSeen{}, err
 	}
@@ -778,9 +796,14 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 		}
 		see(c)
 	}
-	receipts, err := q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})
-	if err != nil {
-		return "", changeSeen{}, err
+	var receipts []db.TaskPublishingStatusReceiptsRow
+	if cached, ok := q.waitingBatch.taskReceipts(t.ID, project); ok {
+		receipts = cached
+	} else {
+		receipts, err = q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})
+		if err != nil {
+			return "", changeSeen{}, err
+		}
 	}
 	for _, row := range receipts {
 		if r, ok := decodeRetainedPublishingEntry(row.Value, row.Field, row.At, row.TimeUnknown, row.Superseded); ok {
@@ -830,9 +853,14 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 			}
 		}
 	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
-	if err != nil {
-		return "", changeSeen{}, err
+	var refs []db.TaskDeliveryForgeRefsRow
+	if cached, ok := q.waitingBatch.taskForgeRefs(t.ID); ok {
+		refs = cached
+	} else {
+		refs, err = q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
+		if err != nil {
+			return "", changeSeen{}, err
+		}
 	}
 	for _, ref := range refs {
 		link := ""
@@ -865,9 +893,16 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 		history = append(history, retainedPublishingHistoryKey{ProjectID: project, Provider: c.provider, Host: c.host, Repo: c.repo, Number: strconv.FormatInt(c.number, 10)})
 		changes = append(changes, c)
 	}
-	rows, err := q.db().RetainedPublishingDisplayHistory(q.ctx(), jsonBytes(history))
-	if err != nil {
-		return "", changeSeen{}, err
+	var rows []db.RetainedPublishingDisplayHistoryRow
+	if len(history) > 0 {
+		if cached, ok := q.waitingBatch.taskPubHistory(history); ok {
+			rows = cached
+		} else {
+			rows, err = q.db().RetainedPublishingDisplayHistory(q.ctx(), jsonBytes(history))
+			if err != nil {
+				return "", changeSeen{}, err
+			}
+		}
 	}
 	for _, row := range rows {
 		var body contract.PublishingHostRecord
