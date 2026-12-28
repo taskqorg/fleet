@@ -412,8 +412,10 @@ func noChangeResult(q *Request, t db.Task, runID string) (noChange, judge bool, 
 	if own, _, err := taskOwnChange(q, t); err != nil || own != "" {
 		return false, false, err
 	}
-	reportOnly := reportOnlyTask(t) && (!otherwisePRDestination(t) || otherwiseReportRun(e))
-	return true, check != "" || !req.ResultOnly && !reportOnly, nil
+	if otherwisePRDestination(t) {
+		return true, check != "" || !reportOnlyTask(t) || !otherwiseReportRun(e), nil
+	}
+	return true, check != "" || !req.ResultOnly && !reportOnlyTask(t), nil
 }
 
 func runStoredResult(q *Request, runID string, req taskCompletionReq) (bool, error) {

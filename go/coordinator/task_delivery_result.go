@@ -287,6 +287,8 @@ var (
 	otherwisePRDestinationPattern = regexp.MustCompile(
 		`(?i)^(?:fleet\s+)?report[- ]only investigation if no code change is needed\.\s+otherwise,?\s+(?:a\s+)?reviewed\s+` +
 			prDestinationTerm + `(?:\s+with installed evidence)?\.?$`)
+	// A list of delivery modes names categories, rather than requiring a PR.
+	deliveryModeListPattern    = regexp.MustCompile(`(?i)(?:\bdistinguish|отличать)\s+pr-only,\s*report-only\s+(?:and|и)\s+conditional\b`)
 	githubPRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 	gitlabMRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:merge\s+request|mr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 )
@@ -299,7 +301,8 @@ func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
 		return true
 	}
 	if otherwisePRDestination(t) {
-		return hasExplicitChangeRef(deref(t.ExpectedOutcome))
+		outcome := deref(t.ExpectedOutcome)
+		return hasExplicitChangeRef(outcome) || prDestinationPattern.MatchString(deliveryModeListPattern.ReplaceAllString(outcome, ""))
 	}
 	return prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(destination, ""))
 }
