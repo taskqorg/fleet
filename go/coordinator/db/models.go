@@ -2812,6 +2812,17 @@ type TelegramWork struct {
 	ClosedAt  *time.Time
 }
 
+type TelemetryCheckRead struct {
+	ID          string
+	ExecutionID string
+	ProjectID   string
+	TaskID      string
+	CheckKey    string
+	ObservedAt  time.Time
+	Facts       []byte
+	Sample      *string
+}
+
 type ToolCallReceipt struct {
 	ID         string
 	ProjectID  *string

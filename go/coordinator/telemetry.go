@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -843,6 +844,37 @@ func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string,
 }
 
 func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
+	check, err := telemetryCheckRun(q)
+	if err != nil {
+		return contract.TelemetryTraceReply{Spans: []contract.Span{}}, err
+	}
+	out, err := telemetryTraceRead(q, r)
+	if err != nil || check == nil {
+		return out, err
+	}
+	m := contract.TelemetryMeasurement{Operation: "telemetry_trace", Count: int64(len(out.Spans))}
+	switch {
+	case out.Hidden > 0:
+		m.Reason = ptr("The trace holds spans outside the task's project.")
+	case valueOr(out.Truncated):
+		m.Reason = ptr("The trace is truncated.")
+	}
+	var from, to time.Time
+	for _, s := range out.Spans {
+		m.Versions = addVersion(m.Versions, deref(s.Version))
+		start, _ := time.Parse(time.RFC3339Nano, s.Start)
+		if from.IsZero() || start.Before(from) {
+			from = start
+		}
+		if end, _ := time.Parse(time.RFC3339Nano, deref(s.End)); end.After(to) {
+			to = end
+		}
+	}
+	out.Measurement, err = saveTelemetryMeasurement(q, check, m, from, to, r, out)
+	return out, err
+}
+
+func telemetryTraceRead(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
 	if r.TaskId != nil {
@@ -1244,6 +1276,16 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 
 func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.TelemetryQueryReply, error) {
 	out := contract.TelemetryQueryReply{Spans: []contract.Span{}, Groups: []contract.TelemetryGroup{}}
+	if r.MeasurementId != nil {
+		if !reflect.DeepEqual(*r, contract.TelemetryQueryRequest{MeasurementId: r.MeasurementId}) {
+			return out, fail(400, "Give measurementId alone")
+		}
+		return readTelemetryMeasurement(q, *r.MeasurementId)
+	}
+	check, err := telemetryCheckRun(q)
+	if err != nil {
+		return out, err
+	}
 	view := deref(r.View)
 	if view == "" {
 		view = "spans"
@@ -1294,6 +1336,11 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	where, err := telemetryWhere(q, r, &out, params)
 	if err != nil {
 		return out, err
+	}
+	// A check's window after the installation counts only work that began on it, not what was still running then.
+	if from, err := time.Parse(time.RFC3339, deref(r.From)); check != nil && err == nil && !check.subject.installedAt.IsZero() && !from.Before(check.subject.installedAt) {
+		params["installed"] = check.subject.installedAt.UTC().Format(obs.TimeFormat)
+		where += " AND start >= {installed:DateTime64(6, 'UTC')}"
 	}
 	if spanStore == nil {
 		return out, fail(503, "Span store unavailable")
@@ -1350,7 +1397,33 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 		}
 	}
 	cutTelemetryReply(&out, int(limit), int(offset), view == "spans" && r.Attributes == nil, len(r.Attributes) > 0)
-	return out, nil
+	if check == nil {
+		return out, nil
+	}
+	m := contract.TelemetryMeasurement{Operation: "telemetry_query", Count: int64(len(out.Spans))}
+	for _, s := range out.Spans {
+		m.Versions = addVersion(m.Versions, deref(s.Version))
+	}
+	for _, g := range out.Groups {
+		m.Count += g.Count
+	}
+	switch {
+	case out.Truncated:
+		m.Reason = ptr("The reply is truncated.")
+	case offset > 0:
+		m.Reason = ptr("The reply is a later page, not the whole answer.")
+	}
+	from, _ := time.Parse(time.RFC3339, deref(r.From))
+	to, _ := time.Parse(time.RFC3339, deref(r.To))
+	out.Measurement, err = saveTelemetryMeasurement(q, check, m, from, to, r, out)
+	return out, err
+}
+
+func addVersion(versions []string, v string) []string {
+	if v == "" || slices.Contains(versions, v) {
+		return versions
+	}
+	return append(versions, v)
 }
 
 // telemetryUnknownKeys names in narrow the where keys that no span of the asked time has, whatever the other filters say:

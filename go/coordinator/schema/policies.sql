@@ -930,6 +930,11 @@ CREATE POLICY session_scope ON telegram_work FOR ALL TO public USING (((current_
    FROM session s
   WHERE (s.id = telegram_work.session_id)))));
 
+-- telemetry_check_read
+ALTER TABLE telemetry_check_read ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON telemetry_check_read;
+CREATE POLICY project_scope ON telemetry_check_read FOR ALL TO public USING (fleet_visible(project_id));
+
 -- tool_call_receipt
 ALTER TABLE tool_call_receipt ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON tool_call_receipt;
