@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from 'solid-js';
 import {
-  AccessLedger, Button, Choice, DetailHead, DetailSection, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TextField,
+  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, Choice, DetailHead, DetailSection, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TextField,
   copyText, focusOnMount,
-  type AccessSelection,
+  type AccessHostRuntime, type AccessSelection,
 } from '../../../packages/ui/src/index.ts';
 import { op, OpError, type Ops } from '../api.ts';
 import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
@@ -29,12 +29,34 @@ type Flow =
 
 export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => void }) {
   const status = useOp('access_status', {});
+  const hosts = useOp('hosts_list', {}, { every: 15_000, quiet: 5000 });
   const me = useOp('me', {});
   const local = useLocalAgents();
   const [refreshReturn, setRefreshReturn] = createSignal<ReturnTarget>();
   // The Servers group's read starts with access_status, not after it: the group renders below the others, but its read
   // is the same doc and is already on its way (or answered) when the group mounts.
   useAccessGrants(() => undefined);
+  const hostRuntimes = createMemo<AccessHostRuntime[]>(() => {
+    const reply = hosts.data;
+    if (!reply || hosts.error) return [];
+    const now = reply.serverNow;
+    const stale = reply.staleAfterMs;
+    return reply.hosts
+      .filter(h => !h.removedAt)
+      .map(h => {
+        const online = h.lastSeenAt != null && (now - h.lastSeenAt) < stale;
+        const sandboxWrite = (h.sandboxWriteProof as { state?: AccessHostRuntime['sandboxWrite'] } | undefined)?.state;
+        return {
+          id: h.id,
+          online,
+          executes: h.executes !== false,
+          sandboxWrite,
+          hasSandboxWriteCapability: h.capabilities.includes('antigravity-sandbox-write-v1'),
+          browserAvailable: h.capabilities.includes('tool:browser') && h.capabilities.includes('agent-site-access-v1'),
+          browserUnready: h.problems.some(p => p.kind === 'browser-production-unready'),
+        };
+      });
+  });
   const search = useSearch();
   const [selected, setSelected] = createSignal<AccessSelection>();
   createEffect(search, query => {
@@ -161,10 +183,25 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
     const counts = status.data?.counts;
     return counts && [counts.works && `${counts.works} work`, counts.notAdded && `${counts.notAdded} not added`].filter(Boolean).join(' · ');
   });
+  const readError = createMemo(() => {
+    const statusErr = status.error && !status.data ? status.error : '';
+    const hostsErr = hosts.error ?? '';
+    if (!statusErr && !hostsErr) return null;
+    const text = statusErr && hostsErr && statusErr !== hostsErr
+      ? `${statusErr} · ${hostsErr}`
+      : (statusErr || hostsErr);
+    return {
+      text,
+      retry: () => {
+        if (statusErr) status.reload();
+        if (hostsErr) hosts.reload();
+      },
+    };
+  });
 
   return <article ref={el => { page = el; }} class="detail access-ledger-page" data-ui="detail" tabindex={-1} aria-label="Access">
     <DetailHead title="Access"
-      state={<Show when={status.data} fallback={<span class="muted">Reading…</span>}>
+      state={<Show when={status.data} fallback={<Show when={!status.error}><span class="muted">Reading…</span></Show>}>
         <Show when={countText()}>{counts => <span class="muted">{counts()}</span>}</Show>
       </Show>}
       actions={<>
@@ -172,10 +209,11 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
         <Button label="Check all" icon="rotate-cw" iconOnly disabledReason={checking() ? 'Checking' : undefined} onClick={() => void checkAll()} />
       </>} />
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
-    <Show when={status.error && !status.data}><ErrorBanner text={status.error ?? ''} onRetry={status.reload} /></Show>
+    <Show when={readError()}>{e => <ErrorBanner text={e().text} onRetry={e().retry} />}</Show>
     {inlineFlow()}
-    <Show when={status.data} fallback={<Skeleton rows={8} />}>
-      <AccessLedger items={items()} selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
+    <Show when={status.data} fallback={<Show when={!status.error}><Skeleton rows={8} /></Show>}>
+      <AccessLedger items={items()} hosts={hostRuntimes()} excludeSubscriptions
+        selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
         canSignIn={canSignIn} checking={checking()}
         activeLogin={(() => {
           const f = activeLogin();
@@ -187,6 +225,23 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
           run: event => { setRefreshReturn(remember(event)); void local.refreshDrift(); },
         }}
         refreshPanel={<LocalAgentRefresh model={local} onClose={() => { local.closeRefresh(); restore(refreshReturn()); }} />}
+        beforeLedger={<>
+          <AccessSubscriptionsByHost items={items()} hosts={hostRuntimes()}
+            selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
+            canSignIn={canSignIn} checking={checking()}
+            activeLogin={(() => {
+              const f = activeLogin();
+              return f && { id: f.item.id, hostId: f.host.hostId, source: f.source };
+            })()} hostError={hostErr()}
+            check={(item, host) => check(item, host?.hostId)} signIn={signIn}
+            openSettings={(item, event) => open(item, event.currentTarget as HTMLElement)}
+            loginPanel={(itemId, hostId) => <Show when={(() => {
+              const f = activeLogin();
+              return f?.source === 'row' && f.item.id === itemId && f.host.hostId === hostId && f;
+            })()} keyed>{f => <LoginFlow accountId={f.item.id.slice('account:'.length)} accountName={f.item.name} host={f.host} source={f.source} onDone={() => closeFlow(f)} />}</Show>} />
+          <LocalAgents model={local} />
+          <AccessRunCapabilities hosts={hostRuntimes()} hostError={hosts.error ?? undefined} />
+        </>}
         action={(item, action, event) => {
           switch (action) {
             case 'next': return next(item, event);
@@ -195,16 +250,11 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
           }
         }}
         needsLoginPanel={<Show when={loginInNeeds()} keyed>{f => <LoginFlow accountId={f.item.id.slice('account:'.length)} accountName={f.item.name} host={f.host} source={f.source} onDone={() => closeFlow(f)} />}</Show>}
-        loginPanel={(itemId, hostId) => <Show when={(() => {
-          const f = activeLogin();
-          return f?.source === 'row' && f.item.id === itemId && f.host.hostId === hostId && f;
-        })()} keyed>{f => <LoginFlow accountId={f.item.id.slice('account:'.length)} accountName={f.item.name} host={f.host} source={f.source} onDone={() => closeFlow(f)} />}</Show>}
         inlinePanel={inlineFlow} />
       <Show when={status.data?.managesMachines}>
         <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
       </Show>
       <AccessServers />
-      <LocalAgents model={local} />
     </Show>
   </article>;
 }
@@ -320,7 +370,7 @@ export function LoginFlow(props: {
   );
   const prompt = createMemo(() => {
     const before = started();
-    const current = observedHost()?.login;
+    const current = observedHost()?.login ?? host.login;
     return before !== null && current && current.startedAt > before ? current : null;
   });
   const job = useOp('execution_status', () => executionId() && !prompt() ? { executionId: executionId()! } : null, { every: 3000 });
@@ -382,7 +432,11 @@ export function LoginFlow(props: {
   onSettled(() => {
     panel.scrollIntoView({ block: props.source === 'needs' ? 'nearest' : 'center', behavior: 'instant' });
     closeButton()?.focus({ preventScroll: true });
-    void start();
+    if (host.login?.state === 'waiting') {
+      setStarted(Math.max(0, host.login.startedAt - 1));
+    } else {
+      void start();
+    }
   });
   createEffect(prompt, current => {
     if (current && current.startedAt !== restartAt()) setRestartAt(undefined);

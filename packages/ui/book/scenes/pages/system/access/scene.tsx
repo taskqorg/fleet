@@ -1,10 +1,22 @@
-import { createSignal, Show } from 'solid-js';
-import { AccessLedger, Button, DetailHead, DetailSection, TextField, type AccessSelection } from '../../../../../src/index.ts';
+import { createMemo, createSignal, Show } from 'solid-js';
+import {
+  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, Choice, DetailHead, DetailSection, ErrorBanner, TextField,
+  type AccessSelection,
+} from '../../../../../src/index.ts';
 import { NOW } from '../../../../clock.ts';
-import { accessFixture } from './fixture.ts';
+import { accessFixture, accessHostsFixture, type AccessSceneScenario } from './fixture.ts';
+
+const SCENARIOS = [
+  { id: 'incident', label: 'Incident' },
+  { id: 'green', label: 'All green' },
+  { id: 'clean', label: 'After CLEAN' },
+  { id: 'page-error', label: 'Read error' },
+] as const;
 
 export default function Scene() {
-  const snapshot = accessFixture(NOW);
+  const [scenario, setScenario] = createSignal<AccessSceneScenario>('incident');
+  const snapshot = createMemo(() => accessFixture(NOW, scenario()));
+  const hosts = createMemo(() => accessHostsFixture(scenario()));
   const [selection, setSelection] = createSignal<AccessSelection>();
   const [login, setLogin] = createSignal<AccessSelection & { source: 'needs' | 'row' }>();
   const [panel, setPanel] = createSignal('');
@@ -38,41 +50,71 @@ export default function Scene() {
       <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close-login" onClick={close} /></div>
     </div>
   </DetailSection>;
+  const openLogin = (item: { id: string }, host: { hostId: string }, event: MouseEvent, source: 'needs' | 'row') => {
+    remember(event);
+    const target = { id: item.id, hostId: host.hostId };
+    if (source === 'row') setSelection(target);
+    setLogin({ ...target, source });
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close-login]')?.focus());
+  };
+  const reset = (next: AccessSceneScenario) => {
+    setSelection(undefined);
+    setLogin(undefined);
+    setPanel('');
+    setNotice('');
+    setScenario(next);
+  };
+  const countText = () => [
+    snapshot().counts.works && `${snapshot().counts.works} work`,
+    snapshot().counts.notAdded && `${snapshot().counts.notAdded} not added`,
+  ].filter(Boolean).join(' · ');
   return <article class="detail access-ledger-page" data-ui="detail" aria-label="Access">
-    <DetailHead title="Access" state={<span class="muted">{snapshot.counts.works} work · {snapshot.counts.notAdded} not added</span>}
+    <DetailHead title="Access" state={<span class="muted">{countText()}</span>}
       actions={<>
         <Button label="Add access" icon="plus" onClick={e => openPanel('Add access', e)} />
         <Button label="Check all" icon="rotate-cw" iconOnly onClick={() => setNotice('Checks completed in the preview.')} />
       </>} />
+    <div class="res-bar">
+      <Choice label="Preview fixture" value={scenario()} options={[...SCENARIOS]} onChange={v => reset(v as AccessSceneScenario)} />
+      <Button label="Reset preview" kind="quiet" onClick={() => reset('incident')} />
+    </div>
     <Show when={panel() === 'Add access'}>
       <DetailSection title="Add access"><TextField label="Connection name" value="" onChange={() => {}} />
         <Button label="Close" returnKey="preview-close" kind="quiet" onClick={close} /></DetailSection>
     </Show>
     <Show when={notice()}><span role="status" class="muted">{notice()}</span></Show>
-    <AccessLedger items={snapshot.items} selection={selection()} canSignIn={() => true}
-      setSelection={value => { setSelection(value); setPanel(''); setLogin(undefined); }}
-      activeLogin={login()}
-      intervene={(item, event) => {
-        setSelection({ id: item.id });
-        openPanel(item.next?.label ?? 'Details', event);
-      }}
-      check={(item, host) => setNotice(`${host?.hostId ?? item.name} checked in the preview.`)}
-      signIn={(item, host, event, source) => {
-        remember(event);
-        const target = { id: item.id, hostId: host.hostId };
-        if (source === 'row') setSelection(target);
-        setLogin({ ...target, source });
-        requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close-login]')?.focus());
-      }}
-      action={(item, action, event) => openPanel(action === 'open' ? `${item.name} settings` : action === 'limit' ? 'Limit' : item.next?.label ?? 'Details', event)}
-      needsLoginPanel={<Show when={login()?.source === 'needs'}>{loginForm(login()?.hostId)}</Show>}
-      loginPanel={(itemId, hostId) => <Show when={login()?.source === 'row' && login()?.id === itemId && login()?.hostId === hostId}>
-        {loginForm(hostId)}
-      </Show>}
-      inlinePanel={itemId => <Show when={selection()?.id === itemId && panel() && panel() !== 'Add access'}>
-        <DetailSection title={panel()}>
-          <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close" onClick={close} /></div>
-        </DetailSection>
-      </Show>} />
+    <Show when={scenario() !== 'page-error'} fallback={
+      <ErrorBanner text="Couldn’t read subscription access. Host state is unavailable." onRetry={() => reset('incident')} />
+    }>
+      <AccessLedger items={snapshot().items} hosts={hosts()} excludeSubscriptions selection={selection()}
+        canSignIn={item => item.holder !== 'other@example.invalid'}
+        setSelection={value => { setSelection(value); setPanel(''); setLogin(undefined); }}
+        activeLogin={login()}
+        intervene={(item, event) => {
+          setSelection({ id: item.id });
+          openPanel(item.next?.label ?? 'Details', event);
+        }}
+        check={(item, host) => setNotice(`${host?.hostId ?? item.name} checked in the preview.`)}
+        signIn={openLogin}
+        beforeLedger={<>
+          <AccessSubscriptionsByHost items={snapshot().items} hosts={hosts()} selection={selection()}
+            setSelection={value => { setSelection(value); setPanel(''); setLogin(undefined); }}
+            canSignIn={item => item.holder !== 'other@example.invalid'} activeLogin={login()}
+            check={(item, host) => setNotice(`${host?.hostId ?? item.name} checked in the preview.`)}
+            signIn={openLogin}
+            openSettings={(item, event) => openPanel(`${item.name} settings`, event)}
+            loginPanel={(itemId, hostId) => <Show when={login()?.source === 'row' && login()?.id === itemId && login()?.hostId === hostId}>
+              {loginForm(hostId)}
+            </Show>} />
+          <AccessRunCapabilities hosts={hosts()} detailText="Managed Linux Chromium · Fleet site grant resolved automatically. Fixture evidence." />
+        </>}
+        action={(item, action, event) => openPanel(action === 'open' ? `${item.name} settings` : action === 'limit' ? 'Limit' : item.next?.label ?? 'Details', event)}
+        needsLoginPanel={<Show when={login()?.source === 'needs'}>{loginForm(login()?.hostId)}</Show>}
+        inlinePanel={itemId => <Show when={selection()?.id === itemId && panel() && panel() !== 'Add access'}>
+          <DetailSection title={panel()}>
+            <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close" onClick={close} /></div>
+          </DetailSection>
+        </Show>} />
+    </Show>
   </article>;
 }

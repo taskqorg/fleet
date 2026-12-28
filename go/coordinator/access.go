@@ -210,6 +210,7 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		return nil, err
 	}
 	eligible := make(map[string][]string)
+	hostsByHarness := make(map[string][]accountHost)
 	for _, a := range as {
 		hosts, known := eligible[a.Harness]
 		if !known {
@@ -223,6 +224,23 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 				}
 			}
 			eligible[a.Harness] = hosts
+			hs, err := accountHosts(q, a.Harness)
+			if err != nil {
+				return nil, err
+			}
+			hostsByHarness[a.Harness] = hs
+		}
+		hostLogins := slices.Clone(hostsByHarness[a.Harness])
+		if err := accountHostLogins(q, a, hostLogins); err != nil {
+			return nil, err
+		}
+		activeLogin, err := activeAccountLoginBindings(q, a)
+		if err != nil {
+			return nil, err
+		}
+		claimedOther, err := claimedAccountBindings(q, a.ID)
+		if err != nil {
+			return nil, err
 		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
@@ -240,6 +258,10 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 				}
 			}
 		}
+		for i := range item.Hosts {
+			h := &item.Hosts[i]
+			applyAccessHostSignIn(h, accountHostOf(hostLogins, h.HostId), claimedOther[h.HostId][h.Binding], activeLogin[h.HostId])
+		}
 		if name := paused[quotaID]; quotaID != a.ID && name != "" {
 			item.State, item.StateText = contract.AccessStatePaused, "Paused with "+name
 			item.PausedWith = &name
@@ -248,6 +270,65 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+// activeAccountLoginBindings returns, per host, the binding currently running a login inspection or waiting for a code.
+func activeAccountLoginBindings(q *Request, a accountRec) (map[string]string, error) {
+	out := map[string]string{}
+	for _, b := range a.bindings() {
+		if accountLoginWaiting(&b) {
+			out[deref(b.HostID)] = deref(b.Binding)
+		}
+	}
+	olds, err := accountInspections(q, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range olds {
+		if !isAccountLoginMode(x.Mode) {
+			continue
+		}
+		e, err := accountInspectionExecution(q, x.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !executionEnds(deref(e.State)) && e.Observation != "unconfirmed" {
+			out[x.HostID] = deref(x.Binding)
+		}
+	}
+	return out, nil
+}
+
+// applyAccessHostSignIn sets the coordinator-decided host connectivity, eligibility and sign-in availability on h.
+func applyAccessHostSignIn(h *contract.AccessHost, ah *accountHost, bindingBusy bool, activeLoginBinding string) {
+	if ah == nil {
+		return
+	}
+	h.Connectivity = ptr(ah.Connectivity)
+	h.Eligible = ptr(ah.Eligible)
+	waitingHere := h.Login != nil && h.Login.State == "waiting"
+	otherLoginBusy := activeLoginBinding != "" && activeLoginBinding != h.Binding
+	switch {
+	case !ah.Eligible:
+		h.SignInAvailable = ptr(false)
+		h.SignInReason = strPtr(firstString(ah.Reason, "Host excluded"))
+	case ah.Connectivity != "online":
+		h.SignInAvailable = ptr(false)
+		h.SignInReason = ptr("Wait for host")
+	case waitingHere:
+		h.SignInAvailable = ptr(true)
+	case !ah.OnboardingSupported:
+		h.SignInAvailable = ptr(false)
+		h.SignInReason = strPtr(firstString(ah.Reason, "Sign-in unsupported on this host"))
+	case h.Binding == "" && !ah.FreeSlot && !ah.CanPrepare:
+		h.SignInAvailable = ptr(false)
+		h.SignInReason = ptr("No free login slot")
+	case otherLoginBusy || bindingBusy:
+		h.SignInAvailable = ptr(false)
+		h.SignInReason = ptr("Protected slot busy")
+	default:
+		h.SignInAvailable = ptr(true)
+	}
 }
 
 // bindingPeriod: the window closest to exhaustion among a subscription's current readings (percent used; a reading of

@@ -380,7 +380,8 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
 
   const initialLoading = createMemo(() => !hostsOp.data && !connsOp.data && !hostsOp.error && !connsOp.error);
   const loadError = createMemo(() =>
-    (hostsOp.error && !hostsOp.data ? hostsOp.error : null)
+    // Access handles host read failures with its own Retry for both reads.
+    (section() !== 'access' && hostsOp.error && !hostsOp.data ? hostsOp.error : null)
     ?? (connsOp.error && !connsOp.data ? connsOp.error : null),
   );
 
@@ -403,7 +404,10 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
           {shownCount() < totalCount() ? `${shownCount()} of ${totalCount()}` : totalCount()}
         </span>
       </header>
-      <Show when={loadError()}>{err => <ErrorBanner text={err()} onRetry={() => { void hostsOp.reload(); void connsOp.reload(); }} />}</Show>
+      <Show when={loadError()}>{err => <ErrorBanner text={err()} onRetry={() => {
+        if (section() !== 'access') void hostsOp.reload();
+        void connsOp.reload();
+      }} />}</Show>
       <Show when={section() === 'hosts' && !props.id}>
         <div class="narrow-lead"><SystemReadiness previewCount={2} onOpen={go} /></div>
       </Show>

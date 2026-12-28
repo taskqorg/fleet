@@ -250,6 +250,11 @@
   .access-state .state, .access-state .badge { max-inline-size: 100%; }
   .access-state .badge { block-size: auto; min-block-size: var(--size-badge); white-space: normal; }
   .access-ledger .access-group { background: var(--surface-raised); color: var(--fg-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
+  .access-host-table .access-group { text-align: start; background: var(--surface-raised); color: var(--fg); font-weight: var(--font-weight-medium); }
+  .access-host-table td, .access-host-table th { white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+  .access-host-table td:last-child { text-align: start; }
+  .access-host-table .access-host-subtitle { display: block; font-size: var(--font-size-xs); font-weight: normal; }
+  .access-host-table .btn { text-wrap: wrap; white-space: normal; height: auto; min-block-size: var(--size-control); }
   .access-identity > .muted { display: block; font-size: var(--font-size-xs); font-weight: normal; }
   .access-identity .access-name { padding: 0; max-inline-size: 100%; height: auto; min-height: var(--size-chip); color: var(--fg); font-weight: var(--font-weight-medium); text-align: start; white-space: normal; }
   .access-host.btn { height: auto; min-block-size: 44px; min-inline-size: 44px; border-radius: var(--radius-pill); border-color: var(--line); color: var(--fg); font-size: var(--font-size-xs); max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
