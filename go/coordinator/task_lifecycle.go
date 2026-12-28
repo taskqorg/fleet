@@ -1239,9 +1239,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		// The global activity view drops failed repositories. Keep a scoped
 		// unfinished draft on the draft recovery path while its source is down.
+		draftSel := sel.currentDraftObservation()
 		if !unfinishedDraft && !reply && (stage == contract.DeliveryStagePrOpen || stage == "" && (taskAwaitingRecovery(t) || deref(t.WaitReason) == awaitingDeliveryProof)) {
 			unfinishedDraft = recoveryTurnUnfinished(latest) && latest.SessionID != nil &&
-				sel.stage == contract.DeliveryStagePrOpen && sel.draft && branchSession(sel.branch) == *latest.SessionID
+				draftSel.stage == contract.DeliveryStagePrOpen && draftSel.draft && branchSession(draftSel.branch) == *latest.SessionID
 		}
 	} else {
 		stage, err = taskRecoveryDeliveryStage(q, t, proof, pr)
@@ -2063,6 +2064,7 @@ func confirmDraftRecoveryStart(q *Request, t db.Task, proof db.TaskDeliveryResul
 	if err != nil {
 		return "", err
 	}
+	change = change.currentDraftObservation()
 	if selectedDraftRecoveryMarker(change) != expected || !change.draft {
 		return "", fail(409, "The current delivery no longer matches the idle draft")
 	}
@@ -2152,6 +2154,7 @@ func observedDraftRecoveryProof(q *Request, t db.Task, proof db.TaskDeliveryResu
 		if err != nil {
 			return "", draftObservationMissing, err
 		}
+		change = change.currentDraftObservation()
 		if !strings.EqualFold(change.repo, pr.Repo) || change.number != pr.Number || change.branch != pr.Branch {
 			return "", draftObservationMismatch, nil
 		}

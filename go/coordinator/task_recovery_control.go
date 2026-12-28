@@ -738,7 +738,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	// change pending. This control does not accept a result or start work.
 	if action != "offer" && action != reconcileDeliveryProof && kind != prCIRecovery {
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
-		if err == nil && action == "retry" && stage == contract.DeliveryStagePrOpen {
+		if err == nil && action == "retry" && (stage == contract.DeliveryStagePrOpen || stage == contract.DeliveryStagePrCi) {
 			var marker string
 			if marker, err = explicitDraftRecoveryMarker(q, t, latest); marker != "" {
 				stage = ""
@@ -866,15 +866,23 @@ func unfinishedDraftChange(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		return false, nil
 	}
 	c, err := pendingRecoveryDeliveryChange(q, t)
-	return err == nil && c.stage == contract.DeliveryStagePrOpen && c.draft && branchSession(c.branch) == *latest.SessionID, err
+	if err != nil {
+		return false, err
+	}
+	c = c.currentDraftObservation()
+	return c.stage == contract.DeliveryStagePrOpen && c.draft && branchSession(c.branch) == *latest.SessionID, nil
 }
 
 // An explicit retry is eligible only while the original writer's exact draft
 // is confirmed. The accepted identity is carried into the start check.
 func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (string, error) {
 	change, err := pendingRecoveryDeliveryChange(q, t)
-	if err != nil || change.stage != contract.DeliveryStagePrOpen {
+	if err != nil {
 		return "", err
+	}
+	change = change.currentDraftObservation()
+	if change.stage != contract.DeliveryStagePrOpen {
+		return "", nil
 	}
 	if !change.draft || !recoveryTurnUnfinished(latest) {
 		return "", errRecoveryDeliveryPending
