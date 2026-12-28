@@ -103,7 +103,7 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 		err = check(action)
 	}
 	if err == nil {
-		err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, "", cache, false)
+		err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, "", cache, false, nil)
 	}
 	if err == nil {
 		switch action {

@@ -53,6 +53,7 @@ type deliveryRepo struct {
 	checkedAt      time.Time
 	landing        int64
 	problem        string
+	restored       bool // Display evidence only until this process reads the forge.
 	delivered      []deliveryMergedPR
 	gitLabInstalls map[string]map[string]*gitLabInstallation
 	gcOpen         []publishingGCObservation // positive observations from this process's provider reads

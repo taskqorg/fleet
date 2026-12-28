@@ -1653,16 +1653,12 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 		input += "\n\n" + cause + " Read the current forge status and the exact-head CI logs, fix the cause on the published branch and publish the next head through the managed route."
 	}
 	var oomSource *agentExecution
-	if operatorRequestID == "" {
+	if operatorRequestID == "" || draftRecoveryMarker(progress) != "" {
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		run, err := executionMaybe(q, latest.ID)
-		if err != nil {
-			return nil, err
-		}
-		source, retry, err := automaticOOMSource(q, run, t.ID, latest.StartedAt != nil)
+		source, retry, err := taskRecoveryOOMSource(q, t, latest)
 		if err != nil {
 			return nil, err
 		}
@@ -1925,7 +1921,7 @@ func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, reque
 		return nil, err
 	}
 	fresh := first != ""
-	draftBound := slices.ContainsFunc(progress, func(mark string) bool { return strings.HasPrefix(mark, "draft-recovery:") })
+	draftBound := draftRecoveryMarker(progress) != ""
 	if fresh && draftBound {
 		// Keep the retained-draft instructions and bind the replacement under the existing recovery lease.
 		requestID = "first-start:" + first
@@ -1999,8 +1995,87 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, check.Deadline, err
 	}
-	current, _, err := observedDraftRecoveryProof(q, t, proof)
-	return current == check.DraftRecoveryMarker, check.Deadline, err
+	if check.DraftRecoveryMarker == "" {
+		// Older explicit admissions may have stored only the delivery key. Do
+		// not issue a start beside an open PR without an exact draft binding.
+		if draftRecoveryProofMarker(t, proof) != "" {
+			return false, check.Deadline, nil
+		}
+		change, err := pendingRecoveryDeliveryChange(q, t)
+		if err != nil || change.stage == contract.DeliveryStagePrOpen {
+			return false, check.Deadline, err
+		}
+		if change.stage == "" && proof.TaskID == "" {
+			_, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
+			return err == nil && !open, check.Deadline, err
+		}
+		return true, check.Deadline, nil
+	}
+	if _, err := confirmDraftRecoveryStart(q, t, proof, check.DraftRecoveryMarker); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			return false, check.Deadline, nil
+		}
+		return false, check.Deadline, err
+	}
+	count, err := unscoped(q, func() (int64, error) {
+		return q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID)
+	})
+	return err == nil && count <= 1, check.Deadline, err
+}
+
+func draftRecoveryMarker(progress []string) string {
+	for _, milestone := range progress {
+		if strings.HasPrefix(milestone, "draft-recovery:") {
+			return milestone
+		}
+	}
+	return ""
+}
+
+func confirmDraftRecoveryStart(q *Request, t db.Task, proof db.TaskDeliveryResult, expected string) (string, error) {
+	current, known, err := observedDraftRecoveryProof(q, t, proof)
+	if err != nil {
+		return "", err
+	}
+	if !known {
+		return "", fail(409, "Awaiting a successful project forge open-list observation of the exact draft")
+	}
+	if expected == "" || current != expected {
+		return "", fail(409, "The forge no longer confirms the same idle draft and head")
+	}
+	change, err := pendingRecoveryDeliveryChange(q, t)
+	if err != nil {
+		return "", err
+	}
+	if selectedDraftRecoveryMarker(change) != expected || !change.draft {
+		return "", fail(409, "The current delivery no longer matches the idle draft")
+	}
+	if t.HeldBy != nil || t.State == db.TaskStatePaused {
+		return "", fail(409, "The task is held or paused")
+	}
+	if wait, err := waitReason(q, t.ID); err != nil || wait != "" {
+		if err != nil {
+			return "", err
+		}
+		return "", fail(409, "The task has an unresolved "+wait)
+	}
+	if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil || wait.Reason != "" {
+		if err != nil {
+			return "", err
+		}
+		return "", fail(409, wait.Reason)
+	}
+	pending, err := unscoped(q, func() (bool, error) {
+		return q.db().TaskDraftRecoveryReviewPending(q.ctx(), t.ID)
+	})
+	if err != nil {
+		return "", err
+	}
+	if pending {
+		return "", fail(409, "An independent review is active for this task")
+	}
+	return current, nil
 }
 
 // Use the published change identity, independent of live-check policy rekeys.
@@ -2063,7 +2138,7 @@ func providerDraftRecoveryObservation(project string, change selectedDeliveryCha
 	deliveryMu.Lock()
 	defer deliveryMu.Unlock()
 	repo := deliveryLast.repos[change.repoKey]
-	if repo == nil || repo.problem != "" || repo.ci.ReadProject != project ||
+	if repo == nil || repo.restored || repo.problem != "" || repo.ci.ReadProject != project ||
 		!slices.Contains(repo.projects, project) || repo.ci.OpenListStartedAt.IsZero() ||
 		repo.ci.OpenListReadAt.Before(repo.ci.OpenListStartedAt) {
 		return false, false
@@ -2125,7 +2200,7 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 			// Keep the exact retained delivery accepted at admission, or the same open draft for a draft restart
 			// (TaskAutomaticStartAllowed).
 			key := ""
-			draft := slices.ContainsFunc(r.Progress, func(s string) bool { return strings.HasPrefix(s, "draft-recovery:") })
+			draft := draftRecoveryMarker(r.Progress) != ""
 			delivered := false
 			if proof.TaskID != "" {
 				pr, err := retainedDelivery(proof)
@@ -2134,10 +2209,10 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 				}
 				delivered = pr.Delivered
 			}
-			if (r.ExplicitRetry || !draft && !delivered) && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
+			if !draft && (r.ExplicitRetry || !delivered) && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
 				key = proof.VerificationKey
 			}
-			if marker := draftRecoveryProofMarker(t, proof); !r.ExplicitRetry && marker != "" && slices.Contains(r.Progress, marker) {
+			if marker := draftRecoveryProofMarker(t, proof); marker != "" && slices.Contains(r.Progress, marker) {
 				current, known, err := observedDraftRecoveryProof(q, t, proof)
 				if err != nil {
 					return time.Time{}, err
@@ -3143,7 +3218,7 @@ func startScheduledRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecu
 	if pending, err := pendingRecoveryDecision(q, t.ID); err != nil || pending {
 		return false, "", err
 	}
-	if _, err := retryTaskRecoveryFor(q, t, latest, "problem_unblocked", scheduledRecoveryReason, "", false); err != nil {
+	if _, err := retryTaskRecoveryFor(q, t, latest, "problem_unblocked", scheduledRecoveryReason, "", false, ""); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			return true, "scheduled start refused: " + refusal.Msg, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID),
