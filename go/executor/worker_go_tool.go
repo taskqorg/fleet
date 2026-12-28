@@ -335,9 +335,8 @@ func runGoToolexec(args []string) error {
 		_ = unix.Close(fd)
 		return err
 	}
-	if err := syscall.Exec(tool, args, os.Environ()); err != nil {
-		_ = unix.Close(fd)
-		return err
-	}
-	return nil
+	// Observation only: no demand, so nothing waits for memory (worker_go_phase_linux.go).
+	err = runGoPhase(args, fd, 0, goPhaseLog(), workSliceReading, 0)
+	_ = unix.Close(fd)
+	return err
 }

@@ -360,6 +360,7 @@ func removeWorkerDir(root, execution string) {
 			}
 		}
 	}
+	logGoPhaseSummary(dir, execution)
 	_ = os.RemoveAll(dir)
 }
 
