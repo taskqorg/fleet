@@ -44,6 +44,7 @@ type deliveryCheckCase struct {
 	placement deliveryCheckPlacement
 	reads     []string
 	attempts  int
+	replay    bool // a signals_read gap: an outside Hub reader observes it, no run starts
 }
 
 func taskDeliveryCheck(q *Request, r *contract.TaskDeliveryCheckRequest) (contract.TaskDeliveryCheckReply, error) {
@@ -85,7 +86,11 @@ func taskDeliveryCheckRequest(q *Request, r *contract.TaskDeliveryCheckRequestRe
 	default:
 		return c.view, nil // running, reported or verified: the same run, nothing new
 	}
-	if err := admitRequestedDeliveryCheck(q, now, c, r.CheckKey); err != nil {
+	admit := func() error { return admitRequestedDeliveryCheck(q, now, c, r.CheckKey) }
+	if c.replay {
+		admit = func() error { return startSignalReplay(q, now, c) }
+	}
+	if err := admit(); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			return none, fail(409, strings.TrimSuffix(refusal.Msg, ".")+". Responsible: task director "+deref(c.task.DirectedBy)+".")
@@ -331,6 +336,17 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 		v.Report = optStr(clipRunes(deref(gap.Report.Summary), deliveryReportShown))
 	}
 	v.CountedReason = "The last check report is a gap: the run could not observe the result."
+	if deliveryReplayGap(t, deref(gap.Report.Summary)) {
+		if err := checkDeliveryGapReport(q, t, gap, key); err != nil {
+			var refusal *HTTPError
+			if errors.As(err, &refusal) && refusal.Code == 409 {
+				return blocked(refusal.Msg, resolve)
+			}
+			return c, err
+		}
+		err := signalReplayState(q, &c)
+		return c, err
+	}
 	c.reads = deliveryRoleReads(t, deref(gap.Report.Summary))
 	if c.reads == nil {
 		return blocked("The recorded gap is not only a missing telemetry or Problem read, or the task is visual.",
