@@ -636,7 +636,9 @@ func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker, reaso
 
 func taskNeedsPostgreSQLFixture(t db.Task, blockers []db.TaskEnvironmentBlockersRow) bool {
 	var req taskCompletionReq
-	_ = json.Unmarshal(t.CompletionRequirements, &req)
+	if cr, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &req)
+	}
 	return slices.Contains(req.RequiredCapabilities, contract.PostgreSQLFixtureTool) ||
 		slices.ContainsFunc(blockers, func(b db.TaskEnvironmentBlockersRow) bool { return b.PostgresqlFixture })
 }

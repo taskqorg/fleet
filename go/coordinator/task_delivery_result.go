@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -264,10 +265,43 @@ func validCommitSHA(s string) bool {
 	return len(s) == 40 && err == nil
 }
 
+// normalizeCompletionRequirements returns the canonical JSON object form of a task's completionRequirements.
+// Empty or null input becomes "{}". A JSON string whose trimmed content is a single JSON object is unwrapped
+// to that object. Non-object values, non-object strings, double-encoded strings and malformed JSON fail.
+func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage("{}"), nil
+	}
+	if trimmed[0] == '"' {
+		var encoded string
+		if err := json.Unmarshal(trimmed, &encoded); err != nil {
+			return nil, errAcceptancePolicy
+		}
+		trimmed = bytes.TrimSpace([]byte(encoded))
+		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+			return nil, errAcceptancePolicy
+		}
+		return json.RawMessage(trimmed), nil
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, errAcceptancePolicy
+	}
+	return json.RawMessage(trimmed), nil
+}
+
+func completionRequirementsOrRaw(raw json.RawMessage) json.RawMessage {
+	if normalized, err := normalizeCompletionRequirements(raw); err == nil {
+		return normalized
+	}
+	return rawJSON(raw)
+}
+
 func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 	var req taskCompletionReq
 	if len(t.CompletionRequirements) > 0 {
-		if err := json.Unmarshal(t.CompletionRequirements, &req); err != nil || len(req.LegacyRequirements) != 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		if err != nil || json.Unmarshal(cr, &req) != nil || len(req.LegacyRequirements) != 0 {
 			return req, errAcceptancePolicy
 		}
 	}
@@ -645,8 +679,11 @@ func taskLiveCheck(t db.Task) (string, error) {
 		LiveCheck          any             `json:"liveCheck"`
 		LegacyRequirements json.RawMessage `json:"legacyRequirements"`
 	}
-	if len(t.CompletionRequirements) > 0 && (json.Unmarshal(t.CompletionRequirements, &policy) != nil || len(policy.LegacyRequirements) != 0) {
-		return "", fail(409, "The task's live check requirement needs correction.")
+	if len(t.CompletionRequirements) > 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		if err != nil || json.Unmarshal(cr, &policy) != nil || len(policy.LegacyRequirements) != 0 {
+			return "", fail(409, "The task's live check requirement needs correction.")
+		}
 	}
 	switch v := policy.LiveCheck.(type) {
 	case string:
@@ -2105,8 +2142,11 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	// Independent deliverables must remain with their own acceptance evidence. The current typed policy covers
 	// PR identity, verification, human approval and stored artifacts. Unknown requirements require the worker report.
 	var requirements rawObject
-	if len(t.CompletionRequirements) > 0 && json.Unmarshal(t.CompletionRequirements, &requirements) != nil {
-		return false
+	if len(t.CompletionRequirements) > 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		if err != nil || json.Unmarshal(cr, &requirements) != nil {
+			return false
+		}
 	}
 	for key := range requirements {
 		switch key {

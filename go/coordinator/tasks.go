@@ -2753,7 +2753,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		return "", err
 	}
 	cr := []byte(v.CompletionRequirements)
-	if len(cr) == 0 || string(cr) == "null" {
+	if normalized, err := normalizeCompletionRequirements(cr); err == nil {
+		cr = normalized
+	} else if v.RequireVisualImpact {
+		return "", fail(400, "Expected completionRequirements as a JSON object")
+	} else if len(cr) == 0 || string(cr) == "null" {
 		cr = []byte("{}")
 	}
 	var createdByExec, createdBySess *string
@@ -3365,7 +3369,7 @@ func parseNotBefore(s string) (*time.Time, error) {
 // taskItem: a task row as the list shows it, with its view's progress and open questions.
 func taskItem(t db.Task, count *int64, byState, open []byte) contract.TaskListItem {
 	return contract.TaskListItem{Id: t.ID, Code: t.Code, ProjectId: t.ProjectID, Title: t.Title, ExpectedOutcome: t.ExpectedOutcome, State: contract.TaskState(t.State),
-		WaitReason: scheduledWait(t), NotBefore: optTime(t.NotBefore), Priority: t.Priority, CompletionRequirements: rawJSON(t.CompletionRequirements), ResultDestination: t.ResultDestination,
+		WaitReason: scheduledWait(t), NotBefore: optTime(t.NotBefore), Priority: t.Priority, CompletionRequirements: completionRequirementsOrRaw(t.CompletionRequirements), ResultDestination: t.ResultDestination,
 		DeliveryMethod: rawJSON(t.DeliveryMethod), AcceptedBy: t.AcceptedBy, AcceptedAt: optTime(t.AcceptedAt), AcceptedArtifactIds: t.AcceptedArtifactIds,
 		CreatedBy: t.CreatedBy, DirectedBy: t.DirectedBy, RequestedBy: t.RequestedBy, TakenFrom: t.TakenFrom, CreatedAt: timeText(t.CreatedAt),
 		UpdatedAt: timeText(t.UpdatedAt), PauseReason: t.PauseReason, HeldBy: t.HeldBy, HeldByName: t.HeldByName, HoldReason: t.HoldReason,
@@ -4616,8 +4620,11 @@ func matchTaskDeliveryObservations(
 	delivered []deliveryMergedPR,
 ) (deliveryMergedPR, bool) {
 	var req taskCompletionReq
-	validRequirements := len(t.CompletionRequirements) == 0 ||
-		json.Unmarshal(t.CompletionRequirements, &req) == nil && len(req.LegacyRequirements) == 0
+	validRequirements := true
+	if len(t.CompletionRequirements) > 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		validRequirements = err == nil && json.Unmarshal(cr, &req) == nil && len(req.LegacyRequirements) == 0
+	}
 	var destRefs []deliveryPRRef
 	destRefs = append(destRefs, explicitPRRefs(t.ResultDestination)...)
 	destRefs = append(destRefs, explicitPRRefs(req.PrURL)...)
@@ -4901,7 +4908,9 @@ func liveCheckWriteChanges(t db.Task, written string) bool {
 	var policy struct {
 		LiveCheck json.RawMessage `json:"liveCheck"`
 	}
-	_ = json.Unmarshal(t.CompletionRequirements, &policy)
+	if cr, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &policy)
+	}
 	present := len(policy.LiveCheck) != 0
 	if written == "" {
 		return present
