@@ -843,4 +843,148 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("account:ag-main missing from access_status")
 		}
 	})
+
+	t.Run("default host concurrency", func(t *testing.T) {
+		// 8-CPU and 24-CPU hosts without explicit maxConcurrent default to 6 across dispatch, hosts_list, balance_view and preview.
+		for _, tc := range []struct {
+			id   string
+			cpus int64
+		}{
+			{"cap-8cpu", 8},
+			{"cap-24cpu", 24},
+		} {
+			sec := e.registerHost(t, tc.id)
+			code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+				HostId: tc.id, Platform: contract.PlatformLinux,
+				Load:         &contract.HostLoad{Cpus: ptr(tc.cpus), Load1: ptr(0.5), MemTotal: ptr(64e9), MemFree: ptr(48e9), DiskTotal: ptr(1000e9), DiskFree: ptr(500e9)},
+				Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			}, map[string]string{"Authorization": "Bearer " + sec})
+			if code != 200 {
+				t.Fatalf("poll %s: %d %v", tc.id, code, reply)
+			}
+			lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+				VALUES ($1,$1,'codex',$2,'all',$3)`, "account-"+tc.id, testOwnerEmail,
+				jsonBytes(doc{"bindings": []doc{{"hostId": tc.id, "binding": tc.id + "-login", "readiness": "ready"}}}))
+		}
+		checkLimits := func(hostID string, wantCap *int64, wantEffective int64) {
+			t.Helper()
+			var list contract.HostsListReply
+			e.opInto(t, "hosts_list", doc{}, e.ownerHeaders(), &list)
+			foundHost := false
+			for _, h := range list.Hosts {
+				if h.Id != hostID {
+					continue
+				}
+				foundHost = true
+				if valueOr(h.SlotLimit) != wantEffective {
+					t.Fatalf("hosts_list %s slotLimit=%v, want %d", hostID, h.SlotLimit, wantEffective)
+				}
+				if (h.ConcurrencyCap == nil) != (wantCap == nil) || (wantCap != nil && *h.ConcurrencyCap != *wantCap) {
+					t.Fatalf("hosts_list %s concurrencyCap=%v, want %v", hostID, h.ConcurrencyCap, wantCap)
+				}
+			}
+			if !foundHost {
+				t.Fatalf("hosts_list missing %s", hostID)
+			}
+			var bv contract.BalanceViewReply
+			e.opInto(t, "balance_view", doc{}, e.ownerHeaders(), &bv)
+			foundBal := false
+			for _, h := range bv.Hosts {
+				if h.Id != hostID {
+					continue
+				}
+				foundBal = true
+				if valueOr(h.Slots) != wantEffective {
+					t.Fatalf("balance_view %s slots=%v, want %d", hostID, h.Slots, wantEffective)
+				}
+				if (h.Cap == nil) != (wantCap == nil) || (wantCap != nil && *h.Cap != *wantCap) {
+					t.Fatalf("balance_view %s cap=%v, want %v", hostID, h.Cap, wantCap)
+				}
+			}
+			if !foundBal {
+				t.Fatalf("balance_view missing %s", hostID)
+			}
+		}
+		checkLimits("cap-8cpu", nil, 6)
+		checkLimits("cap-24cpu", nil, 6)
+
+		// Explicit cap < 6, > 6, and reset to null.
+		e.opInto(t, "hosts_update", doc{"id": "cap-24cpu", "maxConcurrent": 3}, e.ownerHeaders(), &doc{})
+		checkLimits("cap-24cpu", ptr(int64(3)), 3)
+		e.opInto(t, "hosts_update", doc{"id": "cap-24cpu", "maxConcurrent": 10}, e.ownerHeaders(), &doc{})
+		checkLimits("cap-24cpu", ptr(int64(10)), 10)
+		e.opInto(t, "hosts_update", doc{"id": "cap-24cpu", "maxConcurrent": nil}, e.ownerHeaders(), &doc{})
+		checkLimits("cap-24cpu", nil, 6)
+
+		// 5 agent_runs + 1 running script host_job = 6 active slots on cap-8cpu; a queued preparing host_job takes 0 slots.
+		// The 7th run waits on host:cap-8cpu:concurrency (6/6 active), and starts once one slot frees.
+		const host = "cap-8cpu"
+		var activeIDs []string
+		for i := 0; i < 5; i++ {
+			var session contract.SessionStartReply
+			e.opInto(t, "session_start", doc{"hostId": host, "profileId": "codex-researcher",
+				"requestId": fmt.Sprintf("cap-agent-%d", i), "text": "Run the invented concurrency fixture."}, e.ownerHeaders(), &session)
+			id, _ := jsonText(session.ExecutionId)
+			activeIDs = append(activeIDs, id)
+		}
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("dispatch 5 agents: %v", err)
+		}
+		// Add 1 running script host_job (counts as 6th active slot) and 1 preparing host_job (takes 0 slots).
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,host_id,started_at,updated_at,data)
+			VALUES ('exec-script-running','host_job','running','confirmed',$1,now(),now(),'{}'::jsonb),
+			       ('exec-script-preparing','host_job','preparing','confirmed',$1,NULL,now(),'{}'::jsonb)`, host)
+
+		var seventh contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"hostId": host, "profileId": "codex-researcher",
+			"requestId": "cap-agent-7", "text": "Run the seventh invented concurrency fixture."}, e.ownerHeaders(), &seventh)
+		seventhID, _ := jsonText(seventh.ExecutionId)
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("dispatch 7th: %v", err)
+		}
+		var hostAssigned, waitDetail string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, seventhID).Scan(&hostAssigned, &waitDetail); err != nil {
+			t.Fatal(err)
+		}
+		if hostAssigned != "" || !strings.Contains(waitDetail, "6/6 active") {
+			t.Fatalf("7th run host=%q waitDetail=%q, want unassigned waiting on 6/6 active", hostAssigned, waitDetail)
+		}
+
+		// Preview: raising cap to 7 on cap-8cpu unblocks the 7th queued run without mutating the host.
+		var preview contract.BalanceSetReply
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "host", "id": host}, "field": "cap", "value": 7, "dryRun": true}, e.ownerHeaders(), &preview)
+		foundPreview := false
+		for _, p := range preview.Preview {
+			if p.ExecutionId == seventhID && p.Before == nil && p.After != nil && deref(p.After.HostId) == host {
+				foundPreview = true
+			}
+		}
+		if !foundPreview {
+			t.Fatalf("balance_set dryRun cap=7 did not preview unblocking 7th run: %+v", preview.Preview)
+		}
+		checkLimits(host, nil, 6) // dryRun did not mutate stored setting
+
+		// Changing cap to 2 does not stop already-running work.
+		e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &doc{})
+		var stillActive int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE id = ANY($1) AND state IN ('preparing','running')`, activeIDs).Scan(&stillActive); err != nil {
+			t.Fatal(err)
+		}
+		if stillActive != 5 {
+			t.Fatalf("lowering cap stopped running work: %d/5 still active", stillActive)
+		}
+		e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": nil}, e.ownerHeaders(), &doc{})
+
+		// Free the running script job -> 5/6 active -> 7th run can now start!
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id='exec-script-running'`)
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("dispatch after free: %v", err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,'') FROM execution WHERE id=$1`, seventhID).Scan(&hostAssigned); err != nil {
+			t.Fatal(err)
+		}
+		if hostAssigned != host {
+			t.Fatalf("7th run host=%q after freeing slot, want %q", hostAssigned, host)
+		}
+	})
 }

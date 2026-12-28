@@ -823,7 +823,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		if h.Runs == nil {
 			h.Runs = []contract.HostRun{}
 		}
-		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured, h.Load)
+		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured && r.executes(), h.Load)
 		out = append(out, h)
 	}
 	return contract.HostsListReply{StaleAfterMs: hostStaleMs, OfflineRunAfterMs: ptr(hostOfflineRunLimit.Milliseconds()), ServerNow: now, Hosts: out}, nil
@@ -910,13 +910,16 @@ func visibleHostReadiness(q *Request, entries []contract.HostReadinessEntry) []c
 }
 
 // hostSlotLimit: how many runs the host takes at once, as dispatch counts it (hostConcurrencyLimit): the host's
-// maxConcurrent, else the CPU count of a fresh load reading; nil when neither is known.
+// maxConcurrent, else the Fleet default (6, bounded by the CPU count of a fresh load reading when lower); for an
+// unconfigured host, the CPU count of a fresh load reading, else nil.
 func hostSlotLimit(maxConcurrent *int64, configured bool, load *contract.HostLoadReading) *int64 {
-	if configured && maxConcurrent != nil && *maxConcurrent > 0 {
-		return maxConcurrent
+	var freshCPUs *int64
+	if load != nil {
+		freshCPUs = load.Cpus
 	}
-	if load != nil && load.Cpus != nil && *load.Cpus > 0 {
-		return load.Cpus
+	limit := effectiveHostConcurrencyLimit(maxConcurrent, configured, freshCPUs)
+	if limit > 0 {
+		return &limit
 	}
 	return nil
 }

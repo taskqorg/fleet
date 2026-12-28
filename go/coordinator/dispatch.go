@@ -3306,14 +3306,34 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
+const defaultHostConcurrencyLimit int64 = 6
+
+// effectiveHostConcurrencyLimit returns the effective concurrent run limit for a host:
+// explicit maxConcurrent when configured (> 0), else Fleet's default (6) for configured hosts
+// bounded by fresh observed CPUs when lower, else fresh observed CPUs for unconfigured hosts.
+func effectiveHostConcurrencyLimit(maxConcurrent *int64, configured bool, freshCPUs *int64) int64 {
+	if configured && maxConcurrent != nil && *maxConcurrent > 0 {
+		return *maxConcurrent
+	}
+	var cpus int64
+	if freshCPUs != nil && *freshCPUs > 0 {
+		cpus = *freshCPUs
+	}
+	if !configured {
+		return cpus
+	}
+	if cpus > 0 && cpus < defaultHostConcurrencyLimit {
+		return cpus
+	}
+	return defaultHostConcurrencyLimit
+}
+
 func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {
-	if hv.MaxConcurrent != nil && *hv.MaxConcurrent > 0 {
-		return *hv.MaxConcurrent
+	var freshCPUs *int64
+	if usableHostLoad(load, now) {
+		freshCPUs = load.Cpus
 	}
-	if usableHostLoad(load, now) && load.Cpus != nil && *load.Cpus > 0 {
-		return *load.Cpus
-	}
-	return 0
+	return effectiveHostConcurrencyLimit(hv.MaxConcurrent, hv.ID != "", freshCPUs)
 }
 
 func isBackpressureCause(cause string) bool {
