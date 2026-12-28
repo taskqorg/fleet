@@ -1,7 +1,16 @@
 import { createSignal, Show } from 'solid-js';
-import { AccessLedger, Button, DetailHead, DetailSection, TextField, type AccessSelection } from '../../../../../src/index.ts';
+import {
+  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, DetailHead, DetailSection, TextField,
+  type AccessHostRuntime, type AccessSelection,
+} from '../../../../../src/index.ts';
 import { NOW } from '../../../../clock.ts';
 import { accessFixture } from './fixture.ts';
+
+const HOSTS: AccessHostRuntime[] = [
+  { id: 'PDS18', online: true, executes: true, sandboxWrite: 'failed', hasSandboxWriteCapability: false, browserAvailable: true },
+  { id: 'Workshop', online: true, executes: true, sandboxWrite: 'passed', hasSandboxWriteCapability: true, browserAvailable: false },
+  { id: 'Remote Linux', online: false, executes: true, sandboxWrite: 'passed', hasSandboxWriteCapability: true, browserAvailable: false },
+];
 
 export default function Scene() {
   const snapshot = accessFixture(NOW);
@@ -38,6 +47,13 @@ export default function Scene() {
       <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close-login" onClick={close} /></div>
     </div>
   </DetailSection>;
+  const openLogin = (item: { id: string }, host: { hostId: string }, event: MouseEvent, source: 'needs' | 'row') => {
+    remember(event);
+    const target = { id: item.id, hostId: host.hostId };
+    if (source === 'row') setSelection(target);
+    setLogin({ ...target, source });
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close-login]')?.focus());
+  };
   return <article class="detail access-ledger-page" data-ui="detail" aria-label="Access">
     <DetailHead title="Access" state={<span class="muted">{snapshot.counts.works} work · {snapshot.counts.notAdded} not added</span>}
       actions={<>
@@ -49,7 +65,8 @@ export default function Scene() {
         <Button label="Close" returnKey="preview-close" kind="quiet" onClick={close} /></DetailSection>
     </Show>
     <Show when={notice()}><span role="status" class="muted">{notice()}</span></Show>
-    <AccessLedger items={snapshot.items} selection={selection()} canSignIn={() => true}
+    <AccessLedger items={snapshot.items} hosts={HOSTS} excludeSubscriptions selection={selection()}
+      canSignIn={item => item.holder !== 'other@example.invalid'}
       setSelection={value => { setSelection(value); setPanel(''); setLogin(undefined); }}
       activeLogin={login()}
       intervene={(item, event) => {
@@ -57,18 +74,21 @@ export default function Scene() {
         openPanel(item.next?.label ?? 'Details', event);
       }}
       check={(item, host) => setNotice(`${host?.hostId ?? item.name} checked in the preview.`)}
-      signIn={(item, host, event, source) => {
-        remember(event);
-        const target = { id: item.id, hostId: host.hostId };
-        if (source === 'row') setSelection(target);
-        setLogin({ ...target, source });
-        requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-return-key=preview-close-login]')?.focus());
-      }}
+      signIn={openLogin}
+      beforeLedger={<>
+        <AccessSubscriptionsByHost items={snapshot.items} hosts={HOSTS} selection={selection()}
+          setSelection={value => { setSelection(value); setPanel(''); setLogin(undefined); }}
+          canSignIn={item => item.holder !== 'other@example.invalid'} activeLogin={login()}
+          check={(item, host) => setNotice(`${host?.hostId ?? item.name} checked in the preview.`)}
+          signIn={openLogin}
+          openSettings={(item, event) => openPanel(`${item.name} settings`, event)}
+          loginPanel={(itemId, hostId) => <Show when={login()?.source === 'row' && login()?.id === itemId && login()?.hostId === hostId}>
+            {loginForm(hostId)}
+          </Show>} />
+        <AccessRunCapabilities hosts={HOSTS} detailText="Managed Linux Chromium · Fleet site grant resolved automatically. Fixture evidence." />
+      </>}
       action={(item, action, event) => openPanel(action === 'open' ? `${item.name} settings` : action === 'limit' ? 'Limit' : item.next?.label ?? 'Details', event)}
       needsLoginPanel={<Show when={login()?.source === 'needs'}>{loginForm(login()?.hostId)}</Show>}
-      loginPanel={(itemId, hostId) => <Show when={login()?.source === 'row' && login()?.id === itemId && login()?.hostId === hostId}>
-        {loginForm(hostId)}
-      </Show>}
       inlinePanel={itemId => <Show when={selection()?.id === itemId && panel() && panel() !== 'Add access'}>
         <DetailSection title={panel()}>
           <div class="access-actions"><Button label="Close" kind="quiet" returnKey="preview-close" onClick={close} /></div>

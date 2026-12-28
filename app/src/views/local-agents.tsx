@@ -4,7 +4,7 @@
 // connections with their last success and failure, Refresh and Disconnect. Connect picks a machine and harnesses and
 // shows one command per harness (local_agent_connect); a new token's value is inside its command, shown once.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { AgeChip, Button, Choice, CopyButton, DetailSection, ErrorBanner, KvRow, ReflowRow, ReflowTable, StateBadge, focusOnMount, harnesses } from '../../../packages/ui/src/index.ts';
+import { AgeChip, Button, Choice, CopyButton, DataTable, DetailSection, ErrorBanner, KvRow, TableRow, focusOnMount, harnesses } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 
@@ -72,10 +72,19 @@ export function useLocalAgents() {
     setBusy('');
     read.reload();
   };
-  return { agents, busy, err, commands, connect, disconnect, drift, newestDrift, refresh, refreshDrift, closeRefresh: () => setRefresh(undefined) };
+  return { agents, busy, err, readErr: () => read.error, reload: read.reload, commands, connect, disconnect, drift, newestDrift, refresh, refreshDrift, closeRefresh: () => setRefresh(undefined) };
 }
 
 type LocalAgentModel = ReturnType<typeof useLocalAgents>;
+
+function localEvidenceCell(a: Agent): { text: string; tone: '' | 't-attention' | 't-danger' } {
+  switch (a.state) {
+    case 'refresh': return { text: 'Refresh needed', tone: 't-attention' };
+    case 'connected': return { text: 'Connected', tone: '' };
+    case 'disconnected': return { text: 'Disconnected', tone: '' };
+    default: return { text: 'Unverified', tone: '' };
+  }
+}
 
 export function LocalAgentRefresh(props: { model: LocalAgentModel; onClose: () => void }) {
   return <Show when={props.model.busy() === 'drift' || props.model.refresh()}>
@@ -95,45 +104,74 @@ export function LocalAgentRefresh(props: { model: LocalAgentModel; onClose: () =
 }
 
 export function LocalAgents(props: { model: LocalAgentModel }) {
-  const { agents, busy, err, commands, connect, disconnect } = props.model;
+  const { agents, busy, err, readErr, reload, commands, connect, disconnect } = props.model;
   const [open, setOpen] = createSignal('');
   const [connecting, setConnecting] = createSignal(false);
   return <DetailSection title="Local agents" count={agents().length || undefined}
     action={<Button label="Connect a local agent" icon="plus" kind="primary" onClick={() => setConnecting(v => !v)} />}>
     <div class="stack">
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
+    <Show when={!agents().length ? readErr() : undefined}>{e => <ErrorBanner text={e()} onRetry={reload} />}</Show>
     <Show when={connecting()}><ConnectFlow busy={busy()} onConnect={(m, h) => connect(m, h)} commands={commands()} /></Show>
     <Show when={agents().length}>
-      <ReflowTable label="Local agents" head={['Agent', 'State', 'Connections', 'Last call']} cols="minmax(10rem, 1fr) minmax(12rem, 3fr) auto auto">
-        <For each={agents()}>{a =>
-          <ReflowRow name={`${HARNESS(a.harness)} · ${a.machine}`} selected={open() === a.name} onOpen={() => setOpen(o => o === a.name ? '' : a.name)}
-            cells={[
-              { part: 'state', el: <StateBadge family="localAgent" state={a.state} /> },
-              { part: 'meta', el: a.state === 'refresh' ? `${a.connections.length} of ${a.connections.length + a.missing.length}` : a.connections.length || undefined },
-              { part: 'time', el: a.lastOkAt ? <AgeChip t={a.lastOkAt} /> : undefined },
-            ]}
-            detail={<div class="stack access-detail">
-              <span class="muted">{sentence(a)}</span>
-              <span class="muted">Token {a.name}{a.connectedAt ? ' · connected ' : ''}<Show when={a.connectedAt}>{t => <AgeChip t={t()} />}</Show></span>
-              <For each={a.connections}>{c =>
-                <KvRow icon="shield" label={c.name} meta={c.okTool ?? c.failTool ?? 'no call yet'}
-                  value={<span class="res-bar">
-                    <Show when={c.okAt}>{t => <span class="t-success">ok <AgeChip t={t()} /></span>}</Show>
-                    <Show when={c.failAt}>{t => <span class="t-danger">failed <AgeChip t={t()} />{c.failCode ? `: ${c.failCode}` : ''}</span>}</Show>
-                  </span>} />}</For>
-              <Show when={a.state !== 'disconnected'}>
-                <span class="muted">Tools in a session: {a.connections.slice(0, 2).map(c => `mcp__${c.name}__…`).join(', ')}</span>
-              </Show>
-              <Show when={commands().find(c => c.name === a.name)}>{c => <Command c={c()} />}</Show>
-              <div class="res-bar">
-                <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'} busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw"
-                  disabledReason={busy() ? 'Working' : undefined} onClick={() => void connect(a.machine, a.harness, a.state === 'disconnected')} />
-                <Show when={a.state !== 'disconnected'}>
-                  <Button label="Disconnect" icon="circle-slash" kind="quiet" disabledReason={busy() ? 'Working' : undefined} onClick={() => disconnect(a)} />
+      <DataTable label="Local agent grants and installation" cls="access-host-table" head={<tr>
+        <th scope="col">Agent</th>
+        <th scope="col">Granted</th>
+        <th scope="col">Local evidence</th>
+        <th scope="col">Action</th>
+      </tr>}>
+        <For each={agents()}>{a => {
+          const granted = a.connections.length + a.missing.length;
+          const evidence = localEvidenceCell(a);
+          const isOpen = () => open() === a.name;
+          const panelId = `local-agent-detail-${encodeURIComponent(a.name)}`;
+          return <>
+            <TableRow selected={isOpen()} onOpen={() => setOpen(o => o === a.name ? '' : a.name)}>
+              <th scope="row" class="access-identity">
+                <Button label={`${HARNESS(a.harness)} · ${a.machine}`} kind="quiet" cls="access-name"
+                  expanded={isOpen()} controls={isOpen() ? panelId : undefined}
+                  onClick={event => { event.stopPropagation(); setOpen(o => o === a.name ? '' : a.name); }} />
+              </th>
+              <td data-label="Granted">{`${granted} ${granted === 1 ? 'connection' : 'connections'}`}</td>
+              <td data-label="Local evidence" class={evidence.tone || undefined}>{evidence.text}</td>
+              <td data-label="Action">
+                <Show when={a.state === 'refresh' || a.state === 'disconnected'} fallback={<span class="muted">—</span>}>
+                  <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'}
+                    name={`${a.state === 'disconnected' ? 'Connect again' : 'Refresh'} ${HARNESS(a.harness)} · ${a.machine}`}
+                    busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw" kind="quiet"
+                    disabledReason={busy() ? 'Working' : undefined}
+                    onClick={event => { event.stopPropagation(); setOpen(a.name); void connect(a.machine, a.harness, a.state === 'disconnected'); }} />
                 </Show>
-              </div>
-            </div>} />}</For>
-      </ReflowTable>
+              </td>
+            </TableRow>
+            <Show when={isOpen()}>
+              <TableRow><td id={panelId} colspan={4} class="access-open">
+                <div class="stack access-detail">
+                  <span class="muted">{sentence(a)}</span>
+                  <span class="muted">Token {a.name}{a.connectedAt ? ' · connected ' : ''}<Show when={a.connectedAt}>{t => <AgeChip t={t()} />}</Show></span>
+                  <For each={a.connections}>{c =>
+                    <KvRow icon="shield" label={c.name} meta={c.okTool ?? c.failTool ?? 'no call yet'}
+                      value={<span class="res-bar">
+                        <Show when={c.okAt}>{t => <span class="t-success">ok <AgeChip t={t()} /></span>}</Show>
+                        <Show when={c.failAt}>{t => <span class="t-danger">failed <AgeChip t={t()} />{c.failCode ? `: ${c.failCode}` : ''}</span>}</Show>
+                      </span>} />}</For>
+                  <Show when={a.state !== 'disconnected'}>
+                    <span class="muted">Tools in a session: {a.connections.slice(0, 2).map(c => `mcp__${c.name}__…`).join(', ')}</span>
+                  </Show>
+                  <Show when={commands().find(c => c.name === a.name)}>{c => <Command c={c()} />}</Show>
+                  <div class="res-bar">
+                    <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'} busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw"
+                      disabledReason={busy() ? 'Working' : undefined} onClick={() => void connect(a.machine, a.harness, a.state === 'disconnected')} />
+                    <Show when={a.state !== 'disconnected'}>
+                      <Button label="Disconnect" icon="circle-slash" kind="quiet" disabledReason={busy() ? 'Working' : undefined} onClick={() => disconnect(a)} />
+                    </Show>
+                  </div>
+                </div>
+              </td></TableRow>
+            </Show>
+          </>;
+        }}</For>
+      </DataTable>
     </Show>
     </div>
   </DetailSection>;

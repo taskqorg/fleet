@@ -430,14 +430,18 @@ func (v *AccessGuide) Validate() error {
 }
 
 type AccessHost struct {
-	Binding    string              `json:"binding"`
-	HostId     string              `json:"hostId"`
-	Login      *AccountLoginPrompt `json:"login,omitempty"`
-	Models     *int64              `json:"models,omitempty"`
-	ObservedAt *int64              `json:"observedAt,omitempty"`
-	Readiness  string              `json:"readiness"`
-	Reason     *string             `json:"reason,omitempty"`
-	StateText  *string             `json:"stateText,omitempty"`
+	Binding         string              `json:"binding"`
+	Connectivity    *string             `json:"connectivity,omitempty"`
+	Eligible        *bool               `json:"eligible,omitempty"`
+	HostId          string              `json:"hostId"`
+	Login           *AccountLoginPrompt `json:"login,omitempty"`
+	Models          *int64              `json:"models,omitempty"`
+	ObservedAt      *int64              `json:"observedAt,omitempty"`
+	Readiness       string              `json:"readiness"`
+	Reason          *string             `json:"reason,omitempty"`
+	SignInAvailable *bool               `json:"signInAvailable,omitempty"`
+	SignInReason    *string             `json:"signInReason,omitempty"`
+	StateText       *string             `json:"stateText,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

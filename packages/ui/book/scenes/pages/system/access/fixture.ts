@@ -1,24 +1,52 @@
-import type { AccessItem, AccessStatus } from '../../../../../src/index.ts';
+import type { AccessHost, AccessItem, AccessStatus } from '../../../../../src/index.ts';
 
 export function accessFixture(clock: number): AccessStatus {
   const at = (minutes: number) => clock - minutes * 60_000;
   const checked = (minutes: number, ok = true, text = 'Verified') => ({ at: at(minutes), ok, text });
-  const host = (hostId: string, readiness: string, stateText: string, observedAt?: number, reason?: string) =>
-    ({ hostId, binding: `binding-${hostId}`, readiness, stateText, observedAt, reason });
+  const host = (hostId: string, binding: string, readiness: string, stateText: string, extra?: Partial<AccessHost>): AccessHost =>
+    ({ hostId, binding, readiness, stateText, connectivity: 'online', eligible: true, signInAvailable: true, ...extra });
+
+  const antigravity: AccessItem = {
+    id: 'account:antigravity', group: 'subscription', name: 'Antigravity', kind: 'Google login', provider: 'antigravity',
+    state: 'works', stateText: 'Works on PDS18 and Workshop', holder: 'designer@example.invalid',
+    hosts: [
+      host('PDS18', 'primary', 'ready', 'Verified', { observedAt: at(5), signInAvailable: false, signInReason: 'Protected slot busy' }),
+      host('Workshop', 'primary', 'ready', 'Verified', { observedAt: at(7) }),
+      host('Remote Linux', 'remote', 'unknown', 'Awaiting a verified provider check', { connectivity: 'offline', signInAvailable: false, signInReason: 'Wait for host' }),
+    ],
+    usedBy: ['Coding worker', 'Reviewer'], limit: { text: '68% left' }, lastCheck: checked(5),
+  };
+
+  const antigravityStudio: AccessItem = {
+    id: 'account:antigravity-studio', group: 'subscription', name: 'Antigravity Studio', kind: 'Google login', provider: 'antigravity',
+    state: 'needs-login', stateText: 'Waiting for code on Workshop', holder: 'other@example.invalid',
+    hosts: [
+      host('PDS18', 'primary', 'ready', 'Verified', { observedAt: at(6) }),
+      host('Workshop', 'studio', 'unknown', 'Waiting for authorization code', { login: { state: 'waiting', startedAt: at(2), needsCode: true } }),
+    ],
+    usedBy: ['Designer'], limit: { text: '68% left' }, lastCheck: checked(6),
+  };
 
   const codex: AccessItem = {
-    id: 'account:studio-codex', group: 'subscription', name: 'Studio Codex', kind: 'ChatGPT login', provider: 'codex',
-    state: 'works', stateText: 'Works on Workshop, Studio Mac and Windows',
-    hosts: [host('Workshop', 'ready', 'Verified', at(7)), host('Studio Mac', 'ready', 'Verified', at(11)), host('Windows', 'ready', 'Verified', at(24))],
-    usedBy: ['Coding worker', 'Reviewer', 'Fleet PM'], limit: { text: '72% left' }, lastCheck: checked(7),
+    id: 'account:studio-codex', group: 'subscription', name: 'Codex Fleet', kind: 'ChatGPT login', provider: 'codex',
+    state: 'failing', stateText: 'Needs attention on Workshop', holder: 'designer@example.invalid',
+    hosts: [
+      host('PDS18', 'fleet', 'ready', 'Verified', { observedAt: at(7) }),
+      host('Workshop', 'fleet', 'unavailable', 'The provider requires sign-in', { observedAt: at(11), reason: 'auth-failed' }),
+      host('Remote Linux', 'fleet', 'ready', 'Verified', { observedAt: at(24), connectivity: 'online' }),
+    ],
+    usedBy: ['Coding worker', 'Reviewer', 'Fleet PM'], limit: { text: '72% left' }, lastCheck: checked(7, false, 'Workshop sign-in failed'),
   };
 
   const claude: AccessItem = {
-    id: 'account:studio-claude', group: 'subscription', name: 'Studio Claude', kind: 'Claude login', provider: 'claude',
-    state: 'failing', stateText: 'Needs attention on Windows', holder: 'designer@example.invalid',
-    hosts: [host('Workshop', 'ready', 'Verified', at(12)), host('Windows', 'unavailable', 'The provider requires sign-in', at(31), 'auth-expired'),
-      host('Remote Linux', 'unknown', 'Awaiting a verified provider check')],
-    usedBy: ['Designer', 'Reviewer'], limit: { text: '48% left' }, lastCheck: checked(12, false, 'Windows needs sign-in'),
+    id: 'account:studio-claude', group: 'subscription', name: 'Claude Studio', kind: 'Claude login', provider: 'claude',
+    state: 'works', stateText: 'Works on PDS18 and Workshop', holder: 'designer@example.invalid',
+    hosts: [
+      host('PDS18', 'studio', 'ready', 'Verified', { observedAt: at(12) }),
+      host('Workshop', 'studio', 'ready', 'Verified', { observedAt: at(14) }),
+      host('Remote Linux', 'studio', 'unavailable', 'The host has no ready login', { connectivity: 'online' }),
+    ],
+    usedBy: ['Designer', 'Reviewer'], limit: { text: '45% left' }, lastCheck: checked(12),
   };
 
   const search: AccessItem = {
@@ -29,11 +57,13 @@ export function accessFixture(clock: number): AccessStatus {
   };
 
   return {
-    checkedAt: clock, managesMachines: true, machineGrants: [], counts: { works: 4, needYou: 3, notAdded: 1 },
+    checkedAt: clock, managesMachines: true, machineGrants: [], counts: { works: 5, needYou: 2, notAdded: 1 },
     items: [
-      claude, codex,
-      { id: 'account:gemini', group: 'subscription', name: 'Research Gemini', kind: 'Google login', provider: 'gemini',
-        state: 'works', stateText: 'Works on Workshop', hosts: [host('Workshop', 'ready', 'Verified', at(42))], lastCheck: checked(42) },
+      antigravity, antigravityStudio, codex, claude,
+      { id: 'account:codex-tight', group: 'subscription', name: 'Codex Tight', kind: 'ChatGPT login', provider: 'codex',
+        state: 'paused', stateText: 'Takes no new work (intake paused)', holder: 'designer@example.invalid',
+        hosts: [host('PDS18', 'tight', 'ready', 'Verified', { observedAt: at(42) }), host('Workshop', 'tight', 'ready', 'Verified', { observedAt: at(42) })],
+        limit: { text: '64% left' }, lastCheck: checked(42) },
       { id: 'connection:openai', group: 'model-key', name: 'OpenAI', kind: 'Model API key', provider: 'openai',
         state: 'works', stateText: 'Works', keys: 1, where: 'All projects', usedBy: ['Coding worker', 'Reviewer'], limit: { text: '$37 left' }, lastCheck: checked(8) },
       { id: 'connection:anthropic', group: 'model-key', name: 'Anthropic', kind: 'Model API key', provider: 'anthropic',
