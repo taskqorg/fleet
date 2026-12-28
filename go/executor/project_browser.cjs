@@ -1294,7 +1294,7 @@ function checkClipOcclusionInPage([targetEl, clip, mode]) {
     [st.overflowX, st.overflowY].every(overflow => ['visible','hidden','clip'].includes(overflow)) && st.resize === 'none';
   const paintsNothing = el => el.namespaceURI === 'http://www.w3.org/1999/xhtml' && ['DIV','SPAN'].includes(el.tagName) &&
     !el.shadowRoot && [...el.childNodes].every(node => node.nodeType === Node.COMMENT_NODE) &&
-    !el.matches(':popover-open, :fullscreen') && blankStyle(getComputedStyle(el)) &&
+    !el.matches(':popover-open, :fullscreen') && getComputedStyle(el).content === 'normal' && blankStyle(getComputedStyle(el)) &&
     ['::before','::after'].every(pseudo => {
       const st = getComputedStyle(el, pseudo);
       return ['none','normal'].includes(st.content) || (st.content === '""' && blankStyle(st));
