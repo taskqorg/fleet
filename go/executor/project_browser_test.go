@@ -309,7 +309,7 @@ body{margin:0;overflow:hidden}
 #delivery-durations{height:320px;margin:20px;background:#eee}
 #virtual-list{height:160px;margin:20px;background:#e8f4e8}
 #occluded-block{height:160px;margin:20px;background:#f4e8e8}
-#fixed-overlay{position:fixed;left:240px;top:220px;width:400px;height:200px;background:rgba(0,0,0,.6);z-index:20}
+#fixed-overlay{position:fixed;left:240px;top:100px;width:400px;height:140px;background:rgba(0,0,0,.6);z-index:20}
 #tall-block{height:8000px;margin:20px;background:#eef}
 #unstable-block{height:900px;margin:20px;background:#fef}
 </style>
@@ -371,12 +371,12 @@ wr.addEventListener('scroll', () => {
 	replies := runSteps([]M{
 		{"name": "emulate", "arguments": M{"viewport": "desktop", "colorScheme": "light"}},
 		{"name": "navigate", "arguments": M{"url": fixture.URL + "/"}},
-		// Set initial scroll and focus
-		{"name": "evaluate", "arguments": M{"expression": `(() => { const wr = document.querySelector('.work-route'); wr.scrollTop = 77; document.querySelector('#focus-anchor').focus(); return [wr.scrollTop, document.activeElement.id]; })()`}},
-		// 3: legacy viewport {}
+		// 2: legacy viewport {}
 		{"name": "screenshot", "arguments": M{}},
-		// 4: legacy simple element {selector}
+		// 3: legacy simple element {selector}
 		{"name": "screenshot", "arguments": M{"selector": "#simple-card"}},
+		// 4: set initial scroll and focus right before full capture
+		{"name": "evaluate", "arguments": M{"expression": `(() => { const wr = document.querySelector('.work-route'); wr.scrollTop = 77; document.querySelector('#focus-anchor').focus(); return [wr.scrollTop, document.activeElement.id]; })()`}},
 		// 5: full block below fold under sticky bar
 		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
 		// 6: verify scroll and focus restored
@@ -417,11 +417,11 @@ wr.addEventListener('scroll', () => {
 		return -1
 	}
 	// Legacy {}
-	if p := payload(replies[3]); jStr(p, "path") == "" || numInt(p["width"]) != 1440 {
+	if p := payload(replies[2]); jStr(p, "path") == "" || numInt(p["width"]) != 1440 {
 		t.Fatalf("legacy viewport capture: %v", p)
 	}
 	// Legacy {selector}
-	if p := payload(replies[4]); jStr(p, "path") == "" || numInt(p["height"]) != 80 {
+	if p := payload(replies[3]); jStr(p, "path") == "" || numInt(p["height"]) != 80 {
 		t.Fatalf("legacy selector capture: %v", p)
 	}
 	// Full block below fold under sticky bar

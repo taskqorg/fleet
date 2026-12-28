@@ -1178,7 +1178,10 @@ async function captureVerifiedFrame(current, takePNG, signal, checkpoint, allowS
   return savePNGData(png, checkpoint, possiblePersonalData, observation);
 }
 async function settleFrame(current) {
-  await current.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await current.evaluate(async () => {
+    try { if (document.fonts?.ready) await document.fonts.ready; } catch {}
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
 }
 function inspectFullTargetInPage([targetEl, portEl, mode]) {
   const doc = document.scrollingElement || document.documentElement;
@@ -1249,7 +1252,7 @@ function inspectFullTargetInPage([targetEl, portEl, mode]) {
     return false;
   };
   let innerScrollport = false;
-  if (mode === 'document' && doc.scrollHeight <= doc.clientHeight + 1) {
+  if (mode === 'document') {
     for (const el of document.querySelectorAll('*')) {
       if (el === doc || el === document.documentElement || el === document.body) continue;
       if (el.closest('[inert]')) continue;
@@ -1278,16 +1281,34 @@ function inspectFullTargetInPage([targetEl, portEl, mode]) {
     innerScrollport,
   };
 }
-function checkClipOcclusionInPage([targetEl, clip]) {
+function checkClipOcclusionInPage([targetEl, clip, mode]) {
   if (!targetEl || clip.width < 1 || clip.height < 1) return false;
+  const clipRight = clip.x + clip.width, clipBottom = clip.y + clip.height;
+  const hitOccluded = (x, y) => {
+    const top = document.elementsFromPoint(x, y)[0];
+    return Boolean(top && top !== targetEl && !targetEl.contains(top) && !top.contains(targetEl));
+  };
+  // Check exact overlap rectangles of any visible fixed/sticky/positioned/top-layer overlay intersecting clip.
+  for (const o of document.querySelectorAll('*')) {
+    if (o === targetEl || o.contains(targetEl)) continue;
+    if (mode === 'block' && targetEl.contains(o)) continue;
+    const st = getComputedStyle(o);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
+    if (st.position === 'static' && st.zIndex === 'auto' && !o.matches('dialog[open],[popover]:popover-open')) continue;
+    const r = o.getBoundingClientRect();
+    const left = Math.max(clip.x, r.left), top = Math.max(clip.y, r.top);
+    const right = Math.min(clipRight, r.right), bottom = Math.min(clipBottom, r.bottom);
+    if (right - left <= 1 || bottom - top <= 1) continue;
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    if (hitOccluded(cx, cy)) return true;
+  }
   const insetX = clip.width > 10 ? 4 : clip.width / 2;
   const insetY = clip.height > 10 ? 4 : clip.height / 2;
-  const xs = clip.width > 10 ? [clip.x + insetX, clip.x + clip.width / 2, clip.x + clip.width - insetX] : [clip.x + insetX];
-  const ys = clip.height > 10 ? [clip.y + insetY, clip.y + clip.height / 2, clip.y + clip.height - insetY] : [clip.y + insetY];
+  const xs = clip.width > 10 ? [clip.x + insetX, clip.x + clip.width / 2, clipRight - insetX] : [clip.x + insetX];
+  const ys = clip.height > 10 ? [clip.y + insetY, clip.y + clip.height / 2, clipBottom - insetY] : [clip.y + insetY];
   for (const x of xs) {
     for (const y of ys) {
-      const top = document.elementsFromPoint(x, y)[0];
-      if (top && top !== targetEl && !targetEl.contains(top) && !top.contains(targetEl)) return true;
+      if (hitOccluded(x, y)) return true;
     }
   }
   return false;
@@ -1351,6 +1372,7 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
       await settleFrame(current);
     };
     const inspect = () => current.evaluate(inspectFullTargetInPage, [targetHandle ?? null, portHandle ?? null, mode]);
+    await settleFrame(current);
     let state = await inspect();
     signal.throwIfAborted();
     if (isNavigated()) throw Error('page navigated during capture');
@@ -1361,6 +1383,11 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
     const frames = [];
     let partialReason;
     const markPartial = reason => { if (!partialReason) partialReason = reason; };
+    const rectDrifted = (a, b) =>
+      Math.abs(a.left - b.left) > fullCaptureGeometryTolerance ||
+      Math.abs(a.top - b.top) > fullCaptureGeometryTolerance ||
+      Math.abs(a.width - b.width) > fullCaptureGeometryTolerance ||
+      Math.abs(a.height - b.height) > fullCaptureGeometryTolerance;
     const takeClip = async clip => captureVerifiedFrame(
       current, () => current.screenshot({...options, clip}),
       signal, undefined, allowSite, possiblePersonalData, isNavigated
@@ -1373,6 +1400,13 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
         current, () => current.screenshot({...options, fullPage:true}),
         signal, undefined, allowSite, possiblePersonalData, isNavigated
       );
+      const after = await inspect();
+      if (Math.abs(after.scrollHeight - state.scrollHeight) > fullCaptureGeometryTolerance ||
+          Math.abs(after.scrollWidth - state.scrollWidth) > fullCaptureGeometryTolerance) {
+        markPartial('unstable-geometry');
+      }
+      if (after.innerScrollport) markPartial('inner-scrollport');
+      if (after.virtualized) markPartial('virtualized');
       frames.push({
         index:0, ...saved,
         clip:{x:0, y:0, width:Math.round(state.scrollWidth), height:Math.round(state.scrollHeight)},
@@ -1417,15 +1451,21 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
         if (state.virtualized) markPartial('virtualized');
         const clip = clipInside(state.portRect, state.vw, state.vh);
         if (clip.width < 1 || clip.height < 1) { markPartial('occluded'); break; }
-        if (targetHandle && await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip])) {
+        if (targetHandle && await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip, mode])) {
           markPartial('occluded');
         }
         const atBottom = state.scrollTop >= state.maxScrollTop - 1;
         const contentStartY = index === 0 ? state.scrollTop : state.scrollTop + state.topInset;
-        const contentEndY = state.scrollTop + state.portRect.height - (atBottom ? 0 : state.bottomInset);
+        const contentEndY = state.scrollTop + state.portRect.height - state.bottomInset;
         if (index > 0 && contentStartY > prevContentEndY + 1) markPartial('coverage-gap');
         const overlapPx = index === 0 ? 0 : Math.max(0, Math.round(prevContentEndY - contentStartY));
         const saved = await takeClip(clip);
+        const after = await inspect();
+        if (rectDrifted(after.portRect, state.portRect) ||
+            Math.abs(after.scrollTop - state.scrollTop) > fullCaptureGeometryTolerance ||
+            Math.abs(after.scrollHeight - state.scrollHeight) > fullCaptureGeometryTolerance) {
+          markPartial('unstable-geometry');
+        }
         frames.push({
           index, ...saved, clip,
           scrollTop:Math.round(state.scrollTop), scrollLeft:Math.round(state.scrollLeft),
@@ -1433,7 +1473,10 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
         });
         prevScrollTop = state.scrollTop;
         prevContentEndY = contentEndY;
-        if (atBottom && contentEndY >= state.scrollHeight - 1) break;
+        if (atBottom) {
+          if (contentEndY < state.scrollHeight - 1) markPartial('occluded');
+          break;
+        }
         if (index === fullCaptureMaxFrames - 1) markPartial('frame-limit');
       }
       if (!frames.length) throw new BrowserProblem('capture');
@@ -1471,13 +1514,18 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
           bottom:Math.min(state.targetRect.bottom, state.portRect.bottom),
         }, state.vw, state.vh);
         if (clip.width < 1 || clip.height < 1) throw new BrowserProblem('capture');
-        if (await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip])) markPartial('occluded');
+        if (await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip, mode])) markPartial('occluded');
         if (state.virtualized) markPartial('virtualized');
         if (Math.abs(state.targetRect.height - initialTargetHeight) > fullCaptureGeometryTolerance ||
             Math.abs(state.scrollHeight - initialScrollHeight) > fullCaptureGeometryTolerance) {
           markPartial('unstable-geometry');
         }
         const saved = await takeClip(clip);
+        const after = await inspect();
+        if (rectDrifted(after.targetRect, state.targetRect) ||
+            Math.abs(after.scrollTop - state.scrollTop) > fullCaptureGeometryTolerance) {
+          markPartial('unstable-geometry');
+        }
         frames.push({
           index:0, ...saved, clip,
           scrollTop:Math.round(state.scrollTop), scrollLeft:Math.round(state.scrollLeft),
@@ -1496,7 +1544,7 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
           const sliceRight = Math.min(state.targetRect.right, state.portRect.right);
           const clip = clipInside({left:sliceLeft, top:sliceTop, right:sliceRight, bottom:sliceBottom}, state.vw, state.vh);
           if (clip.width < 1 || clip.height < 1) { markPartial('occluded'); break; }
-          if (await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip])) markPartial('occluded');
+          if (await current.evaluate(checkClipOcclusionInPage, [targetHandle, clip, mode])) markPartial('occluded');
           if (state.virtualized) markPartial('virtualized');
           if (Math.abs(state.targetRect.height - initialTargetHeight) > fullCaptureGeometryTolerance ||
               Math.abs(state.scrollHeight - initialScrollHeight) > fullCaptureGeometryTolerance) {
@@ -1508,6 +1556,11 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
           if (index > 0 && contentStartY > prevContentEndY + 1) markPartial('coverage-gap');
           const overlapPx = index === 0 ? 0 : Math.max(0, Math.round(prevContentEndY - contentStartY));
           const saved = await takeClip(clip);
+          const after = await inspect();
+          if (rectDrifted(after.targetRect, state.targetRect) ||
+              Math.abs(after.scrollTop - state.scrollTop) > fullCaptureGeometryTolerance) {
+            markPartial('unstable-geometry');
+          }
           frames.push({
             index, ...saved, clip,
             scrollTop:Math.round(state.scrollTop), scrollLeft:Math.round(state.scrollLeft),
@@ -1544,17 +1597,25 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
         }
         window.scrollTo({left:saved.winX, top:saved.winY, behavior:'instant'});
         let focusOk = true;
-        if (prevActive && prevActive.isConnected && document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
-          try { prevActive.focus({preventScroll:true}); } catch {}
-          focusOk = document.activeElement === prevActive;
-        } else if (prevActive && prevActive.isConnected) {
-          focusOk = document.activeElement === prevActive;
+        if (prevActive && prevActive !== document.body && prevActive !== document.documentElement) {
+          if (!prevActive.isConnected) {
+            focusOk = false;
+          } else {
+            if (document.activeElement !== prevActive && typeof prevActive.focus === 'function') {
+              try { prevActive.focus({preventScroll:true}); } catch {}
+            }
+            focusOk = document.activeElement === prevActive;
+          }
         }
         const scrollOk = Math.abs(window.scrollX - saved.winX) <= 1 && Math.abs(window.scrollY - saved.winY) <= 1 &&
           (!portEl || saved.portTop === null || (Math.abs(portEl.scrollTop - saved.portTop) <= 1 && Math.abs(portEl.scrollLeft - saved.portLeft) <= 1));
         return {scroll:scrollOk, focus:focusOk};
       }, [portHandle ?? null, activeHandle ?? null, initialScroll]).catch(() => ({scroll:false, focus:false}));
       initialScroll = undefined;
+    }
+    signal.throwIfAborted();
+    if (requirePreview(current, false, allowSite) !== possiblePersonalData || isNavigated()) {
+      throw Error('page navigated during capture');
     }
 
     const complete = !partialReason;
