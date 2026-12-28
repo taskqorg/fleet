@@ -59,7 +59,7 @@ export function HostCapacity(p: {
     <th scope="col" aria-label="Starts in the last 60 minutes">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk free</span></th>
   </tr>}>
     <tr class="capacity-total">
-      <th scope="row" aria-label="Total"><span aria-hidden="true">∑</span></th>
+      <th scope="row" aria-label="Total" />
       <td>{slots(sum(host => online(host) ? host.running : undefined), sum(host => online(host) ? host.slotLimit : undefined))}</td>
       <For each={harnessColumns}>{harness => <td>{value(sum(host => online(host) ? host.runningByHarness[harness] ?? 0 : undefined))}</td>}</For>
       <td>{value(sum(host => startsLastHour(host.id)))}</td><td />

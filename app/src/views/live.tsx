@@ -27,6 +27,8 @@ import { access } from '../access.ts';
 import { previousVisit } from '../dashboard-visit.ts';
 import { problemPath } from './problem-signals.ts';
 import { Signals } from './signals.tsx';
+import { LiveWorkSection } from './live-work.tsx';
+import { LiveFeedSection } from './live-feed.tsx';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { ChartDetails } from '../../../packages/ui/src/controls/chart-details.tsx';
 import { LiveDeliveryDetails } from './live-delivery-details.tsx';
@@ -107,7 +109,7 @@ export function Live(props: { wall: boolean }) {
   const hasFocus = () => Boolean(scopeIds().projectIds?.length);
   const restricted = () => hasFocus() || prefs.value.ignored.length > 0;
 
-  const open = (to: string) => (props.wall ? undefined : () => go(to));
+  const open = (to: string) => (props.wall ? undefined : (opener?: HTMLButtonElement) => go(to, { retainSource: true, opener }));
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
@@ -147,6 +149,12 @@ export function Live(props: { wall: boolean }) {
     if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
     return decisions.data && new Map(decisions.data.questions.filter(question => question.state === 'open' && question.answerEligibility)
       .map(question => [question.id, { eligibility: question.answerEligibility!, code: question.code ?? undefined }] as const));
+  });
+  const decisionsByCode = createMemo(() => {
+    if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
+    return decisions.data && new Map(decisions.data.questions
+      .filter(question => question.state === 'open' && question.code)
+      .map(question => [question.code!, { eligibility: question.answerEligibility, code: question.code ?? undefined, taskId: question.taskId ?? undefined }] as const));
   });
   const signalMedia = matchMedia('(max-width: 1000px)');
   const [compactSignals, setCompactSignals] = createSignal(signalMedia.matches);
@@ -245,7 +253,8 @@ export function Live(props: { wall: boolean }) {
   const returning = (entry?.getState() as { live?: LiveReturn } | undefined)?.live;
   const expanded = new Set(returning?.expanded);
   if (stallReturn && fromStalledRow) expanded.add('stalled-tasks');
-  const [checksOpen, setChecksOpen] = createSignal(expanded.has('checks'));
+  const [checksToggled, setChecksToggled] = createSignal<boolean | undefined>(expanded.has('checks') ? true : undefined);
+  const checksOpen = () => checksToggled() ?? panelOpen('live-delivery-checks', failedCI() > 0);
   const selectedHost = () => props.wall || !prefsRead.value ? undefined
     : hostsOp.data?.hosts.find(host => host.id === prefs.value.liveHost)?.id;
   const selectHost = (id: string | undefined) => {
@@ -672,17 +681,12 @@ export function Live(props: { wall: boolean }) {
     return n ? `${n} ${n === 1 ? 'host' : 'hosts'} with trouble` : '';
   };
   const openStalls = () => {
-    const details = view.querySelector<HTMLDetailsElement>('.live-stalls > details');
-    if (!details) {
-      const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
-      section?.scrollIntoView({ block: 'start' });
-      const target = section?.querySelector<HTMLElement>('.live-stall-error button') ?? section?.querySelector<HTMLElement>('.live-open');
-      target?.focus({ preventScroll: true });
-      return;
-    }
-    savePanel('live-stalled-tasks', true);
-    details.scrollIntoView({ block: 'start' });
-    details.querySelector('summary')?.focus({ preventScroll: true });
+    const target = view.querySelector<HTMLElement>('.iwnew .causeband button')
+      ?? view.querySelector<HTMLElement>('section[aria-label="In work"] .live-stall-error button')
+      ?? view.querySelector<HTMLElement>('section[aria-label="In work"] .live-open');
+    const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
+    section?.scrollIntoView({ block: 'start' });
+    target?.focus({ preventScroll: true });
   };
 
   // Figures (pages/live.md, Layout 2).
@@ -883,6 +887,7 @@ export function Live(props: { wall: boolean }) {
   const ciIssues = () => ciUnknown() || !!offlineCI() || !!waitingCI() ||
     !!ciOp.data?.problems.length || !!failedCI() || !!ciOp.data?.runsUncounted;
   const checksLabel = () => {
+    if (checksOpen()) return 'CI & routes';
     const problems = ciOp.data?.problems.length ?? 0;
     const ci = ciUnconfirmed() ? 'CI unconfirmed' : [
       failedCI() ? `${failedCI()} failed` : '',
@@ -895,6 +900,42 @@ export function Live(props: { wall: boolean }) {
     const routes = routeUnknown() ? 'Routes unconfirmed' : routeFailures() ? `${routeFailures()} routes need attention` : '';
     return [ci && (ciUnconfirmed() ? ci : `CI · ${ci}`), routes].filter(Boolean).join(' · ') || 'CI & routes';
   };
+  const failedCiMatrix = createMemo(() => {
+    const jobs = ciOp.data?.failedJobs ?? [];
+    const cols = [...new Set(jobs.map(j => j.name))].sort();
+    const byRun = new Map<number, { runId: number; at: number; jobs: Set<string>; items: typeof jobs }>();
+    for (const j of jobs) {
+      const at = j.endedAt ?? j.startedAt ?? j.createdAt ?? 0;
+      const entry = byRun.get(j.runId) ?? { runId: j.runId, at, jobs: new Set<string>(), items: [] };
+      entry.at = Math.max(entry.at, at);
+      entry.jobs.add(j.name);
+      entry.items.push(j);
+      byRun.set(j.runId, entry);
+    }
+    const rows = [...byRun.values()].toSorted((a, b) => b.at - a.at);
+    return { cols, rows, total: jobs.length };
+  });
+  const deliveryStarts = createMemo(() => {
+    const chart = figureSeries.runs.data;
+    if (!chart || chart.toMs !== chartEnd() || chart.points.length !== chartHours()) return undefined;
+    return chart.points.map(pt => pt.observation.value ?? null);
+  });
+  const openPrFlows = createMemo(() => {
+    const repo = displayedHistory()?.data.repo;
+    if (!repo) return [];
+    return delivery().filter(item => item.repo === repo).flatMap(item => {
+      const openedMs = timeOf(item.opened ?? item.since);
+      if (openedMs == null) return [];
+      const task = item.taskId ? taskById().get(item.taskId) : undefined;
+      return [{
+        number: item.number,
+        openedMs,
+        taskCode: task?.code ?? undefined,
+        stage: item.stage,
+        sinceMs: timeOf(item.since) ?? undefined,
+      }];
+    });
+  });
   const ciSummary = () => {
     const data = ciOp.data;
     if (ciUnknown() || !data?.runners) return 'Unconfirmed';
@@ -903,24 +944,23 @@ export function Live(props: { wall: boolean }) {
       offlineCI() ? `${offlineCI()} offline` : '',
       waitingCI() ? `${waitingCI()} queued` : '',
       data.problems.length ? `${data.problems.length} problems` : '',
-      `${online.filter(r => r.busy).length} / ${online.length} self-hosted busy`,
-      `${data.jobs.filter(j => j.hosted && j.status === 'in_progress').length} hosted active`,
+      `Self-hosted ${online.filter(r => r.busy).length} / ${online.length} busy`,
+      `Hosted ${data.jobs.filter(j => j.hosted && j.status === 'in_progress').length} active`,
     ].filter(Boolean).join(' · ');
   };
-  const checksGroup = (title: string, summary: () => string, content: () => JSX.Element) => (
-    <Show when={!props.wall} fallback={<><h3 class="av-line"><span>{title}</span><span class="mono">{summary()}</span></h3>{content()}</>}>
-      <Disclosure summary={<span class="av-line"><LiveChevron /><span>{title}</span><span class="mono">{summary()}</span></span>}>
-        {content()}
-      </Disclosure>
-    </Show>
-  );
+  const routeSummaryShort = () => {
+    const rows = routesOp.data?.routes;
+    if (routeUnknown() || !rows) return 'Unconfirmed';
+    if (routeFailures()) return `${routeFailures()} need attention`;
+    return `${rows.filter(r => r.provenBy === 'run').length} / ${rows.length} confirmed`;
+  };
   const projectTile = (id: string | null) => {
     const project = projectsOp.data?.projects.find(item => item.id === id);
     return typeof project?.code === 'string' ? <ProjectTile code={project.code}
       color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
       pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
   };
-  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
+  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
   const events = createMemo(() => recent.data?.entries ?? []);
   const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
     e.outcome === 'ok' && !!e.title && e.detail?.executionKind !== 'host_job');
@@ -1101,6 +1141,7 @@ export function Live(props: { wall: boolean }) {
   });
   const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
     decisions={eligibleDecisions() ?? undefined}
+    decisionsByCode={decisionsByCode() ?? undefined}
     outsideRows={outsideChecks.state === 'current' && !outsideChecks.awaitingReply && !outsideChecks.stale &&
       !outsideChecks.error && !outsideChecks.data?.hasMore && hasFocus()
       ? outsideChecks.data?.problems.filter(row => outsideFocus(row.projectId)) : undefined}
@@ -1170,44 +1211,30 @@ export function Live(props: { wall: boolean }) {
           <Show when={canShowChecks() && prefsRead.value && !compactSignals()}>{signals()}</Show>
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
           <Show when={work().length || stalledCount() || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
-            <section aria-label="In work">
-              {head('In work', liveTasks.data ? work().length + stalledCount() : undefined, '/tasks')}
-              <Show when={!props.wall}>
+            <LiveWorkSection
+              heading={head('In work', liveTasks.data ? work().length + stalledCount() : undefined, '/tasks')}
+              wall={props.wall}
+              now={now()}
+              offset={offset()}
+              stale={stale() || kept(liveTasks)}
+              tasks={work().map(w => w.task)}
+              taskById={taskById()}
+              stalls={[...stallByTask().values()]}
+              stallsError={stalls.error}
+              liveTasksError={liveTasks.error}
+              onRetryStalls={stalls.reload}
+              onRetryTasks={liveTasks.reload}
+              attemptsFence={attemptsFence()}
+              workFence={workFence()}
+              relatedTask={relatedTask()}
+              onOpenTask={(path, opener) => go(path, { retainSource: true, opener })}
+              onOpenStall={(key, opener) => openStallRow(key, opener, recovery.scope())}
+              recoveryPanel={<Show when={!props.wall}>
                 <RecoveryPanel rows={stalls.data?.recovery ?? []}
                   ready={prefsRead.value && stalls.state === 'current' && !stalls.error && !stalls.restored} reload={stalls.reload}
                   page={recovery} />
-              </Show>
-              <Show when={stalls.error}>
-                <div class="live-stall-error"><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></div>
-              </Show>
-              <Show when={liveTasks.error}>
-                <ErrorBanner text="In work could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
-              </Show>
-              {/* One heading per cause, the oldest cause first, then the tasks that are not stalled (pages/live.md). */}
-              <Show when={stalledCount()}>
-                <Show when={!props.wall} fallback={stallRows()}>
-                  <div class="live-stalls">
-                    <Disclosure summary={stallsConfirmed() ? `Stalled tasks · ${stalledCount()}` : 'Stalled tasks not confirmed'}
-                      open={panelOpen('live-stalled-tasks')} onToggle={next => savePanel('live-stalled-tasks', next)}>
-                      {stallRows()}
-                    </Disclosure>
-                  </div>
-                </Show>
-              </Show>
-              <ul class="live-list">
-                <For each={work()} keyed={t => t.id}>{row => {
-                  const task = () => row().task;
-                  const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
-                  return <LiveRow kind="task" related={!!relatedTask() && row().code === relatedTask()} state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel} code={row().code ?? undefined}
-                    title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
-                    stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
-                    onOpen={props.wall ? undefined : () => go(path())}
-                    facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
-                      workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
-                      state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined} />} />;
-                }}</For>
-              </ul>
-            </section>
+              </Show>}
+            />
           </Show>
         </div>
         <aside class="live-side" aria-label="Now">
@@ -1274,23 +1301,51 @@ export function Live(props: { wall: boolean }) {
                   <Button cls={routeIssues() || ciIssues() ? 'live-delivery-checks alerted' : 'live-delivery-checks'} kind="quiet"
                     label={checksLabel()} expanded={checksOpen()}
                     controls={checksOpen() ? 'live-delivery-checks' : undefined} returnKey="checks"
-                    onClick={() => { const next = !checksOpen(); setChecksOpen(next); rememberExpanded('checks', next); }} />
+                    onClick={() => { const next = !checksOpen(); setChecksToggled(next); savePanel('live-delivery-checks', next, failedCI() > 0); rememberExpanded('checks', next); }} />
                 </Show>
               </div>
               <Show when={props.wall || checksOpen()}>
-                <div id="live-delivery-checks" class="av-list">
-                  {checksGroup('Agent routes', routeSummary, () => (
-                    <div class="av-detail">
-                      <Show when={routesOp.error}><ErrorBanner text="Route health could not be confirmed." onRetry={props.wall ? undefined : routesOp.reload} /></Show>
-                      <Show when={routes().length}>
-                        <ul class="live-list">
-                          <For each={routes()} keyed={r => r.key}>{r => <LiveRow kind="route" tone={r().tone}
-                            name={r().name} fact={r().fact} trouble={r().trouble} stale={routeUnknown()} />}</For>
-                        </ul>
-                      </Show>
-                    </div>
-                  ))}
-                  {checksGroup('CI runners', ciSummary, () => (
+                <div id="live-delivery-checks" class="av-list list">
+                  <Show when={failedCiMatrix().total > 0}>
+                    <Disclosure cls="unit" open
+                      summary={<><LiveChevron /><span>Recent failed jobs <span class="mono hot">{failedCiMatrix().total}</span></span>
+                        <span class="end">{failedCiMatrix().rows.length} {failedCiMatrix().rows.length === 1 ? 'run' : 'runs'}</span></>}>
+                      <div class="matrix" role="table" aria-label="Failed jobs by run">
+                        <div class="matrixrow muted" role="row" style={{ 'grid-template-columns': `1.1fr repeat(${failedCiMatrix().cols.length}, minmax(0, 1fr))` }}>
+                          <span role="columnheader">Last failure</span>
+                          <For each={failedCiMatrix().cols}>{col => <span role="columnheader">{col}</span>}</For>
+                        </div>
+                        <For each={failedCiMatrix().rows} keyed={r => r.runId}>{run =>
+                          <div class="matrixrow" role="row" style={{ 'grid-template-columns': `1.1fr repeat(${failedCiMatrix().cols.length}, minmax(0, 1fr))` }}>
+                            <span class="mono" role="cell">{run().at ? duration(Math.max(0, now() - run().at) / 1000).text : '–'}</span>
+                            <For each={failedCiMatrix().cols}>{col =>
+                              <span role="cell"><Show when={run().jobs.has(col)}><b class="hot" aria-label="Failed">×</b></Show></span>
+                            }</For>
+                          </div>
+                        }</For>
+                      </div>
+                      <Disclosure cls="unit" summary={<><LiveChevron /><span>Job details</span><span class="end" /></>}>
+                        <div class="av-detail">
+                          <For each={ciOp.data?.failedJobs ?? []} keyed={j => j.id}>{job =>
+                            <div class="av-line">
+                              <span>{job().workflow} · {job().name} ({job().runner})</span>
+                              <span class="mono">
+                                {job().conclusion ?? 'failed'}
+                                <Show when={job().url}>
+                                  {' · '}
+                                  <a href={job().url} target="_blank" rel="noopener noreferrer">Open job</a>
+                                </Show>
+                              </span>
+                            </div>
+                          }</For>
+                        </div>
+                      </Disclosure>
+                    </Disclosure>
+                  </Show>
+                  <Show when={ciOp.data?.runsUncounted}>
+                    <div class="av-line info coverage"><span>Runs outside totals</span><span class="mono">{ciOp.data?.runsUncounted}</span></div>
+                  </Show>
+                  <Disclosure cls="unit" summary={<><LiveChevron /><span>CI runners</span><span class="end">{ciSummary()}</span></>}>
                     <div class="av-detail">
                       <Show when={ciOp.error}><ErrorBanner text="CI runner status could not be read." onRetry={props.wall ? undefined : ciOp.reload} /></Show>
                       <For each={['Self-hosted', 'Hosted'] as const}>{kind => {
@@ -1301,17 +1356,20 @@ export function Live(props: { wall: boolean }) {
                             name={r().name} fact={r().fact} activity={r().activity} trouble={r().trouble} stale={ciUnknown()} onOpen={open('/runners')} />}</For></ul>
                         </Show>;
                       }}</For>
-                      <Show when={ciOp.data}>{data => <>
-                        <div class="av-line"><span>Recent failed jobs</span><span class="mono">{data().failedJobs?.length ?? '–'}</span></div>
-                        <For each={[...Map.groupBy(data().failedJobs ?? [], job => job.workflow)]}>{([workflow, jobs]) =>
-                          <div class="av-line"><span>{workflow}</span><span class="mono">{jobs.length}</span></div>}
-                        </For>
-                        <Show when={data().runsUncounted}><div class="av-line"><span>Runs outside totals</span>
-                          <span class="mono">{data().runsUncounted}</span></div></Show>
-                        <For each={data().problems}>{issue => <p>{issue}</p>}</For>
-                      </>}</Show>
+                      <For each={ciOp.data?.problems ?? []}>{issue => <p>{issue}</p>}</For>
                     </div>
-                  ))}
+                  </Disclosure>
+                  <Disclosure cls="unit" summary={<><LiveChevron /><span>Agent routes</span><span class="end">{routeSummaryShort()}</span></>}>
+                    <div class="av-detail">
+                      <Show when={routesOp.error}><ErrorBanner text="Route health could not be confirmed." onRetry={props.wall ? undefined : routesOp.reload} /></Show>
+                      <Show when={routes().length}>
+                        <ul class="live-list">
+                          <For each={routes()} keyed={r => r.key}>{r => <LiveRow kind="route" tone={r().tone}
+                            name={r().name} fact={r().fact} trouble={r().trouble} stale={routeUnknown()} />}</For>
+                        </ul>
+                      </Show>
+                    </div>
+                  </Disclosure>
                 </div>
               </Show>
               <Show when={props.wall} fallback={<>
@@ -1342,6 +1400,7 @@ export function Live(props: { wall: boolean }) {
                 <Show when={kept(deliveryHistory) || stale()}><p class="muted">Delivery history is stale</p></Show>
                 <DeliveryPace data={history()} passive={props.wall} updating={historyLoading()} onRelatedTask={setDeliveryTask} relatedTask={activityTask()}
                   selectionMount={deliverySelectionMount}
+                  starts={deliveryStarts()} openPrs={openPrFlows()}
                   cursor={{previewHour: chartPreview(), keptHour: chartSelection().hour, preview: previewChartHour,
                     keep: replaceChartHour}}
                   details={(repo, cell) => <LiveDeliveryDetails sample={cell} repo={repo}
@@ -1350,10 +1409,13 @@ export function Live(props: { wall: boolean }) {
             </section>
           </Show>
           <Show when={events().length}>
-            <section aria-label="Just now">
-              {head(finishedEvents() ? 'Just now · Finished' : 'Just now', events().length, '/history')}
-              <ul class="live-list"><HistoryRows compactLive relatedTaskId={relatedCurrentTask()?.id} entries={events()} still={props.wall} groupedFinished={finishedEvents()} trackReturns /></ul>
-            </section>
+            <LiveFeedSection
+              heading={head('Just now', events().length, '/history')}
+              entries={events()}
+              wall={props.wall}
+              relatedTaskId={relatedCurrentTask()?.id}
+              onOpen={(href, opener) => go(href, { retainSource: true, opener })}
+            />
           </Show>
         </aside>
       </div>

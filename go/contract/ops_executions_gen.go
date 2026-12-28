@@ -2784,6 +2784,7 @@ type LiveDeliveryHistoryReply struct {
 	FromMs          int64                           `json:"fromMs"`
 	InstallsFrom    *string                         `json:"installsFrom,omitempty"`
 	Paths           map[string][]LiveDeliveryMarker `json:"paths"`
+	PrFlows         []LiveDeliveryPrFlow            `json:"prFlows,omitempty"`
 	Problem         *string                         `json:"problem,omitempty"`
 	RefreshedAt     *string                         `json:"refreshedAt,omitempty"`
 	Repo            string                          `json:"repo"`
@@ -2800,6 +2801,11 @@ func (v *LiveDeliveryHistoryReply) Validate() error {
 	}
 	if v.Paths == nil {
 		return Missing("paths")
+	}
+	for i := range v.PrFlows {
+		if err := Check(&v.PrFlows[i], "prFlows"); err != nil {
+			return err
+		}
 	}
 	if v.Rows == nil {
 		return Missing("rows")
@@ -2836,6 +2842,23 @@ type LiveDeliveryMarker struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LiveDeliveryMarker) Validate() error {
+	return nil
+}
+
+type LiveDeliveryPrFlow struct {
+	ClosedMs    *int64 `json:"closedMs,omitempty"`
+	EnqueuedMs  *int64 `json:"enqueuedMs,omitempty"`
+	InstalledMs *int64 `json:"installedMs,omitempty"`
+	MergedMs    *int64 `json:"mergedMs,omitempty"`
+	OpenedMs    int64  `json:"openedMs"`
+	Pr          int64  `json:"pr"`
+	PrCiDoneMs  *int64 `json:"prCiDoneMs,omitempty"`
+	ReleasedMs  *int64 `json:"releasedMs,omitempty"`
+	Retried     *bool  `json:"retried,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryPrFlow) Validate() error {
 	return nil
 }
 
