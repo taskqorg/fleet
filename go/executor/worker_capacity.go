@@ -1,0 +1,180 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type capacityPhase string
+
+const (
+	capacityCompiler capacityPhase = "compiler"
+	capacityBrowser  capacityPhase = "browser"
+	capacityTests    capacityPhase = "tests"
+	capacityLight    capacityPhase = "light"
+)
+
+// capacitySnapshot records headroom after all existing charges, at the narrowest
+// ancestor. Current is inclusive, so do not sum child and parent usage.
+type capacitySnapshot struct {
+	At        time.Time
+	Free      uint64
+	LimitedBy string
+}
+
+func readPhaseBytes(dir, key string) (uint64, error) {
+	data, err := os.ReadFile(filepath.Join(dir, key))
+	if err != nil {
+		return 0, err
+	}
+	raw := strings.TrimSpace(string(data))
+	if key != "memory.current" && raw == "max" {
+		return ^uint64(0), nil
+	}
+	return strconv.ParseUint(raw, 10, 63)
+}
+
+// observeCapacity reads the executor-verified work slice and its ancestors. The
+// caller supplies the host's available memory.
+func observeCapacity(root, slice string, hostFree uint64, at time.Time) (capacitySnapshot, error) {
+	root, slice = filepath.Clean(root), filepath.Clean(slice)
+	if !filepath.IsAbs(root) || root == "/" || !strings.HasPrefix(slice, root+"/") || filepath.Base(slice) != workerSlice {
+		return capacitySnapshot{}, errors.New("unknown Fleet work slice")
+	}
+	s := capacitySnapshot{At: at, Free: hostFree, LimitedBy: "host"}
+	for dir := slice; dir != root; dir = filepath.Dir(dir) {
+		limit := ^uint64(0)
+		for _, key := range []string{"memory.high", "memory.max"} {
+			v, err := readPhaseBytes(dir, key)
+			if err != nil {
+				return capacitySnapshot{}, err
+			}
+			limit = min(limit, v)
+		}
+		if limit == ^uint64(0) {
+			continue
+		}
+		charged, err := readPhaseBytes(dir, "memory.current")
+		if err != nil {
+			return capacitySnapshot{}, err
+		}
+		if free := limit - min(charged, limit); free < s.Free {
+			s.Free, s.LimitedBy = free, filepath.Base(dir)
+		}
+	}
+	return s, nil
+}
+
+// workBudgetLine is the shadow reading at a scoped worker launch
+// (docs/contracts/execution-and-dispatch.md, shared phase admission). It reserves
+// and delays nothing. The slice's inactive file cache is reported beside the
+// headroom, which counts it as used.
+func workBudgetLine(root, slice, execution string, hostFree float64, hostOK bool) string {
+	line := "shadow work budget: execution=" + execution
+	if !hostOK || hostFree < 0 {
+		return line + " unknown: host memory unavailable"
+	}
+	s, err := observeCapacity(root, slice, uint64(hostFree), time.Now())
+	if err != nil {
+		return line + " unknown: " + err.Error()
+	}
+	inactive := "unknown"
+	stat, _ := os.ReadFile(filepath.Join(slice, "memory.stat"))
+	for row := range strings.SplitSeq(string(stat), "\n") {
+		if v, ok := strings.CutPrefix(row, "inactive_file "); ok {
+			inactive = v
+		}
+	}
+	return fmt.Sprintf("%s freeBytes=%d limitedBy=%s sliceInactiveFileBytes=%s", line, s.Free, s.LimitedBy, inactive)
+}
+
+// phaseLease is bound to a single phase generation. Done must close on confirmed
+// exit, cancellation before dispatch or a proven non-start, never on timeout
+// alone.
+type phaseLease struct {
+	ID     string
+	Done   <-chan struct{}
+	Demand uint64
+}
+
+// phaseGate admits heavy phases against one work slice. No production path calls
+// it until the pilot is agreed.
+type phaseGate struct {
+	mu   sync.Mutex
+	live map[string]phaseLease
+}
+
+type phaseSample struct {
+	capacitySnapshot
+	// Charged is a lower bound on the bytes each live phase is already charged in
+	// this same sample. A phase without its own meter is absent.
+	Charged map[string]uint64
+	// Sparse history allows one heavy phase when a fresh upper bound
+	// on its demand fits. No reliable limit or current reading gives no fit.
+	Sparse bool
+}
+
+// Try reads capacity inside the admission fence. A refusal reserves nothing.
+// The caller retries after a release or a fresh observation, never by starting
+// another Fleet execution. Keep separate gates for separate work slices.
+func (g *phaseGate) Try(phase capacityPhase, request phaseLease, now func() time.Time, maxAge time.Duration, observe func() (phaseSample, error)) (bool, error) {
+	if phase == capacityLight {
+		return true, nil
+	}
+	if phase != capacityCompiler && phase != capacityBrowser && phase != capacityTests {
+		return false, errors.New("unknown phase")
+	}
+	if request.ID == "" || request.Done == nil || request.Demand == 0 {
+		return false, errors.New("missing phase identity, lifetime or memory requirement")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, l := range g.live {
+		select {
+		case <-l.Done:
+			delete(g.live, id)
+		default:
+		}
+	}
+	if _, ok := g.live[request.ID]; ok {
+		return false, errors.New("duplicate active phase")
+	}
+	s, err := observe()
+	if err != nil {
+		return false, err
+	}
+	if age := now().Sub(s.At); maxAge <= 0 || s.At.IsZero() || age < 0 || age > maxAge {
+		return false, errors.New("work slice memory observation not fresh")
+	}
+	select {
+	case <-request.Done:
+		return false, errors.New("phase ended before admission")
+	default:
+	}
+	if s.Sparse && len(g.live) > 0 {
+		return false, nil
+	}
+	remaining := s.Free
+	for id, l := range g.live {
+		// Only the uncharged part of each reservation competes with memory.current.
+		pending := l.Demand - min(l.Demand, s.Charged[id])
+		remaining -= min(remaining, pending)
+	}
+	if request.Demand > remaining {
+		if len(g.live) == 0 {
+			return false, fmt.Errorf("%s available %d bytes, need %d", s.LimitedBy, remaining, request.Demand)
+		}
+		return false, nil
+	}
+	if g.live == nil {
+		g.live = make(map[string]phaseLease)
+	}
+	g.live[request.ID] = request
+	return true, nil
+}

@@ -1424,6 +1424,8 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	if spec.Scoped {
 		if e.workerSlicePath != "" {
 			ancestorOOM = snapshotAncestorOOM(e.workerSlicePath)
+			free, _, ok := memory()
+			fmt.Fprintln(os.Stderr, workBudgetLine("/sys/fs/cgroup", e.workerSlicePath, spec.Execution, free, ok))
 		}
 		lock, err = lockWorker(wdir)
 		if err != nil {
