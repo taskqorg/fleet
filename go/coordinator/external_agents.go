@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -97,9 +98,14 @@ type externalOffer struct{ connection, tool string }
 
 // externalHubOffers: what the Hub offers the person now: its tools/list and the provider tools behind connection_call.
 func externalHubOffers(q *Request, email string) ([]externalOffer, error) {
-	p := q.peopleSnapshot().person(email)
-	if p == nil {
-		return nil, nil
+	// resolved as the Hub authenticates them: with the group and initial-membership projects the people list does not hold
+	p, err := resolveAccessTx(q.ctx(), q.tx, email)
+	var refused *HTTPError
+	if errors.As(err, &refused) {
+		return nil, nil // an ended service grant or a removed person is offered nothing
+	}
+	if err != nil {
+		return nil, err
 	}
 	projects, err := agentHubAllowedProjects(q, p)
 	if err != nil {
