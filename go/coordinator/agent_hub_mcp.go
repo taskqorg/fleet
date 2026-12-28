@@ -30,7 +30,7 @@ import (
 
 func init() {
 	rawRoute("POST /mcp", (*App).agentHubMCPPost)
-	rawRoute("GET /mcp", (*App).agentHubMCPMethodNotAllowed)
+	rawRoute(hubGetRoute, (*App).agentHubMCPMethodNotAllowed)
 	rawRoute(http.MethodDelete+" /mcp", (*App).agentHubMCPDelete)
 }
 
@@ -47,6 +47,9 @@ func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Origin rejected", http.StatusForbidden)
 		return
 	}
+	// The MCP GET stream is optional and Fleet has none. The refusal is by design, so it stays out of the latency
+	// rule's sample and baseline: beside its microseconds every real download looked like a slowdown (P-5622).
+	obs.MarkRefused(w)
 	w.Header().Set("Allow", "POST, DELETE")
 	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 }

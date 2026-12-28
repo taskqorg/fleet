@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -556,19 +555,34 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		gone()
 		return
 	}
-	body, err := open()
+	// The client sets the pace of its download: the time its writes block is not Fleet's latency (obs/schema.sql
+	// latency_ns). Opening and reading the stored copy stay counted.
+	out := &clientWriter{ResponseWriter: w}
+	defer func() {
+		setHTTPSpanAttr(r.Context(), "fleet.outside_wait_ns", strconv.FormatInt(out.wait.Nanoseconds(), 10))
+	}()
+	err = streamed(r.Context(), open, "application/octet-stream", func(h http.Header) int {
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Disposition", `attachment; filename="`+hubFileName.ReplaceAllString(x.Name, "_")+`"`)
+		h.Set("Content-Length", strconv.FormatInt(x.Size, 10))
+		return http.StatusOK
+	})(out)
 	if err != nil {
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)
-		return
 	}
-	defer body.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+hubFileName.ReplaceAllString(x.Name, "_")+`"`)
-	w.Header().Set("Content-Length", strconv.FormatInt(x.Size, 10))
-	if _, err := io.Copy(w, body); err != nil {
-		panic(http.ErrAbortHandler) // headers are out: do not finish a broken file
-	}
+}
+
+// clientWriter counts the time a response's writes wait for the client to take the bytes.
+type clientWriter struct {
+	http.ResponseWriter
+	wait time.Duration
+}
+
+func (c *clientWriter) Write(b []byte) (int, error) {
+	from := time.Now()
+	n, err := c.ResponseWriter.Write(b)
+	c.wait += time.Since(from)
+	return n, err
 }
