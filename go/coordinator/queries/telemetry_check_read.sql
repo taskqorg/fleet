@@ -10,3 +10,6 @@ SELECT * FROM telemetry_check_read WHERE id=$1;
 
 -- name: TelemetryCheckReadExpire :exec
 UPDATE telemetry_check_read SET sample=NULL WHERE sample IS NOT NULL AND observed_at < @before::timestamptz;
+
+-- name: TelemetryCheckReadByCheck :many
+SELECT id, execution_id, facts FROM telemetry_check_read WHERE task_id=$1 AND check_key=$2 ORDER BY observed_at, id;

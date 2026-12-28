@@ -140,6 +140,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "subscription_limits",
   "system_changes",
   "system_versions",
+  "task_delivery_check",
   "task_derived_check",
   "task_get",
   "task_lifecycle_check",

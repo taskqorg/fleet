@@ -416,6 +416,15 @@ Task recovery wakes work and returns existing bot-addressed acceptance offers to
 
 Reconciliation audits and withdraws open ancillary execution offers even during an open handoff question. The handoff and recorded answers retain authority.
 
+###### Requested check
+
+A person, or an outside agent through the Hub, reads and continues an unfinished check in its own task. The verifier, admission, budget and result rules are the ones above.
+
+- **Read.** `task_delivery_check {taskId}` writes nothing. `status` is `eligible`, `running`, `reported`, `verified` or `blocked`, with the reason, responsible role or person and next action. It returns the check key, criterion, delivery, run and its report, the saved measurements without samples, whether the result counted and why, the acceptance decision, the delivery recovery Problem and the direct dependents with their readiness. Read samples with `telemetry_query {measurementId}`. Host placement is judged only at the start.
+- **Request.** `task_delivery_check_request {taskId, checkKey}` needs current project write access (viewers excluded; an outside connection must not be revoked). It takes the key the read returned, so another delivery or criterion is refused. It starts only an `eligible` check: an installed non-visual delivery whose recorded gap declares only telemetry or Problem reads, with an attempt left, no hold, pause, blocker, active run or unreconciled reply, and a verifier. This includes a gap that stopped before the verifier route existed. A refusal gives the reason and the responsible person and spends nothing.
+- **One run.** The request spends the same one corrected turn and two-attempt budget as the automatic route. Concurrent requests, and a repeat after a lost reply, return the same run; neither starts another after its report.
+- **No authority.** The run belongs to the task's director and reports under the rules above. The requester cannot report, count, accept or waive anything through these operations.
+
 ## Agreement outcomes
 
 Fleet stores the accepted outcome set of an [agreement round](https://github.com/taskqorg/specq/blob/c452ba0005b3924aebe2d708cb07da9c7b04e5d0/engineering/task-planning.md#agreement-round-fplan) against its anchor task. The PM interprets partial and free-text answers against the round. The final round stores the complete structured proposal. The controller submits implement only after interpreting the recorded owner answer as approval to start. Fleet refuses structured replies that only settle proposals and compares the submitted accepted IDs, outcomes, choices and checks with it before releasing work. On implement the PM submits the answered round, goal, goal check, responsible party and complete accepted set, with item IDs independent of display order, accepted options, checks, planned verifiers, task links and next actions. The write and release of the anchor's fplan hold share a transaction. Retrying the same request reads the committed revision. Accepting proposals alone does not call implement.
