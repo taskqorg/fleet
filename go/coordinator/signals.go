@@ -219,8 +219,13 @@ func signalRunCause(raw string) (string, contract.SignalChannelName) {
 	// The vocabulary names the cause. The gateway's class counts only where it says nothing: a class alone would send
 	// every refused parameter, right and secret to duty under one cause.
 	cause := contract.PlainCause(raw, raw).Cause
+	// problemOf writes infra: or step: by what placement does next, not by what was refused, and the vocabulary lists
+	// a code (budget-reached) under one of them.
+	if code, ok := strings.CutPrefix(raw, "infra:"); ok && cause == "step" {
+		cause = contract.PlainCause("step:"+code, raw).Cause
+	}
 	if cause == "step" || cause == "other" {
-		if class := runGatewayErrorClass(raw); class == contract.CallCaller || class == contract.CallKey || class == contract.CallService {
+		if class := runGatewayErrorClass(raw); class != contract.CallUnknown {
 			cause = "connection-" + string(class)
 		}
 	}
