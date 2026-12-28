@@ -301,7 +301,7 @@ func (p siteAccessProject) target(id string) *contract.AgentSiteTarget {
 }
 
 func (p siteAccessProject) runGrant(q *Request, projectID string, target contract.AgentSiteTarget, now int64) siteGrantStatus {
-	if p.Config == nil && contract.FleetProductionCaptureTarget(projectID, target.Id, target.Origin) &&
+	if ambientSiteAccess(projectID, p.Config) == nil && contract.FleetProductionCaptureTarget(projectID, target.Id, target.Origin) &&
 		!legacySiteRetired(secretDir(), projectID) {
 		return fleetSiteGrant()
 	}
@@ -456,8 +456,20 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return err
 		}
 		p := agentView[siteAccessProject](settings)
-		out.Managed = ptr(p.Config != nil || legacySiteRetired(secretDir(), r.ProjectId))
-		builtin := !isTrue(out.Managed) && r.ProjectId == contract.ProductionBrowserProject && r.ExecutionId != nil
+		declared := ambientSiteAccess(r.ProjectId, p.Config) != nil || legacySiteRetired(secretDir(), r.ProjectId)
+		// A request that names a declared target, a host's check of it too, is answered as managed.
+		managed, builtin := declared || p.target(deref(r.TargetId)) != nil, false
+		var run *agentExecution
+		if r.ExecutionId != nil {
+			if e, err := getExecution(q, *r.ExecutionId); err == nil && deref(e.HostID) == q.hostID() {
+				run = &e
+				// A run that named a target never falls back to the legacy browser.
+				managed = managed || e.SiteTargetID != "" || e.SiteBinding != nil && e.SiteBinding.Target != nil
+				builtin = !declared && r.ProjectId == contract.ProductionBrowserProject &&
+					e.SiteTargetID == contract.ProductionBrowserTarget && !e.SiteTargetFromTask
+			}
+		}
+		out.Managed = ptr(managed)
 		if (!builtin && (p.Config == nil || p.Config.Mode != contract.AgentSiteAccessModeWeb)) ||
 			!managedSiteHolder(q, q.host.Holder) || !p.hostEligible(q.hostID()) {
 			return nil
@@ -468,19 +480,11 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		if r.ExecutionId == nil && r.Generation == nil {
 			target = p.target(deref(r.TargetId))
 		} else if r.ExecutionId != nil {
-			e, err := getExecution(q, *r.ExecutionId)
-			if err != nil || deref(e.HostID) != q.hostID() {
+			if run == nil {
 				return nil
 			}
-			if builtin {
-				if e.SiteTargetID != contract.ProductionBrowserTarget || e.SiteTargetFromTask {
-					return nil
-				}
-				// An explicit built-in verification must never fall back to the legacy browser.
-				out.Managed = ptr(true)
-			}
-			execution = &e
-			target, _, _, capture = siteTargetForRun(q, r.ProjectId, p, e)
+			execution = run
+			target, _, _, capture = siteTargetForRun(q, r.ProjectId, p, *run)
 			if target != nil && r.TargetId != nil && *r.TargetId != target.Id {
 				target = nil
 			}
@@ -584,12 +588,16 @@ func fenceLegacySiteCommand(q *Request, cmd contract.Command, projectID string) 
 	if projectID == "" || !slices.Contains(tools, "browser") {
 		return &cmd, nil
 	}
-	if !jsonGiven(settings["agentSiteAccess"]) && !legacySiteRetired(secretDir(), projectID) {
+	declared := func(settings rawObject) bool {
+		p := agentView[siteAccessProject](jsonBytes(settings))
+		return ambientSiteAccess(projectID, p.Config) != nil
+	}
+	if !declared(settings) && !legacySiteRetired(secretDir(), projectID) {
 		current, err := projectSettingsByID(q, projectID)
 		if err != nil {
 			return nil, err
 		}
-		if !jsonGiven(current["agentSiteAccess"]) {
+		if !declared(current) {
 			return &cmd, nil
 		}
 	}

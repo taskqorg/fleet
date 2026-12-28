@@ -518,7 +518,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	for _, tool := range requirements.Tools {
 		var err error
 		if tool == "browser" {
-			browserCfg, browserAccess, err = e.prepareExecutionBrowser(p, execution, commandHome(cmd), project.AgentSiteAccess != nil)
+			browserCfg, browserAccess, err = e.prepareExecutionBrowser(p, execution, commandHome(cmd), siteAccessDeclared(browserProject(p), project.AgentSiteAccess))
 			if err != nil {
 				return fail(1, "coding-tool-unready: browser ("+err.Error()+")")
 			}

@@ -225,20 +225,33 @@ func explicitSessionSiteTarget(config *contract.AgentSiteAccess, projectID strin
 		((config == nil || config.Screenshots == nil) && captureTarget(projectID, target))
 }
 
+// ambientSiteAccess is the declaration as everything that does not name a target sees it: nil while Fleet's built-in
+// site stands (FleetBuiltinSiteKept). Retiring the legacy browser ends that.
+func ambientSiteAccess(projectID string, config *contract.AgentSiteAccess) *contract.AgentSiteAccess {
+	if contract.FleetBuiltinSiteKept(projectID, config) && !legacySiteRetired(secretDir(), projectID) {
+		return nil
+	}
+	return config
+}
+
 // sessionSiteAccess adds the built-in Fleet target for explicit selection only.
 func (p siteAccessProject) sessionSiteAccess(projectID, targetID, role string) *contract.AgentSiteAccess {
-	if p.Config != nil || !contract.FleetProductionCaptureTarget(projectID, targetID, contract.ProductionBrowserOrigin) ||
+	if ambientSiteAccess(projectID, p.Config) != nil || !contract.FleetProductionCaptureTarget(projectID, targetID, contract.ProductionBrowserOrigin) ||
 		legacySiteRetired(secretDir(), projectID) {
 		return p.Config
 	}
 	probe := fleetSiteProbe()
-	return &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: []contract.AgentSiteTarget{{
+	var declared []contract.AgentSiteTarget
+	if p.Config != nil {
+		declared = slices.Clip(p.Config.Targets)
+	}
+	return &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: append(declared, contract.AgentSiteTarget{
 		Id: targetID, Origin: contract.ProductionBrowserOrigin, Roles: []string{role},
 		AuthKind: contract.AgentSiteAuthKindCloudflareAccess, Scope: contract.AgentSiteAccessScopeVerifyReadOnly,
 		ExpectedIdentity: probe.ExpectedIdentity, Probe: contract.AgentSiteProbe{
 			Path: probe.Path, Method: contract.AgentSiteProbeMethod(probe.Method), ExpectedStatus: *probe.Status, IdentityField: probe.IdentityField,
 		},
-	}}}
+	})}
 }
 
 func fleetCaptureSession(taskID, access string, branch bool, p *Person) bool {
@@ -257,7 +270,7 @@ func fleetCaptureSite(projectID string, target contract.AgentSiteTarget) bool {
 func siteTargetReasonText(reason string) string {
 	switch reason {
 	case "target_not_declared":
-		return reason + " (the project declares no site target with this id)"
+		return reason + " (the project declares no site target with this id; next: a person declares it in the project's agentSiteAccess and approves its grant, docs/designs/fleet-project-access.md#agent-site-access)"
 	case "role_not_bound_to_target":
 		return reason + " (the target does not list the session role, or the role is not mapped to the session profile)"
 	case "scope_not_eligible":

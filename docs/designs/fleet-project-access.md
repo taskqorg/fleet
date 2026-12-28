@@ -78,9 +78,27 @@ Owner decision of 2026-12-24: Fleet signs in to a declared site, and a script or
 - **Record.** Each issue is an audit row on `site:<project>/<target>` with the host, its holder, the origin and the end. A kept pass used again on the host is not a new issue.
 - **Host checks.** A host that checks a target without a run gets no credential either: the coordinator signs in and answers the reason code, and the host adds that its browser starts. A `cloudflare_access` target counts as verified only when that sign-in set the session cookie, so a dead credential shows here even when the readiness page is open; the launch check of a run reads the readiness page only, because its browser sends the credential itself. Only a run that holds the target receives the credential, in its executor.
 - **Refusals** read `No pass for project <id>, target <id>: <cause>. Next: <step>.`
-- **Fleet's own site.** Project `fleet` declares no `agentSiteAccess`; its target `web` is built in from `project-browser/site-agents.json`. A declared target replaces it.
+- **Fleet's own site.** Project `fleet` has the built-in target `web` from `project-browser/site-agents.json`. It stands while the project declares no `agentSiteAccess`, or only [restricted verification targets](#restricted-fleet-verification-target). Any other declaration replaces it.
 
 Code: `go/coordinator/project_site_pass.go`, `go/executor/site_pass.go`.
+
+### Restricted Fleet verification target
+
+A check that needs a Fleet viewer uses its own target and identity. The `web` target signs in as `site-agents`, which has full access also in a read-only session. A run's `role` picks its profile; the rights on the site are those of the identity that signs in.
+
+Project `fleet` keeps everything else as without a declaration while every declared target has `explicitSessionOnly: true`, none has the ID `web` and there is no `screenshots` setting. Then `web`, the browser of runs that name no target and the delivery checks do not change. A run that named a target never falls back to that browser: without a valid grant it has no sign-in, also after the grant is revoked or the declaration removed. Until the target exists, `session_start` answers 409 `target_not_declared`.
+
+**Provide** (the Fleet owner, or a person with the named right):
+
+First, every host of project `fleet` runs a release with this rule: an older executor takes its browser away from all Fleet runs as soon as the target is declared.
+
+1. `service_grant_ask` with a `fleet-machine-…` name, `role: "viewer"` and `projectIds: ["fleet"]`; approve it. The name is the identity the site answers. See [machine service access](#machine-service-access).
+2. Take the client ID and secret once. On the coordinator write `project-browser/fleet.<target>.access.json` (`clientId`, `clientSecret`, mode 0600). Do not use the `site-agents` pair.
+3. A person adds to project `fleet` in `agentSiteAccess` (mode `web`): `id` (not `web`), `origin` `https://fleet.ufobe.com`, `roles` `["worker"]`, `scope` `verify_read_only`, `authKind` `cloudflare_access`, `explicitSessionOnly` true, `expectedIdentity` the grant name, `probe` `POST /api/ops/me`, status 200, field `email`.
+4. The Problem owner bot calls `problem_escalate` with `kind: "authority"` and `siteAccessTargets: ["<target>"]`; the owner approves.
+5. Start a task-linked session with `role: "worker"`, `access: "read"`, `branch: false` and `siteTargetId` set to the target. In it, `project_context` shows `siteAccess.forCaller` available. In the browser check that `/api/ops/me` answers the grant name with `owner: false` and role `viewer`, that Live loads, and that `people_list` with `manage: true` answers 403. A redirect or an edge error proves nothing.
+
+**Take back:** revoke the site row (`access_grant_revoke`), a person removes the target, delete the access file, and revoke the machine grant (`service_grant_revoke`). Each step alone stops new sign-ins of the target; the last one also ends the identity.
 
 ## Machine service access
 

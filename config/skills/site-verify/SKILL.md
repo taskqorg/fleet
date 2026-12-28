@@ -23,6 +23,7 @@ A site check is a standard procedure on every project. The project's declared si
 
 - Fleet accepts a site-check task automatically only with browser-session proof on its target: a verified identity readback on your run, the current grant generation, and every page the task requests (a URL on the target, or a `/path` in a sentence that names the target or follows one in the same paragraph) loaded by your run's browser with a successful response. Prose alone does not accept it.
 - A target with scope `operator` (a dev target) allows any action with no confirmation (owner decision 2026-12-16). A `verify_read_only` target allows reads only.
+- A Fleet check that needs a viewer uses the [restricted verification target](../../../docs/designs/fleet-project-access.md#restricted-fleet-verification-target), never `web`, which signs in with full access. No such target or grant: report the check unavailable and name the next step there.
 - Never ask the owner to sign in, to provide or select an account, or to grant the browser. A missing grant is a Problem `host_not_eligible` that Fleet shows; report the gap and stop.
 
 The launch probe, the whoami call alone, an unrelated page and a 404 or 500 page are not proof of a requested page. A task that names no page on the target is accepted by a person, not automatically.

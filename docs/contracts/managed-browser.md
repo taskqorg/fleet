@@ -297,7 +297,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   An active run keeps access only if its session named the target and the run did not inherit it from
   the task. Clearing the restriction or removing the target requires an authorized person.
   Agent edits must retain the restricted target ID and its flag. The setting controls selection
-  independently of the site's credential and capture policy.
+  independently of the site's credential and capture policy. In project `fleet`, such targets alone leave the
+  built-in `web` site and the runs that name no target unchanged; see the
+  [restricted Fleet verification target](../designs/fleet-project-access.md#restricted-fleet-verification-target).
 - Task site target. A task stores one optional `siteTargetId` (`task_create`, `task_update`; an empty string clears
   it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field
   or nested in `completionRequirements` is checked against the project's declared targets and the `worker` role, in

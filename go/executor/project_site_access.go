@@ -258,6 +258,12 @@ func (e *executor) recheckProjectSites(payload any, project *contract.AgentSiteA
 	}
 }
 
+// siteAccessDeclared: the project's declaration replaces the legacy browser. Fleet's added explicit targets do not
+// (contract.FleetBuiltinSiteKept); whether a run holds such a target is the coordinator's answer.
+func siteAccessDeclared(projectID string, config *contract.AgentSiteAccess) bool {
+	return config != nil && !contract.FleetBuiltinSiteKept(projectID, config)
+}
+
 func (e *executor) prepareExecutionBrowser(payload any, execution, home string, declared bool) (M, *browserAuthority, error) {
 	project := browserProject(payload)
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: project, ExecutionId: &execution}

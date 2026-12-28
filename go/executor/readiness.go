@@ -458,7 +458,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			failed, started := "", false
 			var err error
 			if tool == "browser" {
-				if project.AgentSiteAccess != nil {
+				if siteAccessDeclared(browserProject(payload), project.AgentSiteAccess) {
 					if !browserRuntime() {
 						failed = "coding-tool-unready: browser-runtime-unready"
 					}

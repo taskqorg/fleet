@@ -317,7 +317,7 @@ func sitePassGrant(q *Request, projectID, id string, refuse func(code int, cause
 		return none, refuse(403, "the project gives its sites to its own hosts only, and "+q.hostID()+" is not one (or the project does not use the browser tool)",
 			"add the host to the project's environments and browser to execution.tools")
 	}
-	if projectID == contract.ProductionBrowserProject && p.Config == nil && id == contract.ProductionBrowserTarget && !legacySiteRetired(secretDir(), projectID) {
+	if projectID == contract.ProductionBrowserProject && ambientSiteAccess(projectID, p.Config) == nil && id == contract.ProductionBrowserTarget && !legacySiteRetired(secretDir(), projectID) {
 		grant := fleetSiteGrant()
 		if grant.reason != "" {
 			return none, refuse(409, "Fleet's own site credential is missing or damaged on the coordinator", "the owner installs project-browser/site-agents.json again")
