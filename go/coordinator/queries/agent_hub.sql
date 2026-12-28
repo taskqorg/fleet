@@ -119,10 +119,18 @@ ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
 
 -- name: AgentHubCalls :many
--- Every Hub call of a window, newest first: the external agents of System › Access.
-SELECT started_at, data FROM execution
-WHERE kind = 'tool_run' AND started_at >= @since::timestamptz AND data ? 'agentConnectionId'
-  AND (sqlc.narg(person_email)::text IS NULL OR directed_by = sqlc.narg(person_email)::text)
+-- The external agents of System › Access: every Hub call since @since and, however old, each chat's newest call of a tool
+-- that did not succeed (an unresolved failure does not age out). Newest first. One pass over the Hub calls (2.4 s on
+-- production): under RLS a jsonb containment is not leakproof, so execution_data cannot find the old failures.
+SELECT started_at, data FROM (
+  SELECT started_at, seq, data, started_at >= @since::timestamptz AS recent, row_number() OVER (
+    PARTITION BY data->>'agentConnectionId', data->>'mcpSessionId', data->>'connection', data->>'tool'
+    ORDER BY started_at DESC NULLS LAST, seq DESC) AS newest
+  FROM execution
+  WHERE kind = 'tool_run' AND data ? 'agentConnectionId'
+    AND (sqlc.narg(person_email)::text IS NULL OR directed_by = sqlc.narg(person_email)::text)
+) AS calls
+WHERE recent OR (newest = 1 AND data->>'outcome' <> 'ok')
 ORDER BY started_at DESC NULLS LAST, seq DESC;
 
 -- name: HubCallPayloadForMerge :one

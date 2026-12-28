@@ -269,10 +269,15 @@ func tokenCallNote(q *Request, id string, l contract.CallLine) error {
 		at = nowMs()
 	}
 	k.FailOpen = k.failOpen() // before this call moves OkAt past an older record's failure
+	k.OpenFails = k.openFails()
 	if l.Outcome == contract.CallOutcomeOk {
-		closes := k.FailOpen && l.Tool == k.FailTool && at >= k.FailAt
+		f, open := k.OpenFails[l.Tool]
+		closes := open && at >= f.At
 		if closes {
-			k.FailOpen = false
+			delete(k.OpenFails, l.Tool)
+			if l.Tool == k.FailTool {
+				k.FailOpen = false
+			}
 		}
 		if at >= k.OkAt {
 			k.OkAt, k.OkTool = at, l.Tool
@@ -280,11 +285,14 @@ func tokenCallNote(q *Request, id string, l contract.CallLine) error {
 			return nil
 		}
 	} else {
-		if at < k.FailAt {
-			return nil
+		code := strings.TrimSpace(deref(l.ErrorCode))
+		open := k.OkTool != l.Tool || k.OkAt < at // a success of this tool may have been recorded first
+		if open && at >= k.OpenFails[l.Tool].At {
+			k.OpenFails[l.Tool] = tokenFail{At: at, Code: code}
 		}
-		k.FailAt, k.FailTool, k.FailCode = at, l.Tool, strings.TrimSpace(deref(l.ErrorCode))
-		k.FailOpen = k.OkTool != l.Tool || k.OkAt < at // a success of this tool may have been recorded first
+		if at >= k.FailAt {
+			k.FailAt, k.FailTool, k.FailCode, k.FailOpen = at, l.Tool, code, open
+		}
 	}
 	t.Calls[l.Connection] = k
 	return runTokenPut(q, *t)

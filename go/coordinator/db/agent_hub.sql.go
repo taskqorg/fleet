@@ -283,9 +283,15 @@ func (q *Queries) AgentConnectionsRevokePerson(ctx context.Context, personEmail 
 }
 
 const agentHubCalls = `-- name: AgentHubCalls :many
-SELECT started_at, data FROM execution
-WHERE kind = 'tool_run' AND started_at >= $1::timestamptz AND data ? 'agentConnectionId'
-  AND ($2::text IS NULL OR directed_by = $2::text)
+SELECT started_at, data FROM (
+  SELECT started_at, seq, data, started_at >= $1::timestamptz AS recent, row_number() OVER (
+    PARTITION BY data->>'agentConnectionId', data->>'mcpSessionId', data->>'connection', data->>'tool'
+    ORDER BY started_at DESC NULLS LAST, seq DESC) AS newest
+  FROM execution
+  WHERE kind = 'tool_run' AND data ? 'agentConnectionId'
+    AND ($2::text IS NULL OR directed_by = $2::text)
+) AS calls
+WHERE recent OR (newest = 1 AND data->>'outcome' <> 'ok')
 ORDER BY started_at DESC NULLS LAST, seq DESC
 `
 
@@ -299,7 +305,9 @@ type AgentHubCallsRow struct {
 	Data      []byte
 }
 
-// Every Hub call of a window, newest first: the external agents of System › Access.
+// The external agents of System › Access: every Hub call since @since and, however old, each chat's newest call of a tool
+// that did not succeed (an unresolved failure does not age out). Newest first. One pass over the Hub calls (2.4 s on
+// production): under RLS a jsonb containment is not leakproof, so execution_data cannot find the old failures.
 func (q *Queries) AgentHubCalls(ctx context.Context, arg AgentHubCallsParams) ([]AgentHubCallsRow, error) {
 	rows, err := q.db.Query(ctx, agentHubCalls, arg.Since, arg.PersonEmail)
 	if err != nil {
