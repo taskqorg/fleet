@@ -1087,8 +1087,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	const pendingReply = "A retained answer still needs reconciliation."
 	const reviewEvidence = "Review the retained work and delivery evidence."
 	unfinishedDraft := false
-	if proof.TaskID != "" && deref(proof.ProjectID) == deref(t.ProjectID) && contract.DeliveryStage(pr.Stage) == contract.DeliveryStagePrOpen &&
-		!pr.Delivered && !pr.RollbackConfirmed && lease.IsZero() && !reply {
+	if proof.TaskID != "" && deref(proof.ProjectID) == deref(t.ProjectID) &&
+		openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) &&
+		!pr.Delivered && !pr.RollbackConfirmed && pr.ClosedAt == "" && pr.MergedAt == "" && pr.MergeSHA == "" &&
+		lease.IsZero() && !reply {
 		unfinishedDraft, err = unfinishedDraftChange(q, t, latest)
 		if err != nil {
 			return "", time.Time{}, err
@@ -1237,8 +1239,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		// The global activity view drops failed repositories. Keep a scoped
 		// unfinished draft on the draft recovery path while its source is down.
-		if !unfinishedDraft && !reply && (stage == contract.DeliveryStagePrOpen || stage == "" && taskAwaitingRecovery(t)) {
-			unfinishedDraft = recoveryTurnUnfinished(latest) && sel.stage == contract.DeliveryStagePrOpen && sel.draft
+		if !unfinishedDraft && !reply && (stage == contract.DeliveryStagePrOpen || stage == "" && (taskAwaitingRecovery(t) || deref(t.WaitReason) == awaitingDeliveryProof)) {
+			unfinishedDraft = recoveryTurnUnfinished(latest) && latest.SessionID != nil &&
+				sel.stage == contract.DeliveryStagePrOpen && sel.draft && branchSession(sel.branch) == *latest.SessionID
 		}
 	} else {
 		stage, err = taskRecoveryDeliveryStage(q, t, proof, pr)
