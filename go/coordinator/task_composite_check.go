@@ -84,6 +84,42 @@ func compositeVerifier(q *Request, taskID string) (*agentExecution, error) {
 	return executionMaybe(q, id)
 }
 
+// startedBy: the run is the deciding run or its conversation, or was started by either: directly, through helpers, or
+// by creating the task it works on. As in workOfTask, a link that cannot be read counts.
+func startedBy(q *Request, run string, verifier *agentExecution) bool {
+	theirs := func(session string) bool { return session != "" && session == verifier.SessionID }
+	seen, next := map[string]bool{}, []string{run}
+	for len(next) > 0 {
+		id := next[0]
+		next = next[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		e, err := getExecution(q, id)
+		if err != nil || id == verifier.ID || theirs(e.SessionID) {
+			return true
+		}
+		next = append(next, e.ParentExecutionID)
+		if e.TaskID != "" {
+			t, err := taskLoad(q, e.TaskID)
+			if err != nil || theirs(deref(t.CreatedBySessionID)) {
+				return true
+			}
+			next = append(next, deref(t.CreatedByExecutionID))
+		}
+		if e.SessionID == "" {
+			continue
+		}
+		s, err := sessionByID(q, e.SessionID)
+		if err != nil || theirs(s.CreatedBySessionID) {
+			return true
+		}
+		next = append(next, s.CreatedByExecutionID, s.ParentExecutionID)
+	}
+	return false
+}
+
 // currentWriter reads the director's right again: evidence of a run whose director lost the project does not count.
 func currentWriter(q *Request, email, projectID string) (bool, error) {
 	person, err := resolvePersonLive(q, email)
@@ -126,8 +162,8 @@ func compositeOriginalRefusal(q *Request, t db.Task, s liveCheckSubject, verifie
 		return name + " has no confirmed successful run of this project on a host.", none, nil
 	case workOfTask(q, run.ID, t.ID):
 		return name + " was saved by the source task's own work, not by an independent executor.", none, nil
-	case verifier != nil && (run.ID == verifier.ID || run.SessionID == verifier.SessionID || verifier.ParentExecutionID == run.ID ||
-		run.TaskID != "" && run.TaskID == verifier.TaskID):
+	case verifier != nil && (verifier.ParentExecutionID == run.ID || run.TaskID != "" && run.TaskID == verifier.TaskID ||
+		startedBy(q, run.ID, verifier)):
 		return name + " was saved by the verifier's own work.", none, nil
 	}
 	session, err := sessionMaybe(q, run.SessionID)
