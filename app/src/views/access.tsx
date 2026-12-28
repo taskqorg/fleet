@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from 'solid-js';
 import {
-  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, Choice, DetailHead, DetailSection, ErrorBanner, InlineForm, KvRow, Skeleton, StateBadge, TextField,
+  AccessLedger, AccessRunCapabilities, AccessSubscriptionsByHost, Button, Choice, DetailHead, DetailSection, ErrorBanner, ExternalAgents, InlineForm, KvRow, Skeleton, StateBadge, TextField,
   copyText, focusOnMount,
   type AccessHostRuntime, type AccessSelection,
 } from '../../../packages/ui/src/index.ts';
@@ -33,6 +33,8 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
   const hosts = useOp('hosts_list', {}, { every: 15_000, quiet: 5000 });
   const me = useOp('me', {});
   const local = useLocalAgents();
+  // Reread on changes and at least every minute: a new failed call must replace an old success.
+  const external = useOp('agent_connections_list', { includeTools: true }, { every: 60_000, quiet: 5000 });
   const [refreshReturn, setRefreshReturn] = createSignal<ReturnTarget>();
   // The Servers group's read starts with access_status, not after it: the group renders below the others, but its read
   // is the same doc and is already on its way (or answered) when the group mounts.
@@ -213,6 +215,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={readError()}>{e => <ErrorBanner text={e().text} onRetry={e().retry} />}</Show>
     {inlineFlow()}
+    <ExternalAgents agents={external.data?.externalAgents} error={external.error ?? undefined} onRetry={external.reload} />
     <Show when={status.data} fallback={<Show when={!status.error}><Skeleton rows={8} /></Show>}>
       <AccessLedger items={items()} hosts={hostRuntimes()} excludeSubscriptions
         selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}

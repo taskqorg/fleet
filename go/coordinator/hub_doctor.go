@@ -11,8 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/mcpserve"
+	"fleet/obs"
 )
 
 const (
@@ -49,6 +51,7 @@ type hubFailure struct {
 	Outcome      string `json:"outcome"`
 	ErrorCode    string `json:"errorCode,omitempty"`
 	At           int64  `json:"at"`
+	data         callData
 }
 
 // hubOpenFailures: rows newest first. Only a later success of the same tool in the same chat closes a failure.
@@ -67,7 +70,7 @@ func hubOpenFailures(rows []hubRun) (open []hubFailure, succeeded map[string]boo
 			continue
 		}
 		open = append(open, hubFailure{McpSessionID: session, Connection: row.data.Connection, Tool: firstString(row.data.HubTool, row.data.Tool),
-			Outcome: string(row.data.Outcome), ErrorCode: deref(row.data.ErrorCode), At: row.at})
+			Outcome: string(row.data.Outcome), ErrorCode: deref(row.data.ErrorCode), At: row.at, data: row.data})
 	}
 	return open, succeeded
 }
@@ -197,12 +200,8 @@ func (a *App) dispatchHubDoctor(ctx context.Context, auth *hubAuthContext, sessi
 			out.OtherChats = append(out.OtherChats, f)
 			continue
 		}
-		finding := hubFinding{Layer: "realCall", Tool: f.Tool, Cause: "The newest call of this tool in this chat failed (" + f.Connection + prefixed(", ", f.ErrorCode) + ").",
-			Owner: "the caller for a refused input or grant; Fleet for a server fault", Next: "Read the error, correct the cause, then repeat a read in this chat."}
-		if f.Outcome == "unknown" {
-			finding.Cause = "The reply of this call was lost: its effect may have happened."
-			finding.Next = "Read the affected record to see whether it took effect before repeating it. Fleet replays nothing."
-		}
+		advice := hubFailureAdvice(f.data)
+		finding := hubFinding{Layer: "realCall", Tool: f.Tool, Cause: advice.cause + " (" + f.Connection + prefixed(", ", f.ErrorCode) + ")", Owner: advice.owner, Next: advice.next}
 		out.Findings = append(out.Findings, finding)
 	}
 	// A name the chat reports may be a local connector's tool with the same name as a Hub tool, so a Hub success never
@@ -226,6 +225,47 @@ func (a *App) dispatchHubDoctor(ctx context.Context, auth *hubAuthContext, sessi
 		out.Repair = "Sent notifications/tools/list_changed with this reply if your client accepts an event stream. Not confirmed: call hub_doctor in this chat with its tools."
 	}
 	return hubToolOutcome{result: out}, nil
+}
+
+type hubAdvice struct{ cause, owner, next string }
+
+// hubFailureAdvice: why a call that did not succeed failed, who acts and what to do, from its stored record only
+// (hub_doctor and the external agents of System › Access).
+func hubFailureAdvice(d callData) hubAdvice {
+	if d.Outcome == contract.CallOutcomeUnknown {
+		return hubAdvice{"The reply of this call was lost: its effect may have happened.", "Calling agent",
+			"Read the affected record to see whether it took effect before repeating it. Fleet replays nothing."}
+	}
+	var reason obs.DecisionReason
+	for _, decision := range []*storedCallDecision{d.HubDecision, d.GatewayDecision} {
+		if decision != nil && reason == "" {
+			reason = decision.Reason
+		}
+	}
+	switch reason {
+	case obs.ReasonPermission:
+		return hubAdvice{"The call was refused: no permission for it.", "Project owner",
+			"Ask for the missing grant with access_grant_ask or question_ask, then repeat a read in this chat."}
+	case obs.ReasonParameters:
+		return hubAdvice{"The call was refused: its input is invalid.", "Calling agent", "Correct the input, then repeat the call in this chat."}
+	case obs.ReasonConflict:
+		return hubAdvice{"The call was refused: the record's current state does not allow it.", "Calling agent", "Read the record, then repeat the call in this chat."}
+	case obs.ReasonTimeout, obs.ReasonUnavailable:
+		return hubAdvice{"The service did not answer.", "Fleet", "Check Fleet problems, then repeat a read in this chat."}
+	}
+	class := d.ErrorClass
+	if class == "" {
+		class = contract.RecordedCallErrorClass(deref(d.ErrorCode), d.CallFailureClasses)
+	}
+	switch class {
+	case contract.CallCaller:
+		return hubAdvice{"The call was refused: its input or grant.", "Calling agent", "Correct the cause, then repeat a read in this chat."}
+	case contract.CallKey:
+		return hubAdvice{"The connection's key was refused or is missing.", "Key owner", "Renew the key in Access, then repeat a read in this chat."}
+	case contract.CallService:
+		return hubAdvice{"The service failed the call.", "Fleet", "Check Fleet problems, then repeat a read in this chat."}
+	}
+	return hubAdvice{"The call failed and Fleet recorded no reason.", "Not classified", "Read the error in the chat, then repeat a read there."}
 }
 
 func prefixed(prefix, s string) string {

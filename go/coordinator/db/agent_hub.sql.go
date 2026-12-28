@@ -282,6 +282,44 @@ func (q *Queries) AgentConnectionsRevokePerson(ctx context.Context, personEmail 
 	return items, nil
 }
 
+const agentHubCalls = `-- name: AgentHubCalls :many
+SELECT started_at, data FROM execution
+WHERE kind = 'tool_run' AND started_at >= $1::timestamptz AND data ? 'agentConnectionId'
+  AND ($2::text IS NULL OR directed_by = $2::text)
+ORDER BY started_at DESC NULLS LAST, seq DESC
+`
+
+type AgentHubCallsParams struct {
+	Since       pgtype.Timestamptz
+	PersonEmail *string
+}
+
+type AgentHubCallsRow struct {
+	StartedAt *time.Time
+	Data      []byte
+}
+
+// Every Hub call of a window, newest first: the external agents of System › Access.
+func (q *Queries) AgentHubCalls(ctx context.Context, arg AgentHubCallsParams) ([]AgentHubCallsRow, error) {
+	rows, err := q.db.Query(ctx, agentHubCalls, arg.Since, arg.PersonEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentHubCallsRow
+	for rows.Next() {
+		var i AgentHubCallsRow
+		if err := rows.Scan(&i.StartedAt, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hubCallGatewayLine = `-- name: HubCallGatewayLine :execrows
 UPDATE execution SET
  data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown')

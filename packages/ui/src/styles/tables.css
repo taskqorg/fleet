@@ -324,3 +324,36 @@
   .configuration-comparison :is(button, summary, .lab-link) { min-block-size: 44px; min-inline-size: 44px; }
   .configuration-comparison .lab-link { display: inline-flex; align-items: center; }
 }
+
+/* System > Access, external agents (the owner's selection Q-FLT-2452). */
+.external-access { min-inline-size: 0; }
+.external-access :is(td, th, dd, li, button, .facts) { overflow-wrap: anywhere; }
+.external-access .external-check { display: inline-flex; flex-wrap: wrap; gap: 0 var(--space-2); }
+.external-access time { font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+.external-access .access-host-table td.access-open { text-align: start; padding-inline: var(--space-3); box-shadow: none; }
+/* The chevron and the selected fill mark the open row; an inset rule would cross the stacked text on a phone. */
+.external-access .limit-table .t-row.sel > :first-child { box-shadow: none; }
+.external-access thead th:first-child { inline-size: 29%; }
+.external-access thead th:last-child { inline-size: 24%; text-align: end; }
+.external-access td[data-label="Check"] { text-align: end; }
+.external-access td[data-label="Check"] .external-check { justify-content: end; }
+.external-access th .access-name { text-align: start; }
+.external-access .external-tools { list-style: none; padding: 0; margin: 0; }
+.external-access .external-tools > li + li { border-top: 1px solid var(--line); }
+.external-access .external-tool { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; }
+.external-access .external-tool > div { flex: 1 1 19rem; }
+.external-access .external-tool .btn, .external-access .access-name { justify-self: start; white-space: normal; min-block-size: 44px; }
+.external-access .external-state { display: grid; gap: var(--space-1); }
+.external-access .external-failed > .icon { color: var(--danger-fg); }
+.external-access .external-cause > .muted { margin-inline-start: var(--space-1); }
+.external-access .external-trail { padding: var(--space-2) 0; }
+.external-access .external-trail dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: var(--space-1) var(--space-4); margin: 0; }
+.external-access .external-trail :is(dt,h4) { color: var(--fg-muted); font-weight: var(--font-weight-medium); }
+.external-access .external-trail dd { margin: 0; }
+@container fleet-table (inline-size < 38rem) {
+  .external-access .limit-table { --stack-label: min(5.75rem, 25cqi); }
+  .external-access td[data-label="Check"] { text-align: start; }
+  .external-access td[data-label="Check"] .external-check { justify-content: start; }
+  .external-access .access-identity .muted { margin-inline-start: var(--space-5); }
+  .external-access .external-tool > div { flex-basis: 100%; }
+}
