@@ -3954,6 +3954,35 @@ func (v *TaskCompletionRequirementsUpdate) Validate() error {
 }
 
 // TaskConversation: A conversation of a task's history (docs/designs/fleet-conversations.md#entities): it created the task, runs on it, or is a bot's conversation for subject task:<id>.
+type TaskCompositeCheck struct {
+	CheckKey string                   `json:"checkKey"`
+	Parts    []TaskCompositeCheckPart `json:"parts"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskCompositeCheck) Validate() error {
+	if v.Parts == nil {
+		return Missing("parts")
+	}
+	for i := range v.Parts {
+		if err := Check(&v.Parts[i], "parts"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type TaskCompositeCheckPart struct {
+	CriterionText       string   `json:"criterionText"`
+	MeasurementIds      []string `json:"measurementIds,omitempty"`
+	OriginalArtifactIds []string `json:"originalArtifactIds,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskCompositeCheckPart) Validate() error {
+	return nil
+}
+
 type TaskConversation struct {
 	ActivityAt  *int64  `json:"activityAt,omitempty"`
 	BotId       string  `json:"botId"`
@@ -4606,18 +4635,24 @@ func (v *TaskListRequest) Validate() error {
 type TaskLiveCheckAttachReply = TaskDetail
 
 type TaskLiveCheckAttachRequest struct {
-	CheckedAt          string  `json:"checkedAt"`
-	Complete           bool    `json:"complete"`
-	EvidenceArtifactId *string `json:"evidenceArtifactId,omitempty"`
-	ExpectedMergeSha   *string `json:"expectedMergeSha,omitempty"`
-	InstalledVersion   string  `json:"installedVersion"`
-	Observed           string  `json:"observed"`
-	Outcome            string  `json:"outcome"`
-	TaskId             string  `json:"taskId"`
+	CheckedAt          string              `json:"checkedAt"`
+	Complete           bool                `json:"complete"`
+	Composite          *TaskCompositeCheck `json:"composite,omitempty"`
+	EvidenceArtifactId *string             `json:"evidenceArtifactId,omitempty"`
+	ExpectedMergeSha   *string             `json:"expectedMergeSha,omitempty"`
+	InstalledVersion   string              `json:"installedVersion"`
+	Observed           string              `json:"observed"`
+	Outcome            string              `json:"outcome"`
+	TaskId             string              `json:"taskId"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskLiveCheckAttachRequest) Validate() error {
+	if v.Composite != nil {
+		if err := Check(v.Composite, "composite"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

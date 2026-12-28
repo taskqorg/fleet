@@ -302,8 +302,22 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if err != nil {
 		return none, err
 	}
+	var composite compositeQualification
+	if r.Composite != nil {
+		if composite, err = qualifyCompositeCheck(q, t, a, s, r); err != nil {
+			return none, err
+		}
+		// The submitted references stay readable with the row, also when they do not qualify.
+		a.Observed += "\nComposite record: " + composite.record
+		a.EvidenceArtifactID = composite.evidenceArtifactID
+	}
 	if reason := liveCheckEvidenceRefusal(a, s); reason != "" {
 		a.VersionRefusal = reason
+	} else if r.Composite != nil {
+		a.VersionRefusal = composite.refusal
+		if composite.refusal == "" {
+			a.CaptureKey, a.VersionTarget = composite.captureKey, composite.target
+		}
 	} else if err := qualifyExternalCapture(q, &a, s, r); err != nil {
 		return none, err
 	}
@@ -344,10 +358,14 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 		Counted          bool       `json:"counted"`
 		RefusalReason    string     `json:"refusalReason,omitempty"`
 		VersionTarget    string     `json:"versionTarget,omitempty"`
+		Composite        string     `json:"composite,omitempty"` // the bundle of a composite check that qualified
 	}{
 		Outcome: a.Outcome, Complete: a.Complete, Observed: truncateRunes(a.Observed, 500),
 		InstalledVersion: truncateRunes(a.InstalledVersion, 120), CheckedAt: a.CheckedAt,
 		RecordedBy: truncateRunes(a.RecordedBy, 120), Counted: reason == "", RefusalReason: reason, VersionTarget: a.VersionTarget,
+	}
+	if r.Composite != nil {
+		summary.Composite = a.CaptureKey
 	}
 	if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 		return none, err
