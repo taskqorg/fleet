@@ -2378,6 +2378,19 @@ func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock
 	if err != nil {
 		return nil, err
 	}
+	// A verifier's session is read only. Once its check has answered, the task's work goes on where the gap was reported.
+	if s != nil && e.Report != nil {
+		if check := deliveryCheckOf(s.rest); check != nil {
+			if lock {
+				if err := kitLock(q, "session:"+check.Source); err != nil {
+					return nil, err
+				}
+			}
+			if s, err = sessionMaybe(q, check.Source); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if s == nil || s.ArchivedAt != nil {
 		return nil, fail(409, "The previous task session is missing or archived.")
 	}

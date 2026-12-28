@@ -19,8 +19,9 @@ const (
 var deliveryTelemetryReads = []string{"telemetry_query", "telemetry_summary", "telemetry_trace"}
 
 type deliveryCheckSession struct {
-	Key   string   `json:"key"`
-	Reads []string `json:"reads"`
+	Key    string   `json:"key"`
+	Source string   `json:"source"` // the conversation that reported the gap
+	Reads  []string `json:"reads"`
 }
 
 type deliveryVerifier struct {
@@ -135,7 +136,7 @@ func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestI
 		return admitFreshDeliveryCheck(q, t, gap, requestID, input, func(s *agentSession) {
 			s.Role, s.RoleProfile, s.AgentConfig = v.role, v.profileID, jsonBytes(v.profile)
 			s.ModelBinding, s.Account, s.SiteTargetID = nil, "", ""
-			s.rest = recordRest{deliveryCheckField: jsonBytes(deliveryCheckSession{Key: key, Reads: reads})}
+			s.rest = recordRest{deliveryCheckField: jsonBytes(deliveryCheckSession{Key: key, Source: gap.SessionID, Reads: reads})}
 		})
 	})
 }

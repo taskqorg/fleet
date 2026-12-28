@@ -265,8 +265,9 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	}
 	// A Fleet telemetry read is a right of a role, not a tool of a host (task_delivery_verifier.go).
 	reads := deliveryRoleReads(t, deref(gap.Report.Summary))
+	signed := placement.Platform // a right of a role is the same on every platform
 	if reads != nil {
-		role := sha256hex(jsonBytes([]string{string(placement.Platform), "role:" + strings.Join(reads, " ")}))
+		role := sha256hex(jsonBytes([]string{"", "role:" + strings.Join(reads, " ")}))
 		refused, err := q.db().TaskDeliveryCheckRefused(q.ctx(), db.TaskDeliveryCheckRefusedParams{
 			TaskID: t.ID, VerificationKey: key, ExecutionID: gap.ID, Signature: role,
 		})
@@ -276,18 +277,18 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		if refused {
 			reads = nil
 		} else {
-			capability, placement.Tool = "role:"+strings.Join(reads, " "), ""
+			capability, placement.Tool, signed = "role:"+strings.Join(reads, " "), "", ""
 		}
 	}
 	mismatch, err := deliveryCheckHostMismatch(q, gap, placement)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if mismatch {
+	if mismatch && reads == nil {
 		// Free-form diagnostics differ by host. The declared constraint identifies the same gap.
 		capability = contract.ToolCapability(placement.Tool)
 	}
-	signature := sha256hex(jsonBytes([]string{string(placement.Platform), capability}))
+	signature := sha256hex(jsonBytes([]string{string(signed), capability}))
 	if err := q.db().TaskDeliveryCheckBreakerOpen(q.ctx(), db.TaskDeliveryCheckBreakerOpenParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, Signature: signature, VerificationKey: key, ExecutionID: gap.ID,
 	}); err != nil {
