@@ -44,6 +44,8 @@ runuser -u fleet-agent -- test -w /run/fleet-browser-zoom-replay/replay.sock
 
 Rollback: `systemctl disable --now fleet-browser-zoom-replay.socket`, remove both unit files and run `systemctl daemon-reload`.
 
+The same units serve [live page zoom](../docs/contracts/managed-browser.md#live-page-zoom) with no further install: the worker comes with the release.
+
 ## Check
 
 `POST /api/ops/hosts_list` (or the hosts page) shows per host `version`, `autoUpdate` and `update` (`{version, state, error, at}`; PDS18 adds `parts` for the coordinator side and its executor). `state` is `ok`, `pending` (the executor could not reach the coordinator yet), `held`, `error` (transient; the next run retries), `refused` (with reason `checksum`, `provenance`, `selftest` or `unhealthy`, the last one after a rollback) or `failed` (unhealthy with no previous release). A refused or failed update opens one needs-you question for the holder. `curl -s http://127.0.0.1:9470/api/health` on PDS18 shows the coordinator's `version` and `autoUpdate`. Logs: `journalctl -u fleet-update` (PDS18), `journalctl --user -u fleet-update` (WSL), `~/Library/Logs/fleet-update.log` (Mac).

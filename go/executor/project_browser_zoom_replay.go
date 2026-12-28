@@ -44,7 +44,7 @@ func runZoomReplayWorker([]string) error {
 		return err
 	}
 	defer os.RemoveAll(home)
-	cmd := obs.Command("node", "-e", zoomReplayScript,
+	cmd := obs.Command("node", "-e", zoomUnitScript+zoomReplayScript,
 		enc(M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": chrome}))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "LANG=C.UTF-8"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

@@ -1,13 +1,13 @@
-// One zoom replay inside the private network unit: builds arrive in the request, Playwright answers
-// every page request from memory, and nothing listens or connects.
+// One request inside the private network unit. A replay: builds arrive in the request, Playwright answers every page
+// request from memory, and nothing listens or connects. A live zoom: full Chrome serves the adapter's DevTools and
+// reaches one granted origin, both only through this request's own socket.
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const os = require('node:os');
-const readline = require('node:readline');
+const {spawn} = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
 const cfg = JSON.parse(process.argv[1]);
-const {chromium} = require(cfg.module);
 const origin = 'http://localhost';
 const types = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8',
   '.css':'text/css; charset=utf-8','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg',
@@ -48,13 +48,18 @@ function answer(build, request, misses) {
   return {status:503, contentType:'text/plain', body:'not in the replay'};
 }
 
-async function frame(build, request, percent, misses) {
+function zoomProfile(percent) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-'));
   // Chromium's own page zoom preference, not CSS zoom, device scale or pinch.
   fs.mkdirSync(path.join(profile,'Default'));
   if (percent !== 100) fs.writeFileSync(path.join(profile,'Default','Preferences'),
     JSON.stringify({partition:{default_zoom_level:{x:Math.log(percent / 100) / Math.log(1.2)}}}));
-  const context = await chromium.launchPersistentContext(profile, {
+  return profile;
+}
+
+async function frame(build, request, percent, misses) {
+  const profile = zoomProfile(percent);
+  const context = await require(cfg.module).chromium.launchPersistentContext(profile, {
     executablePath:cfg.executable, chromiumSandbox:true, viewport:request.viewport, colorScheme:request.colorScheme,
     reducedMotion:'reduce', timezoneId:'UTC', serviceWorkers:'block', acceptDownloads:false,
     args:['--disable-partial-raster'],
@@ -91,13 +96,78 @@ async function replay(request) {
   return {...network, builds};
 }
 
+// Full Chrome for the adapter's page. Its only way out is this proxy, and the adapter dials the one granted
+// origin whatever arrives, so no socket of a page or of the browser reaches anything else.
+async function live(request, rest) {
+  const network = await isolation(request.probePort);
+  const {origin, percent} = request.live;
+  const target = new URL(origin);
+  const authority = target.hostname + ':' + (target.port || (target.protocol === 'https:' ? 443 : 80));
+  let link;
+  const proxy = net.createServer(client => {
+    let head = Buffer.alloc(0);
+    const read = chunk => {
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf('\r\n\r\n');
+      if (end < 0) { if (head.length > 16384) client.destroy(); return; }
+      client.off('data', read);
+      const line = head.subarray(0, head.indexOf('\r\n')).toString();
+      if (line === 'CONNECT ' + authority + ' HTTP/1.1') {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        link.open(client, head.subarray(end + 4));
+      } else if (target.protocol === 'http:' && line.split(' ')[1]?.startsWith(origin + '/')) link.open(client, head);
+      else client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    };
+    client.on('data', read);
+    client.on('error', () => {});
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const profile = zoomProfile(percent);
+  const chrome = spawn(cfg.executable, ['--headless', '--password-store=basic', '--use-mock-keychain', '--no-first-run',
+    '--no-default-browser-check', '--disable-partial-raster', '--disable-background-networking', '--window-size=1440,900',
+    '--proxy-server=http://127.0.0.1:' + proxy.address().port, '--proxy-bypass-list=<-loopback>',
+    '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--user-data-dir=' + profile, 'about:blank'],
+  // Its own process group: helpers that outlive the browser process would write the profile again.
+  {stdio:'ignore', detached:true});
+  const kill = () => { try { process.kill(-chrome.pid, 'SIGKILL'); } catch {} };
+  const remove = () => fs.rmSync(profile, {recursive:true, force:true, maxRetries:20, retryDelay:100});
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    link?.destroy();
+    const finish = () => { kill(); remove(); process.exit(0); };
+    if (chrome.exitCode !== null || chrome.signalCode) finish();
+    else { chrome.once('exit', finish); kill(); }
+  };
+  chrome.on('error', () => {});
+  process.stdin.on('end', end);
+  process.stdin.on('error', end);
+  process.stdout.on('error', end);
+  let port, devtools;
+  for (let left = 600; !devtools; left--) {
+    if (!left || chrome.exitCode !== null || chrome.signalCode) {
+      kill();
+      remove();
+      throw Error('chrome-not-started');
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    try { [port, devtools] = fs.readFileSync(path.join(profile,'DevToolsActivePort'), 'utf8').split('\n'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  chrome.once('exit', end);
+  process.stdout.write(JSON.stringify({...network, devtools}) + '\n');
+  link = unitLink(process.stdin, process.stdout, rest, () => net.connect({host:'127.0.0.1', port:Number(port)}), 2);
+}
+
 (async () => {
   let reply;
-  for await (const line of readline.createInterface({input:process.stdin, crlfDelay:Infinity})) {
-    try { reply = await replay(JSON.parse(line)); }
+  try {
+    const [line, rest] = await unitLine(process.stdin);
+    const request = JSON.parse(line);
+    if (request.live) return await live(request, rest);
+    reply = await replay(request);
     // Only the first line of the failure: it can name a selector or a step, never page content.
-    catch (error) { reply = {error:String(error.message).split('\n')[0].slice(0,200)}; }
-    break;
-  }
-  process.stdout.write(JSON.stringify(reply ?? {error:'no-request'}), () => process.exit(0));
+  } catch (error) { reply = {error:String(error.message).split('\n')[0].slice(0,200)}; }
+  process.stdout.write(JSON.stringify(reply) + '\n', () => process.exit(0));
 })();
