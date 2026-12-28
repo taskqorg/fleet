@@ -102,38 +102,38 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	return nil
 }
 
-func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
-	return retainTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
+type taskDeliveryPlan struct {
+	action          string // "", "wake", "put"
+	previous        db.TaskDeliveryResult
+	old             deliveryMergedPR
+	pr              deliveryMergedPR
+	landing         deliveryMergedPR
+	gitLabMergeOnly bool
+	key             string
+	proof           []byte
 }
 
-func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) error {
-	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
-		return err
-	}
-	var err error
-	t, err = taskLoad(q, t.ID)
-	if err != nil {
-		return err
-	}
+func prepareTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) (taskDeliveryPlan, error) {
+	var plan taskDeliveryPlan
 	verdict, err := deliveryProofVerdict(q, t, deliveryProofFingerprint(pr))
 	if err != nil || verdict.ID != "" {
-		return err
+		return plan, err
 	}
 	previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return plan, err
 	}
 	incoming := pr
 	var old deliveryMergedPR
 	if previous.TaskID != "" {
 		old, err = scopedRetainedDelivery(q, previous)
 		if err != nil {
-			return err
+			return plan, err
 		}
 		if !old.Delivered && gitLabMerge(old) && deref(previous.ProjectID) == deref(t.ProjectID) {
 			recorded, err := retainedDelivery(previous)
 			if err != nil {
-				return err
+				return plan, err
 			}
 			if taskDeliveryInstalled(recorded) {
 				old = recorded // Current deploy policy does not erase prior installation.
@@ -147,11 +147,12 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 			old.Branch == incoming.Branch && old.HeadSHA != incoming.HeadSHA &&
 			failedRecoveryDeliveryStage(contract.DeliveryStage(old.Stage)) &&
 			openRecoveryDeliveryStage(contract.DeliveryStage(incoming.Stage)) && taskDeliveryPending(contract.DeliveryStage(incoming.Stage)) {
-			return wakeTask(q, t.ID)
+			plan.action = "wake"
+			return plan, nil
 		}
 		priorAt := deliveryProofObservedAt(previous)
 		if !priorAt.IsZero() && (sourceObservation[0].IsZero() || sourceObservation[0].Before(priorAt)) {
-			return nil
+			return plan, nil
 		}
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
@@ -167,7 +168,7 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
 		(!pr.Delivered || gitLabMergeOnly || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
-			return nil // A discarded branch cannot supersede confirmed delivery.
+			return plan, nil // A discarded branch cannot supersede confirmed delivery.
 		}
 		if old.RollbackConfirmed && !pr.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA &&
 			old.MergeSHA == pr.MergeSHA && old.Release == pr.Release {
@@ -213,13 +214,61 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 			observation = prior.UTC().Format(time.RFC3339Nano)
 		}
 	}
-	n, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered, SnapObservedAt: observation}),
-		VerificationKey: key,
-	})
+	plan = taskDeliveryPlan{
+		action:          "put",
+		previous:        previous,
+		old:             old,
+		pr:              pr,
+		landing:         landing,
+		gitLabMergeOnly: gitLabMergeOnly,
+		key:             key,
+		proof:           jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered, SnapObservedAt: observation}),
+	}
+	return plan, nil
+}
+
+func proofUnchanged(previous db.TaskDeliveryResult, key string, nextProof []byte) bool {
+	if previous.TaskID == "" || previous.VerificationKey != key {
+		return false
+	}
+	var prevCanon, nextCanon any
+	if json.Unmarshal(previous.Proof, &prevCanon) == nil && json.Unmarshal(nextProof, &nextCanon) == nil {
+		return bytes.Equal(jsonBytes(prevCanon), jsonBytes(nextCanon))
+	}
+	return false
+}
+
+func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
+	return retainTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
+}
+
+func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, reconciled bool, sourceObservation ...time.Time) error {
+	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+		return err
+	}
+	var err error
+	t, err = taskLoad(q, t.ID)
 	if err != nil {
 		return err
 	}
+	plan, err := prepareTaskDeliveryObservation(q, t, pr, reconciled, sourceObservation...)
+	if err != nil || plan.action == "" {
+		return err
+	}
+	if plan.action == "wake" {
+		return wakeTask(q, t.ID)
+	}
+	var n int64
+	if !proofUnchanged(plan.previous, plan.key, plan.proof) {
+		n, err = q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
+			TaskID: t.ID, ProjectID: t.ProjectID, Proof: plan.proof,
+			VerificationKey: plan.key,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	old, pr, landing := plan.old, plan.pr, plan.landing
 	if n != 0 && minorUITask(t) && backendOnlyInstalledChange(pr) &&
 		(!backendOnlyInstalledChange(old) || old.URL != pr.URL || old.HeadSHA != pr.HeadSHA || old.MergeSHA != pr.MergeSHA) {
 		if err := audit(q, "task:"+t.ID, "installed_backend_file_scope", nil, pr,
@@ -228,7 +277,7 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 		}
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
-		if gitLabMergeOnly || !landing.Delivered {
+		if plan.gitLabMergeOnly || !landing.Delivered {
 			landing = pr
 		}
 		landing.URL = *t.Code

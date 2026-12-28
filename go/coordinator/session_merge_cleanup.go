@@ -30,7 +30,7 @@ func appendSessionMerge(merges []sessionMergeEvidence, project, branch, head, at
 	return append(merges, sessionMergeEvidence{project, match[1], branch, head, mergedAt})
 }
 
-func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
+func deduplicateSessionMerges(merges []sessionMergeEvidence) []byte {
 	if len(merges) == 0 {
 		return nil
 	}
@@ -41,5 +41,16 @@ func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
 			bySession[key] = merge
 		}
 	}
-	return q.db().RecordSessionMerges(q.ctx(), jsonBytes(slices.Collect(maps.Values(bySession))))
+	return jsonBytes(slices.Collect(maps.Values(bySession)))
+}
+
+func recordSessionMergesPayload(q *Request, payload []byte) error {
+	if len(payload) == 0 {
+		return nil
+	}
+	return q.db().RecordSessionMerges(q.ctx(), payload)
+}
+
+func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
+	return recordSessionMergesPayload(q, deduplicateSessionMerges(merges))
 }

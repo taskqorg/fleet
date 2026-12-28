@@ -467,32 +467,54 @@ func (q *Queries) DeliveryReleasePut(ctx context.Context, arg DeliveryReleasePut
 }
 
 const deliveryReplacementPublications = `-- name: DeliveryReplacementPublications :many
-WITH drafts AS MATERIALIZED (
- SELECT a.project_id, a.target, a.value, a.at, a.seq,
-  coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId') AS execution_id
- FROM audit_log a
- WHERE a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
-  AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
-  AND coalesce((a.value->>'number')::bigint,0)>0
-  AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
-), publications AS (
- SELECT coalesce(e.task_id,s.task_id)::text AS task_id,
-  split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
-  (a.value->>'number')::bigint AS number, (a.value->>'headSha')::text AS head_sha,
-  coalesce(a.value->>'branch','')::text AS branch, t.project_id, t.result_destination,
-  coalesce(CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
-    THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) AS published_at,
-  row_number() OVER (PARTITION BY t.id ORDER BY coalesce(
-   CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
-    THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) DESC,a.seq DESC) AS latest,
-  count(*) OVER (PARTITION BY t.id) AS total
- FROM drafts a
- JOIN execution e ON e.id=a.execution_id AND e.project_id=a.project_id AND e.tombstoned_at IS NULL
- LEFT JOIN session s ON s.id=e.session_id AND s.project_id=e.project_id AND s.tombstoned_at IS NULL
- JOIN task t ON t.id=coalesce(e.task_id,s.task_id) AND t.project_id=e.project_id
+WITH open_tasks AS MATERIALIZED (
+ SELECT t.id, t.project_id, t.result_destination
+ FROM task t
  WHERE t.state IN ('queued','in_progress','waiting','paused')
   AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
   AND (coalesce(cardinality($1::text[]),0)=0 OR t.project_id=ANY($1::text[]))
+), open_execs AS MATERIALIZED (
+ SELECT e.id AS execution_id, md5(e.id) AS receipt_key, t.id AS task_id, t.project_id, t.result_destination
+ FROM open_tasks t
+ JOIN execution e ON e.task_id=t.id AND e.project_id=t.project_id AND e.tombstoned_at IS NULL
+ UNION
+ SELECT e.id AS execution_id, md5(e.id) AS receipt_key, t.id AS task_id, t.project_id, t.result_destination
+ FROM open_tasks t
+ JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id AND s.tombstoned_at IS NULL
+ JOIN execution e ON e.session_id=s.id AND e.task_id IS NULL AND e.project_id=t.project_id AND e.tombstoned_at IS NULL
+), matched_drafts AS (
+ SELECT a.project_id, a.target, a.value, a.at, a.seq, e.task_id, e.result_destination
+ FROM open_execs e
+ JOIN audit_log a ON a.publishing_receipt_source_key=e.receipt_key AND a.project_id=e.project_id
+  AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+ WHERE coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')=e.execution_id
+  AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
+  AND coalesce((a.value->>'number')::bigint,0)>0
+  AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
+ UNION ALL
+ SELECT a.project_id, a.target, a.value, a.at, a.seq, e.task_id, e.result_destination
+ FROM (
+  SELECT a.project_id, a.target, a.value, a.at, a.seq, a.value->>'executionId' AS execution_id
+  FROM audit_log a
+  WHERE a.publishing_receipt_source_key IS NULL
+   AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+   AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
+   AND coalesce((a.value->>'number')::bigint,0)>0
+   AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
+ ) a
+ JOIN open_execs e ON e.execution_id=a.execution_id AND e.project_id=a.project_id
+), publications AS (
+ SELECT a.task_id::text AS task_id,
+  split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
+  (a.value->>'number')::bigint AS number, (a.value->>'headSha')::text AS head_sha,
+  coalesce(a.value->>'branch','')::text AS branch, a.project_id, a.result_destination,
+  coalesce(CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) AS published_at,
+  row_number() OVER (PARTITION BY a.task_id ORDER BY coalesce(
+   CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) DESC,a.seq DESC) AS latest,
+  count(*) OVER (PARTITION BY a.task_id) AS total
+ FROM matched_drafts a
 )
 SELECT p.task_id,p.repo,p.host,p.number,p.head_sha,p.branch FROM publications p WHERE p.latest=1 AND p.total>1
  AND NOT EXISTS (SELECT 1 FROM forge_retirement r
@@ -513,9 +535,9 @@ type DeliveryReplacementPublicationsRow struct {
 }
 
 // Rank successful publications before looking at the provider's observed changes.
-// The run id is read from JSON in a materialized step first: under row security a ->> is not leakproof, so a join on
-// it cannot use execution_pkey and probed every run of the project instead (143 s on production, 2026-12-12,
-// under the GLOBAL write lock; 0.14 s this way).
+// Start from unaccepted open tasks and join audit_log through the leakproof
+// publishing_receipt_source_key index (plus a fallback for any legacy row
+// without sourceExecutionId) so RLS never scans historical publications.
 // A latest publication that Fleet retired afterwards (a review replan closes it) is no longer current:
 // the task's next writer opens a new request, which the observer must be free to link.
 // The same holds once a person took the task to finish outside Fleet and its result destination is one exact GitHub

@@ -723,6 +723,69 @@ func stallCardHasFailedCopy(text string, t db.Task) bool {
 	return false
 }
 
+func repairLegacyStallCardNeedsWrite(q *Request, p db.Problem) (bool, error) {
+	if p.QuestionID == nil {
+		return false, nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var d workStallDecision
+	if err := lenientDecode(row.Data, &d); err != nil {
+		return false, err
+	}
+	passive := len(d.Actions) > 0 && d.Actions[0] == "wait"
+	if !d.StallEscalation || deref(row.AskedBy) != "fleet" {
+		return false, nil
+	}
+	if d.Key != nil && !passive {
+		if row.State != db.QuestionStateOpen || (d.Escalation != "work-stall" && d.Escalation != "only-you") {
+			return false, nil
+		}
+		if current, err := blockedStallCurrent(q, p, d); err != nil || !current {
+			return !current, err
+		}
+		staleFailedCopy := strings.TrimSpace(row.Text) == ""
+		if d.Key.Kind == recoveryExhaustedStall && d.Key.TaskID != "" {
+			if t, err := taskLoad(q, d.Key.TaskID); err == nil {
+				staleFailedCopy = staleFailedCopy || stallCardHasFailedCopy(row.Text, t)
+			} else if !errors.Is(err, errNotFound) {
+				return false, err
+			}
+		}
+		if d.Escalation == "only-you" && !staleFailedCopy {
+			return false, nil
+		}
+		if d.Escalation == "work-stall" {
+			recipient := *q
+			recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
+			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, workStallCardCandidates(d.Actions))
+			if err != nil || (!staleFailedCopy && slices.Equal(eligible, d.Actions)) {
+				return false, err
+			}
+			if len(eligible) == 0 {
+				return true, nil
+			}
+			if !staleFailedCopy && !stallCardLostChoice(d.Actions, eligible) && time.Since(row.AskedAt) < stallCardMinAge {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	switch row.State {
+	case db.QuestionStateOpen:
+		return true, nil
+	case db.QuestionStateWithdrawn:
+		return passive, nil
+	default:
+		return false, nil
+	}
+}
+
 func repairLegacyStallCard(q *Request, p db.Problem) error {
 	if p.QuestionID == nil {
 		return nil
@@ -860,18 +923,43 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	signalCtx := withWorkStallBranch(ctx, workStallSignalBranch)
 	advanceCtx := withWorkStallBranch(ctx, workStallAdvanceBranch)
 	active := make(map[string]string, len(signals))
+	openByTask := make(map[string]string, len(open))
+	hasSystemOpen := false
+	for _, p := range open {
+		if p.Cause == systemWorkStallCause {
+			hasSystemOpen = true
+		}
+		if p.TaskID != "" && openByTask[p.TaskID] == "" {
+			openByTask[p.TaskID] = p.ID
+		}
+	}
 	ageBudget := limitPassCap
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue
 		}
 		active[s.TaskID] = s.StallKind
+		if s.StallKind == recoveryExhaustedStall {
+			continue
+		}
+		var needsWrite bool
+		readErr := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			needsWrite, err = workStallSignalNeedsWrite(q, s, openByTask[s.TaskID], now, ageBudget > 0)
+			return err
+		})
+		if readErr != nil {
+			failed = errors.Join(failed, readErr)
+			continue
+		}
+		if !needsWrite {
+			continue
+		}
 		failed = errors.Join(failed, a.store.Write(signalCtx, nil, lock, func(q *Request) error {
 			q.limitBudget = &ageBudget
 			return recordTaskStallSignal(q, s.TaskID, now, true)
 		}))
 	}
-	if system {
+	if system && !hasSystemOpen {
 		failed = errors.Join(failed, a.store.Write(withWorkStallBranch(ctx, workStallSystemBranch), nil, lock, func(q *Request) error {
 			if stalled, err := systemStalled(q); err != nil || !stalled {
 				return err
@@ -881,21 +969,365 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	}
 	budget := limitPassCap
 	for _, p := range open {
-		failed = errors.Join(failed, a.store.Write(advanceCtx, nil, lock, func(q *Request) error {
-			q.limitBudget = &budget
-			kind := active[p.TaskID]
-			var system bool
+		kind := active[p.TaskID]
+		var needsWrite bool
+		readErr := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			sys := false
 			if p.StallKind == "system" {
-				var err error
-				system, err = systemStalled(q)
+				sys, err = systemStalled(q)
 				if err != nil {
 					return err
 				}
 			}
-			return advanceWorkStall(q, now, p, kind != "" && kind == p.StallKind, system)
+			needsWrite, err = advanceWorkStallNeedsWrite(q, now, p, kind != "" && kind == p.StallKind, sys, budget > 0)
+			return err
+		})
+		if readErr != nil {
+			failed = errors.Join(failed, readErr)
+			continue
+		}
+		if !needsWrite {
+			continue
+		}
+		failed = errors.Join(failed, a.store.Write(advanceCtx, nil, lock, func(q *Request) error {
+			q.limitBudget = &budget
+			var sys bool
+			if p.StallKind == "system" {
+				var err error
+				sys, err = systemStalled(q)
+				if err != nil {
+					return err
+				}
+			}
+			return advanceWorkStall(q, now, p, kind != "" && kind == p.StallKind, sys)
 		}))
 	}
 	return failed
+}
+
+// workStallSignalNeedsWrite evaluates in a read transaction whether recordTaskStallSignal
+// would mutate state, so unchanged stalls do not acquire GLOBAL and DISPATCH.
+func workStallSignalNeedsWrite(q *Request, s db.TaskStallSignalsRow, openProblemID string, now time.Time, hasAgeBudget bool) (bool, error) {
+	if s.StallKind == recoveryExhaustedStall {
+		return false, nil
+	}
+	title := firstString(deref(s.Code), "Task") + " " + s.Title
+	evidence := workStallEvidence{
+		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
+		QuestionID:   s.QuestionID,
+		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: strings.Join(strings.Fields(s.Reason), " "), Blocker: s.Blocker,
+	}
+	if s.Blocker == missingCapabilityBlocker {
+		evidence.OwnerOnlyReason = ownerOnlyAccess
+	}
+	if s.StallKind != deliveryProofStall {
+		evidence.Reason = cutRunes(evidence.Reason, 240)
+	} else {
+		evidence.RecoveryKind = deliveryProofStall
+		evidence.RootReason = s.RootReason
+		evidence.deliveryRecoveryTelemetry = deliveryRecoveryTelemetry{ReasonCode: s.ReasonCode, GapRefusalReason: s.GapRefusalReason}
+	}
+	if s.StallKind == handoffStall || s.StallKind == silentStall {
+		current, err := existingExecutionAgeStall(q, evidence, s.Since.Time)
+		if err != nil {
+			return false, err
+		}
+		if !current && !hasAgeBudget {
+			return false, nil
+		}
+	}
+	if s.StallKind == handoffStall {
+		run, err := executionMaybe(q, s.ExecutionID)
+		if err != nil {
+			return false, err
+		}
+		if run == nil || run.State != "cancelled" {
+			return true, nil
+		}
+		if run.WaitDetail != "" {
+			evidence.Reason = cutRunes(strings.Join(strings.Fields(run.WaitDetail), " "), 240)
+		}
+	}
+	if s.StallKind == "blocked" {
+		if pending, err := taskGitLabInstallationPending(q, s.TaskID); err != nil || pending {
+			return false, err
+		}
+		if installed, err := installedDeliverySupersedesStall(q, s.TaskID, s.ExecutionID); err != nil || installed {
+			return false, err
+		}
+		run, err := executionMaybe(q, s.ExecutionID)
+		if err != nil {
+			return false, err
+		}
+		if problem, err := executionMergePermissionBlock(q, run); err != nil || problem != "" {
+			return false, err
+		}
+		if block, err := taskRecoveryConnectionBlock(q, s.TaskID, run, nil); err != nil {
+			return false, err
+		} else if block.reason != "" {
+			evidence.Reason = block.reason
+			evidence.connectionProfileOmission = block.profileOmission
+			if block.missing && run != nil && run.Report != nil && run.Report.BlockedConnection != nil {
+				evidence.BlockedConnection = run.Report.BlockedConnection.Connection
+			}
+			if !block.profileOmission {
+				evidence.OwnerOnlyReason = ownerOnlyConnectionGrant
+			}
+			return recordWorkStallNeedsWrite(q, now, s.Since.Time, title, evidence, openProblemID)
+		}
+		if s.Blocker != missingCapabilityBlocker {
+			if refused, err := taskRetryRefused(q, evidence.TaskID, evidence.ExecutionID); err != nil {
+				return false, err
+			} else if !refused {
+				t, err := taskLoad(q, evidence.TaskID)
+				if err != nil {
+					if errors.Is(err, errNotFound) {
+						return false, nil
+					}
+					return false, err
+				}
+				key := evidence.stallKey(t, s.Since.Time)
+				e, err := executionMaybe(q, key.ExecutionID)
+				if err != nil {
+					return false, err
+				}
+				if e != nil && e.SessionID != "" {
+					if _, err := observeWorkStall(q, key, false); err != nil {
+						if stallRetryRefusal(err) == "" {
+							return true, nil
+						}
+					} else if _, _, err := stallRetryLatest(q, t, key, automaticStallRetry, ""); err == nil {
+						return true, nil
+					} else if refusal := stallRetryRefusal(err); refusal != "" {
+						evidence.Reason = cutRunes(strings.TrimSpace(evidence.Reason+" Automatic retry refused: "+refusal), 480)
+					} else {
+						return true, nil
+					}
+				}
+			}
+		}
+	}
+	return recordWorkStallNeedsWrite(q, now, s.Since.Time, title, evidence, openProblemID)
+}
+
+func recordWorkStallNeedsWrite(q *Request, now, since time.Time, title string, evidence workStallEvidence, openProblemID string) (bool, error) {
+	if openProblemID == "" {
+		return true, nil
+	}
+	open, err := q.db().ProblemGet(q.ctx(), openProblemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if open.State != "open" || open.StallStage == nil {
+		return true, nil
+	}
+	t, err := taskLoad(q, evidence.TaskID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return false, nil
+	}
+	cause := taskRecoveryCause(evidence.TaskID, firstString(evidence.RecoveryKind, "stalled"))
+	evidence.Key = new(evidence.stallKey(t, since))
+	evidence.BlockedTaskCodes, err = q.db().TaskStallBlockedTaskCodes(q.ctx(), t.ID)
+	if err != nil {
+		return false, err
+	}
+	evidence.Since = since.UnixMilli()
+	if evidence.Kind != deliveryProofStall {
+		evidence.RootReason = evidence.Reason
+	}
+	text := evidence.Reason
+	if title != "" {
+		text = title + " · " + text
+	}
+	if len(evidence.BlockedTaskCodes) != 0 {
+		text = say("en", "stall_blocked_tasks", strings.Join(evidence.BlockedTaskCodes, ", ")) + " " + text
+	}
+	if kind, ok := strings.CutPrefix(cause, taskRecoveryCause(t.ID, "")); ok {
+		summary, _, serr := taskRecoveryProblemSummary(q, t, cause, evidence.ExecutionID, kind, evidence)
+		if serr != nil {
+			return false, serr
+		}
+		text += summary
+	}
+	var old workStallEvidence
+	if err := lenientDecode(open.Data, &old); err != nil {
+		return false, err
+	}
+	if t.NotBefore != nil && open.QuestionID != nil {
+		if pending, err := q.db().ProblemQuestionOpen(q.ctx(), *open.QuestionID); err != nil || pending {
+			return false, err
+		}
+	}
+	if evidence.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(evidence.Kind) {
+		wait, err := taskStallPrerequisite(q, t, now)
+		if err != nil {
+			return false, err
+		}
+		if wait.Reason != "" || old.RecoveryWait != nil {
+			return true, nil
+		}
+	}
+	if !evidence.matches(old) {
+		return true, nil
+	}
+	reroute := *open.StallStage == "owner" && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
+		evidence.connectionProfileOmission
+	if reroute && open.Phase == "snoozed" {
+		return false, nil
+	}
+	if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
+		old.RootReason != evidence.RootReason || old.Since != evidence.Since || old.Reason != evidence.Reason ||
+		old.deliveryRecoveryTelemetry != evidence.deliveryRecoveryTelemetry ||
+		old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.BlockedConnection != evidence.BlockedConnection || old.RecoveryWait != nil ||
+		!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
+		return true, nil
+	}
+	if open.Phase == "snoozed" || open.HeldAt != nil {
+		return false, nil
+	}
+	if reroute {
+		return true, nil
+	}
+	if evidence.OwnerOnlyReason == ownerOnlyConnectionGrant && open.QuestionID != nil {
+		if covered, err := pendingGrantProvisions(q, t.ID, evidence.BlockedConnection); err != nil || covered {
+			return covered, err
+		}
+	}
+	if open.QuestionID != nil {
+		return repairLegacyStallCardNeedsWrite(q, open)
+	}
+	if evidence.OwnerOnlyReason != ownerOnlyNone && *open.StallStage != "owner" {
+		return true, nil
+	}
+	return false, nil
+}
+
+// advanceWorkStallNeedsWrite evaluates in a read transaction whether advanceWorkStall
+// would mutate state, so steady-state open stalls do not acquire GLOBAL and DISPATCH.
+func advanceWorkStallNeedsWrite(q *Request, now time.Time, previous db.OpenWorkStallsRow, signal, system, hasBudget bool) (bool, error) {
+	p, err := q.db().ProblemGet(q.ctx(), previous.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || p.State != "open" || deref(p.StallStage) != deref(previous.StallStage) || p.Reopened != previous.Reopened {
+		return false, err
+	}
+	if p.Cause == taskRecoveryCause(previous.TaskID, legacyRecoveryDeadline) {
+		return true, nil
+	}
+	if p.StallStage == nil {
+		return false, nil
+	}
+	if !signal && previous.TaskID != "" && p.QuestionID != nil {
+		if held, err := scheduledDecisionHeld(q, previous.TaskID, *p.QuestionID, now); err != nil || held {
+			return false, err
+		}
+	}
+	if signal && (previous.StallKind == handoffStall || previous.StallKind == silentStall) {
+		current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &previous.TaskID))
+		if err != nil {
+			return false, err
+		}
+		signal = len(current) > 0 && current[0].StallKind == previous.StallKind &&
+			current[0].ExecutionID == jsonPathString(p.Data, "executionId")
+	}
+	if previous.TaskID != "" && prerequisiteWorkStall(previous.StallKind) {
+		var evidence workStallEvidence
+		if err := lenientDecode(p.Data, &evidence); err != nil {
+			return false, err
+		}
+		t, err := taskLoad(q, evidence.TaskID)
+		if err != nil && !errors.Is(err, errNotFound) {
+			return false, err
+		}
+		if evidence.OwnerOnlyReason == ownerOnlyNone && t.ID != "" {
+			wait, err := taskStallPrerequisite(q, t, now)
+			if err != nil {
+				return false, err
+			}
+			if wait.Reason != "" || evidence.RecoveryWait != nil {
+				return true, nil
+			}
+		}
+	}
+	if previous.StallKind == "idle" || previous.StallKind == "blocked" || previous.StallKind == recoveryExhaustedStall {
+		if pending, err := taskGitLabInstallationPending(q, previous.TaskID); err != nil || pending {
+			return pending, err
+		}
+		executionID := jsonPathString(p.Data, "executionId")
+		if previous.StallKind == recoveryExhaustedStall {
+			executionID = ""
+			task, err := taskLoad(q, previous.TaskID)
+			if errors.Is(err, errNotFound) {
+				return true, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if active, err := deliverySupersedesExpiredLease(q, task, now); err != nil || active {
+				if err != nil {
+					return false, err
+				}
+				return recoveryQuestionReplaceable(q, p.QuestionID)
+			}
+		}
+		if installed, err := installedDeliverySupersedesStall(q, previous.TaskID, executionID); err != nil || installed {
+			if err != nil {
+				return false, err
+			}
+			return recoveryQuestionReplaceable(q, p.QuestionID)
+		}
+	}
+	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
+		return true, nil
+	}
+	if previous.StallKind == "idle" && !signal {
+		return true, nil
+	}
+	if p.Phase == "snoozed" || p.HeldAt != nil {
+		return false, nil
+	}
+	if p.QuestionID != nil {
+		return repairLegacyStallCardNeedsWrite(q, p)
+	}
+	if *p.StallStage == "owner" {
+		return true, nil
+	}
+	passEnded := previous.PassObservation == "confirmed" && previous.PassState == "succeeded"
+	passFailed := previous.PassState == "failed" || previous.PassState == "cancelled"
+	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
+	if *p.StallStage == "diagnosis" {
+		if p.StallDeadline == nil && p.Phase == "stuck" {
+			return !limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) && hasBudget, nil
+		}
+		if passEnded || deadlineElapsed || p.StallDeadline == nil && !p.PhaseAt.Add(workStallPassWindow).After(now) {
+			return true, nil
+		}
+		if p.StallPassID != nil && !passFailed || p.OwnerBotID == nil {
+			return false, nil
+		}
+		return true, nil
+	}
+	watching := p.Source == "work-stall" && *p.StallStage == "system" && p.Phase == "watching"
+	if deadlineElapsed || (passEnded && !watching) {
+		if *p.StallStage != "manager" && previous.StallKind == "question" {
+			return false, nil
+		}
+		return true, nil
+	}
+	if p.StallPassID != nil {
+		return passFailed && !previous.PassRepeated, nil
+	}
+	return p.OwnerBotID != nil, nil
 }
 
 func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptRecovery bool) error {
