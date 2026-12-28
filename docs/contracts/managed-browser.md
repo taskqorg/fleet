@@ -71,6 +71,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   | Managed `emulate` | `desktop` 1440×900, `mobile` 390×844, `nav-open` 1176×506, `2k` 2560×1440 | Viewport measurements at device scale 1 |
   | Managed `zoom` with the release shell | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
   | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Managed `zoom` configures a fresh profile at 100%, 125% or 200%. Measure after navigation. Host and installed tool behavior require separate qualification. |
+  | [`zoom_replay`](#private-zoom-replay) on a host with the replay unit | `desktop`, `mobile`, `nav-open`, `2k` window sizes | Full Chrome measures 100, 125, 200 and 100 again for one or two local builds |
 
   Record a required 1440×1040 replay as a viewport gap. The desktop preset is 140 CSS px shorter.
   Record effective CSS width and height, device-pixel ratio and visual viewport scale for each zoom measurement.
@@ -87,6 +88,24 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   uses the original launch flags, scoped origins and temporary profile. The release keeps its shell pin while
   full Chrome is unqualified on managed hosts. The [Design verifier](../../deploy/design-verifier/README.md)
   uses its own shell renderer.
+- <a id="private-zoom-replay"></a>`zoom_replay` gives real page zoom for local builds. It is offered to a run with a loopback preview grant
+  on a Linux host where an administrator installed the [socket](../../deploy/infrastructure/fleet-browser-zoom-replay.socket)
+  and [service](../../deploy/infrastructure/fleet-browser-zoom-replay@.service), staged full Chrome for Testing under
+  `<releases>/tools/chromium-full/<sha256>/` and loaded its [AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome-full.apparmor).
+  Full Chrome runs nowhere else. Each request gets a new unit with `PrivateNetwork=yes`, no home folders and Chromium's sandbox.
+  Playwright answers every page request from the builds in memory, so nothing listens or connects.
+  - `builds` names one or two folders under the run's `$TMPDIR`, each with `index.html`. Links, special files and
+    folders elsewhere are refused before a request is sent. `path`, `viewport`, `colorScheme` and `waitFor`
+    (a selector to wait for) apply to both builds. The browser clock zone is UTC.
+  - `replay.json` in a build holds recorded answers: `{"replies":[{"path","request"?,"status"?,"contentType"?,"body"}]}`.
+    `request` matches the whole JSON body. It is data only; no script of the run executes outside the page.
+    A path without an extension outside `/api/` falls back to `index.html`. WebSockets and service workers are off.
+    Unanswered requests get 503 and come back in `misses`.
+  - Each frame reports CSS width and height, device pixel ratio, visual viewport scale, scroll and client width,
+    and the path of its PNG for `artifact_save`. `reset` compares the two 100% frames' measurements.
+  - The adapter returns no frame unless the unit saw only loopback, could not reach a listener the adapter opened
+    on the host's loopback, and ran in another network namespace.
+  - It opens no production page and takes no clicks. `zoom` and `config/tool-pins.json` are unchanged.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app

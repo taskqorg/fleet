@@ -87,6 +87,9 @@ func projectBrowserServer(config M, managed bool) M {
 	if jIsTrue(config, "captureMatrix") && len(jArr(config, "previewOrigins")) > 0 {
 		tools = append(tools, "capture_matrix")
 	}
+	if config["zoomReplaySocket"] != nil {
+		tools = append(tools, "zoom_replay")
+	}
 	if config["requestOutcomeOps"] != nil {
 		tools = append(tools, "request_outcomes")
 	}
@@ -170,6 +173,9 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 		if projectID == "dam" && origin == "https://revilio.com" {
 			config["damVerification"] = true
 		}
+	}
+	if socket := zoomReplaySocket(); socket != "" && len(previews) > 0 && !jIsTrue(config, "damVerification") {
+		config["zoomReplaySocket"] = socket
 	}
 	return config, nil
 }

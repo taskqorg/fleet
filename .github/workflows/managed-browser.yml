@@ -4,7 +4,7 @@ on:
     paths:
       - .github/workflows/managed-browser.yml
       - config/tool-pins.json
-      - deploy/infrastructure/fleet-browser-chrome.apparmor
+      - deploy/infrastructure/fleet-browser-*
       - go/executor/project_browser*
 permissions: {}
 jobs:
@@ -67,3 +67,41 @@ jobs:
           }
           run_browser "$shell" 0
           run_browser "$full" 1
+
+          # The installed form of the zoom replay: the repository's own units under systemd, with the release
+          # paths and user replaced. The test reaches the socket as the service user.
+          root=/opt/fleet-zoom-ci
+          sudo install -d -m 0755 "$root"
+          sudo cp -a "${full%/*}" "$root/chrome"
+          sudo cp -a "${playwright%/*}" "$root/playwright"
+          sudo cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" "$root/node"
+          go build -o "$RUNNER_TEMP/fleet-executor" ./executor
+          sudo install -m 0755 "$RUNNER_TEMP/fleet-executor" "$root/fleet-executor"
+          sudo chown -R root:root "$root"
+          sudo chmod -R go-w,a+rX "$root"
+          chrome="$root/chrome/${full##*/}"
+          {
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\n'
+            printf 'profile "%s" flags=(unconfined) {\n' "$chrome"
+            sed -n '/^  userns,$/p' ../deploy/infrastructure/fleet-browser-chrome-full.apparmor
+            printf '  "%s" mr,\n}\n' "$chrome"
+          } > "$RUNNER_TEMP/fleet-zoom-ci.apparmor"
+          sudo apparmor_parser -r "$RUNNER_TEMP/fleet-zoom-ci.apparmor"
+          units=../deploy/infrastructure
+          sudo install -m 0644 "$units/fleet-browser-zoom-replay.socket" "$units/fleet-browser-zoom-replay@.service" /etc/systemd/system/
+          sudo mkdir -p /etc/systemd/system/fleet-browser-zoom-replay.socket.d '/etc/systemd/system/fleet-browser-zoom-replay@.service.d'
+          printf '[Unit]\nConditionPathExists=\n[Socket]\nSocketUser=%s\nSocketGroup=%s\n' "$USER" "$(id -gn)" |
+            sudo tee /etc/systemd/system/fleet-browser-zoom-replay.socket.d/ci.conf >/dev/null
+          printf '[Unit]\nRequiresMountsFor=\n[Service]\nUser=%s\nGroup=%s\nExecStart=\nExecStart=%s/fleet-executor zoom-replay-worker\nEnvironment=PATH=%s/node/bin:/usr/bin:/bin FLEET_PLAYWRIGHT_MODULE=%s/playwright/index.js FLEET_BROWSER_ZOOM_EXECUTABLE=%s\n' \
+            "$USER" "$(id -gn)" "$root" "$root" "$root" "$chrome" |
+            sudo tee '/etc/systemd/system/fleet-browser-zoom-replay@.service.d/ci.conf' >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start fleet-browser-zoom-replay.socket
+          test "$(stat -c '%a %U' /run/fleet-browser-zoom-replay)" = '711 root'
+          test "$(stat -c '%a %U' /run/fleet-browser-zoom-replay/replay.sock)" = "600 $USER"
+          if ! env FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
+              FLEET_BROWSER_SMOKE_EXECUTABLE="$full" \
+              "$RUNNER_TEMP/executor.test" -test.run '^TestProjectBrowser$/^Linux_zoom_replay$' -test.v -test.timeout 300s; then
+            sudo journalctl --no-pager -n 100 -u 'fleet-browser-zoom-replay@*'
+            exit 1
+          fi

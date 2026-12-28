@@ -31,6 +31,19 @@ The [release train](../docs/designs/fleet-delivery-pipeline.md#4-automatic-relea
 
 For managed page zoom, the [hosted PR fixture](../.github/workflows/managed-browser.yml) qualifies the adapter with pinned full Chrome. Production activation is a separate rollout. It needs a Linux executor release that selects the qualified full-Chrome digest from its verified tool manifest and enables the zoom path for that runtime. On PDS18, an administrator must load the [AppArmor attachment](infrastructure/fleet-browser-chrome.apparmor) for the installed full-Chrome executable before switching the executor to it. Use the normal signed native release and executor drain. Verify the installed executor version and update state below, then start a fresh execution to measure zoom and reset through `project-browser`. Existing turns can remain on their previous executor image. See the [managed browser matrix](../docs/contracts/managed-browser.md#browser-runtime).
 
+The [private zoom replay](../docs/contracts/managed-browser.md#private-zoom-replay) needs no switch of the production browser. After the release with `fleet-executor zoom-replay-worker` is installed and full Chrome with its profile is staged, an administrator installs the units:
+
+```sh
+install -m 0644 -o root -g root deploy/infrastructure/fleet-browser-zoom-replay.socket deploy/infrastructure/fleet-browser-zoom-replay@.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now fleet-browser-zoom-replay.socket
+# Expect "711 root" and "600 fleet-agent", then exit 0 from the service user.
+stat -c '%a %U %n' /run/fleet-browser-zoom-replay /run/fleet-browser-zoom-replay/replay.sock
+runuser -u fleet-agent -- test -w /run/fleet-browser-zoom-replay/replay.sock
+```
+
+Rollback: `systemctl disable --now fleet-browser-zoom-replay.socket`, remove both unit files and run `systemctl daemon-reload`.
+
 ## Check
 
 `POST /api/ops/hosts_list` (or the hosts page) shows per host `version`, `autoUpdate` and `update` (`{version, state, error, at}`; PDS18 adds `parts` for the coordinator side and its executor). `state` is `ok`, `pending` (the executor could not reach the coordinator yet), `held`, `error` (transient; the next run retries), `refused` (with reason `checksum`, `provenance`, `selftest` or `unhealthy`, the last one after a rollback) or `failed` (unhealthy with no previous release). A refused or failed update opens one needs-you question for the holder. `curl -s http://127.0.0.1:9470/api/health` on PDS18 shows the coordinator's `version` and `autoUpdate`. Logs: `journalctl -u fleet-update` (PDS18), `journalctl --user -u fleet-update` (WSL), `~/Library/Logs/fleet-update.log` (Mac).

@@ -96,6 +96,8 @@ const matrixEnabled = cfg.captureMatrix === true && previews.size > 0 && !damOri
 const qualifyPageZoom = cfg.qualifyPageZoom === true && !cfg.production && !cfg.privateScenes && !matrixEnabled;
 let pageZoom = 100;
 const allowed = new Set(previews);
+// Real zoom of local builds runs in the private network unit, so it goes with the loopback preview grant.
+const replaySocket = typeof cfg.zoomReplaySocket === 'string' && previews.size > 0 && !damOrigin ? cfg.zoomReplaySocket : '';
 if (cfg.production) allowed.add(cfg.production.origin);
 const secrets = new Set();
 const authority = new Map();
@@ -796,6 +798,8 @@ const tools = [
   {name:'screenshot',description:'Capture a granted loopback preview, private scene, or opted-in HTTPS site as PNG. Use {} for the current viewport or {selector} for a unique simple element. Pass full: true to capture a unique block (clear of sticky chrome), an explicit vertical scrollport (such as .work-route), or without selector the document as one PNG or a bounded overlapping sequence with complete/partial status. Use a fresh browser for previews after production. For an app page that scrolls inside one container, {singlePage: true, scrollport: ".work-route:not([inert])"} returns one native PNG of the whole window: only the window height grows for that capture, then size, scroll and focus are restored; status impossible or partial says why. Returns run-private path(s) and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1},full:{type:'boolean'},singlePage:{const:true},scrollport:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
+const replayTool = {name:'zoom_replay',description:'Real page zoom 100, 125, 200 and reset for one or two built single page apps, in full Chrome inside a private network. Put each build (index.html, assets, optional replay.json {"replies":[{"path","request"?,"status"?,"contentType"?,"body"}]}) in a folder under $TMPDIR. Unanswered requests come back in misses. Returns CSS size, device pixel ratio, visual viewport scale and a PNG path per frame.',
+  inputSchema:{type:'object',properties:{builds:{type:'array',items:{type:'string'},minItems:1,maxItems:2},path:{type:'string'},viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']},waitFor:{type:'string'}},required:['builds'],additionalProperties:false}};
 const damChecks = new Map([
   ['verificationMarker', [damVerificationPath]],
   ['reviewQueue', ['/review/index','/review/view']],
@@ -1920,11 +1924,90 @@ async function captureMatrixFrames(args, signal, progress) {
   }
   return textResult(results);
 }
+// A build is read only from the run's own temporary folder: this adapter can see more than the run's shell.
+function replayBuild(root, directory) {
+  const refuse = reason => { throw Error(reason); };
+  const inside = file => file.startsWith(root + path.sep);
+  if (typeof directory !== 'string' || !path.isAbsolute(directory)) refuse('build-path-not-absolute');
+  if (fs.lstatSync(directory).isSymbolicLink() || !inside(fs.realpathSync(directory))) refuse('build-outside-run-temp');
+  const files = Object.create(null);
+  let replies = [];
+  const walk = (folder, prefix) => {
+    for (const entry of fs.readdirSync(folder, {withFileTypes:true})) {
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) { walk(file, prefix + entry.name + '/'); continue; }
+      if (!entry.isFile()) refuse('build-has-link-or-special-file');
+      const handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        const info = fs.fstatSync(handle);
+        // The opened file, not the name: a folder swapped for a link after the walk shows here.
+        if (!info.isFile() || info.nlink !== 1 || !inside(fs.readlinkSync('/proc/self/fd/' + handle))) refuse('build-has-link-or-special-file');
+        const data = fs.readFileSync(handle);
+        if (!prefix && entry.name === 'replay.json') replies = JSON.parse(data).replies;
+        else files[prefix + entry.name] = data.toString('base64');
+      } finally { fs.closeSync(handle); }
+    }
+  };
+  walk(fs.realpathSync(directory), '');
+  if (!files['index.html'] || !Array.isArray(replies)) refuse('build-without-index-or-replies');
+  return {files, replies};
+}
+function replayExchange(request, signal) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({path:replaySocket, signal});
+    const chunks = [];
+    socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
+    socket.on('data', chunk => chunks.push(chunk));
+    socket.on('error', () => reject(Error('replay-unit-unreachable')));
+    socket.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks))); } catch { reject(Error('replay-unit-gave-no-result')); }
+    });
+  });
+}
+async function zoomReplay(args, signal) {
+  const {builds, path:route = '/', viewport = 'desktop', colorScheme = 'dark', waitFor, ...rest} = args;
+  if (!replaySocket) return textResult({status:'unsupported', reason:'zoom-replay-unit-not-installed'});
+  if (Object.keys(rest).length || !Array.isArray(builds) || builds.length < 1 || builds.length > 2 ||
+      typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//') || !Object.hasOwn(viewports, viewport) ||
+      !['dark','light'].includes(colorScheme) || (waitFor !== undefined && typeof waitFor !== 'string'))
+    throw new BrowserProblem('invalid', true);
+  let prepared;
+  try {
+    const root = fs.realpathSync(path.dirname(cfg.captureDir));
+    prepared = builds.map(directory => replayBuild(root, directory));
+  } catch (error) {
+    return textResult({status:'refused', reason:error.code ?? error.message});
+  }
+  // A listener on the host's loopback that the replay must not reach.
+  let reached = 0;
+  const probe = net.createServer(socket => { reached++; socket.destroy(); });
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  let reply;
+  try {
+    reply = await replayExchange({builds:prepared, path:route, viewport:viewports[viewport], colorScheme, waitFor,
+      probePort:probe.address().port}, signal);
+  } catch (error) {
+    return textResult({status:'failed', reason:error.message});
+  } finally {
+    probe.close();
+  }
+  if (reply.error) return textResult({status:'failed', reason:reply.error});
+  if (reached || !reply.netns || reply.netns === fs.readlinkSync('/proc/self/ns/net'))
+    return textResult({status:'failed', reason:'replay-not-isolated'});
+  const measures = ({percent, png, browser, ...metrics}) => JSON.stringify(metrics);
+  return textResult({status:'replayed', browser:reply.builds[0].frames[0].browser,
+    isolation:{interfaces:reply.interfaces, hostLoopback:'unreachable'},
+    builds:reply.builds.map(({frames, misses}, index) => ({
+      build:builds[index], reset:measures(frames[0]) === measures(frames.at(-1)) ? 'verified' : 'differs', misses,
+      frames:frames.map(({png, browser, ...metrics}) => ({...metrics, ...savePNGData(Buffer.from(png,'base64'))})),
+    }))});
+}
 async function call(req, signal, progress = {}) {
   if(req.method==='initialize') return {protocolVersion:req.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'project-browser',version:'1'},instructions:'Use these tools for browser checks. Shell Chromium is unsupported in the native sandbox. Granted origins: '+[...allowed].join(', ')};
-  if(req.method==='tools/list') return {tools:projectTools};
+  if(req.method==='tools/list') return {tools:replaySocket ? [...projectTools, replayTool] : projectTools};
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
+  if(name==='zoom_replay') return zoomReplay(a,signal);
   if(name==='capture_matrix' && matrixEnabled) {
     if (tab) throw new BrowserProblem('tab', true);
     return captureMatrix(a,signal,progress);
@@ -2154,7 +2237,9 @@ async function checkProduction(grant) {
    const progress = {};
    const previousPage = page;
    try {
-     reply.result=await bounded(call(req,abort.signal,progress),()=>abort.abort());
+     // The replay unit ends itself (RuntimeMaxSec); eight browser starts outlast one page operation's bound.
+     reply.result=await (req.params?.name==='zoom_replay' ? call(req,abort.signal,progress)
+       : bounded(call(req,abort.signal,progress),()=>abort.abort()));
    } catch (error) {
      const problem = describeFailure(error, req.params?.name, previousPage);
      if (!problem.beforeAction) try {await close();} catch {}

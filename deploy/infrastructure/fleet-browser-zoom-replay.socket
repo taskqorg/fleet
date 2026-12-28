@@ -1,0 +1,17 @@
+[Unit]
+Description=Fleet private browser zoom replay socket
+ConditionPathExists=/opt/fleet-agent/releases/tools/chromium-full/59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e/chrome-linux64/chrome
+
+[Socket]
+ListenStream=/run/fleet-browser-zoom-replay/replay.sock
+SocketUser=fleet-agent
+SocketGroup=fleet-agent
+SocketMode=0600
+# systemd creates the directory as root: the service user needs search permission to reach its socket.
+DirectoryMode=0711
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

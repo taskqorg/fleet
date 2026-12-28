@@ -35,6 +35,10 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("did not start", browserThatDidNotStartSaysSo)
 	t.Run("full screenshot", browserFullScreenshot)
 	t.Run("site pass", sitePassFollowsNoRedirect)
+	if os.Getenv("FLEET_BROWSER_SMOKE_REPLAY") != "" {
+		t.Run("Linux zoom replay", browserZoomReplaySmoke)
+		return
+	}
 	if os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE") != "" {
 		t.Run("Linux browser smoke", browserInteractionSmoke)
 	}
@@ -283,6 +287,65 @@ func browserInteractionSmoke(t *testing.T) {
 		t.Fatalf("browser profiles remain after close: %v, %v", profiles, err)
 	}
 	browserFullScreenshotSmoke(t, executable, os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"))
+}
+
+// The installed replay unit, reached through the tool as a run reaches it.
+func browserZoomReplaySmoke(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	captureDir := filepath.Join(dir, "captures")
+	noErr(t, os.MkdirAll(captureDir, 0o700))
+	for _, name := range []string{"original", "head"} {
+		build := filepath.Join(dir, name)
+		noErr(t, os.MkdirAll(build, 0o700))
+		noErr(t, os.WriteFile(filepath.Join(build, "index.html"), []byte(`<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><main></main><script>
+fetch('/api/name',{method:'POST',body:'{}'}).then(r=>r.json()).then(v=>{document.querySelector('main').textContent=v.name})</script>`), 0o600))
+		noErr(t, os.WriteFile(filepath.Join(build, "replay.json"),
+			[]byte(`{"replies":[{"path":"/api/name","request":{},"body":{"name":"`+name+`"}}]}`), 0o600))
+	}
+	outside := t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(outside, "index.html"), []byte("outside"), 0o600))
+	linked := filepath.Join(dir, "linked")
+	noErr(t, os.MkdirAll(linked, 0o700))
+	noErr(t, os.Symlink(filepath.Join(outside, "index.html"), filepath.Join(linked, "index.html")))
+	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE"),
+		"previewOrigins": []string{browserTestPreview}, "captureDir": captureDir, "timeoutMs": 60000,
+		"zoomReplaySocket": zoomReplaySocketPath}
+	call := func(args M) M {
+		c := browserCommand(cfg, dir, false)
+		c.Stdin = strings.NewReader(enc(M{"id": 1, "method": "tools/call", "params": M{"name": "zoom_replay", "arguments": args}}) + "\n")
+		out, err := c.Output()
+		noErr(t, err)
+		content := jArr(decM(strings.TrimSpace(string(out))), "result", "content")
+		if len(content) != 1 {
+			t.Fatalf("zoom_replay: %s", out)
+		}
+		return decM(jStr(content[0], "text"))
+	}
+	for _, refused := range []string{outside, linked} {
+		if reply := call(M{"builds": []string{refused}}); reply["status"] != "refused" {
+			t.Errorf("%s was not refused: %s", refused, enc(reply))
+		}
+	}
+	reply := call(M{"builds": []string{filepath.Join(dir, "original"), filepath.Join(dir, "head")}, "waitFor": "main:not(:empty)"})
+	t.Log(enc(reply))
+	builds := jArr(reply, "builds")
+	if reply["status"] != "replayed" || len(builds) != 2 {
+		t.Fatalf("no replay: %s", enc(reply))
+	}
+	for _, build := range builds {
+		frames := jArr(build, "frames")
+		if jStr(build, "reset") != "verified" || len(frames) != 4 || len(jArr(build, "misses")) != 0 {
+			t.Fatalf("build: %s", enc(build))
+		}
+		for i, percent := range []int{100, 125, 200, 100} {
+			got := enc([]any{jAt(frames[i], "cssWidth"), jAt(frames[i], "cssHeight"), jAt(frames[i], "devicePixelRatio"),
+				jAt(frames[i], "visualViewportScale"), jAt(frames[i], "width"), jAt(frames[i], "height")})
+			if want := enc([]any{144000 / percent, 90000 / percent, float64(percent) / 100, 1, 1440, 900}); got != want {
+				t.Errorf("%d%%: %s, want %s", percent, got, want)
+			}
+		}
+	}
 }
 
 func browserFullScreenshotSmoke(t *testing.T, executable, playwright string) {

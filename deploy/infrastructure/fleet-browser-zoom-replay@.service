@@ -1,0 +1,28 @@
+[Unit]
+Description=Fleet private browser zoom replay (no network but loopback)
+RequiresMountsFor=/opt/fleet-agent/releases
+
+[Service]
+User=fleet-agent
+Group=fleet-agent
+UMask=0077
+Environment=PATH=/usr/bin:/bin LANG=C.UTF-8
+ExecStart=/opt/fleet-agent/releases/current/fleet-executor zoom-replay-worker
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=300s
+KillMode=control-group
+MemoryMax=2G
+MemorySwapMax=0
+CPUQuota=200%
+TasksMax=512
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+InaccessiblePaths=-/run/credentials -/etc/credstore -/etc/credstore.encrypted
