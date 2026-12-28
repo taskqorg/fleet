@@ -1983,6 +1983,25 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 	if err != nil {
 		return none, false, err
 	}
+	if publisher.SessionID != nil && deref(latest.SessionID) != *publisher.SessionID &&
+		publisher.State == db.ExecutionStateSucceeded && publisher.Observation == db.ObservationConfirmed && taskDeliveryInstalled(pr) {
+		landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+		if err != nil {
+			return none, false, nil
+		}
+		latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
+			TaskID: &t.ID, SessionID: publisher.SessionID, Acceptance: true,
+		})
+		if err != nil {
+			return none, false, err
+		}
+		onlyObservations, err := q.db().TaskOnlyDetachedInstalledObservationsAfter(q.ctx(), db.TaskOnlyDetachedInstalledObservationsAfterParams{
+			ReportID: latest.ID, DeliveredAt: tsOf(&landed),
+		})
+		if err != nil || !onlyObservations {
+			return none, false, err
+		}
+	}
 	if latest.ID == publisher.ID || latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) ||
 		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
 		publisher.SessionID == nil || deref(latest.SessionID) != *publisher.SessionID {
