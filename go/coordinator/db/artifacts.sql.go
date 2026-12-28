@@ -715,28 +715,33 @@ func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, 
 }
 
 const artList = `-- name: ArtList :many
-SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact
-WHERE tombstoned_at IS NULL
- AND ($1::text IS NULL OR execution_id=$1::text)
- AND ($2::text IS NULL OR task_id=$2::text)
- AND ($3::text IS NULL OR project_id=$3::text)
- AND ($4::text IS NULL OR media_type=$4::text
-      OR strpos($4::text, ';')=0 AND rtrim(split_part(media_type,';',1))=$4::text)
- AND ($5::text IS NULL OR media_type LIKE $5::text)
- AND ($6::text[] IS NULL OR project_id=ANY($6::text[]) OR $7::boolean AND project_id IS NULL)
- AND ($8::text[] IS NULL OR NOT coalesce(project_id=ANY($8::text[]),false))
- AND (NOT $9::boolean OR project_id IS NOT NULL)
- AND ($10::text[] IS NULL OR state=ANY($10::text[]))
- AND ($11::timestamptz IS NULL OR created_at>=$11::timestamptz)
- AND ($12::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($12::text[]) w WHERE NOT lower(name) LIKE w))
- AND ($13::text IS NULL OR lower(coalesce(project_id,'')) LIKE $13::text)
- AND ($14::text IS NULL OR state=$14::text)
- AND NOT $15::boolean
- AND (NOT $16::boolean OR role<>'example')
- AND role<>'diagnostic' AND name !~ '(^|/)mcp-lifecycle-'
- AND ($17::bigint IS NULL OR seq<$17::bigint)
-ORDER BY seq DESC
-LIMIT $18::bigint
+WITH page AS (
+ SELECT id, seq FROM artifact
+ WHERE tombstoned_at IS NULL
+  AND ($1::text IS NULL OR execution_id=$1::text)
+  AND ($2::text IS NULL OR task_id=$2::text)
+  AND ($3::text IS NULL OR project_id=$3::text)
+  AND ($4::text IS NULL OR media_type=$4::text
+       OR strpos($4::text, ';')=0 AND rtrim(split_part(media_type,';',1))=$4::text)
+  AND ($5::text IS NULL OR media_type LIKE $5::text)
+  AND ($6::text[] IS NULL OR project_id=ANY($6::text[]) OR $7::boolean AND project_id IS NULL)
+  AND ($8::text[] IS NULL OR NOT coalesce(project_id=ANY($8::text[]),false))
+  AND (NOT $9::boolean OR project_id IS NOT NULL)
+  AND ($10::text[] IS NULL OR state=ANY($10::text[]))
+  AND ($11::timestamptz IS NULL OR created_at>=$11::timestamptz)
+  AND ($12::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($12::text[]) w WHERE NOT lower(name) LIKE w))
+  AND ($13::text IS NULL OR lower(coalesce(project_id,'')) LIKE $13::text)
+  AND ($14::text IS NULL OR state=$14::text)
+  AND NOT $15::boolean
+  AND (NOT $16::boolean OR role<>'example')
+  AND role<>'diagnostic' AND name !~ '(^|/)mcp-lifecycle-'
+  AND ($17::bigint IS NULL OR seq<$17::bigint)
+ ORDER BY seq DESC
+ LIMIT $18::bigint
+)
+SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary FROM page
+JOIN artifact a ON a.id = page.id
+ORDER BY page.seq DESC
 `
 
 type ArtListParams struct {
@@ -761,7 +766,8 @@ type ArtListParams struct {
 }
 
 // artifact_list: every filter optional; newest first (the seq index serves a page's limit), the caller reverses an
-// unpaged list.
+// unpaged list. Select page keys first so project-scoped pages can use a backward index-only scan under RLS before
+// fetching full rows by primary key.
 func (q *Queries) ArtList(ctx context.Context, arg ArtListParams) ([]Artifact, error) {
 	rows, err := q.db.Query(ctx, artList,
 		arg.ExecutionID,
