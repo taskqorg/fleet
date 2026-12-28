@@ -1588,6 +1588,18 @@ CREATE TABLE queued_message (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE quota_reading_latest (
+  "account_id" text NOT NULL,
+  "fingerprint" text NOT NULL,
+  "period" text NOT NULL,
+  "scope" text NOT NULL,
+  "host_id" text,
+  "execution_id" text NOT NULL,
+  "event_id" text NOT NULL,
+  "event_seq" bigint NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL,
+  "payload" jsonb NOT NULL
+);
 CREATE TABLE reconciliation (
   "id" text NOT NULL,
   "at" timestamp with time zone NOT NULL,

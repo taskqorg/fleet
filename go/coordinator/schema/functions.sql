@@ -1091,6 +1091,62 @@ BEGIN
  RETURN p_code;
 END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_quota_reading_latest()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE prev text := current_setting('fleet.project_ids', true);
+BEGIN
+ PERFORM set_config('fleet.project_ids', '*', true);
+ INSERT INTO quota_reading_latest (account_id, fingerprint, period, scope, host_id, execution_id, event_id, event_seq, updated_at, payload)
+ SELECT DISTINCT ON (x.account_id, fp.fingerprint, w.period, k.scope)
+  x.account_id, fp.fingerprint, w.period, k.scope, x.host_id, n.execution_id, n.id, n.seq, n.updated_at, r.value
+ FROM new_rows n
+ JOIN execution x ON x.id = n.execution_id
+ CROSS JOIN LATERAL (
+  SELECT CASE WHEN x.kind = 'agent_run' THEN n.payload #>> '{data,quotaIdentityFingerprint}'
+              ELSE encode(sha256(convert_to(n.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')
+         END AS fingerprint
+ ) fp
+ CROSS JOIN LATERAL jsonb_array_elements(
+  CASE WHEN jsonb_typeof(n.payload #> '{data,readings}') = 'array' THEN n.payload #> '{data,readings}' ELSE '[]'::jsonb END
+ ) WITH ORDINALITY AS r(value, ord)
+ CROSS JOIN LATERAL (SELECT coalesce(r.value->>'period', '') AS period) w
+ CROSS JOIN LATERAL (
+  SELECT coalesce(n.project_id, CASE WHEN n.session_id IS NOT NULL THEN 'session:' || n.session_id ELSE 'dir:' || coalesce(x.directed_by, '') END) AS scope
+ ) k
+ WHERE NOT n.delta AND n.type = 'limit_reading' AND n.tombstoned_at IS NULL
+   AND ((n.payload #>> '{data,source}' = 'execution' AND n.payload #>> '{data,quotaIdentityFingerprint}' IS NOT NULL)
+     OR (n.payload #>> '{data,source}' = 'probe' AND jsonb_typeof(n.payload #> '{data,native,result,accountId}') = 'string'))
+   AND x.account_id IS NOT NULL
+   AND fp.fingerprint IS NOT NULL AND fp.fingerprint <> ''
+   AND EXISTS (
+    SELECT 1 FROM command c
+    WHERE c.execution_id = x.id AND c.host_id = x.host_id AND c.tombstoned_at IS NULL
+      AND ((x.kind IN ('host_job','tool_run') AND c.kind = 'account-inspect' AND c.payload #>> '{payload,mode}' = 'limits' AND n.payload #>> '{data,source}' = 'probe')
+        OR (x.kind = 'agent_run' AND c.kind = 'start' AND c.payload #> '{payload,verifyQuotaIdentity}' = 'true'::jsonb AND n.payload #>> '{data,source}' = 'execution'))
+   )
+ ORDER BY x.account_id, fp.fingerprint, w.period, k.scope, n.seq DESC, r.ord DESC
+ ON CONFLICT (account_id, fingerprint, period, scope) DO UPDATE SET
+  host_id = excluded.host_id,
+  execution_id = excluded.execution_id,
+  event_id = excluded.event_id,
+  event_seq = excluded.event_seq,
+  updated_at = excluded.updated_at,
+  payload = excluded.payload
+ WHERE excluded.event_seq > quota_reading_latest.event_seq
+    OR (excluded.event_seq = quota_reading_latest.event_seq
+        AND (excluded.host_id, excluded.execution_id, excluded.event_id, excluded.updated_at, excluded.payload)
+            IS DISTINCT FROM (quota_reading_latest.host_id, quota_reading_latest.execution_id, quota_reading_latest.event_id, quota_reading_latest.updated_at, quota_reading_latest.payload));
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_refresh_execution_spend_ids(eids text[])
  RETURNS void
  LANGUAGE plpgsql

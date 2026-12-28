@@ -156,48 +156,73 @@ SELECT coalesce(CASE WHEN c.is_run THEN c.payload #>> '{data,quotaIdentityFinger
     THEN (c.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
  FROM proof_search c WHERE c.event_seq IS NOT NULL;
 
+-- name: AccountQuotaReadingsLatest :many
+-- Latest proven reading per account and period for these verified group members, keeping caller visibility.
+WITH ranked AS (
+ SELECT l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading, l.updated_at, l.event_seq,
+  row_number() OVER (PARTITION BY l.account_id, l.period ORDER BY l.event_seq DESC) AS recency
+ FROM quota_reading_latest l
+ JOIN event e ON e.id = l.event_id
+ JOIN execution x ON x.id = l.execution_id
+ WHERE l.account_id = ANY(@member_ids::text[])
+   AND l.fingerprint = (@members::jsonb ->> l.account_id)
+   AND EXISTS (
+    SELECT 1 FROM command c
+    WHERE c.execution_id = x.id AND c.host_id = x.host_id
+      AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
+        OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+   )
+)
+SELECT account_id, host_id, reading, updated_at, event_seq FROM ranked
+ WHERE recency=1
+ ORDER BY updated_at,event_seq;
+
 -- name: AccountQuotaReadings :many
--- Share only events with native proof for these verified group members. Keep caller visibility.
--- Match the command once before joining its history so repeated events do not reread command payloads.
-WITH quota_commands AS MATERIALIZED (
- SELECT DISTINCT x.id, x.account_id, x.host_id, x.kind='agent_run' AS is_run
- FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id=ANY(@member_ids::text[]) AND c.host_id=x.host_id
- AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
-  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
-), proven AS NOT MATERIALIZED (
- SELECT c.account_id, c.host_id, e.id, e.payload, e.updated_at, e.seq, e.execution_id
- FROM quota_commands c JOIN event e ON e.execution_id=c.id
+-- Share only events with native proof for these verified group members since the given time. Keep caller visibility.
+-- Start from the time-bounded proven-shape event index so history reads avoid scanning older events or all commands.
+WITH candidate_events AS MATERIALIZED (
+ SELECT e.id, e.execution_id, e.payload, e.updated_at, e.seq
+ FROM event e
  WHERE e.type='limit_reading' AND NOT e.delta
- AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
+   AND ((e.payload #>> '{data,source}'='execution' AND e.payload #>> '{data,quotaIdentityFingerprint}' IS NOT NULL)
+     OR (e.payload #>> '{data,source}'='probe' AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'))
+   AND e.updated_at >= @since::pg_catalog.timestamptz
+), proven_executions AS MATERIALIZED (
+ SELECT DISTINCT x.id, x.account_id, x.host_id, x.kind='agent_run' AS is_run
+ FROM (SELECT DISTINCT execution_id FROM candidate_events) ce
+ JOIN execution x ON x.id=ce.execution_id
+ JOIN command c ON c.execution_id=x.id AND c.host_id=x.host_id
+ WHERE x.account_id=ANY(@member_ids::text[])
+   AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload #>> '{payload,mode}'='limits')
+     OR (x.kind='agent_run' AND c.kind='start' AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+), proven AS MATERIALIZED (
+ SELECT c.account_id, c.host_id, e.id, e.payload, e.updated_at, e.seq, e.execution_id
+ FROM candidate_events e JOIN proven_executions c ON c.id=e.execution_id
+ WHERE CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
       AND e.payload #>> '{data,quotaIdentityFingerprint}'=(@members::jsonb->>c.account_id)
      ELSE e.payload #>> '{data,source}'='probe'
       AND jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
       AND encode(sha256(convert_to(e.payload #>> '{data,native,result,accountId}', 'UTF8')), 'hex')=(@members::jsonb->>c.account_id)
      END
- AND (sqlc.narg(since)::timestamptz IS NULL OR e.updated_at >= sqlc.narg(since)::timestamptz)
-), readings AS (
- -- The retained event supplies identity proof for both shapes. Keep its reading
- -- when there is no exact hourly counterpart, including older unrolled events.
- SELECT e.account_id::text AS account_id, e.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq
- FROM proven e
- CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
- WHERE sqlc.narg(since)::timestamptz IS NULL OR NOT EXISTS (
-  SELECT 1 FROM limit_reading_hour h
-  WHERE h.execution_id=e.execution_id AND h.hour=date_trunc('hour', e.updated_at, 'UTC')
-   AND h.period=coalesce(r.value->>'period','') AND h.event_id=e.id AND h.event_seq=e.seq
- )
- UNION ALL
- SELECT e.account_id::text AS account_id, e.host_id, h.reading, h.updated_at, h.event_seq
- FROM limit_reading_hour h JOIN proven e ON e.id=h.event_id AND e.execution_id=h.execution_id AND e.seq=h.event_seq
- WHERE sqlc.narg(since)::timestamptz IS NOT NULL AND h.updated_at >= sqlc.narg(since)::timestamptz
-), ranked AS (
- SELECT *, row_number() OVER (PARTITION BY account_id, coalesce(reading->>'period','') ORDER BY event_seq DESC) AS recency
- FROM readings
 )
-SELECT account_id, host_id, reading, updated_at, event_seq FROM ranked
- WHERE sqlc.narg(since)::timestamptz IS NOT NULL OR recency=1
- ORDER BY updated_at,event_seq;
+-- The retained event supplies identity proof for both shapes. Keep its reading
+-- when there is no exact hourly counterpart, including older unrolled events.
+SELECT e.account_id::text AS account_id, e.host_id, r.value::jsonb AS reading, e.updated_at, e.seq AS event_seq
+FROM proven e
+CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload #> '{data,readings}','[]'::jsonb)) r(value)
+WHERE NOT EXISTS (
+ SELECT 1 FROM limit_reading_hour h
+ WHERE h.execution_id=e.execution_id AND h.hour=date_trunc('hour', e.updated_at, 'UTC')
+  AND h.period=coalesce(r.value->>'period','') AND h.event_id=e.id AND h.event_seq=e.seq
+  AND h.updated_at >= @since::pg_catalog.timestamptz
+)
+UNION ALL
+SELECT e.account_id::text AS account_id, e.host_id, h.reading, h.updated_at, h.event_seq
+FROM proven e
+JOIN limit_reading_hour h ON h.execution_id=e.execution_id AND h.hour=date_trunc('hour', e.updated_at, 'UTC')
+ AND h.event_id=e.id AND h.event_seq=e.seq
+WHERE h.updated_at >= @since::pg_catalog.timestamptz
+ORDER BY updated_at,event_seq;
 
 -- name: PublicLimitsMonthlySpend :many
 SELECT account_id, date_trunc('month', started_at, 'UTC')::pg_catalog.timestamptz AS month,
