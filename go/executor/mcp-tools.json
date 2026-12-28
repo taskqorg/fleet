@@ -312,7 +312,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "The project's questions and their answers. No arguments.",
+    "description": "Read the checkout project's decision and key-request history with answers. Takes no arguments.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

@@ -214,6 +214,10 @@ func mcpTools(ctx any) M {
 		if hideByGrant(t.Name) || t.Name == "review_run" && c.Review == nil || c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
 			continue
 		}
+		// When calls go through agent operations, publish the focus-aware schema instead of the checkout-bound one.
+		if t.Name == "question_history" && slices.ContainsFunc(c.Operations, func(o fleetOperation) bool { return o.Name == t.Name }) {
+			continue
+		}
 		entry := decM(t.raw)
 		if (slices.Contains(projectTools, t.Name) || t.Name == "publishing_report_blocker") && str0(c.ProjectId) == "" || slices.Contains(artifactTools, t.Name) && str0(c.Workdir) == "" {
 			continue
