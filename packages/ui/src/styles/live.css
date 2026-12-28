@@ -1913,6 +1913,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .live-signals-list .next { color: var(--fg); }
 .live .live-signals-list .incident { border-top: 1px solid var(--line-soft); }
 .live .live-signals-list .info.content-next-step { padding-block: 3px var(--space-1); border-top: 0; }
+.live .live-signals-list :is(.content-next-step, .lead) a { flex: none; white-space: nowrap; }
 .live .live-signals-list .info.context { padding-block: 0 var(--space-2); border-top: 0; font-size: var(--live-caption); }
 .live .live-signals-list .info a { color: inherit; text-decoration: none; }
 .live .live-signals-list .info a:hover { text-decoration: underline; color: var(--fg); }

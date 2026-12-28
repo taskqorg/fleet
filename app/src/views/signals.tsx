@@ -274,15 +274,14 @@ export function Signals(p: DisclosureMemory & {
     const problem = row.problem;
     const key = 'signal:' + problem.code;
     const owner = problem.ownerName ?? (problem.ownerBotId ? 'Owner' : 'System');
-    const tracked = problem.trackedTaskCode || row.task?.code
-      || problem.work?.match(/\bT-[A-Z0-9]+-\d+\b/)?.[0]
-      || problem.note?.match(/\bT-[A-Z0-9]+-\d+\b/)?.[0];
+    const tracked = problem.trackedTaskCode
+      || problem.work?.match(/^\s*(T-[A-Z0-9]+-\d+)\b/)?.[1]
+      || row.task?.code;
     const workLine = firstNoteLine(problem.work)
       .replace(/^T-[A-Z0-9]+-\d+\s*(?:[·:-]\s*)?/, '')
       .replace(/https?:\/\/\S+/g, '')
       .trim();
-    const noteFirst = firstNoteLine(problem.note).split(/\.\s+/)[0]?.trim() || '';
-    const nextStep = workLine || noteFirst || problem.impact?.symptom || '';
+    const nextStep = workLine || (tracked ? 'Open tracked task' : '');
     const rep = repeatLabel(problem);
     return <>
       <Disclosure cls="unit incident" open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
@@ -296,7 +295,7 @@ export function Signals(p: DisclosureMemory & {
             <Show when={row.task} keyed>{task =>
               <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key + ':task'}>{task.code}</SignalLink>
             }</Show>
-            <Show when={problem.trackedTaskCode && problem.trackedTaskCode !== row.task?.code} keyed>{code =>
+            <Show when={tracked && tracked !== row.task?.code && tracked} keyed>{code =>
               <SignalLink href={'/tasks/' + encodeURIComponent(code)} returnKey={key + ':tracked-task'}>{code}</SignalLink>
             }</Show>
             <time datetime={problem.openedAt}>{formatDayTime(problem.openedAt)}</time>
