@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path"
 	"strings"
@@ -38,80 +37,105 @@ func (g gatewayHandoff) run(args ...string) (string, error) {
 	return string(out), nil
 }
 
-// restart moves the gateway to releases/current. A release without the next unit (a rollback past this design) is
-// restarted in place. A candidate that does not become ready leaves the running gateway untouched.
-func (g gatewayHandoff) restart() error {
+type unitState struct {
+	active  string
+	pending bool // systemd has a job queued or running for the unit
+	current bool // its process runs releases/current
+}
+
+func (g gatewayHandoff) state(unit string, current os.FileInfo) (unitState, error) {
+	out, err := g.run("show", "--property=ActiveState", "--property=Job", "--property=MainPID", unit)
+	var s unitState
+	for line := range strings.Lines(out) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
+		case "ActiveState":
+			s.active = value
+		case "Job":
+			s.pending = value != "" && value != "0"
+		case "MainPID":
+			if running, err := os.Stat("/proc/" + value + "/exe"); err == nil {
+				s.current = os.SameFile(current, running)
+			}
+		}
+	}
+	return s, err
+}
+
+// reconcile moves the gateway to releases/current once that release is healthy. Each updater run takes the next step and
+// waits for no accepted call, so a retry or a rollback of the coordinator is never held by the gateway. A candidate that
+// does not become ready leaves the running gateway untouched.
+func (g gatewayHandoff) reconcile() error {
 	root, err := os.OpenRoot(g.home) // fleet owns this tree: no symlink leads root out of it
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	if _, err := root.Stat("releases/current/healthy"); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	current, err := root.Stat("releases/current/fleet-gateway")
+	if err != nil {
+		return err
+	}
+	primary, err := g.state(gatewayUnit, current)
+	if err != nil || primary.pending { // still draining or starting: a later run goes on
+		return err
+	}
+	next, err := g.state(gatewayNextUnit, current)
+	if err != nil {
+		return err
+	}
+	serving := primary.active == "active"
+	switch {
+	case next.active == "activating" || next.active == "deactivating":
+		return nil
+	case next.active == "active" && serving && (primary.current || !next.current):
+		// The handoff is over, or the next unit is left from an earlier release.
+		_, err := g.run("stop", "--no-block", gatewayNextUnit)
+		return err
+	case serving && primary.current:
+		return nil
+	}
 	const shipped = "releases/current/deploy/infrastructure/"
-	next, err := root.ReadFile(shipped + gatewayNextUnit)
-	if errors.Is(err, fs.ErrNotExist) {
-		g.run("stop", "--no-block", gatewayNextUnit) // fails when the unit was never installed
-		_, err = g.run("restart", gatewayUnit)
+	unit, err := root.ReadFile(shipped + gatewayNextUnit)
+	if errors.Is(err, fs.ErrNotExist) { // a release from before the handoff: restarted in place
+		_, err = g.run("restart", "--no-block", gatewayUnit)
 		return err
 	}
 	if err != nil {
 		return err
 	}
-	dropIn, err := root.ReadFile(shipped + "fleet-gateway-handoff.conf")
-	if err != nil {
-		return err
-	}
-	const units = ".config/systemd/user/"
-	for name, body := range map[string][]byte{gatewayNextUnit: next, gatewayUnit + ".d/50-handoff.conf": dropIn} {
-		file := units + name
-		if err := root.MkdirAll(path.Dir(file), 0o755); err != nil {
+	if next.active != "active" {
+		dropIn, err := root.ReadFile(shipped + "fleet-gateway-handoff.conf")
+		if err != nil {
 			return err
 		}
-		if err := root.WriteFile(file+".tmp", body, 0o644); err != nil {
+		const units = ".config/systemd/user/"
+		for name, body := range map[string][]byte{gatewayNextUnit: unit, gatewayUnit + ".d/50-handoff.conf": dropIn} {
+			file := units + name
+			if err := root.MkdirAll(path.Dir(file), 0o755); err != nil {
+				return err
+			}
+			if err := root.WriteFile(file+".tmp", body, 0o644); err != nil {
+				return err
+			}
+			if err := root.Rename(file+".tmp", file); err != nil {
+				return err
+			}
+		}
+		if _, err := g.run("daemon-reload"); err != nil {
 			return err
 		}
-		if err := root.Rename(file+".tmp", file); err != nil {
-			return err
+		// Waits until the candidate is ready, at most the unit's TimeoutStartSec.
+		if _, err := g.run("start", gatewayNextUnit); err != nil {
+			g.run("stop", "--no-block", gatewayNextUnit)
+			return fmt.Errorf("the candidate did not become ready, the running gateway stays: %w", err)
 		}
-	}
-	if _, err := g.run("daemon-reload"); err != nil {
-		return err
-	}
-	// Waits for an earlier handoff's restart that is still draining: the next unit is then the only one serving.
-	if _, err := g.run("start", gatewayUnit); err != nil {
-		log.Print("gateway: ", err) // a broken primary is what the restart below repairs
-	}
-	if _, err := g.run("restart", gatewayNextUnit); err != nil {
-		g.run("stop", "--no-block", gatewayNextUnit)
-		return fmt.Errorf("the candidate did not become ready, the running gateway stays: %w", err)
 	}
 	// Not waited for: the old process drains for as long as its accepted calls run, and the next unit serves meanwhile.
 	_, err = g.run("restart", "--no-block", gatewayUnit)
-	return err
-}
-
-// retireNext stops the next unit once the primary serves again with no job pending; its accepted calls finish first.
-func (g gatewayHandoff) retireNext() error {
-	state := func(unit string) (active, job string, err error) {
-		out, err := g.run("show", "--property=ActiveState", "--property=Job", unit)
-		for line := range strings.Lines(out) {
-			key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
-			switch key {
-			case "ActiveState":
-				active = value
-			case "Job":
-				job = value
-			}
-		}
-		return active, job, err
-	}
-	next, _, err := state(gatewayNextUnit)
-	if err != nil || next != "active" {
-		return err
-	}
-	primary, job, err := state(gatewayUnit)
-	if err != nil || primary != "active" || job != "" && job != "0" {
-		return err
-	}
-	_, err = g.run("stop", "--no-block", gatewayNextUnit)
 	return err
 }

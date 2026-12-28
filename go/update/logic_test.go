@@ -133,8 +133,7 @@ func TestUpdater(t *testing.T) {
 	})
 	// A start is healthy only when the new release itself answers.
 	f := newFixture(t)
-	f.files["/health"] = []byte(`{"database":"ok","version":"` + next + `"}`)
-	f.files["/gateway"] = f.files["/health"]
+	f.files["/health"], f.files["/gateway"] = []byte(`{"database":"ok","version":"`+next+`"}`), nil
 	f.u.coordURL, f.u.gatewayURL, f.u.guardURL = f.u.base+"/health", f.u.base+"/gateway", ""
 	signal := filepath.Join(t.TempDir(), "update.json")
 	if err := os.WriteFile(signal, []byte(`{"running":"`+next+`","pollOk":true}`), 0o600); err != nil {

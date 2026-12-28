@@ -726,7 +726,7 @@ func (u *updater) coordinatorHealth(ver string) *contract.CoordinatorFailure {
 	default:
 		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeVersionMismatch}
 	}
-	if failure := gatewayReadiness(c, u.gatewayURL, ver); failure != nil {
+	if failure := readinessStatus(c, u.gatewayURL, http.StatusOK, contract.CoordinatorFailureStageGatewayHealth); failure != nil {
 		return failure
 	}
 	// Without a Cloudflare Access assertion the origin guard must answer 403.
@@ -744,27 +744,6 @@ func readinessStatus(c *http.Client, url string, want int, stage contract.Coordi
 	resp.Body.Close()
 	if resp.StatusCode != want {
 		return coordinatorHTTPFailure(stage, resp.StatusCode)
-	}
-	return nil
-}
-
-// gatewayReadiness also reads the version: after a refused handoff candidate the previous gateway still answers 200.
-func gatewayReadiness(c *http.Client, url, ver string) *contract.CoordinatorFailure {
-	stage := contract.CoordinatorFailureStageGatewayHealth
-	resp, err := c.Get(url)
-	if err != nil {
-		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnavailable}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return coordinatorHTTPFailure(stage, resp.StatusCode)
-	}
-	var h struct{ Version string }
-	if json.NewDecoder(resp.Body).Decode(&h) != nil || h.Version == "" {
-		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeUnknown}
-	}
-	if h.Version != ver {
-		return &contract.CoordinatorFailure{Stage: stage, Outcome: contract.CoordinatorFailureOutcomeVersionMismatch}
 	}
 	return nil
 }
