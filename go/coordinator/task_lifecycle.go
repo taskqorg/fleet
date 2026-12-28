@@ -1626,7 +1626,11 @@ func effectiveTaskRecovery(q *Request, r db.TaskRecovery) (db.TaskRecovery, []st
 	if err != nil {
 		return r, progress, err
 	}
-	if run != nil && run.State == "failed" && placementMisfire(run) {
+	refused, err := oomRetryRefused(q, run, run != nil && jsonGiven(run.StartedAt))
+	if err != nil {
+		return r, progress, err
+	}
+	if refused || run != nil && run.State == "failed" && placementMisfire(run) {
 		r.Turns--
 		progress = append(progress, placementReplacementProgress(*r.ExecutionID))
 	}
@@ -1668,11 +1672,15 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		source, retry, err := taskRecoveryOOMSource(q, t, latest)
+		source, retry, err := taskRecoveryOOMSource(q, t, latest, operatorRequestID != "")
 		if err != nil {
 			return nil, err
 		}
 		if retry != nil {
+			// The replacement of a refused retry is its own turn, never a replay of the refused one's request.
+			if retry.Replacement && !strings.HasSuffix(requestID, ":"+source.ID) {
+				requestID += ":" + source.ID
+			}
 			oomSource = source
 			q.oomRetry = retry
 			defer func() { q.oomRetry = nil }()

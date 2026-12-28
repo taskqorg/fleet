@@ -95,7 +95,7 @@ func temporaryHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, rout
 		return false, nil
 	}
 	// A share skip is no refusal: dispatchChoice lifts it when nothing else can run, so such an alternate counts.
-	oomHome := d.OOMRetry != nil && d.OOMRetry.Host == home
+	oomHome := d.OOMRetry != nil && d.OOMRetry.excludes(home)
 	if (!oomHome && !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host == home && temporaryHomeRefusal(home, c.Cause) })) ||
 		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && c.Skipped == "" }) {
 		return false, nil
@@ -165,7 +165,7 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 
 		var forced bool
 		switch {
-		case x.OOMRetry != nil && x.OOMRetry.Host == host:
+		case x.OOMRetry != nil && x.OOMRetry.excludes(host):
 			skipCandidate(home, RefusalHostOverloaded, "host:"+host+":overloaded", host+" ran out of memory")
 			forced = moveTemporaryHome
 		case k.hosts[host].ID == "":

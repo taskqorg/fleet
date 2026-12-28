@@ -181,6 +181,11 @@ SELECT 1 FROM execution WHERE id=$1 FOR UPDATE;
 SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
 FROM command WHERE execution_id=$1 AND kind IN ('start','script');
 
+-- name: DispRefusedBeforeHandOut :one
+-- Placement ended the run before any host got it: no start command, and only routing decisions without a winner.
+SELECT coalesce(bool_and(winner IS NULL) AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=$1 AND c.kind IN ('start','script')), false)::boolean
+FROM route_decision WHERE execution_id=$1;
+
 -- name: DispStartVerifiesCheckoutOrigin :one
 -- Keep the requirement when a previously prepared start is returned to placement after coordinator rollback.
 SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind='start' AND status='pending'
