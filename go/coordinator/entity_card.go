@@ -537,10 +537,10 @@ func cardDefinition(kind string) cardReader {
 	}
 }
 
-// deliveryVisible: the last delivery pass as delivery_status shows it to the caller (every project the caller sees).
-func deliveryVisible(q *Request) contract.DeliveryStatusReply {
-	r, _ := deliveryStatus(q, &contract.DeliveryStatusRequest{}) // fails only on its own excludeProjectIds, none here
-	return r
+// cardDeliveryItems projects the snapshot under the status operation's visibility rules.
+func cardDeliveryItems(q *Request) []contract.DeliveryItem {
+	last, may := deliveryViewScope(q, &contract.DeliveryStatusRequest{})
+	return deliveryReply(last, may).Items
 }
 
 // cardPullRequest: a pull request of the delivery pass by owner/repo#number (the Delivery list's owner~repo~number too).
@@ -556,7 +556,7 @@ func cardPullRequest(q *Request, id string) (*contract.EntityCardReply, error) {
 		return nil, fail(400, "Expected a pull request as owner/repo#number")
 	}
 	n = strconv.FormatInt(number, 10)
-	for _, it := range deliveryVisible(q).Items {
+	for _, it := range cardDeliveryItems(q) {
 		if !strings.EqualFold(it.Repo, repo) || it.Number != number {
 			continue
 		}
@@ -616,7 +616,7 @@ func cardRelease(q *Request, id string) (*contract.EntityCardReply, error) {
 		return nil, fail(400, "Expected a release tag such as v1.2.3")
 	}
 	prs, installing := 0, false
-	for _, it := range deliveryVisible(q).Items {
+	for _, it := range cardDeliveryItems(q) {
 		if deref(it.Release) == tag {
 			prs++
 			installing = installing || it.Stage != contract.DeliveryStageInstalled
