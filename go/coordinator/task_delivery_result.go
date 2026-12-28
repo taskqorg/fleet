@@ -300,11 +300,13 @@ func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, erro
 			return nil, errAcceptancePolicy
 		}
 	}
-	if trimmed[0] != '{' {
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
 		return nil, errAcceptancePolicy
 	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
 	var obj map[string]any
-	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil || jsonHasNul(obj) {
+	if err := dec.Decode(&obj); err != nil || obj == nil || jsonHasNul(obj) {
 		return nil, errAcceptancePolicy
 	}
 	return json.RawMessage(trimmed), nil
@@ -315,13 +317,11 @@ func taskArtifactPatterns(raw json.RawMessage) []string {
 	if err != nil {
 		return nil
 	}
-	var policy struct {
-		Artifacts json.RawMessage `json:"artifacts"`
-	}
-	if json.Unmarshal(cr, &policy) != nil {
+	var obj rawObject
+	if json.Unmarshal(cr, &obj) != nil {
 		return nil
 	}
-	return jsonStrings(policy.Artifacts)
+	return jsonStrings(obj["artifacts"])
 }
 
 func completionRequirementsOrRaw(raw json.RawMessage) json.RawMessage {
