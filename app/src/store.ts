@@ -407,7 +407,10 @@ export function startStore() {
   installInteractionHooks();
   opReceipts.add(applyReceipt);
   runWithOwner(null, () => createEffect(() => feedState.value, state => {
-    if (state !== 'live') return;
+    if (state !== 'live') {
+      for (const d of docs.values()) if (liveObservation(d.name)) invalidateDoc(d);
+      return;
+    }
     reloadMounted(true);
     for (const x of mounted) {
       const d = x.key ? docs.get(x.key) : undefined;
@@ -1126,12 +1129,26 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
     },
   );
-  if (decisionRead(name) || liveObservation(name)) {
+  if (decisionRead(name)) {
     let wasOffline = false;
     createEffect(() => [key(), online.value] as const, ([k, connected]) => {
       if (k && !connected) invalidateDoc(docEntry(k));
       if (k && connected && wasOffline) readDoc(k);
       wasOffline = !connected;
+    });
+  } else if (liveObservation(name)) {
+    let wasDisconnected = false;
+    createEffect(() => [key(), online.value && feedState.value === 'live'] as const, ([k, connected]) => {
+      if (!connected) {
+        if (k) invalidateDoc(docEntry(k));
+        wasDisconnected = true;
+      } else if (wasDisconnected) {
+        wasDisconnected = false;
+        if (k) {
+          invalidateDoc(docEntry(k));
+          readDoc(k);
+        }
+      }
     });
   }
   return {

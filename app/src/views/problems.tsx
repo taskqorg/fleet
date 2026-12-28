@@ -1,4 +1,4 @@
-// System › Problems (docs/design-system/pages/system.md, Q-FLT-2423): open problems grouped by priority
+// System › Problems (docs/design-system/pages/system.md, Q-FLT-2422 / Q-FLT-2423): open problems grouped by priority
 // (Needs you, Stuck / failing, Other open problems, Snoozed) using the shared responsibility projection;
 // the opened problem shows next step, confirmed action, wait exits, assigned duty and its owner's conversation.
 import { createMemo, createSignal, For, Show } from 'solid-js';
@@ -7,6 +7,7 @@ import {
   ShellStatus, Skeleton, day, dayStart, moment, useTick, type Tone,
 } from '../../../packages/ui/src/index.ts';
 import { online, op } from '../api.ts';
+import { feedState } from '../feed.ts';
 import { closeWork, hasWorkOrigin, useLocation, useSearch } from '../router.ts';
 import { outsideFocus } from '../prefs.ts';
 import { useOp } from '../store.ts';
@@ -20,6 +21,8 @@ import {
 } from './problem-responsibility.ts';
 
 const t = (s?: string | null) => (s ? Date.parse(s) : NaN);
+const isLiveConfirmed = (r: { state: string; error: string | null; stale: boolean }) =>
+  online.value && feedState.value === 'live' && r.state === 'current' && !r.error && !r.stale;
 
 export function useProblemPhaseUpdate(refresh: () => Promise<unknown>, focusAfter: () => HTMLElement | undefined) {
   const [busy, setBusy] = createSignal(false);
@@ -84,7 +87,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
   const outside = () => new URLSearchParams(search()).get('scope') === 'outside';
   const tick = useTick(60_000);
   const now = () => tick();
-  const listConfirmed = () => online.value && read.state === 'current' && !read.error && !read.stale;
+  const listConfirmed = () => isLiveConfirmed(read);
   const rows = createMemo(() => (read.data?.problems ?? []).filter(x => !outside() || outsideFocus(x.projectId)));
   const byId = createMemo(() => new Map(rows().map(x => [x.id, x])));
   const active = createMemo(() => rows().filter(x => x.phase !== 'snoozed'));
@@ -162,7 +165,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
             <DetailHead crumb="system · problems" title={p.id} onClose={() => p.onOpen('/problems')} />
             <Show when={read.data && (single.data || single.error)} fallback={<Skeleton rows={6} />}><Empty text={`${p.id} is not yours to see.`} /></Show>
           </article>
-        }>{_ => <ProblemDetail p={open()!} confirmed={listed() ? listConfirmed() : (online.value && single.state === 'current' && !single.error && !single.stale)} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
+        }>{_ => <ProblemDetail p={open()!} confirmed={listed() ? listConfirmed() : isLiveConfirmed(single)} onClose={() => p.onOpen('/problems')} reload={read.reload} />}</Show>
       ) : undefined}
       idle={<Show when={idle()?.id} keyed fallback={<Show when={read.data}><Empty text="Bots have nothing to fix right now." /></Show>}>
         {_ => <ProblemDetail p={idle()!} confirmed={listConfirmed()} reload={read.reload} />}
@@ -210,7 +213,7 @@ function ProblemDetail(props: { p: ProblemRow; confirmed: boolean; onClose?: () 
   const exits = createMemo(() => problemWaitExitLabels(p()));
   const questionTarget = () => problemQuestionTarget(p());
 
-  const fresh = () => online.value && full.state === 'current' && !full.error && !full.stale;
+  const fresh = () => isLiveConfirmed(full);
   const detailConfirmed = () => (full.data ? fresh() : props.confirmed);
   const canRetry = () => fresh() && full.data?.canRetryPausedOwner;
   const canResume = () => fresh() && full.data?.canResumeOwner;
