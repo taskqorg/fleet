@@ -78,10 +78,11 @@ function runAvailabilityCell(
   if (host.connectivity === 'offline' || runtime?.online === false) return { text: 'Host offline', tone: 't-danger' };
   if (host.eligible === false) return { text: 'Excluded', tone: 't-danger' };
   if (item.state === 'paused' || item.pausedWith) return { text: 'Paused', tone: '' };
-  if (item.provider === 'antigravity' && runtime) {
+  if (item.provider === 'antigravity') {
+    if (!runtime) return { text: 'Unverified', tone: '' };
     if (runtime.sandboxWrite === 'failed') return { text: 'Blocked · sandbox write', tone: 't-danger' };
     if (runtime.sandboxWrite === 'not-measured') return { text: 'Sandbox write measuring', tone: 't-attention' };
-    if (runtime.sandboxWrite === 'unknown' || (runtime.hasSandboxWriteCapability === false && runtime.sandboxWrite !== 'passed')) {
+    if (runtime.sandboxWrite !== 'passed' && !runtime.hasSandboxWriteCapability) {
       return { text: 'Blocked · sandbox write', tone: 't-danger' };
     }
   }

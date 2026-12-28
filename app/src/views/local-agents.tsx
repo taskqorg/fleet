@@ -77,13 +77,15 @@ export function useLocalAgents() {
 
 type LocalAgentModel = ReturnType<typeof useLocalAgents>;
 
-function localEvidenceCell(a: Agent): { text: string; tone: '' | 't-attention' | 't-danger' } {
-  switch (a.state) {
-    case 'refresh': return { text: 'Refresh needed', tone: 't-attention' };
-    case 'connected': return { text: 'Connected', tone: '' };
-    case 'disconnected': return { text: 'Disconnected', tone: '' };
-    default: return { text: 'Unverified', tone: '' };
+function localEvidenceCell(a: Agent): { text: string; tone: '' | 't-attention' | 't-danger'; needsAction: boolean } {
+  if (a.state === 'refresh') return { text: 'Refresh needed', tone: 't-attention', needsAction: true };
+  if (a.state === 'disconnected') return { text: 'Disconnected', tone: '', needsAction: true };
+  if (a.state === 'unused' || !a.connections.length) return { text: 'Unverified', tone: '', needsAction: false };
+  const unverified = a.connections.filter(c => !c.okAt).length;
+  if (unverified > 0) {
+    return { text: `Unverified (${a.connections.length - unverified} of ${a.connections.length})`, tone: 't-attention', needsAction: true };
   }
+  return { text: 'Connected', tone: '', needsAction: false };
 }
 
 export function LocalAgentRefresh(props: { model: LocalAgentModel; onClose: () => void }) {
@@ -121,7 +123,9 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
         <th scope="col">Action</th>
       </tr>}>
         <For each={agents()}>{a => {
-          const granted = a.connections.length + a.missing.length;
+          const granted = a.connections.length;
+          const total = granted + a.missing.length;
+          const grantedText = a.missing.length ? `${granted} of ${total}` : `${granted} ${granted === 1 ? 'connection' : 'connections'}`;
           const evidence = localEvidenceCell(a);
           const isOpen = () => open() === a.name;
           const panelId = `local-agent-detail-${encodeURIComponent(a.name)}`;
@@ -132,10 +136,10 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
                   expanded={isOpen()} controls={isOpen() ? panelId : undefined}
                   onClick={event => { event.stopPropagation(); setOpen(o => o === a.name ? '' : a.name); }} />
               </th>
-              <td data-label="Granted">{`${granted} ${granted === 1 ? 'connection' : 'connections'}`}</td>
+              <td data-label="Granted">{grantedText}</td>
               <td data-label="Local evidence" class={evidence.tone || undefined}>{evidence.text}</td>
               <td data-label="Action">
-                <Show when={a.state === 'refresh' || a.state === 'disconnected'} fallback={<span class="muted">—</span>}>
+                <Show when={evidence.needsAction} fallback={<span class="muted">—</span>}>
                   <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'}
                     name={`${a.state === 'disconnected' ? 'Connect again' : 'Refresh'} ${HARNESS(a.harness)} · ${a.machine}`}
                     busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw" kind="quiet"

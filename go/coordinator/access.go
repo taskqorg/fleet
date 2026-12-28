@@ -205,19 +205,6 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 	if len(as) == 0 {
 		return out, nil
 	}
-	runningRows, err := q.db().RunningByHostHarness(q.ctx())
-	if err != nil {
-		return nil, err
-	}
-	runningByHostHarness := make(map[string]map[string]int64)
-	for _, r := range runningRows {
-		m := runningByHostHarness[r.HostID]
-		if m == nil {
-			m = map[string]int64{}
-			runningByHostHarness[r.HostID] = m
-		}
-		m[r.Harness] = int64(r.N)
-	}
 	candidates, _, err := accountHostCandidates(q)
 	if err != nil {
 		return nil, err
@@ -251,6 +238,18 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		if err != nil {
 			return nil, err
 		}
+		pendingRows, err := q.db().AccountPendingBindings(q.ctx(), a.ID)
+		if err != nil {
+			return nil, err
+		}
+		pendingOther := map[string]map[string]bool{}
+		for _, p := range pendingRows {
+			host := deref(p.HostID)
+			if pendingOther[host] == nil {
+				pendingOther[host] = map[string]bool{}
+			}
+			pendingOther[host][p.Binding] = true
+		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
 		for i := range item.Hosts {
@@ -268,7 +267,8 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 			}
 		}
 		for i := range item.Hosts {
-			applyAccessHostSignIn(&item.Hosts[i], accountHostOf(hostLogins, item.Hosts[i].HostId), runningByHostHarness[item.Hosts[i].HostId][a.Harness] > 0, activeLogin[item.Hosts[i].HostId])
+			h := &item.Hosts[i]
+			applyAccessHostSignIn(h, accountHostOf(hostLogins, h.HostId), pendingOther[h.HostId][h.Binding], activeLogin[h.HostId])
 		}
 		if name := paused[quotaID]; quotaID != a.ID && name != "" {
 			item.State, item.StateText = contract.AccessStatePaused, "Paused with "+name
@@ -308,7 +308,7 @@ func activeAccountLoginBindings(q *Request, a accountRec) (map[string]string, er
 }
 
 // applyAccessHostSignIn sets the coordinator-decided host connectivity, eligibility and sign-in availability on h.
-func applyAccessHostSignIn(h *contract.AccessHost, ah *accountHost, harnessBusy bool, activeLoginBinding string) {
+func applyAccessHostSignIn(h *contract.AccessHost, ah *accountHost, bindingBusy bool, activeLoginBinding string) {
 	if ah == nil {
 		return
 	}
@@ -331,7 +331,7 @@ func applyAccessHostSignIn(h *contract.AccessHost, ah *accountHost, harnessBusy 
 	case h.Binding == "" && !ah.FreeSlot && !ah.CanPrepare:
 		h.SignInAvailable = ptr(false)
 		h.SignInReason = ptr("No free login slot")
-	case otherLoginBusy || harnessBusy:
+	case otherLoginBusy || bindingBusy:
 		h.SignInAvailable = ptr(false)
 		h.SignInReason = ptr("Protected slot busy")
 	default:

@@ -38,7 +38,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
   useAccessGrants(() => undefined);
   const hostRuntimes = createMemo<AccessHostRuntime[]>(() => {
     const reply = hosts.data;
-    if (!reply) return [];
+    if (!reply || hosts.error) return [];
     const now = reply.serverNow;
     const stale = reply.staleAfterMs;
     return reply.hosts
@@ -52,7 +52,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
           executes: h.executes !== false,
           sandboxWrite,
           hasSandboxWriteCapability: h.capabilities.includes('antigravity-sandbox-write-v1'),
-          browserAvailable: h.capabilities.includes('tool:browser'),
+          browserAvailable: h.capabilities.includes('tool:browser') && h.capabilities.includes('agent-site-access-v1'),
           browserUnready: h.problems.some(p => p.kind === 'browser-production-unready'),
         };
       });
@@ -195,6 +195,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
       </>} />
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={status.error && !status.data}><ErrorBanner text={status.error ?? ''} onRetry={status.reload} /></Show>
+    <Show when={hosts.error}>{e => <ErrorBanner text={e()} onRetry={hosts.reload} />}</Show>
     {inlineFlow()}
     <Show when={status.data} fallback={<Skeleton rows={8} />}>
       <AccessLedger items={items()} hosts={hostRuntimes()} excludeSubscriptions
@@ -225,7 +226,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
               return f?.source === 'row' && f.item.id === itemId && f.host.hostId === hostId && f;
             })()} keyed>{f => <LoginFlow accountId={f.item.id.slice('account:'.length)} accountName={f.item.name} host={f.host} source={f.source} onDone={() => closeFlow(f)} />}</Show>} />
           <LocalAgents model={local} />
-          <AccessRunCapabilities hosts={hostRuntimes()} hostError={hosts.error && !hosts.data ? hosts.error : undefined} />
+          <AccessRunCapabilities hosts={hostRuntimes()} hostError={hosts.error ?? undefined} />
         </>}
         action={(item, action, event) => {
           switch (action) {
