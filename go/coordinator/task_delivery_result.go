@@ -284,6 +284,11 @@ var (
 	optionalPRDestinationPattern = regexp.MustCompile(
 		`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?` + prDestinationTerm + `\b|` +
 			`\b` + prDestinationTerm + `\s+if (?:a|the) defect is reproduced\b`)
+	otherwisePRDestinationPattern = regexp.MustCompile(
+		`(?i)^(?:fleet\s+)?report[- ]only investigation if no code change is needed\.\s+otherwise,?\s+(?:a\s+)?reviewed\s+` +
+			prDestinationTerm + `(?:\s+with installed evidence)?\.?$`)
+	// A list of delivery modes names categories, rather than requiring a PR.
+	deliveryModeListPattern    = regexp.MustCompile(`(?i)(?:\bdistinguish|отличать)\s+pr-only,\s*report-only\s+(?:and|и)\s+conditional\b`)
 	githubPRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 	gitlabMRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:merge\s+request|mr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 )
@@ -292,9 +297,23 @@ const prDestinationTerm = `(?:pull requests?|prs?|merge requests?|mrs?)`
 
 func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
 	destination := deref(t.ResultDestination)
-	return req.PrNumber != nil || req.PullRequest != nil || req.PrURL != "" || req.Branch != "" ||
-		len(explicitPRRefs(destination)) != 0 || strings.Contains(destination, "/-/merge_requests/") ||
-		prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(destination, ""))
+	if req.PrNumber != nil || req.PullRequest != nil || req.PrURL != "" || req.Branch != "" || hasExplicitChangeRef(destination) {
+		return true
+	}
+	if otherwisePRDestination(t) {
+		outcome := deref(t.ExpectedOutcome)
+		return hasExplicitChangeRef(outcome) || prDestinationPattern.MatchString(deliveryModeListPattern.ReplaceAllString(outcome, ""))
+	}
+	return prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(destination, ""))
+}
+
+func hasExplicitChangeRef(text string) bool {
+	return len(explicitPRRefs(text)) != 0 || strings.Contains(text, "/-/merge_requests/")
+}
+
+// "Otherwise" applies only to this paired destination, where the report clause names the no-change case.
+func otherwisePRDestination(t db.Task) bool {
+	return otherwisePRDestinationPattern.MatchString(strings.TrimSpace(deref(t.ResultDestination)))
 }
 
 // A report-only task (an investigation or report that names no repository change
@@ -312,6 +331,23 @@ func reportOnlyTask(t db.Task) bool {
 func taskReportOnly(q *Request, t db.Task) (bool, error) {
 	if !reportOnlyTask(t) {
 		return false, nil
+	}
+	if otherwisePRDestination(t) {
+		if check, err := taskLiveCheck(t); err != nil || check != "" {
+			return false, nil // the normal live-check policy handles missing proof or invalid requirements
+		}
+		latest, err := acceptanceExecution(q, t.ID, false, nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+			latest.Observation != db.ObservationConfirmed {
+			return false, err
+		}
+		run, err := executionRawMaybe(q, latest.ID)
+		if err != nil || !otherwiseReportRun(run) {
+			return false, err
+		}
 	}
 	own, _, err := taskOwnChange(q, t)
 	return own == "", err
@@ -337,6 +373,9 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	}
 	if reportOnly, err := taskReportOnly(q, t); err != nil || reportOnly {
 		return false, err
+	}
+	if otherwisePRDestination(t) {
+		return true, nil
 	}
 	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return err == nil, err

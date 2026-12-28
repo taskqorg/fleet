@@ -377,6 +377,16 @@ func noChangeReport(e rawObject) bool {
 		h.Start.State == "observed" && h.Last.State == "observed"
 }
 
+// The conditional report branch requires an unchanged checkout without edits carried into the run.
+func otherwiseReportRun(e rawObject) bool {
+	if !noChangeReport(e) {
+		return false
+	}
+	h := readRunHealth(e["runHealth"])
+	return !h.Handoff && h.Start.ChangedFiles != nil && *h.Start.ChangedFiles == 0 &&
+		h.Last.ChangedFiles != nil && *h.Last.ChangedFiles == 0
+}
+
 // noChangeResult: the summary of a noChangeReport is all the task has: no result file, no result of an earlier run, no
 // handed-off work and no change of its own. judge: one judgement decides about it, never an automatic acceptance. Only a
 // task that declares it asks for no change (resultOnly or reportOnlyTask) and has no live check goes without.
@@ -401,6 +411,9 @@ func noChangeResult(q *Request, t db.Task, runID string) (noChange, judge bool, 
 	}
 	if own, _, err := taskOwnChange(q, t); err != nil || own != "" {
 		return false, false, err
+	}
+	if otherwisePRDestination(t) {
+		return true, check != "" || !reportOnlyTask(t) || !otherwiseReportRun(e), nil
 	}
 	return true, check != "" || !req.ResultOnly && !reportOnlyTask(t), nil
 }
