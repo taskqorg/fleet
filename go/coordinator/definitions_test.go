@@ -84,6 +84,11 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 			t.Errorf("task-value lacks the choice %q", choice)
 		}
 	}
+	for _, kind := range []string{"Time", "Event", "Dependency", "Decision"} {
+		if !strings.Contains(value, "\n| "+kind) {
+			t.Errorf("task-value lacks the wait kind %q", kind)
+		}
+	}
 	for _, profile := range []string{"pm", "fleet-ops"} {
 		skills, err := profileSkills(json.RawMessage(byID["agent/"+profile].raw))
 		if err != nil {

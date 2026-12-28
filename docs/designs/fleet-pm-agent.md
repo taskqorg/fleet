@@ -242,7 +242,7 @@ The section changes with grants, tools and hosts and is rebuilt on every turn. E
 
 ### 9b. Task value
 
-PM, the operations duty (HAL0) and outside agents judge work by one method, the [`task-value` skill](../../config/skills/task-value/SKILL.md): what is asked before work is added, when it is judged again, the six choices and what each must preserve, cost, and who decides. The skill is its only text; other instructions link it.
+PM, the operations duty (HAL0) and outside agents judge work by one method, the [`task-value` skill](../../config/skills/task-value/SKILL.md): what is asked before work is added, when it is judged again, how the four kinds of wait return exactly once or end in a named refusal, the six choices and what each must preserve, cost, and who decides. The skill is its only text; other instructions link it.
 
 | Role | How it loads |
 |---|---|
