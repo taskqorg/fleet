@@ -123,6 +123,12 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     scroll offsets, covered content range, and dimensions. Every frame is clipped to the target (no pixels
     outside the target) and keeps the same protected PNG marker and per-frame `browser-capture` observation
     receipt on opted-in sites.
+  - A hit-tested element that draws nothing, such as a resize handle's grab area, is not `occluded`. It must
+    be a plain empty `div` or `span` outside the top layer, without an open shadow root or its own `content`, and it and its
+    `::before`/`::after` (absent, or with empty content) must have no background, border, shadow, outline,
+    filter, backdrop filter, reflection, native appearance, list marker, scrollbar or resizer. The check then
+    reads the next element under that point. Anything not proven so, a hovered or focused handle that paints
+    included, stays `occluded`. A closed shadow root on such a box is not detected.
   - The reply reports `status` (`complete` or `partial`) and `complete` (boolean), with a fixed `reason` when
     `partial` (`frame-limit`, `unstable-geometry`, `occluded`, `virtualized`, `horizontal-clip`,
     `scroll-stalled`, `coverage-gap`, or `inner-scrollport`). Completeness is never claimed without proven

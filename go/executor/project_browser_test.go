@@ -404,6 +404,22 @@ wr.addEventListener('scroll', () => {
 		// 20: normal scrolling document
 		{"name": "navigate", "arguments": M{"url": fixture.URL + "/doc-long"}},
 		{"name": "screenshot", "arguments": M{"full": true}},
+		// 22: the rail's resize handle as on Live (empty box with an empty ::after), 2px over the block and inside the scrollport
+		{"name": "navigate", "arguments": M{"url": fixture.URL + "/mockup-like"}},
+		{"name": "evaluate", "arguments": M{"expression": `(() => {
+			document.head.insertAdjacentHTML('beforeend', '<style>.grab{position:absolute;left:214px;top:0;width:8px;height:600px;z-index:4}.grab::after{content:"";position:absolute;top:0;bottom:0;right:0;width:4px}.painted::after{background:red}</style>');
+			document.body.insertAdjacentHTML('beforeend', '<div class="grab"></div>');
+			document.querySelector('.sticky-bar').innerHTML = '<button id="focus-anchor">Live</button>';
+			document.querySelector('#focus-anchor').focus();
+			document.querySelector('.work-route').scrollTop = 77;
+		})()`}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
+		{"name": "evaluate", "arguments": M{"expression": `[Math.round(document.querySelector('.work-route').scrollTop), document.activeElement.id]`}},
+		// 27: the same box, visibly painted -> still an overlay
+		{"name": "evaluate", "arguments": M{"expression": `document.querySelector('.grab').classList.add('painted')`}},
+		{"name": "screenshot", "arguments": M{"selector": ".work-route", "full": true}},
+		{"name": "screenshot", "arguments": M{"selector": "#delivery-durations", "full": true}},
 		{"name": "close", "arguments": M{}},
 	})
 	numInt := func(v any) int {
@@ -486,6 +502,19 @@ wr.addEventListener('scroll', () => {
 	// Normal scrolling document
 	if docLong := payload(replies[21]); jStr(docLong, "mode") != "document" || jStr(docLong, "status") != "complete" || numInt(jArr(docLong, "frames")[0].(M)["height"]) != 1400 {
 		t.Fatalf("long document fullPage unexpected: %v", docLong)
+	}
+	for _, i := range []int{24, 25} {
+		if p := payload(replies[i]); jStr(p, "status") != "complete" || numInt(p["scrollport"].(M)["topInset"]) != 48 {
+			t.Fatalf("transparent grab area reported as an overlay: %v", p)
+		}
+	}
+	if got := jStr(jArr(replies[26], "result", "content")[0], "text"); !strings.Contains(got, `[77,"focus-anchor"]`) {
+		t.Fatalf("scroll/focus not restored beside the grab area: %s", got)
+	}
+	for _, i := range []int{28, 29} {
+		if p := payload(replies[i]); jStr(p, "status") != "partial" || jStr(p, "reason") != "occluded" {
+			t.Fatalf("painted overlay not reported: %v", p)
+		}
 	}
 }
 
