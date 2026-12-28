@@ -141,31 +141,32 @@ func saveTelemetryMeasurement(q *Request, c *telemetryCheck, m contract.Telemetr
 	return &m, err
 }
 
-// redactSample redacts each string value before serializing, so the stored sample stays readable. A value whose name
-// alone marks it as a credential is redacted whole.
+// redactSample redacts each string value before serializing, so the stored sample stays readable. Only a span
+// attribute's name is data that can mark its value as a credential; the reply's own field names are not.
 func redactSample(reply any) (string, error) {
 	var v any
 	if err := json.Unmarshal(jsonBytes(reply), &v); err != nil {
 		return "", err
 	}
-	var walk func(name string, v any) any
-	walk = func(name string, v any) any {
+	var walk func(field string, v any) any
+	walk = func(field string, v any) any {
 		switch x := v.(type) {
 		case map[string]any:
 			for k, child := range x {
+				if value, ok := child.(string); ok && field == "attrs" && contract.RedactSecrets(value) == value {
+					if pair := string(jsonBytes(map[string]string{k: value})); contract.RedactSecrets(pair) != pair {
+						x[k] = "[redacted]"
+						continue
+					}
+				}
 				x[k] = walk(k, child)
 			}
 		case []any:
 			for i, child := range x {
-				x[i] = walk(name, child)
+				x[i] = walk(field, child)
 			}
 		case string:
-			if r := contract.RedactSecrets(x); r != x {
-				return r
-			}
-			if pair := string(jsonBytes(map[string]string{name: x})); contract.RedactSecrets(pair) != pair {
-				return "[redacted]"
-			}
+			return contract.RedactSecrets(x)
 		}
 		return v
 	}
