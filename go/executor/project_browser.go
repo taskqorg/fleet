@@ -62,6 +62,36 @@ func isSiteScreenshot(path string) (bool, error) {
 	return err == nil && bytes.HasPrefix(prefix[:], []byte("\x89PNG\r\n\x1a\n")) && string(prefix[33:]) == marker, err
 }
 
+const (
+	zoomChromium         = "fleet-browser-zoom-chromium"
+	fullChromeZoomSHA256 = "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e"
+)
+
+// browserZoomExecutable returns the verified full-Chrome executable for loopback-only page zoom
+// on Linux amd64 when staged in the root-owned release store (or set explicitly in tests).
+func browserZoomExecutable() string {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		return ""
+	}
+	if explicit := os.Getenv("FLEET_BROWSER_ZOOM_EXECUTABLE"); explicit != "" {
+		resolved, err := trustedMCPExecutable(explicit)
+		if err != nil {
+			return ""
+		}
+		return resolved
+	}
+	root := releaseHarnesses().root
+	if root == "" {
+		return ""
+	}
+	candidate := filepath.Join(root, "tools", "chromium-full", fullChromeZoomSHA256, "chrome-linux64", "chrome")
+	resolved, err := trustedMCPExecutable(candidate)
+	if err != nil || !installed(resolved) {
+		return ""
+	}
+	return resolved
+}
+
 func projectBrowserServer(config M, managed bool) M {
 	arg := "managed"
 	if !managed {
@@ -84,6 +114,10 @@ func projectBrowserServer(config M, managed bool) M {
 		dependencies[sceneChromium] = dependencies["fleet-browser-chromium"]
 		owned = append(owned, sceneChromium)
 	}
+	if zoomExec, _ := config["zoomExecutable"].(string); zoomExec != "" {
+		dependencies[zoomChromium] = zoomExec
+		owned = append(owned, zoomChromium)
+	}
 	if jIsTrue(config, "captureMatrix") && len(jArr(config, "previewOrigins")) > 0 {
 		tools = append(tools, "capture_matrix")
 	}
@@ -93,8 +127,12 @@ func projectBrowserServer(config M, managed bool) M {
 	// What the launch runs besides this executable. Claude's shell prefix lets the launch out of its guard only when
 	// no run can write any of them (browserLaunch).
 	node, _ := exec.LookPath("node")
+	hostFiles := []any{node, os.Getenv("FLEET_PLAYWRIGHT_MODULE"), os.Getenv("FLEET_BROWSER_EXECUTABLE")}
+	if zoomExec, _ := config["zoomExecutable"].(string); zoomExec != "" {
+		hostFiles = append(hostFiles, zoomExec)
+	}
 	return M{
-		"hostFiles":         []any{node, os.Getenv("FLEET_PLAYWRIGHT_MODULE"), os.Getenv("FLEET_BROWSER_EXECUTABLE")},
+		"hostFiles":         hostFiles,
 		"command":           exe(),
 		"args":              []any{"mcp", "project-browser", arg},
 		"tools":             tools,
@@ -169,6 +207,11 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 		config["production"] = production
 		if projectID == "dam" && origin == "https://revilio.com" {
 			config["damVerification"] = true
+		}
+	}
+	if len(previews) > 0 && !jIsTrue(config, "damVerification") {
+		if zoomExec := browserZoomExecutable(); zoomExec != "" {
+			config["zoomExecutable"] = zoomExec
 		}
 	}
 	return config, nil
@@ -512,6 +555,13 @@ func managedBrowserRuntime(config M) (string, error) {
 		return "", errors.New("browser-runtime-unready")
 	}
 	config["executable"] = executable
+	if zoomExec, _ := config["zoomExecutable"].(string); zoomExec != "" {
+		if resolved, err := trustedMCPExecutable(zoomExec); err == nil {
+			config["zoomExecutable"] = resolved
+		} else {
+			delete(config, "zoomExecutable")
+		}
+	}
 	node, err := exec.LookPath("node")
 	if err == nil {
 		node, err = trustedMCPExecutable(node)

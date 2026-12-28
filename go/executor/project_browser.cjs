@@ -92,9 +92,11 @@ function bounded(promise, onTimeout) {
 }
 const previews = new Set(cfg.previewOrigins);
 const matrixEnabled = cfg.captureMatrix === true && previews.size > 0 && !damOrigin;
-// Only the isolated full-Chrome smoke supplies this configuration. No project binding or tool argument sets it.
-const qualifyPageZoom = cfg.qualifyPageZoom === true && !cfg.production && !cfg.privateScenes && !matrixEnabled;
+const zoomExecutable = typeof cfg.zoomExecutable === 'string' && cfg.zoomExecutable.length > 0 && previews.size > 0 && !damOrigin ? cfg.zoomExecutable : '';
+// Isolated full-Chrome smoke sets qualifyPageZoom; Linux hosts with staged full Chrome set zoomExecutable for loopback previews only.
+const qualifyPageZoom = Boolean(zoomExecutable) || (cfg.qualifyPageZoom === true && !cfg.production && !cfg.privateScenes && !matrixEnabled);
 let pageZoom = 100;
+let zoomedBrowser = false;
 const allowed = new Set(previews);
 if (cfg.production) allowed.add(cfg.production.origin);
 const secrets = new Set();
@@ -460,6 +462,7 @@ async function close() {
     activeScene=undefined;
     requestOutcomeFrame=undefined;
     pageZoom=100;
+    zoomedBrowser=false;
     if (requestOutcomes) {
       requestOutcomes.incomplete += requestOutcomes.pending.size;
       requestOutcomes.pending.clear();
@@ -677,12 +680,16 @@ async function open(production = false) {
       partition:{default_zoom_level:{x:level}}
     }),{mode:0o600,flag:'wx'});
   }
+  const useZoomBrowser = pageZoom !== 100 && Boolean(zoomExecutable);
+  if (useZoomBrowser && production) throw new BrowserProblem('deniedOrigin', true);
   const owned=Boolean(process.env.FLEET_MCP_GENERATION);
-  const executable=owned ? cfg.ownedExecutor : cfg.executable;
+  const dependency = useZoomBrowser ? 'fleet-browser-zoom-chromium' : 'fleet-browser-chromium';
+  const executable=owned ? cfg.ownedExecutor : (useZoomBrowser ? zoomExecutable : cfg.executable);
   if(!executable)throw Error('browser-owned-dependency-unready');
+  zoomedBrowser = useZoomBrowser;
   starting='no DevTools endpoint before timeout';
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
-  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
+  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:dependency}:{})});
   launched.on('error',()=>failClosed('launch'));
   stderrChunks=[];stderrSize=0;launchDir=profileDir;
   launched.stderr?.on('data',collectStderr);
@@ -1781,12 +1788,16 @@ async function call(req, signal, progress = {}) {
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
   if(name==='capture_matrix' && matrixEnabled) {
+    if (pageZoom !== 100 || zoomedBrowser) throw new BrowserProblem('deniedTool', true);
     if (tab) throw new BrowserProblem('tab', true);
     return captureMatrix(a,signal,progress);
   }
-  if(name==='request_outcomes') return requestOutcomeTool(a);
+  if(name==='request_outcomes') {
+    if (pageZoom !== 100 || zoomedBrowser) throw new BrowserProblem('deniedTool', true);
+    return requestOutcomeTool(a);
+  }
   if(name==='open_scene') {
-    if (requestOutcomes) throw new BrowserProblem('deniedTool', true);
+    if (requestOutcomes || pageZoom !== 100 || zoomedBrowser) throw new BrowserProblem('deniedTool', true);
     return openScene(a,signal);
   }
   if(name==='close') {
@@ -1798,6 +1809,8 @@ async function call(req, signal, progress = {}) {
   }
   if(name==='navigate' && !(activeScene ? isSceneURL(a.url) : permitted(a.url))) throw new BrowserProblem('deniedOrigin', true);
   const production = name === 'navigate' ? requestOrigin(a.url) === cfg.production?.origin : productionContext;
+  if ((pageZoom !== 100 || zoomedBrowser) && (production || (name === 'navigate' && !loopbackPreview(a.url))))
+    throw new BrowserProblem('deniedOrigin', true);
   if(production && productionContext && browser)await requireGeneration();
   if (damOrigin && production) {
     if (name !== 'navigate' && name !== 'assert') throw new BrowserProblem('deniedTool', true);

@@ -11,6 +11,7 @@ Host service definitions and administrative scripts for coordinator storage, ori
 - [agent-access-smoke.sh](agent-access-smoke.sh): site page and API access checks, including the `site-agents` identity.
 - [fleet-project-publisher.socket](fleet-project-publisher.socket) owns the host Unix listener for [fleet-project-publisher.service](fleet-project-publisher.service), which mediates scoped GitHub App publication on PDS18.
 - [fleet-browser-chrome.apparmor](fleet-browser-chrome.apparmor): the AppArmor profile that lets the pinned Chromium on PDS18 create its user-namespace sandbox.
+- [fleet-browser-chrome-full.apparmor](fleet-browser-chrome-full.apparmor): the exact-path AppArmor profile on PDS18 for the root-staged full Chrome for Testing binary used exclusively for loopback-only `project-browser` page zoom (125%/200%), leaving production `chrome-headless-shell` unchanged.
 - [agent-browser-open.sh](agent-browser-open.sh): opens the production origin in Orca with a site pass and checks identity; returns a browser page ID for later commands.
 - [sse-smoke.sh](sse-smoke.sh): live SSE smoke against an explicitly selected test task, using the operator's Access session.
 - [pds18-ci/](pds18-ci/README.md): isolated trusted-main CI guest setup and runner registration.

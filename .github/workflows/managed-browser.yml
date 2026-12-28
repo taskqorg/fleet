@@ -4,7 +4,7 @@ on:
     paths:
       - .github/workflows/managed-browser.yml
       - config/tool-pins.json
-      - deploy/infrastructure/fleet-browser-chrome.apparmor
+      - deploy/infrastructure/fleet-browser-chrome*.apparmor
       - go/executor/project_browser*
 permissions: {}
 jobs:
@@ -62,8 +62,9 @@ jobs:
               ip link set lo up
               exec runuser -u "$1" -- env "PATH=$2" \
                 "FLEET_BROWSER_SMOKE_EXECUTABLE=$3" "FLEET_BROWSER_SMOKE_PLAYWRIGHT=$4" "FLEET_BROWSER_SMOKE_ZOOM=$5" \
-                "$6" -test.run "^TestProjectBrowser$/^Linux_browser_smoke$" -test.v -test.timeout 90s
-            ' bash "$USER" "$PATH" "$1" "${playwright%/*}/index.js" "$2" "$RUNNER_TEMP/executor.test"
+                "FLEET_BROWSER_SMOKE_ZOOM_EXECUTABLE=$6" \
+                "$7" -test.run "^TestProjectBrowser$/^Linux_browser_smoke$" -test.v -test.timeout 90s
+            ' bash "$USER" "$PATH" "$1" "${playwright%/*}/index.js" "$2" "$3" "$RUNNER_TEMP/executor.test"
           }
-          run_browser "$shell" 0
-          run_browser "$full" 1
+          run_browser "$shell" 0 "$full"
+          run_browser "$full" 1 ""

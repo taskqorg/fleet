@@ -236,8 +236,8 @@ func browserLaunch(servers M, env []string, host string, ownerPID int) string {
 		return ""
 	}
 	spec, _ := dec(args[3])
-	files := jStrings(jAt(spec, "hostFiles")) // projectBrowserServer: Node, Playwright and the browser
-	if len(files) != 3 || slices.ContainsFunc(append(files, command), func(f string) bool { return !installed(f) }) {
+	files := jStrings(jAt(spec, "hostFiles")) // projectBrowserServer: Node, Playwright, browser, optional zoom browser
+	if (len(files) != 3 && len(files) != 4) || slices.ContainsFunc(append(files, command), func(f string) bool { return !installed(f) }) {
 		return ""
 	}
 	var path []string

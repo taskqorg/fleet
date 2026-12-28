@@ -1,0 +1,11 @@
+# Chromium's user-namespace sandbox on PDS18 for the digest-pinned full Chrome for Testing binary
+# used exclusively for loopback-only managed page zoom (125%/200%). Keeps production chrome-headless-shell
+# and /etc/apparmor.d/fleet-browser-chrome unchanged. As root:
+# install -m 644 fleet-browser-chrome-full.apparmor /etc/apparmor.d/fleet-browser-chrome-full && apparmor_parser -r /etc/apparmor.d/fleet-browser-chrome-full
+abi <abi/5.0>,
+include <tunables/global>
+
+profile fleet-browser-chrome-full /opt/fleet-agent/releases/tools/chromium-full/59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e/chrome-linux64/chrome flags=(unconfined) {
+  userns,
+  @{exec_path} mr,
+}

@@ -69,9 +69,10 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	if (action == "browser-call" || action == "browser-capture") && o.browser != nil {
 		executable = o.browser.Node
 	}
-	ownerChild := o.browserOutsideGuard && o.browserExecutable != "" &&
-		action == "" && request.Dependency == "fleet-browser-chromium" &&
-		request.Command == o.browserExecutable && request.TargetSha256 == o.browserExecHash &&
+	ownerTarget, hasOwnerTarget := o.ownerBrowserTarget(request.Dependency)
+	ownerChild := o.browserOutsideGuard && hasOwnerTarget &&
+		action == "" &&
+		request.Command == ownerTarget.path && request.TargetSha256 == ownerTarget.hash &&
 		descendant(pid, os.Getpid())
 	peerID, err := o.allowedPeerWith(pid, executable, ownerChild)
 	if err != nil {
@@ -173,8 +174,8 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 		if action == "lookup" {
 			o.generations[request.Generation].leases[c] = true
 			reply := M{"command": target.path, "targetSha256": target.hash}
-			if o.browserOutsideGuard && o.browserExecutable != "" && dependency == "fleet-browser-chromium" &&
-				target.path == o.browserExecutable && target.hash == o.browserExecHash {
+			if o.browserOutsideGuard && hasOwnerTarget &&
+				target.path == ownerTarget.path && target.hash == ownerTarget.hash {
 				reply["runInOwner"] = true
 			}
 			return reply, true, func() { delete(gen.leases, c) }, nil
@@ -182,7 +183,7 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 		if request.Command != target.path || request.TargetSha256 != target.hash {
 			return nil, false, nil, errors.New("MCP fixed dependency identity differs")
 		}
-		if ownerChild && (target.path != o.browserExecutable || target.hash != o.browserExecHash) {
+		if ownerChild && (target.path != ownerTarget.path || target.hash != ownerTarget.hash) {
 			return nil, false, nil, errors.New("MCP fixed dependency identity differs")
 		}
 	} else {
@@ -275,9 +276,9 @@ func mcpOwnedCommand() error {
 	if err != nil {
 		return err
 	}
-	if name == "fleet-browser-chromium" && answer["runInOwner"] == true {
+	if (name == "fleet-browser-chromium" || name == zoomChromium) && answer["runInOwner"] == true {
 		lease.Close()
-		return runBrowserInOwner(socket, generation, os.Args[1:])
+		return runBrowserInOwner(socket, generation, name, os.Args[1:])
 	}
 	defer lease.Close()
 	args := []any{}
@@ -305,7 +306,7 @@ func mcpOwnedCommand() error {
 	return mcpStdio(socket, spec, os.Stdin, os.Stdout, root, "owned-command", lease)
 }
 
-func runBrowserInOwner(socket, generation string, args []string) error {
+func runBrowserInOwner(socket, generation, dependency string, args []string) error {
 	c, err := dialMCPOwner(socket)
 	if err != nil {
 		return err
@@ -315,7 +316,7 @@ func runBrowserInOwner(socket, generation string, args []string) error {
 	err = json.NewEncoder(c).Encode(M{
 		"action":     "run-browser",
 		"generation": generation,
-		"dependency": "fleet-browser-chromium",
+		"dependency": dependency,
 		"args":       args,
 		"childHome":  os.Getenv("HOME"),
 	})
@@ -403,22 +404,34 @@ func browserOwnerEnv(cmdEnv []string) []string {
 	return out
 }
 
-// ownerBrowserExecutable resolves the host-bound Chromium executable from the run's granted project-browser spec.
-// Only an executable inside the trusted install paths may be launched outside bwrap.
-func ownerBrowserExecutable(servers M) (string, string, bool) {
-	path, _ := jAt(servers, "project-browser", "dependencies", "fleet-browser-chromium").(string)
-	if path == "" {
-		return "", "", false
+// ownerBrowserExecutables resolves the host-bound Chromium executables from the run's granted project-browser spec.
+// Only executables inside the trusted install paths may be launched outside bwrap.
+func ownerBrowserExecutables(servers M) map[string]mcpTarget {
+	targets := map[string]mcpTarget{}
+	for _, dep := range []string{"fleet-browser-chromium", zoomChromium} {
+		path, _ := jAt(servers, "project-browser", "dependencies", dep).(string)
+		if path == "" {
+			continue
+		}
+		resolved, err := trustedMCPExecutable(path)
+		if err != nil || !installed(resolved) {
+			continue
+		}
+		hash, err := mcpFileHash(resolved)
+		if err != nil {
+			continue
+		}
+		targets[dep] = mcpTarget{path: resolved, hash: hash}
 	}
-	resolved, err := trustedMCPExecutable(path)
-	if err != nil || !installed(resolved) {
-		return "", "", false
+	return targets
+}
+
+func (o *mcpOwner) ownerBrowserTarget(dependency string) (mcpTarget, bool) {
+	if o.browserExecutables == nil {
+		return mcpTarget{}, false
 	}
-	hash, err := mcpFileHash(resolved)
-	if err != nil {
-		return "", "", false
-	}
-	return resolved, hash, true
+	t, ok := o.browserExecutables[dependency]
+	return t, ok && t.path != "" && t.hash != ""
 }
 
 func validOwnedBrowserProfileDir(profileDir, dataDir, execution string) error {
@@ -457,7 +470,7 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 	if err == nil && uid != os.Geteuid() {
 		err = errors.New("MCP peer owner differs")
 	}
-	if err == nil && (o.closed || !o.browserOutsideGuard || o.browserExecutable == "") {
+	if err == nil && (o.closed || !o.browserOutsideGuard || len(o.browserExecutables) == 0) {
 		err = errors.New("owner browser launch is not enabled")
 	}
 	if err == nil {
@@ -475,15 +488,16 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		}
 	}
 	if err == nil {
-		target, ok := gen.targets["fleet-browser-chromium"]
-		if request.Dependency != "fleet-browser-chromium" || !ok {
+		ownerTarget, hasOwner := o.ownerBrowserTarget(request.Dependency)
+		target, ok := gen.targets[request.Dependency]
+		if !hasOwner || !ok {
 			err = errors.New("dependency was not selected by the binding")
-		} else if target.path != o.browserExecutable || target.hash != o.browserExecHash {
+		} else if target.path != ownerTarget.path || target.hash != ownerTarget.hash {
 			err = errors.New("MCP fixed dependency identity differs")
-		} else if hash, e := mcpFileHash(o.browserExecutable); e != nil || hash != o.browserExecHash {
+		} else if hash, e := mcpFileHash(ownerTarget.path); e != nil || hash != ownerTarget.hash {
 			err = errors.New("MCP dependency target changed")
 		} else {
-			execPath, execHash = o.browserExecutable, o.browserExecHash
+			execPath, execHash = ownerTarget.path, ownerTarget.hash
 		}
 	}
 	if err == nil {
@@ -535,7 +549,7 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		"targetSha256": execHash,
 		"args":         args,
 		"generation":   request.Generation,
-		"dependency":   "fleet-browser-chromium",
+		"dependency":   request.Dependency,
 		"childPath":    childPath,
 		"childHome":    home,
 		"ownerSocket":  socket,

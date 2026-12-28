@@ -544,10 +544,9 @@ func runWorker(args []string) error {
 		}
 		mcp.browserTools = spec.BrowserTools
 		if spec.Kind == "harness" && isACP(spec.Harness) && runtime.GOOS == "linux" && has(spec.Servers, "project-browser") {
-			if exePath, hash, ok := ownerBrowserExecutable(spec.Servers); ok {
+			if targets := ownerBrowserExecutables(spec.Servers); len(targets) > 0 {
 				mcp.browserOutsideGuard = true
-				mcp.browserExecutable = exePath
-				mcp.browserExecHash = hash
+				mcp.browserExecutables = targets
 				mcp.browserDataDir = spec.DataDir
 				mcp.browserBaseEnv = browserOwnerEnv(spec.CmdEnv)
 			}

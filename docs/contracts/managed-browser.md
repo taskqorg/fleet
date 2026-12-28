@@ -69,24 +69,27 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   | Path | Viewport | Page zoom evidence |
   |---|---|---|
   | Managed `emulate` | `desktop` 1440×900, `mobile` 390×844, `nav-open` 1176×506, `2k` 2560×1440 | Viewport measurements at device scale 1 |
-  | Managed `zoom` with the release shell | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
-  | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Managed `zoom` configures a fresh profile at 100%, 125% or 200%. Measure after navigation. Host and installed tool behavior require separate qualification. |
+  | Managed `zoom` with the release shell (production and hosts without staged full Chrome) | Leaves the current viewport and page open | 100 (reset), 125 and 200 return `unsupported` with `page-zoom-runtime-unqualified` |
+  | Managed `zoom` on Linux loopback previews with root-staged full Chrome for Testing (`tools/chromium-full/<sha256>/chrome-linux64/chrome`) | Any `emulate` preset at the same device-independent size | Managed `zoom` configures a fresh full-Chrome profile at 125% or 200% for granted loopback preview origins only (100% resets to default). Refuses production origins, private scenes, `capture_matrix`, `request_outcomes`, and ungranted origins before launch. Production keeps the release shell pin. |
+  | Isolated Linux CI with pinned full Chrome for Testing | Desktop at the same device-independent size | Managed `zoom` configures a fresh profile at 100%, 125% or 200%. Measure after navigation. |
 
   Record a required 1440×1040 replay as a viewport gap. The desktop preset is 140 CSS px shorter.
   Record effective CSS width and height, device-pixel ratio and visual viewport scale for each zoom measurement.
   CSS zoom, device-scale emulation and pinch cannot supply page zoom evidence.
-- The [Linux CI workflow](../../.github/workflows/managed-browser.yml) stages the digest-pinned full Chrome
-  candidate with `fleet-update stage-candidate` and runs it through the adapter launcher on a loopback-only fixture.
-  In this fixture, call `zoom` before `emulate` or `navigate`. The adapter writes Chromium's native zoom preference
-  in its own temporary profile. A configured response precedes measurement. Once a browser is open, a zoom call
-  is refused before changing the page. Explicitly close between levels. Close discards the profile and restores
-  the default of 100%. Use `zoom` at 100% to discard a staged value before launch.
-  The [PDS18 AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome.apparmor) covers the release-store
-  shell and a legacy Chrome path. Before a full Chrome host qualification, an administrator must load a profile
-  matching the exact staged full Chrome executable, retaining Chromium's user-namespace sandbox. The qualification
-  uses the original launch flags, scoped origins and temporary profile. The release keeps its shell pin while
-  full Chrome is unqualified on managed hosts. The [Design verifier](../../deploy/design-verifier/README.md)
-  uses its own shell renderer.
+- On Linux amd64 hosts where an administrator has staged the digest-pinned full Chrome for Testing binary
+  under the root-owned release tool store (`<releases>/tools/chromium-full/59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e/chrome-linux64/chrome`)
+  and loaded its exact-path [AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome-full.apparmor),
+  `project-browser` enables `zoom` for granted loopback previews (`http://127.0.0.1:<port>` / `http://localhost:<port>`)
+  through a separate owned dependency (`fleet-browser-zoom-chromium`, also delegated through the unguarded run owner
+  on Linux ACP runs inside `bwrap`). Call `zoom` before `emulate` or `navigate`. The adapter writes Chromium's native
+  zoom preference in its own temporary profile and returns `configured` before launch. Once a browser is open, a
+  `zoom` call is refused before changing the page. Explicitly `close` between zoom levels; `close` discards the
+  profile and restores the default of 100%. Use `zoom` at 100% to discard a staged value before launch. While 125%
+  or 200% zoom is staged or active, `navigate` to a production or ungranted origin, `open_scene`, `capture_matrix`,
+  and `request_outcomes` are refused before launch. Production navigation, `config/tool-pins.json`, and the
+  [Design verifier](../../deploy/design-verifier/README.md) continue using the release `chrome-headless-shell` pin.
+  The [Linux CI workflow](../../.github/workflows/managed-browser.yml) continues qualifying the adapter and full Chrome
+  candidate in an isolated loopback-only network namespace.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app
