@@ -1386,7 +1386,7 @@ func settleStartupTasks(ctx context.Context, a *App) (passErr error) {
 	ctx, pass := obs.Start(ctx, "pass.startup-task-settlement", obs.KindPass)
 	defer func() { pass.End(passErr) }()
 	pass.Set("fleet.startup_settlement.version", version)
-	if err := restoreMissedTaskDeliveries(ctx, a); err != nil {
+	if err := a.store.Write(ctx, nil, []string{GLOBAL}, restoreMissedTaskDeliveries); err != nil {
 		pass.Fail(obs.Classify(err))
 		log.Printf("startup task settlement: replay delivery snapshot: %v", err)
 	}

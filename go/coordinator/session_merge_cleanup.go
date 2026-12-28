@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"maps"
 	"regexp"
 	"slices"
@@ -45,26 +44,13 @@ func deduplicateSessionMerges(merges []sessionMergeEvidence) []byte {
 	return jsonBytes(slices.Collect(maps.Values(bySession)))
 }
 
-func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
-	payload := deduplicateSessionMerges(merges)
+func recordSessionMergesPayload(q *Request, payload []byte) error {
 	if len(payload) == 0 {
 		return nil
 	}
 	return q.db().RecordSessionMerges(q.ctx(), payload)
 }
 
-func recordSessionMergesSplit(ctx context.Context, a *App, payload []byte) error {
-	if len(payload) == 0 {
-		return nil
-	}
-	var pending bool
-	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		pending, err = q.db().SessionMergesPending(q.ctx(), payload)
-		return err
-	}); err != nil || !pending {
-		return err
-	}
-	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return q.db().RecordSessionMerges(q.ctx(), payload)
-	})
+func recordSessionMerges(q *Request, merges []sessionMergeEvidence) error {
+	return recordSessionMergesPayload(q, deduplicateSessionMerges(merges))
 }

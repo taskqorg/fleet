@@ -252,7 +252,7 @@ INSERT INTO delivery_sample(project_id, repo, at, payload) VALUES (@project_id, 
 DELETE FROM delivery_sample WHERE at < now() - interval '7 days';
 
 -- name: DeliverySamples :many
-SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= @since ORDER BY at, seq;
+SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= @since AND at <= @until ORDER BY at, seq;
 
 -- name: DeliveryHostsSeen :many
 -- Every host's observation as the delivery reads it: last seen (ms, 0 when never), executor version and update.
@@ -314,15 +314,6 @@ SELECT state FROM delivery_snapshot WHERE id = 'last';
 -- name: DeliverySnapshotRepos :one
 -- Replaying task delivery only needs repository observations, without the chart history.
 SELECT (state->'repos')::jsonb FROM delivery_snapshot WHERE id = 'last';
-
--- name: SessionMergesPending :one
-SELECT EXISTS (
-  SELECT 1
-  FROM jsonb_to_recordset(@merges::jsonb) AS x(project text, session text, branch text, head text, at timestamptz)
-  JOIN session s ON s.id = x.session AND s.project_id = x.project
-  WHERE s.tombstoned_at IS NULL AND
-    (s.payload->'cleanupMerge'->x.branch->>'at' IS NULL OR (s.payload->'cleanupMerge'->x.branch->>'at')::timestamptz < x.at)
-)::boolean;
 
 -- name: RecordSessionMerges :exec
 -- Merge evidence only changes when a newer verified merge matches this project's session.

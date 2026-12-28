@@ -22,6 +22,7 @@ type deliverySnapshot struct {
 	Source               contract.DeliverySource     `json:"source"`
 	Repos                map[string]deliverySnapRepo `json:"repos"`
 	Samples              []contract.DeliverySample   `json:"samples,omitempty"`
+	SamplesThrough       *time.Time                  `json:"samplesThrough,omitempty"`
 	NotificationBaseline *deliverySnapshot           `json:"notificationBaseline,omitempty"`
 	NotificationProjects map[string]bool             `json:"notificationProjects,omitempty"`
 }
@@ -57,8 +58,8 @@ func (p deliverySnapPR) deliveryMerge() deliveryMergedPR {
 }
 
 func snapshotOf(s deliveryState) deliverySnapshot {
-	// Samples already live in delivery_sample and are restored from it on startup.
-	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}}
+	// Samples already live in delivery_sample and are restored up to SamplesThrough on startup.
+	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, SamplesThrough: s.samplesAt}
 	for key, r := range s.repos {
 		prs := []deliverySnapPR{}
 		for _, pr := range r.delivered {
@@ -75,7 +76,7 @@ func snapshotOf(s deliveryState) deliverySnapshot {
 }
 
 func (s deliverySnapshot) state() deliveryState {
-	out := deliveryState{refreshedAt: s.RefreshedAt, source: s.Source, repos: map[string]*deliveryRepo{}, samples: s.Samples}
+	out := deliveryState{refreshedAt: s.RefreshedAt, source: s.Source, repos: map[string]*deliveryRepo{}, samples: s.Samples, samplesAt: s.SamplesThrough}
 	for key, r := range s.Repos {
 		prs := []deliveryMergedPR{}
 		for _, p := range r.Delivered {
@@ -91,16 +92,25 @@ func (s deliverySnapshot) state() deliveryState {
 
 // deliveryRestore: the stored state becomes deliveryLast when no pass has run in this process yet.
 func deliveryRestore(ctx context.Context, a *App) {
-	var raw []byte
-	var samples []contract.DeliverySample
+	var s deliverySnapshot
+	var decodeErr error
 	err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
-		raw, err = q.db().DeliverySnapshotGet(q.ctx())
+		raw, err := q.db().DeliverySnapshotGet(q.ctx())
 		if err != nil {
 			return err
 		}
-		samples, err = loadDeliverySamples(q, time.Now().Add(-24*time.Hour))
-		return err
+		if err := json.Unmarshal(raw, &s); err != nil || s.Source == "" {
+			decodeErr = err
+			return nil
+		}
+		if len(s.Samples) == 0 && s.SamplesThrough != nil {
+			samples, err := loadDeliverySamples(q, s.SamplesThrough.Add(-24*time.Hour), *s.SamplesThrough)
+			if err != nil {
+				return err
+			}
+			s.Samples = samples
+		}
+		return nil
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return
@@ -109,13 +119,9 @@ func deliveryRestore(ctx context.Context, a *App) {
 		log.Printf("delivery snapshot: %v", err)
 		return
 	}
-	var s deliverySnapshot
-	if err := json.Unmarshal(raw, &s); err != nil || s.Source == "" {
-		log.Printf("delivery snapshot: unreadable: %v", err)
+	if decodeErr != nil || s.Source == "" {
+		log.Printf("delivery snapshot: unreadable: %v", decodeErr)
 		return
-	}
-	if len(s.Samples) == 0 && len(samples) > 0 {
-		s.Samples = samples
 	}
 	deliveryMu.Lock()
 	if deliveryLast.source == contract.DeliverySourceNone {
@@ -187,10 +193,20 @@ func deliverySnapshotClosedAndMerges(s deliveryState) (closedPRs []string, merge
 }
 
 // restoreMissedTaskDeliveries uses the durable snapshot when the independent audit finds unowned work.
-func restoreMissedTaskDeliveries(ctx context.Context, a *App) error {
-	repos, ok, err := readDeliverySnapshotRepos(ctx, a)
-	if err != nil || !ok || len(repos) == 0 {
+func restoreMissedTaskDeliveries(q *Request) error {
+	raw, err := q.db().DeliverySnapshotRepos(q.ctx())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return observeTaskDeliveries(ctx, a, deliverySnapshot{Repos: repos}.state().repos)
+	var repos map[string]deliverySnapRepo
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, &repos); err != nil {
+		return err
+	}
+	return observeTaskDeliveries(q, deliverySnapshot{Repos: repos}.state().repos)
 }

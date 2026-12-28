@@ -705,8 +705,13 @@ func (q *Queries) DeliverySamplePrune(ctx context.Context) error {
 }
 
 const deliverySamples = `-- name: DeliverySamples :many
-SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= $1 ORDER BY at, seq
+SELECT project_id, repo, at, payload FROM delivery_sample WHERE at >= $1 AND at <= $2 ORDER BY at, seq
 `
+
+type DeliverySamplesParams struct {
+	Since time.Time
+	Until time.Time
+}
 
 type DeliverySamplesRow struct {
 	ProjectID string
@@ -715,8 +720,8 @@ type DeliverySamplesRow struct {
 	Payload   []byte
 }
 
-func (q *Queries) DeliverySamples(ctx context.Context, since time.Time) ([]DeliverySamplesRow, error) {
-	rows, err := q.db.Query(ctx, deliverySamples, since)
+func (q *Queries) DeliverySamples(ctx context.Context, arg DeliverySamplesParams) ([]DeliverySamplesRow, error) {
+	rows, err := q.db.Query(ctx, deliverySamples, arg.Since, arg.Until)
 	if err != nil {
 		return nil, err
 	}
@@ -1243,21 +1248,4 @@ FROM incoming WHERE s.id = incoming.id AND s.project_id = incoming.project_id
 func (q *Queries) RecordSessionMerges(ctx context.Context, merges []byte) error {
 	_, err := q.db.Exec(ctx, recordSessionMerges, merges)
 	return err
-}
-
-const sessionMergesPending = `-- name: SessionMergesPending :one
-SELECT EXISTS (
-  SELECT 1
-  FROM jsonb_to_recordset($1::jsonb) AS x(project text, session text, branch text, head text, at timestamptz)
-  JOIN session s ON s.id = x.session AND s.project_id = x.project
-  WHERE s.tombstoned_at IS NULL AND
-    (s.payload->'cleanupMerge'->x.branch->>'at' IS NULL OR (s.payload->'cleanupMerge'->x.branch->>'at')::timestamptz < x.at)
-)::boolean
-`
-
-func (q *Queries) SessionMergesPending(ctx context.Context, merges []byte) (bool, error) {
-	row := q.db.QueryRow(ctx, sessionMergesPending, merges)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }

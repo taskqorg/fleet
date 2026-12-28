@@ -16,7 +16,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -40,6 +39,7 @@ type deliveryState struct {
 	source      contract.DeliverySource
 	repos       map[string]*deliveryRepo
 	samples     []contract.DeliverySample
+	samplesAt   *time.Time
 }
 
 type deliveryNotificationRetry struct {
@@ -821,7 +821,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	if err != nil {
 		log.Printf("delivery samples: %v", err)
 	}
-	next := deliveryState{source: contract.DeliverySourcePublic, repos: repos, samples: samples, refreshedAt: ptr(now.Format(time.RFC3339))}
+	next := deliveryState{source: contract.DeliverySourcePublic, repos: repos, samples: samples, samplesAt: &now, refreshedAt: ptr(now.Format(time.RFC3339))}
 	if keyed {
 		next.source = contract.DeliverySourceKey
 	}
@@ -1348,14 +1348,14 @@ func deliverySamples(ctx context.Context, a *App, counts map[string]map[string]i
 	}
 	var out []contract.DeliverySample
 	err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		out, err = loadDeliverySamples(q, now.Add(-24*time.Hour))
+		out, err = loadDeliverySamples(q, now.Add(-24*time.Hour), now)
 		return err
 	})
 	return out, err
 }
 
-func loadDeliverySamples(q *Request, since time.Time) ([]contract.DeliverySample, error) {
-	rs, err := q.db().DeliverySamples(q.ctx(), since)
+func loadDeliverySamples(q *Request, since, until time.Time) ([]contract.DeliverySample, error) {
+	rs, err := q.db().DeliverySamples(q.ctx(), db.DeliverySamplesParams{Since: since, Until: until})
 	if err != nil {
 		return nil, err
 	}
@@ -1429,6 +1429,22 @@ func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState)
 	closedPRs, merges := deliverySnapshotClosedAndMerges(*next)
 	mergesJSON := deduplicateSessionMerges(merges)
 
+	saveAtomic := func(q *Request, payload []byte) error {
+		if err := writeDeliveryStageChanges(q, stageChanges); err != nil {
+			return err
+		}
+		if err := q.db().DeliverySnapshotPut(q.ctx(), payload); err != nil {
+			return err
+		}
+		if err := releaseBotSubjects(q, "pr", closedPRs); err != nil {
+			return err
+		}
+		if err := recordSessionMergesPayload(q, mergesJSON); err != nil {
+			return err
+		}
+		return observeTaskDeliveries(q, next.repos)
+	}
+
 	var markerErr error
 	var pending *deliveryNotificationRetry
 	snapshotCtx, snapshot := deliverySpan(ctx, "snapshot")
@@ -1449,10 +1465,7 @@ func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState)
 				payload = deliverySnapshotBytes(*next, pending)
 			}
 		}
-		if err := writeDeliveryStageChanges(q, stageChanges); err != nil {
-			return err
-		}
-		return q.db().DeliverySnapshotPut(q.ctx(), payload)
+		return saveAtomic(q, payload)
 	})
 	if markerErr != nil && err != nil {
 		// A failed connection can leave the transaction unusable even after a
@@ -1460,10 +1473,7 @@ func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState)
 		pending = failed
 		payload := deliverySnapshotBytes(*next, pending)
 		err = a.store.Write(snapshotCtx, nil, []string{GLOBAL}, func(q *Request) error {
-			if err := writeDeliveryStageChanges(q, stageChanges); err != nil {
-				return err
-			}
-			return q.db().DeliverySnapshotPut(q.ctx(), payload)
+			return saveAtomic(q, payload)
 		})
 	}
 	snapshot.End(err)
@@ -1480,14 +1490,7 @@ func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState)
 	deliveryMu.Lock()
 	deliveryPendingNotification = pending
 	deliveryMu.Unlock()
-	if err != nil {
-		return err
-	}
-	return errors.Join(
-		releaseBotSubjectsSplit(ctx, a, "pr", closedPRs),
-		recordSessionMergesSplit(ctx, a, mergesJSON),
-		observeTaskDeliveries(ctx, a, next.repos),
-	)
+	return err
 }
 
 func saveDeliveryMarkers(q *Request, refreshedAt *string, changed, cold map[string]bool, retrying bool) error {

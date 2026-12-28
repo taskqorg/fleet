@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,11 +19,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// observeTaskDeliveries discovers delivery correlations in a read transaction
-// outside GLOBAL and applies each needed mutation in a short, scoped write transaction.
-func observeTaskDeliveries(ctx context.Context, a *App, repos map[string]*deliveryRepo) error {
+// observeTaskDeliveries records authoritative correlations in the same transaction as the delivery snapshot.
+func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	var candidates []deliveryMergedPR
 	reposByURL := map[string]*deliveryRepo{}
+	deployments := map[string]*gitLabDeployment{}
 	for _, repo := range repos {
 		if repo == nil || repo.problem != "" {
 			continue
@@ -32,6 +31,24 @@ func observeTaskDeliveries(ctx context.Context, a *App, repos map[string]*delive
 		for _, pr := range repo.delivered {
 			candidates = append(candidates, pr)
 			reposByURL[pr.URL] = repo
+		}
+		if slices.ContainsFunc(repo.delivered, gitLabMerge) {
+			for _, project := range repo.projects {
+				d, err := parseGitLabDeployment(projectSettingsOf(q, project)["delivery"])
+				if err != nil {
+					return err
+				}
+				deployments[project] = d
+				prs := make([]deliveryMergedPR, 0, len(repo.delivered))
+				for _, pr := range repo.delivered {
+					prs = append(prs, applyGitLabInstallation(d, pr, repo.gitLabInstalls[project][pr.MergeSHA]))
+				}
+				if err := wakeLandedProblemFixes(q, []string{project}, prs); err != nil {
+					return err
+				}
+			}
+		} else if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
+			return err
 		}
 		for _, it := range repo.items {
 			if reposByURL[it.Url] != nil {
@@ -46,159 +63,43 @@ func observeTaskDeliveries(ctx context.Context, a *App, repos map[string]*delive
 			}
 		}
 	}
-	hasMovedGitLab := slices.ContainsFunc(candidates, func(pr deliveryMergedPR) bool {
-		return gitLabMerge(pr) && pr.gitLabPatchFrom != "" && !pr.gitLabPatchSame
-	})
-
-	type pendingTaskMatch struct {
-		match      taskDeliveryMatch
-		pr         deliveryMergedPR
-		observed   time.Time
-		fact       string
-		observedAt time.Time
+	if len(candidates) == 0 {
+		return nil
 	}
-	var landedProblemIDs []string
-	var pendingMatches []pendingTaskMatch
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		deployments := map[string]*gitLabDeployment{}
-		seenLanded := map[string]bool{}
-		for _, repo := range repos {
-			if repo == nil || repo.problem != "" {
-				continue
-			}
-			if slices.ContainsFunc(repo.delivered, gitLabMerge) {
-				for _, project := range repo.projects {
-					d, err := parseGitLabDeployment(projectSettingsOf(q, project)["delivery"])
-					if err != nil {
-						return err
-					}
-					deployments[project] = d
-					prs := make([]deliveryMergedPR, 0, len(repo.delivered))
-					for _, pr := range repo.delivered {
-						prs = append(prs, applyGitLabInstallation(d, pr, repo.gitLabInstalls[project][pr.MergeSHA]))
-					}
-					rows, err := linkedProblemLandings(q, []string{project}, prs)
-					if err != nil {
-						return err
-					}
-					for _, row := range rows {
-						if !seenLanded[row.ID] {
-							seenLanded[row.ID] = true
-							landedProblemIDs = append(landedProblemIDs, row.ID)
-						}
-					}
-				}
-			} else {
-				rows, err := linkedProblemLandings(q, repo.projects, repo.delivered)
-				if err != nil {
-					return err
-				}
-				for _, row := range rows {
-					if !seenLanded[row.ID] {
-						seenLanded[row.ID] = true
-						landedProblemIDs = append(landedProblemIDs, row.ID)
-					}
-				}
-			}
+	if err := rebasedMergeMismatches(q, candidates); err != nil {
+		return err
+	}
+	matches, err := findTaskDeliveryMatches(q, candidates)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(matches, func(a, b taskDeliveryMatch) int { return strings.Compare(a.taskID, b.taskID) })
+	for _, match := range matches {
+		repo := reposByURL[match.pr.URL]
+		if !slices.Contains(repo.projects, match.projectID) {
+			continue
 		}
-		if len(candidates) == 0 {
-			return nil
+		t, err := taskLoad(q, match.taskID)
+		if errors.Is(err, errNotFound) {
+			continue
 		}
-		matches, err := findTaskDeliveryMatches(q, candidates)
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(matches, func(x, y taskDeliveryMatch) int { return strings.Compare(x.taskID, y.taskID) })
-		for _, match := range matches {
-			repo := reposByURL[match.pr.URL]
-			if !slices.Contains(repo.projects, match.projectID) {
-				continue
-			}
-			t, err := taskLoad(q, match.taskID)
-			if errors.Is(err, errNotFound) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
-			fact, observed := taskBlockerDeliveryFact(pr, repo.ci)
-			observedAt := pr.linkedStartedAt
-			if observedAt.IsZero() {
-				observedAt = repo.ci.OpenListStartedAt
-			}
-			blockerPending, err := taskBlockerDeliveryPending(q, t.ID, pr, observed, fact)
-			if err != nil {
-				return err
-			}
-			proofNeedsWrite := blockerPending
-			if !proofNeedsWrite {
-				proofNeedsWrite, err = retainTaskDeliveryNeedsWrite(q, t, pr, observedAt)
-				if err != nil {
-					return err
-				}
-			}
-			if proofNeedsWrite {
-				pendingMatches = append(pendingMatches, pendingTaskMatch{
-					match: match, pr: pr, observed: observed, fact: fact, observedAt: observedAt,
-				})
-			}
+		pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
+		fact, observed := taskBlockerDeliveryFact(pr, repo.ci)
+		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		return err
+		observedAt := pr.linkedStartedAt
+		if observedAt.IsZero() {
+			observedAt = repo.ci.OpenListStartedAt
+		}
+		if err := retainTaskDelivery(q, t, pr, observedAt); err != nil {
+			return err
+		}
 	}
-
-	var failed error
-	if len(landedProblemIDs) > 0 {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			return wakeFixedProblems(q, landedProblemIDs)
-		}))
-	}
-	if hasMovedGitLab {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			return rebasedMergeMismatches(q, candidates)
-		}))
-	}
-	for _, pm := range pendingMatches {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if err := q.db().TaskLifecycleLock(q.ctx(), pm.match.taskID); err != nil {
-				return err
-			}
-			t, err := taskLoad(q, pm.match.taskID)
-			if errors.Is(err, errNotFound) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if t.AcceptedAt != nil || (t.State != db.TaskStateQueued && t.State != db.TaskStateInProgress &&
-				t.State != db.TaskStateWaiting && t.State != db.TaskStatePaused) {
-				return nil
-			}
-			// Re-verify replacement publication under the task lock so a concurrent publication cannot be overwritten.
-			pubs, err := q.db().DeliveryReplacementPublications(q.ctx(), []string{pm.match.projectID})
-			if err != nil {
-				return err
-			}
-			for i := range pubs {
-				if pubs[i].TaskID != t.ID {
-					continue
-				}
-				ref, err := url.Parse(pm.pr.URL)
-				if err != nil || !strings.EqualFold(ref.Hostname(), pubs[i].Host) || !strings.EqualFold(pm.pr.Repo, pubs[i].Repo) ||
-					pm.pr.Number != pubs[i].Number ||
-					!strings.EqualFold(pm.pr.HeadSHA, pubs[i].HeadSha) && !rebasedPublishedMerge(pm.pr, pubs[i].Branch, pubs[i].HeadSha) {
-					return nil
-				}
-			}
-			if err := observeTaskBlockerDelivery(q, t.ID, pm.pr, pm.observed, pm.fact); err != nil {
-				return err
-			}
-			return retainTaskDelivery(q, t, pm.pr, pm.observedAt)
-		}))
-	}
-	return failed
+	return nil
 }
 
 type taskDeliveryPlan struct {
@@ -326,36 +227,15 @@ func prepareTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, 
 	return plan, nil
 }
 
-// retainTaskDeliveryNeedsWrite uses the same preparation predicate as retainTaskDeliveryObservation
-// to skip no-op GLOBAL write transactions when the delivery proof is already current.
-func retainTaskDeliveryNeedsWrite(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) (bool, error) {
-	plan, err := prepareTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
-	if err != nil || plan.action == "" {
-		return false, err
-	}
-	if plan.action == "wake" {
-		return true, nil
-	}
-	if plan.pr.Delivered && t.Code != nil && t.ProjectID != nil {
-		landing := plan.landing
-		if plan.gitLabMergeOnly || !landing.Delivered {
-			landing = plan.pr
-		}
-		landing.URL = *t.Code
-		if rows, err := linkedProblemLandings(q, []string{*t.ProjectID}, []deliveryMergedPR{landing}); err != nil || len(rows) > 0 {
-			return len(rows) > 0, err
-		}
-	}
-	if plan.previous.TaskID == "" || plan.previous.VerificationKey != plan.key {
-		return true, nil
+func proofUnchanged(previous db.TaskDeliveryResult, key string, nextProof []byte) bool {
+	if previous.TaskID == "" || previous.VerificationKey != key {
+		return false
 	}
 	var prevCanon, nextCanon any
-	if json.Unmarshal(plan.previous.Proof, &prevCanon) == nil && json.Unmarshal(plan.proof, &nextCanon) == nil {
-		if bytes.Equal(jsonBytes(prevCanon), jsonBytes(nextCanon)) {
-			return false, nil
-		}
+	if json.Unmarshal(previous.Proof, &prevCanon) == nil && json.Unmarshal(nextProof, &nextCanon) == nil {
+		return bytes.Equal(jsonBytes(prevCanon), jsonBytes(nextCanon))
 	}
-	return true, nil
+	return false
 }
 
 func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
@@ -378,12 +258,15 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 	if plan.action == "wake" {
 		return wakeTask(q, t.ID)
 	}
-	n, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, Proof: plan.proof,
-		VerificationKey: plan.key,
-	})
-	if err != nil {
-		return err
+	var n int64
+	if !proofUnchanged(plan.previous, plan.key, plan.proof) {
+		n, err = q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
+			TaskID: t.ID, ProjectID: t.ProjectID, Proof: plan.proof,
+			VerificationKey: plan.key,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	old, pr, landing := plan.old, plan.pr, plan.landing
 	if n != 0 && minorUITask(t) && backendOnlyInstalledChange(pr) &&

@@ -265,7 +265,7 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		log.Printf("task lifecycle audit: missing wakes for %d answers and %d tasks (bounded scan)", len(answers), len(tasks))
 	}
 	if len(tasks) > 0 {
-		failed = errors.Join(failed, restoreMissedTaskDeliveries(ctx, a))
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, restoreMissedTaskDeliveries))
 	}
 	for _, id := range answers {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
