@@ -148,9 +148,6 @@ func storeTransition(q *Request, id string, ev storeEvent) (string, error) {
 }
 
 func storesSweepUnreachable(q *Request, unseenMS int64) error {
-	if err := flushStoreObjectObservations(q); err != nil {
-		return err
-	}
 	rows, err := q.db().ArtStoresSweep(q.ctx(), unseenMS)
 	if err != nil {
 		return err

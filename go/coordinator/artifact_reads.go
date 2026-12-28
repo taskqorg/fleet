@@ -24,16 +24,6 @@ var errArtifactReadSize = errors.New("artifact copy size differs from its verifi
 
 type objectProbeKey struct{ store, object string }
 
-type storeObserveKey struct {
-	store *Store
-	id    string
-}
-
-type storeObserveState struct {
-	running bool
-	pending bool
-}
-
 type objectProbe struct {
 	done      chan struct{}
 	size      int64
@@ -45,11 +35,9 @@ var artifactSources = struct {
 	sync.Mutex
 	probes  map[objectProbeKey]*objectProbe
 	backoff map[string]time.Time
-	observe map[storeObserveKey]*storeObserveState
 }{
 	probes:  make(map[objectProbeKey]*objectProbe),
 	backoff: make(map[string]time.Time),
-	observe: make(map[storeObserveKey]*storeObserveState),
 }
 
 func storeBackingOff(id string) bool {
@@ -83,55 +71,17 @@ func storeTransportFailure(err error) bool {
 }
 
 func storeObjectObserved(ctx context.Context, a *App, s *StoreRow) {
-	if s == nil || a == nil || a.store == nil {
-		return
-	}
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok && txWrites(tx) {
 		afterCommit(backgroundRequest(ctx, a, tx), func() {
-			scheduleStoreObjectObservation(ctx, a, s)
+			writeStoreObjectObservation(ctx, a, s)
 		})
 		return
 	}
-	scheduleStoreObjectObservation(ctx, a, s)
+	writeStoreObjectObservation(ctx, a, s)
 }
 
-// scheduleStoreObjectObservation runs verified-EOF freshness writes asynchronously off the
-// HTTP transfer path, serializing concurrent updates per store via a dirty flag so no
-// completed read's freshness evidence is dropped and concurrent reads do not contend on
-// the store row lock.
-func scheduleStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
-	k := storeObserveKey{store: a.store, id: s.ID}
-	artifactSources.Lock()
-	st := artifactSources.observe[k]
-	if st != nil && st.running {
-		st.pending = true
-		artifactSources.Unlock()
-		return
-	}
-	st = &storeObserveState{running: true}
-	artifactSources.observe[k] = st
-	artifactSources.Unlock()
-
-	storeCopy := *s
-	detached := context.WithoutCancel(ctx)
-	go func() {
-		for {
-			_ = writeStoreObjectObservation(detached, a, &storeCopy)
-			artifactSources.Lock()
-			if !st.pending {
-				st.running = false
-				delete(artifactSources.observe, k)
-				artifactSources.Unlock()
-				return
-			}
-			st.pending = false
-			artifactSources.Unlock()
-		}
-	}()
-}
-
-func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) error {
-	ctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeProbeTimeout)
 	defer cancel()
 	freshnessDone := startReadPhase(ctx, "result.freshness")
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
@@ -141,31 +91,6 @@ func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) error
 	if err != nil {
 		slog.Warn("store object observation failed", "store", s.ID, "err", err)
 	}
-	return err
-}
-
-// flushStoreObjectObservations writes any in-flight or queued verified-EOF freshness
-// observations inside the caller's transaction before ArtStoresSweep evaluates the stale
-// cutoff, so a serving store with a queued freshness write can never be swept unreachable.
-func flushStoreObjectObservations(q *Request) error {
-	if q == nil || q.app == nil || q.app.store == nil {
-		return nil
-	}
-	var ids []string
-	artifactSources.Lock()
-	for k := range artifactSources.observe {
-		if k.store == q.app.store {
-			ids = append(ids, k.id)
-		}
-	}
-	artifactSources.Unlock()
-	sort.Strings(ids)
-	for _, id := range ids {
-		if err := q.db().ArtStoreObjectObserved(q.ctx(), id); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // objectSizeProbe never consults store backoff. Recovery needs an answer for
