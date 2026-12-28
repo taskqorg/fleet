@@ -198,7 +198,7 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 	v.Criterion = &requirement
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (proof.VerificationKey == "" || deref(proof.ProjectID) != deref(t.ProjectID)) {
-		return blocked("Fleet retains no delivery of this task.", resolve)
+		return deliveryCheckUndelivered(q, c)
 	}
 	if err != nil {
 		return c, err
@@ -392,6 +392,43 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 	v.Reason = "Role " + verifier.role + " can run one corrected check. A host is chosen when it starts."
 	v.NextAction = "Call task_delivery_check_request with this taskId and checkKey."
 	v.Responsible = director + " or any person with write access to the project"
+	return c, nil
+}
+
+// deliveryCheckUndelivered: before publication the reading says who could run the named Fleet reads, or why nobody can.
+func deliveryCheckUndelivered(q *Request, c deliveryCheckCase) (deliveryCheckCase, error) {
+	v := &c.view
+	v.Status, v.Reason = deliveryCheckBlocked, "Fleet retains no delivery of this task."
+	v.NextAction = "Resolve the reason, then read task_delivery_check again."
+	row, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &c.task.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return c, err
+	}
+	// The author is the task's last run, before the first one the profile of the worker role.
+	author := &agentExecution{SessionID: deref(row.SessionID)}
+	if row.ID != "" {
+		e, err := executionMaybe(q, row.ID)
+		if err != nil {
+			return c, err
+		}
+		if e != nil {
+			author = e
+		}
+	} else if profile := roleProfile(q, presetSettingsOf(projectSettingsOf(q, deref(c.task.ProjectID))).Roles["worker"]); profile != nil {
+		author.AgentConfig = jsonBytes(profile)
+	}
+	ahead, err := deliveryVerifierAhead(q, c.task, author)
+	if err != nil || ahead.reads == nil {
+		return c, err
+	}
+	v.Reads = ahead.reads
+	v.Reason += " " + ahead.message
+	if ahead.role == "" {
+		v.NextAction = "Map a role whose profile has Fleet operations, or restore the director's access. Publication is not blocked."
+		return c, nil
+	}
+	v.VerifierRole = &ahead.role
+	v.NextAction = "Publish and install the change; the check starts by its own rules."
 	return c, nil
 }
 

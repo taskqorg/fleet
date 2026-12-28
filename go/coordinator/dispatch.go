@@ -3861,6 +3861,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if err := takesTaskText(q, e.ID, briefTask); err != nil {
 				return none, err
 			}
+			notice, err := deliveryVerifierNotice(q, briefTask, liveSession.ID)
+			if err != nil {
+				return none, err
+			}
+			if notice != "" {
+				head += "\n" + notice + "\n"
+			}
 			input = head + "\n" + input
 		}
 	}
