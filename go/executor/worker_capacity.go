@@ -258,3 +258,23 @@ func goPhaseSummary(execution, path string) string {
 	return fmt.Sprintf("shadow go phases: execution=%s compile=%d compilePeakBytes=%d link=%d linkPeakBytes=%d wouldRefuse=%d unknownHeadroom=%d failed=%d signalled=%d unfinished=%d",
 		execution, compiles, compilePeak, links, linkPeak, refused, unknown, failed, signalled, len(open))
 }
+
+// The run's cleanup usually happens in its own worker process, whose stderr is a
+// file in the worker directory that nothing forwards. The cleanup leaves the line
+// in that directory, and the executor logs it when it removes the directory.
+const goPhaseSummaryName = "go-phases.summary"
+
+func keepGoPhaseSummary(workerDir, execution, log string) {
+	if line := goPhaseSummary(execution, log); line != "" {
+		// A run without a worker directory (a review run) keeps none.
+		_ = os.WriteFile(filepath.Join(workerDir, goPhaseSummaryName), []byte(line+"\n"), 0o600)
+	}
+}
+
+func logGoPhaseSummary(workerDir, execution string) {
+	b, err := os.ReadFile(filepath.Join(workerDir, goPhaseSummaryName))
+	line, _, _ := strings.Cut(string(b), "\n")
+	if err == nil && strings.HasPrefix(line, "shadow go phases: execution="+execution+" ") {
+		fmt.Fprintln(os.Stderr, line)
+	}
+}
