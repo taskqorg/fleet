@@ -30,6 +30,9 @@ const (
 	signalLimit, signalMaxLimit = 500, 1000
 	// The feed keeps 24 hours (StreamPruneChanges); a position this old may have lost rows behind it.
 	signalHistory = 23 * time.Hour
+	// The Hub cuts a reply at 64 KiB in the middle (agentHubMaxReplyBytes): a cut page under a whole cursor would be
+	// acknowledged with events the reader never saw. So a page ends by size too, and the cursor stops with it.
+	signalReplyBytes, signalSnapshotBytes = 48 << 10, 32 << 10
 )
 
 var signalChannels = []contract.SignalChannel{
@@ -308,6 +311,7 @@ func signalsRead(q *Request, r *contract.SignalsReadRequest) (contract.SignalsRe
 	}
 	now := time.Now().UTC()
 	var grouped []signalEntry
+	used := 0 // bytes of the events in the reply
 	if !known || from.at.Before(now.Add(-signalHistory)) {
 		gap := contract.SignalGap{Reason: "new-subscription", Snapshot: []contract.SignalEvent{}}
 		since := now.Add(-signalHistory)
@@ -322,6 +326,12 @@ func signalsRead(q *Request, r *contract.SignalsReadRequest) (contract.SignalsRe
 		gap.SnapshotTruncated = truncated
 		for _, e := range entries {
 			if pick.takes(e) {
+				size := len(jsonBytes(e.SignalEvent)) + 1
+				if used+size > signalSnapshotBytes {
+					gap.SnapshotTruncated = true
+					break
+				}
+				used += size
 				gap.Snapshot = append(gap.Snapshot, e.SignalEvent)
 				grouped = append(grouped, e)
 			}
@@ -359,10 +369,10 @@ func signalsRead(q *Request, r *contract.SignalsReadRequest) (contract.SignalsRe
 	out.More = len(rows) == limit
 	next := from
 	for _, row := range rows {
-		if next.xid, err = strconv.ParseUint(row.XidText, 10, 64); err != nil {
+		xid, err := strconv.ParseUint(row.XidText, 10, 64)
+		if err != nil {
 			return out, err
 		}
-		next.seq, next.at = row.Seq, row.At.UTC()
 		var o signalObserved
 		if len(row.WorkSnapshot) > 0 {
 			if err := json.Unmarshal(row.WorkSnapshot, &o); err != nil {
@@ -373,9 +383,16 @@ func signalsRead(q *Request, r *contract.SignalsReadRequest) (contract.SignalsRe
 		e.conversation = row.Kind == "execution" && deref(row.TaskID) == "" && deref(row.SessionID) != ""
 		e.Id, e.Version, e.At = e.Episode+"#"+strconv.FormatInt(row.Seq, 10), row.Seq, row.At.UTC().Format(time.RFC3339Nano)
 		if pick.takes(e) {
+			size := len(jsonBytes(e.SignalEvent)) + 1
+			if used+size > signalReplyBytes {
+				out.More = true // this row starts the next page
+				break
+			}
+			used += size
 			out.Events = append(out.Events, e.SignalEvent)
 			grouped = append(grouped, e)
 		}
+		next.xid, next.seq, next.at = xid, row.Seq, row.At.UTC()
 	}
 	// A reader that reached the end has seen everything up to now: an idle feed must not look like lost history.
 	if known && !out.More && !out.Held {
