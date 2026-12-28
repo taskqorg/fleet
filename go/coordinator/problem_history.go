@@ -18,8 +18,16 @@ func problemHistoryOp(q *Request, r *contract.ProblemHistoryRequest) (contract.P
 		return contract.ProblemHistoryReply{}, err
 	}
 	code := problemCode(p.Seq)
+	var taskID *string
+	if p.Source == "task-recovery" {
+		id := jsonPathString(p.Data, "taskId")
+		if id != "" && strings.HasPrefix(p.Cause, taskRecoveryCause(id, "")) {
+			taskID = &id
+		}
+	}
 	rows, err := q.db().ProblemAuditHistory(q.ctx(), db.ProblemAuditHistoryParams{
 		CodeTarget: "problem:" + code, IDTarget: "problem:" + p.ID, ProjectID: p.ProjectID,
+		TaskID: taskID, RecoveryPrefix: code + " · ",
 	})
 	if err != nil {
 		return contract.ProblemHistoryReply{}, err
@@ -57,7 +65,13 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 	type copies struct{ code, internal int }
 	seen := make(map[string]copies, len(rows))
 	events := make([]contract.ProblemHistoryEvent, 0, len(rows))
-	deliveries := make(map[string]int64)
+	type delivery struct {
+		seq     int64
+		opening *int64
+	}
+	deliveries := make(map[string]delivery)
+	var closedAt time.Time
+	var closedOpening *int64
 	var opening *int64
 	var openings int64
 	for _, row := range rows {
@@ -83,7 +97,6 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 		if kind == "opened" || kind == "reopened" {
 			opening = ptr(row.Seq)
 			openings++
-			clear(deliveries)
 		}
 		event := contract.ProblemHistoryEvent{
 			Seq: row.Seq, At: row.At.UTC().Format(time.RFC3339Nano),
@@ -92,23 +105,33 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 		switch kind {
 		case "delivered":
 			event.Delivery = ptr(row.Seq)
-			if opening != nil && row.Value != "" {
-				deliveries["execution:"+row.Value] = row.Seq
+			event.DeliveryOutcome = optStr(row.DeliveryOutcome)
+			if row.Value != "" {
+				deliveries["execution:"+row.Value] = delivery{seq: row.Seq, opening: opening}
 			}
 		case "returned":
-			if seq, ok := deliveries[row.Previous]; ok {
-				event.Delivery = ptr(seq)
-				delete(deliveries, row.Previous)
+			if row.Previous != "" {
+				// The run can finish after the Problem has reopened. Anchor
+				// its return to its delivery, or leave the opening unknown.
+				source := deliveries[row.Previous]
+				event.Opening = source.opening
+				if source.seq != 0 {
+					event.Delivery = ptr(source.seq)
+					delete(deliveries, row.Previous)
+				}
 			}
 		case "phase", "wait_changed", "work_changed", "handed_up", "recovery", "closed":
-			if seq, ok := deliveries[row.Actor]; ok {
-				event.Delivery = ptr(seq)
+			if kind == "recovery" && opening == nil && row.At.Equal(closedAt) {
+				event.Opening = closedOpening
+			}
+			if source, ok := deliveries[row.Actor]; ok && event.Opening != nil && event.Opening == source.opening {
+				event.Delivery = ptr(source.seq)
 			}
 		}
 		events = append(events, event)
 		if kind == "closed" {
+			closedAt, closedOpening = row.At, opening
 			opening = nil
-			clear(deliveries)
 		}
 	}
 	return events, openings
@@ -155,7 +178,7 @@ func problemHistoryKind(row db.ProblemAuditHistoryRow) (kind, state string) {
 	case "work":
 		return "work_changed", ""
 	case "recovery":
-		return "recovery", historyState(row.Value, requestReviewAgain)
+		return "recovery", historyState(row.Value, "retry", "offer", "complete_with_gap", "fail", "supersede", requestReviewAgain)
 	case "owner-deadline":
 		rung, _, _ := strings.Cut(row.Value, ":")
 		return "routing", historyState(rung, "question", "duty", "owner", "takeover", "coordinator")

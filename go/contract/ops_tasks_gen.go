@@ -975,12 +975,13 @@ func (v *ProblemGetRequest) Validate() error {
 func (*ProblemGetRequest) Closed() bool { return true }
 
 type ProblemHistoryEvent struct {
-	At       string  `json:"at"`
-	Delivery *int64  `json:"delivery,omitempty"`
-	Kind     string  `json:"kind"`
-	Opening  *int64  `json:"opening,omitempty"`
-	Seq      int64   `json:"seq"`
-	State    *string `json:"state,omitempty"`
+	At              string  `json:"at"`
+	Delivery        *int64  `json:"delivery,omitempty"`
+	DeliveryOutcome *string `json:"deliveryOutcome,omitempty"`
+	Kind            string  `json:"kind"`
+	Opening         *int64  `json:"opening,omitempty"`
+	Seq             int64   `json:"seq"`
+	State           *string `json:"state,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
