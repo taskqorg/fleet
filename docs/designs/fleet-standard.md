@@ -150,7 +150,7 @@ Fleet supports, observes and guides authorized work. A refusal must use one of t
 The owner's standing engineering principles. They bind every attempt, beside the standards above; briefs do not
 restate them. UI principles: [the principles card](../design-system/owner-rules.md#principles-card).
 
-1. **Agentic first.** Agents get every capability through operations and MCP first (S4, S8); the web UI comes second.
+1. **Agentic first.** Apply [R7](../../fleet.md#principles). For a new operation, align its catalogue and applicable native and outside MCP exposure with the server's authorization checks (S4, S8). Use the existing Questions route for a missing decision and verify the result through the operation's normal read path.
 2. **Help, not block.** No new CI gate for its own sake and no invented limits. A limit is a setting with a
    permissive owner default; agents get precise information, instructions and tools instead.
 3. **Fix as a class.** Fix the cause for every case of its kind, never field by field. Requirements come first, then

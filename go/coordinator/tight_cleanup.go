@@ -10,9 +10,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const tightCleanupPrefix = "T-FLT-1683:"
+const (
+	tightCleanupOperation = "account_clean_tight"
+	tightCleanupPrefix    = "T-FLT-1683:" // Reuse the installed operation's receipts and one-time settlement.
+	tightCleanupProject   = "fleet"
+	tightCleanupHolder    = "fleet-machine-tight"
+	tightCleanupPrimary   = "fleet-primary"
+	tightCleanupPrimaryID = "4b144fe2-154e-4753-a6e3-f1a9c6993d0a"
+)
 
 var tightCleanupHosts = []string{"pds18-native", "windows"}
+
+// The reviewed FLT-134 scope pins the rows, so a recreated name cannot inherit the authorization.
+var tightCleanupIDs = map[string]string{
+	tightCleanupPrimary:   tightCleanupPrimaryID,
+	"fleet-codex-pds":     "5c3767cc-4f32-498c-80f3-2cc15381d96f",
+	"fleet-codex-windows": "336bc0b8-e757-4775-b94f-336cd62463f2",
+}
 
 type tightCleanupStep struct {
 	Job   string                        `json:"job"`
@@ -21,7 +35,7 @@ type tightCleanupStep struct {
 }
 
 func init() {
-	op("account_clean_tight", accountCleanTight)
+	op(tightCleanupOperation, accountCleanTight)
 }
 
 func tightCleanupStepID(phase, host string) string {
@@ -49,8 +63,11 @@ func saveTightCleanupStep(q *Request, host string, s tightCleanupStep) error {
 
 func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contract.AccountCleanTightReply, error) {
 	out := contract.AccountCleanTightReply{Phase: r.Phase, State: "unconfirmed"}
-	if q.person == nil || !q.person.Owner || byAgent(q) {
-		return out, fail(403, "Only the Fleet owner can run this cleanup")
+	if q.person == nil || !q.person.Owner {
+		return out, fail(403, "Tight cleanup requires the installation owner")
+	}
+	if byAgent(q) && firstString(q.hubProject, q.agentRunProject) != tightCleanupProject {
+		return out, fail(403, "Agent Tight cleanup requires a Fleet project binding")
 	}
 	if r.Release == "" || r.Release == "dev" || version == "" || version == "dev" || r.Phase != "rollback" && r.Release != version {
 		return out, fail(409, "Specify this installed signed Fleet release")
@@ -84,9 +101,8 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 		}
 
 		type planned struct {
-			proof   contract.TightCleanupRegistry
-			account string
-			host    string
+			proof contract.TightCleanupRegistry
+			host  string
 		}
 		var commands []planned
 		pending, refused := false, false
@@ -109,6 +125,9 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 				return err
 			}
 			if s.Job != "" {
+				if s.Proof.Release != r.Release {
+					return fail(409, "Tight registry "+r.Phase+" belongs to a different release on "+host)
+				}
 				job, err := q.db().ExecutionByID(q.ctx(), s.Job)
 				if err != nil {
 					return err
@@ -133,7 +152,6 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 				// registry versions. Apply itself is never issued a second time.
 			}
 			p := contract.TightCleanupRegistry{Phase: r.Phase, Release: r.Release}
-			accountID := primary.ID
 			if r.Phase != "prepare" {
 				prev, err := tightCleanupProof(q, "prepare", host, r.Release)
 				if err != nil {
@@ -147,16 +165,18 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 					}
 					// An unknown receipt can be reconciled by a fresh read of
 					// this operation's intent and exact resulting registry.
-					if applied.Status != "completed" && applied.Status != "unknown" &&
-						(r.Phase != "rollback" || applied.Status != "failed") {
-						return fail(409, "Tight registry apply has not reached reconciliation on "+host)
-					}
+					reconcilable := applied.Status == "completed" || applied.Status == "unknown"
 					if r.Phase == "rollback" {
-						accountID = jsonPathString(applied.Payload, "accountId")
+						if !reconcilable && applied.Status != "failed" && applied.Status != "stopped" {
+							pending = true
+							continue
+						}
+					} else if !reconcilable {
+						return fail(409, "Tight registry apply has not reached reconciliation on "+host)
 					}
 				}
 			}
-			commands = append(commands, planned{proof: p, account: accountID, host: host})
+			commands = append(commands, planned{proof: p, host: host})
 		}
 		if r.Phase == "commit" {
 			if err := tightCleanupOnline(q, r.Release); err != nil {
@@ -189,7 +209,7 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 			p, host := command.proof, command.host
 			binding, _ := contract.TightCleanupBindings(host)
 			id, err := accountInspectionJob(q, host, contract.AccountInspectPayload{
-				AccountId: command.account, Harness: "codex", Binding: &binding, NativeHostId: &host,
+				AccountId: tightCleanupPrimaryID, Harness: "codex", Binding: &binding, NativeHostId: &host,
 				Mode: ptr(contract.TightCleanupMode), TightCleanup: &p,
 			}, contract.TightCleanupMode)
 			if err != nil {
@@ -202,9 +222,6 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 		out.State = "pending"
 		return nil
 	})
-	if err == nil {
-		q.app.wakeDispatch()
-	}
 	return out, err
 }
 
@@ -231,9 +248,13 @@ func tightStepCommand(q *Request, s tightCleanupStep, host string) (agentCommand
 	if err != nil {
 		return cmd, err
 	}
-	if cmd.HostID != host || cmd.Kind != string(contract.CommandKindAccountInspect) ||
+	legacy, keep := contract.TightCleanupBindings(host)
+	if keep == "" || cmd.HostID != host || cmd.Kind != string(contract.CommandKindAccountInspect) ||
 		jsonPathString(cmd.Payload, "mode") != contract.TightCleanupMode ||
-		jsonPathString(cmd.Payload, "accountId") == "" ||
+		jsonPathString(cmd.Payload, "accountId") != tightCleanupPrimaryID ||
+		jsonPathString(cmd.Payload, "harness") != "codex" ||
+		jsonPathString(cmd.Payload, "binding") != legacy ||
+		jsonPathString(cmd.Payload, "nativeHostId") != host ||
 		jsonPathString(cmd.Payload, "tightCleanup.phase") != s.Proof.Phase ||
 		jsonPathString(cmd.Payload, "tightCleanup.release") != s.Proof.Release {
 		return cmd, fail(409, "Tight registry step command no longer matches")
@@ -329,19 +350,19 @@ func tightCleanupAccounts(q *Request) (account, []string, error) {
 		return primary, nil, err
 	}
 	byName := map[string]account{}
-	names := []string{"fleet-primary", "fleet-codex-pds", "fleet-codex-windows"}
 	for _, a := range rows {
 		name := deref(a.Name)
-		if !slices.Contains(names, name) {
+		want, ok := tightCleanupIDs[name]
+		if !ok {
 			continue
 		}
-		if byName[name].ID != "" || deref(a.Harness) != "codex" || deref(a.Holder) != q.person.Email ||
+		if byName[name].ID != "" || a.ID != want || deref(a.Harness) != "codex" || deref(a.Holder) != tightCleanupHolder ||
 			deref(a.Intake) != "paused" || a.ProjectID != nil || a.TombstonedAt != nil {
-			return primary, nil, fail(409, "Tight record, owner or intake changed")
+			return primary, nil, fail(409, "Tight record, holder or intake changed: "+name)
 		}
 		byName[name] = a
 	}
-	primary = byName["fleet-primary"]
+	primary = byName[tightCleanupPrimary]
 	if primary.ID == "" || len(primary.Bindings) != 3 || primary.QuotaAccountID != nil {
 		return primary, nil, fail(409, "Tight canonical record changed")
 	}
@@ -410,10 +431,12 @@ func settleTightCleanup(q *Request, primary account, aliases []string) error {
 			return err
 		}
 		for _, id := range aliases {
-			if _, err := q.db().AccountDelete(ctx, id); err != nil {
+			if n, err := q.db().AccountDelete(ctx, id); err != nil {
 				return err
+			} else if n != 1 {
+				return fail(409, "Tight duplicate disappeared before settlement")
 			}
-			if err := audit(q, "deleted-account:"+id, "account", id, primary.ID, auditExtra{Holder: deref(primary.Holder), Reason: "T-FLT-1683"}); err != nil {
+			if err := audit(q, "deleted-account:"+id, "account", id, primary.ID, auditExtra{Holder: deref(primary.Holder), Reason: "FLT-134"}); err != nil {
 				return err
 			}
 		}

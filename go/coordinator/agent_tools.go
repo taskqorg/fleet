@@ -1051,6 +1051,9 @@ func agentDenied(name string) bool { return contract.Operations[name].Agent == "
 // agentMay: an operation outside the agent table offered to the director: one whose declared auth is architect needs
 // the architect role; every other one is offered and runOp's declaredAuth decides.
 func agentMay(p *Person, name string) bool {
+	if name == tightCleanupOperation {
+		return p != nil && p.Owner
+	}
 	if name == agentPreferenceGet || name == agentPreferenceSet {
 		return declaredAuth(&Request{person: p}, name) == nil
 	}
