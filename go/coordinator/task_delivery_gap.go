@@ -1015,7 +1015,7 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: plan.result.id, AttemptIds: ids,
 		AllowDiagnostics: deliverySuppliesResult(t, pr) && !minorUITask(t) && !needsDesignSelection(t) &&
-			len(jsonStrings(rules)) == 0,
+			len(taskArtifactPatterns(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
 		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
 		InstalledAt: tsOf(&landed), MergedAt: tsOf(&merged),

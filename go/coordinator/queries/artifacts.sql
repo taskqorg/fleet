@@ -318,7 +318,7 @@ SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experimen
 FROM execution WHERE id=$1;
 
 -- name: ArtTaskArtifactRules :one
-SELECT coalesce(completion_requirements->'artifacts','[]'::jsonb)::jsonb AS artifacts FROM task WHERE id=$1;
+SELECT completion_requirements FROM task WHERE id=$1;
 
 -- name: ArtOfExecution :many
 -- An execution's originals, oldest first; only stored ones when stored_only.

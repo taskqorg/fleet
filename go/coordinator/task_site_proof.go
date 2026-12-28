@@ -100,7 +100,9 @@ func taskRequestedSurfaces(t db.Task, sites *contract.AgentSiteAccess) map[strin
 	var r struct {
 		LiveCheck any `json:"liveCheck"`
 	}
-	_ = json.Unmarshal(t.CompletionRequirements, &r)
+	if cr, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &r)
+	}
 	text := deref(t.ExpectedOutcome)
 	if check, ok := r.LiveCheck.(string); ok {
 		text = check + "\n\n" + text
@@ -165,7 +167,9 @@ func taskNeedsSiteCheck(t db.Task, sites *contract.AgentSiteAccess) bool {
 	var r struct {
 		LiveCheck any `json:"liveCheck"`
 	}
-	_ = json.Unmarshal(t.CompletionRequirements, &r)
+	if cr, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &r)
+	}
 	text := deref(t.ExpectedOutcome)
 	if check, ok := r.LiveCheck.(string); ok {
 		text = check + "\n" + text

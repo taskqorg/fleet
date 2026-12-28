@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -264,10 +265,77 @@ func validCommitSHA(s string) bool {
 	return len(s) == 40 && err == nil
 }
 
+func jsonHasNul(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.IndexByte(x, 0) >= 0
+	case []any:
+		return slices.ContainsFunc(x, jsonHasNul)
+	case map[string]any:
+		for k, val := range x {
+			if strings.IndexByte(k, 0) >= 0 || jsonHasNul(val) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// normalizeCompletionRequirements returns the canonical JSON object form of a task's completionRequirements.
+// Empty or null input becomes "{}". A JSON string whose RFC 8259-trimmed content is a single JSON object without
+// NUL characters (matching PostgreSQL jsonb) is unwrapped to that object. Non-object values, non-object strings,
+// double-encoded strings, NUL characters and malformed JSON fail.
+func normalizeCompletionRequirements(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.Trim(raw, " \t\r\n")
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage("{}"), nil
+	}
+	if trimmed[0] == '"' {
+		var encoded string
+		if err := json.Unmarshal(trimmed, &encoded); err != nil {
+			return nil, errAcceptancePolicy
+		}
+		trimmed = bytes.Trim([]byte(encoded), " \t\r\n")
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, errAcceptancePolicy
+		}
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, errAcceptancePolicy
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil || jsonHasNul(obj) {
+		return nil, errAcceptancePolicy
+	}
+	return json.RawMessage(trimmed), nil
+}
+
+func taskArtifactPatterns(raw json.RawMessage) []string {
+	cr, err := normalizeCompletionRequirements(raw)
+	if err != nil {
+		return nil
+	}
+	var obj rawObject
+	if json.Unmarshal(cr, &obj) != nil {
+		return nil
+	}
+	return jsonStrings(obj["artifacts"])
+}
+
+func completionRequirementsOrRaw(raw json.RawMessage) json.RawMessage {
+	if normalized, err := normalizeCompletionRequirements(raw); err == nil {
+		return normalized
+	}
+	return rawJSON(raw)
+}
+
 func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 	var req taskCompletionReq
 	if len(t.CompletionRequirements) > 0 {
-		if err := json.Unmarshal(t.CompletionRequirements, &req); err != nil || len(req.LegacyRequirements) != 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		if err != nil || json.Unmarshal(cr, &req) != nil || len(req.LegacyRequirements) != 0 {
 			return req, errAcceptancePolicy
 		}
 	}
@@ -645,8 +713,11 @@ func taskLiveCheck(t db.Task) (string, error) {
 		LiveCheck          any             `json:"liveCheck"`
 		LegacyRequirements json.RawMessage `json:"legacyRequirements"`
 	}
-	if len(t.CompletionRequirements) > 0 && (json.Unmarshal(t.CompletionRequirements, &policy) != nil || len(policy.LegacyRequirements) != 0) {
-		return "", fail(409, "The task's live check requirement needs correction.")
+	if len(t.CompletionRequirements) > 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		if err != nil || json.Unmarshal(cr, &policy) != nil || len(policy.LegacyRequirements) != 0 {
+			return "", fail(409, "The task's live check requirement needs correction.")
+		}
 	}
 	switch v := policy.LiveCheck.(type) {
 	case string:
@@ -1218,7 +1289,7 @@ func installedResultArtifactRefused(q *Request, taskID, executionID string, live
 	if err != nil {
 		return false, err
 	}
-	patterns := jsonStrings(rules)
+	patterns := taskArtifactPatterns(rules)
 	for _, refused := range rows {
 		required := refused.Declared || slices.ContainsFunc(patterns, func(pattern string) bool {
 			return glob(pattern).MatchString(refused.Name)
@@ -1748,7 +1819,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: result.id, AttemptIds: []string{},
-		AllowDiagnostics:   len(jsonStrings(rules)) == 0,
+		AllowDiagnostics:   len(taskArtifactPatterns(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
 		AllowFailedChecks:  true,
 		AllowMergeFollowup: false, Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
@@ -2108,8 +2179,11 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	// Independent deliverables must remain with their own acceptance evidence. The current typed policy covers
 	// PR identity, verification, human approval and stored artifacts. Unknown requirements require the worker report.
 	var requirements rawObject
-	if len(t.CompletionRequirements) > 0 && json.Unmarshal(t.CompletionRequirements, &requirements) != nil {
-		return false
+	if len(t.CompletionRequirements) > 0 {
+		cr, err := normalizeCompletionRequirements(t.CompletionRequirements)
+		if err != nil || json.Unmarshal(cr, &requirements) != nil {
+			return false
+		}
 	}
 	for key := range requirements {
 		switch key {

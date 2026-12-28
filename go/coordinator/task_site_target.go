@@ -9,10 +9,14 @@ import (
 
 // taskSiteTargetOf: the site target a task's completion requirements name, "" when none.
 func taskSiteTargetOf(requirements json.RawMessage) string {
+	cr, err := normalizeCompletionRequirements(requirements)
+	if err != nil {
+		return ""
+	}
 	var r struct {
 		SiteTargetID string `json:"siteTargetId"`
 	}
-	_ = json.Unmarshal(requirements, &r)
+	_ = json.Unmarshal(cr, &r)
 	return r.SiteTargetID
 }
 

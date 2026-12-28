@@ -1580,14 +1580,14 @@ func (q *Queries) ArtStoresSweep(ctx context.Context, unseenMs int64) ([]ArtStor
 }
 
 const artTaskArtifactRules = `-- name: ArtTaskArtifactRules :one
-SELECT coalesce(completion_requirements->'artifacts','[]'::jsonb)::jsonb AS artifacts FROM task WHERE id=$1
+SELECT completion_requirements FROM task WHERE id=$1
 `
 
 func (q *Queries) ArtTaskArtifactRules(ctx context.Context, id string) ([]byte, error) {
 	row := q.db.QueryRow(ctx, artTaskArtifactRules, id)
-	var artifacts []byte
-	err := row.Scan(&artifacts)
-	return artifacts, err
+	var completion_requirements []byte
+	err := row.Scan(&completion_requirements)
+	return completion_requirements, err
 }
 
 const artTaskAttempts = `-- name: ArtTaskAttempts :many

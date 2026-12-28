@@ -2683,7 +2683,7 @@ func artifactRequirement(ctx context.Context, a *App, executionID string, declar
 	d := connDB(ctx, a)
 	if e.TaskID != nil {
 		raw, _ := d.ArtTaskArtifactRules(ctx, *e.TaskID)
-		patterns = jsonStrings(raw)
+		patterns = taskArtifactPatterns(raw)
 	}
 	found, err := d.ArtOfExecution(ctx, db.ArtOfExecutionParams{ExecutionID: &executionID})
 	if err != nil {

@@ -117,8 +117,13 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
+	cr, crErr := normalizeCompletionRequirements(r.CompletionRequirements)
+	if crErr != nil {
+		return none, fail(400, "Expected completionRequirements as a JSON object")
+	}
+
 	// A target named only inside completionRequirements counts as named: it is checked like the field.
-	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(r.CompletionRequirements))
+	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(cr))
 
 	if r.RepositoryId != nil && deref(r.ProjectId) != "" {
 		// Before any existing-task lookup, so every create path refuses an unknown id with the valid ones.
@@ -159,7 +164,7 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			return none, err
 		}
 		id, err = createTask(q, newTask{NotBefore: notBefore, RepositoryID: r.RepositoryId, ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title,
-			ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority, CompletionRequirements: r.CompletionRequirements,
+			ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority, CompletionRequirements: cr,
 			ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
 			DependsOn: r.DependsOn, BlocksTaskID: deref(r.BlocksTaskId), DeliveryRepair: isTrue(r.DeliveryRepair),
 			HoldReason: deref(r.HoldReason),
