@@ -22,7 +22,7 @@ Long-lived external-agent chats across all projects continue working across Flee
   1. **Already-open client processes:** existing Codex, Claude Code and Antigravity sessions stay usable across release rotations without reload or re-login.
   2. **Local MCP connector (`fleet-executor mcp connection`):** shipped behavior keeps a local agent's server alive across release rotations until stdin EOF or parent exit, while new sessions start from `~/releases/current/fleet-executor`. Each new call of an open chat is served by the current ready release, a running call finishes on the release it started with, and an unready candidate leaves calls on the release that started the chat's server ([`mcp connection` lifetime](../designs/fleet-host-cleanup.md#4-mcp-connection-lifetime)). A server process started before this behaviour does not move until its chat starts a new one.
   3. **Fleet Hub (`/mcp`):** shipped behavior provides OAuth 2.1 access tokens (1 h), rotating refresh tokens (30 d) with a 2-minute lost-answer overlap, call IDs for `sql_execute`, `site_call` and `connection_call`, and refusal of an identical `connection_call` while the first runs in the same process. An `Mcp-Session-Id` proves itself (a nonce and its HMAC with the agent connection, keyed by the coordinator's browser secret), so an open session survives a coordinator restart, a switch and a rollback between releases that have this form, and no session count resets another connection's. Sessions opened on an older release get `404` once and the client must initialize again. A deleted session is refused until the next restart. An accepted call ends on the old process if it finishes within the drain grace (30 s) and HTTP shutdown (20 s). Until the drain seals, the old process also serves later calls; then `/mcp` answers 503 until it stops listening, after which calls queue on `fleet.socket` for the ready process. `Not built:` overlapping V1/V2 processes, so a call that outlives shutdown is cut and its reply lost (never replayed).
-  4. **Fleet Gateway (`/v1/call/<connection>/<tool>`):** shipped behavior uses socket activation, live snapshot adoption without restart and, after a release is healthy, a [handoff](../designs/fleet-self-update.md#33-restarts): a ready second gateway takes new calls while accepted calls finish on the old one (up to 10 minutes); uncertain non-idempotent calls return `unknown` and are never replayed. A stop without a second gateway still drains 35 s. A call that reaches the gateway through the coordinator (Hub) still depends on the coordinator's restart. `Not built:` qualification with real external-agent clients (`QUALIFY`).
+  4. **Fleet Gateway (`/v1/call/<connection>/<tool>`):** shipped behavior uses socket activation, live snapshot adoption without restart and, after a release is healthy, a [handoff](../designs/fleet-self-update.md#33-restarts): a ready second gateway takes new calls while accepted calls finish on the old one (up to 10 minutes); uncertain non-idempotent calls return `unknown` and are never replayed. A stop without a second gateway still drains 35 s. A call that reaches the gateway through the coordinator (Hub) still depends on the coordinator's restart. The [continuity release check](#86-continuity-release-check) runs these paths on every release. `Not built:` qualification with real external-agent clients (`QUALIFY`).
 
 ## 3. Routes and entry points
 
@@ -157,6 +157,24 @@ Readiness is verified independently per layer; missing, stale or errored observa
 3. **Doctor & Lifecycle (`DOCTOR` 4A, `LIFECYCLE` 5A):** ship 4-layer self-diagnosis, bounded repair, and safe 8-stage client lifecycle across Codex, Claude Code and Antigravity.
 4. **Access UI (`ACCESS`, 6A):** expose actual external-agent state through agent operations first, complete separate visual design agreement, then ship `System → Access`.
 5. **Qualification (`QUALIFY`, 7A):** wire automated release checks and real-client trials covering two updates, cleanup, parallel long call, candidate failure, rollback, lost reply, revocation, multiple users, and full lifecycle with zero update-induced breaks and zero duplicate side effects; independently verify the installed version combination. Unverified combinations stay explicitly open.
+
+### 8.6 Continuity release check
+
+`deploy/continuity-check.py OLDER PREVIOUS CANDIDATE` runs in the release build after the migration check (`deploy/migrate-check.sh`), on the two newest published releases and the candidate; a failure publishes nothing. A candidate tree without the script skips it. It takes release folders, a throwaway database and a stub provider on loopback, and no credential. It runs on Linux x86_64 only.
+
+| Part | What it proves on the real release programs |
+|---|---|
+| Local connector and Gateway | Chats of two people stay open from OLDER through PREVIOUS to CANDIDATE. A long call finishes on the release and gateway it started on while new calls run on the next one, twice. The chat's own release is removed. Rollback keeps an accepted call. An unready candidate leaves calls on the chat's release. |
+| No repeated writes | A lost provider answer and a lost relay child read `unknown`; a chat ended during a write sends nothing again; each write reaches the provider once. |
+| Revocation | A revoked person's read and write are refused before the provider; the other person goes on. |
+| Lifecycle and diagnostics | Antigravity adapter: configure, doctor, repair, uninstall and reinstall keep a third-party entry; doctor fails on a revoked token. |
+| Hub | Two OAuth sessions of two people keep working, with no new sign-in, through two coordinator updates, a rollback and a return; disconnecting one ends only that one. |
+
+The gateway switch sends the processes the signals systemd sends; `fleet-update`'s own orchestration is not run. The client is a stand that speaks MCP: a pass says nothing about a real chat.
+
+Not covered: a Hub call that outlives a coordinator stop (`Not built:`, [§2](#2-continuity-under-updates-tight-h14)); Hub writes; the Claude Code and Codex adapters; macOS and Windows.
+
+Real clients are qualified separately, with test profiles the owner has allowed for it, never a person's own profile. In one open chat: make a read; start a long read; update; make a second read while the first runs; update again; read after the old release is removed; repeat through a rollback; after revocation a call must be refused. Record client, version, OS, Fleet versions, route, each result and the chat's tool list before and after. A new process or chat does not prove the original chat recovered. A combination is qualified only by such a record; every other one is unverified.
 
 ## 9. Adding a new external-agent client
 
