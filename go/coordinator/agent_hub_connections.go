@@ -102,6 +102,70 @@ func hubConnections(q *Request, p *Person, project string, settings rawObject, c
 	return out, nil
 }
 
+// hubRoute: which way to reach something of a project, and why.
+type hubRoute struct {
+	ProjectID   string   `json:"projectId"`
+	Route       string   `json:"route"` // "hub", "local" or "none"
+	Connection  string   `json:"connection,omitempty"`
+	Tools       []string `json:"tools,omitempty"`
+	LocalAgents []string `json:"localAgents,omitempty"` // local connectors <machine>-<harness> that hold the connection now
+	Reason      string   `json:"reason"`
+}
+
+// hubRoutes: per project the hub serves to p, the hub as the entry, and for a YouTrack write grant the one operation it
+// cannot run, attachment_add of a file of the caller's machine, with p's local connectors that may run it now. A project
+// the hub does not serve gets no route, so outsideAgents off never points at a local one. It grants nothing.
+// ponytail: names YouTrack alone; add a provider here when the hub offers one with another upload tool.
+func hubRoutes(q *Request, p *Person, projects []agentHubProject) ([]hubRoute, error) {
+	conns, err := apiConnectionAll(q)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := runTokensPersonal(q)
+	if err != nil {
+		return nil, err
+	}
+	var holders []string
+	for _, t := range tokens {
+		name := deref(t.Personal)
+		if t.revoked() || deref(t.DirectedBy) != p.Email || !localAgentName.MatchString(name) || !slices.Contains(t.Connections, youtrackConnection) {
+			continue
+		}
+		if slices.ContainsFunc(conns, func(c apiConnection) bool {
+			return c.Name == youtrackConnection && c.Intake == "all" && runConnectionAllowed(q, c, mintRun{DirectedBy: &p.Email, Personal: &name})
+		}) {
+			holders = append(holders, name)
+		}
+	}
+	sort.Strings(holders)
+	holders = slices.Compact(holders)
+	role := firstString(strings.Join(p.Roles, ", "), "project member")
+	out := []hubRoute{}
+	for _, project := range projects {
+		out = append(out, hubRoute{ProjectID: project.ID, Route: "hub", Reason: "Fleet Hub is the primary entry: the project is open to outside agents and your role (" +
+			role + ") reaches it. Use the Hub for every tool it lists for this project."})
+		var write []string
+		for _, g := range project.Youtrack {
+			if g.Level == "write" {
+				write = append(write, g.Project)
+			}
+		}
+		if len(write) == 0 {
+			continue
+		}
+		route := hubRoute{ProjectID: project.ID, Route: "local", Connection: youtrackConnection, Tools: []string{"attachment_add"}, LocalAgents: holders,
+			Reason: "The Hub cannot read a file of your machine. Use the youtrack connector of this machine if it is listed here; it acts as you and is not bound to a project, " +
+				"so attach only to issues of " + strings.Join(write, ", ") + ". Do not send again through it a write the Hub may already have sent."}
+		if len(holders) == 0 {
+			route.Route = "none"
+			route.Reason = "The Hub cannot read a file of your machine, and no live local connector of yours holds youtrack. " +
+				"The Fleet owner or a full-access person can connect one. Do not use another person's connector or key."
+		}
+		out = append(out, route)
+	}
+	return out, nil
+}
+
 // grantCoversProject: every person of the grant's project may use it. What connection_call reads from a files grant
 // becomes an artifact the people of the project can read, so a grant that names only some of them is not served there.
 // Someone with full access is not counted: they read every project and decide its grants.

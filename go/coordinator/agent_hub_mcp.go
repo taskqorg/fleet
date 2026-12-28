@@ -76,7 +76,7 @@ func (a *App) agentHubMCPDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
-	if sid == "" || !a.hub().deleteSession(sid, auth.connID) {
+	if sid == "" || !a.deleteSession(sid, auth.connID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -271,7 +271,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 	rpcSpan.Set("fleet.mcp.method", hubMethodLabel(rpc.Method))
 	defer rpcSpan.End(nil)
 	if rpc.Method == "initialize" {
-		sessionID := a.hub().createSession(auth.connID)
+		sessionID := a.createSession(auth.connID)
 		w.Header().Set("Mcp-Session-Id", sessionID)
 		var ip hubInitParams
 		_ = json.Unmarshal(rpc.Params, &ip)
@@ -315,7 +315,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !a.hub().validSession(sessionID, auth.connID) {
+	if !a.validSession(sessionID, auth.connID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -463,7 +463,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	tools := []mcpserve.Tool{
 		{
 			Name:        "my_access",
-			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants.",
+			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{}, AdditionalProperties: false}),
 		},
 	}
@@ -1085,6 +1085,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case "my_access":
 		var projects []agentHubProject
 		var access contract.MyAccessReply
+		var routes []hubRoute
 		err := a.store.Read(ctx, nil, func(q *Request) error {
 			p, err := resolveAccessTx(q.ctx(), q.tx, auth.person.Email)
 			if err != nil {
@@ -1094,7 +1095,10 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 			if err != nil {
 				return err
 			}
-			access, err = myAccessFor(q, p, "", projects)
+			if access, err = myAccessFor(q, p, "", projects); err != nil {
+				return err
+			}
+			routes, err = hubRoutes(q, p, projects)
 			return err
 		})
 		if err != nil {
@@ -1114,7 +1118,8 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 			Effective  []contract.MyAccessProject    `json:"effectiveAccess"`
 			Connectors []contract.ConnectorGrantView `json:"fleetRunConnectors,omitempty"`
 			Projects   []agentHubProject             `json:"projects"`
-		}{Projects: projects, Effective: access.Projects, Connectors: access.Connectors}
+			Routes     []hubRoute                    `json:"routes"`
+		}{Routes: routes, Projects: projects, Effective: access.Projects, Connectors: access.Connectors}
 		reply.Person.Email = auth.person.Email
 		reply.Person.Name = auth.person.Name
 		reply.Person.Roles = auth.person.Roles

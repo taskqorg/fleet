@@ -35,7 +35,7 @@ import (
 
 const (
 	agentHubTokenPrefix        = "agent-conn:"
-	agentHubServerInstruction  = "quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide"
+	agentHubServerInstruction  = "quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide. Use a local connector only where my_access routes says local, and none for a project it does not list"
 	agentHubScope              = "fleet:read"
 	agentHubAuthCodeTTL        = 5 * time.Minute
 	agentHubAccessTokenTTL     = time.Hour
@@ -60,14 +60,14 @@ func init() {
 	rawRoute("POST /oauth/token", (*App).agentHubToken)
 }
 
-// agentHubState holds in-memory rate limits, DB concurrency counters, MCP session bindings and cached plaintext run tokens.
+// agentHubState holds in-memory rate limits, DB concurrency counters, MCP sessions the client ended and cached plaintext run tokens.
 type agentHubState struct {
 	mu         sync.Mutex
 	buckets    map[string]*hubRateBucket
 	regBucket  *hubRateBucket
 	dbInFlight map[string]int
 	runTokens  map[string]string
-	sessions   map[string]string          // mcpSessionID -> agentConnectionID
+	ended      map[string]bool            // MCP sessions the client deleted, until the next restart
 	files      map[string]hubFile         // download links by the hash of their token (agent_hub_connections.go)
 	running    map[string]*hubRunningCall // connection calls in flight (agent_hub_connections.go)
 }
@@ -82,7 +82,7 @@ func newAgentHubState() *agentHubState {
 		buckets:    map[string]*hubRateBucket{},
 		dbInFlight: map[string]int{},
 		runTokens:  map[string]string{},
-		sessions:   map[string]string{},
+		ended:      map[string]bool{},
 		files:      map[string]hubFile{},
 		running:    map[string]*hubRunningCall{},
 	}
@@ -205,41 +205,52 @@ func (h *agentHubState) deleteRunToken(connID string) {
 	h.mu.Lock()
 	delete(h.runTokens, connID)
 	delete(h.buckets, connID)
-	for sid, cid := range h.sessions {
-		if cid == connID {
-			delete(h.sessions, sid)
-		}
-	}
 	h.mu.Unlock()
 	if p := agentHubSecretPath(connID); p != "" {
 		_ = os.Remove(p)
 	}
 }
 
-func (h *agentHubState) createSession(connID string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.sessions) >= 8192 {
-		h.sessions = map[string]string{}
-	}
-	sid := "ms_" + randomToken()[:20]
-	h.sessions[sid] = connID
-	return sid
+// An MCP session id carries its own proof: a nonce and its HMAC with the agent connection, keyed by the coordinator's
+// browser secret. A restart, a rollback or another connection's traffic therefore ends no open session. The id grants
+// nothing: every call authenticates its bearer token and computes access anew.
+func (a *App) signSession(nonce, connID string) string {
+	mac := hmac.New(sha256.New, []byte(a.browserSecret))
+	mac.Write([]byte("mcp-session\x00" + connID + "\x00" + nonce))
+	return nonce + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (h *agentHubState) validSession(sid, connID string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.sessions[sid] == connID
+func (a *App) createSession(connID string) string {
+	return a.signSession("ms_"+randomToken()[:20], connID)
 }
 
-func (h *agentHubState) deleteSession(sid, connID string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sessions[sid] != connID {
+func (a *App) validSession(sid, connID string) bool {
+	nonce, _, ok := strings.Cut(sid, ".")
+	if !ok || !hmac.Equal([]byte(sid), []byte(a.signSession(nonce, connID))) {
 		return false
 	}
-	delete(h.sessions, sid)
+	h := a.hub()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.ended[sid]
+}
+
+func (a *App) deleteSession(sid, connID string) bool {
+	if !a.validSession(sid, connID) {
+		return false
+	}
+	h := a.hub()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// ponytail: a deleted id answers again after a restart or past 8192 deletions; it grants nothing without the bearer.
+	// Store ended ids in PostgreSQL if a client is seen reusing one.
+	if len(h.ended) >= 8192 {
+		for old := range h.ended {
+			delete(h.ended, old)
+			break
+		}
+	}
+	h.ended[sid] = true
 	return true
 }
 
