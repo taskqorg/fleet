@@ -1086,7 +1086,7 @@ func syncReusedSessionWorktree(top, w, branch string, project contract.ProjectCo
 	if err != nil || len(bytes.TrimSpace(statusOut)) > 0 {
 		return
 	}
-	_ = hardenedGit("-C", w, "merge", "--ff-only", remoteHead).Run()
+	_ = hardenedGit("-C", w, "merge", "--ff-only", "--no-overwrite-ignore", remoteHead).Run()
 }
 
 func linkWorktreePaths(top, w string, wt *contract.ProjectWorktree) error {

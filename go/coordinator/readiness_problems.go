@@ -24,7 +24,8 @@ const (
 	readinessCheckClaudeLogin   = "claude-login"
 	readinessCheckWebBuild      = "web-build"
 
-	readinessCauseCheckoutMissing = "checkout-missing"
+	readinessCauseCheckoutMissing        = "checkout-missing"
+	readinessCausePnpmStoreEmptyWorktree = "pnpm-store-empty-worktree-ready"
 	readinessHostCausePrefix      = "problem:readiness:host:"
 	readinessProjectCausePrefix   = "problem:readiness:project:"
 	readinessCommonCausePrefix    = "problem:readiness:common:"
@@ -284,21 +285,24 @@ func hostWebBuildState(entries []contract.HostReadinessEntry, project, checkout,
 	return "", nil
 }
 
-// anyWebBuildReady reports whether at least one host in readiness has a confirmed passed
-// web-build entry for (project, harness), so an unverified/older host does not beat a proven one.
-func anyWebBuildReady(readiness map[string][]contract.HostReadinessEntry, project, harness string) bool {
-	for _, entries := range readiness {
-		for _, e := range entries {
-			if e.Check != readinessCheckWebBuild || e.State != contract.ReadinessProbeStatePassed {
+// anyWebBuildReady reports whether at least one currently online candidate host in order has a
+// confirmed passed web-build entry for (project, checkout, harness), so an unverified/older host
+// does not beat an online proven host, while an offline host's stale entry never blocks an online one.
+func anyWebBuildReady(a *App, k *dispatchContext, order []string, cos []projectEnvironment, project, harness string, now int64) bool {
+	if k == nil || project == "" || harness == "" {
+		return false
+	}
+	for _, hid := range order {
+		if k.hosts[hid].ID == "" || !k.hostOnline(a, hid, now) {
+			continue
+		}
+		for _, co := range cos {
+			if co.HostID != hid || co.CheckoutPath == "" {
 				continue
 			}
-			if ep := deref(e.Project); ep != "" && ep != project {
-				continue
+			if state, _ := hostWebBuildState(k.readiness[hid], project, co.CheckoutPath, harness); state == contract.ReadinessProbeStatePassed {
+				return true
 			}
-			if eh := deref(e.Harness); eh != "" && eh != harness {
-				continue
-			}
-			return true
 		}
 	}
 	return false

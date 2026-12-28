@@ -31,9 +31,10 @@ const (
 	readinessCauseForgeMissing     = "forge-credentials-missing"
 	readinessCauseClaudeLogin      = "claude-login-absent"
 	readinessCauseCheckoutMissing  = "checkout-missing"
-	readinessCausePnpmUnavailable  = "pnpm-unavailable-in-sandbox"
-	readinessCausePnpmStoreEmpty   = "pnpm-store-empty"
-	readinessCausePnpmStoreMismatch = "pnpm-store-incomplete"
+	readinessCausePnpmUnavailable           = "pnpm-unavailable-in-sandbox"
+	readinessCausePnpmStoreEmpty            = "pnpm-store-empty"
+	readinessCausePnpmStoreEmptyWorktree    = "pnpm-store-empty-worktree-ready"
+	readinessCausePnpmStoreMismatch         = "pnpm-store-incomplete"
 )
 
 var errCheckoutMissing = errors.New("checkout directory does not exist")
@@ -242,7 +243,7 @@ func (e *executor) observeReadiness(versions []contract.HarnessVersion) []contra
 	targets := e.readinessCache.getTargets()
 	registry, _ := readRegistry()
 	out := e.readinessCache.observeAll(now, e.sessions, versions, registry, targets)
-	return append(out, e.readinessCache.observeWebBuildEntries(now, e.root, runtime.GOOS, os.Getenv("PATH"), executorUserHome(), registry, targets)...)
+	return append(out, e.readinessCache.observeWebBuildEntries(now, e.sessions, e.root, runtime.GOOS, os.Getenv("PATH"), executorUserHome(), registry, targets)...)
 }
 
 func executorUserHome() string {
@@ -407,12 +408,47 @@ func verifyOfflinePnpmStore(checkout, pnpmPath string, storeDirs []string) error
 	return lastErr
 }
 
+// hasMatchingWorktreeNodeModules reports whether checkout or an existing session worktree on this
+// host already has node_modules/.pnpm/lock.yaml matching lockHash so a returning continuation can
+// run app:build even if the offline pnpm store was swept.
+func hasMatchingWorktreeNodeModules(sessions, checkout, lockHash string) bool {
+	if lockHash == "" {
+		return false
+	}
+	matchesLock := func(root string) bool {
+		if root == "" {
+			return false
+		}
+		h, err := fileSHA256(filepath.Join(root, "node_modules", ".pnpm", "lock.yaml"))
+		return err == nil && h == lockHash
+	}
+	if matchesLock(checkout) {
+		return true
+	}
+	if sessions == "" {
+		return false
+	}
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		return false
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		if matchesLock(filepath.Join(sessions, ent.Name(), "worktree")) {
+			return true
+		}
+	}
+	return false
+}
+
 // observeWebBuildEntries reports per-(project, checkout, harness) offline pnpm web-build readiness
 // for pnpm projects bound to this host: whether pnpm is reachable inside the harness sandbox and
 // a reachable offline pnpm store satisfies the checkout's pnpm-lock.yaml.
 func (c *hostReadinessCache) observeWebBuildEntries(
 	now time.Time,
-	dataDir, goos, pathEnv, home string,
+	sessions, dataDir, goos, pathEnv, home string,
 	registry map[string]registryEntry,
 	targets []contract.HostReadinessTarget,
 ) []contract.HostReadinessEntry {
@@ -468,6 +504,10 @@ func (c *hostReadinessCache) observeWebBuildEntries(
 			if len(storeDirs) == 0 {
 				cause := readinessCausePnpmStoreEmpty
 				detail := "offline pnpm store empty for " + t.Project
+				if hasMatchingWorktreeNodeModules(sessions, checkout, lockHash) {
+					cause = readinessCausePnpmStoreEmptyWorktree
+					detail = "offline pnpm store empty for " + t.Project + " (existing worktree has node_modules)"
+				}
 				out = append(out, contract.HostReadinessEntry{
 					Project: &proj, Target: &target, Harness: &harness,
 					Check: readinessCheckWebBuild, State: contract.ReadinessProbeStateFailed,

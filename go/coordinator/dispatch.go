@@ -1388,7 +1388,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	// Detached, read-only code reviewers do not inherit the task's browser requirement; an explicit siteTargetId still applies.
 	needsBrowser = needsBrowser || siteTargetID != "" || !reviewSkipsTaskBrowser && taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess)
 	needsWebBuild := taskNeedsWebBuild(q, projectID, e.TaskID, noCheckout, effectiveAccess, effectiveReviewer, sessionRole, reviewSkipsTaskBrowser)
-	anyWebBuildProven := needsWebBuild && anyWebBuildReady(k.readiness, deref(projectID), harness)
 	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
 		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
@@ -1643,6 +1642,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		shipped = append(shipped, pathBase(m.Name))
 	}
 	limitNow, limitInterval := nowMs(), limitRefreshInterval()
+	anyWebBuildProven := needsWebBuild && anyWebBuildReady(a, k, order, cos, deref(projectID), harness, limitNow)
 	var publisherWait RefusalCode
 	switch {
 	case k.hosts[projectpublisher.Executor].ID == "" || !k.hostOnline(a, projectpublisher.Executor, limitNow):
@@ -1965,6 +1965,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				state, entry := hostWebBuildState(k.readiness[id], deref(projectID), checkout, harness)
 				switch {
 				case state == contract.ReadinessProbeStateFailed:
+					if entry != nil && deref(entry.Cause) == readinessCausePnpmStoreEmptyWorktree && id == deref(x.Last) {
+						break
+					}
 					reason := "coding tool unavailable: web-build on " + id
 					if entry != nil {
 						if detail := deref(entry.Detail); detail != "" {
