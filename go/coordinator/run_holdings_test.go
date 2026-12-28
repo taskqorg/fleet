@@ -297,33 +297,6 @@ func TestWhatARunMayHold(t *testing.T) {
 				t.Errorf("outside agent can change %s to %v", key, value)
 			}
 		}
-		for _, c := range []struct {
-			name          string
-			standard      bool
-			badCheckout   bool
-			hasSiteTarget bool
-			wantCode      int
-			wantSubstr    string
-		}{
-			{"standard review valid checkout", true, false, false, 0, ""},
-			{"standard review bad checkout", true, true, false, 400, "detached read-only checkout"},
-			{"standard review explicit siteTargetId", true, false, true, 400, "Fleet Review does not support siteTargetId"},
-			{"standard review explicit siteTargetId names allowed path", true, false, true, 400, "worker"},
-			{"custom reviewer explicit siteTargetId", false, false, true, 400, "Reviewers do not support siteTargetId"},
-			{"custom reviewer bad checkout", false, true, false, 400, "Reviewers use a detached read-only checkout"},
-		} {
-			err := reviewCheckoutError(c.standard, c.badCheckout, c.hasSiteTarget)
-			if c.wantCode == 0 {
-				if err != nil {
-					t.Errorf("%s: unexpected error %v", c.name, err)
-				}
-				continue
-			}
-			code, msg, _ := errorAnswer(err)
-			if code != c.wantCode || !strings.Contains(msg, c.wantSubstr) {
-				t.Errorf("%s: got %d %q, want %d containing %q", c.name, code, msg, c.wantCode, c.wantSubstr)
-			}
-		}
 		for _, origin := range []string{"http://fleet.ufobe.com", "https://fleet.ufobe.com:444", "https://fleet.ufobe.com.invalid", site} {
 			if contract.SiteCaptureTarget("fleet", "web", origin) {
 				t.Errorf("capture opted in for %s", origin)

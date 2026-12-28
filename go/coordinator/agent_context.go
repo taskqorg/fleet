@@ -1550,22 +1550,6 @@ func bindReviewAlias(q *Request, id, key string, waitingOnly bool) error {
 
 const sessionStartNoTurn = "This start queued no first turn. Check the task for existing work before sending a brief with message_send."
 
-func reviewCheckoutError(standard, badCheckout, hasSiteTarget bool) error {
-	if badCheckout {
-		if standard {
-			return fail(400, "Fleet Review uses a detached read-only checkout")
-		}
-		return fail(400, "Reviewers use a detached read-only checkout")
-	}
-	if hasSiteTarget {
-		if standard {
-			return fail(400, "Fleet Review does not support siteTargetId; omit siteTargetId for review or use a browser-eligible non-reviewer role such as worker")
-		}
-		return fail(400, "Reviewers do not support siteTargetId; omit siteTargetId for review or use a browser-eligible non-reviewer role such as worker")
-	}
-	return nil
-}
-
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
 	given := bodyKeys(q)
@@ -1793,8 +1777,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 	}
 	if reviewer != "" {
-		if err := reviewCheckoutError(true, r.Access != nil && *r.Access != "read" || isTrue(r.Branch), given["siteTargetId"]); err != nil {
-			return none, err
+		if r.Access != nil && *r.Access != "read" || isTrue(r.Branch) {
+			return none, fail(400, "Fleet Review uses a detached read-only checkout")
+		}
+		if given["siteTargetId"] {
+			return none, fail(400, "Fleet Review does not support siteTargetId; omit siteTargetId for review or use a browser-eligible non-reviewer role such as worker")
 		}
 	}
 	if profileID == codexReviewProfile && pid != fleetReviewProject && presetSettingsOf(project).Roles["reviewer"] != codexReviewProfile {
@@ -1867,8 +1854,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		branch = *r.Branch
 	}
 	if reviewer != "" || mappedReviewer && !legacyCheckout || r.ReviewRecovery != nil && role == "reviewer" {
-		if err := reviewCheckoutError(false, given["access"] && access != "read" || given["branch"] && branch, given["siteTargetId"]); err != nil {
-			return none, err
+		if given["access"] && access != "read" || given["branch"] && branch {
+			return none, fail(400, "Reviewers use a detached read-only checkout")
+		}
+		if given["siteTargetId"] {
+			return none, fail(400, "Reviewers do not support siteTargetId; omit siteTargetId for review or use a browser-eligible non-reviewer role such as worker")
 		}
 		access, branch = "read", false
 	}
