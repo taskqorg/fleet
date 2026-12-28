@@ -861,6 +861,7 @@ type Change struct {
 	DeliveryWatchStage   *string
 	WorkState            *string
 	WorkObservation      *Observation
+	WorkSnapshot         []byte
 }
 
 type ClosedDeltaIdentity struct {
@@ -2514,6 +2515,14 @@ type SessionTriggerChangeReceipt struct {
 	SessionID string
 	ChangeSeq int64
 	RequestID string
+}
+
+type SignalPosition struct {
+	Person       string
+	Subscription string
+	Xid          string
+	Seq          int64
+	SeenAt       time.Time
 }
 
 type Store struct {

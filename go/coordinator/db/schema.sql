@@ -449,7 +449,8 @@ CREATE TABLE change (
   "task_watch_state" text,
   "delivery_watch_stage" text,
   "work_state" text,
-  "work_observation" observation
+  "work_observation" observation,
+  "work_snapshot" jsonb
 );
 CREATE TABLE closed_delta_identity (
   "id" text NOT NULL,
@@ -1978,6 +1979,13 @@ CREATE TABLE session_trigger_change_receipt (
   "session_id" text NOT NULL,
   "change_seq" bigint NOT NULL,
   "request_id" text NOT NULL
+);
+CREATE TABLE signal_position (
+  "person" text NOT NULL,
+  "subscription" text NOT NULL,
+  "xid" text NOT NULL,
+  "seq" bigint NOT NULL,
+  "seen_at" timestamp with time zone NOT NULL
 );
 CREATE TABLE store (
   "id" text NOT NULL,
