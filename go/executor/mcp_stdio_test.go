@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "mcp", "mcp-guardian", "code-shell", "shell-guard", "run-worker", "scene-chromium":
+		case "mcp", "connection", "mcp-guardian", "code-shell", "shell-guard", "run-worker", "scene-chromium":
 			if os.Args[1] == "mcp" {
 				ownerCheckInterval = 20 * time.Millisecond
 			}
