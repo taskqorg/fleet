@@ -1460,11 +1460,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 	}
 	if r.Takeover != nil && !returning {
-		action, err := problemTakeoverUpdateAction(q, p, r)
-		if err != nil {
-			return contract.ProblemUpdateReply{}, err
-		}
-		if err := recordProblemTakeover(q, p, r.Takeover, action); err != nil {
+		if err := recordProblemTakeoverUpdate(q, p, r); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
 	}
@@ -1535,9 +1531,6 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if err := checkProblemTakeover(q, p, r.Takeover, false); err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
-	if err := recordProblemTakeover(q, p, r.Takeover, "escalate"); err != nil {
-		return contract.ProblemEscalateReply{}, err
-	}
 	closed, err := reconcileAcceptedReviewEscalation(q, p)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -1547,12 +1540,22 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		if err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
+		if err := recordProblemTakeover(q, p, r.Takeover, "escalate", ""); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
 		return contract.ProblemEscalateReply{Problem: problemOut(q, p)}, nil
 	}
 	reply, err := escalateOwnedProblem(q, p, r, session, bot)
 	var conflict *problemEscalationConflict
 	if errors.As(err, &conflict) {
 		err = explainProblemEscalationConflict(q, conflict)
+	}
+	if err == nil && r.Takeover != nil {
+		var wait string
+		wait, err = q.db().ProblemTakeoverWait(q.ctx(), p.ID)
+		if err == nil {
+			err = recordProblemTakeover(q, p, r.Takeover, "escalate", wait)
+		}
 	}
 	return reply, err
 }

@@ -117,7 +117,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		if current.Cause != p.Cause || !bytes.Equal(current.Data, p.Data) {
 			return out, fail(409, "The Problem evidence changed. Read problem_get before acting.")
 		}
-		if err := recordProblemTakeover(q, current, r.Takeover, "recover"); err != nil {
+		if err := recordProblemTakeover(q, current, r.Takeover, "recover", ""); err != nil {
 			return out, err
 		}
 		p = current

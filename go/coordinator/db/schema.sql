@@ -2541,6 +2541,8 @@ CREATE FUNCTION problem_lost_run(p problem) RETURNS text LANGUAGE sql AS $$ SELE
 CREATE FUNCTION problem_paused_task(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_runs(p problem) RETURNS SETOF execution LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_takeover_reference(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_takeover_status(p problem) RETURNS TABLE(reference text, accepted boolean, actively_waiting boolean) LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_takeover_wait(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_wait_subjects(p problem) RETURNS TABLE(kind text, ref text, label text, unconfirmed boolean, recipient text, question_id text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waits_for(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;

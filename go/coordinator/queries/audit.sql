@@ -493,7 +493,8 @@ ORDER BY seq LIMIT 1;
 -- Probe exact audit targets under RLS. Only the task's own matching recovery receipt
 -- and the visible, confirmed terminal state of a stall pass supplement the Problem audit.
 SELECT a.seq, a.at, a.field, coalesce(a.previous #>> '{}','')::text AS previous,
- coalesce(a.value #>> '{}','')::text AS value, a.actor, coalesce(a.payload->>'transition','')::text AS transition,
+ CASE WHEN a.field = 'takeover' THEN coalesce(a.value->>'action', '') ELSE coalesce(a.value #>> '{}','') END::text AS value,
+ a.actor, coalesce(a.payload->>'transition','')::text AS transition,
  coalesce(a.payload->>'reason','') <> '' AS has_reason,
  (a.target = @code_target::text)::bool AS canonical,
  jsonb_build_array(a.at, a.field, a.previous, a.value, a.actor, a.on_behalf_of, a.payload)::text AS signature,

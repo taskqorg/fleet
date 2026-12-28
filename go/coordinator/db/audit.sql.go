@@ -1028,7 +1028,8 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 
 const problemAuditHistory = `-- name: ProblemAuditHistory :many
 SELECT a.seq, a.at, a.field, coalesce(a.previous #>> '{}','')::text AS previous,
- coalesce(a.value #>> '{}','')::text AS value, a.actor, coalesce(a.payload->>'transition','')::text AS transition,
+ CASE WHEN a.field = 'takeover' THEN coalesce(a.value->>'action', '') ELSE coalesce(a.value #>> '{}','') END::text AS value,
+ a.actor, coalesce(a.payload->>'transition','')::text AS transition,
  coalesce(a.payload->>'reason','') <> '' AS has_reason,
  (a.target = $1::text)::bool AS canonical,
  jsonb_build_array(a.at, a.field, a.previous, a.value, a.actor, a.on_behalf_of, a.payload)::text AS signature,

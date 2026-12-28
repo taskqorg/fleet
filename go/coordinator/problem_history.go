@@ -110,9 +110,13 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 			coordinatorTransfer = ptr(row.Seq)
 		case "given_back":
 			coordinatorTransfer = nil
-		case "takeover_accepted":
-			if transfer, err := strconv.ParseInt(row.Previous, 10, 64); err == nil && coordinatorTransfer != nil && *coordinatorTransfer == transfer {
+		case "takeover_accepted", "takeover_resumed":
+			hold, _, _ := strings.Cut(row.Previous, "/")
+			if transfer, err := strconv.ParseInt(hold, 10, 64); err == nil && coordinatorTransfer != nil && *coordinatorTransfer == transfer {
 				event.Delivery = coordinatorTransfer
+			}
+			if opening == nil && row.At.Equal(closedAt) {
+				event.Opening = closedOpening
 			}
 		case "delivered":
 			event.Delivery = ptr(row.Seq)
@@ -199,7 +203,11 @@ func problemHistoryKind(row db.ProblemAuditHistoryRow) (kind, state string) {
 	case "wake-filter":
 		return "wake_filter", ""
 	case "takeover":
-		return "takeover_accepted", historyState(row.Value, "work", "wait", "observation", "close", "decision", "escalate", "recover")
+		state := historyState(row.Value, "work", "wait", "close", "decision", "escalate", "recover")
+		if strings.Contains(row.Previous, "/") {
+			return "takeover_resumed", state
+		}
+		return "takeover_accepted", state
 	}
 	return "", ""
 }

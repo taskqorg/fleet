@@ -1074,13 +1074,16 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>sqlc.arg(idle_before)::timestamptz))
- -- A task waits for an own Problem, and is not idle, only while somebody has that Problem: it is on the coordinator's list,
+ -- A task waits for an own Problem, and is not idle, only while somebody has that Problem: it is on the coordinator's list
+ -- or the coordinator is holding it for an accepted wait,
  -- or it is a recovery Problem whose running bot has a pending wake, or a run alive that was given this Problem (not a stall's pass), or that a person or an outside
  -- agent snoozed to a date (the last audit row of the snooze names a run for a bot). Its stall has its own deadlines;
  -- include_open_stall looks past it, to see whether it still holds.
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.data->>'taskId'=t.id
    AND CASE WHEN p.stall_since IS NOT NULL THEN p.source='task-recovery' AND NOT sqlc.arg(include_open_stall)::boolean
-     ELSE problem_waiting_since(p) IS NOT NULL OR p.source='task-recovery' AND CASE WHEN p.phase='snoozed'
+     ELSE problem_waiting_since(p) IS NOT NULL OR p.held_at IS NOT NULL
+       AND EXISTS (SELECT 1 FROM problem_takeover_status(p) t WHERE t.actively_waiting)
+       OR p.source='task-recovery' AND CASE WHEN p.phase='snoozed'
       THEN p.snoozed_until>now() AND (SELECT a.actor NOT LIKE 'execution:%' FROM audit_log a WHERE a.target='problem:P-'||p.seq
        AND a.field IN ('phase','snoozedUntil') ORDER BY a.seq DESC LIMIT 1)
       ELSE EXISTS (SELECT 1 FROM bot b WHERE b.id=p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL

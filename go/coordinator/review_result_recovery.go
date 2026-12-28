@@ -158,7 +158,7 @@ func requestReviewAgainOp(q *Request, p db.Problem, reason string, takeover *str
 	if err := checkProblemTakeover(q, p, takeover, false); err != nil {
 		return out, err
 	}
-	if err := recordProblemTakeover(q, p, takeover, "recover"); err != nil {
+	if err := recordProblemTakeover(q, p, takeover, "recover", ""); err != nil {
 		return out, err
 	}
 	defer sendsPersonDecision(q)()
