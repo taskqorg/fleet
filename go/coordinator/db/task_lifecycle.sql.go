@@ -728,6 +728,32 @@ func (q *Queries) TaskDeliveryCheckFailedRepair(ctx context.Context, taskID stri
 	return i, err
 }
 
+const taskDeliveryCheckRefused = `-- name: TaskDeliveryCheckRefused :one
+SELECT EXISTS (SELECT 1 FROM task_delivery_check_breaker
+ WHERE task_id=$1::text AND verification_key=$2::text
+  AND execution_id=$3::text AND signature<>$4::text AND resumed_by IS NULL)::boolean
+`
+
+type TaskDeliveryCheckRefusedParams struct {
+	TaskID          string
+	VerificationKey string
+	ExecutionID     string
+	Signature       string
+}
+
+// This gap report already stopped under a signature other than the role route's, so that route does not replay it.
+func (q *Queries) TaskDeliveryCheckRefused(ctx context.Context, arg TaskDeliveryCheckRefusedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryCheckRefused,
+		arg.TaskID,
+		arg.VerificationKey,
+		arg.ExecutionID,
+		arg.Signature,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskDeliveryCheckRepairLink = `-- name: TaskDeliveryCheckRepairLink :execrows
 UPDATE task_delivery_check_breaker SET repair_task_id=$1
 WHERE (task_id,signature)=(
@@ -1619,11 +1645,14 @@ WITH checked AS (
  FROM execution publisher
  JOIN execution verifier ON verifier.id=$1 AND verifier.seq>publisher.seq
   AND verifier.task_id=publisher.task_id AND verifier.project_id=publisher.project_id
-  AND verifier.session_id=publisher.session_id
+  AND (verifier.session_id=publisher.session_id OR EXISTS (
+   -- A role route check runs in its own session, marked with the key it was admitted for.
+   SELECT 1 FROM session c WHERE c.id=verifier.session_id AND c.task_id=publisher.task_id AND c.project_id=publisher.project_id
+    AND c.tombstoned_at IS NULL AND c.payload->'deliveryCheck'->>'key'=$2::text))
  JOIN session s ON s.id=publisher.session_id AND s.task_id=publisher.task_id AND s.project_id=publisher.project_id
  JOIN task_delivery_verification v ON v.execution_id=verifier.id AND v.task_id=verifier.task_id AND v.project_id=verifier.project_id
- WHERE publisher.id=$2 AND s.tombstoned_at IS NULL
-  AND v.verification_key=$3::text AND verifier.data->'report'->>'liveCheck'=v.verification_key
+ WHERE publisher.id=$3 AND s.tombstoned_at IS NULL
+  AND v.verification_key=$2::text AND verifier.data->'report'->>'liveCheck'=v.verification_key
   AND verifier.started_at>=$4::timestamptz AND verifier.started_at>=publisher.ended_at
   AND verifier.ended_at BETWEEN verifier.started_at AND v.deadline
   AND NOT EXISTS (
@@ -1660,8 +1689,8 @@ SELECT (EXISTS (SELECT 1 FROM checked) AND NOT EXISTS (SELECT 1 FROM intervening
 
 type TaskInstalledCheckContinuesPublisherParams struct {
 	VerifierID      string
-	PublisherID     string
 	VerificationKey string
+	PublisherID     string
 	DeliveredAt     pgtype.Timestamptz
 	PublishedAt     pgtype.Timestamptz
 	Repo            string
@@ -1681,8 +1710,8 @@ type TaskInstalledCheckContinuesPublisherRow struct {
 func (q *Queries) TaskInstalledCheckContinuesPublisher(ctx context.Context, arg TaskInstalledCheckContinuesPublisherParams) (TaskInstalledCheckContinuesPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskInstalledCheckContinuesPublisher,
 		arg.VerifierID,
-		arg.PublisherID,
 		arg.VerificationKey,
+		arg.PublisherID,
 		arg.DeliveredAt,
 		arg.PublishedAt,
 		arg.Repo,

@@ -173,10 +173,16 @@ func linkDeliveryCheckRepair(q *Request, taskID, repair string) error {
 // Probe normal placement before committing a corrective turn, and retain the same constraints
 // for dispatch. A refused or unconfirmed admission leaves the verification budget untouched.
 func admitCorrectedDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string, placement deliveryCheckPlacement) (*agentExecution, error) {
+	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
+		return admitTaskContinuation(q, t, e, requestID, input, fleetFor(q, fleetDelivery))
+	})
+}
+
+func admitPlacedDeliveryCheck(q *Request, placement deliveryCheckPlacement, admit func() (*agentExecution, error)) (*agentExecution, error) {
 	if err := exec(q, "SAVEPOINT corrected_delivery_check"); err != nil {
 		return nil, err
 	}
-	run, err := admitTaskContinuation(q, t, e, requestID, input, fleetFor(q, fleetDelivery))
+	run, err := admit()
 	if err == nil && run != nil {
 		err = qualifyCorrectedDeliveryPlacement(q, run.ID, placement)
 	}
@@ -257,6 +263,22 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 			capability = strings.Trim(strings.Join(strings.Fields(capability), " "), " .")
 		}
 	}
+	// A Fleet telemetry read is a right of a role, not a tool of a host (task_delivery_verifier.go).
+	reads := deliveryRoleReads(t, deref(gap.Report.Summary))
+	if reads != nil {
+		role := sha256hex(jsonBytes([]string{string(placement.Platform), "role:" + strings.Join(reads, " ")}))
+		refused, err := q.db().TaskDeliveryCheckRefused(q.ctx(), db.TaskDeliveryCheckRefusedParams{
+			TaskID: t.ID, VerificationKey: key, ExecutionID: gap.ID, Signature: role,
+		})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if refused {
+			reads = nil
+		} else {
+			capability, placement.Tool = "role:"+strings.Join(reads, " "), ""
+		}
+	}
 	mismatch, err := deliveryCheckHostMismatch(q, gap, placement)
 	if err != nil {
 		return "", time.Time{}, err
@@ -302,7 +324,19 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		}
 		return "", time.Time{}, err
 	}
-	if !mismatch {
+	var verifier deliveryVerifier
+	if reads != nil {
+		var refusal string
+		verifier, refusal, err = deliveryCheckVerifier(q, t, gap, reads)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if refusal != "" {
+			reasonCode = deliveryNoVerifier
+			// A changed role mapping or grant admits the check at a later pass.
+			return stop(refusal, now.Add(taskLifecycleAuditPeriod))
+		}
+	} else if !mismatch {
 		placement.Versions, err = deliveryCheckRepair(q, t, deref(breaker.RepairTaskID), time.UnixMilli(gap.Report.At))
 		if err != nil {
 			return "", time.Time{}, err
@@ -312,7 +346,12 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		}
 	}
 	requestID := "verify-delivery:" + key + ":corrected:" + signature
-	run, err := admitCorrectedDeliveryCheck(q, t, gap, requestID, input, placement)
+	var run *agentExecution
+	if reads != nil {
+		run, err = admitRoleDeliveryCheck(q, t, gap, requestID, input, key, reads, verifier, placement)
+	} else {
+		run, err = admitCorrectedDeliveryCheck(q, t, gap, requestID, input, placement)
+	}
 	if err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
