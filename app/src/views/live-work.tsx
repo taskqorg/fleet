@@ -2,12 +2,12 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { TaskRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import {
-  AgeChip, Button, ErrorBanner, Icon, LiveRow, WorkFacts, duration, lifeOf, states, timeOf,
+  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, states, timeOf,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { isStartStall, liveStallCause } from '../live-stall.ts';
 import { isLiveTaskActive } from '../live-project-counts.ts';
-import { taskWait } from '../task-facts.ts';
+import { liveWorkStatus, runWorkText, taskWait } from '../task-facts.ts';
 
 type WorkTask = Pick<TaskRow, 'state'> & Partial<TaskRow>;
 type StallBucket = { key: string; label: string; icon: IconName; order: number };
@@ -40,30 +40,33 @@ function summarizeStallReason(cause: string, raw: string, fallback: string): str
   return first || fallback;
 }
 
-function classifyStall(stall: WorkStallRow): { bucket: StallBucket; shortReason: string } {
+function classifyStall(stall: WorkStallRow): { bucket: StallBucket; shortReason: string; refusals: string[] } {
   const cause = stall.cause ?? 'other';
-  const raw = (stall.reason ?? '')
-    .split(' · Host refusals: ')[0]
+  const [mainPart, refusalPart] = (stall.reason ?? '').split(' · Host refusals: ');
+  const refusals = refusalPart
+    ? refusalPart.split(' · ').map(s => s.trim()).filter(Boolean)
+    : [];
+  const raw = (mainPart ?? '')
     .replace(/^(?:The delivered task cannot be closed|Waiting for a passing live check) since .*?UTC:\s*/i, '')
     .trim();
   const lower = (cause + ' ' + raw).toLowerCase();
   const shortReason = summarizeStallReason(cause, raw, liveStallCause(stall).text);
   if (cause === 'recovery_exhausted') {
-    return { bucket: { key: 'recovery', label: 'Recovery', icon: 'rotate-ccw', order: 3 }, shortReason };
+    return { bucket: { key: 'recovery', label: 'Recovery', icon: 'rotate-ccw', order: 3 }, shortReason, refusals };
   }
   if (lower.includes('layout') || lower.includes('legend') || lower.includes('390 px') || lower.includes('mobile')) {
-    return { bucket: { key: 'layout', label: 'Layout', icon: 'panel-left-open', order: 2 }, shortReason };
+    return { bucket: { key: 'layout', label: 'Layout', icon: 'panel-left-open', order: 2 }, shortReason, refusals };
   }
   if (cause === 'start_permission' || cause === 'start_access' || cause === 'start_refused' ||
       lower.includes('missing capability') || lower.includes('no access or no tool') ||
       lower.includes('unavailable') || lower.includes('telemetry_query') || lower.includes('zoom') || lower.includes('swap')) {
-    return { bucket: { key: 'tools', label: 'Tools / access', icon: 'shield', order: 0 }, shortReason };
+    return { bucket: { key: 'tools', label: 'Tools / access', icon: 'shield', order: 0 }, shortReason, refusals };
   }
   if (cause === 'delivery_proof' || lower.includes('live check') || lower.includes('proof') || lower.includes('no passing') || lower.includes('result')) {
-    return { bucket: { key: 'result', label: 'No result', icon: 'hourglass', order: 1 }, shortReason };
+    return { bucket: { key: 'result', label: 'No result', icon: 'hourglass', order: 1 }, shortReason, refusals };
   }
   const c = liveStallCause(stall);
-  return { bucket: { key: c.key, label: c.text, icon: 'triangle-alert', order: 4 }, shortReason };
+  return { bucket: { key: c.key, label: c.text, icon: 'triangle-alert', order: 4 }, shortReason, refusals };
 }
 
 function waitingKind(task: WorkTask): { kind: 'ask' | 'accept' | 'verify'; label: string } {
@@ -106,7 +109,7 @@ export function LiveWorkSection(p: {
   attemptsFence?: number;
   workFence?: number;
   relatedTask?: string;
-  onOpenTask: (path: string) => void;
+  onOpenTask: (path: string, opener?: HTMLButtonElement) => void;
   onOpenStall: (key: string, opener: HTMLButtonElement) => void;
   recoveryPanel?: JSX.Element;
 }) {
@@ -118,9 +121,9 @@ export function LiveWorkSection(p: {
 
   const stalledItems = createMemo(() => {
     const list = p.stalls.map(stall => {
-      const { bucket, shortReason } = classifyStall(stall);
+      const { bucket, shortReason, refusals } = classifyStall(stall);
       const ageMs = Math.max(0, p.now - stall.since);
-      return { stall, task: p.taskById.get(stall.taskId), bucket, shortReason, ageMs };
+      return { stall, task: p.taskById.get(stall.taskId), bucket, shortReason, refusals, ageMs };
     });
     return list.toSorted((a, b) => a.bucket.order - b.bucket.order || b.ageMs - a.ageMs);
   });
@@ -150,10 +153,23 @@ export function LiveWorkSection(p: {
     const cause = selectedCause();
     return cause ? stalledItems().filter(item => item.bucket.key === cause) : stalledItems();
   });
+  const visibleRefusals = createMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of visibleStalled()) {
+      for (const r of item.refusals) {
+        if (!seen.has(r)) {
+          seen.add(r);
+          list.push(r);
+        }
+      }
+    }
+    return list;
+  });
 
   const openTaskRow = (task: TaskRow) => {
     const path = `/tasks/${encodeURIComponent(task.code ?? task.id)}`;
-    return p.wall ? undefined : () => p.onOpenTask(path);
+    return p.wall ? undefined : (opener: HTMLButtonElement) => p.onOpenTask(path, opener);
   };
 
   return <section aria-label="In work" class="iwnew">
@@ -171,9 +187,11 @@ export function LiveWorkSection(p: {
       <ul class="live-list">
         <For each={running()} keyed={t => t.id}>{task => {
           const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
+          const workDiag = () => liveWorkStatus(task().runBudgetRuns, runWorkText(task().runWork, p.now));
           return <LiveRow kind="task" group="run" related={!!p.relatedTask && task().code === p.relatedTask}
             state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel}
             code={task().code ?? undefined} title={task().title} stale={p.stale}
+            workStatus={workDiag() ? <span class="iwstate">{workDiag()}</span> : undefined}
             returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
             onOpen={openTaskRow(task())}
             facts={<WorkFacts attempts={task().executions} attemptsFence={p.attemptsFence}
@@ -225,6 +243,7 @@ export function LiveWorkSection(p: {
             const start = () => isStartStall(stall());
             const pct = () => Math.max(6, Math.round((item().ageMs / maxStallMs()) * 100));
             const sep = () => idx() > 0 && visibleStalled()[idx() - 1].bucket.key !== item().bucket.key;
+            const workDiag = () => liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, p.now));
             return <LiveRow kind="task" group="check" causeSep={sep()}
               cls={pickedTaskId() === stall().taskId ? 'highlight' : undefined}
               related={!!p.relatedTask && stall().code === p.relatedTask}
@@ -234,9 +253,9 @@ export function LiveWorkSection(p: {
               returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
               stallReturnKey={p.wall ? undefined : 'row:' + key()}
               onOpen={p.wall ? undefined : opener => p.onOpenStall(key(), opener)}
-              workStatus={<span class="iwstate"><span class="reason">
+              workStatus={<span class="iwstate" title={stall().reason || undefined}><span class="reason">
                 <span class="ii" aria-hidden="true"><Icon name={item().bucket.icon} /></span>
-                <span>{item().shortReason}</span>
+                <span>{item().shortReason}{workDiag() ? ` · ${workDiag()}` : ''}</span>
               </span></span>}
               facts={<WorkFacts attempts={task()?.executions} attemptsFence={p.attemptsFence}
                 time={<span class="stall-since">
@@ -246,6 +265,14 @@ export function LiveWorkSection(p: {
                 </span>} />} />;
           }}</For>
         </ul>
+        <Show when={visibleRefusals().length > 0 && p.wall}>
+          <p class="stall-details-sum">Host refusals: {visibleRefusals().join(' · ')}</p>
+        </Show>
+        <Show when={visibleRefusals().length > 0 && !p.wall}>
+          <Disclosure cls="unit" summary={<><LiveChevron /><span class="stall-details-sum">Host refusals · {visibleRefusals().length}</span><span class="end" /></>}>
+            <ul class="stall-refusals"><For each={visibleRefusals()}>{line => <li>{line}</li>}</For></ul>
+          </Disclosure>
+        </Show>
       </Show>
 
       <Show when={waiting().length > 0}>
@@ -254,15 +281,23 @@ export function LiveWorkSection(p: {
           <For each={waiting()} keyed={t => t.id}>{task => {
             const wk = () => waitingKind(task());
             const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
+            const workDiag = () => liveWorkStatus(task().runBudgetRuns, runWorkText(task().runWork, p.now));
             return <LiveRow kind="task" group={wk().kind} related={!!p.relatedTask && task().code === p.relatedTask}
               state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel}
               code={task().code ?? undefined} title={task().title} stale={p.stale}
               returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
               onOpen={openTaskRow(task())}
-              workStatus={wk().kind === 'verify' ? <span class="iwstate"><span class="iwchip verify">
-                <span class="ii" aria-hidden="true"><Icon name="hourglass" /></span>
-                <span>{wk().label}</span>
-              </span></span> : undefined}
+              workStatus={wk().kind === 'verify' || workDiag() ? <span class="iwstate">
+                <Show when={wk().kind === 'verify'}>
+                  <span class="iwchip verify">
+                    <span class="ii" aria-hidden="true"><Icon name="hourglass" /></span>
+                    <span>{wk().label}{workDiag() ? ` · ${workDiag()}` : ''}</span>
+                  </span>
+                </Show>
+                <Show when={wk().kind !== 'verify' && workDiag()}>
+                  <span>{workDiag()}</span>
+                </Show>
+              </span> : undefined}
               facts={<span class="row-facts" data-ui="row-facts">
                 <Show when={wk().kind === 'ask'}>
                   <span class="iwchip ask"><span class="ii" aria-hidden="true"><Icon name="message-circle-question" /></span>Answer</span>

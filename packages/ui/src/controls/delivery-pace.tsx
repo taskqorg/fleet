@@ -36,6 +36,8 @@ export type OpenPrFlowInput = {
   number: number;
   openedMs: number;
   taskCode?: string;
+  stage?: string;
+  sinceMs?: number;
 };
 
 type LinkedPoint = { row: number; at: number; pr: number; valueMs: number };
@@ -87,8 +89,10 @@ function buildFlowModel(
   const x = (t: number) => (t - start) / span;
 
   const byId = new Map<number, LiveDeliveryPrFlow>();
+  const openByPr = new Map<number, OpenPrFlowInput>();
   for (const flow of flows) byId.set(flow.pr, flow);
   for (const op of openPrs) {
+    openByPr.set(op.number, op);
     if (!byId.has(op.number)) {
       byId.set(op.number, { pr: op.number, openedMs: op.openedMs });
     }
@@ -100,14 +104,23 @@ function buildFlowModel(
   for (const flow of byId.values()) {
     const o = flow.openedMs / 1000;
     if (!Number.isFinite(o) || o >= end) continue;
+    const active = openByPr.get(flow.pr);
+    const isReleasing = active?.stage === 'releasing';
+    const isInstalling = active?.stage === 'installing';
+    const isActivePostMerge = isReleasing || isInstalling;
     const c = flow.prCiDoneMs ? flow.prCiDoneMs / 1000 : 0;
     const q = flow.enqueuedMs ? flow.enqueuedMs / 1000 : 0;
-    const m = flow.mergedMs ? flow.mergedMs / 1000 : 0;
-    const b = flow.releasedMs ? flow.releasedMs / 1000 : 0;
+    let m = flow.mergedMs ? flow.mergedMs / 1000 : 0;
+    let b = flow.releasedMs ? flow.releasedMs / 1000 : 0;
+    if (isReleasing && !m && active?.sinceMs) m = active.sinceMs / 1000;
+    if (isInstalling && !b && active?.sinceMs) {
+      b = active.sinceMs / 1000;
+      if (!m) m = b;
+    }
     const t = flow.installedMs ? flow.installedMs / 1000 : 0;
     const closed = flow.closedMs ? flow.closedMs / 1000 : 0;
-    const unknown = Boolean(m && !t && (b || m) < end);
-    const stop = t || closed || (unknown ? (b || m) : end);
+    const unknown = Boolean(m && !t && !isActivePostMerge && (b || m) < end);
+    const stop = t || closed || (isActivePostMerge ? end : unknown ? (b || m) : end);
     if (stop <= start) continue;
     if (unknown) missing.push(flow.pr);
 
@@ -213,8 +226,8 @@ function buildFlowModel(
   }
   const bottom = Math.ceil(132 + step * laneCount);
   const h = bottom + (foldOld ? 44 : 28);
-  const startsSeries = bins.map((_, i) => starts[i] ?? 0);
-  const maxStarts = Math.max(1, ...startsSeries);
+  const startsSeries = bins.map((_, i) => starts[i] ?? null);
+  const maxStarts = Math.max(1, ...startsSeries.filter((v): v is number => v != null));
 
   return {
     x, start, end, bars, batches, big, gap, gapMid, bins, tip, at, missing,
@@ -303,7 +316,8 @@ function paintFlowCanvas(
     const l = left + i * step;
     const g = Math.min(2, step * 0.17);
     const bw = Math.max(1, step - g);
-    const sh = m.starts[i] * startScale;
+    const sv = m.starts[i];
+    const sh = sv != null ? sv * startScale : 0;
     if (sh > 0) {
       c.globalAlpha = group ? 0.5 : 1;
       rect(l + g / 2, 35 - Math.max(1, sh), bw, Math.max(1, sh), violet);
@@ -470,7 +484,8 @@ export function DeliveryPace(p: {
       return `#${sel.id}${stText ? ' · ' + stText : ''}${sel.retry ? ' · Retry' : ''}\n${stampSec(sel.o)} → ${stampSec(sel.z)} · ${sel.open ? 'In progress' : sel.closed ? 'Closed' : 'Unknown'}`;
     }
     if (idx >= 0 && b) {
-      return `${stampSec(b.t)} · ${m.starts[idx]} starts · ${m.inst[idx].length} installed\nPeak ${b.n} · ${b.before} pre · ${b.after} post · ${b.older} open ≥24h`;
+      const sv = m.starts[idx];
+      return `${stampSec(b.t)} · ${sv == null ? '–' : sv} starts · ${m.inst[idx].length} installed\nPeak ${b.n} · ${b.before} pre · ${b.after} post · ${b.older} open ≥24h`;
     }
     const gapPart = m.gap > 0 ? `Max gap ${fmtSec(m.gap)}` : 'No install gap';
     const batchPart = m.big ? `Max batch ${m.big[1].length} PR` : 'No batches';

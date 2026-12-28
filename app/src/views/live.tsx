@@ -109,7 +109,7 @@ export function Live(props: { wall: boolean }) {
   const hasFocus = () => Boolean(scopeIds().projectIds?.length);
   const restricted = () => hasFocus() || prefs.value.ignored.length > 0;
 
-  const open = (to: string) => (props.wall ? undefined : () => go(to));
+  const open = (to: string) => (props.wall ? undefined : (opener?: HTMLButtonElement) => go(to, { retainSource: true, opener }));
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
@@ -149,6 +149,12 @@ export function Live(props: { wall: boolean }) {
     if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
     return decisions.data && new Map(decisions.data.questions.filter(question => question.state === 'open' && question.answerEligibility)
       .map(question => [question.id, { eligibility: question.answerEligibility!, code: question.code ?? undefined }] as const));
+  });
+  const decisionsByCode = createMemo(() => {
+    if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
+    return decisions.data && new Map(decisions.data.questions
+      .filter(question => question.state === 'open' && question.code)
+      .map(question => [question.code!, { eligibility: question.answerEligibility, code: question.code ?? undefined, taskId: question.taskId ?? undefined }] as const));
   });
   const decisionsByTask = createMemo(() => {
     if (decisions.state !== 'current' || decisions.awaitingReply || decisions.error || decisions.stale) return undefined;
@@ -917,7 +923,7 @@ export function Live(props: { wall: boolean }) {
   const deliveryStarts = createMemo(() => {
     const chart = figureSeries.runs.data;
     if (!chart || chart.toMs !== chartEnd() || chart.points.length !== chartHours()) return undefined;
-    return chart.points.map(pt => pt.observation.value ?? 0);
+    return chart.points.map(pt => pt.observation.value ?? null);
   });
   const openPrFlows = createMemo(() => {
     const repo = displayedHistory()?.data.repo;
@@ -926,7 +932,13 @@ export function Live(props: { wall: boolean }) {
       const openedMs = timeOf(item.opened ?? item.since);
       if (openedMs == null) return [];
       const task = item.taskId ? taskById().get(item.taskId) : undefined;
-      return [{ number: item.number, openedMs, taskCode: task?.code ?? undefined }];
+      return [{
+        number: item.number,
+        openedMs,
+        taskCode: task?.code ?? undefined,
+        stage: item.stage,
+        sinceMs: timeOf(item.since) ?? undefined,
+      }];
     });
   });
   const ciSummary = () => {
@@ -1134,6 +1146,7 @@ export function Live(props: { wall: boolean }) {
   });
   const signals = () => <Signals rows={checks.data?.problems ?? []} tasks={signalTasks()} offset={offset()}
     decisions={eligibleDecisions() ?? undefined}
+    decisionsByCode={decisionsByCode() ?? undefined}
     decisionsByTask={decisionsByTask() ?? undefined}
     outsideRows={outsideChecks.state === 'current' && !outsideChecks.awaitingReply && !outsideChecks.stale &&
       !outsideChecks.error && !outsideChecks.data?.hasMore && hasFocus()
@@ -1220,7 +1233,7 @@ export function Live(props: { wall: boolean }) {
               attemptsFence={attemptsFence()}
               workFence={workFence()}
               relatedTask={relatedTask()}
-              onOpenTask={path => go(path)}
+              onOpenTask={(path, opener) => go(path, { retainSource: true, opener })}
               onOpenStall={(key, opener) => openStallRow(key, opener, recovery.scope())}
               recoveryPanel={<Show when={!props.wall}>
                 <RecoveryPanel rows={stalls.data?.recovery ?? []}
@@ -1322,9 +1335,13 @@ export function Live(props: { wall: boolean }) {
                           <For each={ciOp.data?.failedJobs ?? []} keyed={j => j.id}>{job =>
                             <div class="av-line">
                               <span>{job().workflow} · {job().name} ({job().runner})</span>
-                              <Show when={job().url} fallback={<span class="mono">{job().conclusion ?? 'failed'}</span>}>
-                                <a href={job().url} target="_blank" rel="noopener noreferrer" class="mono">Open job</a>
-                              </Show>
+                              <span class="mono">
+                                {job().conclusion ?? 'failed'}
+                                <Show when={job().url}>
+                                  {' · '}
+                                  <a href={job().url} target="_blank" rel="noopener noreferrer">Open job</a>
+                                </Show>
+                              </span>
                             </div>
                           }</For>
                         </div>
@@ -1403,7 +1420,7 @@ export function Live(props: { wall: boolean }) {
               entries={events()}
               wall={props.wall}
               relatedTaskId={relatedCurrentTask()?.id}
-              onOpen={href => go(href)}
+              onOpen={(href, opener) => go(href, { retainSource: true, opener })}
             />
           </Show>
         </aside>

@@ -351,17 +351,10 @@ func liveDeliveryPrFlow(pr contract.DeliveryPr, from, now time.Time) (contract.L
 	if pr.QueueRuns > 1 || (pr.PrCiRetried != nil && *pr.PrCiRetried) {
 		flow.Retried = ptr(true)
 	}
-	stopMs := now.UnixMilli()
-	if flow.InstalledMs != nil {
-		stopMs = *flow.InstalledMs
-	} else if flow.MergedMs != nil {
-		if flow.ReleasedMs != nil && *flow.ReleasedMs < now.UnixMilli() {
-			stopMs = *flow.ReleasedMs
-		} else if *flow.MergedMs < now.UnixMilli() {
-			stopMs = *flow.MergedMs
-		}
+	if flow.InstalledMs != nil && *flow.InstalledMs <= from.UnixMilli() {
+		return contract.LiveDeliveryPrFlow{}, false
 	}
-	if stopMs <= from.UnixMilli() {
+	if flow.ClosedMs != nil && *flow.ClosedMs <= from.UnixMilli() {
 		return contract.LiveDeliveryPrFlow{}, false
 	}
 	return flow, true

@@ -55,11 +55,29 @@ function repeatLabel(row: ProblemRow) {
   return undefined;
 }
 
+const NEXT_ACTOR_LABEL: Record<string, string> = {
+  run: 'Running agent',
+  owner: 'Owner',
+  question_recipient: 'Question recipient',
+  observation: 'Watching',
+  coordinator: 'Coordinator',
+  dependency: 'Dependency',
+  duty: 'Duty',
+  unknown: 'Unconfirmed',
+};
+
 function nextOwner(row: ProblemRow) {
   if (row.ownerPaused) return 'Paused';
+  const next = row.responsibility?.next;
+  if (next && next in NEXT_ACTOR_LABEL) return NEXT_ACTOR_LABEL[next];
   if (row.phase === 'watching' || row.phase === 'snoozed') return 'Watching';
   if (row.phase === 'review') return 'Review';
-  return 'Coordinator';
+  return 'Unconfirmed';
+}
+
+function linkedQuestionRef(row: ProblemRow): string | undefined {
+  const exit = row.responsibility?.exits?.find(e => (e.kind === 'question' || e.kind === 'owner_question') && e.ref);
+  return exit?.ref || undefined;
 }
 
 function formatDayTime(iso: string | null | undefined) {
@@ -159,6 +177,7 @@ export function Signals(p: DisclosureMemory & {
   rows: readonly ProblemRow[];
   outsideRows?: readonly ProblemRow[];
   decisions?: ReadonlyMap<string, Decision>;
+  decisionsByCode?: ReadonlyMap<string, Decision>;
   decisionsByTask?: ReadonlyMap<string, Decision>;
   tasks: ReadonlyMap<string, { code: string; title: string }>;
   loaded: boolean;
@@ -169,17 +188,26 @@ export function Signals(p: DisclosureMemory & {
   groupOpen: (key: string) => boolean;
   onGroupToggle: (key: string, open: boolean) => void;
 }) {
-  const linkedDecision = (row: ProblemRow): Decision | undefined => {
+  const lookupDecision = (row: ProblemRow): Decision | undefined => {
     if (row.phase === 'snoozed' || row.linkedQuestionClosed) return undefined;
     if (row.questionId) {
-      const d = p.decisions?.get(row.questionId);
-      if (d?.eligibility === 'eligible' || row.phase === 'escalated') return d ?? { eligibility: 'eligible' };
+      const byId = p.decisions?.get(row.questionId);
+      if (byId) return byId;
+    }
+    const qRef = linkedQuestionRef(row);
+    if (qRef) {
+      const byCode = p.decisionsByCode?.get(qRef);
+      if (byCode) return byCode;
     }
     const taskId = (row.data as { taskId?: unknown } | null)?.taskId;
     if (typeof taskId === 'string' && taskId) {
       return p.decisionsByTask?.get(taskId);
     }
     return undefined;
+  };
+  const linkedDecision = (row: ProblemRow): Decision | undefined => {
+    const d = lookupDecision(row);
+    return d?.eligibility === 'eligible' ? d : undefined;
   };
   const bucket = (row: ProblemRow) =>
     linkedDecision(row)
@@ -217,9 +245,13 @@ export function Signals(p: DisclosureMemory & {
 
   const confirmed = () => p.loaded && !p.kept && !p.partial && !p.failed;
   const eligibilityKnown = (rows: readonly ProblemRow[]) => rows.every(row => {
-    if (!row.questionId || row.linkedQuestionClosed || row.phase === 'snoozed') return true;
-    const state = p.decisions?.get(row.questionId)?.eligibility;
-    return state && state !== 'unknown' && state !== 'unavailable';
+    if (row.linkedQuestionClosed || row.phase === 'snoozed') return true;
+    const hasQuestionLink = Boolean(row.questionId || linkedQuestionRef(row));
+    const taskId = (row.data as { taskId?: unknown } | null)?.taskId;
+    const byTask = typeof taskId === 'string' && taskId ? p.decisionsByTask?.get(taskId) : undefined;
+    if (!hasQuestionLink && !byTask) return true;
+    const state = lookupDecision(row)?.eligibility;
+    return !!state && state !== 'unknown' && state !== 'unavailable';
   });
   const scopedKnown = () => confirmed() && eligibilityKnown(p.rows);
   const workingAndWatchingKnown = () => confirmed() && eligibilityKnown(

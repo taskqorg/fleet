@@ -16,6 +16,17 @@ const LIFE: Record<Entry['outcome'], Life> = {
 const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
 
+const READ_TOOL_RE = /(?:^|_)(?:get|list|status|search|history|schema|query|read|logs|state|timers|count|view|check|capabilities|projects|issues|events|comments|apps|stacktrace|presets|handoffs|context|indices|series|expand|time|diagnose|catalogue|questions|grants)$/;
+
+function isReadOnlyTool(tool: string): boolean {
+  const name = tool.split(' · ')[0].trim().toLowerCase();
+  if (!name) return true;
+  if (/(?:create|update|delete|remove|add|save|send|ask|reply|start|stop|kill|cancel|close|merge|publish|mark|rerun|cleanup|record|attach|command|withdraw|rename|fork|resume|transition|done|report|request|write|edit|set|put|post|patch|approve|reject|dismiss|resolve|reopen|hold|release|snooze|pause|assign)/.test(name)) {
+    return false;
+  }
+  return READ_TOOL_RE.test(name);
+}
+
 function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; readOp?: string; statusText?: string } {
   if (e.outcome === 'failed') {
     return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: e.verb ? `Failed · ${e.verb}` : 'Failed' };
@@ -24,10 +35,14 @@ function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName;
     return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
   }
   const outsidePrefix = 'Outside agent · ';
-  const isRead = e.kind === 'run' && (e.detail?.executionKind === 'tool_run' || e.title.startsWith(outsidePrefix));
-  if (isRead) {
-    const readOp = e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
-    return { row: 1, tone: 'read', icon: 'terminal', readOp };
+  const isToolRun = e.kind === 'run' && (e.detail?.executionKind === 'tool_run' || e.title.startsWith(outsidePrefix));
+  if (isToolRun) {
+    const toolLabel = e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
+    const rawTool = typeof e.detail?.tool === 'string' && e.detail.tool ? e.detail.tool : toolLabel;
+    if (isReadOnlyTool(rawTool)) {
+      return { row: 1, tone: 'read', icon: 'terminal', readOp: toolLabel };
+    }
+    return { row: 2, tone: 'change', icon: 'terminal', statusText: e.verb ? `Changed · ${e.verb}` : 'Changed' };
   }
   if (e.kind === 'task' && (e.verb === 'completed' || e.outcome === 'ok')) {
     return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${e.verb}` };
@@ -43,7 +58,7 @@ export function LiveFeedSection(p: {
   entries: readonly Entry[];
   wall: boolean;
   relatedTaskId?: string;
-  onOpen: (href: string) => void;
+  onOpen: (href: string, opener?: HTMLButtonElement) => void;
 }) {
   const [chosenSeq, setChosenSeq] = createSignal<number | null>(null);
   const items = createMemo(() => p.entries.slice(0, 20).map((entry, idx) => ({
@@ -88,7 +103,7 @@ export function LiveFeedSection(p: {
         const open = () => {
           if (p.wall) return undefined;
           const href = to();
-          if (href) return () => p.onOpen(href);
+          if (href) return (opener: HTMLButtonElement) => p.onOpen(href, opener);
           return () => setChosenSeq(chosen() ? null : e().seq);
         };
         return <LiveRow kind="event" layout="work"

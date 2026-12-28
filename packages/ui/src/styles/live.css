@@ -1840,6 +1840,19 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   list-style: none;
   cursor: pointer;
 }
+.live .live-signals-list .unit.bots > summary {
+  grid-template-columns: var(--section-rail) auto minmax(0, 1fr);
+}
+.live .live-signals-list .unit.bots > summary > span:nth-child(2) {
+  white-space: nowrap;
+}
+.live .live-signals-list .unit.bots > summary > .end {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+}
 .live .live-signals-list .incident > summary > span:nth-child(2) {
   overflow: hidden;
   text-overflow: ellipsis;
