@@ -67,10 +67,7 @@ func deliveryCheckOperations(profile json.RawMessage, person *Person, reads []st
 	if !agentView[dispatchAgentProfile](profile).FleetOperations {
 		return out, "The profile of this check has no Fleet operations."
 	}
-	// The summary saves no measurement: a check named only by it also gets the read that does.
-	if !slices.Contains(reads, "telemetry_query") && !slices.Contains(reads, "telemetry_trace") {
-		reads = append(slices.Clone(reads), "telemetry_query")
-	}
+	reads = measuringReads(reads)
 	for _, op := range fleetOperationsFor(person, false) {
 		if slices.Contains(reads, op.Name) {
 			out = append(out, op)
@@ -80,6 +77,14 @@ func deliveryCheckOperations(profile json.RawMessage, person *Person, reads []st
 		return []agentOperation{}, "The task director may not call " + strings.Join(reads, ", ") + "."
 	}
 	return out, ""
+}
+
+// measuringReads: the summary saves no measurement, so a check named only by it also gets the read that does.
+func measuringReads(reads []string) []string {
+	if slices.Contains(reads, "telemetry_query") || slices.Contains(reads, "telemetry_trace") {
+		return reads
+	}
+	return append(slices.Clone(reads), "telemetry_query")
 }
 
 // deliveryCheckVerifier picks the project role that runs the check: pm first, then by name, never the profile that
@@ -135,7 +140,7 @@ func deliveryCheckVerifier(q *Request, t db.Task, gap *agentExecution, reads []s
 // admitRoleDeliveryCheck starts the check in its own read session of the verifier's role. The author's conversation
 // and originals stay as they are.
 func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestID, input, key string, reads []string, v deliveryVerifier, placement deliveryCheckPlacement) (*agentExecution, error) {
-	input += "\nThis run has these Fleet reads for the check: " + strings.Join(reads, ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass." +
+	input += "\nThis run has these Fleet reads for the check: " + strings.Join(measuringReads(reads), ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass." +
 		" Fleet saves each telemetry_query and telemetry_trace reply; its measurement says complete or why not. Read a closed window that starts after the installation and ends before now." +
 		" A passing summary names each measurement behind it on its own line, Measurement: <id>, at least one with a count above zero, and states the unit, the denominator and the comparison."
 	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
