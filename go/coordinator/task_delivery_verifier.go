@@ -1,0 +1,167 @@
+// Who may run a delivery check that needs Fleet telemetry (docs/contracts/task-lifecycle.md, Verifier role).
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+
+	"fleet/coordinator/db"
+)
+
+const (
+	deliveryCheckField = "deliveryCheck" // session payload; queries/task_lifecycle.sql reads its key
+	deliveryNoVerifier = "no_verifier"
+)
+
+// deliveryTelemetryReads: the Fleet reads a check run can get. A run gets only those its gap report named.
+var deliveryTelemetryReads = []string{"telemetry_query", "telemetry_summary", "telemetry_trace"}
+
+type deliveryCheckSession struct {
+	Key    string   `json:"key"`
+	Source string   `json:"source"` // the conversation that reported the gap
+	Reads  []string `json:"reads"`
+}
+
+type deliveryVerifier struct {
+	role, profileID string
+	profile         rawObject
+}
+
+func deliveryCheckOf(rest recordRest) *deliveryCheckSession {
+	var c deliveryCheckSession
+	if json.Unmarshal(rest[deliveryCheckField], &c) != nil || c.Key == "" {
+		return nil
+	}
+	return &c
+}
+
+// deliveryRoleReads: the reads a non-visual gap report names, nil unless every capability it names is such a read.
+func deliveryRoleReads(t db.Task, summary string) []string {
+	if designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t) {
+		return nil
+	}
+	var reads []string
+	for _, line := range strings.Split(strings.ToLower(summary), "\n") {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || name != "missing capability" {
+			continue
+		}
+		read := strings.TrimPrefix(strings.TrimSpace(value), "tool:")
+		if !slices.Contains(deliveryTelemetryReads, read) {
+			return nil
+		}
+		reads = append(reads, read)
+	}
+	slices.Sort(reads)
+	return slices.Compact(reads)
+}
+
+// deliveryCheckOperations: the reads as tools of this profile and director, or why the run gets none.
+func deliveryCheckOperations(profile json.RawMessage, person *Person, reads []string) ([]agentOperation, string) {
+	out := []agentOperation{}
+	if person == nil || isViewer(person) {
+		return out, "The task director has no right to run Fleet reads."
+	}
+	if !agentView[dispatchAgentProfile](profile).FleetOperations {
+		return out, "The profile of this check has no Fleet operations."
+	}
+	for _, op := range fleetOperationsFor(person, false) {
+		if slices.Contains(reads, op.Name) {
+			out = append(out, op)
+		}
+	}
+	if len(out) != len(reads) {
+		return []agentOperation{}, "The task director may not call " + strings.Join(reads, ", ") + "."
+	}
+	return out, ""
+}
+
+// deliveryCheckVerifier picks the project role that runs the check: pm first, then by name, never the profile that
+// reported the gap. A refusal says why nobody can and who is responsible.
+func deliveryCheckVerifier(q *Request, t db.Task, gap *agentExecution, reads []string) (deliveryVerifier, string, error) {
+	var none deliveryVerifier
+	s, err := sessionMaybe(q, gap.SessionID)
+	if err != nil {
+		return none, "", err
+	}
+	director := deref(t.DirectedBy)
+	if director == "" && s != nil {
+		director = s.DirectedBy
+	}
+	refuse := func(why string) (deliveryVerifier, string, error) {
+		return none, "No verifier can read " + strings.Join(reads, ", ") + ": " + why + " Responsible: the task director " + director + ".", nil
+	}
+	project := deref(t.ProjectID)
+	person, err := resolvePersonLive(q, director)
+	if err != nil {
+		return none, "", err
+	}
+	if person == nil || isViewer(person) || !mayAccessProjectID(person, project) {
+		return refuse("the director has no write access to the project.")
+	}
+	failed, _ := profileOf(gap.AgentConfig)
+	roles := presetSettingsOf(projectSettingsOf(q, project)).Roles
+	names := slices.Sorted(maps.Keys(roles))
+	if i := slices.Index(names, "pm"); i > 0 {
+		names = slices.Insert(slices.Delete(names, i, i+1), 0, "pm")
+	}
+	why := "no role of project " + project + " maps another profile with Fleet operations."
+	for _, role := range names {
+		id := roles[role]
+		if id == failed.ID || fleetDesigner(project, id) {
+			continue
+		}
+		profile := roleProfile(q, id)
+		if profile == nil {
+			continue
+		}
+		if _, refusal := deliveryCheckOperations(jsonBytes(profile), person, reads); refusal != "" {
+			if agentView[dispatchAgentProfile](jsonBytes(profile)).FleetOperations {
+				why = refusal
+			}
+			continue
+		}
+		return deliveryVerifier{role: role, profileID: id, profile: profile}, "", nil
+	}
+	return refuse(why)
+}
+
+// admitRoleDeliveryCheck starts the check in its own read session of the verifier's role. The author's conversation
+// and originals stay as they are.
+func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestID, input, key string, reads []string, v deliveryVerifier, placement deliveryCheckPlacement) (*agentExecution, error) {
+	input += "\nThis run has these Fleet reads for the check: " + strings.Join(reads, ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass."
+	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
+		return admitFreshDeliveryCheck(q, t, gap, requestID, input, func(s *agentSession) {
+			s.Role, s.RoleProfile, s.AgentConfig = v.role, v.profileID, jsonBytes(v.profile)
+			s.ModelBinding, s.Account, s.SiteTargetID = nil, "", ""
+			s.rest = recordRest{deliveryCheckField: jsonBytes(deliveryCheckSession{Key: key, Source: gap.SessionID, Reads: reads})}
+		})
+	})
+}
+
+// deliveryCheckWriteRefusal reads the right again when the check's affirmative report is written.
+func deliveryCheckWriteRefusal(q *Request, executionID string) (string, error) {
+	e, err := executionMaybe(q, executionID)
+	if err != nil || e == nil {
+		return "", err
+	}
+	s, err := sessionMaybe(q, e.SessionID)
+	if err != nil || s == nil {
+		return "", err
+	}
+	check := deliveryCheckOf(s.rest)
+	if check == nil {
+		return "", nil
+	}
+	person, err := resolvePersonLive(q, s.DirectedBy)
+	if err != nil {
+		return "", err
+	}
+	if person != nil && !mayAccessProjectID(person, s.ProjectID) {
+		person = nil
+	}
+	_, refusal := deliveryCheckOperations(e.AgentConfig, person, check.Reads)
+	return refusal, nil
+}
