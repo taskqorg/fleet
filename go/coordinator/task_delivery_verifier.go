@@ -3,12 +3,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -253,4 +256,63 @@ func deliveryCheckWriteRefusal(q *Request, executionID, key, summary string) (st
 		return "", err
 	}
 	return measurementRefusal(q, executionID, deref(link.TaskID), key, summary)
+}
+
+var deliveryNamedRead = regexp.MustCompile(`\b(?:telemetry_(?:query|summary|trace)|problem_(?:get|history))\b`)
+
+// deliveryAhead: who could run the installed check, said before publication. reads is nil when nothing is to be said.
+type deliveryAhead struct {
+	reads         []string
+	role, message string
+}
+
+// deliveryVerifierAhead applies the check's own selection to the reads a non-visual live check names, while no delivery
+// is retained. It stores and reserves nothing: the start and the report read the rights again.
+func deliveryVerifierAhead(q *Request, t db.Task, author *agentExecution) (deliveryAhead, error) {
+	var none deliveryAhead
+	if designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t) || t.AcceptedAt != nil || !openTask[string(t.State)] {
+		return none, nil
+	}
+	// A criterion Fleet cannot read names no operation; the installed check says what is wrong with it.
+	requirement, _ := taskLiveCheck(t)
+	reads := deliveryNamedRead.FindAllString(requirement, -1)
+	if len(reads) == 0 {
+		return none, nil
+	}
+	slices.Sort(reads)
+	reads = slices.Compact(reads)
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	if err == nil && proof.VerificationKey != "" {
+		return none, nil
+	}
+	v, refusal, err := deliveryCheckVerifier(q, t, author, reads)
+	if err != nil {
+		return none, err
+	}
+	if refusal != "" {
+		return deliveryAhead{reads: reads, message: refusal}, nil
+	}
+	return deliveryAhead{reads: reads, role: v.role, message: "Role " + v.role + " can now read " +
+		strings.Join(measuringReads(reads), ", ") + " for the installed live check, save the result and report it for acceptance." +
+		" Nothing is reserved: the rights are read again when the check starts and when its report is written."}, nil
+}
+
+// deliveryVerifierNotice is the same answer for the text of the run that will publish the change.
+func deliveryVerifierNotice(q *Request, taskID, sessionID string) (string, error) {
+	s, err := sessionMaybe(q, sessionID)
+	if err != nil || s == nil || s.Role != "worker" || deliveryCheckOf(s.rest) != nil {
+		return "", err
+	}
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return "", err
+	}
+	ahead, err := deliveryVerifierAhead(q, t, &agentExecution{SessionID: s.ID, AgentConfig: s.AgentConfig})
+	if err != nil || ahead.reads == nil {
+		return "", err
+	}
+	return "Live check verifier, before publication: " + ahead.message, nil
 }
