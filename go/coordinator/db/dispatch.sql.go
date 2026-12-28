@@ -1804,31 +1804,36 @@ func (q *Queries) DispWaitReason(ctx context.Context, arg DispWaitReasonParams) 
 }
 
 const dispWorktreeRemoved = `-- name: DispWorktreeRemoved :one
-SELECT EXISTS(SELECT 1 FROM event ev JOIN execution e ON e.id=ev.execution_id
- WHERE e.session_id=$1::text AND e.host_id=$2::text
-  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=$3::text
-  AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
-  AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
-  AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=$4::text))::boolean
+SELECT EXISTS(SELECT 1 FROM (SELECT ev.execution_id FROM event ev
+  WHERE ev.session_id=$1::text
+   AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+   AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
+   AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=$2::text)
+  OFFSET 0) t JOIN execution e ON e.id=t.execution_id
+ WHERE e.session_id=$1::text AND e.host_id=$3::text
+  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=$4::text)::boolean
 `
 
 type DispWorktreeRemovedParams struct {
 	SessionID    string
+	ReportedBy   string
 	HostID       string
 	WorkspaceKey string
-	ReportedBy   string
 }
 
 // A teardown removed the session's worktree on this host and workspace after the run that last reported its native
 // session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
 // binding marker, so it refuses to resume that native session. Both times are taken on the coordinator's side (the
 // event's arrival and the run's start or end receipt), not on the host.
+// It runs under the global write queue, so it starts from the session's events since that time (event_activity),
+// never from every run of the session: a run's data is read only for a run with such a teardown (OFFSET 0 keeps that
+// order). An event's session_id is its execution's (host_events.go ingestIn writes it from the execution).
 func (q *Queries) DispWorktreeRemoved(ctx context.Context, arg DispWorktreeRemovedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, dispWorktreeRemoved,
 		arg.SessionID,
+		arg.ReportedBy,
 		arg.HostID,
 		arg.WorkspaceKey,
-		arg.ReportedBy,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)

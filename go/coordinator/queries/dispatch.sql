@@ -194,12 +194,17 @@ SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','
 -- session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
 -- binding marker, so it refuses to resume that native session. Both times are taken on the coordinator's side (the
 -- event's arrival and the run's start or end receipt), not on the host.
-SELECT EXISTS(SELECT 1 FROM event ev JOIN execution e ON e.id=ev.execution_id
+-- It runs under the global write queue, so it starts from the session's events since that time (event_activity),
+-- never from every run of the session: a run's data is read only for a run with such a teardown (OFFSET 0 keeps that
+-- order). An event's session_id is its execution's (host_events.go ingestIn writes it from the execution).
+SELECT EXISTS(SELECT 1 FROM (SELECT ev.execution_id FROM event ev
+  WHERE ev.session_id=sqlc.arg(session_id)::text
+   AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+   AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
+   AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=sqlc.arg(reported_by)::text)
+  OFFSET 0) t JOIN execution e ON e.id=t.execution_id
  WHERE e.session_id=sqlc.arg(session_id)::text AND e.host_id=sqlc.arg(host_id)::text
-  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=sqlc.arg(workspace_key)::text
-  AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
-  AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
-  AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=sqlc.arg(reported_by)::text))::boolean;
+  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=sqlc.arg(workspace_key)::text)::boolean;
 
 -- name: DispStartNamedCheckout :one
 -- The execution was started with a host checkout, so its native session began in a worktree.
