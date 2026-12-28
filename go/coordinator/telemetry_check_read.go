@@ -24,7 +24,10 @@ const (
 
 var measurementLine = regexp.MustCompile("(?m)^[ \t]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)?Measurement:[ \t]*`?([0-9a-zA-Z-]+)")
 
-type telemetryCheck struct{ execution, project, task, key, director string }
+type telemetryCheck struct {
+	execution, project, task, key, director string
+	subject                                 liveCheckSubject
+}
 
 type telemetryMeasurementFacts struct {
 	contract.TelemetryMeasurement
@@ -58,7 +61,12 @@ func telemetryCheckRun(q *Request) (*telemetryCheck, error) {
 			return err
 		}
 		out = &telemetryCheck{execution: eid, project: deref(link.ProjectID), task: deref(link.TaskID), key: check.Key, director: s.DirectedBy}
-		return nil
+		t, err := taskLoad(tq, out.task)
+		if err != nil {
+			return err
+		}
+		out.subject, err = liveCheckSubjectFor(tq, t)
+		return err
 	})
 	if out != nil {
 		q.hubSpanProjects = []string{out.project}
@@ -69,19 +77,11 @@ func telemetryCheckRun(q *Request) (*telemetryCheck, error) {
 // saveTelemetryMeasurement stores one read once, apart from any conclusion. m carries what the reply itself says; reason
 // is already set when the reply is not whole.
 func saveTelemetryMeasurement(q *Request, c *telemetryCheck, m contract.TelemetryMeasurement, from, to time.Time, request, reply any) (*contract.TelemetryMeasurement, error) {
-	at := time.Now().UTC()
-	var subject liveCheckSubject
-	if err := q.app.store.Read(q.ctx(), q, func(tq *Request) error {
-		t, err := taskLoad(tq, c.task)
-		if err != nil {
-			return err
-		}
-		subject, err = liveCheckSubjectFor(tq, t)
-		return err
-	}); err != nil {
+	at, subject := time.Now().UTC(), c.subject
+	sample, err := redactSample(reply)
+	if err != nil {
 		return nil, err
 	}
-	sample := contract.RedactSecrets(string(jsonBytes(reply)))
 	pr := subject.delivery
 	why := func(reason string) {
 		if m.Reason == nil {
@@ -119,7 +119,7 @@ func saveTelemetryMeasurement(q *Request, c *telemetryCheck, m contract.Telemetr
 	m.From, m.To, m.ObservedAt, m.CheckKey = stamp(from), stamp(to), stamp(at), ptr(c.key)
 	m.Release, m.HeadSha, m.MergeSha, m.InstalledAt = strPtr(pr.Release), strPtr(pr.HeadSHA), strPtr(pr.MergeSHA), stamp(subject.installedAt)
 	m.Unit, m.Complete = "span", m.Reason == nil
-	err := q.app.store.Write(q.ctx(), q, nil, func(tq *Request) error {
+	err = q.app.store.Write(q.ctx(), q, nil, func(tq *Request) error {
 		n, err := tq.db().TelemetryCheckReadCount(tq.ctx(), c.execution)
 		if err != nil {
 			return err
@@ -139,6 +139,37 @@ func saveTelemetryMeasurement(q *Request, c *telemetryCheck, m contract.Telemetr
 		})
 	})
 	return &m, err
+}
+
+// redactSample redacts each string value before serializing, so the stored sample stays readable. A value whose name
+// alone marks it as a credential is redacted whole.
+func redactSample(reply any) (string, error) {
+	var v any
+	if err := json.Unmarshal(jsonBytes(reply), &v); err != nil {
+		return "", err
+	}
+	var walk func(name string, v any) any
+	walk = func(name string, v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, child := range x {
+				x[k] = walk(k, child)
+			}
+		case []any:
+			for i, child := range x {
+				x[i] = walk(name, child)
+			}
+		case string:
+			if r := contract.RedactSecrets(x); r != x {
+				return r
+			}
+			if pair := string(jsonBytes(map[string]string{name: x})); contract.RedactSecrets(pair) != pair {
+				return "[redacted]"
+			}
+		}
+		return v
+	}
+	return string(jsonBytes(walk("", v))), nil
 }
 
 // readTelemetryMeasurement returns the saved facts to the project's readers, and the sample to its director or a

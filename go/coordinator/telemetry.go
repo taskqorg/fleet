@@ -1337,6 +1337,11 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 	if err != nil {
 		return out, err
 	}
+	// A check's window after the installation counts only work that began on it, not what was still running then.
+	if from, err := time.Parse(time.RFC3339, deref(r.From)); check != nil && err == nil && !check.subject.installedAt.IsZero() && !from.Before(check.subject.installedAt) {
+		params["installed"] = check.subject.installedAt.UTC().Format(obs.TimeFormat)
+		where += " AND start >= {installed:DateTime64(6, 'UTC')}"
+	}
 	if spanStore == nil {
 		return out, fail(503, "Span store unavailable")
 	}
