@@ -100,11 +100,20 @@ func (q *Queries) ProblemTakeoverStatus(ctx context.Context, id string) (Problem
 
 const problemTakeoverWait = `-- name: ProblemTakeoverWait :one
 SELECT coalesce(o.fingerprint, '')::text
-FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting WHERE p.id = $1::text
+FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting AND NOT EXISTS (
+ SELECT 1 FROM unnest($1::text[]) r(ref) WHERE NOT EXISTS (SELECT 1 FROM problem_wait_subjects(p) w
+  WHERE upper(w.ref) = upper(r.ref) AND w.kind <> 'notice' AND NOT w.unconfirmed))
+WHERE p.id = $2::text
 `
 
-func (q *Queries) ProblemTakeoverWait(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, problemTakeoverWait, id)
+type ProblemTakeoverWaitParams struct {
+	Refs []string
+	ID   string
+}
+
+// Empty unless the Problem waits now and every reference in refs is among what it waits for, both read in one statement.
+func (q *Queries) ProblemTakeoverWait(ctx context.Context, arg ProblemTakeoverWaitParams) (string, error) {
+	row := q.db.QueryRow(ctx, problemTakeoverWait, arg.Refs, arg.ID)
 	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
