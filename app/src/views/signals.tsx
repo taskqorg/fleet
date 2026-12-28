@@ -274,8 +274,15 @@ export function Signals(p: DisclosureMemory & {
     const problem = row.problem;
     const key = 'signal:' + problem.code;
     const owner = problem.ownerName ?? (problem.ownerBotId ? 'Owner' : 'System');
-    const tracked = problem.trackedTaskCode || row.task?.code || problem.note?.match(/\bT-[A-Z0-9]+-\d+\b/)?.[0];
-    const nextStep = firstNoteLine(problem.note) || problem.impact?.symptom || '';
+    const tracked = problem.trackedTaskCode || row.task?.code
+      || problem.work?.match(/\bT-[A-Z0-9]+-\d+\b/)?.[0]
+      || problem.note?.match(/\bT-[A-Z0-9]+-\d+\b/)?.[0];
+    const workLine = firstNoteLine(problem.work)
+      .replace(/^T-[A-Z0-9]+-\d+\s*(?:[·:-]\s*)?/, '')
+      .replace(/https?:\/\/\S+/g, '')
+      .trim();
+    const noteFirst = firstNoteLine(problem.note).split(/\.\s+/)[0]?.trim() || '';
+    const nextStep = workLine || noteFirst || problem.impact?.symptom || '';
     const rep = repeatLabel(problem);
     return <>
       <Disclosure cls="unit incident" open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
