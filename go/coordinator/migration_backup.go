@@ -100,7 +100,7 @@ var reviewedTriggers = map[string]string{
 	"fleet_inherit_tombstone":          "ede3a6cf2ffc6aaa", // own new row
 	"fleet_lab_trial_execution":        "c54517c4234b782f", // recomputes lab_trial from the run; derived
 	"fleet_limit_reading_latest":       "04a5facd326f08f8", // recomputes limit_reading_latest from event; derived
-	"fleet_quota_reading_latest":       "8e705bae6f4a959c", // recomputes quota_reading_latest from event; derived
+	"fleet_quota_reading_latest":       "5a503de11f6ff2fd", // recomputes quota_reading_latest from event; derived
 	"fleet_live_execution_hour_dirty":  "31cc15d9590b8cd6", // appends invalidations of derived hourly counts
 	"fleet_note_append_only":           "1554387552f7eb4a", // only refuses
 	"fleet_resource_summary_change":    "63c037405859913f", // appends to change and wake_outbox
