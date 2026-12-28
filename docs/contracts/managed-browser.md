@@ -107,8 +107,32 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.
   See [scene capture](../../packages/ui/book/README.md#capture).
+- `screenshot` captures PNGs on a granted loopback preview, private scene, or opted-in HTTPS site under the
+  existing scope, grant, and project boundaries.
+  - `{}` captures the current viewport as one PNG. `{selector}` captures a unique simple element as one PNG
+    using Playwright's element screenshot; use it only for elements that fit without internal scrolling or
+    sticky-chrome clipping. Both keep their flat `{path, width, height, ...}` reply.
+  - Optional `full: true` captures a unique target (a block or a vertical scrollport itself) or, without
+    `selector`, the document. On an ordinary scrolling document, `{full: true}` uses full-page capture; when
+    content scrolls inside an inner container (such as `.work-route` on Live), pass that scrollport's
+    `selector` explicitly (without it, `{full: true}` reports `partial` with `reason: "inner-scrollport"`).
+  - For a block target that fits in one unobstructed scrollport window, the adapter positions it once from top
+    to bottom clear of sticky/fixed top and bottom chrome and captures one original PNG clipped to the target.
+  - When a block or vertical scrollport is taller than one unobstructed window, the adapter captures a bounded
+    ordered sequence (up to 12 frames) of original PNGs with vertical overlap, per-frame CSS clip coordinates,
+    scroll offsets, covered content range, and dimensions. Every frame is clipped to the target (no pixels
+    outside the target) and keeps the same protected PNG marker and per-frame `browser-capture` observation
+    receipt on opted-in sites.
+  - The reply reports `status` (`complete` or `partial`) and `complete` (boolean), with a fixed `reason` when
+    `partial` (`frame-limit`, `unstable-geometry`, `occluded`, `virtualized`, `horizontal-clip`,
+    `scroll-stalled`, `coverage-gap`, or `inner-scrollport`). Completeness is never claimed without proven
+    contiguous coverage and stable geometry.
+  - Full capture never changes CSS, page zoom, or scale, performs no clicks, and does not stitch images. It
+    restores the original scroll positions and focused element on exit and stops immediately if the main frame
+    navigates or leaves scope.
 - Fleet Lab can opt into `capture_matrix` on granted loopback previews. Each ordered frame specifies its URL,
-  desktop or mobile viewport, color scheme, page assertion, and viewport or selector PNG capture. The adapter
+  desktop or mobile viewport, color scheme, page assertion, and viewport or selector PNG capture (`{}` or
+  `{selector}` only; `full` is refused so matrix semantics stay unchanged). The adapter
   captures only after the assertion returns `true` and returns frame status and any PNG path. It stops at the
   first unsuccessful frame. An adapter restart in the same execution can reuse the contiguous completed
   prefix for the same candidate SHA, fixture data digest, and ordered frame recipe. The caller pins the served
