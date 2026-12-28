@@ -1301,7 +1301,7 @@ export function Live(props: { wall: boolean }) {
                   <Button cls={routeIssues() || ciIssues() ? 'live-delivery-checks alerted' : 'live-delivery-checks'} kind="quiet"
                     label={checksLabel()} expanded={checksOpen()}
                     controls={checksOpen() ? 'live-delivery-checks' : undefined} returnKey="checks"
-                    onClick={() => { const next = !checksOpen(); setChecksToggled(next); savePanel('live-delivery-checks', next); rememberExpanded('checks', next); }} />
+                    onClick={() => { const next = !checksOpen(); setChecksToggled(next); savePanel('live-delivery-checks', next, failedCI() > 0); rememberExpanded('checks', next); }} />
                 </Show>
               </div>
               <Show when={props.wall || checksOpen()}>
