@@ -589,7 +589,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	confirmedClosed := o.closed && readErr == nil
 	readinessSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.readiness")
-	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, "", nil, confirmedClosed)
+	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, "", nil, confirmedClosed, nil)
 	readinessSpan.End(nil) // timing only: no error data in the span
 	if err := readinessErr; err != nil {
 		var refusal *HTTPError

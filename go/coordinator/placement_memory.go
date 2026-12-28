@@ -167,6 +167,14 @@ func lastStartedTaskTurn(q *Request, taskID, sessionID *string) (*agentExecution
 	return executionMaybe(q, id)
 }
 
+func taskRecoveryOOMSource(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (*agentExecution, *oomRetry, error) {
+	run, err := executionMaybe(q, latest.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return automaticOOMSource(q, run, t.ID, latest.StartedAt != nil)
+}
+
 func automaticOOMSource(q *Request, run *agentExecution, taskID string, started bool) (*agentExecution, *oomRetry, error) {
 	retry, err := automaticOOMRetry(run, started)
 	if err != nil || retry != nil || run == nil || run.Dispatch == nil || started || run.State != "failed" {

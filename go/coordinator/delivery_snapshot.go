@@ -111,6 +111,9 @@ func deliveryRestore(ctx context.Context, a *App) {
 	deliveryMu.Lock()
 	if deliveryLast.source == contract.DeliverySourceNone {
 		deliveryLast = s.state()
+		for _, repo := range deliveryLast.repos {
+			repo.restored = true
+		}
 		deliveryPendingNotification = nil
 		if s.NotificationBaseline != nil {
 			deliveryPendingNotification = &deliveryNotificationRetry{

@@ -131,7 +131,8 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, recordRefusal(err)
 		}
 	}
-	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ""); err != nil {
+	var draftMarker string
+	if err := recoveryControlReadyWithCache(q, t, latest, kind, action, true, operatorRetry, "", nil, false, &draftMarker); err != nil {
 		return out, recordRefusal(err)
 	}
 	var authorityDecision, auditNote string
@@ -177,7 +178,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		if operatorRetry {
 			operatorRequestID = fmt.Sprintf("recover:operator:%s:%d", p.ID, p.Reopened)
 		}
-		out.ExecutionId, err = retryTaskRecoveryFor(q, t, latest, kind, reason, operatorRequestID, closedProblem)
+		out.ExecutionId, err = retryTaskRecoveryFor(q, t, latest, kind, reason, operatorRequestID, closedProblem, draftMarker)
 		if kind == recoveryExhaustedStall {
 			auditNote = recoveryExhaustedStall
 		}
@@ -558,10 +559,10 @@ func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCac
 }
 
 func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
-	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil, false)
+	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil, false, nil)
 }
 
-func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache, confirmedClosed bool) error {
+func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache, confirmedClosed bool, draftRetryMarker *string) error {
 	if t.State == db.TaskStateFailed && action != "complete_with_gap" {
 		return fail(409, "Only delivery gap recovery can change a failed task")
 	}
@@ -738,9 +739,12 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if action != "offer" && action != reconcileDeliveryProof && kind != prCIRecovery {
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
 		if err == nil && action == "retry" && stage == contract.DeliveryStagePrOpen {
-			var unfinished bool
-			if unfinished, err = unfinishedDraftChange(q, t, latest); unfinished {
-				stage = "" // the run's own draft is not delivery that waits for proof; the retry continues it
+			var marker string
+			if marker, err = explicitDraftRecoveryMarker(q, t, latest); marker != "" {
+				stage = ""
+				if draftRetryMarker != nil {
+					*draftRetryMarker = marker
+				}
 			}
 		}
 		if err != nil {
@@ -862,6 +866,56 @@ func unfinishedDraftChange(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	}
 	c, err := pendingRecoveryDeliveryChange(q, t)
 	return err == nil && c.stage == contract.DeliveryStagePrOpen && c.draft, err
+}
+
+// An explicit retry is eligible only while the original writer's exact draft
+// is confirmed. The accepted identity is carried into the start check.
+func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (string, error) {
+	change, err := pendingRecoveryDeliveryChange(q, t)
+	if err != nil || change.stage != contract.DeliveryStagePrOpen {
+		return "", err
+	}
+	if !change.draft || !recoveryTurnUnfinished(latest) {
+		return "", errRecoveryDeliveryPending
+	}
+	if latest.SessionID == nil || branchSession(change.branch) != *latest.SessionID {
+		return "", fail(409, "The open draft does not belong to the original worker session")
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	marker, err := confirmDraftRecoveryStart(q, t, proof, selectedDraftRecoveryMarker(change))
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := taskRecoveryOOMSource(q, t, latest); err != nil {
+		return "", err
+	}
+	return marker, nil
+}
+
+func failedRetryOfOpenChange(t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, change selectedDeliveryChange) bool {
+	return failedRecoveryDeliveryStage(change.stage) && proof.TaskID == t.ID && deref(proof.ProjectID) == deref(t.ProjectID) &&
+		pr.Stage == string(contract.DeliveryStagePrOpen) && !pr.Delivered && validCommitSHA(pr.HeadSHA) &&
+		change.number == pr.Number && strings.EqualFold(change.repo, pr.Repo) && strings.EqualFold(change.url, pr.URL) &&
+		change.branch == pr.Branch && change.head == pr.HeadSHA
+}
+
+// The observer may persist the already selected failure after this retry was
+// admitted. Accept either delivery key for that one revision during the handoff.
+func failedRetryDeliveryProgress(q *Request, t db.Task, progress []string) ([]string, error) {
+	proof, pr, exists, err := (*recoveryReadinessCache)(nil).loadProof(q, t)
+	if err != nil || !exists || pr.Stage != string(contract.DeliveryStagePrOpen) {
+		return progress, err
+	}
+	change, err := taskRecoveryDeliveryChange(q, t, proof, pr)
+	if err != nil || !failedRetryOfOpenChange(t, proof, pr, change) {
+		return progress, err
+	}
+	pr.Stage = string(change.stage)
+	requirement, _ := taskLiveCheck(t)
+	return append(progress, "delivery:"+deliveryCheckKey(t.ID, requirement, pr)), nil
 }
 
 func recoveryTurnUnfinished(latest db.TaskAcceptanceExecutionRow) bool {
@@ -1382,15 +1436,15 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 }
 
 func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, dutyReason, operatorRequestID string) (*string, error) {
-	return retryTaskRecoveryFor(q, t, latest, kind, dutyReason, operatorRequestID, false)
+	return retryTaskRecoveryFor(q, t, latest, kind, dutyReason, operatorRequestID, false, "")
 }
 
-func retryTaskRecoveryFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, dutyReason, operatorRequestID string, closedProblem bool) (*string, error) {
+func retryTaskRecoveryFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, dutyReason, operatorRequestID string, closedProblem bool, draftMarker string) (*string, error) {
 	s, err := taskRecoveryRetrySessionFor(q, t, latest, kind, true, dutyReason != "", operatorRequestID != "", closedProblem)
 	if err != nil {
 		return nil, err
 	}
-	return retryTaskRecoveryInSession(q, t, latest, s, dutyReason, operatorRequestID)
+	return retryTaskRecoveryInSession(q, t, latest, s, dutyReason, operatorRequestID, draftMarker)
 }
 
 func legacyTaskResultRetry(row db.Question, data questionData) bool {
@@ -1475,7 +1529,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 	if err := reauthorizeTaskRecovery(q, t); err != nil {
 		return err
 	}
-	if _, err := retryTaskRecoveryInSession(q, t, latest, s, "", ""); err != nil {
+	if _, err := retryTaskRecoveryInSession(q, t, latest, s, "", "", ""); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
 			return fail(refusal.Code, refusal.Msg+" Inspect the retained task session and resolve this prerequisite before retrying.")
@@ -1486,7 +1540,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 		closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked), closeTaskRecoveryKind(q, t.ID, recoveryRetryRefused))
 }
 
-func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, dutyReason, operatorRequestID string) (*string, error) {
+func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, dutyReason, operatorRequestID, draftMarker string) (*string, error) {
 	r, err := taskRecovery(q, t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -1506,6 +1560,20 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceE
 	}
 	if operatorRequestID == "" && stop != "" {
 		return nil, fail(409, stop)
+	}
+	if draftMarker == "" {
+		draftMarker, err = explicitDraftRecoveryMarker(q, t, latest)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if draftMarker != "" {
+		progress = append(progress, draftMarker)
+	} else if dutyReason != "" {
+		progress, err = failedRetryDeliveryProgress(q, t, progress)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer sendsPersonDecision(q)()
 	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, dutyReason, operatorRequestID)

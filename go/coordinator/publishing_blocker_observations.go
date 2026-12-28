@@ -78,7 +78,7 @@ func (o deliveryEvidence) formedAt() time.Time {
 	return at
 }
 
-func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
+func githubDeliveryFacts(g ghRepo, openList []ghPull, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	for _, p := range g.closed {
 		if p.MergedAt != nil && *p.MergedAt != "" {
@@ -96,9 +96,11 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 		}
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Base: p.Base.Ref, Head: p.Head.SHA, Closed: true}
 	}
-	e.OpenHeads = make(map[int64]string, len(g.open))
-	for _, p := range g.open {
+	e.OpenHeads = make(map[int64]string, len(openList))
+	for _, p := range openList {
 		e.OpenHeads[p.Number] = p.Head.SHA
+	}
+	for _, p := range g.open {
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Base: p.Base.Ref, Head: p.Head.SHA}
 	}
 	for _, r := range g.runs {

@@ -759,41 +759,48 @@ FOR SHARE OF t;
 -- predicate in its snapshot, while dispatch first locks the task row.
 -- A recovery turn starts on the delivery recorded at its admission (its progress holds that verification key); without
 -- it, a turn admitted beside any recorded change could never start. reconcileAutomaticTurns withdraws a waiting turn by
--- the same rule. An automatic draft turn is bound to its open draft instead: the marker matches draftRecoveryProofMarker.
+-- the same rule. Draft turns use the exact marker, including explicit retries.
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NOT NULL
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
-          WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
-          THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
-            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
-            AND NOT EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%') OR (
-            NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
+          WHEN draft.marker IS NOT NULL THEN dr.task_id IS NULL OR (
+            dr.project_id=t.project_id AND dr.verification_key<>''
             AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
             AND coalesce(dr.proof->>'rollbackConfirmed','false')='false'
             AND coalesce(dr.proof->>'closedAt','')='' AND coalesce(dr.proof->>'mergedAt','')=''
             AND coalesce(dr.proof->>'mergeSha','')=''
-            AND ('draft-recovery:'|| lower(dr.proof->>'url') || E'\n' || (dr.proof->>'branch') || E'\n' || (dr.proof->>'headSha'))=ANY(a.progress)
-          ) END
+            AND ('draft-recovery:'|| lower(dr.proof->>'url') || E'\n' || (dr.proof->>'branch') || E'\n' || (dr.proof->>'headSha'))=draft.marker
+          )
+          WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
+          THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
+          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
+            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
+          END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
    AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
    AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
- CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry
-            AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%')
+ CASE WHEN a.verification_key IS NULL AND (a.explicit_retry OR draft.marker IS NOT NULL)
       THEN t.id ELSE '' END::text AS task_id,
- coalesce(CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry THEN
-   (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
- END,'')::text AS draft_recovery_marker
+ COALESCE(draft.marker, '')::text AS draft_recovery_marker
 FROM (
  SELECT r.task_id,task_recovery_deadline(r) AS deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
  SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
 ) a JOIN task t ON t.id=a.task_id
-LEFT JOIN task_delivery_result dr ON dr.task_id=t.id;
+LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
+LEFT JOIN LATERAL (
+ SELECT milestone::text AS marker FROM unnest(a.progress) AS milestone
+ WHERE milestone LIKE 'draft-recovery:%' LIMIT 1
+) draft ON a.verification_key IS NULL;
+
+-- name: TaskDraftRecoveryReviewPending :one
+SELECT EXISTS (SELECT 1 FROM execution
+ WHERE review_task_id=sqlc.arg(task_id)::text AND kind='agent_run'
+ AND state IN ('preparing','running','waiting') AND tombstoned_at IS NULL)::boolean;
 
 -- name: TaskLifecycleLock :exec
 SELECT 1 FROM task WHERE id=$1 FOR UPDATE;
