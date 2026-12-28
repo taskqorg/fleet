@@ -371,6 +371,22 @@ WHERE t.id= @task_id AND prior.kind='agent_run' AND prior.tombstoned_at IS NULL 
     SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified')))
 ORDER BY pending, prior.seq, owed.name LIMIT 1;
 
+-- name: TaskUnstoredFiles :many
+-- The files that failed a run by its artifact gate and that no later run stored under the same name. Unlike
+-- TaskOwedResult it includes check runs after acceptance: it reports them and creates no duty.
+SELECT DISTINCT (failed.file->>'name')::text AS name, run.id AS execution_id, run.seq
+FROM task t
+JOIN execution run ON run.task_id=t.id AND run.project_id IS NOT DISTINCT FROM t.project_id
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(run.data->'error'->'failed')='array'
+ THEN run.data->'error'->'failed' ELSE '[]'::jsonb END) AS failed(file)
+WHERE t.id= @task_id AND run.tombstoned_at IS NULL AND run.state='failed'
+ AND run.data->'error'->>'code' IN ('artifact-required', 'artifact-refused')
+ AND NOT EXISTS (
+  SELECT 1 FROM artifact a JOIN execution saved ON saved.id=a.execution_id
+  WHERE saved.task_id=t.id AND saved.project_id IS NOT DISTINCT FROM t.project_id AND saved.seq>=run.seq
+   AND a.name=failed.file->>'name' AND a.state IN ('stored', 'deleted'))
+ORDER BY run.seq, name LIMIT 20;
+
 -- name: TaskSessionDeliveredRun :one
 -- The run of the current run's conversation that reported success and stored a result original, when every later
 -- primary run on the task, the current one included, is a wake or child-result turn that stored no original, and no

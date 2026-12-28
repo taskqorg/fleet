@@ -689,6 +689,24 @@ func (v *PreparedToolsV1) Validate() error {
 	return nil
 }
 
+type ProblemCause struct {
+	At      *string          `json:"at,omitempty"`
+	Episode *int64           `json:"episode,omitempty"`
+	Proof   *ProblemFixProof `json:"proof,omitempty"`
+	Reason  *string          `json:"reason,omitempty"`
+	State   string           `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemCause) Validate() error {
+	if v.Proof != nil {
+		if err := Check(v.Proof, "proof"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type ProblemChange struct {
 	Kind   string `json:"kind"`
 	Number int64  `json:"number"`
@@ -949,12 +967,27 @@ func (v ProblemEscalationNeed) Valid() bool {
 	return false
 }
 
+type ProblemFixProof struct {
+	Check    string `json:"check"`
+	Evidence string `json:"evidence"`
+	Version  string `json:"version"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemFixProof) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*ProblemFixProof) Closed() bool { return true }
+
 type ProblemGetReply struct {
 	CanResumeOwner      *bool                       `json:"canResumeOwner,omitempty"`
 	CanRetryPausedOwner *bool                       `json:"canRetryPausedOwner,omitempty"`
 	Decision            *ProblemDecisionReceipt     `json:"decision,omitempty"`
 	Problem             ProblemRow                  `json:"problem"`
 	Recovery            *ProblemRecoveryEligibility `json:"recovery,omitempty"`
+	Resolution          *ProblemResolution          `json:"resolution,omitempty"`
 	Takeover            *ProblemTakeover            `json:"takeover,omitempty"`
 }
 
@@ -970,6 +1003,11 @@ func (v *ProblemGetReply) Validate() error {
 	}
 	if v.Recovery != nil {
 		if err := Check(v.Recovery, "recovery"); err != nil {
+			return err
+		}
+	}
+	if v.Resolution != nil {
+		if err := Check(v.Resolution, "resolution"); err != nil {
 			return err
 		}
 	}
@@ -1212,6 +1250,30 @@ func (v *ProblemRepeat) Validate() error {
 	return nil
 }
 
+type ProblemResolution struct {
+	Cause       ProblemCause        `json:"cause"`
+	DuplicateOf *string             `json:"duplicateOf,omitempty"`
+	Episode     int64               `json:"episode"`
+	Works       []ProblemWorkResult `json:"works"`
+	WorksLinked bool                `json:"worksLinked"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemResolution) Validate() error {
+	if err := Check(&v.Cause, "cause"); err != nil {
+		return err
+	}
+	if v.Works == nil {
+		return Missing("works")
+	}
+	for i := range v.Works {
+		if err := Check(&v.Works[i], "works"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type ProblemResponsibility struct {
 	ActionAt        *string           `json:"actionAt,omitempty"`
 	Activity        string            `json:"activity"`
@@ -1438,6 +1500,16 @@ func (v *ProblemTalkRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*ProblemTalkRequest) Closed() bool { return true }
 
+type ProblemUnstoredFile struct {
+	ExecutionId string `json:"executionId"`
+	Name        string `json:"name"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemUnstoredFile) Validate() error {
+	return nil
+}
+
 type ProblemUpdateReply struct {
 	Problem ProblemRow `json:"problem"`
 }
@@ -1459,6 +1531,7 @@ type ProblemUpdateRequest struct {
 	Note               *string                    `json:"note,omitempty"`
 	Observation        *ProblemObservation        `json:"observation,omitempty"`
 	Phase              *ProblemSetPhase           `json:"phase,omitempty"`
+	Proof              *ProblemFixProof           `json:"proof,omitempty"`
 	SnoozedUntil       *string                    `json:"snoozedUntil,omitempty"`
 	Takeover           *ProblemTakeoverReference  `json:"takeover,omitempty"`
 	Work               *string                    `json:"work,omitempty"`
@@ -1483,6 +1556,11 @@ func (v *ProblemUpdateRequest) Validate() error {
 	}
 	if v.Phase != nil {
 		if err := Check(v.Phase, "phase"); err != nil {
+			return err
+		}
+	}
+	if v.Proof != nil {
+		if err := Check(v.Proof, "proof"); err != nil {
 			return err
 		}
 	}
@@ -1520,6 +1598,28 @@ type ProblemWaiting struct {
 func (v *ProblemWaiting) Validate() error {
 	if v.Actions == nil {
 		return Missing("actions")
+	}
+	return nil
+}
+
+type ProblemWorkResult struct {
+	Detail    *string               `json:"detail,omitempty"`
+	Result    string                `json:"result"`
+	TaskCode  *string               `json:"taskCode,omitempty"`
+	TaskId    string                `json:"taskId"`
+	TaskState string                `json:"taskState"`
+	Unstored  []ProblemUnstoredFile `json:"unstored"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemWorkResult) Validate() error {
+	if v.Unstored == nil {
+		return Missing("unstored")
+	}
+	for i := range v.Unstored {
+		if err := Check(&v.Unstored[i], "unstored"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -5289,7 +5389,7 @@ func init() {
 		"problem_history":             {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read one visible Problem's audit history without acknowledging it. Use its P-code or internal ID. Each event is a retained observation. An absent opening or delivery reference means the correlation is unknown. A delivery does not prove that its run started. Pass nextBefore to continue.", InputSchema: json.RawMessage("{\"properties\":{\"before\":{\"type\":\"integer\"},\"id\":{\"type\":\"string\"},\"limit\":{\"description\":\"Defaults to 100. At most 500 events per page.\",\"type\":\"integer\"}},\"required\":[\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problem_recover":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Apply bounded recovery to a current open task recovery Problem as assigned duty or an authorized task operator. For a missing detached Review report, use request_review_again to wake the original requester when problem_get reports it eligible. Failed reviews alone stop nothing. Read problem_get recovery eligibility before choosing an action. Read the current task and latest execution with task_get. Read publishing_status with the task's projectId and taskId. If session focus excludes the project, include it with focus_set within existing grants. Treat a refused or failed read, a publishing status error or unobserved status as unknown. Skip retry and fail while linked delivery is in pr_open, pr_ci, mq_wait, mq_ci, releasing or installing. The retry exception for an unfinished draft requires an eligible problem_get action backed by a fresh, successful current project open list at the same repo, request, branch and head. Fleet binds and rechecks that idle draft before start. Wait when confirmation is unavailable or stale. Retry the original session without any blocking work, decision or unreconciled receipt. Ordinary authority, recovery limits, OOM quarantine and spent OOM retry also apply to an explicit draft retry. Assigned duty uses the remaining recovery budget. In awaiting recovery, a task director with project write access or a project operator may authorize one additional turn with a reason, including for failed delivery checks or a rebase requirement. Use complete_with_gap for an eligible installed delivery with a recorded evidence gap, including an earlier required original that blocks result selection. If Fleet never admitted a configured live check, include why admission or observation was unavailable in reason. Fail only eligible idle work with a reason. When failing (action \"fail\") and a Problem's open authority or only-you escalation covers the retry prerequisite, pass its ID or Q-code in authorityQuestionId with evidence in reason. Fleet validates the decision against the current work and records it in the audit without creating a second owner card. Offer an eligible retained result under the project and task acceptance rules. To supersede an idle duplicate with no scoped delivery, supply sourceTaskId (the completed sibling task ID or code in the same project), its exact prUrl and a reason explaining how the installed change fixed the duplicate. Fleet checks the sibling's retained merge, installation and required live-check evidence before cancelling the duplicate and closing the Problem. If Fleet says the Problem describes an earlier execution, compare its executionId from problem_get with the current primary execution in task_get. Reassess eligibility against current evidence and use the current recovery control if one exists. If the intended originals are attached to an earlier turn, reconcile them through the authorized task session and preserve the director. Have the authorized worker retain the required originals and report verified completion with worker_done on the same eligible primary turn. Retry a refused action after its precondition changes. An explicit operator turn preserves the existing automatic budget. Preserves the director, grants, Holds, dependencies, pending work and unknown external effects.", InputSchema: json.RawMessage("{\"properties\":{\"action\":{\"enum\":[\"retry\",\"offer\",\"complete_with_gap\",\"fail\",\"supersede\",\"request_review_again\"],\"type\":\"string\"},\"authorityQuestionId\":{\"$comment\":\"For fail only. ID or Q-code of a Problem's open authority or only-you escalation that covers the retry prerequisite.\",\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"prUrl\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"sourceTaskId\":{\"type\":\"string\"},\"takeover\":{\"description\":\"Pass the pending takeover reference from problem_get with the first coordinated action or after a recorded wait ends. For giveBack, a current accepted reference is also valid. After a refusal or an unknown result, read problem_get and problem_history before retrying.\",\"type\":\"string\"}},\"required\":[\"id\",\"action\",\"reason\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problem_talk":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "A person writes to the bot that owns a problem, in that problem's conversation (created on the first message). This is how a person reacts to an anomaly; there is no Investigate button.", InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"id\",\"text\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"problem_update":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Set an open problem's phase, note, linked work or observation (date, operation and HTTP codes of a confirmed error), or close it as fixed, as a duplicate of another problem, as tracked by the task in work, or as nothing-to-do. A Problem with held is held by the coordinator (who handed it up or took it, since when, why): its bot does not update it until it is given back. A bot closes with a note that says what was done or why there is nothing to do (400). A watch has a term of seven days: a Problem with no event in it closes as quiet-watch; one with events returns to working, wakes its owner bot and enters watching again only with an open fix task in work (409 otherwise; use problem_escalate when no fix task fits). Use snoozed to mute duty wakes and automatic escalation. Set snoozedUntil to an RFC 3339 deadline; only a person may omit it with phase snoozed to mute indefinitely (400 for a bot). A bot's snooze also needs something to wait for, an open question or an open task in work that is not paused and not the task the Problem is about (400), and ends with it. A note alone is no outcome: a Problem that a bot run leaves without one returns once, then goes to the coordinator. A run that has ended in Fleet gets 409: stop there. Use new to unsnooze and clear the deadline. Task recovery Problems cannot use watching (409). First call problem_get with the problem ID or code and confirm the current state is open. For a bot call, confirm ownerBotId matches your bot. The authorized human owner can act in their own context. An update by a person or an outside agent takes a Problem that waits for the coordinator: its bot no longer gets it, also after a pause, until giveBack: true. If the refusal says \"The problem is closed\" (409) or \"Only the problem's owner bot or the owner acts on it\" (403), retry only if the failed precondition has changed and a fresh read confirms the problem is open and the caller is authorized.", InputSchema: json.RawMessage("{\"properties\":{\"close\":{\"enum\":[\"fixed\",\"duplicate\",\"tracked\",\"nothing-to-do\",\"cleared\",\"suppressed\"],\"type\":\"string\"},\"decisionSettlement\":{\"properties\":{\"question\":{\"description\":\"Receipt question code or ID.\",\"type\":\"string\"},\"status\":{\"description\":\"Report observed completion of the selected action, or revoke it in person as the owner. Supply the evidence or reason in note.\",\"enum\":[\"applied\",\"revoked\"],\"type\":\"string\"}},\"required\":[\"question\",\"status\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"duplicateOf\":{\"$comment\":\"with close duplicate: the other problem's id or code\",\"type\":\"string\"},\"giveBack\":{\"description\":\"true gives a Problem that the coordinator holds back to its bot and wakes the bot.\",\"type\":\"boolean\"},\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"observation\":{\"$comment\":\"One dated observation, kept apart from the Problem's text.\",\"properties\":{\"codes\":{\"description\":\"One to eight observed HTTP status codes, 100 to 599.\",\"items\":{\"type\":\"integer\"},\"type\":\"array\"},\"observedOn\":{\"description\":\"UTC date of the observed events, YYYY-MM-DD.\",\"type\":\"string\"},\"operation\":{\"description\":\"Operation name only, up to 64 letters, digits, dots, underscores or hyphens. No URL, trace or message.\",\"type\":\"string\"}},\"required\":[\"observedOn\",\"operation\",\"codes\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"phase\":{\"enum\":[\"working\",\"review\",\"watching\",\"stuck\",\"snoozed\",\"new\"],\"type\":\"string\"},\"snoozedUntil\":{\"$comment\":\"RFC 3339 deadline for a snoozed Problem. Required for a bot; a person may omit it with phase snoozed to mute indefinitely.\",\"type\":[\"string\",\"null\"]},\"takeover\":{\"description\":\"Pass the pending takeover reference from problem_get with the first coordinated action or after a recorded wait ends. For giveBack, a current accepted reference is also valid. After a refusal or an unknown result, read problem_get and problem_history before retrying.\",\"type\":\"string\"},\"work\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"problem_update":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Set an open problem's phase, note, linked work or observation (date, operation and HTTP codes of a confirmed error), or close it as fixed, as a duplicate of another problem, as tracked by the task in work, or as nothing-to-do. A Problem with held is held by the coordinator (who handed it up or took it, since when, why): its bot does not update it until it is given back. A bot closes with a note that says what was done or why there is nothing to do (400). A watch has a term of seven days: a Problem with no event in it closes as quiet-watch; one with events returns to working, wakes its owner bot and enters watching again only with an open fix task in work (409 otherwise; use problem_escalate when no fix task fits). Use snoozed to mute duty wakes and automatic escalation. Set snoozedUntil to an RFC 3339 deadline; only a person may omit it with phase snoozed to mute indefinitely (400 for a bot). A bot's snooze also needs something to wait for, an open question or an open task in work that is not paused and not the task the Problem is about (400), and ends with it. A note alone is no outcome: a Problem that a bot run leaves without one returns once, then goes to the coordinator. A run that has ended in Fleet gets 409: stop there. Use new to unsnooze and clear the deadline. Task recovery Problems cannot use watching (409). First call problem_get with the problem ID or code and confirm the current state is open. For a bot call, confirm ownerBotId matches your bot. The authorized human owner can act in their own context. An update by a person or an outside agent takes a Problem that waits for the coordinator: its bot no longer gets it, also after a pause, until giveBack: true. If the refusal says \"The problem is closed\" (409) or \"Only the problem's owner bot or the owner acts on it\" (403), retry only if the failed precondition has changed and a fresh read confirms the problem is open and the caller is authorized.", InputSchema: json.RawMessage("{\"properties\":{\"close\":{\"enum\":[\"fixed\",\"duplicate\",\"tracked\",\"nothing-to-do\",\"cleared\",\"suppressed\"],\"type\":\"string\"},\"decisionSettlement\":{\"properties\":{\"question\":{\"description\":\"Receipt question code or ID.\",\"type\":\"string\"},\"status\":{\"description\":\"Report observed completion of the selected action, or revoke it in person as the owner. Supply the evidence or reason in note.\",\"enum\":[\"applied\",\"revoked\"],\"type\":\"string\"}},\"required\":[\"question\",\"status\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"duplicateOf\":{\"$comment\":\"with close duplicate: the other problem's id or code\",\"type\":\"string\"},\"giveBack\":{\"description\":\"true gives a Problem that the coordinator holds back to its bot and wakes the bot.\",\"type\":\"boolean\"},\"id\":{\"$comment\":\"an id or a code (P-12)\",\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"observation\":{\"$comment\":\"One dated observation, kept apart from the Problem's text.\",\"properties\":{\"codes\":{\"description\":\"One to eight observed HTTP status codes, 100 to 599.\",\"items\":{\"type\":\"integer\"},\"type\":\"array\"},\"observedOn\":{\"description\":\"UTC date of the observed events, YYYY-MM-DD.\",\"type\":\"string\"},\"operation\":{\"description\":\"Operation name only, up to 64 letters, digits, dots, underscores or hyphens. No URL, trace or message.\",\"type\":\"string\"}},\"required\":[\"observedOn\",\"operation\",\"codes\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"phase\":{\"enum\":[\"working\",\"review\",\"watching\",\"stuck\",\"snoozed\",\"new\"],\"type\":\"string\"},\"proof\":{\"properties\":{\"check\":{\"description\":\"The original manifestation that was checked again, and what was observed.\",\"type\":\"string\"},\"evidence\":{\"description\":\"Where the observation is kept: a trace, run, artifact or link.\",\"type\":\"string\"},\"version\":{\"description\":\"The installed version or revision that was checked.\",\"type\":\"string\"}},\"required\":[\"version\",\"check\",\"evidence\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"snoozedUntil\":{\"$comment\":\"RFC 3339 deadline for a snoozed Problem. Required for a bot; a person may omit it with phase snoozed to mute indefinitely.\",\"type\":[\"string\",\"null\"]},\"takeover\":{\"description\":\"Pass the pending takeover reference from problem_get with the first coordinated action or after a recorded wait ends. For giveBack, a current accepted reference is also valid. After a refusal or an unknown result, read problem_get and problem_history before retrying.\",\"type\":\"string\"},\"work\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problems_batch_close":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Preview or apply an audited batch disposition for explicit Problem IDs or codes. First call with preview true. Inspect the affected IDs, question withdrawals, task lifecycle wakes and protected fences. Apply with preview false and the returned token. A changed plan requires a fresh preview. Override active fences only with overrideFences true in both calls. Direct duty bot retry wakes are suppressed.", InputSchema: json.RawMessage("{\"properties\":{\"disposition\":{\"enum\":[\"cleared\",\"suppressed\"],\"type\":\"string\"},\"ids\":{\"items\":{\"type\":\"string\"},\"minItems\":1,\"type\":\"array\"},\"overrideFences\":{\"type\":\"boolean\"},\"preview\":{\"type\":\"boolean\"},\"previewToken\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"preview\",\"disposition\",\"reason\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"problems_list":               {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Problems (anomalies with a bot owner), newest first. Open Problems are shown by default, including snoozed Problems. A Problem with held is held by the coordinator (who handed it up or took it, since when, why): its bot does not update it until it is given back. Filter by minimum severity or exclude snoozed Problems. For the next page, pass the last returned Problem's code (such as P-12) or id as before. The integer limit is 1 to 200 inclusive and defaults to 50. The coordinator's list is waiting: true: the open Problems that no bot can act on, those of a paused bot and those at rest at a paused task included, and those that a bot handed up or that the coordinator took. questions has the open questions addressed to a paused bot or left unanswered by two runs of their bot. Each row then has waiting with the reason, the time it waits from and the actions that work now for the caller. Read it to its end (hasMore false) in each pass: the read is recorded, and when a Problem waits past the limit unread, Fleet tells the owner once that nobody is watching.", Changes: []string{"problem", "bot", "question"}, InputSchema: json.RawMessage("{\"properties\":{\"before\":{\"description\":\"For the next page, copy the code (such as P-12) or id of the last Problem returned on the previous page.\",\"type\":\"string\"},\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"includeImpact\":{\"description\":\"Include evidence-backed Live impact. Without a limit, return all matching rows.\",\"type\":\"boolean\"},\"includeSnoozed\":{\"type\":\"boolean\"},\"limit\":{\"description\":\"Maximum number of Problems to return. Use an integer from 1 to 200 inclusive. Defaults to 50.\",\"type\":\"integer\"},\"minSeverity\":{\"enum\":[\"info\",\"normal\",\"critical\"],\"type\":\"string\"},\"ownerBotId\":{\"type\":\"string\"},\"phase\":{\"enum\":[\"new\",\"working\",\"review\",\"watching\",\"stuck\",\"escalated\",\"snoozed\"],\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"enum\":[\"open\",\"closed\",\"all\"],\"type\":\"string\"},\"waiting\":{\"description\":\"true lists only the open Problems that wait for the coordinator because no bot can act on them, each with waiting.\",\"type\":\"boolean\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"project_code_set":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "2 to 5 characters, a letter first, not hex-only, no I or O, never used before. The project's tasks, questions and conversations get new codes; old codes stay aliases.", InputSchema: json.RawMessage("{\"$comment\":\"2 to 5 characters, a letter first, not hex-only, no I or O, never used before. The project's tasks, questions and conversations get new codes; old codes stay aliases.\",\"additionalProperties\":true,\"properties\":{\"code\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"code\"],\"type\":\"object\"}")},

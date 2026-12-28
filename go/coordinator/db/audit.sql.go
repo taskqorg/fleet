@@ -1114,6 +1114,30 @@ func (q *Queries) ProblemAuditHistory(ctx context.Context, arg ProblemAuditHisto
 	return items, nil
 }
 
+const problemFixProof = `-- name: ProblemFixProof :one
+SELECT value, at FROM audit_log
+WHERE project_id IS NOT DISTINCT FROM $1::text AND target = $2::text AND field = 'fix-proof'
+ORDER BY seq DESC LIMIT 1
+`
+
+type ProblemFixProofParams struct {
+	ProjectID *string
+	Target    string
+}
+
+type ProblemFixProofRow struct {
+	Value []byte
+	At    time.Time
+}
+
+// The latest cause proof of a Problem (fleet-system-management.md, Outcome, cause proof and work result).
+func (q *Queries) ProblemFixProof(ctx context.Context, arg ProblemFixProofParams) (ProblemFixProofRow, error) {
+	row := q.db.QueryRow(ctx, problemFixProof, arg.ProjectID, arg.Target)
+	var i ProblemFixProofRow
+	err := row.Scan(&i.Value, &i.At)
+	return i, err
+}
+
 const publishedChangeTask = `-- name: PublishedChangeTask :one
 WITH receipts AS MATERIALIZED (
  SELECT a.seq, a.value->>'sourceExecutionId' AS source_id
