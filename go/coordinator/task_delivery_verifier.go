@@ -67,6 +67,10 @@ func deliveryCheckOperations(profile json.RawMessage, person *Person, reads []st
 	if !agentView[dispatchAgentProfile](profile).FleetOperations {
 		return out, "The profile of this check has no Fleet operations."
 	}
+	// The summary saves no measurement: a check named only by it also gets the read that does.
+	if !slices.Contains(reads, "telemetry_query") && !slices.Contains(reads, "telemetry_trace") {
+		reads = append(slices.Clone(reads), "telemetry_query")
+	}
 	for _, op := range fleetOperationsFor(person, false) {
 		if slices.Contains(reads, op.Name) {
 			out = append(out, op)
@@ -131,7 +135,9 @@ func deliveryCheckVerifier(q *Request, t db.Task, gap *agentExecution, reads []s
 // admitRoleDeliveryCheck starts the check in its own read session of the verifier's role. The author's conversation
 // and originals stay as they are.
 func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestID, input, key string, reads []string, v deliveryVerifier, placement deliveryCheckPlacement) (*agentExecution, error) {
-	input += "\nThis run has these Fleet reads for the check: " + strings.Join(reads, ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass."
+	input += "\nThis run has these Fleet reads for the check: " + strings.Join(reads, ", ") + ". Do not change code or publish. A sample that is incomplete or not comparable is not a pass." +
+		" Fleet saves each telemetry_query and telemetry_trace reply; its measurement says complete or why not. Read a closed window that starts after the installation and ends before now." +
+		" A passing summary names each measurement behind it on its own line, Measurement: <id>, at least one with a count above zero, and states the unit, the denominator and the comparison."
 	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
 		return admitFreshDeliveryCheck(q, t, gap, requestID, input, func(s *agentSession) {
 			s.Role, s.RoleProfile, s.AgentConfig = v.role, v.profileID, jsonBytes(v.profile)
@@ -142,7 +148,7 @@ func admitRoleDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestI
 }
 
 // deliveryCheckWriteRefusal reads the right again when the check's affirmative report is written.
-func deliveryCheckWriteRefusal(q *Request, executionID string) (string, error) {
+func deliveryCheckWriteRefusal(q *Request, executionID, key, summary string) (string, error) {
 	e, err := executionMaybe(q, executionID)
 	if err != nil || e == nil {
 		return "", err
@@ -162,6 +168,12 @@ func deliveryCheckWriteRefusal(q *Request, executionID string) (string, error) {
 	if person != nil && !mayAccessProjectID(person, s.ProjectID) {
 		person = nil
 	}
-	_, refusal := deliveryCheckOperations(e.AgentConfig, person, check.Reads)
-	return refusal, nil
+	if _, refusal := deliveryCheckOperations(e.AgentConfig, person, check.Reads); refusal != "" {
+		return refusal, nil
+	}
+	link, err := q.db().AgentExecutionLink(q.ctx(), executionID)
+	if err != nil {
+		return "", err
+	}
+	return measurementRefusal(q, executionID, deref(link.TaskID), key, summary)
 }

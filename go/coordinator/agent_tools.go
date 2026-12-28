@@ -330,7 +330,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return reject("invalid_live_check", "This key matches neither this execution's live-check admission nor its task's current delivery. Use the key issued for the authorized verification run.")
 		}
 		if b.LiveCheckGap == nil {
-			refusal, err := deliveryCheckWriteRefusal(q, eid)
+			refusal, err := deliveryCheckWriteRefusal(q, eid, key, deref(summary))
 			if err != nil {
 				return none, err
 			}

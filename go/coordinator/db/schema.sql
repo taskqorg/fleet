@@ -2252,6 +2252,16 @@ CREATE TABLE telegram_work (
   "last_at" timestamp with time zone NOT NULL,
   "closed_at" timestamp with time zone
 );
+CREATE TABLE telemetry_check_read (
+  "id" text NOT NULL,
+  "execution_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "task_id" text NOT NULL,
+  "check_key" text NOT NULL,
+  "observed_at" timestamp with time zone NOT NULL,
+  "facts" jsonb NOT NULL,
+  "sample" text
+);
 CREATE TABLE tool_call_receipt (
   "id" text NOT NULL,
   "project_id" text,

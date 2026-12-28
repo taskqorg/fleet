@@ -1,0 +1,12 @@
+-- name: TelemetryCheckReadInsert :exec
+INSERT INTO telemetry_check_read (id, execution_id, project_id, task_id, check_key, observed_at, facts, sample)
+VALUES (@id, @execution_id, @project_id, @task_id, @check_key, @observed_at, @facts, sqlc.narg(sample));
+
+-- name: TelemetryCheckReadCount :one
+SELECT count(*) FROM telemetry_check_read WHERE execution_id=$1;
+
+-- name: TelemetryCheckRead :one
+SELECT * FROM telemetry_check_read WHERE id=$1;
+
+-- name: TelemetryCheckReadExpire :exec
+UPDATE telemetry_check_read SET sample=NULL WHERE sample IS NOT NULL AND observed_at < @before::timestamptz;
