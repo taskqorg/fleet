@@ -149,6 +149,12 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 // lock, so messages, host polls and receipts of other sessions run in parallel; an empty session id keeps GLOBAL and
 // the operation's own check refuses it.
 var opLocks = map[string]func(b json.RawMessage) string{
+	"signals_ack": func(b json.RawMessage) string { // one reader's position only
+		if name := jsonPathString(b, "subscription"); name != "" {
+			return "signals:" + name
+		}
+		return ""
+	},
 	"worker_done": func(b json.RawMessage) string {
 		if id := jsonPathString(b, "executionId"); id != "" {
 			return "execution:" + id

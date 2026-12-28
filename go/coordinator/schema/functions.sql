@@ -508,7 +508,7 @@ AS $function$ DECLARE r record; k text; i text; t text; s text; h text; p text; 
 CREATE OR REPLACE FUNCTION public.fleet_change()
  RETURNS trigger
  LANGUAGE plpgsql
-AS $function$ DECLARE r record; k text; i text; t text; s text; h text; w text; ek text; st text; signal text; task_signal text; work_state text; work_observation observation; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_OP = 'UPDATE' THEN
+AS $function$ DECLARE r record; k text; i text; t text; s text; h text; w text; ek text; st text; signal text; task_signal text; work_state text; work_observation observation; work jsonb; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_OP = 'UPDATE' THEN
  IF TG_TABLE_NAME = 'event' THEN
   IF OLD.frame_digest IS NULL AND NEW.frame_digest IS NOT NULL THEN RETURN NULL; END IF;
  ELSIF TG_TABLE_NAME = 'command' THEN
@@ -520,13 +520,21 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
    (NEW.state, NEW.pause_reason, NEW.wait_reason) IS DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason)) THEN
   task_signal := CASE WHEN NEW.pause_reason = 'held' THEN 'held' ELSE NEW.state::text END;
  END IF;
+ -- Subscriptions read the state, cause and owner observed here, never the current row (signals.go).
+ IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND
+   (NEW.state, NEW.pause_reason, NEW.wait_reason, NEW.directed_by) IS DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason, OLD.directed_by)) THEN
+  work_state := CASE WHEN NEW.pause_reason = 'held' THEN 'held' ELSE NEW.state::text END;
+  work := jsonb_build_object('cause', coalesce(NEW.pause_reason, NEW.wait_reason), 'owner', coalesce(NEW.directed_by, NEW.created_by));
+ END IF;
  ELSIF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN k := 'task'; i := r.task_id; t := r.task_id; task_signal := ''; ELSIF TG_TABLE_NAME = 'execution' THEN IF r.kind = 'tool_run' THEN RETURN NULL; END IF; k := 'execution'; i := r.id; t := r.task_id; s := r.session_id; h := r.host_id;
  IF TG_OP = 'DELETE' THEN
   signal := '';
  ELSE
-  IF TG_OP = 'INSERT' OR (NEW.state, NEW.observation) IS DISTINCT FROM (OLD.state, OLD.observation) THEN
+  IF TG_OP = 'INSERT' OR (NEW.state, NEW.observation, NEW.problem, NEW.directed_by) IS DISTINCT FROM (OLD.state, OLD.observation, OLD.problem, OLD.directed_by)
+    OR (NEW.state = 'queued' AND NEW.wait_reason IS DISTINCT FROM OLD.wait_reason) THEN
    work_state := NEW.state::text;
    work_observation := NEW.observation;
+   work := jsonb_build_object('cause', coalesce(NEW.problem, CASE WHEN NEW.state = 'queued' THEN NEW.wait_reason END), 'owner', NEW.directed_by);
   END IF;
   signal := fleet_execution_watch_signal(NEW.state, NEW.observation, NEW.problem);
   IF TG_OP = 'UPDATE' AND signal = fleet_execution_watch_signal(OLD.state, OLD.observation, OLD.problem) THEN
@@ -542,10 +550,14 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
   AND NOT (NEW.rule = 'agent-run-gap' AND starts_with(NEW.cause, 'gap:run:')
    AND right(NEW.cause, length(':unobserved-edit')) = ':unobserved-edit'
    AND (OLD.data->>'class', OLD.data->>'url') IS DISTINCT FROM (NEW.data->>'class', NEW.data->>'url')) THEN RETURN NULL; END IF;
- IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND NEW.state IS DISTINCT FROM OLD.state) THEN
+ IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND
+   (NEW.state, NEW.cause, NEW.owner_bot_id, NEW.held_by, NEW.given_to) IS DISTINCT FROM (OLD.state, OLD.cause, OLD.owner_bot_id, OLD.held_by, OLD.given_to)) THEN
   work_state := NEW.state;
+  work := jsonb_build_object('cause', NEW.cause, 'rule', NEW.rule, 'source', NEW.source, 'episode', NEW.reopened,
+   'task', CASE WHEN NEW.target_kind = 'task' THEN NEW.target_id ELSE NEW.data->>'taskId' END,
+   'owner', coalesce(NEW.given_to, NEW.held_by, 'bot:' || NEW.owner_bot_id));
  END IF;
- k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state, work_state, work_observation) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal, work_state, work_observation); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
+ k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state, work_state, work_observation, work_snapshot) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal, work_state, work_observation, work); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_conn_meta_all()
  RETURNS TABLE(id text, provider text)

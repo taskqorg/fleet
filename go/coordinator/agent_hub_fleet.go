@@ -30,6 +30,7 @@ var hubFleetOps = []string{
 	"questions_list", "question_ask", "question_answer", "problem_recover", "problem_history",
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
+	"signals_read", "signals_ack",
 	tightCleanupOperation,
 	agentPreferenceGet, agentPreferenceSet,
 }
@@ -179,6 +180,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		if !hubFleetVerificationAllowed(call.auth.person, body) {
 			return hubToolOutcome{}, fail(403, "Only task-linked read-only Fleet web verification is available")
 		}
+	case "signals_read":
+		body["projectIds"] = jsonBytes([]string{project})
+		delete(body, "projectId")
 	case "questions_list":
 		body["projectIds"] = jsonBytes([]string{project})
 		delete(body, "excludeProjectIds")

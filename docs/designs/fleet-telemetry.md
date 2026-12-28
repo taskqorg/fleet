@@ -680,6 +680,34 @@ For each boundary in the table, run the ordinary successful request and refuse o
 
 With a disconnected reader, record failure and recovery, then read both work transitions in sequence and check the referenced work. Check the original failure, recovery and receipt of a required result separately. Repeat a read and check that it adds no work. Compare a scoped read with an authorized service read of an unbound refusal. Include a gateway call represented by both Hub and ingest, plus a classified gap for that call. Verify existing ownership and Q-FLT-2173 against the same data. These scenarios are executable acceptance checks for RECORD and its consumers. Unexercised routes and missing observations are reported with the installed version.
 
+### Subscriptions and replay
+
+`signals_read` and `signals_ack` serve every subscription from the change feed and its existing owners. They are agent and Hub tools. They wake nobody and add no rights, page or pipeline. Wakes stay off until the SHADOW agreement passes.
+
+**What an event records.** `fleet_change()` stores, on the row of a task, run or Problem transition, the state, the cause and the owner observed in that transaction. A read never takes them from the current row. A new row follows a change of state, cause or owner. A correction is a later row with its own sequence, and the earlier one stays. The `episode` names the failing object (`task:<id>`, `execution:<id>`, `problem:<id>:<reopened>`), and `version` is the row's sequence. `id` is stable across reads. The reply carries closed cause codes (the run's cause from [the vocabulary](../../contracts/vocabulary.json), the task's wait kind, the Problem's cause or rule), IDs and states. It carries no command, argument, message, conversation ID or secret.
+
+**Channels.** Each event belongs to one channel. The reply names the channel's recipient and action.
+
+| Channel | Recipient | Action | Carries |
+|---|---|---|---|
+| `launch` | dispatcher | Check why placement refused and the time to start | queued runs that wait, placement Problems |
+| `services` | duty | See which executor, gateway or browser refused and which work it hit | failed or unconfirmed runs from a host, provider or preparation cause, other Problems |
+| `tools` | agent | Fix the parameters, permission or conflict, or take the allowed next step | runs refused for input, key, budget or reference, agent gap Problems |
+| `results` | task owner | Check the required result and resume the work | task transitions, runs that delivered nothing or ended otherwise, result recovery Problems |
+| `completeness` | master | See lag, gap or an uncovered source and start reconciliation | absence and telemetry Problems; `gap`, `held` and `notes` of every reply |
+
+A single refused tool call is not in the feed: the agent has its reply, and `analytics_impact` counts it.
+
+**Views.** `worker` shows the caller's own work: the task of a proven task run, else the tasks and runs they direct. A task run gets this view whatever it asks for. `duty` adds groups by cause with the affected task IDs, so three tasks with one cause are one group; a group covers one page. `master` defaults to the consequences `failed`, `blocked`, `held`, `succeeded` and `resolved` and filters by project and consequence. `operator` shows everything. Details stay behind `task_get`, `problem_get` and `telemetry_trace` with their own checks. Events of a conversation without a task reach only the person who directs it.
+
+**Position.** A subscription is a name of one person with one view and filter; a changed filter is a new subscription. A task run's names are its own. `signals_read` returns the events after the stored position and a `cursor`, and changes nothing: a repeated page holds the same IDs. `signals_ack` stores the cursor after the reader processed the page, and only moves forward. Read the next page with `after` before acknowledging it, or acknowledge and read again.
+
+**Gap and reconciliation.** The feed keeps 24 hours. A new subscription, or one whose position is older than 23 hours, gets `gap` with the reason and a `snapshot`: the waiting, held and failed tasks, the open Problems and the runs that are unconfirmed, waiting, or failed since the lost position. The snapshot is current state, marked `current`; an expired position still gets the rows the feed holds after it, and only the pruned ones are lost. `held` means committed rows wait behind a running transaction; the position does not pass them.
+
+**Rights.** Row-level security applies at each read, so a removed grant ends delivery. Through the Hub one call names one granted project, and the connection is checked again on each call. A record without a project reaches only a caller with all projects.
+
+**Control scenarios.** Read and acknowledge, disconnect, cause a failure and a recovery, read again: both rows arrive in order, and a second read without acknowledgement repeats the same IDs. Three failed tasks with one cause make one duty group. A worker sees only its own task. A grant removed between reads ends delivery. A position older than the kept history answers `gap` and a snapshot.
+
 ### 8. System screen: read half
 
 One System screen (owner decision), built from `packages/ui`. Telemetry supplies the read panels; [system management](fleet-system-management.md#system-screen) supplies the actions and the layout.

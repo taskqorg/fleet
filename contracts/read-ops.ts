@@ -134,6 +134,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "session_view",
   "sessions_list",
   "setting_changes",
+  "signals_read",
   "skills_list",
   "spend_configurations",
   "spend_summary",
