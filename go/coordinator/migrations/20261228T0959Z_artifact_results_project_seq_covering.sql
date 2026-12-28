@@ -1,5 +1,6 @@
--- Cover paged ArtList filters (role, media_type, state, tombstoned_at) and row identity so
--- PostgreSQL can serve project-scoped pages by backward index-only scan under RLS.
+-- Cover paged ArtList project-key selection (id, state, tombstoned_at, role) so
+-- PostgreSQL can stream project-scoped pages by backward index-only scan under RLS
+-- without indexing unbounded media_type values.
 DROP INDEX IF EXISTS artifact_results_project_seq;
-CREATE INDEX artifact_results_project_seq ON artifact (project_id, seq) INCLUDE (id, state, tombstoned_at, role, media_type)
+CREATE INDEX artifact_results_project_seq ON artifact (project_id, seq) INCLUDE (id, state, tombstoned_at, role)
 WHERE tombstoned_at IS NULL AND role <> 'diagnostic' AND name !~ '(^|/)mcp-lifecycle-';

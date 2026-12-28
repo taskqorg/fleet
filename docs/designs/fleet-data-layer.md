@@ -27,7 +27,7 @@ Dispatch uses the active execution states to find candidates for registration pr
 
 The work board reads its roster executions through a partial session and sequence index for agent runs, host jobs and child agents. The read keeps each execution and its totals and spend subject to row-level security.
 
-Artifact lists and state counts plan with the supplied filters so PostgreSQL can use the project, execution or task key. The project index orders live listable artifacts by sequence and carries row identity, state, tombstone, role and media type so paged lists select page keys by backward index-only scan under row-level security before fetching full rows, and state counts stay index-only. Both reads run under the artifact visibility policies.
+Artifact lists and state counts plan with the supplied filters so PostgreSQL can use the project, execution or task key. The project index orders live listable artifacts by sequence and carries row identity, state, tombstone and role so paged lists stream page keys by backward index-only scan under row-level security before fetching full rows and applying media-type or name filters, and state counts stay index-only. Both reads run under the artifact visibility policies.
 
 ## What keeps it from drifting
 

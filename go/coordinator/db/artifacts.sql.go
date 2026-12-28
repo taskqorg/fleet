@@ -715,78 +715,78 @@ func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, 
 }
 
 const artList = `-- name: ArtList :many
-WITH page AS (
+SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary FROM (
  SELECT id, seq FROM artifact
  WHERE tombstoned_at IS NULL
   AND ($1::text IS NULL OR execution_id=$1::text)
   AND ($2::text IS NULL OR task_id=$2::text)
   AND ($3::text IS NULL OR project_id=$3::text)
-  AND ($4::text IS NULL OR media_type=$4::text
-       OR strpos($4::text, ';')=0 AND rtrim(split_part(media_type,';',1))=$4::text)
-  AND ($5::text IS NULL OR media_type LIKE $5::text)
-  AND ($6::text[] IS NULL OR project_id=ANY($6::text[]) OR $7::boolean AND project_id IS NULL)
-  AND ($8::text[] IS NULL OR NOT coalesce(project_id=ANY($8::text[]),false))
-  AND (NOT $9::boolean OR project_id IS NOT NULL)
-  AND ($10::text[] IS NULL OR state=ANY($10::text[]))
-  AND ($11::timestamptz IS NULL OR created_at>=$11::timestamptz)
-  AND ($12::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($12::text[]) w WHERE NOT lower(name) LIKE w))
-  AND ($13::text IS NULL OR lower(coalesce(project_id,'')) LIKE $13::text)
-  AND ($14::text IS NULL OR state=$14::text)
-  AND NOT $15::boolean
-  AND (NOT $16::boolean OR role<>'example')
+  AND ($4::text[] IS NULL OR project_id=ANY($4::text[]) OR $5::boolean AND project_id IS NULL)
+  AND ($6::text[] IS NULL OR NOT coalesce(project_id=ANY($6::text[]),false))
+  AND (NOT $7::boolean OR project_id IS NOT NULL)
+  AND ($8::text[] IS NULL OR state=ANY($8::text[]))
+  AND ($9::timestamptz IS NULL OR created_at>=$9::timestamptz)
+  AND ($10::text IS NULL OR lower(coalesce(project_id,'')) LIKE $10::text)
+  AND ($11::text IS NULL OR state=$11::text)
+  AND NOT $12::boolean
+  AND (NOT $13::boolean OR role<>'example')
   AND role<>'diagnostic' AND name !~ '(^|/)mcp-lifecycle-'
-  AND ($17::bigint IS NULL OR seq<$17::bigint)
+  AND ($14::bigint IS NULL OR seq<$14::bigint)
  ORDER BY seq DESC
- LIMIT $18::bigint
-)
-SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary FROM page
+ OFFSET 0
+) page
 JOIN artifact a ON a.id = page.id
+WHERE ($15::text IS NULL OR a.media_type=$15::text
+       OR strpos($15::text, ';')=0 AND rtrim(split_part(a.media_type,';',1))=$15::text)
+ AND ($16::text IS NULL OR a.media_type LIKE $16::text)
+ AND ($17::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($17::text[]) w WHERE NOT lower(a.name) LIKE w))
 ORDER BY page.seq DESC
+LIMIT $18::bigint
 `
 
 type ArtListParams struct {
 	ExecutionID    *string
 	TaskID         *string
 	ProjectID      *string
-	MediaType      *string
-	MediaLike      *string
 	ProjectIds     []string
 	ProjectIdsNull bool
 	ExcludeIds     []string
 	ExcludeNull    bool
 	States         []string
 	Since          pgtype.Timestamptz
-	Words          []string
 	ProjectLike    *string
 	SearchState    *string
 	Never          bool
 	NoExamples     bool
 	Before         *int64
+	MediaType      *string
+	MediaLike      *string
+	Words          []string
 	RowLimit       *int64
 }
 
 // artifact_list: every filter optional; newest first (the seq index serves a page's limit), the caller reverses an
-// unpaged list. Select page keys first so project-scoped pages can use a backward index-only scan under RLS before
-// fetching full rows by primary key.
+// unpaged list. Stream ordered page keys by backward index-only scan under RLS before fetching full rows and applying
+// non-indexed filters (media_type, name), stopping at row_limit.
 func (q *Queries) ArtList(ctx context.Context, arg ArtListParams) ([]Artifact, error) {
 	rows, err := q.db.Query(ctx, artList,
 		arg.ExecutionID,
 		arg.TaskID,
 		arg.ProjectID,
-		arg.MediaType,
-		arg.MediaLike,
 		arg.ProjectIds,
 		arg.ProjectIdsNull,
 		arg.ExcludeIds,
 		arg.ExcludeNull,
 		arg.States,
 		arg.Since,
-		arg.Words,
 		arg.ProjectLike,
 		arg.SearchState,
 		arg.Never,
 		arg.NoExamples,
 		arg.Before,
+		arg.MediaType,
+		arg.MediaLike,
+		arg.Words,
 		arg.RowLimit,
 	)
 	if err != nil {
