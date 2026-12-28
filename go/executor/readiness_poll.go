@@ -416,8 +416,12 @@ func readyWebBuildWorkspaces(sessions, lockHash string) []string {
 		return nil
 	}
 	matchesLock := func(worktree string) bool {
-		h, err := fileSHA256(filepath.Join(worktree, "node_modules", ".pnpm", "lock.yaml"))
-		return err == nil && h == lockHash
+		wtLock, err := fileSHA256(filepath.Join(worktree, "pnpm-lock.yaml"))
+		if err != nil || wtLock != lockHash {
+			return false
+		}
+		installedLock, err := fileSHA256(filepath.Join(worktree, "node_modules", ".pnpm", "lock.yaml"))
+		return err == nil && installedLock == wtLock
 	}
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
