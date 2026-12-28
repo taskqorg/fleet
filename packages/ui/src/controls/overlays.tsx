@@ -188,6 +188,8 @@ export function EntityCode(p: {
   const form = () => p.form ?? 'chip';
   const st = createMemo(() => stateOf(k()!, live() === null ? null : live()?.state ?? p.state));
   const code = () => live()?.code ?? p.code ?? undefined;
+  // A host's chip shows its name; Copy gives the id that commands take.
+  const copied = () => (k() === 'host' && p.id) || code()!;
   const title = () => live()?.title ?? p.title ?? undefined;
   // OR-6: a state that changes while shown tints the reference briefly; success and failure in their tones, others neutral.
   const [flash, setFlash] = createSignal<string | null>(null);
@@ -269,7 +271,7 @@ export function EntityCode(p: {
             <span class={p.cls === 'inline' ? 'ec-reference inline' : 'ec-reference'}>
               {trigger}
               <span class="ec-copy" onClick={e => e.stopPropagation()}>
-                <CopyButton label={`Copy ${code()}`} value={code()!} iconOnly />
+                <CopyButton label={`Copy ${copied()}`} value={copied()} iconOnly />
               </span>
             </span>
           </Show>

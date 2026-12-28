@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -370,6 +372,14 @@ func otherAlwaysOnHost(hosts []hostRecord, id string) bool {
 	})
 }
 
+// validHostName: a display name is one short printable line. IsPrint refuses control, format (bidi, zero width) and
+// line separator characters.
+func validHostName(s string) bool {
+	n := utf8.RuneCountInString(s)
+	return n >= 1 && n <= 40 && utf8.ValidString(s) && strings.TrimSpace(s) == s &&
+		!strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
+}
+
 func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpdateReply, error) {
 	var out contract.HostsUpdateReply
 	h, err := liveHost(q, b.Id)
@@ -393,6 +403,12 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 		previous, next json.RawMessage
 	}
 	var next []setting
+	if b.Name != nil {
+		if !validHostName(*b.Name) {
+			return out, fail(400, "name: 1 to 40 printable characters, no space at either end")
+		}
+		next = append(next, setting{"name", jsonBytes(h.Name), jsonBytes(*b.Name)})
+	}
 	availability := h.availability()
 	if b.Availability != nil {
 		if !b.Availability.Valid() {
@@ -499,6 +515,9 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 	}
 	if b.Availability != nil {
 		h.Availability = *b.Availability
+	}
+	if b.Name != nil {
+		h.Name = b.Name
 	}
 	if v, ok := patch["autoUpdate"]; ok {
 		h.AutoUpdate = v
@@ -725,6 +744,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		configured := registered && !r.removed()
 		h := contract.HostRow{Id: id, Availability: ptr(r.availability()), Configured: configured, Capabilities: []string{}, Problems: []contract.HostProblem{},
 			RunningByHarness: by, Running: runningTotal[id], Slots: jsonBytes(nil), Queued: queuedByHost[id], Stores: "unknown", StoresReason: ptr("not observed"), AutoUpdate: jsonBytes("on")}
+		if registered {
+			h.Name = r.Name
+		}
 		if configured {
 			h.AutoUpdate = jsonBytes(r.autoUpdate())
 			h.Slots = jsonBytes(r.MaxConcurrent)

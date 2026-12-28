@@ -10,7 +10,7 @@ import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, Choice, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
-  actions, billedText, copyText, duration, harnesses, matchSearch, money, sandboxWriteText, spendOf, spendText,
+  actions, billedText, copyText, duration, harnesses, hostLabel, matchSearch, money, sandboxWriteText, spendOf, spendText,
   type CatalogueTreeNode, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
   timeOf,
   useTick,
@@ -235,7 +235,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       const hasReadinessFailure = isFresh && (h.readiness ?? []).some(e => e.state === 'failed' && e.check !== 'browser-grant'); // a project's setup, not the host's
       return {
         id: nodeId,
-        label: h.id,
+        label: hostLabel(h),
         sub: expectedOffline ? 'Offline · expected' : subParts.length ? subParts.join(' · ') : undefined,
         state: {
           family: 'host',
@@ -256,7 +256,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         pinned: pins.has(nodeId),
         href: `/hosts/${encodeURIComponent(h.id)}`,
         problem: (!isFresh && !expectedOffline) || (isFresh && (!!h.pollError || h.problems.length > 0 || hasReadinessFailure)),
-        searchText: [h.id, h.platform, h.version, ...h.capabilities].filter(Boolean).join(' '),
+        searchText: [h.id, h.name, h.platform, h.version, ...h.capabilities].filter(Boolean).join(' '),
       };
     });
 
@@ -645,8 +645,8 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       ? <><StateBadge family="host" state="failing" compact reason={h().pollError!.reason} /> <span class="muted">polls failing since</span> <AgeChip t={h().pollError!.since} clockOffsetMs={props.clockOffsetMs} /></>
       : <><StateBadge family="host" state="online" compact /> <span class="muted">{h().running} of {h().slotLimit ?? '?'} slots busy{h().queued > 0 ? ` · ${h().queued} queued` : ''}</span></>;
 
-  return <article class="detail" data-ui="detail" tabindex={-1} aria-label={h().id}>
-    <DetailHead crumb="system · host" title={h().id} state={stateLine()} onClose={props.onGone}
+  return <article class="detail" data-ui="detail" tabindex={-1} aria-label={hostLabel(h())}>
+    <DetailHead crumb={hostLabel(h()) === h().id ? 'system · host' : `system · host · ${h().id}`} title={hostLabel(h())} state={stateLine()} onClose={props.onGone}
       actions={<Button label="Show on Live" kind="quiet" onClick={() => props.onOpen('/live')} />} />
     <Show when={props.live && h().pollError}>{pe => (
       <ProblemRow title="Polls failing" severity="failure" actions={[{ label: 'Remove host', onClick: preview }]}
@@ -661,7 +661,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     )}</For>
     <For each={findings()}>{f => <ProblemRow title={f.text ?? FINDING} code={f.cause} severity="warning" actions={[]} facts={<AgeChip t={ms(f.since)} clockOffsetMs={props.clockOffsetMs} />} />}</For>
     <For each={gaps()}>{g => (
-      <ProblemRow title={`Profile ${g.profile.id} cannot run on ${h().id}`} severity="warning"
+      <ProblemRow title={`Profile ${g.profile.id} cannot run on ${hostLabel(h())}`} severity="warning"
         facts={<>{g.model}: no account bound here offers it{g.probedAt ? <> (probed <AgeChip t={g.probedAt} clockOffsetMs={props.clockOffsetMs} />)</> : ''} · the router skips this host for it</>}
         actions={[{ label: 'Open profile', primary: true, onClick: () => props.onOpen(`/library/agents/${encodeURIComponent(g.profile.id)}`) }]} />
     )}</For>
@@ -670,7 +670,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     }</Show>
     <HostDiagnostics hostId={h().id} load={currentLoad()}
       fullAccess={props.fullAccess} clockOffsetMs={props.clockOffsetMs} />
-    <HostBand name={h().id}
+    <HostBand name={hostLabel(h())}
       state={expectedOffline() ? 'offline-expected' : !props.live ? 'offline' : problemLine() ? 'problem' : 'normal'}
       facts={h().platform ?? undefined}
       gauges={gauges()} problem={problemLine()} seen={h().lastSeenAt ?? undefined}
@@ -763,7 +763,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     {/* Risky action (OR-61): the confirmation card names the scope and the way back. */}
     <Show when={confirm()} fallback={<div class="res-bar"><Button label="Remove host" icon="trash-2" kind="quiet" onClick={preview} /></div>}>{c => (
       <QuestionCard tone="danger" answering={removing()}
-        question={`Remove ${h().id}? ${c().runningExecutions} running ${c().runningExecutions === 1 ? 'run is' : 'runs are'} cancelled, ${c().openSessions} open ${c().openSessions === 1 ? 'session is' : 'sessions are'} marked, ${c().unreplicatedArtifacts} ${c().unreplicatedArtifacts === 1 ? 'result has' : 'results have'} no other copy. Way back: register the host again.`}
+        question={`Remove ${hostLabel(h())}${hostLabel(h()) === h().id ? '' : ` (${h().id})`}? ${c().runningExecutions} running ${c().runningExecutions === 1 ? 'run is' : 'runs are'} cancelled, ${c().openSessions} open ${c().openSessions === 1 ? 'session is' : 'sessions are'} marked, ${c().unreplicatedArtifacts} ${c().unreplicatedArtifacts === 1 ? 'result has' : 'results have'} no other copy. Way back: register the host again.`}
         choices={[{ label: 'Remove', primary: true }, { label: 'Keep' }]} onAnswer={answer} />
     )}</Show>
   </article>;

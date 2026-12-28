@@ -6,6 +6,7 @@ import {
 import type { DeliveryItem, ExecutionHostPressureReply, GitlabCiJob, HostPressureWindow } from '../../../contracts/generated/ops.ts';
 import { readAccessLost } from '../api.ts';
 import { denyGitlabJobList, useOp } from '../store.ts';
+import { useHostName } from '../host-names.ts';
 import { useOpPages } from '../op-pages.ts';
 
 export function HostHealth(props: { host: string; now: number }) {
@@ -33,8 +34,9 @@ function PressureMeasurements(props: { host: string; window: HostPressureWindow 
 }
 
 function PressureWindow(props: { host?: string; window: HostPressureWindow; systemRead: boolean }) {
+  const hostName = useHostName();
   const [open, setOpen] = createSignal(false);
-  return <HostPressureDisclosure host={props.host} window={props.window} onToggle={setOpen}>
+  return <HostPressureDisclosure host={props.host && hostName(props.host)} window={props.window} onToggle={setOpen}>
     <Show when={open() && props.systemRead && props.host} keyed>
       {host => <PressureMeasurements host={host} window={props.window} />}
     </Show>

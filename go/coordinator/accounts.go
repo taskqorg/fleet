@@ -709,7 +709,7 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 			}
 			switch {
 			case !login.FreeSlot && !h.CanPrepare:
-				h.Reason = "No free login slot on " + h.ID + " yet"
+				h.Reason = "No free login slot yet"
 			case !h.OnboardingSupported:
 				h.Reason = "Sign-in needs a supported executor on " + h.ID
 			case h.Connectivity != "online":

@@ -6,6 +6,7 @@ import {
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { historyPath, historyText } from './history.tsx';
+import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
 type FeedTone = 'read' | 'change' | 'run' | 'done' | 'waiting' | 'error';
@@ -72,6 +73,7 @@ export function LiveFeedSection(p: {
   relatedTaskId?: string;
   onOpen: (href: string, opener?: HTMLButtonElement) => void;
 }) {
+  const hostName = useHostName();
   const [chosenSeq, setChosenSeq] = createSignal<number | null>(null);
   const items = createMemo(() => p.entries.slice(0, 20).map((entry, idx) => ({
     entry,
@@ -94,8 +96,8 @@ export function LiveFeedSection(p: {
           const col = () => Math.max(2, 21 - item().idx);
           return <span class="fstreamcell" style={{ 'grid-row': String(item().row), 'grid-column': String(col()) }} data-tone={item().tone}>
             <Button kind="quiet" cls={['fstreammark', chosen() ? 'chosen' : ''].filter(Boolean).join(' ')}
-              label={`${e().title || historyText(e())} ${e().verb}`}
-              name={[e().title || historyText(e()), item().tone === 'read' ? 'Read' : item().statusText].filter(Boolean).join(' · ')}
+              label={`${e().title || historyText(e(), hostName)} ${e().verb}`}
+              name={[e().title || historyText(e(), hostName), item().tone === 'read' ? 'Read' : item().statusText].filter(Boolean).join(' · ')}
               onClick={() => setChosenSeq(chosen() ? null : e().seq)}>
               <span class="barink" aria-hidden="true" />
             </Button>
@@ -110,7 +112,7 @@ export function LiveFeedSection(p: {
         const chosen = () => chosenSeq() === e().seq;
         const to = () => historyPath(e());
         const actor = () => e().actor && !(e().actor! in harnesses) ? shortActor(e().actor!) : undefined;
-        const subject = () => isRead() ? (item().readOp || e().title) : (e().title || historyText(e()));
+        const subject = () => isRead() ? (item().readOp || e().title) : (e().title || historyText(e(), hostName));
         const code = () => isRead() ? undefined : subject().match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
         const title = () => code() ? subject().slice(code()!.length + 1) : subject();
         const open = () => {
