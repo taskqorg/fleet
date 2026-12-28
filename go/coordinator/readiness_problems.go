@@ -22,8 +22,10 @@ const (
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
 	readinessCheckClaudeLogin   = "claude-login"
+	readinessCheckWebBuild      = "web-build"
 
 	readinessCauseCheckoutMissing = "checkout-missing"
+	readinessCausePnpmUnavailable = "pnpm-unavailable-in-sandbox"
 	readinessHostCausePrefix      = "problem:readiness:host:"
 	readinessProjectCausePrefix   = "problem:readiness:project:"
 	readinessCommonCausePrefix    = "problem:readiness:common:"
@@ -257,6 +259,76 @@ func hostWorktreeFailure(entries []contract.HostReadinessEntry, project, checkou
 		return &e
 	}
 	return nil
+}
+
+// hostWebBuildState reports the offline web-build readiness entry for (project, checkout, harness).
+// Returns ("", nil) when the host has not reported a matching web-build entry.
+func hostWebBuildState(entries []contract.HostReadinessEntry, project, checkout, harness string) (contract.ReadinessProbeState, *contract.HostReadinessEntry) {
+	for _, e := range entries {
+		if e.Check != readinessCheckWebBuild {
+			continue
+		}
+		ep := deref(e.Project)
+		et := deref(e.Target)
+		eh := deref(e.Harness)
+		if ep != "" && ep != project {
+			continue
+		}
+		if et != "" && et != checkout {
+			continue
+		}
+		if eh != "" && eh != harness {
+			continue
+		}
+		return e.State, &e
+	}
+	return "", nil
+}
+
+// webBuildWorkspaceTarget formats the per-workspace web-build readiness target key
+// matching observeWebBuildEntries in go/executor/readiness_poll.go.
+func webBuildWorkspaceTarget(sessionID, workspaceKey string) string {
+	if sessionID == "" {
+		return ""
+	}
+	if workspaceKey != "" {
+		return "workspace:" + sessionID + "/" + contract.WorkspaceDirectory(workspaceKey)
+	}
+	return "workspace:" + sessionID
+}
+
+// hostWebBuildWorkspaceReady reports whether the host reported a passed web-build entry
+// for this exact (project, sessionID, workspaceKey, harness) workspace.
+func hostWebBuildWorkspaceReady(entries []contract.HostReadinessEntry, project, sessionID, workspaceKey, harness string) bool {
+	target := webBuildWorkspaceTarget(sessionID, workspaceKey)
+	if target == "" {
+		return false
+	}
+	state, _ := hostWebBuildState(entries, project, target, harness)
+	return state == contract.ReadinessProbeStatePassed
+}
+
+// anyWebBuildReady reports whether at least one currently online candidate host in order has a
+// confirmed passed web-build entry for (project, checkout, harness), so an unverified/older host
+// does not beat an online proven host, while an offline host's stale entry never blocks an online one.
+func anyWebBuildReady(a *App, k *dispatchContext, order []string, cos []projectEnvironment, project, harness string, now int64) bool {
+	if k == nil || project == "" || harness == "" {
+		return false
+	}
+	for _, hid := range order {
+		if k.hosts[hid].ID == "" || !k.hostOnline(a, hid, now) {
+			continue
+		}
+		for _, co := range cos {
+			if co.HostID != hid || co.CheckoutPath == "" {
+				continue
+			}
+			if state, _ := hostWebBuildState(k.readiness[hid], project, co.CheckoutPath, harness); state == contract.ReadinessProbeStatePassed {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func worktreeCheckoutKey(checkout string) string {

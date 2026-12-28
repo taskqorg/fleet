@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -20,11 +25,15 @@ const (
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
 	readinessCheckClaudeLogin   = "claude-login"
+	readinessCheckWebBuild      = "web-build"
 
-	readinessCauseWorktreeReadOnly = "worktree-root-readonly"
-	readinessCauseForgeMissing     = "forge-credentials-missing"
-	readinessCauseClaudeLogin      = "claude-login-absent"
-	readinessCauseCheckoutMissing  = "checkout-missing"
+	readinessCauseWorktreeReadOnly  = "worktree-root-readonly"
+	readinessCauseForgeMissing      = "forge-credentials-missing"
+	readinessCauseClaudeLogin       = "claude-login-absent"
+	readinessCauseCheckoutMissing   = "checkout-missing"
+	readinessCausePnpmUnavailable   = "pnpm-unavailable-in-sandbox"
+	readinessCausePnpmStoreEmpty    = "pnpm-store-empty"
+	readinessCausePnpmStoreMismatch = "pnpm-store-incomplete"
 )
 
 var errCheckoutMissing = errors.New("checkout directory does not exist")
@@ -49,12 +58,18 @@ type browserGrantSlot struct {
 	since   int64
 }
 
+type webBuildProbeKey struct {
+	project, checkout, harness string
+}
+
 type hostReadinessCache struct {
-	mu      sync.Mutex
-	targets []contract.HostReadinessTarget
-	slots   map[worktreeProbeKey]*worktreeProbeSlot
-	browser map[string]browserGrantSlot // project -> its grant as last read
-	probeFn func(sessions, checkoutPath string) error
+	mu              sync.Mutex
+	targets         []contract.HostReadinessTarget
+	slots           map[worktreeProbeKey]*worktreeProbeSlot
+	webBuildSlots   map[webBuildProbeKey]*worktreeProbeSlot
+	browser         map[string]browserGrantSlot // project -> its grant as last read
+	probeFn         func(sessions, checkoutPath string) error
+	webBuildProbeFn func(checkout, pnpmPath string, storeDirs []string) error
 }
 
 func (c *hostReadinessCache) setTargets(targets []contract.HostReadinessTarget) {
@@ -226,7 +241,389 @@ func (e *executor) observeReadiness(versions []contract.HarnessVersion) []contra
 	now := time.Now()
 	targets := e.readinessCache.getTargets()
 	registry, _ := readRegistry()
-	return e.readinessCache.observeAll(now, e.sessions, versions, registry, targets)
+	out := e.readinessCache.observeAll(now, e.sessions, versions, registry, targets)
+	return append(out, e.readinessCache.observeWebBuildEntries(now, e.sessions, e.root, runtime.GOOS, os.Getenv("PATH"), executorUserHome(), registry, targets)...)
+}
+
+func executorUserHome() string {
+	if h := os.Getenv("FLEET_USER_HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func projectCacheDirPath(root, project string) string {
+	if root == "" || project == "" {
+		return ""
+	}
+	c, err := canon(root)
+	if err != nil {
+		c = filepath.Clean(root)
+	}
+	sum := sha256.Sum256([]byte(project))
+	return filepath.Join(c, "go-cache", hex.EncodeToString(sum[:]))
+}
+
+// sandboxPnpmPath returns the first executable pnpm on pathEnv reachable inside harness's sandbox.
+// On Linux/WSL, Antigravity's terminal sandbox replaces $HOME with a minimal tmpfs and does not
+// mount ~/releases/tools or ~/.local/share/fleet/tools, so pnpm under $HOME (outside ~/.local/go)
+// is invisible to the agent.
+func sandboxPnpmPath(harness, goos, pathEnv, home string) string {
+	var canonHome, canonGoDir string
+	if goos == "linux" && harness == "antigravity" && home != "" {
+		canonHome = canonPath(home)
+		canonGoDir = filepath.Join(canonHome, ".local", "go")
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, "pnpm")
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() || st.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		if canonHome != "" {
+			cp := canonPath(p)
+			if under(cp, canonHome) && !under(cp, canonGoDir) {
+				continue
+			}
+		}
+		return p
+	}
+	return ""
+}
+
+func dirNonEmpty(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return err == nil && len(names) > 0
+}
+
+func pnpmStoreHasEntries(versionDir string) bool {
+	for _, sub := range []string{"files", "index"} {
+		if !dirNonEmpty(filepath.Join(versionDir, sub)) {
+			return false
+		}
+	}
+	return true
+}
+
+func pnpmStorePopulated(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if pnpmStoreHasEntries(dir) {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, ent := range entries {
+		if ent.IsDir() && strings.HasPrefix(ent.Name(), "v") && pnpmStoreHasEntries(filepath.Join(dir, ent.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+func webBuildStoreDirs(dataDir, project, harness, goos, home string) []string {
+	var dirs []string
+	add := func(dir string) {
+		if dir != "" && pnpmStorePopulated(dir) && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	if cache := projectCacheDirPath(dataDir, project); cache != "" {
+		add(filepath.Join(cache, "pnpm-store"))
+	}
+	if home == "" || (goos == "linux" && harness == "antigravity") {
+		return dirs
+	}
+	add(filepath.Join(home, ".local", "share", "pnpm", "store"))
+	if goos == "darwin" {
+		add(filepath.Join(home, "Library", "pnpm", "store"))
+	}
+	return dirs
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyFileIfPresent(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, 0o600)
+}
+
+// verifyOfflinePnpmStore runs pnpm install --offline --frozen-lockfile --ignore-scripts in a
+// temporary directory holding the checkout's package.json, pnpm-lock.yaml and optional
+// pnpm-workspace.yaml to verify that at least one reachable offline store satisfies the lockfile.
+func verifyOfflinePnpmStore(checkout, pnpmPath string, storeDirs []string) error {
+	tmp, err := os.MkdirTemp("", "fleet-web-build-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	for _, name := range []string{"package.json", "pnpm-lock.yaml"} {
+		if err := copyFileIfPresent(filepath.Join(checkout, name), filepath.Join(tmp, name)); err != nil {
+			return err
+		}
+	}
+	_ = copyFileIfPresent(filepath.Join(checkout, "pnpm-workspace.yaml"), filepath.Join(tmp, "pnpm-workspace.yaml"))
+	var lastErr error
+	for _, store := range storeDirs {
+		ctx, cancel := context.WithTimeout(context.Background(), probeWait)
+		c := cleanCmdContext(ctx, pnpmPath, "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--store-dir", store)
+		c.Dir = tmp
+		err := toolProbe(ctx, c.Cmd)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return errors.New("no offline pnpm store available")
+	}
+	return lastErr
+}
+
+// readyWebBuildWorkspaces returns exact workspace target keys ("workspace:<session>" or
+// "workspace:<session>/<workspaceDir>") under sessions whose worktree already has
+// node_modules/.pnpm/lock.yaml matching lockHash, so a returning continuation for that exact
+// workspace can run app:build even when the host's offline pnpm store is empty or incomplete.
+func readyWebBuildWorkspaces(sessions, lockHash string) []string {
+	if sessions == "" || lockHash == "" {
+		return nil
+	}
+	matchesLock := func(worktree string) bool {
+		wtLock, err := fileSHA256(filepath.Join(worktree, "pnpm-lock.yaml"))
+		if err != nil || wtLock != lockHash {
+			return false
+		}
+		installedLock, err := fileSHA256(filepath.Join(worktree, "node_modules", ".pnpm", "lock.yaml"))
+		return err == nil && installedLock == wtLock
+	}
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		return nil
+	}
+	var targets []string
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		sid := ent.Name()
+		sdir := filepath.Join(sessions, sid)
+		if matchesLock(filepath.Join(sdir, "worktree")) {
+			targets = append(targets, "workspace:"+sid)
+		}
+		wsEntries, err := os.ReadDir(filepath.Join(sdir, "workspaces"))
+		if err != nil {
+			continue
+		}
+		for _, ws := range wsEntries {
+			if !ws.IsDir() {
+				continue
+			}
+			if matchesLock(filepath.Join(sdir, "workspaces", ws.Name(), "worktree")) {
+				targets = append(targets, "workspace:"+sid+"/"+ws.Name())
+			}
+		}
+	}
+	sort.Strings(targets)
+	return targets
+}
+
+// observeWebBuildEntries reports per-(project, checkout, harness) offline pnpm web-build readiness
+// for pnpm projects bound to this host: whether pnpm is reachable inside the harness sandbox and
+// a reachable offline pnpm store satisfies the checkout's pnpm-lock.yaml.
+func (c *hostReadinessCache) observeWebBuildEntries(
+	now time.Time,
+	sessions, dataDir, goos, pathEnv, home string,
+	registry map[string]registryEntry,
+	targets []contract.HostReadinessTarget,
+) []contract.HostReadinessEntry {
+	harnesses := []string{"antigravity", "claude", "codex"}
+	for _, b := range registry {
+		if b.Harness != "" && !slices.Contains(harnesses, b.Harness) {
+			harnesses = append(harnesses, b.Harness)
+		}
+	}
+	sort.Strings(harnesses)
+
+	seen := map[string]bool{}
+	activeKeys := map[webBuildProbeKey]bool{}
+	ts := now.UnixMilli()
+	var out []contract.HostReadinessEntry
+	for _, t := range targets {
+		checkout := ""
+		if t.CheckoutPath != nil {
+			checkout = *t.CheckoutPath
+		}
+		if t.Project == "" || checkout == "" {
+			continue
+		}
+		key := t.Project + "|" + checkout
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		lockPath := filepath.Join(checkout, "pnpm-lock.yaml")
+		if !isFile(lockPath) {
+			continue
+		}
+		lockHash, err := fileSHA256(lockPath)
+		if err != nil {
+			continue
+		}
+		for _, h := range harnesses {
+			proj, target, harness := t.Project, checkout, h
+			pk := webBuildProbeKey{project: t.Project, checkout: checkout, harness: h}
+			activeKeys[pk] = true
+			pnpmPath := sandboxPnpmPath(h, goos, pathEnv, home)
+			if pnpmPath == "" {
+				cause := readinessCausePnpmUnavailable
+				detail := "pnpm unavailable in " + h + " sandbox"
+				out = append(out, contract.HostReadinessEntry{
+					Project: &proj, Target: &target, Harness: &harness,
+					Check: readinessCheckWebBuild, State: contract.ReadinessProbeStateFailed,
+					Cause: &cause, Detail: &detail, CheckedAt: &ts,
+				})
+				continue
+			}
+			storeDirs := webBuildStoreDirs(dataDir, t.Project, h, goos, home)
+			var entry contract.HostReadinessEntry
+			if len(storeDirs) == 0 {
+				cause := readinessCausePnpmStoreEmpty
+				detail := "offline pnpm store empty for " + t.Project
+				entry = contract.HostReadinessEntry{
+					Project: &proj, Target: &target, Harness: &harness,
+					Check: readinessCheckWebBuild, State: contract.ReadinessProbeStateFailed,
+					Cause: &cause, Detail: &detail, CheckedAt: &ts,
+				}
+			} else {
+				sig := lockHash + "|" + pnpmPath + "|" + strings.Join(storeDirs, ",")
+				entry = c.observeWebBuildProbe(pk, sig, checkout, pnpmPath, storeDirs, now)
+			}
+			out = append(out, entry)
+			if entry.State == contract.ReadinessProbeStateFailed {
+				for _, wsTarget := range readyWebBuildWorkspaces(sessions, lockHash) {
+					wt := wsTarget
+					out = append(out, contract.HostReadinessEntry{
+						Project: &proj, Target: &wt, Harness: &harness,
+						Check: readinessCheckWebBuild, State: contract.ReadinessProbeStatePassed,
+						CheckedAt: &ts,
+					})
+				}
+			}
+		}
+	}
+	c.mu.Lock()
+	for k := range c.webBuildSlots {
+		if !activeKeys[k] {
+			delete(c.webBuildSlots, k)
+		}
+	}
+	c.mu.Unlock()
+	return out
+}
+
+func (c *hostReadinessCache) observeWebBuildProbe(
+	key webBuildProbeKey,
+	sig, checkout, pnpmPath string,
+	storeDirs []string,
+	now time.Time,
+) contract.HostReadinessEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.webBuildSlots == nil {
+		c.webBuildSlots = map[webBuildProbeKey]*worktreeProbeSlot{}
+	}
+	slot := c.webBuildSlots[key]
+	if slot == nil {
+		slot = &worktreeProbeSlot{}
+		c.webBuildSlots[key] = slot
+	}
+	if slot.sig != sig {
+		slot.sig = sig
+		slot.epoch++
+		slot.state = ""
+		slot.detail = ""
+		slot.checked = time.Time{}
+		slot.measuringSince = time.Time{}
+	}
+	if slot.state == "" && slot.measuringSince.IsZero() {
+		slot.measuringSince = now
+	}
+	probe := c.webBuildProbeFn
+	if probe == nil {
+		probe = verifyOfflinePnpmStore
+	}
+	if !slot.busy && (slot.state == "" || now.Sub(slot.checked) >= readinessRecheck) {
+		slot.busy = true
+		epoch := slot.epoch
+		dirsCopy := slices.Clone(storeDirs)
+		errtrack.Go("readiness.web-build", func() {
+			err := probe(checkout, pnpmPath, dirsCopy)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			slot.busy = false
+			if slot.epoch != epoch {
+				return
+			}
+			slot.checked = time.Now()
+			slot.measuringSince = time.Time{}
+			if err != nil {
+				slot.state = contract.ReadinessProbeStateFailed
+				slot.detail = "offline pnpm store does not satisfy pnpm-lock.yaml for " + key.project
+			} else {
+				slot.state = contract.ReadinessProbeStatePassed
+				slot.detail = ""
+			}
+		})
+	}
+	proj, target, harness := key.project, key.checkout, key.harness
+	entry := contract.HostReadinessEntry{
+		Project: &proj, Target: &target, Harness: &harness,
+		Check: readinessCheckWebBuild, State: slot.state,
+	}
+	if slot.state == "" {
+		entry.State = contract.ReadinessProbeStateNotMeasured
+		since := slot.measuringSince.UnixMilli()
+		entry.Since = &since
+		return entry
+	}
+	checkedAt := slot.checked.UnixMilli()
+	entry.CheckedAt = &checkedAt
+	if slot.state == contract.ReadinessProbeStateFailed {
+		cause := readinessCausePnpmStoreMismatch
+		entry.Cause = &cause
+		if slot.detail != "" {
+			d := slot.detail
+			entry.Detail = &d
+		}
+	}
+	return entry
 }
 
 func (c *hostReadinessCache) observeAll(
