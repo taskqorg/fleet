@@ -139,4 +139,103 @@ func TestDeliveryRecovery(t *testing.T) {
 		}
 		last.Rung = want
 	}
+
+	t.Run("draft recovery observation", func(t *testing.T) {
+		now := ended.Add(5 * time.Minute)
+		branch := "fleet/b3cd0b9d-a2eb-4cf9-b609-8db3013ce1a4"
+		change := selectedDeliveryChange{
+			stage: contract.DeliveryStagePrOpen, repo: "taskqorg/fleet", repoKey: "taskqorg/fleet",
+			number: 3034, branch: branch, head: other, draft: true,
+			url: "https://github.com/taskqorg/fleet/pull/3034",
+		}
+		freshRepo := func() *deliveryRepo {
+			return &deliveryRepo{
+				projects: []string{"fleet"},
+				ci: deliveryEvidence{
+					ReadProject:       "fleet",
+					OpenListStartedAt: now.Add(-time.Minute),
+					OpenListReadAt:    now.Add(-59 * time.Second),
+					OpenHeads:         map[int64]string{3034: other},
+				},
+				items: []contract.DeliveryItem{{
+					ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 3034,
+					Branch: ptr(branch), HeadSha: ptr(other), IsDraft: ptr(true),
+					Stage: contract.DeliveryStagePrOpen,
+				}},
+			}
+		}
+		saved := deliveryLast
+		t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+		setRepo := func(r *deliveryRepo) {
+			deliveryMu.Lock()
+			deliveryLast = deliveryState{source: contract.DeliverySourceKey, repos: map[string]*deliveryRepo{}}
+			if r != nil {
+				deliveryLast.repos["taskqorg/fleet"] = r
+			}
+			deliveryMu.Unlock()
+		}
+		cases := []struct {
+			name string
+			repo func() *deliveryRepo
+			want draftObservationStatus
+		}{
+			{"fresh exact draft", freshRepo, draftObservationMatched},
+			{"missing repo", func() *deliveryRepo { return nil }, draftObservationMissing},
+			{"restored snapshot", func() *deliveryRepo { r := freshRepo(); r.restored = true; return r }, draftObservationMissing},
+			{"poll problem", func() *deliveryRepo { r := freshRepo(); r.problem = "timeout"; return r }, draftObservationMissing},
+			{"other read project", func() *deliveryRepo { r := freshRepo(); r.ci.ReadProject = "other"; return r }, draftObservationMissing},
+			{"incomplete unlisted", func() *deliveryRepo { r := freshRepo(); r.ci.OpenHeads = map[int64]string{}; return r }, draftObservationMissing},
+			{"stale open list", func() *deliveryRepo {
+				r := freshRepo()
+				r.ci.OpenListStartedAt = now.Add(-deliveryProofStallLimit)
+				r.ci.OpenListReadAt = r.ci.OpenListStartedAt.Add(time.Second)
+				return r
+			}, draftObservationStale},
+			{"complete list unlisted", func() *deliveryRepo {
+				r := freshRepo()
+				r.ci.OpenHeads = map[int64]string{}
+				r.ci.OpenListComplete = true
+				return r
+			}, draftObservationMismatch},
+			{"different head", func() *deliveryRepo { r := freshRepo(); r.ci.OpenHeads[3034] = head; return r }, draftObservationMismatch},
+			{"ready pull request", func() *deliveryRepo { r := freshRepo(); r.items[0].IsDraft = ptr(false); return r }, draftObservationMismatch},
+			{"active ci stage", func() *deliveryRepo { r := freshRepo(); r.items[0].Stage = contract.DeliveryStagePrCi; return r }, draftObservationMismatch},
+			{"different branch", func() *deliveryRepo { r := freshRepo(); r.items[0].Branch = ptr("fleet/other"); return r }, draftObservationMismatch},
+		}
+		for _, tc := range cases {
+			setRepo(tc.repo())
+			if got := providerDraftRecoveryObservation("fleet", change, now); got != tc.want {
+				t.Errorf("%s: got status %d, want %d", tc.name, got, tc.want)
+			}
+		}
+
+		// Open retained proof from an earlier failed head of the same request allows
+		// live draft confirmation; closed, landed, or other-project proof does not.
+		proof := db.TaskDeliveryResult{TaskID: "task-1", ProjectID: ptr("fleet"), VerificationKey: "k1"}
+		openPR := deliveryMergedPR{
+			Repo: "taskqorg/fleet", Number: 3034, URL: "https://github.com/taskqorg/fleet/pull/3034",
+			Branch: branch, HeadSHA: head, Stage: string(contract.DeliveryStagePrFailed),
+		}
+		if !draftRecoveryRetainedOpen("fleet", proof, openPR) {
+			t.Error("open pr_failed retained proof should allow live draft observation of the same request")
+		}
+		closedPR := openPR
+		closedPR.Stage, closedPR.ClosedAt = "closed", ended.Format(time.RFC3339)
+		if draftRecoveryRetainedOpen("fleet", proof, closedPR) {
+			t.Error("closed retained proof must not allow draft observation")
+		}
+		deliveredPR := openPR
+		deliveredPR.Stage, deliveredPR.Delivered = string(contract.DeliveryStageInstalled), true
+		if draftRecoveryRetainedOpen("fleet", proof, deliveredPR) {
+			t.Error("delivered retained proof must block draft observation")
+		}
+		mergedPR := openPR
+		mergedPR.Stage, mergedPR.MergedAt, mergedPR.MergeSHA = string(contract.DeliveryStageMerged), ended.Format(time.RFC3339), other
+		if draftRecoveryRetainedOpen("fleet", proof, mergedPR) {
+			t.Error("merged retained proof must block draft observation")
+		}
+		if draftRecoveryRetainedOpen("other", proof, openPR) {
+			t.Error("other-project retained proof must block draft observation")
+		}
+	})
 }
