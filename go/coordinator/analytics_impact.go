@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,24 @@ var impactNotes = []string{
 	"Records without a project are visible only to a scope over all projects; projectId leaves them out.",
 	"Waiting is measured only for launches with a no-host decision, from the first one to the run's recorded start.",
 	"No field shows recovery: check the failed operation and the required result themselves.",
+}
+
+// impactName: a tool name as the gap rows usually hold it. Some harnesses put the whole command or a path in the tool
+// name, and a class can carry it: that text is never returned.
+var impactName = regexp.MustCompile(`^(MCP Tool )?[A-Za-z0-9_.:/-]{1,100}$`)
+
+func impactSafeTool(tool string) string {
+	if impactName.MatchString(tool) {
+		return tool
+	}
+	return ""
+}
+
+func impactSafeClass(class string) string {
+	if family, name, named := strings.Cut(class, ":"); named && !impactName.MatchString(name) {
+		return family
+	}
+	return class
 }
 
 // impactAttempt: one attempt and the source records that name it.
@@ -236,7 +255,7 @@ func impactAttempts(in impactIn) (map[string]*impactAttempt, int64) {
 			a := launch(g.ExecutionID, task, g.RunState, g.At)
 			a.records.AgentGap++
 			if a.cause == "" {
-				a.cause = g.Class
+				a.cause = impactSafeClass(g.Class)
 				switch {
 				case g.StartedAt != nil:
 					a.outcome = "started"
@@ -260,7 +279,7 @@ func impactAttempts(in impactIn) (map[string]*impactAttempt, int64) {
 		}
 		a := all[g.ID]
 		if a == nil {
-			a = &impactAttempt{id: g.ID, tool: g.Tool, executionID: run, taskID: task,
+			a = &impactAttempt{id: g.ID, tool: impactSafeTool(g.Tool), executionID: run, taskID: task,
 				inRun: run != "" || deref(g.SessionID) != "", outcome: "failed",
 				runState: firstString(g.RunState, "unknown"), decision: "unrecorded", at: g.At}
 			if run == "" {
@@ -272,7 +291,7 @@ func impactAttempts(in impactIn) (map[string]*impactAttempt, int64) {
 			a.executionID = firstString(a.executionID, run)
 			a.inRun = a.inRun || run != ""
 		}
-		a.cause = g.Class
+		a.cause = impactSafeClass(g.Class)
 		a.records.AgentGap++
 	}
 	return all, int64(len(system))
@@ -313,6 +332,7 @@ func impactReplyOf(in impactIn) contract.AnalyticsImpactReply {
 		decisions, outcomes, states, work := map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}
 		var waits [][2]time.Time
 		var waiting contract.ImpactWait
+		var waited time.Duration
 		var recorded, launchCount int64
 		for _, a := range attempts {
 			c.Records.ToolRun += a.records.ToolRun
@@ -347,7 +367,7 @@ func impactReplyOf(in impactIn) contract.AnalyticsImpactReply {
 				}
 				waits = append(waits, [2]time.Time{*a.waitFrom, to})
 				waiting.Launches++
-				waiting.SumMs += to.Sub(*a.waitFrom).Milliseconds()
+				waited += to.Sub(*a.waitFrom)
 				if a.waitOpen {
 					waiting.Open++
 				}
@@ -366,7 +386,7 @@ func impactReplyOf(in impactIn) contract.AnalyticsImpactReply {
 			c.ShareUnknown = new("the recorded calls of this tool do not cover its failures")
 		}
 		if waiting.Launches > 0 {
-			waiting.CoveredMs = impactCovered(waits).Milliseconds()
+			waiting.SumMs, waiting.CoveredMs = waited.Milliseconds(), impactCovered(waits).Milliseconds()
 			c.Wait = &waiting
 		}
 		c.Decisions, c.Outcomes, c.RunStates = impactCounts(decisions), impactCounts(outcomes), impactCounts(states)

@@ -184,6 +184,8 @@ reply spells it.
   counts are reported beside attempt counts, and `mergedRecords` is the difference.
 - **Cause.** A launch with a no-host decision is `dispatch:no-host`. Else the gap class; else
   `call:<connection>/<tool>:<error code>`. A row also names its tool, so one class on two tools is two rows.
+- **No raw text.** A tool name that carries a command, a path or other text is left empty, and a class keeps only its
+  family. The reply holds IDs, codes and tool names.
 - **Link.** `task`: a recorded task ID (of the call, its run, or the review's task). `run`: a run or conversation
   without a task. `unlinked`: the record names neither.
 - **Share.** `attempts` of `of` recorded calls of the same tool (launches: of runs with a placement decision in the
