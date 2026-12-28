@@ -111,7 +111,7 @@ func splitGoFlags(s string) ([]string, bool) {
 			for i < len(s) && s[i] != q {
 				i++
 			}
-			if i >= len(s) || (i+1 < len(s) && !isSpace(s[i+1])) {
+			if i >= len(s) {
 				return nil, false
 			}
 			fields = append(fields, s[start:i])
