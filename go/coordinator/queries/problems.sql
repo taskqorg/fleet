@@ -1080,6 +1080,8 @@ WHERE id = @id AND state = 'answered' AND data ? 'problemDecision';
 -- name: ProblemResponsibilityRows :many
 -- Batch over the page already selected by the normal Problem read. Only the holder decision
 -- can see beyond the caller's scope. Run IDs, wait subjects and names use the caller's policies.
+-- Normalize each work reference before the RLS-protected lookups. Keep those lookups
+-- correlated so PostgreSQL uses index keys without hashing visible execution history.
 SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
  coalesce(a.activity, CASE WHEN p.given_to IS NOT NULL THEN 'unknown' ELSE '' END)::text AS activity,
  coalesce(a.id, '')::text AS run_id,
@@ -1089,20 +1091,25 @@ SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
  EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id
    AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))::boolean AS visible_question,
  CASE WHEN @scope_work::boolean THEN NOT EXISTS (
-  SELECT 1 FROM regexp_matches(p.work, '\m[TQ]-[A-Z0-9]+-[0-9]+\M', 'gi') m
+  SELECT 1 FROM (
+   SELECT upper(m[1]) AS code FROM regexp_matches(p.work, '\m[TQ]-[A-Z0-9]+-[0-9]+\M', 'gi') m OFFSET 0
+  ) ref
   WHERE NOT (
-   EXISTS (SELECT 1 FROM entity_code c JOIN task t ON t.id = c.entity_id
-     WHERE c.type = 'T' AND c.code = upper(m[1]))
-   OR EXISTS (SELECT 1 FROM question q WHERE q.code = upper(m[1])
-     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))
+   EXISTS (SELECT 1 FROM task t WHERE t.id = (
+     SELECT c.entity_id FROM entity_code c WHERE c.type = 'T' AND c.code = ref.code
+   ) OFFSET 0)
+   OR EXISTS (SELECT 1 FROM question q WHERE q.code = ref.code
+     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text) OFFSET 0)
   )
  ) AND NOT EXISTS (
-  SELECT 1 FROM regexp_matches(p.work, '\m[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\M', 'gi') m
+  SELECT 1 FROM (
+   SELECT lower(m[1]) AS id FROM regexp_matches(p.work, '\m[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\M', 'gi') m OFFSET 0
+  ) ref
   WHERE NOT (
-   EXISTS (SELECT 1 FROM task t WHERE t.id = lower(m[1]))
-   OR EXISTS (SELECT 1 FROM execution e WHERE e.id = lower(m[1]))
-   OR EXISTS (SELECT 1 FROM question q WHERE q.id = lower(m[1])
-     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))
+   EXISTS (SELECT 1 FROM task t WHERE t.id = ref.id OFFSET 0)
+   OR EXISTS (SELECT 1 FROM execution e WHERE e.id = ref.id OFFSET 0)
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = ref.id
+     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text) OFFSET 0)
   )
  ) ELSE true END::boolean AS visible_work
 FROM problem p
