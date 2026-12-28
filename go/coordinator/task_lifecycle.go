@@ -3050,6 +3050,15 @@ func validDigest(value string) bool {
 	return len(value) == 64 && err == nil && value == strings.ToLower(value)
 }
 
+// dependencyRelease keeps a waiting task's own missing proof visible behind its dependency.
+func dependencyRelease(outcome *contract.TaskOutcomeFacts) string {
+	release := "The required task completes or an authorized operator resolves the dependency."
+	if outcome != nil && outcome.State == "delivered" && deref(outcome.Proof) != "proven" {
+		release += " This task's installed change is not proven: an independent verifier then checks the evidence in outcome.proofReason on this task."
+	}
+	return release
+}
+
 // taskNextAction projects current ownership from the same retained facts used for admission.
 func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contract.TaskNextAction, error) {
 	makeAction := func(kind contract.TaskNextActionKind, owner, ref, release string) *contract.TaskNextAction {
@@ -3076,7 +3085,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return nil, nil
 	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
-	if !openTask[string(t.State)] || deref(t.WaitReason) == deliveredResult {
+	if !openTask[string(t.State)] {
 		return nil, nil
 	}
 	if t.State == db.TaskStatePaused {
@@ -3129,8 +3138,12 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			offer = makeAction(contract.TaskNextActionKindAcceptance, holder, question.Id, "The reviewer accepts or rejects the offered result.")
 		}
 	}
+	// An offered result blocks its dependents until somebody decides it: name that decision.
+	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == deliveredResult {
+		return deliveredDecision(q, t, detail.Outcome)
+	}
 	if id, err := q.db().TaskDependencyPending(q.ctx(), t.ID); err == nil {
-		return makeAction(contract.TaskNextActionKindDependency, director, id, "The required task completes or an authorized operator resolves the dependency."), nil
+		return makeAction(contract.TaskNextActionKindDependency, director, id, dependencyRelease(detail.Outcome)), nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
