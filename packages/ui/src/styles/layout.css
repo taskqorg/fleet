@@ -374,6 +374,11 @@
   .kv-row > * { min-inline-size: 0; overflow-wrap: anywhere; }
   /* A one-line text that takes the free width of a kv row, cut by CSS only (the full text stays in the DOM and its tooltip). */
   .kv-row .kv-line { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .problem-resp { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; }
+  .problem-resp-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); min-height: var(--size-row); }
+  .problem-resp-row > dt { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--fg); min-inline-size: 0; }
+  .problem-resp-row > dd { margin: 0; margin-inline-start: auto; text-align: end; color: var(--fg); min-inline-size: 0; overflow-wrap: anywhere; }
+  .problem-resp-exits { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1); }
   .deps { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 
   /* Control column & work area */
